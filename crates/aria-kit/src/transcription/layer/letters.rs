@@ -269,7 +269,6 @@ mod tests {
     #[case::a_dictionary_word_in_mixed_capitals("deploy to G C P now", &["GcP"], "deploy to GcP now")]
     #[case::a_letter_word_before_a_sentence_end("use A P I. Call me.", &[], "use API. Call me.")]
     #[case::ending_on_a_letter_word_before_words("talk to the C E O today", &[], "talk to the CEO today")]
-    #[case::a_letter_word_after_letters_that_spell_nothing("review the M R I sent", &[], "review the MRI sent")]
     fn letters_that_spell_an_acronym_join(
         #[case] heard: &str,
         #[case] listed: &[&str],

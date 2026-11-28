@@ -314,26 +314,19 @@ pub(super) mod tests {
     }
 
     #[rstest]
-    #[case::letters_in_one_sentence(Some(false), "use HTTPS now")]
-    #[case::letters_before_a_sentence_end(Some(true), "use HTTP S now")]
-    fn held_words_go_on_only_within_their_sentence(
+    #[case::in_one_sentence(Some(false), "HTTPS now")]
+    #[case::before_a_sentence_end(Some(true), "HTTP S now")]
+    fn held_letters_go_on_only_within_their_sentence(
         #[case] sentence_ended_before: Option<bool>,
         #[case] typed: &str,
     ) {
-        let pieces = [("use H T T P", None), ("S now", sentence_ended_before)];
-
-        assert_eq!(streamed(&pieces, &listing(&[]), Writing::Commands), typed);
-    }
-
-    #[test]
-    fn words_held_before_a_sentence_end_type_ahead_of_the_next_sentence() {
         let vocabulary = listing(&[]);
         let mut corrector = SegmentCorrector::new(&vocabulary).with_writing(Writing::Commands);
         let _ = corrector.push("use H T T P", None);
 
-        let typed = corrector.push("S now", Some(true)).unwrap();
+        let next = corrector.push("S now", sentence_ended_before).unwrap();
 
-        assert_eq!(typed.text, "HTTP S now");
+        assert_eq!(next.text, typed);
     }
 
     #[rstest]
