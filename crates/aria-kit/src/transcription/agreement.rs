@@ -840,6 +840,7 @@ impl Agreement {
         if current.is_empty() {
             return (None, Standing::Ignored);
         }
+        self.split_merged(&mut current);
         let retained_prefix_len = self.missing_prefix_len(&current);
         if let Some(count) = retained_prefix_len {
             let mut retained = self.candidate[..count].to_vec();
@@ -898,6 +899,23 @@ impl Agreement {
             Standing::Current
         };
         (confirmed, standing)
+    }
+
+    /// Splits a decode word that runs the last delivered word together
+    /// with waiting words back into those words. Merged, it counts as the
+    /// delivered word said again, so the waiting words never go out.
+    fn split_merged(&self, current: &mut Vec<Word>) {
+        let (Some(last), waiting) = (self.delivered.last(), self.waiting()) else {
+            return;
+        };
+        let run: Vec<Word> = std::iter::once(last).chain(waiting).cloned().collect();
+        let unmerged = current
+            .iter()
+            .enumerate()
+            .find_map(|(at, word)| Some((at, unmerge(word, &run)?)));
+        if let Some((at, words)) = unmerged {
+            current.splice(at..=at, words);
+        }
     }
 
     fn missing_prefix_len(&self, current: &[Word]) -> Option<usize> {
@@ -1488,11 +1506,12 @@ impl Spellings {
                     // so a shorter run can end where a longer one does.
                     split[row][column + count] = split[row][column + count].max(count);
                 }
-                if let Some(count) = said_parts[column]
-                    .said_in(&was_parts[row..])
-                    .filter(several)
-                    && shares_audio(&decode[column], &expected[row..row + count])
-                {
+                if let Some(count) = says_several(
+                    &decode[column],
+                    &said_parts[column],
+                    &expected[row..],
+                    &was_parts[row..],
+                ) {
                     joined[column][row + count] = count;
                 }
             }
@@ -1503,6 +1522,19 @@ impl Spellings {
             joined,
         }
     }
+}
+
+/// How many words of `run`, from the first and more than one, `word`
+/// says over their audio, as `TLDR` says "T L D R". `parts` are the
+/// spoken parts of `run`.
+fn says_several(
+    word: &Word,
+    spoken: &SpokenParts,
+    run: &[Word],
+    parts: &[SpokenParts],
+) -> Option<usize> {
+    let count = spoken.said_in(parts).filter(|&count| count > 1)?;
+    shares_audio(word, &run[..count]).then_some(count)
 }
 
 /// `unlike[at]`: how many of `rows` words differ from the opening of the
@@ -1520,6 +1552,22 @@ fn unlike_next(rows: usize, columns: usize, differs: impl Fn(usize, usize) -> bo
         after = row;
     }
     after
+}
+
+/// Marks a recognizer writes after a word.
+const MARKS: [char; 6] = ['.', ',', '?', '!', ';', ':'];
+
+/// The words of `run`, from the first, that `merged` runs together over
+/// their audio, as `CI` runs together "C" and "I.". The last takes
+/// `merged`'s marks, since the later decode tells where a sentence ends.
+/// `None` unless it runs more than one together.
+fn unmerge(merged: &Word, run: &[Word]) -> Option<Vec<Word>> {
+    let parts: Vec<SpokenParts> = run.iter().map(|word| SpokenParts::of(&word.text)).collect();
+    let count = says_several(merged, &SpokenParts::of(&merged.text), run, &parts)?;
+    let mut words = run[..count].to_vec();
+    let last = words.pop()?.with_marks_of(merged);
+    words.push(last);
+    Some(words)
 }
 
 fn spoken_texts(words: &[Word]) -> Vec<String> {
@@ -1587,6 +1635,14 @@ impl Word {
         if heard.text != self.text && heard.text == self.text.to_uppercase() {
             self.text.clone_from(&heard.text);
         }
+    }
+
+    /// This word, ending in the marks `word` ends in instead of its own.
+    fn with_marks_of(mut self, word: &Self) -> Self {
+        let unmarked = |text: &str| text.trim_end_matches(MARKS).len();
+        let marks = &word.text[unmarked(&word.text)..];
+        self.text = format!("{}{marks}", &self.text[..unmarked(&self.text)]);
+        self
     }
 }
 
@@ -2347,6 +2403,30 @@ mod tests {
             assert!(!pdf.overlaps(&f) && !pdf.lies_apart_from(&f));
             assert!(!pdf.overlaps(&brushing) && !pdf.overlaps(&instant));
             assert!(pdf.lies_apart_from(&later));
+        }
+
+        #[rstest::rstest]
+        #[case::a_stale_mark_dropped("C", "I.", "CI", "I")]
+        #[case::a_new_mark("C", "I,", "CI?", "I?")]
+        #[case::a_comma_kept("C", "I", "CI,", "I,")]
+        #[case::no_symbol_said_twice("src", "slash", "src/", "slash")]
+        fn a_waiting_word_merged_into_a_delivered_one_goes_out_as_the_decode_marks_it(
+            #[case] delivered: &str,
+            #[case] waiting: &str,
+            #[case] merged: &str,
+            #[case] typed: &str,
+        ) {
+            let mut agreement = Agreement::default();
+            let delivered = (delivered, 19.99, 20.15);
+            agreement.agree(spoken_at(&[delivered]), None);
+            agreement.agree(spoken_at(&[delivered, (waiting, 20.55, 20.71)]), None);
+
+            let (out, _) = agreement.agree(
+                spoken_at(&[(merged, 20.03, 20.83), ("continues", 20.9, 21.4)]),
+                None,
+            );
+
+            assert_eq!(text_of(out).as_deref(), Some(typed));
         }
 
         #[test]
