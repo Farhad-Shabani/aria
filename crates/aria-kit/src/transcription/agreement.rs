@@ -668,7 +668,9 @@ struct Agreement {
     /// delivered word, or else after the delivered audio.
     timing_recovery: bool,
     /// Delivered words a decode may hear again: the last ones from before
-    /// the buffer's cut, then the buffer's own.
+    /// the buffer's cut, then the buffer's own. Each keeps the timing of
+    /// the latest decode that said it again, and the capitals of one that
+    /// wrote it all in capitals.
     delivered: Vec<Word>,
     /// How many of `delivered` went out before the buffer's cut.
     carried: usize,
@@ -802,13 +804,15 @@ impl Agreement {
     /// window's edge, where timing is worst.
     fn remember(&mut self, again: &Again, words: &[Word]) {
         for &(delivered, said) in &again.pairs {
-            let Some(span) = &words[said].span else {
-                continue;
-            };
             if lcp(&self.delivered[delivered..], &words[said..]) == 0 {
                 continue;
             }
-            self.delivered[delivered].span = Some(span.clone());
+            let (word, heard) = (&mut self.delivered[delivered], &words[said]);
+            word.adopt_capitals(heard);
+            let Some(span) = &heard.span else {
+                continue;
+            };
+            word.span = Some(span.clone());
             if delivered + 1 == self.delivered.len() {
                 self.delivered_through = Some(span.end);
             }
@@ -1576,6 +1580,14 @@ impl Word {
                 other.end + Self::DRIFT <= this.start || this.end + Self::DRIFT <= other.start
             })
     }
+
+    /// Takes `heard`'s capitals when it writes this word in capitals.
+    /// Letters said one by one spell only a word in capitals.
+    fn adopt_capitals(&mut self, heard: &Self) {
+        if heard.text != self.text && heard.text == self.text.to_uppercase() {
+            self.text.clone_from(&heard.text);
+        }
+    }
 }
 
 /// One segment for a run of words. Its span is `None` when either end
@@ -2335,6 +2347,34 @@ mod tests {
             assert!(!pdf.overlaps(&f) && !pdf.lies_apart_from(&f));
             assert!(!pdf.overlaps(&brushing) && !pdf.overlaps(&instant));
             assert!(pdf.lies_apart_from(&later));
+        }
+
+        #[test]
+        fn letters_spell_a_delivered_word_a_lookback_heard_in_capitals() {
+            let mut agreement = Agreement::default();
+            confirmed(
+                &mut agreement,
+                spoken_at(&[("about", 12.39, 12.71), ("Gcp?", 13.03, 13.83)]),
+            );
+            let mut agreement = agreement.next_buffer(225_792, 192_000);
+            let window = Some(LookbackWindow {
+                from: 192_000,
+                pause_end: None,
+            });
+            let capitals = spoken_at(&[("about", 12.39, 12.71), ("GCP?", 13.03, 13.83)]);
+            let again = agreement.delivered_again(&capitals, window).unwrap();
+            agreement.remember(&again, &capitals);
+            let letters = spoken_at(&[
+                ("about", 12.39, 12.71),
+                ("G", 13.03, 13.3),
+                ("C", 13.3, 13.55),
+                ("P", 13.55, 13.83),
+                ("C", 14.3, 14.5),
+            ]);
+
+            let again = agreement.delivered_again(&letters, window);
+
+            assert_eq!(again.map(|again| again.words), Some(4));
         }
 
         #[test]
