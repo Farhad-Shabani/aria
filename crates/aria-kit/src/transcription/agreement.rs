@@ -1155,7 +1155,8 @@ struct Opening {
 
 impl Opening {
     /// Lines `decode` up with `expected`, in order, so the fewest words
-    /// differ. A `clipped` first word may be missing at no cost. A timed
+    /// differ. A `clipped` first word may be missing at no cost, and so may
+    /// the decode words its end was heard as ([`ClippedEnd`]). A timed
     /// word doesn't differ from timed words that spell it out over its
     /// audio, as `2-step` and "two dash step", nor `1` from "one".
     ///
@@ -1172,24 +1173,19 @@ impl Opening {
         decode: &[Word],
         cut: Option<u64>,
     ) -> Self {
-        let spoken_of = |words: &[Word]| -> Vec<String> {
-            words.iter().map(|word| spoken(&word.text)).collect()
-        };
-        let (was, next, said) = (spoken_of(expected), spoken_of(next), spoken_of(decode));
-        let (rows, columns) = (was.len(), said.len());
-        let spellings = Spellings::of(expected, &was, decode, &said);
-
-        let mut after = vec![0_usize; columns + 1];
-        for word in next.iter().rev() {
-            let mut row = vec![after[columns] + 1; columns + 1];
-            for at in (0..columns).rev() {
-                row[at] = (after[at + 1] + usize::from(*word != said[at]))
-                    .min(after[at] + 1)
-                    .min(row[at + 1] + 1);
-            }
-            after = row;
-        }
-
+        let line = LineUp::new(expected, decode);
+        let LineUp {
+            said, spellings, ..
+        } = &line;
+        let (rows, columns) = (expected.len(), decode.len());
+        let heard_next = spoken_texts(next);
+        let after = unlike_next(heard_next.len(), columns, |row, at| {
+            heard_next[row] != said[at]
+        });
+        let fragments = clipped
+            .then(|| ClippedEnd::find(&line, next))
+            .flatten()
+            .map(|clip| clip.fragments);
         // early[at]: how many decode words from `at` on end before the cut.
         let mut early = vec![0_usize; columns + 1];
         for at in (0..columns).rev() {
@@ -1206,18 +1202,10 @@ impl Opening {
         // out. A speaker may spell a word out right after saying it.
         let unpaired = [1, 0, 0];
         let spelled = [0, 0, 1];
-        let drift = (HEARD_MARGIN_FRAMES * TRIM_FRAME_SAMPLES) as u64;
         let paired = |row: usize, column: usize| {
-            let apart = expected[row]
-                .span
-                .as_ref()
-                .zip(decode[column].span.as_ref())
-                .is_some_and(|(was, said)| {
-                    said.end + drift <= was.start || was.end + drift <= said.start
-                });
             [
                 usize::from(!spellings.same[row][column]),
-                usize::from(apart),
+                usize::from(expected[row].lies_apart_from(&decode[column])),
                 0,
             ]
         };
@@ -1241,6 +1229,9 @@ impl Opening {
                 }
                 if row == 1 && clipped {
                     best = best.min(cost[0][column]);
+                    if fragments == Some(column) {
+                        best = [0; 3];
+                    }
                 }
                 if let count @ 1.. = spellings.split[row - 1][column] {
                     best = best.min(add(cost[row - 1][column - count], spelled));
@@ -1275,7 +1266,8 @@ impl Opening {
                 row -= 1;
                 column -= 1;
                 pairs.push((row, column));
-            } else if row == 1 && clipped && here == cost[0][column] {
+            } else if row == 1 && clipped && (here == cost[0][column] || fragments == Some(column))
+            {
                 break;
             } else if let count @ 1.. = spellings.split[row - 1][column]
                 && here == add(cost[row - 1][column - count], spelled)
@@ -1303,6 +1295,152 @@ impl Opening {
             pairs,
             unlike_next: after,
         }
+    }
+}
+
+struct LineUp<'a> {
+    expected: &'a [Word],
+    decode: &'a [Word],
+    was: Vec<String>,
+    said: Vec<String>,
+    spellings: Spellings,
+}
+
+impl<'a> LineUp<'a> {
+    fn new(expected: &'a [Word], decode: &'a [Word]) -> Self {
+        let (was, said) = (spoken_texts(expected), spoken_texts(decode));
+        let spellings = Spellings::of(expected, &was, decode, &said);
+        Self {
+            expected,
+            decode,
+            was,
+            said,
+            spellings,
+        }
+    }
+}
+
+/// The opening decode words that say the end of a clipped first expected
+/// word, as "E F" for the end of `PDF`, and the run after them that says
+/// every later expected word again.
+struct ClippedEnd {
+    fragments: usize,
+    /// Where the run after them ends.
+    end: usize,
+}
+
+impl ClippedEnd {
+    /// A reading of a decode as a clipped word's end, then every later
+    /// expected word said again. Its fragments lie within drift of the
+    /// clipped word's audio, and every run that fits must end in one place.
+    ///
+    /// No reading stands when `waiting` matches the decode better before
+    /// the run's end than from it. Fragments cost nothing, so they would
+    /// outrank waiting words the decode confirms.
+    fn find(line: &LineUp<'_>, waiting: &[Word]) -> Option<Self> {
+        let (rows, columns) = (line.expected.len(), line.decode.len());
+        if rows < 2 {
+            return None;
+        }
+        let inside = line
+            .decode
+            .iter()
+            .take_while(|said| said.span.is_some() && !line.expected[0].lies_apart_from(said))
+            .count();
+        let fits: Vec<Self> = (0..columns.min(inside + 1))
+            .flat_map(|fragments| {
+                Self::ends(line, fragments)
+                    .into_iter()
+                    .map(move |end| Self { fragments, end })
+            })
+            .collect();
+        // Runs from several starts may say the same words, as "forward
+        // slash" and "slash" both say `slash`. The earliest says the most.
+        let first = fits.first()?;
+        let fit = fits
+            .iter()
+            .all(|fit| fit.end == first.end)
+            .then_some(Self {
+                fragments: first.fragments,
+                end: first.end,
+            })?;
+        (!fit.costs_waiting(line, waiting)).then_some(fit)
+    }
+
+    /// The end of each run of decode words from `start` that says every
+    /// expected word after the first.
+    fn ends(line: &LineUp<'_>, start: usize) -> Vec<usize> {
+        let (rows, columns) = (line.expected.len(), line.decode.len());
+        // reach[row][column]: decode words from `start` to `column` say
+        // expected words from the second to `row`.
+        let mut reach = vec![vec![false; columns + 1]; rows + 1];
+        reach[1][start] = true;
+        for row in 1..rows {
+            for column in start..columns {
+                if reach[row][column] {
+                    for (row, column) in Self::steps(line, row, column) {
+                        reach[row][column] = true;
+                    }
+                }
+            }
+        }
+        (start..=columns).filter(|&end| reach[rows][end]).collect()
+    }
+
+    /// Where a run saying expected words goes on from expected word `row`
+    /// and decode word `column`: one word for one, decode words spelling
+    /// it out, or one decode word saying several. Each pair must share more
+    /// audio than their edges drift, and a word that is all punctuation
+    /// says nothing.
+    fn steps(line: &LineUp<'_>, row: usize, column: usize) -> Vec<(usize, usize)> {
+        let (was, said) = (&line.expected[row], &line.decode[column]);
+        let mut steps = Vec::new();
+        if !line.was[row].is_empty()
+            && !line.said[column].is_empty()
+            && line.spellings.same[row][column]
+            && was.overlaps(said)
+        {
+            steps.push((row + 1, column + 1));
+        }
+        for (end, &count) in line.spellings.split[row]
+            .iter()
+            .enumerate()
+            .skip(column + 2)
+        {
+            if count == end - column
+                && line.decode[column..end]
+                    .iter()
+                    .all(|said| was.overlaps(said))
+            {
+                steps.push((row + 1, end));
+            }
+        }
+        for (through, &count) in line.spellings.joined[column]
+            .iter()
+            .enumerate()
+            .skip(row + 2)
+        {
+            if count == through - row
+                && line.expected[row..through]
+                    .iter()
+                    .all(|was| was.overlaps(said))
+            {
+                steps.push((through, column + 1));
+            }
+        }
+        steps
+    }
+
+    /// Whether `waiting` matches the decode better from some word before
+    /// the run's end than from its end. `1` and "one" count as one word
+    /// here, as they do for delivered words.
+    fn costs_waiting(&self, line: &LineUp<'_>, waiting: &[Word]) -> bool {
+        let heard = spoken_texts(waiting);
+        let same = Spellings::of(waiting, &heard, line.decode, &line.said).same;
+        let unlike = unlike_next(heard.len(), line.decode.len(), |row, at| !same[row][at]);
+        unlike[..self.end]
+            .iter()
+            .any(|&before| before < unlike[self.end])
     }
 }
 
@@ -1363,6 +1501,27 @@ impl Spellings {
     }
 }
 
+/// `unlike[at]`: how many of `rows` words differ from the opening of the
+/// decode from word `at`, by `differs(row, column)`. Decode words past the
+/// match are free.
+fn unlike_next(rows: usize, columns: usize, differs: impl Fn(usize, usize) -> bool) -> Vec<usize> {
+    let mut after = vec![0_usize; columns + 1];
+    for word in (0..rows).rev() {
+        let mut row = vec![after[columns] + 1; columns + 1];
+        for at in (0..columns).rev() {
+            row[at] = (after[at + 1] + usize::from(differs(word, at)))
+                .min(after[at] + 1)
+                .min(row[at + 1] + 1);
+        }
+        after = row;
+    }
+    after
+}
+
+fn spoken_texts(words: &[Word]) -> Vec<String> {
+    words.iter().map(|word| spoken(&word.text)).collect()
+}
+
 /// Whether every word of `run` overlaps the audio of `whole`. Letters timed
 /// past a typed "QA" spell a second "QA".
 fn shares_audio(whole: &Word, run: &[Word]) -> bool {
@@ -1392,6 +1551,31 @@ enum Standing {
 struct Word {
     text: String,
     span: Option<std::ops::Range<u64>>,
+}
+
+impl Word {
+    /// How far a word's timed edges drift between decodes.
+    const DRIFT: u64 = (HEARD_MARGIN_FRAMES * TRIM_FRAME_SAMPLES) as u64;
+
+    /// Whether the two share more audio than their edges drift.
+    fn overlaps(&self, other: &Self) -> bool {
+        self.span
+            .as_ref()
+            .zip(other.span.as_ref())
+            .is_some_and(|(this, other)| {
+                this.start.max(other.start) + Self::DRIFT < this.end.min(other.end)
+            })
+    }
+
+    /// Whether the two are timed apart, beyond their drifting edges.
+    fn lies_apart_from(&self, other: &Self) -> bool {
+        self.span
+            .as_ref()
+            .zip(other.span.as_ref())
+            .is_some_and(|(this, other)| {
+                other.end + Self::DRIFT <= this.start || this.end + Self::DRIFT <= other.start
+            })
+    }
 }
 
 /// One segment for a run of words. Its span is `None` when either end
@@ -2138,6 +2322,22 @@ mod tests {
         }
 
         #[test]
+        fn words_share_audio_and_lie_apart_only_beyond_drift() {
+            let [pdf, f, brushing, instant, later] = [
+                ("PDF.", 4.28, 5.16),
+                ("F", 5.16, 5.48),
+                ("A", 5.1, 5.6),
+                ("A", 4.5, 4.5),
+                ("A", 5.4, 5.6),
+            ]
+            .map(|word| spoken_at(&[word]).remove(0));
+
+            assert!(!pdf.overlaps(&f) && !pdf.lies_apart_from(&f));
+            assert!(!pdf.overlaps(&brushing) && !pdf.overlaps(&instant));
+            assert!(pdf.lies_apart_from(&later));
+        }
+
+        #[test]
         fn a_word_is_not_taken_for_the_two_words_it_runs_together() {
             // "we cannot not go": the second "not" overlaps the end of
             // "cannot", so only the words tell them apart.
@@ -2451,6 +2651,150 @@ mod tests {
 
                 assert_eq!(Opening::of(&expected, true, &[], &decode, None).revised, 0);
                 assert_eq!(Opening::of(&expected, false, &[], &decode, None).revised, 1);
+            }
+
+            #[test]
+            fn confirmed_waiting_words_are_not_taken_for_a_clipped_word() {
+                // "yes please right now" waits, and the decode times its
+                // "now" early, over the delivered "now".
+                let expected = spoken_at(&[("old", 0.0, 0.4), ("now", 0.5, 0.8)]);
+                let next = spoken_at(&[
+                    ("yes", 1.2, 1.4),
+                    ("please", 1.4, 1.7),
+                    ("right", 1.7, 2.0),
+                    ("now", 2.0, 2.3),
+                ]);
+                let decode = spoken_at(&[
+                    ("yes", 1.2, 1.4),
+                    ("please", 1.4, 1.7),
+                    ("right", 1.7, 2.0),
+                    ("now", 0.7, 2.3),
+                    ("works", 2.4, 2.7),
+                ]);
+
+                let opening = Opening::of(&expected, true, &next, &decode, Some(16_000));
+
+                assert_eq!(opening.words, 0);
+            }
+
+            /// "PDF." then "ASAP", delivered before a lookback that clips "PDF.".
+            fn typed_pdf_then_asap() -> Vec<Word> {
+                spoken_at(&[("PDF.", 4.28, 5.16), ("ASAP", 6.17, 7.29)])
+            }
+
+            #[test]
+            fn letters_timed_at_instants_are_no_evidence_for_a_clipped_word() {
+                let expected = typed_pdf_then_asap();
+                let decode = spoken_at(&[
+                    ("E", 4.84, 4.92),
+                    ("F", 5.16, 5.48),
+                    ("A", 6.3, 6.3),
+                    ("S", 6.6, 6.6),
+                    ("A", 6.8, 6.8),
+                    ("P", 7.0, 7.0),
+                    ("Let's", 11.0, 11.48),
+                ]);
+
+                let opening = Opening::of(&expected, true, &[], &decode, None);
+
+                assert_eq!(opening.words, 0);
+            }
+
+            #[test]
+            fn a_waiting_repeat_timed_over_the_word_it_repeats_stays_new() {
+                // "PDF 2" went out and "two works" waits. The decode times
+                // "two" well inside the delivered "2".
+                let expected = spoken_at(&[("PDF", 0.0, 0.6), ("2", 0.6, 0.9)]);
+                let next = spoken_at(&[("two", 0.75, 1.2), ("works", 1.2, 1.5)]);
+                let decode = spoken_at(&[("F", 0.4, 0.6), ("two", 0.75, 1.2), ("works", 1.2, 1.5)]);
+
+                let opening = Opening::of(&expected, true, &next, &decode, Some(12_800));
+
+                assert_eq!(opening.words, 1);
+            }
+
+            #[test]
+            fn a_waiting_number_heard_as_a_word_is_no_clipped_word() {
+                // "PDF 1" went out and "1 more" waits. The decode writes
+                // "one more", with "one" timed inside the delivered "1".
+                let expected = spoken_at(&[("PDF", 0.0, 0.6), ("1", 0.6, 0.9)]);
+                let next = spoken_at(&[("1", 0.75, 1.1), ("more", 1.1, 1.4)]);
+                let decode = spoken_at(&[("F", 0.4, 0.6), ("one", 0.75, 1.1), ("more", 1.1, 1.4)]);
+
+                let opening = Opening::of(&expected, true, &next, &decode, Some(12_800));
+
+                // No fragments go free.
+                assert_eq!((opening.words, opening.revised), (2, 1));
+            }
+
+            #[test]
+            fn two_runs_to_one_end_leave_no_word_new() {
+                // "forward slash" and "slash" both say the delivered "slash".
+                let expected = spoken_at(&[("PDF.", 4.28, 5.16), ("slash", 6.0, 7.0)]);
+                let decode = spoken_at(&[
+                    ("E", 4.84, 4.92),
+                    ("F", 5.16, 5.48),
+                    ("forward", 6.0, 6.5),
+                    ("slash", 6.5, 7.0),
+                    ("next", 8.0, 8.5),
+                ]);
+
+                let opening = Opening::of(&expected, true, &[], &decode, None);
+
+                assert_eq!((opening.words, opening.revised), (4, 0));
+            }
+
+            #[test]
+            fn a_word_timed_at_an_instant_is_no_evidence_for_a_clipped_word() {
+                let expected = typed_pdf_then_asap();
+                let decode = spoken_at(&[
+                    ("E", 4.84, 4.92),
+                    ("F", 5.16, 5.48),
+                    ("ASAP", 6.5, 6.5),
+                    ("Let's", 11.0, 11.48),
+                ]);
+
+                let opening = Opening::of(&expected, true, &[], &decode, None);
+
+                assert_eq!(opening.words, 0);
+            }
+
+            #[test]
+            fn the_heard_end_of_a_clipped_word_is_not_new() {
+                // The lookback opens inside "PDF" and hears its end as "E F".
+                let expected = typed_pdf_then_asap();
+                let decode = spoken_at(&[
+                    ("E", 4.84, 4.92),
+                    ("F", 5.16, 5.48),
+                    ("A", 6.2, 6.36),
+                    ("S", 6.6, 6.84),
+                    ("A", 6.84, 7.0),
+                    ("P.", 7.16, 7.4),
+                    ("Let's", 11.0, 11.48),
+                ]);
+
+                let opening = Opening::of(&expected, true, &[], &decode, None);
+
+                assert_eq!((opening.words, opening.revised), (6, 0));
+            }
+
+            #[test]
+            fn a_clipped_word_keeps_its_cost_when_the_rest_fits_twice() {
+                // "ASAP" said again, then spelled out over the same audio.
+                // Either "F" alone or "F ASAP" may be the end of "PDF".
+                let expected = spoken_at(&[("PDF.", 4.28, 5.16), ("ASAP", 5.1, 6.0)]);
+                let decode = spoken_at(&[
+                    ("F", 4.9, 5.1),
+                    ("ASAP", 5.1, 5.2),
+                    ("A", 5.5, 5.6),
+                    ("S", 5.6, 5.7),
+                    ("A", 5.7, 5.8),
+                    ("P", 5.8, 6.0),
+                ]);
+
+                let opening = Opening::of(&expected, true, &[], &decode, None);
+
+                assert_eq!((opening.words, opening.revised), (2, 1));
             }
         }
 
