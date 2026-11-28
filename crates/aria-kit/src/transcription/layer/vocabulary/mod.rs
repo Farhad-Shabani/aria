@@ -362,9 +362,17 @@ impl Vocabulary {
     }
 
     /// Whether `said`, the words a text ends on, stop partway through a
-    /// spoken form, as "R and" does in "R and D".
-    pub(super) fn ends_inside_a_form(&self, said: &str) -> bool {
-        self.personal.ends_inside_a_form(said)
+    /// spoken form or a name, as "R and" does in "R and D".
+    pub(super) fn ends_inside_a_term(&self, said: &str) -> bool {
+        self.personal.ends_inside_a_form(said) || self.begins_a_name(said)
+    }
+
+    /// Whether `said` begins a longer spelling of a name, as "aria" does
+    /// "aria hyphen kit".
+    fn begins_a_name(&self, said: &str) -> bool {
+        first_word(said)
+            .and_then(|first| self.index.get(first.as_ref()))
+            .is_some_and(|bucket| bucket.begins_a_spelled_form(&normalize(said)))
     }
 
     /// The spelling the dictionary gives `letters` said one by one, as
@@ -396,11 +404,7 @@ impl Vocabulary {
             return;
         }
         let begins_a_name = |start: usize| {
-            let said = &text[start..];
-            !continues_word(text[..start].chars().rev())
-                && first_word(said)
-                    .and_then(|first| self.index.get(first.as_ref()))
-                    .is_some_and(|bucket| bucket.begins_a_spelled_form(&normalize(said)))
+            !continues_word(text[..start].chars().rev()) && self.begins_a_name(&text[start..])
         };
         let words = claimed.words();
         // A claimed span can hold several words, so count words, not spans.

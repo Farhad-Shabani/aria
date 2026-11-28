@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use super::Vocabulary;
 use super::claim::{Claimed, Word};
-use super::letter_words::{is_capital, is_spelled_by_one_letter_words};
+use super::letter_words::is_spelled_by_one_letter_words;
 
 const ACRONYMS: [&str; 77] = [
     "AFAIK", "API", "ASAP", "ASR", "AWS", "BBQ", "BRB", "CDN", "CEO", "CFO", "CI", "CLI", "CMS",
@@ -66,27 +66,23 @@ pub(super) fn claim(text: &str, vocabulary: &Vocabulary, claimed: &mut Claimed<'
             claimed.defer_at(run.span.start);
         }
         let said = run.said(text);
-        // Two letters may be a letter, then a word that starts the words
-        // after it: "option C I think". A longer run spells on, as in
-        // "the C E O said", and a mark ends the letters.
-        let ends_on_a_word = run.word_count == 2
-            && !after.is_empty()
+        // A mark ends the letters, so only a bare last letter may start the
+        // words after it.
+        let ends_on_a_word = !after.is_empty()
             && run.marks.trail.is_empty()
-            && said
-                .char_indices()
-                .next_back()
-                .is_some_and(|(at, _)| is_spelled_by_one_letter_words(&said[at..]));
+            && may_end_on_a_word(letters.clone(), vocabulary);
         // Letters the dictionary lists as said stay as said.
         let joins = whole
             && !ends_on_a_word
             && !vocabulary.lists_as_written(said)
             && acronyms(vocabulary).any(|acronym| capitals(acronym).eq(letters.clone()));
-        // A spoken form outranks the letters, so one the text ends partway
-        // through holds them too: "T L D R and" may go on as "R and D".
+        // A spoken form or a name outranks the letters, so one the text
+        // ends partway through holds them too: "T L D R and" may go on as
+        // "R and D", and "H T T P dot config" as a file name.
         if joins
             && inside[1..]
                 .iter()
-                .any(|word| vocabulary.ends_inside_a_form(&text[word.span.start..]))
+                .any(|word| vocabulary.ends_inside_a_term(&text[word.span.start..]))
         {
             claimed.defer_at(run.span.start);
         }
@@ -100,17 +96,48 @@ pub(super) fn claim(text: &str, vocabulary: &Vocabulary, claimed: &mut Claimed<'
     }
 }
 
-/// Whether `text` ends on two letters said one by one, the second also a
-/// word, which the next words may take: "C I" may go on as "C I think".
-pub(super) fn ends_on_a_letter_word(text: &str) -> bool {
-    let is_letter =
-        |word: &str| Marks::around_capital(word).is_some_and(|marks| marks.trail.is_empty());
-    let mut words = text.split_whitespace().rev();
-    words
-        .next()
-        .is_some_and(|last| is_capital(last) && is_spelled_by_one_letter_words(last))
-        && words.next().is_some_and(is_letter)
-        && !words.next().is_some_and(is_letter)
+/// Whether `text` ends on letters said one by one whose last may be a
+/// word the next words go on from: "C I" may go on as "C I think".
+pub(super) fn ends_on_a_letter_word(text: &str, vocabulary: &Vocabulary) -> bool {
+    // Held text is a few words, and only a pause asks.
+    let words: Vec<_> = text
+        .split_whitespace()
+        .map(|word| {
+            let start = word.as_ptr() as usize - text.as_ptr() as usize;
+            Word::plain(start..start + word.len())
+        })
+        .collect();
+    let mut at = 0;
+    while at < words.len() {
+        let Some(run) = leading_run(text, &words[at..]) else {
+            at += 1;
+            continue;
+        };
+        at += run.word_count;
+        if at == words.len() {
+            return run.word_count > 1
+                && run.marks.trail.is_empty()
+                && may_end_on_a_word(run.letters(text), vocabulary);
+        }
+    }
+    false
+}
+
+/// Whether the last of `letters` may be a word, as "A", "I" or "O", with
+/// the letters before it read on their own: one letter, as in "option C I
+/// think", or an acronym, as `MR` in "the M R I sent".
+fn may_end_on_a_word(letters: impl Iterator<Item = char> + Clone, vocabulary: &Vocabulary) -> bool {
+    let count = letters.clone().count();
+    let mut utf8 = [0; 4];
+    let ends_on_a_word = letters
+        .clone()
+        .last()
+        .is_some_and(|letter| is_spelled_by_one_letter_words(letter.encode_utf8(&mut utf8)));
+    let before = letters.take(count.saturating_sub(1));
+    let one_letter_before = count == 2;
+    ends_on_a_word
+        && (one_letter_before
+            || acronyms(vocabulary).any(|acronym| capitals(acronym).eq(before.clone())))
 }
 
 /// The acronyms that join: the built-in ones, then the dictionary's.
@@ -242,6 +269,7 @@ mod tests {
     #[case::a_dictionary_word_in_mixed_capitals("deploy to G C P now", &["GcP"], "deploy to GcP now")]
     #[case::a_letter_word_before_a_sentence_end("use A P I. Call me.", &[], "use API. Call me.")]
     #[case::ending_on_a_letter_word_before_words("talk to the C E O today", &[], "talk to the CEO today")]
+    #[case::a_letter_word_after_letters_that_spell_nothing("review the M R I sent", &[], "review the MRI sent")]
     fn letters_that_spell_an_acronym_join(
         #[case] heard: &str,
         #[case] listed: &[&str],
@@ -264,6 +292,7 @@ mod tests {
     #[case::listed_as_said_beside_its_joined_form("say T L D R now", &["T L D R", "tldr"])]
     #[case::a_plain_word("F A R", &[])]
     #[case::a_pronoun_after_a_letter("option C I think", &[])]
+    #[case::a_pronoun_after_a_dictionary_word("review the M R I sent", &["MR"])]
     #[case::a_dictionary_word_in_camel_case("say B I G Q U E R Y now", &["BigQuery"])]
     #[case::a_line_break_inside("section T L\nD R next", &[])]
     fn other_letters_stay_words(#[case] heard: &str, #[case] listed: &[&str]) {
@@ -290,6 +319,17 @@ mod tests {
         assert_eq!(
             streamed(&pieces, &vocabulary, Writing::Commands),
             "say TLD R&D team"
+        );
+    }
+
+    #[test]
+    fn a_name_the_next_segment_finishes_keeps_its_letters() {
+        let vocabulary = Vocabulary::new(["P.config-dev"]).unwrap();
+        let pieces = [("use H T T P dot config", None), ("dash dev", None)];
+
+        assert_eq!(
+            streamed(&pieces, &vocabulary, Writing::Commands),
+            "use H T T P.config-dev"
         );
     }
 

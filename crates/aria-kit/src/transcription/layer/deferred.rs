@@ -99,10 +99,10 @@ impl DeferredWords {
     /// for the next word, as "dot dot forward slash" waits to type `../src`
     /// and "C I" waits to see if "think" follows.
     #[must_use = "held words are owed to the transcript"]
-    pub(super) fn release_paused(&mut self) -> Option<Unheld> {
+    pub(super) fn release_paused(&mut self, vocabulary: &Vocabulary) -> Option<Unheld> {
         let waits = self.held.as_ref().is_some_and(|held| {
             let words = without_closing_mark(&held.words);
-            symbols::ends_on_named_slash(words) || letters::ends_on_a_letter_word(words)
+            symbols::ends_on_named_slash(words) || letters::ends_on_a_letter_word(words, vocabulary)
         });
         if waits {
             return None;
@@ -336,14 +336,14 @@ mod tests {
             Writing::Commands,
         );
         assert_eq!(typed.text, "open src");
-        assert!(words.release_paused().is_none());
+        assert!(words.release_paused(&vocabulary).is_none());
         let next = words.hold("main", None, &vocabulary, Writing::Commands);
         assert_eq!(next.text, "forward slash main");
 
         let mut words = DeferredWords::default();
         let typed = words.hold("version two dot", None, &vocabulary, Writing::Commands);
         assert_eq!(typed.text, "version");
-        let released = words.release_paused().map(|unheld| unheld.text);
+        let released = words.release_paused(&vocabulary).map(|unheld| unheld.text);
         assert_eq!(released.as_deref(), Some("two dot"));
         assert!(!words.is_holding());
     }
@@ -378,7 +378,7 @@ mod tests {
         let mut words = DeferredWords::default();
         let first = words.hold(said, None, &vocabulary, Writing::Commands);
         assert_eq!(first.text, typed);
-        assert!(words.release_paused().is_none());
+        assert!(words.release_paused(&vocabulary).is_none());
         let next = words.hold(after_the_pause, Some(false), &vocabulary, Writing::Commands);
         assert_eq!(next.text, released);
     }

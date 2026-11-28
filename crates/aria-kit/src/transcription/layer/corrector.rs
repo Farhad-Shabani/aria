@@ -75,20 +75,31 @@ impl<'a> SegmentCorrector<'a> {
             // Every mark stays as decoded, so no reading drops a held one.
             ClosingMark::AsDecoded => None,
         };
+        // Held words can't go on into a new sentence, so they're corrected
+        // on their own first: "H T T P", then "S now" after a sentence end.
+        let ended = if sentence_ended_before == Some(true) {
+            self.words.finish().and_then(|held| self.correct(held))
+        } else {
+            None
+        };
         let unheld = self.words.hold(
             segment,
             sentence_ended_before,
             self.vocabulary,
             self.writing,
         );
-        self.correct(unheld)
+        let typed = self.correct(unheld);
+        match (ended, typed) {
+            (Some(ended), Some(typed)) => Some(joined(ended, typed)),
+            (ended, typed) => ended.or(typed),
+        }
     }
 
     /// The held words to type after a pause, unless they end on a named
     /// slash or backslash, which waits for its word.
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused(&mut self) -> Option<Punctuated> {
-        let held = self.words.release_paused()?;
+        let held = self.words.release_paused(self.vocabulary)?;
         self.correct(held)
     }
 
@@ -193,6 +204,19 @@ pub struct StreamEnd {
     pub text: String,
 }
 
+/// `first`, then `next` typed right after it, as one piece of text.
+fn joined(first: Punctuated, next: Punctuated) -> Punctuated {
+    // Spacing reads only the text just before the caret, which `first` ends.
+    let next_text = Caret::between(&first.text, "").insert_with(&next.text, next.spacing);
+    Punctuated {
+        text: first.text + &next_text,
+        spacing: Spacing {
+            attachment: first.spacing.attachment,
+            ending: next.spacing.ending,
+        },
+    }
+}
+
 /// What sits before a streamed segment typed after `typed`. It is
 /// [`Preceding::SentenceEnd`] when `sentence_ended_before` says a sentence
 /// ended, or when it is `None` and `sentences` holds back a closing mark.
@@ -287,6 +311,50 @@ pub(super) mod tests {
         }
         assert_eq!(prose.finish().text, "and/or");
         assert_eq!(commands.finish().text, "and /or");
+    }
+
+    #[rstest]
+    #[case::letters_in_one_sentence(Some(false), "use HTTPS now")]
+    #[case::letters_before_a_sentence_end(Some(true), "use HTTP S now")]
+    fn held_words_go_on_only_within_their_sentence(
+        #[case] sentence_ended_before: Option<bool>,
+        #[case] typed: &str,
+    ) {
+        let pieces = [("use H T T P", None), ("S now", sentence_ended_before)];
+
+        assert_eq!(streamed(&pieces, &listing(&[]), Writing::Commands), typed);
+    }
+
+    #[test]
+    fn words_held_before_a_sentence_end_type_ahead_of_the_next_sentence() {
+        let vocabulary = listing(&[]);
+        let mut corrector = SegmentCorrector::new(&vocabulary).with_writing(Writing::Commands);
+        let _ = corrector.push("use H T T P", None);
+
+        let typed = corrector.push("S now", Some(true)).unwrap();
+
+        assert_eq!(typed.text, "HTTP S now");
+    }
+
+    #[rstest]
+    #[case::in_one_sentence(Some(false), "enable LongCode failed")]
+    #[case::before_a_sentence_end(Some(true), "enable ShortCode Mode failed")]
+    fn a_held_form_goes_on_only_within_its_sentence(
+        #[case] sentence_ended_before: Option<bool>,
+        #[case] typed: &str,
+    ) {
+        let learned = vec![
+            ("m r i".into(), "ShortCode".into()),
+            ("m r i mode".into(), "LongCode".into()),
+        ];
+        let rules = PersonalRules::new(vec!["MR".into()], learned);
+        let vocabulary = Vocabulary::compile(&[], rules).unwrap();
+        let pieces = [
+            ("enable M R I", None),
+            ("Mode failed", sentence_ended_before),
+        ];
+
+        assert_eq!(streamed(&pieces, &vocabulary, Writing::Commands), typed);
     }
 
     /// Each piece is one segment, corrected after what the stream typed.

@@ -32,15 +32,19 @@ pub struct RemoveRepeats;
 
 impl Layer for RemoveRepeats {
     fn apply(&self, text: &mut String, _cancel: &CancelToken) -> Result<(), TranscriptionError> {
-        remove_words(text, DroppedCapital::Discard, |previous, word, next| {
+        remove_words(text, DroppedCapital::Discard, |kept, word, next| {
+            let previous = kept.last();
             let core = word.core();
             is_spoken(&core)
                 && !names_a_run_twice(&core)
                 && !is_spelled_letter(word.spoken())
-                // A letter that is also a word stays before a spelled letter:
-                // "O O P".
+                // A letter that is also a word stays beside spelled letters:
+                // "O O P", "A S C I I".
                 && !(is_capital(word.spoken())
-                    && next.is_some_and(|next| is_spelled_letter(next.spoken())))
+                    && [kept.iter().nth_back(1), next]
+                        .into_iter()
+                        .flatten()
+                        .any(|beside| is_spelled_letter(beside.spoken())))
                 && previous.is_some_and(|previous| {
                     !previous.ends_with_punctuation() && previous.core() == core
                 })
@@ -65,7 +69,7 @@ enum DroppedCapital {
 fn remove_words(
     text: &mut String,
     capital: DroppedCapital,
-    should_drop: impl Fn(Option<&Word>, &Word, Option<&Word>) -> bool,
+    should_drop: impl Fn(&[Word], &Word, Option<&Word>) -> bool,
 ) {
     let mut kept: Vec<Word> = Vec::new();
     let mut opening = String::new();
@@ -73,7 +77,7 @@ fn remove_words(
     let mut dropped = false;
     let mut words = words(text).into_iter().peekable();
     while let Some(mut word) = words.next() {
-        if !should_drop(kept.last(), &word, words.peek()) {
+        if !should_drop(&kept, &word, words.peek()) {
             if capitalize_next {
                 word.capitalize();
                 capitalize_next = false;
@@ -286,6 +290,8 @@ mod tests {
         }
         assert_eq!(applied(RemoveRepeats, "I I think"), "I think");
         assert_eq!(applied(RemoveRepeats, "I I I think"), "I think");
+        assert_eq!(applied(RemoveRepeats, "use A S C I I."), "use A S C I I.");
+        assert_eq!(applied(RemoveRepeats, "plan A I I think"), "plan A I think");
     }
 
     #[test]
