@@ -2,7 +2,7 @@
 
 use aria_kit::voice_activity::{SileroVad, VoiceActivityDetector};
 
-const FRAME: usize = 512;
+const FRAME: usize = <SileroVad as VoiceActivityDetector>::FRAME_SAMPLES;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).ok_or("usage: vad_coverage <wav>")?;
