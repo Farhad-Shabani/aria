@@ -12,6 +12,7 @@ mod corrector;
 pub use corrector::{SegmentCorrector, StreamEnd};
 mod deferred;
 mod disfluencies;
+mod letters;
 pub use disfluencies::{RemoveHesitations, RemoveRepeats};
 mod correction;
 mod number_words;
