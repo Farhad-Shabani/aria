@@ -21,6 +21,8 @@ pub struct PersonalRules {
     terms: Vec<String>,
     known: Vec<Vec<char>>,
     forms: Forms,
+    /// Where `terms` holds a word written in capitals alone, as `GCP`.
+    acronyms: Vec<usize>,
 }
 
 impl PersonalRules {
@@ -50,6 +52,7 @@ impl PersonalRules {
         let forms = Self::forms(variant_pairs(&terms).chain(learned), Some(cancel))?;
         let rules = Self {
             known: known(&terms),
+            acronyms: acronyms(&terms),
             terms,
             forms,
         };
@@ -63,6 +66,7 @@ impl PersonalRules {
         let forms = Self::forms(pairs.into_iter(), None).expect("unbounded construction");
         Self {
             known: known(&terms),
+            acronyms: acronyms(&terms),
             terms,
             forms,
         }
@@ -108,6 +112,7 @@ impl PersonalRules {
             + self.terms.capacity() * std::mem::size_of::<String>()
             + self.terms.iter().map(String::capacity).sum::<usize>()
             + self.known.capacity() * std::mem::size_of::<Vec<char>>()
+            + self.acronyms.capacity() * std::mem::size_of::<usize>()
             + self.known.iter().map(|s| s.capacity() * 4).sum::<usize>()
             + self.forms.capacity() * (std::mem::size_of::<(char, Vec<(Vec<char>, String)>)>() + 1)
             + self
@@ -344,10 +349,7 @@ impl PersonalRules {
     /// a form the cut would split, or one the text ends inside.
     /// The terms written in capitals alone, as `GCP`.
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
-        self.terms
-            .iter()
-            .map(String::as_str)
-            .filter(|term| term.chars().nth(1).is_some() && term.chars().all(char::is_uppercase))
+        self.acronyms.iter().map(|&term| self.terms[term].as_str())
     }
 
     pub(super) fn defer_waiting_forms(&self, text: &str, claimed: &mut Claimed<'_>) {
@@ -927,6 +929,16 @@ fn as_listed(listed: &HashMap<String, Vec<&str>>, correct: String) -> String {
         .get(&correct.to_lowercase())
         .and_then(|listed| capitals(listed))
         .map_or(correct, str::to_owned)
+}
+
+fn acronyms(terms: &[String]) -> Vec<usize> {
+    let in_capitals =
+        |term: &str| term.chars().nth(1).is_some() && term.chars().all(char::is_uppercase);
+    terms
+        .iter()
+        .enumerate()
+        .filter_map(|(index, term)| in_capitals(term).then_some(index))
+        .collect()
 }
 
 /// Each term lowercased, as the fuzzy pass compares it.

@@ -2,8 +2,8 @@ use crate::cancel::CancelToken;
 
 use super::super::Attachment;
 use super::claim::{Claimed, Place};
-use super::{letters, symbols};
 use super::{Layer, TranscriptionError, Vocabulary, check_cancelled, check_size, numbers};
+use super::{letters, symbols};
 
 /// Joins the words around a spoken symbol, as in "user underscore id" →
 /// `user_id`.

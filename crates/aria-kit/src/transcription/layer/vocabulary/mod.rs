@@ -361,6 +361,7 @@ impl Vocabulary {
         self.personal.defer_waiting_forms(text, claimed);
     }
 
+    /// The dictionary's words written in capitals alone, as `GCP`.
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
         self.personal.acronyms()
     }
