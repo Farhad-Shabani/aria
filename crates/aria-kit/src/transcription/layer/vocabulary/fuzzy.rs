@@ -14,8 +14,8 @@ pub(super) fn capitals<'a>(listed: &[&'a str]) -> Option<&'a str> {
 /// The spelling the list gives `letters` said one by one, as `tldr` for
 /// "T L D R". Letters said one by one carry no casing of their own, so a
 /// spelling listed without capitals applies too, unlike for a word the
-/// recognizer wrote. An everyday short word keeps its own, as "it" does
-/// with `IT` listed.
+/// recognizer wrote. An everyday short word gets none, so "I T" types
+/// `IT` even with `iT` listed.
 pub(super) fn listed_spelling<'a>(
     letters: &str,
     terms: &'a [String],

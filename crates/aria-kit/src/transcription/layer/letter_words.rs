@@ -20,7 +20,6 @@ pub(super) fn is_spelled_letter(word: &str) -> bool {
     is_capital(word) && !is_spelled_by_one_letter_words(word)
 }
 
-/// Whether `word` is one capital letter, as "T" and "I" are.
 pub(super) fn is_capital(word: &str) -> bool {
     let mut letters = word.chars();
     letters.next().is_some_and(char::is_uppercase) && letters.next().is_none()

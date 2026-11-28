@@ -96,7 +96,8 @@ impl<'a> SegmentCorrector<'a> {
     }
 
     /// The held words to type after a pause, unless they end on a named
-    /// slash or backslash, which waits for its word.
+    /// slash or backslash, or on letters the next words may go on from.
+    /// Those wait for the next word.
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused(&mut self) -> Option<Punctuated> {
         let held = self.words.release_paused(self.vocabulary)?;
@@ -204,7 +205,6 @@ pub struct StreamEnd {
     pub text: String,
 }
 
-/// `first`, then `next` typed right after it, as one piece of text.
 fn joined(first: Punctuated, next: Punctuated) -> Punctuated {
     // Spacing reads only the text just before the caret, which `first` ends.
     let next_text = Caret::between(&first.text, "").insert_with(&next.text, next.spacing);

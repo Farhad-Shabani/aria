@@ -375,8 +375,6 @@ impl Vocabulary {
             .is_some_and(|bucket| bucket.begins_a_spelled_form(&normalize(said)))
     }
 
-    /// The spelling the dictionary gives `letters` said one by one, as
-    /// `tldr` for "T L D R".
     pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
         self.personal.listed_spelling(letters)
     }
@@ -387,7 +385,6 @@ impl Vocabulary {
         self.personal.lists_as_written(words)
     }
 
-    /// The dictionary's words written as an acronym, as `GCP` or `GcP`.
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
         self.personal.acronyms()
     }

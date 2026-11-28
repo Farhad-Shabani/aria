@@ -345,14 +345,10 @@ impl PersonalRules {
         Ok(forms)
     }
 
-    /// The spelling the dictionary gives `letters` said one by one, as
-    /// `tldr` for "T L D R".
     pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
         listed_spelling(letters, &self.terms, &self.known)
     }
 
-    /// Whether the dictionary lists `words` as written, in any case, as
-    /// "T L D R" or "t l d r".
     pub(super) fn lists_as_written(&self, words: &str) -> bool {
         self.terms.iter().any(|term| {
             let mut listed = term.split_whitespace();

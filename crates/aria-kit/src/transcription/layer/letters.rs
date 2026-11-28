@@ -140,7 +140,6 @@ fn may_end_on_a_word(letters: impl Iterator<Item = char> + Clone, vocabulary: &V
             || acronyms(vocabulary).any(|acronym| capitals(acronym).eq(before.clone())))
 }
 
-/// The acronyms that join: the built-in ones, then the dictionary's.
 fn acronyms(vocabulary: &Vocabulary) -> impl Iterator<Item = &str> {
     let dictionary = vocabulary
         .acronyms()

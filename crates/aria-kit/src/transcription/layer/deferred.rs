@@ -95,9 +95,9 @@ impl DeferredWords {
     }
 
     /// Releases the held words after a pause, unless they end on a named
-    /// slash or backslash, or on a letter that is also a word. Those wait
-    /// for the next word, as "dot dot forward slash" waits to type `../src`
-    /// and "C I" waits to see if "think" follows.
+    /// slash or backslash, or on letters the next words may go on from.
+    /// Those wait for the next word, as "dot dot forward slash" waits to
+    /// type `../src` and "C I" waits to see if "think" follows.
     #[must_use = "held words are owed to the transcript"]
     pub(super) fn release_paused(&mut self, vocabulary: &Vocabulary) -> Option<Unheld> {
         let waits = self.held.as_ref().is_some_and(|held| {
