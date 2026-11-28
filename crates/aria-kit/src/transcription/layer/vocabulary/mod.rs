@@ -361,6 +361,12 @@ impl Vocabulary {
         self.personal.defer_waiting_forms(text, claimed);
     }
 
+    /// Whether `said`, the words a text ends on, begin a longer spoken form,
+    /// as "R and" begins "R and D".
+    pub(super) fn begins_a_form(&self, said: &str) -> bool {
+        self.personal.begins_a_form(said)
+    }
+
     /// The dictionary's words written in capitals alone, as `GCP`.
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
         self.personal.acronyms()

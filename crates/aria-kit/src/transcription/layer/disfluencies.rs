@@ -1,5 +1,6 @@
 use crate::cancel::CancelToken;
 
+use super::letters::is_spelled_letter;
 use super::symbol_words::leading_name;
 use super::{Layer, TranscriptionError};
 
@@ -35,6 +36,7 @@ impl Layer for RemoveRepeats {
             let core = word.core();
             is_spoken(&core)
                 && !names_a_run_twice(&core)
+                && !is_spelled_letter(word.text.trim_matches(|c: char| c.is_ascii_punctuation()))
                 && previous.is_some_and(|previous| {
                     !previous.ends_with_punctuation() && previous.core() == core
                 })
@@ -259,6 +261,14 @@ mod tests {
             applied(RemoveHesitations, "report.\num, by friday"),
             "report.\nby friday"
         );
+    }
+
+    #[test]
+    fn a_letter_spelled_twice_stays() {
+        for input in ["H T T P S", "S S H now", "A P P I", "B B"] {
+            assert_eq!(applied(RemoveRepeats, input), input, "{input:?}");
+        }
+        assert_eq!(applied(RemoveRepeats, "I I think"), "I think");
     }
 
     #[test]

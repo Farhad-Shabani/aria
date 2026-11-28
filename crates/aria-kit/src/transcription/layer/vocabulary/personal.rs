@@ -435,23 +435,33 @@ impl PersonalRules {
     /// "db 1".
     fn begins_a_longer_form(&self, chars: &[char], position: usize) -> bool {
         let said = &chars[position..];
-        let Some(first) = said.first() else {
+        boundary(chars, position) && self.begun_by(said.iter().copied(), said.len())
+    }
+
+    /// Whether `said`, the words a text ends on, begin a longer form, as
+    /// "R and" begins "R and D".
+    pub(super) fn begins_a_form(&self, said: &str) -> bool {
+        let said = said.trim_end();
+        self.begun_by(said.chars(), said.chars().count())
+    }
+
+    /// Whether the `len` chars of `said` begin a longer form.
+    fn begun_by(&self, said: impl Iterator<Item = char> + Clone, len: usize) -> bool {
+        let Some(first) = said.clone().next() else {
             return false;
         };
-        let first = first.to_lowercase().next().unwrap_or(*first);
+        let first = first.to_lowercase().next().unwrap_or(first);
         let begins = |form: &[char]| {
-            form.len() > said.len()
-                && form[said.len()].is_whitespace()
+            form.len() > len
+                && form[len].is_whitespace()
                 && form
                     .iter()
-                    .zip(said)
+                    .zip(said.clone())
                     .all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
         };
-        boundary(chars, position)
-            && self
-                .forms
-                .get(&first)
-                .is_some_and(|forms| forms.iter().any(|(form, _)| begins(form)))
+        self.forms
+            .get(&first)
+            .is_some_and(|forms| forms.iter().any(|(form, _)| begins(form)))
     }
 
     /// Claims the forms in `between`, the text from one claim to the next,

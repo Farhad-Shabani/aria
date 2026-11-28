@@ -23,19 +23,20 @@ const _: () = {
 
 /// Claims each run of capitals said one by one that spells a listed
 /// acronym, built in or in the dictionary: "T L D R" → `TLDR`. The run
-/// must be whole, so "T L D R S" stays words, and a mark inside it ends
-/// it, as in "T. L D R".
+/// must be whole, so "T L D R S" stays words, and so does a run that goes
+/// on from a letter typed before it. A mark or a line break ends a run,
+/// as in "T. L D R".
 ///
 /// Two or more letters the text ends on are deferred while they start an
 /// acronym, since more letters may still change them, as "T L D" or
 /// "H T T P" may. A lone letter is typed, so "so do I" doesn't wait.
 pub(super) fn claim(text: &str, vocabulary: &Vocabulary, claimed: &mut Claimed<'_>) {
-    // Most text holds no lone capital. Moving its words out and back would
-    // slow every dictation.
-    let unclaimed_capital = |word: &Word<'_>| {
-        word.claim.is_none() && Marks::around_capital(&text[word.span.clone()]).is_some()
+    // Most text holds no two letters in a row. Moving its words out and
+    // back would slow every dictation.
+    let opens_a_run = |pair: &[Word<'_>]| {
+        pair[0].claim.is_none() && pair[1].claim.is_none() && touch(text, &pair[0], &pair[1])
     };
-    if !claimed.words().iter().any(unclaimed_capital) {
+    if !claimed.words().windows(2).any(opens_a_run) {
         return;
     }
     let mut words = claimed.take_words().into_iter();
@@ -44,14 +45,34 @@ pub(super) fn claim(text: &str, vocabulary: &Vocabulary, claimed: &mut Claimed<'
             claimed.extend(words.next());
             continue;
         };
+        let (inside, after) = words.as_slice().split_at(run.word_count);
+        let touched_before = claimed
+            .words()
+            .last()
+            .is_some_and(|before| touch(text, before, &inside[0]));
+        let touched_after = after
+            .first()
+            .is_some_and(|next| touch(text, &inside[inside.len() - 1], next));
         let letters = run.letters(text);
-        let ends_text = run.word_count == words.len() && run.marks.trail.is_empty();
+        let whole = !touched_before && !touched_after;
+        let ends_text = after.is_empty() && run.marks.trail.is_empty();
         let starts_one =
             || acronyms(vocabulary).any(|acronym| begins_with(acronym, letters.clone()));
-        if ends_text && run.word_count > 1 && starts_one() {
+        if whole && ends_text && run.word_count > 1 && starts_one() {
             claimed.defer_at(run.span.start);
         }
-        if acronyms(vocabulary).any(|acronym| acronym.chars().eq(letters.clone())) {
+        let joins =
+            whole && acronyms(vocabulary).any(|acronym| acronym.chars().eq(letters.clone()));
+        // A spoken form outranks the letters, so one the text ends partway
+        // through holds them too: "T L D R and" may go on as "R and D".
+        if joins
+            && inside[1..]
+                .iter()
+                .any(|word| vocabulary.begins_a_form(&text[word.span.start..]))
+        {
+            claimed.defer_at(run.span.start);
+        }
+        if joins {
             claimed.push(Word::claimed(run.span.clone(), Cow::Owned(run.typed(text))));
             words.nth(run.word_count - 1);
         } else {
@@ -113,31 +134,44 @@ impl Run<'_> {
     }
 }
 
-/// The run `words` start with. Only its first letter may open on a mark,
-/// and only its last close on one.
+/// The run `words` start with: the letters that touch, unclaimed.
 fn leading_run<'t>(text: &'t str, words: &[Word<'_>]) -> Option<Run<'t>> {
-    let mut run: Option<Run<'t>> = None;
-    for word in words.iter().take_while(|word| word.claim.is_none()) {
+    let first = words.first().filter(|word| word.claim.is_none())?;
+    let mut run = Run {
+        word_count: 1,
+        span: first.span.clone(),
+        marks: Marks::around_capital(&text[first.span.clone()])?,
+    };
+    for (before, word) in words.iter().zip(&words[1..]) {
+        if word.claim.is_some() || !touch(text, before, word) {
+            break;
+        }
         let Some(marks) = Marks::around_capital(&text[word.span.clone()]) else {
             break;
-        };
-        let run = match &mut run {
-            None => run.insert(Run {
-                word_count: 0,
-                span: word.span.clone(),
-                marks,
-            }),
-            Some(_) if !marks.lead.is_empty() => break,
-            Some(run) => run,
         };
         run.word_count += 1;
         run.span.end = word.span.end;
         run.marks.trail = marks.trail;
-        if !marks.trail.is_empty() {
-            break;
-        }
     }
-    run
+    Some(run)
+}
+
+/// Whether `after` spells on from `before`: both are one capital letter,
+/// as typed, with no mark or line break between them.
+fn touch(text: &str, before: &Word<'_>, after: &Word<'_>) -> bool {
+    Marks::around_capital(before.typed(text)).is_some_and(|marks| marks.trail.is_empty())
+        && Marks::around_capital(after.typed(text)).is_some_and(|marks| marks.lead.is_empty())
+        && !text[before.span.end..after.span.start].contains('\n')
+}
+
+/// Whether `word`, said alone, is a letter spelled rather than a word, as
+/// "T" is but "I" is not.
+pub(super) fn is_spelled_letter(word: &str) -> bool {
+    let mut letters = word.chars();
+    letters
+        .next()
+        .is_some_and(|letter| letter.is_uppercase() && !is_spelled_by_one_letter_words(word))
+        && letters.next().is_none()
 }
 
 /// The marks around a letter, as `(` and `,` around `(T,`.
@@ -165,8 +199,9 @@ impl<'t> Marks<'t> {
 mod tests {
     use rstest::rstest;
 
-    use super::super::Writing;
     use super::super::corrector::tests::{listing, streamed};
+    use super::super::vocabulary::PersonalRules;
+    use super::super::{Vocabulary, Writing};
 
     fn corrected(heard: &str, listed: &[&str]) -> String {
         listing(listed)
@@ -196,6 +231,7 @@ mod tests {
     #[case::small_letters("t l d r", &[])]
     #[case::a_dictionary_word_in_small_letters("g c p", &["GCP"])]
     #[case::a_plain_word("F A R", &[])]
+    #[case::a_line_break_inside("section T L\nD R next", &[])]
     fn other_letters_stay_words(#[case] heard: &str, #[case] listed: &[&str]) {
         assert_eq!(corrected(heard, listed), heard);
     }
@@ -204,8 +240,22 @@ mod tests {
     #[case::finished_in_the_next_segment(&["say T L", "D R now"], "say TLDR now")]
     #[case::grown_by_the_next_segment(&["open H T T P", "S now"], "open HTTPS now")]
     #[case::made_longer_by_the_next_segment(&["say T L D R", "S now"], "say T L D R S now")]
+    #[case::a_run_started_in_the_typed_text(&["say X G", "C P U now"], "say X G C P U now")]
+    #[case::a_lone_letter_typed_before(&["say X", "C P U now"], "say X C P U now")]
     fn letters_split_across_segments_type_as_one_run(#[case] pieces: &[&str], #[case] typed: &str) {
         let pieces: Vec<_> = pieces.iter().map(|piece| (*piece, None)).collect();
         assert_eq!(streamed(&pieces, &listing(&[]), Writing::Commands), typed);
+    }
+
+    #[test]
+    fn a_spoken_form_the_next_segment_finishes_keeps_its_letters() {
+        let rules = PersonalRules::new(vec!["TLD".into()], vec![("r and d".into(), "R&D".into())]);
+        let vocabulary = Vocabulary::compile(&[], rules).unwrap();
+        let pieces = [("say T L D R and", None), ("D team", None)];
+
+        assert_eq!(
+            streamed(&pieces, &vocabulary, Writing::Commands),
+            "say TLD R&D team"
+        );
     }
 }
