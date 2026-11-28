@@ -361,13 +361,25 @@ impl Vocabulary {
         self.personal.defer_waiting_forms(text, claimed);
     }
 
-    /// Whether `said`, the words a text ends on, begin a longer spoken form,
-    /// as "R and" begins "R and D".
-    pub(super) fn begins_a_form(&self, said: &str) -> bool {
-        self.personal.begins_a_form(said)
+    /// Whether `said`, the words a text ends on, stop partway through a
+    /// spoken form, as "R and" does in "R and D".
+    pub(super) fn ends_inside_a_form(&self, said: &str) -> bool {
+        self.personal.ends_inside_a_form(said)
     }
 
-    /// The dictionary's words written in capitals alone, as `GCP`.
+    /// The spelling the dictionary gives `letters` said one by one, as
+    /// `tldr` for "T L D R".
+    pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
+        self.personal.listed_spelling(letters)
+    }
+
+    /// Whether the dictionary lists `words` as written, in any case, as
+    /// "T L D R" or "t l d r".
+    pub(super) fn lists_as_written(&self, words: &str) -> bool {
+        self.personal.lists_as_written(words)
+    }
+
+    /// The dictionary's words written as an acronym, as `GCP` or `GcP`.
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
         self.personal.acronyms()
     }

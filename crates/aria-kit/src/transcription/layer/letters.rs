@@ -3,11 +3,15 @@ use std::ops::Range;
 
 use super::Vocabulary;
 use super::claim::{Claimed, Word};
+use super::letter_words::{is_capital, is_spelled_by_one_letter_words};
 
-const ACRONYMS: [&str; 32] = [
-    "TLDR", "FAQ", "FYI", "ASAP", "ETA", "DIY", "RSVP", "CEO", "CTO", "CFO", "HR", "PDF", "URL",
-    "API", "CPU", "GPU", "USB", "HTML", "CSS", "SQL", "AWS", "LLM", "UI", "UX", "IDE", "CLI",
-    "SDK", "DNS", "VPN", "SSH", "HTTP", "HTTPS",
+const ACRONYMS: [&str; 77] = [
+    "AFAIK", "API", "ASAP", "ASR", "AWS", "BBQ", "BRB", "CDN", "CEO", "CFO", "CI", "CLI", "CMS",
+    "CPU", "CSS", "CSV", "CTO", "DB", "DIY", "DJ", "DM", "DNS", "EOD", "ETA", "EU", "FAQ", "FYI",
+    "GDPR", "GPU", "GUI", "HD", "HQ", "HR", "HTML", "HTTP", "HTTPS", "IDE", "JK", "JS", "JWT",
+    "LLM", "LMAO", "MD", "MRI", "OCR", "OKR", "OMG", "OMW", "PC", "PDF", "POV", "PTO", "QR", "ROI",
+    "RSVP", "SDK", "SEO", "SMH", "SQL", "SSD", "SSH", "SSL", "SUV", "SVG", "TBD", "TCP", "TDD",
+    "TLDR", "TTS", "TV", "UI", "URL", "USB", "UX", "VC", "VP", "VPN",
 ];
 
 // Capitals said one by one also pick options: "pick A B or C". So only
@@ -61,19 +65,34 @@ pub(super) fn claim(text: &str, vocabulary: &Vocabulary, claimed: &mut Claimed<'
         if whole && ends_text && run.word_count > 1 && starts_one() {
             claimed.defer_at(run.span.start);
         }
-        let joins =
-            whole && acronyms(vocabulary).any(|acronym| acronym.chars().eq(letters.clone()));
+        let said = run.said(text);
+        // Two letters may be a letter, then a word that starts the words
+        // after it: "option C I think". A longer run spells on, as in
+        // "the C E O said", and a mark ends the letters.
+        let ends_on_a_word = run.word_count == 2
+            && !after.is_empty()
+            && run.marks.trail.is_empty()
+            && said
+                .char_indices()
+                .next_back()
+                .is_some_and(|(at, _)| is_spelled_by_one_letter_words(&said[at..]));
+        // Letters the dictionary lists as said stay as said.
+        let joins = whole
+            && !ends_on_a_word
+            && !vocabulary.lists_as_written(said)
+            && acronyms(vocabulary).any(|acronym| capitals(acronym).eq(letters.clone()));
         // A spoken form outranks the letters, so one the text ends partway
         // through holds them too: "T L D R and" may go on as "R and D".
         if joins
             && inside[1..]
                 .iter()
-                .any(|word| vocabulary.begins_a_form(&text[word.span.start..]))
+                .any(|word| vocabulary.ends_inside_a_form(&text[word.span.start..]))
         {
             claimed.defer_at(run.span.start);
         }
         if joins {
-            claimed.push(Word::claimed(run.span.clone(), Cow::Owned(run.typed(text))));
+            let typed = run.typed(text, vocabulary);
+            claimed.push(Word::claimed(run.span.clone(), Cow::Owned(typed)));
             words.nth(run.word_count - 1);
         } else {
             claimed.extend(words.by_ref().take(run.word_count));
@@ -81,8 +100,20 @@ pub(super) fn claim(text: &str, vocabulary: &Vocabulary, claimed: &mut Claimed<'
     }
 }
 
-/// The acronyms that join: the built-in ones, then the dictionary's words
-/// in capitals.
+/// Whether `text` ends on two letters said one by one, the second also a
+/// word, which the next words may take: "C I" may go on as "C I think".
+pub(super) fn ends_on_a_letter_word(text: &str) -> bool {
+    let is_letter =
+        |word: &str| Marks::around_capital(word).is_some_and(|marks| marks.trail.is_empty());
+    let mut words = text.split_whitespace().rev();
+    words
+        .next()
+        .is_some_and(|last| is_capital(last) && is_spelled_by_one_letter_words(last))
+        && words.next().is_some_and(is_letter)
+        && !words.next().is_some_and(is_letter)
+}
+
+/// The acronyms that join: the built-in ones, then the dictionary's.
 fn acronyms(vocabulary: &Vocabulary) -> impl Iterator<Item = &str> {
     let dictionary = vocabulary
         .acronyms()
@@ -90,21 +121,14 @@ fn acronyms(vocabulary: &Vocabulary) -> impl Iterator<Item = &str> {
     ACRONYMS.into_iter().chain(dictionary)
 }
 
-fn begins_with(acronym: &str, mut letters: impl Iterator<Item = char>) -> bool {
-    let mut rest = acronym.chars();
-    letters.all(|letter| rest.next() == Some(letter))
+/// The letters `acronym` is said with: "G C P" for `GcP`.
+fn capitals(acronym: &str) -> impl Iterator<Item = char> + '_ {
+    acronym.chars().flat_map(char::to_uppercase)
 }
 
-const fn is_spelled_by_one_letter_words(acronym: &str) -> bool {
-    let bytes = acronym.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if !matches!(bytes[index], b'A' | b'I' | b'O') {
-            return false;
-        }
-        index += 1;
-    }
-    true
+fn begins_with(acronym: &str, mut letters: impl Iterator<Item = char>) -> bool {
+    let mut rest = capitals(acronym);
+    letters.all(|letter| rest.next() == Some(letter))
 }
 
 /// A run of words that are each one capital letter, as "T L D R".
@@ -116,6 +140,11 @@ struct Run<'t> {
 }
 
 impl Run<'_> {
+    /// The run's words without its marks: "T L D R" in `(T L D R).`.
+    fn said<'s>(&self, text: &'s str) -> &'s str {
+        &text[self.span.start + self.marks.lead.len()..self.span.end - self.marks.trail.len()]
+    }
+
     fn letters<'s>(&self, text: &'s str) -> impl Iterator<Item = char> + Clone + 's {
         // A run's only letters or digits are its capitals.
         text[self.span.clone()]
@@ -123,12 +152,16 @@ impl Run<'_> {
             .filter(|c| c.is_alphanumeric())
     }
 
-    /// The run as one word inside its marks: `(T L D R).` → `(TLDR).`.
-    fn typed(&self, text: &str) -> String {
+    /// The run as one word inside its marks, spelled as the dictionary
+    /// lists it: `(T L D R).` → `(TLDR).`, or `(tldr).` with `tldr` listed.
+    fn typed(&self, text: &str, vocabulary: &Vocabulary) -> String {
         let Marks { lead, trail } = self.marks;
         let mut typed = String::with_capacity(lead.len() + self.word_count + trail.len());
         typed.push_str(lead);
         typed.extend(self.letters(text));
+        if let Some(listed) = vocabulary.listed_spelling(&typed[lead.len()..]) {
+            typed.replace_range(lead.len().., listed);
+        }
         typed.push_str(trail);
         typed
     }
@@ -164,16 +197,6 @@ fn touch(text: &str, before: &Word<'_>, after: &Word<'_>) -> bool {
         && !text[before.span.end..after.span.start].contains('\n')
 }
 
-/// Whether `word`, said alone, is a letter spelled rather than a word, as
-/// "T" is but "I" is not.
-pub(super) fn is_spelled_letter(word: &str) -> bool {
-    let mut letters = word.chars();
-    letters
-        .next()
-        .is_some_and(|letter| letter.is_uppercase() && !is_spelled_by_one_letter_words(word))
-        && letters.next().is_none()
-}
-
 /// The marks around a letter, as `(` and `,` around `(T,`.
 #[derive(Clone, Copy)]
 struct Marks<'t> {
@@ -201,7 +224,7 @@ mod tests {
 
     use super::super::corrector::tests::{listing, streamed};
     use super::super::vocabulary::PersonalRules;
-    use super::super::{Vocabulary, Writing};
+    use super::super::{SegmentCorrector, Vocabulary, Writing};
 
     fn corrected(heard: &str, listed: &[&str]) -> String {
         listing(listed)
@@ -214,6 +237,11 @@ mod tests {
     #[case::before_a_sentence_end("T L D R.", &[], "TLDR.")]
     #[case::inside_marks("(F A Q)", &[], "(FAQ)")]
     #[case::a_dictionary_word("deploy to G C P now", &["GCP"], "deploy to GCP now")]
+    #[case::in_its_dictionary_capitals("say T L D R now", &["TlDr"], "say TlDr now")]
+    #[case::a_dictionary_word_listed_without_capitals("say T L D R now", &["tldr"], "say tldr now")]
+    #[case::a_dictionary_word_in_mixed_capitals("deploy to G C P now", &["GcP"], "deploy to GcP now")]
+    #[case::a_letter_word_before_a_sentence_end("use A P I. Call me.", &[], "use API. Call me.")]
+    #[case::ending_on_a_letter_word_before_words("talk to the C E O today", &[], "talk to the CEO today")]
     fn letters_that_spell_an_acronym_join(
         #[case] heard: &str,
         #[case] listed: &[&str],
@@ -224,13 +252,19 @@ mod tests {
 
     #[rstest]
     #[case::one_letter_words("plan A I guess", &["AI"])]
+    #[case::one_letter_words_in_mixed_capitals("plan A I guess", &["aI"])]
     #[case::options("pick A B or C", &[])]
     #[case::a_longer_run("T L D R S", &[])]
     #[case::a_dictionary_word_inside_a_longer_run("say G C P U now", &["GCP"])]
     #[case::a_mark_inside("T. L D R", &[])]
     #[case::small_letters("t l d r", &[])]
     #[case::a_dictionary_word_in_small_letters("g c p", &["GCP"])]
+    #[case::listed_as_said("say T L D R now", &["T L D R"])]
+    #[case::listed_as_said_in_small_letters("say T L D R now", &["t l d r"])]
+    #[case::listed_as_said_beside_its_joined_form("say T L D R now", &["T L D R", "tldr"])]
     #[case::a_plain_word("F A R", &[])]
+    #[case::a_pronoun_after_a_letter("option C I think", &[])]
+    #[case::a_dictionary_word_in_camel_case("say B I G Q U E R Y now", &["BigQuery"])]
     #[case::a_line_break_inside("section T L\nD R next", &[])]
     fn other_letters_stay_words(#[case] heard: &str, #[case] listed: &[&str]) {
         assert_eq!(corrected(heard, listed), heard);
@@ -256,6 +290,32 @@ mod tests {
         assert_eq!(
             streamed(&pieces, &vocabulary, Writing::Commands),
             "say TLD R&D team"
+        );
+    }
+
+    #[test]
+    fn letters_ending_on_a_word_wait_through_a_pause() {
+        let vocabulary = listing(&[]);
+        let mut corrector = SegmentCorrector::new(&vocabulary).with_writing(Writing::Commands);
+        let _ = corrector.push("option C I", None);
+        assert!(corrector.release_paused().is_none());
+        let _ = corrector.push("think", None);
+
+        assert_eq!(corrector.finish().text, "option C I think");
+    }
+
+    #[test]
+    fn a_longer_run_ending_on_a_letter_word_types_after_a_pause() {
+        let vocabulary = listing(&[]);
+        let mut corrector = SegmentCorrector::new(&vocabulary).with_writing(Writing::Commands);
+        let _ = corrector.push("send it to the C E O", None);
+
+        assert_eq!(
+            corrector
+                .release_paused()
+                .map(|typed| typed.text)
+                .as_deref(),
+            Some("CEO")
         );
     }
 }

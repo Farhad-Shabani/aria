@@ -1,6 +1,6 @@
 use super::super::Caret;
 use super::super::sentences::{ends_sentence, goes_on, without_closing_mark};
-use super::{Vocabulary, Writing, symbols};
+use super::{Vocabulary, Writing, letters, symbols};
 
 /// More held words than this are typed rather than held, which bounds the
 /// delay.
@@ -8,8 +8,9 @@ const MAX_HELD_WORDS: usize = 8;
 
 /// Holds a segment's last words while the next segment may still change
 /// them: a spoken symbol it may join, a number it may go on, a name it may
-/// complete, a fragment it may merge into a listed word, or a quoted
-/// assignment its closing quote may complete.
+/// complete, a fragment it may merge into a listed word, a quoted
+/// assignment its closing quote may complete, or letters that may still
+/// spell an acronym.
 ///
 /// Streaming can split "user underscore id", "twenty one" or "aria hyphen
 /// kit" across segments. Correct what [`hold`](Self::hold) releases with
@@ -94,14 +95,15 @@ impl DeferredWords {
     }
 
     /// Releases the held words after a pause, unless they end on a named
-    /// slash or backslash. Those wait for the next word, as "dot dot forward
-    /// slash" waits to type `../src`.
+    /// slash or backslash, or on a letter that is also a word. Those wait
+    /// for the next word, as "dot dot forward slash" waits to type `../src`
+    /// and "C I" waits to see if "think" follows.
     #[must_use = "held words are owed to the transcript"]
     pub(super) fn release_paused(&mut self) -> Option<Unheld> {
-        let waits = self
-            .held
-            .as_ref()
-            .is_some_and(|held| symbols::ends_on_named_slash(without_closing_mark(&held.words)));
+        let waits = self.held.as_ref().is_some_and(|held| {
+            let words = without_closing_mark(&held.words);
+            symbols::ends_on_named_slash(words) || letters::ends_on_a_letter_word(words)
+        });
         if waits {
             return None;
         }

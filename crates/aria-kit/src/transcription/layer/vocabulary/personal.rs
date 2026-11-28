@@ -7,7 +7,7 @@ use crate::cancel::CancelToken;
 use super::super::claim::{Claimed, Place, Word};
 use super::super::number_words::{is_up_to_twenty, word_for};
 use super::super::symbol_words::leading_name;
-use super::fuzzy::{AfterCut, apply_fuzzy, capitals, waiting_from};
+use super::fuzzy::{AfterCut, apply_fuzzy, capitals, listed_spelling, waiting_from};
 use super::{MatchError, is_word};
 
 /// What stored rules may cost in memory.
@@ -21,7 +21,7 @@ pub struct PersonalRules {
     terms: Vec<String>,
     known: Vec<Vec<char>>,
     forms: Forms,
-    /// Where `terms` holds a word written in capitals alone, as `GCP`.
+    /// Where `terms` holds a word written as an acronym, as `GCP` or `GcP`.
     acronyms: Vec<usize>,
 }
 
@@ -345,13 +345,37 @@ impl PersonalRules {
         Ok(forms)
     }
 
-    /// Defers the words of a spoken form that more speech may still change:
-    /// a form the cut would split, or one the text ends inside.
-    /// The terms written in capitals alone, as `GCP`.
+    /// The spelling the dictionary gives `letters` said one by one, as
+    /// `tldr` for "T L D R".
+    pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
+        listed_spelling(letters, &self.terms, &self.known)
+    }
+
+    /// Whether the dictionary lists `words` as written, in any case, as
+    /// "T L D R" or "t l d r".
+    pub(super) fn lists_as_written(&self, words: &str) -> bool {
+        self.terms.iter().any(|term| {
+            let mut listed = term.split_whitespace();
+            let mut said = words.split_whitespace();
+            loop {
+                match (listed.next(), said.next()) {
+                    (None, None) => return true,
+                    (Some(listed), Some(said)) if listed.eq_ignore_ascii_case(said) => {}
+                    _ => return false,
+                }
+            }
+        })
+    }
+
+    /// The terms written as an acronym: letters alone, with a capital past
+    /// the first and no two small letters in a row, as `GCP`, `GcP` or
+    /// `iOS` but not `GitHub`.
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
         self.acronyms.iter().map(|&term| self.terms[term].as_str())
     }
 
+    /// Defers the words of a spoken form that more speech may still change:
+    /// a form the cut would split, or one the text ends inside.
     pub(super) fn defer_waiting_forms(&self, text: &str, claimed: &mut Claimed<'_>) {
         self.defer_a_last_word(text, claimed);
         if self.forms.is_empty() {
@@ -438,9 +462,9 @@ impl PersonalRules {
         boundary(chars, position) && self.begun_by(said.iter().copied(), said.len())
     }
 
-    /// Whether `said`, the words a text ends on, begin a longer form, as
-    /// "R and" begins "R and D".
-    pub(super) fn begins_a_form(&self, said: &str) -> bool {
+    /// Whether `said`, the words a text ends on, stop partway through a
+    /// spoken form, as "R and" does in "R and D".
+    pub(super) fn ends_inside_a_form(&self, said: &str) -> bool {
         let said = said.trim_end();
         self.begun_by(said.chars(), said.chars().count())
     }
@@ -942,12 +966,18 @@ fn as_listed(listed: &HashMap<String, Vec<&str>>, correct: String) -> String {
 }
 
 fn acronyms(terms: &[String]) -> Vec<usize> {
-    let in_capitals =
-        |term: &str| term.chars().nth(1).is_some() && term.chars().all(char::is_uppercase);
+    let is_acronym = |term: &str| {
+        term.chars().all(char::is_alphabetic)
+            && term.chars().skip(1).any(char::is_uppercase)
+            && !term
+                .chars()
+                .zip(term.chars().skip(1))
+                .any(|(one, next)| one.is_lowercase() && next.is_lowercase())
+    };
     terms
         .iter()
         .enumerate()
-        .filter_map(|(index, term)| in_capitals(term).then_some(index))
+        .filter_map(|(index, term)| is_acronym(term).then_some(index))
         .collect()
 }
 
@@ -1321,6 +1351,12 @@ mod tests {
             let two = PersonalRules::new(strings(&listed), vec![]);
             assert_eq!(two.apply("call Lumenforg now").0, "call Lumenforg now");
         }
+    }
+
+    #[test]
+    fn a_word_listed_without_capitals_keeps_the_ones_heard() {
+        let rules = PersonalRules::new(strings(&["sql"]), vec![]);
+        assert_eq!(rules.apply("we use SQL here").0, "we use SQL here");
     }
 
     #[test]
