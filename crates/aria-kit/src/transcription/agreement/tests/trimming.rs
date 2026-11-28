@@ -1,0 +1,1254 @@
+use super::*;
+
+fn loud_frames(count: usize) -> Vec<f32> {
+    frames_at(0.5, count)
+}
+
+fn frames_at(level: f32, count: usize) -> Vec<f32> {
+    vec![level; count * TRIM_FRAME_SAMPLES]
+}
+
+/// A word's text, level, and start and end in seconds.
+type Spoken = (&'static str, i16, f32, f32);
+
+fn sample_at(seconds: f32) -> usize {
+    (seconds * CANONICAL_SAMPLE_RATE as f32) as usize
+}
+
+fn seconds_at(sample: usize) -> f32 {
+    sample as f32 / CANONICAL_SAMPLE_RATE as f32
+}
+
+/// `seconds` of silence with each word at its level.
+fn spoken_audio(spoken: &[Spoken], seconds: f32) -> Vec<i16> {
+    let mut audio = vec![0_i16; sample_at(seconds)];
+    for &(_, level, start, end) in spoken {
+        audio[sample_at(start)..sample_at(end)].fill(level);
+    }
+    audio
+}
+
+fn whole_hypothesis(spoken: &[Spoken], window: &[f32]) -> Hypothesis {
+    let (words, timings) = whole_words(spoken, window);
+    Hypothesis::with_words(words.join(" "), timings)
+}
+
+/// A paced run over `seconds` of `spoken`: each decode hears one
+/// stride more.
+fn replay(
+    cadence: Cadence,
+    spoken: &[Spoken],
+    seconds: f32,
+    decode: impl FnMut(&[f32]) -> Hypothesis,
+) -> Run {
+    let audio = spoken_audio(spoken, seconds);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    run(
+        AgreementState::new(cadence),
+        &mut recording,
+        Some(&pace),
+        decode,
+        |_| {},
+    )
+}
+
+fn strides(audio: &[i16]) -> Vec<Vec<i16>> {
+    audio.chunks(STRIDE).map(<[i16]>::to_vec).collect()
+}
+
+fn strides_of(cadence: Cadence, audio: &[i16]) -> Vec<Vec<i16>> {
+    audio
+        .chunks(cadence.stride_samples())
+        .map(<[i16]>::to_vec)
+        .collect()
+}
+
+/// The words whose audio lies whole inside `window`, timed from its
+/// opening.
+fn whole_words(spoken: &[Spoken], window: &[f32]) -> (Vec<&'static str>, Vec<TimedWord>) {
+    let mut words = Vec::new();
+    let mut timings = Vec::new();
+    for &(text, level, start, end) in spoken {
+        let level = f32::from(level) / crate::audio::PCM_SCALE;
+        let Some(opens) = window.iter().position(|&sample| sample == level) else {
+            continue;
+        };
+        let length = window[opens..]
+            .iter()
+            .take_while(|&&sample| sample == level)
+            .count();
+        if length == sample_at(end) - sample_at(start) && opens + length < window.len() {
+            words.push(text);
+            timings.push(TimedWord {
+                start: seconds_at(opens),
+                end: seconds_at(opens + length),
+            });
+        }
+    }
+    (words, timings)
+}
+
+fn timed_word(first_frame: usize, frames: usize) -> Word {
+    let start = (first_frame * TRIM_FRAME_SAMPLES) as u64;
+    Word {
+        text: "word".to_owned(),
+        span: Some(start..start + (frames * TRIM_FRAME_SAMPLES) as u64),
+    }
+}
+
+#[test]
+fn a_pause_no_stride_ends_in_is_cut_and_keeps_the_words_heard_past_it() {
+    // At a 500 ms stride, the decode that confirms "one" already hears
+    // "two", so no settled decode ends inside the pause between them.
+    const SPOKEN: [Spoken; 3] = [
+        ("one", 8_000, 0.2, 0.5),
+        ("two", 7_000, 1.0, 1.2),
+        ("three", 6_000, 1.3, 1.5),
+    ];
+    let cadence = Cadence::from_millis(500, 20_000);
+    let audio = spoken_audio(&SPOKEN, 2.5);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut delivered = Vec::new();
+    let run = run(
+        AgreementState::new(cadence),
+        &mut recording,
+        Some(&pace),
+        |window| whole_hypothesis(&SPOKEN, window),
+        |state| delivered.push((state.decoded_end, state.transcript.len())),
+    );
+
+    // The pause runs from frame 16, past the frame "one" ends in, to
+    // frame 31, where "two" begins. The cut lands at its midpoint.
+    let cut = (16 + 15 / 2) * TRIM_FRAME_SAMPLES;
+    assert_eq!(run.windows, [8_000, 16_000, 24_000, 32_000, 40_000 - cut]);
+    assert_eq!(run.segments, ["one", "two", "three"]);
+    assert!(
+        delivered.contains(&(32_000, 2)),
+        "the decode after the cut confirms the word heard past the pause"
+    );
+}
+
+#[test]
+fn softer_speech_after_a_pause_is_preserved() {
+    let mut batches = vec![loud_batch(); 3];
+    batches.extend(vec![quiet_batch(); 6]);
+    batches.extend(vec![vec![1_500; STRIDE]; 6]);
+    let run = drive(
+        20_000,
+        batches,
+        &[
+            "a", "a b", "a b c", "a b c", "a b c", "a b c", "a b c", "a b c", "a b c", "d", "d e",
+            "d e f", "d e f", "d e f", "d e f",
+        ],
+    );
+
+    assert_eq!(run.transcript(), "a b c d e f");
+    assert_eq!(run.segments.join(" "), run.transcript());
+}
+
+#[test]
+fn a_buffer_after_a_cut_hears_its_lookback_and_reads_the_boundary() {
+    // Alone, the second buffer is a sentence: "Two." With "one"
+    // before it, the model hears the sentence go on. The words
+    // before the cut are not delivered again.
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
+        let (words, timings) = whole_words(&SPOKEN, window);
+        let text = match words.as_slice() {
+            ["one"] => "one.",
+            ["one", "two"] => "one two",
+            ["two"] => "Two.",
+            _ => "",
+        };
+        Hypothesis::with_words(text, timings)
+    });
+
+    // Only a decode that heard "one" too writes "two" that way.
+    assert_eq!(run.segments, ["one.", "two"]);
+    assert_eq!(run.ended_before, [None, Some(false)]);
+}
+
+#[test]
+fn a_buffer_word_the_lookback_decode_times_across_the_cut_goes_out() {
+    // Engines time the first word after a pause early. The decode
+    // that hears "one" again opens "two" where "one" ends, before
+    // the cut. "two" follows the delivered word, so it is new.
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
+        let (words, mut timings) = whole_words(&SPOKEN, window);
+        if words == ["one", "two"] {
+            timings[1].start = timings[0].end;
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.segments, ["one", "two"]);
+}
+
+#[test]
+fn a_delivered_word_the_lookback_decode_rewords_across_the_cut_stays_out() {
+    // The decode that hears "two" writes "one" as "won" and runs
+    // its end on to "two", past the cut. Nothing tells "won" from a
+    // new word but its start, which lies before the cut.
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        if words == ["one", "two"] {
+            words[0] = "won";
+            timings[0].end = timings[1].start;
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.segments, ["one", "two"]);
+}
+
+#[test]
+fn a_word_said_again_after_the_pause_is_new_when_the_decode_drops_the_first() {
+    // The speaker says "yes", pauses, and says "yes please". Once it
+    // hears both, the decode writes one "yes", timed where the
+    // second sounds, past the cut.
+    const SPOKEN: [Spoken; 3] = [
+        ("yes", 8_000, 0.2, 0.5),
+        ("yes", 7_000, 1.5, 1.8),
+        ("please", 6_000, 1.9, 2.3),
+    ];
+    let run = replay(cadence(20_000), &SPOKEN, 3.5, |window| {
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        if words.len() > 1 {
+            words.remove(0);
+            timings.remove(0);
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "yes yes please");
+}
+
+#[test]
+fn a_second_cap_lookback_keeps_its_waiting_word() {
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.10, 0.95), ("two", 7_000, 1.01, 1.08)];
+    let audio = spoken_audio(&SPOKEN, 1.6);
+    let (mut recording, pace) = paced(strides(&audio));
+    let mut cut = None;
+    let run = run(
+        AgreementState::new(cadence(1_000)),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (words, mut timings) = whole_words(&SPOKEN, window);
+            if words == ["one", "two"] && window.len() >= sample_at(1.15) {
+                timings[0] = TimedWord {
+                    start: 0.96,
+                    end: 1.0,
+                };
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |state| {
+            if state.buffer_start > 0 && cut.is_none() {
+                cut = Some((state.buffer_start, state.pause_level));
+            }
+        },
+    );
+    assert_eq!(
+        cut,
+        Some((sample_at(0.95) as u64 - CUT_OVERLAP_SAMPLES, None))
+    );
+    assert_eq!(run.transcript(), "one two");
+}
+
+#[test]
+fn a_recovered_repeat_before_a_waiting_word_goes_out() {
+    const SPOKEN: [Spoken; 3] = [
+        ("yes", 8_000, 0.2, 0.5),
+        ("yes", 7_000, 1.5, 1.68),
+        ("please", 6_000, 1.7, 1.88),
+    ];
+    let cadence = Cadence::from_millis(500, 20_000);
+    let run = replay(cadence, &SPOKEN, 3.5, |window| {
+        let (words, timings) = whole_words(&SPOKEN, window);
+        // The first decode after "please" misses both copies of "yes".
+        // The next one recovers the second, where it was spoken.
+        let first = match words.len() {
+            3 if window.len() == sample_at(2.0) => 2,
+            3 => 1,
+            _ => 0,
+        };
+        Hypothesis::with_words(words[first..].join(" "), timings[first..].to_vec())
+    });
+
+    assert_eq!(run.transcript(), "yes yes please");
+}
+
+#[test]
+fn a_delivered_word_timed_in_the_pause_stays_out_with_no_word_waiting() {
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.55, 0.78), ("two", 7_000, 1.3, 1.64)];
+    let cadence = Cadence::from_millis(500, 20_000);
+    let run = replay(cadence, &SPOKEN, 3.5, |window| {
+        let (words, mut timings) = whole_words(&SPOKEN, window);
+        // "two" was unfinished at the cut. Once it is heard, the
+        // decode times the delivered "one" in the remaining silence.
+        if words == ["one", "two"] {
+            timings[0] = TimedWord {
+                start: 1.1,
+                end: 1.25,
+            };
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "one two");
+}
+
+#[test]
+fn a_delivered_word_the_lookback_decode_times_past_the_cut_stays_out() {
+    // "two" is heard past the pause. The next decode times "one"
+    // in the silence after the cut, before "two".
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.2, 0.5), ("two", 7_000, 1.5, 1.8)];
+    let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
+        let (words, mut timings) = whole_words(&SPOKEN, window);
+        if words == ["one", "two"] && window.len() > sample_at(1.95) {
+            timings[0] = TimedWord {
+                start: 1.2,
+                end: 1.4,
+            };
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "one two");
+}
+
+#[test]
+fn a_reworded_word_timed_just_after_it_sounded_stays_out() {
+    // No pause cuts the buffer. The decode that hears "two" writes
+    // "one" as "won", timed just after "one" sounded.
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.2, 0.5), ("two", 7_000, 0.7, 1.0)];
+    let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        if words == ["one", "two"] {
+            words[0] = "won";
+            timings[0] = TimedWord {
+                start: 0.51,
+                end: 0.65,
+            };
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "one two");
+}
+
+#[test]
+fn a_reworded_word_timed_before_the_cut_stays_out_wherever_it_is_timed() {
+    // The decode that hears "two" writes "one" as "won", and times
+    // it after "one" sounded, still before the cut.
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.2, 0.5), ("two", 7_000, 1.5, 1.8)];
+    let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        if words == ["one", "two"] {
+            words[0] = "won";
+            timings[0] = TimedWord {
+                start: 0.55,
+                end: 0.7,
+            };
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "one two");
+}
+
+#[test]
+fn words_carried_past_the_pause_go_out_when_the_lookback_decode_times_them_early() {
+    // "at most" is heard past the pause before the cut. The decode
+    // after it hears both again, timed before the cut.
+    const SPOKEN: [Spoken; 5] = [
+        ("one", 8_000, 0.1, 0.4),
+        ("at", 7_000, 1.3, 1.5),
+        ("most", 6_000, 1.6, 1.9),
+        ("we", 5_000, 2.4, 2.6),
+        ("know", 4_000, 2.7, 2.95),
+    ];
+    let cadence = Cadence::from_millis(1_000, 20_000);
+    let run = replay(cadence, &SPOKEN, 5.0, |window| {
+        let (words, mut timings) = whole_words(&SPOKEN, window);
+        if words.first() == Some(&"one") && words.len() > 3 {
+            timings[1] = TimedWord {
+                start: 0.45,
+                end: 0.6,
+            };
+            timings[2] = TimedWord {
+                start: 0.6,
+                end: 0.8,
+            };
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "one at most we know");
+}
+
+#[test]
+fn a_carried_word_from_before_the_lookback_need_not_be_heard_again() {
+    // The lookback opens past "a". The decode repeats "b c d", all
+    // it could hear of the carried words, and times "e" from where
+    // "d" ends.
+    const SPOKEN: [Spoken; 6] = [
+        ("a", 8_000, 0.2, 0.5),
+        ("b", 7_000, 1.3, 1.6),
+        ("c", 6_000, 2.4, 2.7),
+        ("d", 5_000, 3.5, 3.8),
+        ("e", 4_000, 5.0, 5.3),
+        ("f", 3_000, 5.4, 5.6),
+    ];
+    let cadence = Cadence::from_millis(500, 20_000);
+    let run = replay(cadence, &SPOKEN, 7.5, |window| {
+        let (words, mut timings) = whole_words(&SPOKEN, window);
+        if let Some(e) = words.iter().position(|word| *word == "e")
+            && e > 0
+        {
+            timings[e].start = timings[e - 1].end;
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "a b c d e f");
+}
+
+#[test]
+fn a_reworded_last_delivered_phrase_does_not_split_at_an_earlier_copy() {
+    // Once "new" is heard, the decode merges the second "that was"
+    // into "that's". The first "that was" reads the same as the
+    // delivered one, and sounds earlier.
+    const SPOKEN: [Spoken; 7] = [
+        ("that", 8_000, 0.0, 0.3),
+        ("was", 7_900, 0.4, 0.7),
+        ("there", 7_800, 0.8, 1.1),
+        ("that", 7_600, 1.5, 1.7),
+        ("was", 7_500, 1.8, 2.1),
+        ("new", 7_400, 3.0, 3.3),
+        ("words", 7_300, 3.4, 3.7),
+    ];
+    let run = replay(cadence(20_000), &SPOKEN, 5.0, |window| {
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        if let Some(that) = words.iter().rposition(|word| *word == "that")
+            && words.contains(&"new")
+        {
+            words[that] = "that's";
+            words.remove(that + 1);
+            timings[that].end = timings.remove(that + 1).end;
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "that was there that was new words");
+}
+
+#[test]
+fn speech_the_model_skipped_after_a_cut_holds_the_words_after_it() {
+    // The cut comes when 140 ms of "missing" has arrived, too little
+    // to count as skipped. The buffer it opens must still notice
+    // the word, or "two" goes out ahead of it.
+    const SPOKEN: [Spoken; 4] = [
+        ("one", 8_000, 0.2, 0.5),
+        ("missing", 7_000, 1.36, 1.9),
+        ("two", 6_000, 2.05, 2.25),
+        ("three", 5_000, 2.35, 2.55),
+    ];
+    let cadence = Cadence::from_millis(500, 20_000);
+    let audio = spoken_audio(&SPOKEN, 5.0);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut heard_to = 0;
+    let mut cut_at = None;
+    let run = run(
+        AgreementState::new(cadence),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            heard_to += cadence.stride_samples();
+            let (mut words, mut timings) = whole_words(&SPOKEN, window);
+            if heard_to < sample_at(3.5)
+                && let Some(skipped) = words.iter().position(|word| *word == "missing")
+            {
+                words.remove(skipped);
+                timings.remove(skipped);
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |state| {
+            if state.buffer_start > 0 {
+                cut_at.get_or_insert(state.decoded_end);
+            }
+        },
+    );
+
+    assert_eq!(cut_at, Some(sample_at(1.5) as u64));
+    assert_eq!(run.transcript(), "one missing two three");
+}
+
+#[test]
+fn a_word_waiting_from_before_the_buffer_keeps_its_audio() {
+    // The lookback decode times "two" where "one" ends, before the
+    // cut. The next decode is untimed, and capture ends with no
+    // more audio, so "two" goes out as the timed decode heard it.
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    let mut batches = strides(&spoken_audio(&SPOKEN, 2.1));
+    batches.push(Vec::new());
+    let (mut recording, pace) = paced(batches);
+    let mut state = AgreementState::new(cadence(20_000));
+    let mut heard_two = false;
+    let mut untimed = false;
+    let mut released_to = 0;
+    let mut segments = Vec::new();
+    while let Some(step) = state
+        .next_with(&mut recording, &CancelToken::never(), true, |window| {
+            let (words, mut timings) = whole_words(&SPOKEN, window);
+            if words == ["one", "two"] {
+                if std::mem::replace(&mut heard_two, true) {
+                    untimed = true;
+                    return Ok(Hypothesis::new("one two"));
+                }
+                timings[1].start = timings[0].end;
+            }
+            pace.advance();
+            Ok(Hypothesis::with_words(words.join(" "), timings))
+        })
+        .unwrap()
+    {
+        if let Some(TranscriptUpdate::Finalized(segment)) = step.update {
+            let span = segment.span().expect("both words are timed");
+            assert!(
+                released_to <= span.start,
+                "segment {span:?} opens in audio released through {released_to}"
+            );
+            segments.push(segment.into_text());
+        }
+        // A reader may release audio after every update.
+        released_to = state.retained_from();
+        if std::mem::take(&mut untimed) {
+            pace.advance();
+        }
+    }
+
+    assert_eq!(segments, ["one", "two"]);
+}
+
+#[test]
+fn a_later_copy_of_the_last_delivered_word_is_not_taken_for_it() {
+    // The delivered "now" is timed on into the pause. The lookback
+    // decode times the later "now" back into it, and writes "go" as
+    // "leave". The delivered words still line up with the opening,
+    // one reworded.
+    const SPOKEN: [Spoken; 9] = [
+        ("we", 8_000, 0.1, 0.3),
+        ("should", 7_900, 0.4, 0.7),
+        ("go", 7_800, 0.8, 1.0),
+        ("now", 7_700, 1.2, 1.4),
+        ("yes", 7_600, 3.1, 3.3),
+        ("I", 7_500, 3.35, 3.45),
+        ("think", 7_400, 3.5, 3.7),
+        ("now", 7_300, 3.8, 4.0),
+        ("works", 7_200, 4.1, 4.4),
+    ];
+    let cadence = Cadence::from_millis(1_000, 20_000);
+    let run = replay(cadence, &SPOKEN, 6.0, |window| {
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        if words == ["we", "should", "go", "now"] {
+            timings[3].end += 0.8;
+        }
+        if words.first() == Some(&"we") && words.len() > 7 {
+            words[2] = "leave";
+            timings[7].start = 2.1;
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "we should go now yes I think now works");
+}
+
+#[test]
+fn the_first_of_two_copies_of_a_delivered_word_is_the_delivered_one() {
+    // Only "now" has gone out, timed on into the pause. The decode
+    // after the cut times the later "now" back into it. Both copies
+    // read as the delivered word, and "yes I think" lies between.
+    const SPOKEN: [Spoken; 6] = [
+        ("now", 7_700, 0.2, 0.4),
+        ("yes", 7_600, 2.1, 2.3),
+        ("I", 7_500, 2.35, 2.45),
+        ("think", 7_400, 2.5, 2.7),
+        ("now", 7_300, 2.8, 3.0),
+        ("works", 7_200, 3.1, 3.4),
+    ];
+    let cadence = Cadence::from_millis(1_000, 20_000);
+    let run = replay(cadence, &SPOKEN, 5.0, |window| {
+        let (words, mut timings) = whole_words(&SPOKEN, window);
+        if words == ["now"] {
+            timings[0].end += 0.8;
+        }
+        if words.first() == Some(&"now") && words.len() > 4 {
+            timings[4].start = 1.1;
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "now yes I think now works");
+}
+
+#[test]
+fn a_run_that_opens_past_the_delivered_end_is_new_speech() {
+    // The speaker says "one two" again after the pause. The decode
+    // after the cut rewords the delivered copy, so the new copy is
+    // the only one that reads as the delivered words.
+    const SPOKEN: [Spoken; 5] = [
+        ("one", 8_000, 0.1, 0.4),
+        ("two", 7_000, 0.5, 0.8),
+        ("one", 6_000, 2.1, 2.4),
+        ("two", 5_000, 2.5, 2.8),
+        ("three", 4_000, 2.9, 3.2),
+    ];
+    let cadence = Cadence::from_millis(1_000, 20_000);
+    let run = replay(cadence, &SPOKEN, 5.0, |window| {
+        let (mut words, timings) = whole_words(&SPOKEN, window);
+        if words.len() > 2 {
+            words[0] = "won";
+            words[1] = "too";
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "one two one two three");
+}
+
+#[test]
+fn a_pause_inside_the_last_delivered_words_timing_is_not_cut() {
+    // "two" is timed from where "one" ends, across the silence
+    // before its sound, to the frame its sound begins in. A cut in
+    // that silence leaves the sound in the next buffer, whose
+    // decode hears it as "too".
+    const SPOKEN: [Spoken; 5] = [
+        ("one", 8_000, 0.1, 0.4),
+        ("two", 7_000, 1.155, 1.35),
+        ("three", 6_000, 3.3, 3.5),
+        ("four", 5_000, 3.6, 3.8),
+        ("five", 4_000, 3.9, 4.1),
+    ];
+    let cadence = Cadence::from_millis(1_000, 20_000);
+    let run = replay(cadence, &SPOKEN, 6.0, |window| {
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        if words.contains(&"three") {
+            if let Some(two) = words.iter().position(|word| *word == "two") {
+                words[two] = "too";
+            }
+        } else if words.len() == 2 {
+            timings[1] = TimedWord {
+                start: timings[0].end,
+                end: 1.18,
+            };
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "one two three four five");
+}
+
+#[test]
+fn a_pause_is_cut_when_the_delivered_words_timing_runs_into_the_next_words() {
+    // The engine times the end of "weary" a second late, past the
+    // pause and into "the". The words after it are timed later still.
+    const SPOKEN: [Spoken; 3] = [
+        ("weary", 8_000, 0.2, 0.6),
+        ("the", 7_000, 1.3, 1.5),
+        ("dull", 6_000, 1.55, 1.8),
+    ];
+    let cadence = Cadence::from_millis(500, 20_000);
+    let audio = spoken_audio(&SPOKEN, 3.0);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut cuts = Vec::new();
+    let run = run(
+        AgreementState::new(cadence),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (words, mut timings) = whole_words(&SPOKEN, window);
+            let mut late = 0.0_f32;
+            for (index, timing) in timings.iter_mut().enumerate() {
+                if index == 0 {
+                    timing.end = (timing.end + 1.0).min(seconds_at(window.len()));
+                }
+                timing.start = timing.start.max(late);
+                timing.end = timing.end.max(timing.start);
+                late = timing.end;
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |state| {
+            if cuts.last() != Some(&state.buffer_start) {
+                cuts.push(state.buffer_start);
+            }
+        },
+    );
+
+    // The pause runs from frame 19, past the frame "weary" ends in,
+    // to frame 40, where "the" begins.
+    let pause = ((19 + 21 / 2) * TRIM_FRAME_SAMPLES) as u64;
+    assert_eq!(cuts.first(), Some(&pause));
+    assert_eq!(run.transcript(), "weary the dull");
+}
+
+#[test]
+fn a_pause_is_found_once_a_later_decode_times_the_delivered_word_where_it_sounds() {
+    // The engine first writes "one" late, at its window's edge, with
+    // a stray word after it. It times "one" where it sounds only
+    // once it hears "two".
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.2, 0.5), ("two", 7_000, 1.4, 1.7)];
+    let cadence = cadence(20_000);
+    let audio = spoken_audio(&SPOKEN, 3.0);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut cuts = Vec::new();
+    let run = run(
+        AgreementState::new(cadence),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (words, timings) = whole_words(&SPOKEN, window);
+            let end = seconds_at(window.len());
+            match words.as_slice() {
+                ["one"] if end < 1.2 => Hypothesis::new(""),
+                ["one"] => Hypothesis::with_words(
+                    format!("one stray{}", window.len()),
+                    vec![
+                        TimedWord {
+                            start: end - 0.45,
+                            end: end - 0.15,
+                        },
+                        TimedWord {
+                            start: end - 0.15,
+                            end: end - 0.01,
+                        },
+                    ],
+                ),
+                _ => Hypothesis::with_words(words.join(" "), timings),
+            }
+        },
+        |state| {
+            if cuts.last() != Some(&state.buffer_start) {
+                cuts.push(state.buffer_start);
+            }
+        },
+    );
+
+    // The pause runs from frame 16, past the frame "one" ends in,
+    // to frame 43, where "two" begins.
+    let pause = ((16 + 27 / 2) * TRIM_FRAME_SAMPLES) as u64;
+    assert_eq!(cuts.iter().find(|&&cut| cut > 0), Some(&pause));
+    assert_eq!(run.transcript(), "one two");
+}
+
+/// Which gap between words each pause cut lands in, and the
+/// transcript. Decode `late` runs while two strides arrive.
+fn pauses_cut(spoken: &[Spoken], late: Option<usize>) -> (Vec<usize>, String) {
+    let cadence = Cadence::from_millis(500, 20_000);
+    let audio = spoken_audio(spoken, 9.0);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut step = 0;
+    let mut gaps = Vec::new();
+    let run = run(
+        AgreementState::new(cadence),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            if late == Some(step) {
+                pace.advance();
+            }
+            step += 1;
+            whole_hypothesis(spoken, window)
+        },
+        |state| {
+            let gap = spoken
+                .iter()
+                .take_while(|word| sample_at(word.3) as u64 <= state.buffer_start)
+                .count();
+            if state.buffer_start > 0 && gaps.last() != Some(&gap) {
+                gaps.push(gap);
+            }
+        },
+    );
+    (gaps, run.transcript().to_owned())
+}
+
+#[test]
+fn a_delayed_decode_cuts_the_same_pauses_when_words_go_out_one_at_a_time() {
+    // Each pause runs longer than a cut needs, and the last one
+    // runs to the end of the recording. A late decode may move a
+    // cut within its pause.
+    const SPOKEN: [Spoken; 6] = [
+        ("a", 8_000, 0.2, 0.5),
+        ("b", 7_000, 1.2, 1.5),
+        ("c", 6_000, 2.25, 2.55),
+        ("d", 5_000, 3.3, 3.6),
+        ("e", 4_000, 4.35, 4.65),
+        ("f", 3_000, 5.4, 5.7),
+    ];
+
+    let steady = pauses_cut(&SPOKEN, None);
+    assert_eq!(steady.0, [1, 2, 3, 4, 5, 6]);
+    for late in 0..18 {
+        assert_eq!(
+            pauses_cut(&SPOKEN, Some(late)),
+            steady,
+            "decode {late} late"
+        );
+    }
+}
+
+#[test]
+fn a_delayed_decode_that_delivers_two_words_together_cuts_no_pause_between_them() {
+    // The first decode runs late, so one decode confirms "a" and
+    // "b" together. The pause between them then lies before the
+    // last delivered word, where a cut would replay "b".
+    const SPOKEN: [Spoken; 6] = [
+        ("a", 8_000, 0.3, 0.6),
+        ("b", 7_000, 1.1, 1.3),
+        ("c", 6_000, 2.25, 2.55),
+        ("d", 5_000, 3.3, 3.6),
+        ("e", 4_000, 4.35, 4.65),
+        ("f", 3_000, 5.4, 5.7),
+    ];
+
+    let steady = pauses_cut(&SPOKEN, None);
+    let late = pauses_cut(&SPOKEN, Some(0));
+    assert_eq!(steady.0, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(late.0, [2, 3, 4, 5, 6]);
+    assert_eq!(late.1, steady.1);
+}
+
+#[test]
+fn an_untimed_lookback_decode_makes_the_buffers_decode_alone() {
+    // The decode that opens on the lookback comes back without
+    // timings, so its words can't be split at the cut. Nothing is
+    // lost: the buffer decodes alone from then on.
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
+        let (words, timings) = whole_words(&SPOKEN, window);
+        match words.as_slice() {
+            ["one", "two"] => Hypothesis::new("one two"),
+            ["one"] => Hypothesis::with_words("one.", timings),
+            ["two"] => Hypothesis::with_words("Two.", timings),
+            _ => Hypothesis::new(""),
+        }
+    });
+
+    assert_eq!(run.segments, ["one.", "Two."]);
+    assert_eq!(run.ended_before, [None, None]);
+}
+
+/// Loud speech, a pause, then `after`, with a decode that hears a
+/// word only in the loud speech.
+fn transcript_after_a_pause(pause: i16, after: Vec<Vec<i16>>, max_ms: usize) -> String {
+    let mut batches = vec![loud_batch(); 3];
+    batches.extend(vec![vec![pause; STRIDE]; 8]);
+    batches.extend(after);
+    let (mut recording, pace) = paced(batches);
+    let run = run(
+        AgreementState::new(cadence(max_ms)),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let loud = window.iter().any(|sample| sample.abs() > 0.01);
+            Hypothesis::new(if loud { "one" } else { "thank you" })
+        },
+        |_| {},
+    );
+    run.transcript().to_owned()
+}
+
+/// What a 20 s cadence types of `batches`, with a decode that names
+/// a window's word by its loudest sample.
+fn transcript_by_peak(batches: Vec<Vec<i16>>, word: impl Fn(f32) -> &'static str) -> String {
+    let (mut recording, pace) = paced(batches);
+    let run = run(
+        AgreementState::new(cadence(20_000)),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let peak = window
+                .iter()
+                .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+            Hypothesis::new(word(peak))
+        },
+        |_| {},
+    );
+    run.transcript().to_owned()
+}
+
+#[test]
+fn a_pause_that_outlives_the_cap_is_still_a_pause() {
+    // A pause cut, then nothing but silence past the cap: the cap
+    // cut must not make the next buffer hear the hallucination.
+    let after = vec![faint_batch(); 32];
+    assert_eq!(transcript_after_a_pause(225, after, 2_000), "one");
+}
+
+#[test]
+fn soft_speech_after_louder_speech_and_a_pause_is_heard() {
+    // Speech at -25 dBFS, a faint pause, then speech 16 dB softer:
+    // under TRIM_QUIET_FRACTION of the first, over SILENCE_FLOOR and
+    // over the pause. The decode names what it hears by level.
+    let mut batches = vec![vec![1_900_i16; STRIDE]; 3];
+    batches.extend(vec![faint_batch(); 8]);
+    batches.extend(vec![vec![300_i16; STRIDE]; 3]);
+    batches.extend(vec![faint_batch(); 8]);
+    let transcript = transcript_by_peak(batches, |peak| {
+        if peak > 0.03 {
+            "one"
+        } else if peak > 0.008 {
+            "two"
+        } else {
+            ""
+        }
+    });
+
+    assert_eq!(transcript, "one two");
+}
+
+#[test]
+fn quiet_speech_after_a_quieter_pause_is_heard() {
+    // A distant voice: both spans of speech stay under
+    // SILENCE_FLOOR, and the second rises well over the pause
+    // between them.
+    let mut batches = vec![vec![220_i16; STRIDE]; 3];
+    batches.extend(vec![vec![40_i16; STRIDE]; 8]);
+    batches.extend(vec![vec![150_i16; STRIDE]; 3]);
+    batches.extend(vec![vec![40_i16; STRIDE]; 8]);
+    let transcript = transcript_by_peak(batches, |peak| {
+        if peak > 0.0055 {
+            "one"
+        } else if peak > 0.003 {
+            "two"
+        } else {
+            ""
+        }
+    });
+
+    assert_eq!(transcript, "one two");
+}
+
+#[test]
+fn noise_a_little_over_the_pause_stays_the_pause() {
+    // Room noise that drifts under 6 dB over the pause it follows
+    // still holds no words, so its decode is ignored.
+    let after = vec![vec![70_i16; STRIDE]; 8];
+    assert_eq!(transcript_after_a_pause(40, after, 20_000), "one");
+}
+
+#[test]
+fn faint_sound_after_a_near_silent_pause_stays_the_pause() {
+    // A pause one bit over silence: sound 20 dB over it is still
+    // under any voice.
+    let after = vec![vec![10_i16; STRIDE]; 8];
+    assert_eq!(transcript_after_a_pause(1, after, 20_000), "one");
+}
+
+#[test]
+fn a_click_does_not_break_the_pause() {
+    let mut click = vec![40_i16; STRIDE];
+    click[..TRIM_FRAME_SAMPLES].fill(150);
+    let mut after = vec![click];
+    after.extend(vec![vec![40_i16; STRIDE]; 6]);
+    assert_eq!(transcript_after_a_pause(40, after, 20_000), "one");
+}
+
+#[test]
+fn noise_creeping_up_over_many_caps_stays_the_pause() {
+    // Each second 1.5 to 2 dB louder, until the noise sits 6.5 dB
+    // over the pause it opened in.
+    let after = [45_i16, 55, 65, 85]
+        .into_iter()
+        .flat_map(|level| vec![vec![level; STRIDE]; 10])
+        .collect();
+    assert_eq!(transcript_after_a_pause(40, after, 2_000), "one");
+}
+
+#[test]
+fn the_last_words_fade_does_not_raise_the_pause() {
+    // The fade is quiet beside the loud word, so it opens the pause,
+    // yet it sits over the floor.
+    let mut batches = vec![loud_batch(); 3];
+    batches.push(vec![1_000_i16; STRIDE]);
+    batches.extend(vec![vec![40_i16; STRIDE]; 8]);
+    batches.extend(vec![vec![150_i16; STRIDE]; 3]);
+    batches.extend(vec![vec![40_i16; STRIDE]; 8]);
+    let transcript = transcript_by_peak(batches, |peak| {
+        if peak > 0.1 {
+            "one"
+        } else if peak > 0.003 && peak < 0.006 {
+            "two"
+        } else {
+            ""
+        }
+    });
+
+    assert_eq!(transcript, "one two");
+}
+
+#[test]
+fn skipped_speech_is_a_run_of_speech_frames_no_word_covers() {
+    // Ten words of ten frames, eight frames apart: the margins leave
+    // two uncovered frames in every gap, never a run long enough to
+    // count as skipped speech.
+    let scattered: Vec<Word> = (0..10).map(|word| timed_word(word * 18, 10)).collect();
+    assert_eq!(
+        Loudness::of(&loud_frames(180)).unheard_speech(0, &scattered, 0),
+        None
+    );
+
+    // The same words with a thirty-frame gap after the third one.
+    let skipped: Vec<Word> = (0..10)
+        .map(|word| timed_word(word * 18 + if word >= 3 { 30 } else { 0 }, 10))
+        .collect();
+    let gap_opens = (3 * 18 - 8 + HEARD_MARGIN_FRAMES) * TRIM_FRAME_SAMPLES;
+    assert_eq!(
+        Loudness::of(&loud_frames(210)).unheard_speech(0, &skipped, 0),
+        Some(gap_opens as u64)
+    );
+}
+
+#[test]
+fn steady_room_noise_is_not_skipped_speech() {
+    let mut buffer = frames_at(0.02, 20);
+    buffer.extend(loud_frames(2));
+    buffer.extend(frames_at(0.02, 30));
+    let loudness = Loudness::of(&buffer);
+    assert!(
+        loudness.squares[0] > SILENCE_FLOOR,
+        "the room noise sits over the silence floor"
+    );
+
+    assert_eq!(loudness.unheard_speech(0, &[timed_word(20, 2)], 0), None);
+}
+
+#[test]
+fn soft_speech_the_model_hears_late_survives_the_pause() {
+    // Each soft stride opens on a syllable that breaks the quiet run,
+    // as real speech does, so only the silence after reads as a
+    // pause. The decode hears the soft speech only once the window
+    // grows past where that pause would cut.
+    let mut soft_stride = vec![400_i16; STRIDE];
+    soft_stride[..TRIM_FRAME_SAMPLES].fill(4_000);
+    let mut batches = vec![quiet_batch(); 5];
+    batches.push(loud_batch());
+    batches.extend(vec![soft_stride; 8]);
+    batches.extend(vec![quiet_batch(); 20]);
+    let (mut recording, pace) = paced(batches);
+    let loud = f32::from(loud_batch()[0]) / crate::audio::PCM_SCALE;
+    // The silence after the soft speech is long enough to cut by
+    // stride 19.
+    let hears_soft_speech_from = 22 * STRIDE;
+    let one = TimedWord {
+        start: 0.5,
+        end: 0.6,
+    };
+    let two = TimedWord {
+        start: 0.6,
+        end: 1.4,
+    };
+    let run = run(
+        AgreementState::new(cadence(20_000)),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            if !window.contains(&loud) {
+                Hypothesis::new("")
+            } else if window.len() < hears_soft_speech_from {
+                Hypothesis::with_words("one", vec![one])
+            } else {
+                Hypothesis::with_words("one two", vec![one, two])
+            }
+        },
+        |_| {},
+    );
+
+    assert_eq!(run.transcript(), "one two");
+}
+
+#[test]
+fn a_word_heard_after_soft_background_goes_out_at_once() {
+    // Background 16 dB under "a" sits between the words. "b" must
+    // not wait for the cap.
+    const SPOKEN: [Spoken; 2] = [("a", 8_000, 0.0, 0.4), ("b", 7_000, 2.0, 2.4)];
+    let mut audio = spoken_audio(&SPOKEN, 8.0);
+    audio[sample_at(0.6)..sample_at(1.6)].fill(1_200);
+    let (mut recording, pace) = paced(strides(&audio));
+    let mut b_delivered_at = None;
+    run(
+        AgreementState::new(cadence(20_000)),
+        &mut recording,
+        Some(&pace),
+        |window| whole_hypothesis(&SPOKEN, window),
+        |state| {
+            if state.transcript.len() == 2 && b_delivered_at.is_none() {
+                b_delivered_at = Some(state.decoded_end);
+            }
+        },
+    );
+
+    let b_delivered_at = b_delivered_at.expect("\"b\" is delivered");
+    assert!(
+        b_delivered_at <= sample_at(3.0) as u64,
+        "\"b\" waited until {b_delivered_at}"
+    );
+}
+
+#[test]
+fn a_cap_cut_keeps_a_missed_word_before_skipped_speech() {
+    // The first buffer hears only "a": "b" is too short to count as
+    // skipped speech, "c" long enough. A cut at "c" would throw "b"
+    // away.
+    const SPOKEN: [Spoken; 3] = [
+        ("a", 8_000, 0.0, 0.4),
+        ("b", 6_000, 0.5, 0.8),
+        ("c", 7_000, 0.9, 1.6),
+    ];
+    let audio = spoken_audio(&SPOKEN, 3.0);
+    let (mut recording, pace) = paced(strides(&audio));
+    // Only the first buffer misses the words after "a". The cap
+    // bounds its windows; the windows after the cut open on the
+    // lookback and are longer.
+    let cap = sample_at(2.0);
+    let run = run(
+        AgreementState::new(cadence(2_000)),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (mut words, mut timings) = whole_words(&SPOKEN, window);
+            if window.len() <= cap && words.first() == Some(&"a") {
+                words.truncate(1);
+                timings.truncate(1);
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |_| {},
+    );
+
+    assert_eq!(run.transcript(), "a b c");
+}
+
+#[test]
+fn a_cap_cut_keeps_words_heard_after_skipped_speech_at_its_opening() {
+    // A later buffer opens just before the chatter, too near to cut
+    // before it. "b", heard after the chatter, must still go out at
+    // the cap.
+    const SPOKEN: [Spoken; 2] = [("a", 8_000, 0.0, 0.4), ("b", 7_000, 2.0, 2.4)];
+    let mut audio = spoken_audio(&SPOKEN, 8.0);
+    audio[sample_at(0.6)..sample_at(1.6)].fill(3_000);
+    let (mut recording, pace) = paced(strides(&audio));
+    let run = run(
+        AgreementState::new(cadence(4_000)),
+        &mut recording,
+        Some(&pace),
+        |window| whole_hypothesis(&SPOKEN, window),
+        |_| {},
+    );
+
+    assert_eq!(run.transcript(), "a b");
+}
+
+#[test]
+fn a_pause_opens_after_the_last_delivered_words_sound() {
+    // A word timed from frame 0 into frame 3, whose sound runs on
+    // to frame `loud`, then silence.
+    let after = |loud: usize, quiet: usize| {
+        let mut buffer = loud_frames(loud);
+        buffer.extend(frames_at(0.0, quiet));
+        Loudness::of(&buffer)
+    };
+    let word = 0..4;
+
+    let cut = after(6, 16)
+        .pause_after(word.clone(), 22)
+        .expect("the pause opens inside the word's edge");
+    assert_eq!(cut.at, (6 + 16 / 2) * TRIM_FRAME_SAMPLES);
+    assert!(
+        after(7, 16).pause_after(word.clone(), 23).is_none(),
+        "no word accounts for sound past the edge"
+    );
+    assert!(after(3, 13).pause_after(word.clone(), 16).is_some());
+    assert!(
+        after(3, 13).pause_after(word, 15).is_none(),
+        "the next word arrives before the pause runs long enough"
+    );
+
+    // The word's timing ran on into the silence after it.
+    let late = 0..11;
+    let cut = after(3, 16)
+        .pause_after(late, 19)
+        .expect("a late timed end still finds the pause");
+    assert_eq!(cut.at, (3 + 16 / 2) * TRIM_FRAME_SAMPLES);
+    assert!(
+        after(3, 16).pause_after(0..20, 19).is_some(),
+        "a timing may end past the last whole frame decoded"
+    );
+}
+
+#[test]
+fn speech_before_a_pause_is_the_words_own_past_a_neighbours_last_frames() {
+    // Speech, a pause, then speech again, all inside one word's
+    // timing. Only the length of the first speech tells which side
+    // of the pause the word sounds on.
+    let pause_after = |speech: usize| {
+        let mut buffer = loud_frames(speech);
+        buffer.extend(frames_at(0.0, 16));
+        buffer.extend(loud_frames(8));
+        Loudness::of(&buffer).pause_after(0..speech + 20, speech + 24)
+    };
+
+    assert!(pause_after(HEARD_MARGIN_FRAMES).is_none());
+    let cut = pause_after(HEARD_MARGIN_FRAMES + 1).expect("the word sounds before the pause");
+    assert_eq!(
+        cut.at,
+        (HEARD_MARGIN_FRAMES + 1 + 16 / 2) * TRIM_FRAME_SAMPLES
+    );
+}
+
+#[test]
+fn a_pause_cut_needs_a_real_pause_at_the_tail() {
+    let speech = [0.5_f32; TRIM_FRAME_SAMPLES];
+    let silence = [0.0_f32; TRIM_FRAME_SAMPLES];
+
+    let mut buffer = Vec::new();
+    buffer.extend_from_slice(&speech);
+    buffer.extend_from_slice(&speech);
+    buffer.extend_from_slice(&speech);
+    buffer.extend_from_slice(&silence.repeat(16)[..]);
+
+    let cut = Loudness::of(&buffer)
+        .trailing_pause()
+        .expect("five hundred ms of silence is a pause");
+    assert_eq!(cut.at, (3 + 16 / 2) * TRIM_FRAME_SAMPLES);
+
+    let mut short = Vec::new();
+    short.extend_from_slice(&speech);
+    short.extend_from_slice(&silence.repeat(12)[..]);
+    assert!(
+        Loudness::of(&short).trailing_pause().is_none(),
+        "300 ms is not a pause"
+    );
+
+    // A pause with speech after it is a dip inside a sentence, and
+    // cutting there would re-deliver words the trim forgot.
+    let mut mid = Vec::new();
+    mid.extend_from_slice(&speech);
+    mid.extend_from_slice(&silence.repeat(16)[..]);
+    mid.extend_from_slice(&speech);
+    assert!(
+        Loudness::of(&mid).trailing_pause().is_none(),
+        "a pause that does not reach the tail is not a stop"
+    );
+
+    assert!(
+        Loudness::of(&speech).trailing_pause().is_none(),
+        "constant speech has no pause"
+    );
+}
