@@ -8,11 +8,36 @@ const MIN_TOKEN_LEN: usize = 3;
 /// A word listed without capitals types as heard, and one listed in two
 /// casings has no one spelling to restore.
 pub(super) fn capitals<'a>(listed: &[&'a str]) -> Option<&'a str> {
+    one_spelling(listed).filter(|term| term.chars().any(char::is_uppercase))
+}
+
+/// The spelling the list gives `letters` said one by one, as `tldr` for
+/// "T L D R". Letters said one by one carry no casing of their own, so a
+/// spelling listed without capitals applies too, unlike for a word the
+/// recognizer wrote. An everyday short word gets none, so "I T" types
+/// `IT` even with `iT` listed.
+pub(super) fn listed_spelling<'a>(
+    letters: &str,
+    terms: &'a [String],
+    known: &[Vec<char>],
+) -> Option<&'a str> {
+    let folded = letters.to_lowercase();
+    if EVERYDAY_WORDS.contains(&folded.as_str()) {
+        return None;
+    }
+    let listed = listed(&folded, terms, known, &|_| {
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .unwrap_or_else(|never| match never {});
+    one_spelling(&listed)
+}
+
+/// The spelling every `listed` entry agrees on.
+fn one_spelling<'a>(listed: &[&'a str]) -> Option<&'a str> {
     let [term, others @ ..] = listed else {
         return None;
     };
-    (others.iter().all(|other| other == term) && term.chars().any(char::is_uppercase))
-        .then_some(term)
+    others.iter().all(|other| other == term).then_some(term)
 }
 
 /// A word the user does not have in their list becomes the listed word it

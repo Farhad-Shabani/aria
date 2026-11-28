@@ -1,6 +1,6 @@
 use super::super::Caret;
 use super::super::sentences::{ends_sentence, goes_on, without_closing_mark};
-use super::{Vocabulary, Writing, symbols};
+use super::{Vocabulary, Writing, letters, symbols};
 
 /// More held words than this are typed rather than held, which bounds the
 /// delay.
@@ -8,8 +8,9 @@ const MAX_HELD_WORDS: usize = 8;
 
 /// Holds a segment's last words while the next segment may still change
 /// them: a spoken symbol it may join, a number it may go on, a name it may
-/// complete, a fragment it may merge into a listed word, or a quoted
-/// assignment its closing quote may complete.
+/// complete, a fragment it may merge into a listed word, a quoted
+/// assignment its closing quote may complete, or letters that may still
+/// spell an acronym.
 ///
 /// Streaming can split "user underscore id", "twenty one" or "aria hyphen
 /// kit" across segments. Correct what [`hold`](Self::hold) releases with
@@ -94,14 +95,15 @@ impl DeferredWords {
     }
 
     /// Releases the held words after a pause, unless they end on a named
-    /// slash or backslash. Those wait for the next word, as "dot dot forward
-    /// slash" waits to type `../src`.
+    /// slash or backslash, or on letters the next words may go on from.
+    /// Those wait for the next word, as "dot dot forward slash" waits to
+    /// type `../src` and "C I" waits to see if "think" follows.
     #[must_use = "held words are owed to the transcript"]
-    pub(super) fn release_paused(&mut self) -> Option<Unheld> {
-        let waits = self
-            .held
-            .as_ref()
-            .is_some_and(|held| symbols::ends_on_named_slash(without_closing_mark(&held.words)));
+    pub(super) fn release_paused(&mut self, vocabulary: &Vocabulary) -> Option<Unheld> {
+        let waits = self.held.as_ref().is_some_and(|held| {
+            let words = without_closing_mark(&held.words);
+            symbols::ends_on_named_slash(words) || letters::ends_on_a_letter_word(words, vocabulary)
+        });
         if waits {
             return None;
         }
@@ -311,6 +313,9 @@ mod tests {
     #[case::cents_may_follow("five dollars and", "")]
     #[case::number_word_in_prose("no one", "no ")]
     #[case::number_before_a_word("twenty one apples", "twenty one apples")]
+    #[case::letters_that_begin_an_acronym("say T L D", "say ")]
+    #[case::letters_that_spell_an_acronym("say T L D R", "say ")]
+    #[case::a_lone_capital("so do I", "so do I")]
     fn each_step_says_which_words_it_defers(#[case] heard: &str, #[case] typed: &str) {
         let from = Vocabulary::default().spoken_deferred_from(
             without_closing_mark(heard),
@@ -331,14 +336,14 @@ mod tests {
             Writing::Commands,
         );
         assert_eq!(typed.text, "open src");
-        assert!(words.release_paused().is_none());
+        assert!(words.release_paused(&vocabulary).is_none());
         let next = words.hold("main", None, &vocabulary, Writing::Commands);
         assert_eq!(next.text, "forward slash main");
 
         let mut words = DeferredWords::default();
         let typed = words.hold("version two dot", None, &vocabulary, Writing::Commands);
         assert_eq!(typed.text, "version");
-        let released = words.release_paused().map(|unheld| unheld.text);
+        let released = words.release_paused(&vocabulary).map(|unheld| unheld.text);
         assert_eq!(released.as_deref(), Some("two dot"));
         assert!(!words.is_holding());
     }
@@ -373,7 +378,7 @@ mod tests {
         let mut words = DeferredWords::default();
         let first = words.hold(said, None, &vocabulary, Writing::Commands);
         assert_eq!(first.text, typed);
-        assert!(words.release_paused().is_none());
+        assert!(words.release_paused(&vocabulary).is_none());
         let next = words.hold(after_the_pause, Some(false), &vocabulary, Writing::Commands);
         assert_eq!(next.text, released);
     }

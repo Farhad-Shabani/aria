@@ -2,8 +2,8 @@ use crate::cancel::CancelToken;
 
 use super::super::Attachment;
 use super::claim::{Claimed, Place};
-use super::symbols;
 use super::{Layer, TranscriptionError, Vocabulary, check_cancelled, check_size, numbers};
+use super::{letters, symbols};
 
 /// Joins the words around a spoken symbol, as in "user underscore id" →
 /// `user_id`.
@@ -66,6 +66,8 @@ pub(super) enum Step {
     /// The spoken forms of personal rules. The user's words come first, so
     /// "i eighteen n" types `i18n`, not `i 18 n`.
     Forms,
+    /// Capitals said one by one that spell a listed acronym.
+    Letters,
     /// Spoken numbers, written as digits.
     Numbers,
     /// Spoken symbols, which join their neighbors, claimed or not.
@@ -82,7 +84,7 @@ pub(super) struct JoinContext<'a> {
 }
 
 /// The steps of [`Vocabulary::correct_spoken`], in order.
-const SPOKEN: [Step; 3] = [Step::Forms, Step::Numbers, Step::Symbols];
+const SPOKEN: [Step; 4] = [Step::Forms, Step::Letters, Step::Numbers, Step::Symbols];
 
 // Only the steps before the first join claim when the deferred words are
 // found, so a step that defers as it claims must come before it.
@@ -108,6 +110,7 @@ impl Step {
     ) -> Vec<usize> {
         match self {
             Self::Forms => reading.vocabulary.claim_forms(text, reading.place, claimed),
+            Self::Letters => letters::claim(text, reading.vocabulary, claimed),
             Self::Numbers => numbers::claim(text, claimed),
             Self::Symbols => return symbols::claim(text, reading, claimed),
         }
@@ -118,7 +121,7 @@ impl Step {
     fn defer(self, text: &str, reading: JoinContext<'_>, claimed: &mut Claimed<'_>) {
         match self {
             Self::Forms => reading.vocabulary.defer_waiting_forms(text, claimed),
-            Self::Numbers => {}
+            Self::Letters | Self::Numbers => {}
             Self::Symbols => symbols::defer(text, reading, claimed),
         }
     }
@@ -128,7 +131,7 @@ impl Step {
     const fn defers_as_it_claims(self) -> bool {
         match self {
             Self::Forms | Self::Symbols => false,
-            Self::Numbers => true,
+            Self::Letters | Self::Numbers => true,
         }
     }
 
@@ -136,7 +139,7 @@ impl Step {
     /// still undo.
     const fn joins(self) -> bool {
         match self {
-            Self::Forms | Self::Numbers => false,
+            Self::Forms | Self::Letters | Self::Numbers => false,
             Self::Symbols => true,
         }
     }
@@ -170,7 +173,8 @@ pub(super) enum Preceding<'a> {
 
 impl Vocabulary {
     /// Corrects a dictation's whole `text` in one pass: terms, spoken forms,
-    /// numbers, symbols, then personal rules on what nothing claimed.
+    /// spelled acronyms, numbers, symbols, then personal rules on what
+    /// nothing claimed.
     pub fn correct_spoken(&self, text: &str, writing: Writing) -> Option<Corrected> {
         self.correct_spoken_after(text, Preceding::Start, writing)
     }
@@ -335,6 +339,7 @@ mod tests {
     #[case::listed_capital_after_a_number("at nine fifty five pm", &["PM"], &[], "at 9:55 PM")]
     #[case::listed_capital_inside_a_join("open aria dot toml", &["Aria"], &[], "open aria.toml")]
     #[case::listed_capital_on_a_pair_target("saying arya now", &["Aria"], &[("arya", "aria")], "saying Aria now")]
+    #[case::learned_pair_before_an_acronym("say T L D R now", &[], &[("t l d r", "TL;DR")], "say TL;DR now")]
     fn each_step_keeps_what_an_earlier_one_claimed(
         #[case] heard: &str,
         #[case] terms: &[&str],

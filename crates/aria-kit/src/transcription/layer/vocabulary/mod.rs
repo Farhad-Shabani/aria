@@ -361,6 +361,34 @@ impl Vocabulary {
         self.personal.defer_waiting_forms(text, claimed);
     }
 
+    /// Whether `said`, the words a text ends on, stop partway through a
+    /// spoken form or a name, as "R and" does in "R and D".
+    pub(super) fn ends_inside_a_term(&self, said: &str) -> bool {
+        self.personal.ends_inside_a_form(said) || self.begins_a_name(said)
+    }
+
+    /// Whether `said` begins a longer spelling of a name, as "aria" does
+    /// "aria hyphen kit".
+    fn begins_a_name(&self, said: &str) -> bool {
+        first_word(said)
+            .and_then(|first| self.index.get(first.as_ref()))
+            .is_some_and(|bucket| bucket.begins_a_spelled_form(&normalize(said)))
+    }
+
+    pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
+        self.personal.listed_spelling(letters)
+    }
+
+    /// Whether the dictionary lists `words` as written, in any case, as
+    /// "T L D R" or "t l d r".
+    pub(super) fn lists_as_written(&self, words: &str) -> bool {
+        self.personal.lists_as_written(words)
+    }
+
+    pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
+        self.personal.acronyms()
+    }
+
     // A name matches only within one text, so a text ending on a name's start
     // holds it: "open aria" may go on as "hyphen kit".
     pub(super) fn defer_waiting_names(
@@ -373,11 +401,7 @@ impl Vocabulary {
             return;
         }
         let begins_a_name = |start: usize| {
-            let said = &text[start..];
-            !continues_word(text[..start].chars().rev())
-                && first_word(said)
-                    .and_then(|first| self.index.get(first.as_ref()))
-                    .is_some_and(|bucket| bucket.begins_a_spelled_form(&normalize(said)))
+            !continues_word(text[..start].chars().rev()) && self.begins_a_name(&text[start..])
         };
         let words = claimed.words();
         // A claimed span can hold several words, so count words, not spans.

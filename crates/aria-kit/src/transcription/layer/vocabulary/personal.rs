@@ -7,7 +7,7 @@ use crate::cancel::CancelToken;
 use super::super::claim::{Claimed, Place, Word};
 use super::super::number_words::{is_up_to_twenty, word_for};
 use super::super::symbol_words::leading_name;
-use super::fuzzy::{AfterCut, apply_fuzzy, capitals, waiting_from};
+use super::fuzzy::{AfterCut, apply_fuzzy, capitals, listed_spelling, waiting_from};
 use super::{MatchError, is_word};
 
 /// What stored rules may cost in memory.
@@ -21,6 +21,8 @@ pub struct PersonalRules {
     terms: Vec<String>,
     known: Vec<Vec<char>>,
     forms: Forms,
+    /// Where `terms` holds a word written as an acronym, as `GCP` or `GcP`.
+    acronyms: Vec<usize>,
 }
 
 impl PersonalRules {
@@ -50,6 +52,7 @@ impl PersonalRules {
         let forms = Self::forms(variant_pairs(&terms).chain(learned), Some(cancel))?;
         let rules = Self {
             known: known(&terms),
+            acronyms: acronyms(&terms),
             terms,
             forms,
         };
@@ -63,6 +66,7 @@ impl PersonalRules {
         let forms = Self::forms(pairs.into_iter(), None).expect("unbounded construction");
         Self {
             known: known(&terms),
+            acronyms: acronyms(&terms),
             terms,
             forms,
         }
@@ -108,6 +112,7 @@ impl PersonalRules {
             + self.terms.capacity() * std::mem::size_of::<String>()
             + self.terms.iter().map(String::capacity).sum::<usize>()
             + self.known.capacity() * std::mem::size_of::<Vec<char>>()
+            + self.acronyms.capacity() * std::mem::size_of::<usize>()
             + self.known.iter().map(|s| s.capacity() * 4).sum::<usize>()
             + self.forms.capacity() * (std::mem::size_of::<(char, Vec<(Vec<char>, String)>)>() + 1)
             + self
@@ -340,6 +345,31 @@ impl PersonalRules {
         Ok(forms)
     }
 
+    pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
+        listed_spelling(letters, &self.terms, &self.known)
+    }
+
+    pub(super) fn lists_as_written(&self, words: &str) -> bool {
+        self.terms.iter().any(|term| {
+            let mut listed = term.split_whitespace();
+            let mut said = words.split_whitespace();
+            loop {
+                match (listed.next(), said.next()) {
+                    (None, None) => return true,
+                    (Some(listed), Some(said)) if listed.eq_ignore_ascii_case(said) => {}
+                    _ => return false,
+                }
+            }
+        })
+    }
+
+    /// The terms written as an acronym: letters alone, with a capital past
+    /// the first and no two small letters in a row, as `GCP`, `GcP` or
+    /// `iOS` but not `GitHub`.
+    pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
+        self.acronyms.iter().map(|&term| self.terms[term].as_str())
+    }
+
     /// Defers the words of a spoken form that more speech may still change:
     /// a form the cut would split, or one the text ends inside.
     pub(super) fn defer_waiting_forms(&self, text: &str, claimed: &mut Claimed<'_>) {
@@ -425,23 +455,33 @@ impl PersonalRules {
     /// "db 1".
     fn begins_a_longer_form(&self, chars: &[char], position: usize) -> bool {
         let said = &chars[position..];
-        let Some(first) = said.first() else {
+        boundary(chars, position) && self.begun_by(said.iter().copied(), said.len())
+    }
+
+    /// Whether `said`, the words a text ends on, stop partway through a
+    /// spoken form, as "R and" does in "R and D".
+    pub(super) fn ends_inside_a_form(&self, said: &str) -> bool {
+        let said = said.trim_end();
+        self.begun_by(said.chars(), said.chars().count())
+    }
+
+    /// Whether the `len` chars of `said` begin a longer form.
+    fn begun_by(&self, said: impl Iterator<Item = char> + Clone, len: usize) -> bool {
+        let Some(first) = said.clone().next() else {
             return false;
         };
-        let first = first.to_lowercase().next().unwrap_or(*first);
+        let first = first.to_lowercase().next().unwrap_or(first);
         let begins = |form: &[char]| {
-            form.len() > said.len()
-                && form[said.len()].is_whitespace()
+            form.len() > len
+                && form[len].is_whitespace()
                 && form
                     .iter()
-                    .zip(said)
+                    .zip(said.clone())
                     .all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
         };
-        boundary(chars, position)
-            && self
-                .forms
-                .get(&first)
-                .is_some_and(|forms| forms.iter().any(|(form, _)| begins(form)))
+        self.forms
+            .get(&first)
+            .is_some_and(|forms| forms.iter().any(|(form, _)| begins(form)))
     }
 
     /// Claims the forms in `between`, the text from one claim to the next,
@@ -921,6 +961,22 @@ fn as_listed(listed: &HashMap<String, Vec<&str>>, correct: String) -> String {
         .map_or(correct, str::to_owned)
 }
 
+fn acronyms(terms: &[String]) -> Vec<usize> {
+    let is_acronym = |term: &str| {
+        term.chars().all(char::is_alphabetic)
+            && term.chars().skip(1).any(char::is_uppercase)
+            && !term
+                .chars()
+                .zip(term.chars().skip(1))
+                .any(|(one, next)| one.is_lowercase() && next.is_lowercase())
+    };
+    terms
+        .iter()
+        .enumerate()
+        .filter_map(|(index, term)| is_acronym(term).then_some(index))
+        .collect()
+}
+
 /// Each term lowercased, as the fuzzy pass compares it.
 fn known(terms: &[String]) -> Vec<Vec<char>> {
     terms
@@ -1291,6 +1347,12 @@ mod tests {
             let two = PersonalRules::new(strings(&listed), vec![]);
             assert_eq!(two.apply("call Lumenforg now").0, "call Lumenforg now");
         }
+    }
+
+    #[test]
+    fn a_word_listed_without_capitals_keeps_the_ones_heard() {
+        let rules = PersonalRules::new(strings(&["sql"]), vec![]);
+        assert_eq!(rules.apply("we use SQL here").0, "we use SQL here");
     }
 
     #[test]

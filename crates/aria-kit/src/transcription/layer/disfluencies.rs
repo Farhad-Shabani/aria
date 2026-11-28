@@ -1,5 +1,6 @@
 use crate::cancel::CancelToken;
 
+use super::letter_words::{is_capital, is_spelled_letter};
 use super::symbol_words::leading_name;
 use super::{Layer, TranscriptionError};
 
@@ -12,7 +13,7 @@ pub struct RemoveHesitations;
 
 impl Layer for RemoveHesitations {
     fn apply(&self, text: &mut String, _cancel: &CancelToken) -> Result<(), TranscriptionError> {
-        remove_words(text, DroppedCapital::Carry, |_, word| {
+        remove_words(text, DroppedCapital::Carry, |_, word, _| {
             FILLERS.contains(&squeezed(&word.core()).as_str())
         });
         Ok(())
@@ -31,10 +32,19 @@ pub struct RemoveRepeats;
 
 impl Layer for RemoveRepeats {
     fn apply(&self, text: &mut String, _cancel: &CancelToken) -> Result<(), TranscriptionError> {
-        remove_words(text, DroppedCapital::Discard, |previous, word| {
+        remove_words(text, DroppedCapital::Discard, |kept, word, next| {
+            let previous = kept.last();
             let core = word.core();
             is_spoken(&core)
                 && !names_a_run_twice(&core)
+                && !is_spelled_letter(word.spoken())
+                // A letter that is also a word stays beside spelled letters:
+                // "O O P", "A S C I I".
+                && !(is_capital(word.spoken())
+                    && [kept.iter().nth_back(1), next]
+                        .into_iter()
+                        .flatten()
+                        .any(|beside| is_spelled_letter(beside.spoken())))
                 && previous.is_some_and(|previous| {
                     !previous.ends_with_punctuation() && previous.core() == core
                 })
@@ -59,14 +69,15 @@ enum DroppedCapital {
 fn remove_words(
     text: &mut String,
     capital: DroppedCapital,
-    should_drop: impl Fn(Option<&Word>, &Word) -> bool,
+    should_drop: impl Fn(&[Word], &Word, Option<&Word>) -> bool,
 ) {
     let mut kept: Vec<Word> = Vec::new();
     let mut opening = String::new();
     let mut capitalize_next = false;
     let mut dropped = false;
-    for mut word in words(text) {
-        if !should_drop(kept.last(), &word) {
+    let mut words = words(text).into_iter().peekable();
+    while let Some(mut word) = words.next() {
+        if !should_drop(&kept, &word, words.peek()) {
             if capitalize_next {
                 word.capitalize();
                 capitalize_next = false;
@@ -77,7 +88,7 @@ fn remove_words(
             continue;
         }
         dropped = true;
-        let spoken = word.text.trim_matches(|c: char| c.is_ascii_punctuation());
+        let spoken = word.spoken();
         capitalize_next |=
             capital == DroppedCapital::Carry && spoken.starts_with(char::is_uppercase);
         let start = word.text.len()
@@ -125,6 +136,10 @@ struct Word {
 }
 
 impl Word {
+    fn spoken(&self) -> &str {
+        self.text.trim_matches(|c: char| c.is_ascii_punctuation())
+    }
+
     fn core(&self) -> String {
         self.text
             .trim_matches(|c: char| c.is_ascii_punctuation())
@@ -259,6 +274,24 @@ mod tests {
             applied(RemoveHesitations, "report.\num, by friday"),
             "report.\nby friday"
         );
+    }
+
+    #[test]
+    fn a_letter_spelled_twice_stays() {
+        for input in [
+            "H T T P S",
+            "S S H now",
+            "A P P I",
+            "B B",
+            "O O P",
+            "A A P I",
+        ] {
+            assert_eq!(applied(RemoveRepeats, input), input, "{input:?}");
+        }
+        assert_eq!(applied(RemoveRepeats, "I I think"), "I think");
+        assert_eq!(applied(RemoveRepeats, "I I I think"), "I think");
+        assert_eq!(applied(RemoveRepeats, "use A S C I I."), "use A S C I I.");
+        assert_eq!(applied(RemoveRepeats, "plan A I I think"), "plan A I think");
     }
 
     #[test]
