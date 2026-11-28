@@ -9,7 +9,7 @@ use aria_kit::speaker::Embedder;
 use aria_kit::voice_activity::{SileroVad, VoiceActivityDetector};
 use aria_speaker::wespeaker::WeSpeaker;
 
-const FRAME: usize = 512;
+const FRAME: usize = <SileroVad as VoiceActivityDetector>::FRAME_SAMPLES;
 
 /// The segment's samples that a gate at `threshold` calls speech.
 fn gated(gate: &mut SileroVad, segment: &[i16], threshold: f32) -> Vec<f32> {

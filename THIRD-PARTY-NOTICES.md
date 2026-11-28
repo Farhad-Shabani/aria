@@ -6,10 +6,12 @@ file has its full notice here. Cargo dependency licenses aren't listed.
 
 ## livekit-wakeword
 
-`crates/aria-wake/tests/fixtures/negative.wav` is a verbatim copy of a test
+`crates/aria-wake/tests/fixtures/negative.wav` and
+`crates/aria-kit/tests/fixtures/speech.wav` are verbatim copies of a test
 fixture from livekit-wakeword by LiveKit, Inc., under the Apache License 2.0.
 [`crates/aria-wake/THIRD-PARTY-NOTICES.md`](crates/aria-wake/THIRD-PARTY-NOTICES.md)
-holds its notice.
+and [`crates/aria-kit/THIRD-PARTY-NOTICES.md`](crates/aria-kit/THIRD-PARTY-NOTICES.md)
+hold its notice.
 
 Source: <https://github.com/livekit/livekit-wakeword>
 
@@ -64,3 +66,12 @@ SOFTWARE.
 modified extract of SCOWL 2020.12.07 by Kevin Atkinson.
 [`crates/aria-kit/THIRD-PARTY-NOTICES.md`](crates/aria-kit/THIRD-PARTY-NOTICES.md)
 records how it is built, its source, and its license.
+
+## Silero VAD
+
+`crates/aria-kit/src/voice_activity/silero/silero_vad.onnx` is a verbatim copy
+of the Silero VAD v6.2 model by the Silero Team, under the MIT License.
+[`crates/aria-kit/THIRD-PARTY-NOTICES.md`](crates/aria-kit/THIRD-PARTY-NOTICES.md)
+holds its notice.
+
+Source: <https://github.com/snakers4/silero-vad>

@@ -71,8 +71,8 @@ rubato            = "4"
 anyhow            = "1"
 clap              = { version = "4", features = [ "derive" ] }
 getrandom         = "0.3"
-# Pinned to what parakeet-rs and silero already resolve to. A second version
-# would link a second copy of the native ONNX Runtime.
+# One version for every crate that uses it. A second version would link a
+# second copy of the native ONNX Runtime.
 ort          = "=2.0.0-rc.13"
 libc         = "0.2"
 rustix       = "1"

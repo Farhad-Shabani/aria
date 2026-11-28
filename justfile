@@ -287,11 +287,19 @@ notices:
     full_text() { printf '\n### %s\n\n```text\n' "$1"; cat "$2"; printf '```\n'; }
     # Retitles a crate's notices file as a section of this list.
     copied() { printf '\n'; sed "1s/.*/### $1/" "$2"; }
+    # Retitles one `## SECTION` of a crate's notices file, for a crate whose
+    # file also covers what the binary doesn't embed, such as test fixtures.
+    section() {
+        printf '\n### %s\n' "$1"
+        awk -v title="## $2" '$0 == title { on = 1; next } /^## / { on = 0 } !on { next }
+            $0 == "" { blanks++; next } { for (; blanks; blanks--) print ""; print }' "$3"
+    }
     {
         # Must follow native.md, whose last section is Bundled data.
         cat licenses/native.md
         copied "OpenAI Whisper mel filter bank, in aria-stt" crates/aria-stt/THIRD-PARTY-NOTICES.md
-        copied "SCOWL word list, in aria-kit" crates/aria-kit/THIRD-PARTY-NOTICES.md
+        section "SCOWL word list, in aria-kit" "SCOWL word list" crates/aria-kit/THIRD-PARTY-NOTICES.md
+        section "Silero VAD model, in aria-kit" "Silero VAD model" crates/aria-kit/THIRD-PARTY-NOTICES.md
         printf '\n## Full license texts\n'
         full_text "ONNX Runtime third-party notices" licenses/vendor/onnxruntime-notices.txt
     } >> "$out"

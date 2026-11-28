@@ -329,7 +329,7 @@ dependencies = [
  "rubato",
  "serde",
  "serde_json",
- "silero",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -4024,17 +4024,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "silero"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a9db3d4b7c487951ca0795371654810742e15cf63398bdf10ae1fdd18893900"
-dependencies = [
- "ort",
- "thiserror 2.0.21",
- "zuoer",
-]
-
-[[package]]
 name = "simd_cesu8"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5563,13 +5552,4 @@ checksum = "23ef5ed7d628cdf0af82f93dfe03330a8e37383bf7422a1d3d6eb72326680be5"
 dependencies = [
  "futures-core",
  "futures-io",
-]
-
-[[package]]
-name = "zuoer"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef54fa3518bd5f6029ae718df4a14f890e67c36b12d7d37a738660cea18f06fc"
-dependencies = [
- "thiserror 2.0.21",
 ]

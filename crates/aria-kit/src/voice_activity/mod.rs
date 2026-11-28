@@ -6,7 +6,7 @@ use aria_primitives::Cause;
 mod endpointer;
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 mod map;
-#[cfg(feature = "silero")]
+#[cfg(all(feature = "silero", not(target_family = "wasm")))]
 mod silero;
 
 pub use endpointer::{Boundary, Endpointer};
@@ -14,7 +14,7 @@ pub use endpointer::{Boundary, Endpointer};
 pub(crate) use map::Progress;
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 pub use map::{SpeechDetector, SpeechMap};
-#[cfg(feature = "silero")]
+#[cfg(all(feature = "silero", not(target_family = "wasm")))]
 pub use silero::{SileroVad, Speech};
 
 pub const SPEECH_THRESHOLD: f32 = 0.5;
