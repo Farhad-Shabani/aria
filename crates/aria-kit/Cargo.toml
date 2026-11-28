@@ -52,3 +52,7 @@ cidre = { workspace = true, features = [ "core_audio", "dispatch", "macos_14_2" 
 rstest     = { version = "0.28", default-features = false }
 serde_json = { workspace = true }
 tempfile   = { workspace = true }
+
+[[test]]
+name              = "silero"
+required-features = [ "silero" ]

@@ -1,5 +1,7 @@
 # Third-party notices
 
+## SCOWL word list
+
 `src/transcription/layer/vocabulary/english.fst` is a modified extract of
 SCOWL 2020.12.07 by Kevin Atkinson. It keeps the lowercase ASCII words
 from the `english-words`, `american-words` and
@@ -261,3 +263,11 @@ and Australian word list.  It is under the following copyright:
   OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
   SUCH DAMAGE.
 ```
+
+## livekit-wakeword test fixture
+
+`tests/fixtures/speech.wav` is a verbatim copy of
+`tests/fixtures/negative.wav` from livekit-wakeword by LiveKit, Inc., under the
+Apache License 2.0 (`LICENSE-APACHE` in this crate).
+
+Source: <https://github.com/livekit/livekit-wakeword>

@@ -6,10 +6,12 @@ file has its full notice here. Cargo dependency licenses aren't listed.
 
 ## livekit-wakeword
 
-`crates/aria-wake/tests/fixtures/negative.wav` is a verbatim copy of a test
+`crates/aria-wake/tests/fixtures/negative.wav` and
+`crates/aria-kit/tests/fixtures/speech.wav` are verbatim copies of a test
 fixture from livekit-wakeword by LiveKit, Inc., under the Apache License 2.0.
 [`crates/aria-wake/THIRD-PARTY-NOTICES.md`](crates/aria-wake/THIRD-PARTY-NOTICES.md)
-holds its notice.
+and [`crates/aria-kit/THIRD-PARTY-NOTICES.md`](crates/aria-kit/THIRD-PARTY-NOTICES.md)
+hold its notice.
 
 Source: <https://github.com/livekit/livekit-wakeword>
 
