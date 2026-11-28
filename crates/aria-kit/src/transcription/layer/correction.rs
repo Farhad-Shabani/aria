@@ -66,7 +66,7 @@ pub(super) enum Step {
     /// The spoken forms of personal rules. The user's words come first, so
     /// "i eighteen n" types `i18n`, not `i 18 n`.
     Forms,
-    /// Capitals said one by one that spell an acronym.
+    /// Capitals said one by one that spell a listed acronym.
     Letters,
     /// Spoken numbers, written as digits.
     Numbers,
@@ -110,7 +110,7 @@ impl Step {
     ) -> Vec<usize> {
         match self {
             Self::Forms => reading.vocabulary.claim_forms(text, reading.place, claimed),
-            Self::Letters => letters::claim(text, claimed),
+            Self::Letters => letters::claim(text, reading.vocabulary, claimed),
             Self::Numbers => numbers::claim(text, claimed),
             Self::Symbols => return symbols::claim(text, reading, claimed),
         }
@@ -173,7 +173,8 @@ pub(super) enum Preceding<'a> {
 
 impl Vocabulary {
     /// Corrects a dictation's whole `text` in one pass: terms, spoken forms,
-    /// numbers, symbols, then personal rules on what nothing claimed.
+    /// spelled acronyms, numbers, symbols, then personal rules on what
+    /// nothing claimed.
     pub fn correct_spoken(&self, text: &str, writing: Writing) -> Option<Corrected> {
         self.correct_spoken_after(text, Preceding::Start, writing)
     }
@@ -339,7 +340,6 @@ mod tests {
     #[case::listed_capital_inside_a_join("open aria dot toml", &["Aria"], &[], "open aria.toml")]
     #[case::listed_capital_on_a_pair_target("saying arya now", &["Aria"], &[("arya", "aria")], "saying Aria now")]
     #[case::learned_pair_before_an_acronym("say T L D R now", &[], &[("t l d r", "TL;DR")], "say TL;DR now")]
-    #[case::term_in_capitals_said_letter_by_letter("deploy to G C P now", &["GCP"], &[], "deploy to GCP now")]
     fn each_step_keeps_what_an_earlier_one_claimed(
         #[case] heard: &str,
         #[case] terms: &[&str],

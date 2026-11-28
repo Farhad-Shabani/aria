@@ -342,6 +342,14 @@ impl PersonalRules {
 
     /// Defers the words of a spoken form that more speech may still change:
     /// a form the cut would split, or one the text ends inside.
+    /// The terms written in capitals alone, as `GCP`.
+    pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
+        self.terms
+            .iter()
+            .map(String::as_str)
+            .filter(|term| term.chars().nth(1).is_some() && term.chars().all(char::is_uppercase))
+    }
+
     pub(super) fn defer_waiting_forms(&self, text: &str, claimed: &mut Claimed<'_>) {
         self.defer_a_last_word(text, claimed);
         if self.forms.is_empty() {
@@ -754,23 +762,9 @@ fn respell(chars: &[char], replacements: &[(Range<usize>, &[char])]) -> Option<S
 }
 
 /// How a recognizer renders a compact term: digits as words, a hyphen as
-/// a break, a short letter run spelled out, a term in capitals said letter
-/// by letter. Only those expand; "to-do" as "to do" would rewrite everyday
-/// speech.
+/// a break, a short letter run spelled out. Only a term with a digit
+/// expands; "to-do" as "to do" would rewrite everyday speech.
 fn expand_term_variants(term: &str) -> Vec<String> {
-    let ok = |variant: &str| {
-        !variant.is_empty()
-            && !variant.eq_ignore_ascii_case(term)
-            && !variant.split_whitespace().all(|token| {
-                let token = token.to_lowercase();
-                COMMON_TOKENS.contains(&token.as_str())
-                    || is_up_to_twenty(&token)
-                    || token.chars().all(char::is_numeric)
-            })
-    };
-    if term.chars().nth(1).is_some() && term.chars().all(char::is_uppercase) {
-        return Some(spaced(term)).filter(|variant| ok(variant)).into_iter().collect();
-    }
     let segments = segments(term);
     if segments.len() <= 1
         || segments.len() > MAX_SEGMENTS
@@ -798,6 +792,16 @@ fn expand_term_variants(term: &str) -> Vec<String> {
             }
         })
         .collect();
+    let ok = |variant: &str| {
+        !variant.is_empty()
+            && !variant.eq_ignore_ascii_case(term)
+            && !variant.split_whitespace().all(|token| {
+                let token = token.to_lowercase();
+                COMMON_TOKENS.contains(&token.as_str())
+                    || is_up_to_twenty(&token)
+                    || token.chars().all(char::is_numeric)
+            })
+    };
 
     // The likeliest rendering first, so the cap never drops it.
     let mut ordered = Vec::new();
@@ -1051,15 +1055,6 @@ mod tests {
     }
 
     /// Values from Python's difflib, which the thresholds were tuned on.
-    #[rstest::rstest]
-    #[case::capitals("GCP", &["G C P"])]
-    #[case::capitals_that_spell_common_words("AI", &[])]
-    #[case::one_capital("X", &[])]
-    #[case::capitals_and_small_letters("PostgreSQL", &[])]
-    fn a_term_in_capitals_is_said_letter_by_letter(#[case] term: &str, #[case] expected: &[&str]) {
-        assert_eq!(expand_term_variants(term), strings(expected));
-    }
-
     #[test]
     fn variants_match_the_python_generator() {
         let cases: [(&str, &[&str]); 7] = [

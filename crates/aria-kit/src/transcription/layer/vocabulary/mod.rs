@@ -361,6 +361,10 @@ impl Vocabulary {
         self.personal.defer_waiting_forms(text, claimed);
     }
 
+    pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
+        self.personal.acronyms()
+    }
+
     // A name matches only within one text, so a text ending on a name's start
     // holds it: "open aria" may go on as "hyphen kit".
     pub(super) fn defer_waiting_names(

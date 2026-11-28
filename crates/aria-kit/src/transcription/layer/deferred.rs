@@ -312,7 +312,8 @@ mod tests {
     #[case::number_word_in_prose("no one", "no ")]
     #[case::number_before_a_word("twenty one apples", "twenty one apples")]
     #[case::letters_that_begin_an_acronym("say T L D", "say ")]
-    #[case::letters_that_spell_an_acronym("say T L D R", "say T L D R")]
+    #[case::letters_that_spell_an_acronym("say T L D R", "say ")]
+    #[case::a_lone_capital("so do I", "so do I")]
     fn each_step_says_which_words_it_defers(#[case] heard: &str, #[case] typed: &str) {
         let from = Vocabulary::default().spoken_deferred_from(
             without_closing_mark(heard),
