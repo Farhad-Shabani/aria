@@ -1200,9 +1200,9 @@ impl Opening {
             said, spellings, ..
         } = &line;
         let (rows, columns) = (expected.len(), decode.len());
-        let heard_next = spoken_texts(next);
-        let after = unlike_next(heard_next.len(), columns, |row, at| {
-            heard_next[row] != said[at]
+        let next_spoken = spoken_texts(next);
+        let after = unlike_next(next_spoken.len(), columns, |row, at| {
+            next_spoken[row] != said[at]
         });
         let fragments = clipped
             .then(|| ClippedEnd::find(&line, next))
@@ -1345,6 +1345,7 @@ impl<'a> LineUp<'a> {
 /// The opening decode words that say the end of a clipped first expected
 /// word, as "E F" for the end of `PDF`, and the run after them that says
 /// every later expected word again.
+#[derive(Clone, Copy)]
 struct ClippedEnd {
     fragments: usize,
     /// Where the run after them ends.
@@ -1378,14 +1379,11 @@ impl ClippedEnd {
             .collect();
         // Runs from several starts may say the same words, as "forward
         // slash" and "slash" both say `slash`. The earliest says the most.
-        let first = fits.first()?;
+        let &first = fits.first()?;
         let fit = fits
             .iter()
             .all(|fit| fit.end == first.end)
-            .then_some(Self {
-                fragments: first.fragments,
-                end: first.end,
-            })?;
+            .then_some(first)?;
         (!fit.costs_waiting(line, waiting)).then_some(fit)
     }
 
@@ -1400,8 +1398,8 @@ impl ClippedEnd {
         for row in 1..rows {
             for column in start..columns {
                 if reach[row][column] {
-                    for (row, column) in Self::steps(line, row, column) {
-                        reach[row][column] = true;
+                    for (to_row, to_column) in Self::steps(line, row, column) {
+                        reach[to_row][to_column] = true;
                     }
                 }
             }
@@ -1420,7 +1418,7 @@ impl ClippedEnd {
         if !line.was[row].is_empty()
             && !line.said[column].is_empty()
             && line.spellings.same[row][column]
-            && was.overlaps(said)
+            && was.overlaps_past_drift(said)
         {
             steps.push((row + 1, column + 1));
         }
@@ -1432,7 +1430,7 @@ impl ClippedEnd {
             if count == end - column
                 && line.decode[column..end]
                     .iter()
-                    .all(|said| was.overlaps(said))
+                    .all(|said| was.overlaps_past_drift(said))
             {
                 steps.push((row + 1, end));
             }
@@ -1445,7 +1443,7 @@ impl ClippedEnd {
             if count == through - row
                 && line.expected[row..through]
                     .iter()
-                    .all(|was| was.overlaps(said))
+                    .all(|was| was.overlaps_past_drift(said))
             {
                 steps.push((through, column + 1));
             }
@@ -1457,9 +1455,9 @@ impl ClippedEnd {
     /// the run's end than from its end. `1` and "one" count as one word
     /// here, as they do for delivered words.
     fn costs_waiting(&self, line: &LineUp<'_>, waiting: &[Word]) -> bool {
-        let heard = spoken_texts(waiting);
-        let same = Spellings::of(waiting, &heard, line.decode, &line.said).same;
-        let unlike = unlike_next(heard.len(), line.decode.len(), |row, at| !same[row][at]);
+        let spoken = spoken_texts(waiting);
+        let same = Spellings::of(waiting, &spoken, line.decode, &line.said).same;
+        let unlike = unlike_next(spoken.len(), line.decode.len(), |row, at| !same[row][at]);
         unlike[..self.end]
             .iter()
             .any(|&before| before < unlike[self.end])
@@ -1610,7 +1608,7 @@ impl Word {
     const DRIFT: u64 = (HEARD_MARGIN_FRAMES * TRIM_FRAME_SAMPLES) as u64;
 
     /// Whether the two share more audio than their edges drift.
-    fn overlaps(&self, other: &Self) -> bool {
+    fn overlaps_past_drift(&self, other: &Self) -> bool {
         self.span
             .as_ref()
             .zip(other.span.as_ref())
@@ -2400,8 +2398,8 @@ mod tests {
             ]
             .map(|word| spoken_at(&[word]).remove(0));
 
-            assert!(!pdf.overlaps(&f) && !pdf.lies_apart_from(&f));
-            assert!(!pdf.overlaps(&brushing) && !pdf.overlaps(&instant));
+            assert!(!pdf.overlaps_past_drift(&f) && !pdf.lies_apart_from(&f));
+            assert!(!pdf.overlaps_past_drift(&brushing) && !pdf.overlaps_past_drift(&instant));
             assert!(pdf.lies_apart_from(&later));
         }
 
