@@ -299,6 +299,7 @@ notices:
         cat licenses/native.md
         copied "OpenAI Whisper mel filter bank, in aria-stt" crates/aria-stt/THIRD-PARTY-NOTICES.md
         section "SCOWL word list, in aria-kit" "SCOWL word list" crates/aria-kit/THIRD-PARTY-NOTICES.md
+        section "Silero VAD model, in aria-kit" "Silero VAD model" crates/aria-kit/THIRD-PARTY-NOTICES.md
         printf '\n## Full license texts\n'
         full_text "ONNX Runtime third-party notices" licenses/vendor/onnxruntime-notices.txt
     } >> "$out"

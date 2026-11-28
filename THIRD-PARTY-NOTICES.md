@@ -66,3 +66,12 @@ SOFTWARE.
 modified extract of SCOWL 2020.12.07 by Kevin Atkinson.
 [`crates/aria-kit/THIRD-PARTY-NOTICES.md`](crates/aria-kit/THIRD-PARTY-NOTICES.md)
 records how it is built, its source, and its license.
+
+## Silero VAD
+
+`crates/aria-kit/src/voice_activity/silero/silero_vad.onnx` is a verbatim copy
+of the Silero VAD v6.2 model by the Silero Team, under the MIT License.
+[`crates/aria-kit/THIRD-PARTY-NOTICES.md`](crates/aria-kit/THIRD-PARTY-NOTICES.md)
+holds its notice.
+
+Source: <https://github.com/snakers4/silero-vad>

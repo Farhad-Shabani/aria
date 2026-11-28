@@ -264,6 +264,39 @@ and Australian word list.  It is under the following copyright:
   SUCH DAMAGE.
 ```
 
+## Silero VAD model
+
+`src/voice_activity/silero/silero_vad.onnx` is a verbatim copy of
+`src/silero_vad/data/silero_vad.onnx` from Silero VAD v6.2 by the Silero Team,
+under the MIT License. `aria-kit` embeds it in any native binary built with
+the `silero` feature.
+
+Source: <https://github.com/snakers4/silero-vad/tree/v6.2>
+
+```text
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## livekit-wakeword test fixture
 
 `tests/fixtures/speech.wav` is a verbatim copy of

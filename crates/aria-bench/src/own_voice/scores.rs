@@ -18,7 +18,7 @@ use aria_bench_speaker::{
 use aria_harness::artifact::{Provenance, fingerprint, write_json};
 use aria_kit::audio::canonical_samples;
 use aria_kit::speaker::{Embedder, EnrollmentError};
-use aria_kit::voice_activity::{SileroVad, VoiceActivityDetector};
+use aria_kit::voice_activity::SileroVad;
 use serde::Serialize;
 
 use super::{Archive, OwnVoiceError, enroll, length};
@@ -152,7 +152,6 @@ fn windows(
             break;
         }
         let mut audio = archive.read(id)?;
-        vad.reset();
         let regions = vad.speech_regions(&audio).map_err(BenchError::SpeechGate)?;
         let Some(first) = regions.first() else {
             continue;
