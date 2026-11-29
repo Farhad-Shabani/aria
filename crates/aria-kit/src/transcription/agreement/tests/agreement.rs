@@ -167,20 +167,17 @@ fn a_waiting_word_merged_into_a_delivered_one_goes_out_as_the_decode_marks_it(
 }
 
 #[test]
-fn letters_spell_a_delivered_word_a_lookback_heard_in_capitals() {
+fn letters_heard_in_a_lookback_spell_a_delivered_word_in_mixed_case() {
     let mut agreement = Agreement::default();
     confirmed(
         &mut agreement,
         spoken_at(&[("about", 12.39, 12.71), ("Gcp?", 13.03, 13.83)]),
     );
-    let mut agreement = agreement.next_buffer(225_792, 192_000);
+    let agreement = agreement.next_buffer(225_792, 192_000);
     let window = Some(LookbackWindow {
         from: 192_000,
         pause_end: None,
     });
-    let capitals = spoken_at(&[("about", 12.39, 12.71), ("GCP?", 13.03, 13.83)]);
-    let again = agreement.delivered_again(&capitals, window).unwrap();
-    agreement.remember(&again, &capitals);
     let letters = spoken_at(&[
         ("about", 12.39, 12.71),
         ("G", 13.03, 13.3),
@@ -290,6 +287,16 @@ fn a_word_said_again_after_itself_is_not_its_spelling() {
     "use 2-step. Then it worked"
 )]
 #[case::letters_one_by_one("say TLDR*4", "say T L D R now", "say TLDR now")]
+#[case::small_letters_after_a_symbol(
+    "open press.rs*4 now",
+    "open press dot r s now then",
+    "open press.rs now then"
+)]
+#[case::the_letters_of_the_last_word(
+    "open press dot rs*2",
+    "open press dot r s, now",
+    "open press dot rs now"
+)]
 #[case::a_symbol_with_two_names("run /review*3", "run forward slash review now", "run /review now")]
 fn a_word_said_again_in_the_words_that_spell_it_out_is_not_typed_again(
     #[case] first: &str,
@@ -297,6 +304,42 @@ fn a_word_said_again_in_the_words_that_spell_it_out_is_not_typed_again(
     #[case] typed: &str,
 ) {
     assert_eq!(typed_from(first, later), typed);
+}
+
+#[rstest::rstest]
+#[case::starting_inside_the_word(
+    &[("I", 0.61, 0.8)],
+    &[("I", 0.59, 0.8), ("think", 0.8, 1.1)],
+    "plan ai I think"
+)]
+#[case::shorter_than_its_edges_drift(
+    &[("I", 0.61, 0.69)],
+    &[("I", 0.59, 0.8), ("think", 0.8, 1.1)],
+    "plan ai I think"
+)]
+#[case::after_a_word_the_later_decode_drops(
+    &[("uh", 0.61, 0.7), ("I", 0.7, 0.925)],
+    &[("I", 0.59, 0.925), ("think", 0.925, 1.2)],
+    "plan ai I think"
+)]
+#[case::before_a_second_one_timed_over_both(
+    &[("I", 0.61, 0.8), ("I", 0.8, 1.0)],
+    &[("I", 0.59, 0.8), ("I", 0.79, 1.0), ("think", 1.0, 1.3)],
+    "plan ai I I think"
+)]
+fn a_waiting_word_said_again_is_not_a_letter_of_the_word_before_it(
+    #[case] waiting: &[(&str, f32, f32)],
+    #[case] again: &[(&str, f32, f32)],
+    #[case] typed: &str,
+) {
+    // "plan AI, I think": the later decodes time "I" from inside the
+    // typed word.
+    let delivered = [("plan", 0.0, 0.3), ("ai", 0.3, 0.6)];
+    let reworded = [("plan", 0.0, 0.3), ("a", 0.3, 0.45)];
+    let before = [&delivered[..], waiting].concat();
+    let later = [&reworded[..], again].concat();
+
+    assert_eq!(typed_through(&[&delivered, &before, &later, &later]), typed);
 }
 
 #[test]
@@ -422,6 +465,27 @@ mod opening {
         let opening = Opening::of(expected, false, &[], &in_one_second(&[again]), None);
 
         assert_eq!((opening.words, opening.revised), (2, 0));
+    }
+
+    #[rstest::rstest]
+    #[case::said_again_after_the_letters(
+        &[("I", 0.61, 0.8)],
+        &[("a", 0.3, 0.45), ("I", 0.45, 0.62), ("I", 0.62, 0.8)]
+    )]
+    #[case::timed_apart_from_the_letters(
+        &[("PDF", 0.7, 1.0), ("I", 1.0, 1.2)],
+        &[("a", 0.3, 0.45), ("I", 0.45, 0.62), ("think", 0.7, 1.0)]
+    )]
+    fn letters_spell_the_last_word_before_a_waiting_word_like_one_of_them(
+        #[case] waiting: &[(&str, f32, f32)],
+        #[case] decode: &[(&str, f32, f32)],
+    ) {
+        let expected = spoken_at(&[("ai", 0.3, 0.6)]);
+
+        assert_eq!(
+            words_again(&expected, &spoken_at(waiting), &spoken_at(decode)),
+            2
+        );
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use std::{cell::LazyCell, ops::Range};
+
 use super::{SpokenParts, Word, spoken};
 
 /// How a decode opens with words it was expected to say again.
@@ -17,7 +19,10 @@ impl Opening {
     /// differ. A `clipped` first word may be missing at no cost, and so may
     /// the decode words its end was heard as ([`ClippedEnd`]). A timed
     /// word doesn't differ from timed words that spell it out over its
-    /// audio, as `2-step` and "two dash step", nor `1` from "one".
+    /// audio, as `2-step` and "two dash step", nor `1` from "one". Decode
+    /// words don't spell out the last expected word when a word of `next`
+    /// needs one of them to be said again ([`said_again`]). The "I" of
+    /// "plan AI, I think" is no letter of `AI`.
     ///
     /// Ties go first to the new words closest to `next`, which tell a
     /// reworded last word from a new one. Then to the fewest new words
@@ -71,6 +76,15 @@ impl Opening {
         let add = |cost: [usize; 3], step: [usize; 3]| {
             [cost[0] + step[0], cost[1] + step[1], cost[2] + step[2]]
         };
+        // A spelling costs no differing word, so it would outrank a waiting
+        // word the decode says again.
+        let confirmed = LazyCell::new(|| said_again(next, &next_spoken, decode, said));
+        let costs_waiting = |run: Range<usize>| confirmed[run.start] > confirmed[run.end];
+        let spelled_by = |row: usize, column: usize| {
+            let count = spellings.split[row - 1][column];
+            let stands = count > 0 && !(row == rows && costs_waiting(column - count..column));
+            stands.then_some(count)
+        };
 
         // cost[row][column]: the cheapest line-up of the first `row`
         // expected words with the first `column` decode words.
@@ -92,7 +106,7 @@ impl Opening {
                         best = [0; 3];
                     }
                 }
-                if let count @ 1.. = spellings.split[row - 1][column] {
+                if let Some(count) = spelled_by(row, column) {
                     best = best.min(add(cost[row - 1][column - count], spelled));
                 }
                 if column > 0
@@ -128,7 +142,7 @@ impl Opening {
             } else if row == 1 && clipped && (here == cost[0][column] || fragments == Some(column))
             {
                 break;
-            } else if let count @ 1.. = spellings.split[row - 1][column]
+            } else if let Some(count) = spelled_by(row, column)
                 && here == add(cost[row - 1][column - count], spelled)
             {
                 row -= 1;
@@ -370,6 +384,25 @@ fn says_several(
 ) -> Option<usize> {
     let count = spoken.said_in(parts).filter(|&count| count > 1)?;
     shares_audio(word, &run[..count]).then_some(count)
+}
+
+/// `said_again[at]`: how many `waiting` words the decode says again, in
+/// order, from word `at` on. A decode word says one waiting word at most.
+/// The two have the same spoken text and overlap in audio. `spoken` and
+/// `said` are the spoken text of `waiting` and `decode`.
+fn said_again(waiting: &[Word], spoken: &[String], decode: &[Word], said: &[String]) -> Vec<usize> {
+    let mut later = vec![0_usize; decode.len() + 1];
+    for (word, spoken) in waiting.iter().zip(spoken).rev() {
+        let mut row = vec![0_usize; decode.len() + 1];
+        for at in (0..decode.len()).rev() {
+            let says = *spoken == said[at] && shares_audio(word, &decode[at..=at]);
+            row[at] = (later[at + 1] + usize::from(says))
+                .max(later[at])
+                .max(row[at + 1]);
+        }
+        later = row;
+    }
+    later
 }
 
 /// `unlike[at]`: how many of `rows` words differ from the opening of the
