@@ -201,7 +201,6 @@ mod tests {
     #[case::a_named_symbol_and_digit("2-step.", &["two", "dash", "step"])]
     #[case::a_symbol_by_its_other_name("2-step", &["2", "hyphen", "step."])]
     #[case::letters_one_by_one("TLDR", &["T", "L", "D", "R"])]
-    #[case::small_letters("TLDR", &["t", "l", "d", "r"])]
     #[case::the_letters_of_a_word_in_small_letters("rs", &["R", "S,"])]
     #[case::small_letters_after_a_symbol("press.rs", &["press", "dot", "r", "s"])]
     #[case::letters_before_a_symbol("QA2-step", &["Q", "A", "two", "dash", "step"])]

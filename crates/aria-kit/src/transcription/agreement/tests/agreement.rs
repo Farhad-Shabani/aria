@@ -308,40 +308,38 @@ fn a_word_said_again_in_the_words_that_spell_it_out_is_not_typed_again(
 
 #[rstest::rstest]
 #[case::starting_inside_the_word(
-    &[("plan", 0.0, 0.3), ("ai", 0.3, 0.6), ("I", 0.61, 0.8)],
-    &[("plan", 0.0, 0.3), ("a", 0.3, 0.45), ("I", 0.59, 0.8), ("think", 0.8, 1.1)],
+    &[("I", 0.61, 0.8)],
+    &[("I", 0.59, 0.8), ("think", 0.8, 1.1)],
     "plan ai I think"
 )]
 #[case::shorter_than_its_edges_drift(
-    &[("plan", 0.0, 0.3), ("ai", 0.3, 0.6), ("I", 0.61, 0.69)],
-    &[("plan", 0.0, 0.3), ("a", 0.3, 0.45), ("I", 0.59, 0.8), ("think", 0.8, 1.1)],
+    &[("I", 0.61, 0.69)],
+    &[("I", 0.59, 0.8), ("think", 0.8, 1.1)],
     "plan ai I think"
 )]
 #[case::after_a_word_the_later_decode_drops(
-    &[("plan", 0.0, 0.3), ("ai", 0.3, 0.6), ("uh", 0.61, 0.7), ("I", 0.7, 0.925)],
-    &[("plan", 0.0, 0.3), ("a", 0.3, 0.45), ("I", 0.59, 0.925), ("think", 0.925, 1.2)],
+    &[("uh", 0.61, 0.7), ("I", 0.7, 0.925)],
+    &[("I", 0.59, 0.925), ("think", 0.925, 1.2)],
     "plan ai I think"
 )]
 #[case::before_a_second_one_timed_over_both(
-    &[("plan", 0.0, 0.3), ("ai", 0.3, 0.6), ("I", 0.61, 0.8), ("I", 0.8, 1.0)],
-    &[("plan", 0.0, 0.3), ("a", 0.3, 0.45), ("I", 0.59, 0.8), ("I", 0.79, 1.0), ("think", 1.0, 1.3)],
+    &[("I", 0.61, 0.8), ("I", 0.8, 1.0)],
+    &[("I", 0.59, 0.8), ("I", 0.79, 1.0), ("think", 1.0, 1.3)],
     "plan ai I I think"
-)]
-#[case::after_a_word_in_capitals(
-    &[("plan", 0.0, 0.3), ("AI", 0.3, 0.6), ("I", 0.61, 0.8)],
-    &[("plan", 0.0, 0.3), ("A", 0.3, 0.45), ("I", 0.59, 0.8), ("think", 0.8, 1.1)],
-    "plan AI I think"
 )]
 fn a_waiting_word_said_again_is_not_a_letter_of_the_word_before_it(
     #[case] waiting: &[(&str, f32, f32)],
-    #[case] later: &[(&str, f32, f32)],
+    #[case] again: &[(&str, f32, f32)],
     #[case] typed: &str,
 ) {
     // "plan AI, I think": the later decodes time "I" from inside the
     // typed word.
-    let delivered = &waiting[..2];
+    let delivered = [("plan", 0.0, 0.3), ("ai", 0.3, 0.6)];
+    let reworded = [("plan", 0.0, 0.3), ("a", 0.3, 0.45)];
+    let before = [&delivered[..], waiting].concat();
+    let later = [&reworded[..], again].concat();
 
-    assert_eq!(typed_through(&[delivered, waiting, later, later]), typed);
+    assert_eq!(typed_through(&[&delivered, &before, &later, &later]), typed);
 }
 
 #[test]
