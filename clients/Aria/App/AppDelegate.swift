@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         promptHotkeys = PromptHotkeys(events: events)
         voices = VoiceProfiles(effects: .live)
-        let status = StatusController(events: events, prompts: promptHotkeys)
+        let status = StatusController(events: events, prompts: promptHotkeys, effects: .live(prompts: promptHotkeys))
         self.status = status
         systemTranscriptionStatus = SystemTranscriptionStatus(events: events)
         unsavedTranscripts = UnsavedTranscripts(events: events)
