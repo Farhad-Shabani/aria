@@ -610,6 +610,23 @@ mod tests {
     #[case::date_with_punctuation_after("(March fifth).", "(March 5).")]
     #[case::month_and_year("March twenty fifteen", "March 2015")]
     #[case::last_day_of_a_month("April thirtieth", "April 30")]
+    #[case::thousands_of_dollars("two thousand four hundred and fifty dollars", "$2,450")]
+    #[case::millions_of_dollars_in_digits("one million two hundred thousand dollars", "$1,200,000")]
+    #[case::thousands_of_dollars_with_a_decimal(
+        "one thousand two hundred point zero five dollars",
+        "$1,200.05"
+    )]
+    #[case::thousands_of_dollars_with_one_decimal(
+        "one thousand two hundred point five dollars",
+        "$1,200.50"
+    )]
+    #[case::thousands_of_dollars_and_cents(
+        "one thousand two hundred dollars and five cents",
+        "$1,200.05"
+    )]
+    #[case::thousands_of_dollars_in_cents("one hundred twenty thousand five cents", "$1,200.05")]
+    #[case::thousands_with_no_unit("two thousand four hundred and fifty people", "2450 people")]
+    #[case::thousands_of_percent("two thousand percent", "2000%")]
     fn writes(#[case] heard: &str, #[case] typed: &str) {
         assert_eq!(written(heard), typed);
     }
@@ -649,6 +666,7 @@ mod tests {
     #[case::comma_between("one, two")]
     #[case::line_break_between("one\ntwo")]
     #[case::digits_the_model_wrote("2 point 5")]
+    #[case::dollars_the_model_wrote_in_digits("2450 dollars")]
     #[case::empty("")]
     fn leaves_unchanged(#[case] heard: &str) {
         assert_eq!(written(heard), heard);
