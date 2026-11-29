@@ -18,6 +18,18 @@ final class PillPickerTests: XCTestCase {
             PillPicker.Selection(state: .transcribing, run: .recording(1), isForeground: true))
     }
 
+    func testTheFallbackIsNotBuiltWhileSomethingIsInFront() {
+        var picker = PillPicker()
+        _ = picker.apply(.show(.transcribing, run: nil))
+        var isBuilt = false
+        _ = picker.selected(
+            fallback: {
+                isBuilt = true
+                return asking
+            }())
+        XCTAssertFalse(isBuilt)
+    }
+
     func testALiveStateHasNoExpiry() {
         var picker = PillPicker()
         XCTAssertEqual(picker.apply(.show(.transcribing, run: nil)), .changed(expiry: nil))

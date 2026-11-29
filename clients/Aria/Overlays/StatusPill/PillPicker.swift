@@ -62,12 +62,13 @@ struct PillPicker {
     }
 
     /// The foreground, or else the fallback. A press is the person's turn; it
-    /// outranks whatever an agent is doing.
-    func selected(fallback: (state: PillState, run: RunID)?) -> Selection? {
+    /// outranks whatever an agent is doing. The fallback is built only when
+    /// nothing is in front.
+    func selected(fallback: @autoclosure () -> (state: PillState, run: RunID)?) -> Selection? {
         if let foreground {
             return Selection(state: foreground.state, run: foreground.run, isForeground: true)
         }
-        return fallback.map { Selection(state: $0.state, run: $0.run, isForeground: false) }
+        return fallback().map { Selection(state: $0.state, run: $0.run, isForeground: false) }
     }
 
     private mutating func replace(_ foreground: Foreground?) -> Outcome {
