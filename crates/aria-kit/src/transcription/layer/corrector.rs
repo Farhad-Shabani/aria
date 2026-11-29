@@ -489,6 +489,24 @@ pub(super) mod tests {
     #[case("meet at nine fifty five pm or three am")]
     #[case("on March twenty first twenty fifteen and June five")]
     #[case("pay two thousand four hundred dollars and five cents now")]
+    #[case("open press dot rs now")]
+    #[case("open press dot r s now")]
+    #[case("open index dot h t m l now")]
+    #[case("open app dot t s x now")]
+    #[case("open press dot R S now")]
+    #[case("archive dot tar dot gz is ready")]
+    #[case("open decoder_tdt.r s now")]
+    #[case("dot env is missing")]
+    #[case("dot r s files only")]
+    #[case("give me the dot dot dot okay")]
+    #[case("the dot com bubble burst")]
+    #[case("a red dot appeared on screen")]
+    #[case("add a dot r s file")]
+    #[case("watch the red dot go dark")]
+    #[case("version two dot one dot three is out")]
+    #[case("connect the dot, dot the i")]
+    #[case("I have three dot md files now")]
+    #[case("only dot pdf files are allowed")]
     fn any_split_types_what_the_whole_text_would(#[case] heard: &str) {
         assert_any_split_types_the_whole(heard, &Vocabulary::default(), Writing::Commands);
     }
@@ -597,6 +615,53 @@ pub(super) mod tests {
         assert_eq!(vocabulary.correct(heard).as_deref(), Some(expected));
         assert_eq!(whole(heard, &vocabulary, Writing::Commands), expected);
         assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+    }
+
+    #[test]
+    fn any_split_beside_a_personal_rule_types_a_suffix_whole() {
+        let personal = PersonalRules::new(vec![], vec![("teh".into(), "the".into())]);
+        let vocabulary = Vocabulary::compile(&[], personal).unwrap();
+        let heard = "open teh press dot r s now";
+        assert_eq!(
+            whole(heard, &vocabulary, Writing::Commands),
+            "open the press.rs now"
+        );
+        assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+    }
+
+    #[rstest]
+    #[case::three_dots(&["give me the dot", "dot dot okay"], "give me the...okay")]
+    #[case::plain_words(&["give me the dot", "is missing"], "give me the dot is missing")]
+    #[case::suffix(&["open press dot", "rs now"], "open press.rs now")]
+    #[case::suffix_letter_by_letter(&["open press dot", "r", "s now"], "open press.rs now")]
+    #[case::suffix_cut_after_a_written_dot(&["open press.r", "s now"], "open press.rs now")]
+    fn a_dot_ending_a_segment_waits_for_the_next(#[case] pieces: &[&str], #[case] typed: &str) {
+        let vocabulary = Vocabulary::default();
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        let first = corrector.push(pieces[0], None).unwrap();
+        assert!(!first.text.contains("dot") && !first.text.contains('.'));
+        for piece in &pieces[1..] {
+            let _ = corrector.push(piece, None);
+        }
+        assert_eq!(corrector.finish().text, typed);
+    }
+
+    #[rstest]
+    #[case::a_dot("give me the dot", "give me the", "dot")]
+    #[case::a_dot_and_a_letter("open press dot r", "open press", "dot r")]
+    fn a_pause_types_a_held_dot_as_a_word(
+        #[case] heard: &str,
+        #[case] typed: &str,
+        #[case] held: &str,
+    ) {
+        let vocabulary = Vocabulary::default();
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        assert_eq!(corrector.push(heard, None).unwrap().text, typed);
+
+        let released = corrector.release_paused().unwrap();
+
+        assert_eq!(released.text, held);
+        assert_eq!(corrector.finish().text, heard);
     }
 
     pub(in super::super) fn listing(words: &[&str]) -> Vocabulary {
@@ -732,11 +797,11 @@ pub(super) mod tests {
         let vocabulary = listing(&["Kubernetes"]);
         assert_eq!(
             streamed(
-                &[("kubernets dot twenty", None), ("one", None)],
+                &[("kubernets underscore twenty", None), ("one", None)],
                 &vocabulary,
                 Writing::Commands
             ),
-            "Kubernetes.21"
+            "Kubernetes_21"
         );
     }
 
@@ -822,10 +887,10 @@ pub(super) mod tests {
     /// the whole text keeps a term's words together and doesn't join.
     #[test]
     fn a_symbol_opening_a_segment_joins_the_last_word_of_a_term() {
-        let pieces = [("visit new york", None), ("dot five", None)];
+        let pieces = [("visit new york", None), ("underscore five", None)];
         assert_eq!(
             streamed(&pieces, &crowded(), Writing::Commands),
-            "visit new york.five"
+            "visit new york_five"
         );
     }
 

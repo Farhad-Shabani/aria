@@ -577,7 +577,7 @@ mod tests {
     #[case::digits_the_model_wrote_before_a_symbol("30 dot one zero zero", "30.100")]
     #[case::digit_word_beside_a_scale_word("two million dot five", "2 million dot five")]
     #[case::digit_word_beside_dollars("two dot five dollars", "two dot $5")]
-    #[case::digit_word_beside_a_scale_alone("hundred dot five", "hundred.five")]
+    #[case::digit_word_beside_a_scale_alone("hundred underscore five", "hundred_five")]
     #[case::number_before_a_measure("twenty kilograms", "20 kilograms")]
     #[case::number_after_a_hyphen("utf hyphen sixteen", "utf-16")]
     #[case::number_after_a_hyphen_opening_the_dictation("hyphen nineteen", "-19")]
