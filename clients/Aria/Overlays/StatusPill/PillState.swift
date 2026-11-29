@@ -34,24 +34,6 @@ enum PillState: Equatable {
         .failed([name.map(shortened), failure.promptMessage].compactMap { $0 }.joined(separator: " · "))
     }
 
-    /// The pill for a chat that just ended, or nothing for one under way.
-    init?(ended event: Aria_Daemon_V1_ChatEvent) {
-        switch event.stage {
-        case .replied: self = .replied(copied: event.copied)
-        case .failed: self = event.errorCode.askMessage.map(PillState.failed) ?? .noReply
-        default: return nil
-        }
-    }
-
-    init?(asks: AsksInFlight) {
-        guard let oldest = asks.oldest else { return nil }
-        var step = oldest.stepLabel
-        if asks.count > 1 {
-            step += " · +\(asks.count - 1)"
-        }
-        self = .asking(step, since: oldest.since)
-    }
-
     /// How long the pill stays once the press is over. A live press has no
     /// life of its own: the next event ends it.
     var life: Duration? {
@@ -174,26 +156,6 @@ enum DeliveryOutcome: Equatable {
     /// A press that asked only for its text, or a daemon too old to say.
     case unknown
 
-}
-
-extension DaemonFailure {
-    fileprivate var promptMessage: String {
-        guard case .refused(let code) = self else { return "couldn’t run" }
-        return code.askMessage ?? "couldn’t run"
-    }
-}
-
-extension Aria_Daemon_V1_ErrorCode {
-    /// What a failed chat says when the person can fix the cause.
-    fileprivate var askMessage: String? {
-        switch self {
-        case .assistantSignedOut: return "assistant signed out"
-        case .assistantUnavailable: return "assistant not installed"
-        case .promptUnreadable: return PillState.unreadablePrompt
-        case .promptMissing: return "prompt not found"
-        default: return nil
-        }
-    }
 }
 
 enum Motion: Equatable {

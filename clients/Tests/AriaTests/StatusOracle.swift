@@ -205,3 +205,46 @@ final class StatusOracle: ObservableObject {
         render()
     }
 }
+
+// Frozen with the oracle: the chat tracking it read at that commit.
+struct AsksInFlight: Equatable {
+    private var asks: [UInt64: PendingAsk] = [:]
+
+    var count: Int { asks.count }
+    var oldest: PendingAsk? { asks.min(by: { $0.key < $1.key })?.value }
+
+    /// Drops an ask that something else shows from here on.
+    mutating func forget(_ ticket: UInt64) {
+        asks[ticket] = nil
+    }
+
+    /// `nil` is the stream going away, and every ask with it.
+    mutating func apply(_ event: Aria_Daemon_V1_ChatEvent?, now: Date = Date()) {
+        guard let event else {
+            asks = [:]
+            return
+        }
+        switch event.stage {
+        case .working:
+            var ask =
+                asks[event.ticket]
+                ?? PendingAsk(ticket: event.ticket, step: .thinking, skill: "", since: now)
+            ask.step = event.step
+            ask.skill = event.skill
+            asks[event.ticket] = ask
+        case .replied, .failed: asks[event.ticket] = nil
+        default: break
+        }
+    }
+}
+
+extension PillState {
+    init?(asks: AsksInFlight) {
+        guard let oldest = asks.oldest else { return nil }
+        var step = oldest.stepLabel
+        if asks.count > 1 {
+            step += " · +\(asks.count - 1)"
+        }
+        self = .asking(step, since: oldest.since)
+    }
+}

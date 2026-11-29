@@ -18,7 +18,7 @@ final class StatusController: ObservableObject {
     var skips: @MainActor (UInt64) -> Bool = { _ in false }
     private var picker = PillPicker()
     private var press = PressPill()
-    private var asks = AsksInFlight()
+    private var chats = ChatPill()
     private var runsChange: AnyCancellable?
     private var refusalsChange: AnyCancellable?
     private var shown: Pill?
@@ -80,15 +80,13 @@ final class StatusController: ObservableObject {
         // Events can come before the owner learns its ticket, so the chat may already be in
         // flight here. It ends now, since its reply is skipped.
         if let chat, skips(chat.ticket) {
-            self.asks.forget(chat.ticket)
-            self.render()
+            chats.forget(chat.ticket)
+            render()
             return
         }
-        if let chat, let ended = PillState(ended: chat) {
-            self.apply(.show(ended, run: .ticket(chat.ticket)))
-        }
-        self.asks.apply(chat, now: effects.now())
-        self.render()
+        if let chat, let ended = ChatPill.ending(chat) { apply(ended) }
+        chats.apply(chat, now: effects.now())
+        render()
     }
 
     /// A chord learns its recording and ticket on its own call, which can
@@ -115,16 +113,16 @@ final class StatusController: ObservableObject {
 
     private func render() {
         // A press is the person's turn; it outranks whatever an agent is doing.
-        let foreground = picker.foreground
-        let live = foreground?.state ?? PillState(asks: asks)
+        let selection = picker.selected(fallback: chats.fallback)
+        let live = selection?.state
         if self.live != live { self.live = live }
-        let run = foreground == nil ? asks.oldest.map { RunID.ticket($0.ticket) } : foreground?.run
+        let run = selection?.run
         let enabled = effects.isEnabled()
         // Only a press is spoken; an agent's step has no voice to show.
         let voice: VoiceEmphasis? =
-            switch foreground?.run {
+            switch run {
             case .ticket: nil
-            case .recording, nil: foreground == nil ? nil : press.voice.map(VoiceEmphasis.init)
+            case .recording, nil: selection?.isForeground == true ? press.voice.map(VoiceEmphasis.init) : nil
             }
         let prompt = run.flatMap(effects.promptName)
         let glows = Pill.glows(run: run, chat: press.askRecording, prompt: prompt)
@@ -140,11 +138,7 @@ final class StatusController: ObservableObject {
     }
 
     func noteDelivery(_ outcome: Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) {
-        switch outcome {
-        case .success(.copied): apply(.show(.replied(copied: true), run: nil))
-        case .success: break
-        case .failure: apply(.show(.failed("couldn’t type"), run: nil))
-        }
+        if let change = ChatPill.delivered(outcome) { apply(change) }
     }
 
     func noteAsk(_ run: RunID) {
