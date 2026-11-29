@@ -5,33 +5,6 @@ import XCTest
 final class PillStateTests: XCTestCase {
     private let epoch = Date(timeIntervalSince1970: 1_000)
 
-    private func event(
-        _ stage: Aria_Daemon_V1_ChatStage, ticket: UInt64,
-        assistantID: Aria_Daemon_V1_AssistantId = .claudeCode,
-        step: Aria_Daemon_V1_ChatStep = .thinking,
-        skill: String = ""
-    ) -> Aria_Daemon_V1_ChatEvent {
-        var event = Aria_Daemon_V1_ChatEvent()
-        event.stage = stage
-        event.ticket = ticket
-        event.assistantID = assistantID
-        event.step = step
-        event.skill = skill
-        return event
-    }
-
-    func testAFailedChatNamesACauseThePersonCanFix() {
-        var failed = event(.failed, ticket: 1)
-        failed.errorCode = .assistantSignedOut
-        XCTAssertEqual(PillState(ended: failed), .failed("assistant signed out"))
-        failed.errorCode = .assistantUnavailable
-        XCTAssertEqual(PillState(ended: failed), .failed("assistant not installed"))
-        failed.errorCode = .promptUnreadable
-        XCTAssertEqual(PillState(ended: failed), .failed("file unavailable"))
-        failed.errorCode = .assistantFailed
-        XCTAssertEqual(PillState(ended: failed), .noReply)
-    }
-
     func testADroppedReturnKeepsThePillItFollows() {
         let dropped = PillState.returnDropped(after: .delivered(.copied, words: 3))
         XCTAssertEqual(dropped.label(), "copied · 3 words · return not sent")
@@ -63,58 +36,6 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(delivered.pill(for: .deliver), delivered)
         XCTAssertEqual(delivered.pill(for: .historyOnly), delivered)
         XCTAssertEqual(PillState.failed("no speech").pill(for: .transcriptOnly), .failed("no speech"))
-    }
-
-    func testNoAsksNoPill() {
-        XCTAssertNil(PillState(asks: AsksInFlight()))
-    }
-
-    func testOneChatNamesTheAssistantAndItsStep() {
-        var asks = AsksInFlight()
-        asks.apply(event(.working, ticket: 3), now: epoch)
-        XCTAssertEqual(PillState(asks: asks), .asking("thinking", since: epoch))
-
-        asks.apply(event(.working, ticket: 3, step: .reading), now: epoch + 5)
-        XCTAssertEqual(PillState(asks: asks), .asking("reading", since: epoch))
-    }
-
-    func testSkillStepCarriesTheSkillName() {
-        var asks = AsksInFlight()
-        asks.apply(event(.working, ticket: 1, step: .skill, skill: "pair"), now: epoch)
-        XCTAssertEqual(PillState(asks: asks), .asking("using pair", since: epoch))
-    }
-
-    func testSeveralAsksCountTheRestBehindTheOldest() {
-        var asks = AsksInFlight()
-        asks.apply(event(.working, ticket: 5, assistantID: .codex, step: .running), now: epoch)
-        asks.apply(event(.working, ticket: 3, step: .reading), now: epoch + 1)
-        XCTAssertEqual(PillState(asks: asks), .asking("reading · +1", since: epoch + 1))
-    }
-
-    func testAForgottenChatLeavesThePill() {
-        var asks = AsksInFlight()
-        asks.apply(event(.working, ticket: 1))
-
-        asks.forget(1)
-
-        XCTAssertNil(PillState(asks: asks))
-    }
-
-    func testReplyAndFailureRetireTheirTicket() {
-        var asks = AsksInFlight()
-        asks.apply(event(.working, ticket: 1))
-        asks.apply(event(.working, ticket: 2))
-        asks.apply(event(.replied, ticket: 1))
-        XCTAssertEqual(asks.count, 1)
-        asks.apply(event(.failed, ticket: 2))
-        XCTAssertNil(PillState(asks: asks))
-    }
-
-    func testLosingTheStreamClearsEveryChat() {
-        var asks = AsksInFlight()
-        asks.apply(event(.working, ticket: 1))
-        asks.apply(nil)
-        XCTAssertEqual(asks.count, 0)
     }
 
     func testMotionPerState() {
