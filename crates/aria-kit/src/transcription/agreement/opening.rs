@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::{SpokenParts, Word, spoken};
 
 /// How a decode opens with words it was expected to say again.
@@ -17,7 +19,10 @@ impl Opening {
     /// differ. A `clipped` first word may be missing at no cost, and so may
     /// the decode words its end was heard as ([`ClippedEnd`]). A timed
     /// word doesn't differ from timed words that spell it out over its
-    /// audio, as `2-step` and "two dash step", nor `1` from "one".
+    /// audio, as `2-step` and "two dash step", nor `1` from "one". The
+    /// last expected word is not spelled out by the only decode word that
+    /// says a waiting word again over that word's audio: the "I" of "plan
+    /// AI, I think" is no letter of `AI`.
     ///
     /// Ties go first to the new words closest to `next`, which tell a
     /// reworded last word from a new one. Then to the fewest new words
@@ -71,6 +76,24 @@ impl Opening {
         let add = |cost: [usize; 3], step: [usize; 3]| {
             [cost[0] + step[0], cost[1] + step[1], cost[2] + step[2]]
         };
+        // A spelling costs no differing word, so it would outrank a waiting
+        // word the decode says again only through a word the spelling takes.
+        let says = |waiting: &Word, spoken: &str, column: usize| {
+            spoken == said[column] && shares_audio(waiting, &decode[column..=column])
+        };
+        let costs_waiting = |run: Range<usize>| {
+            next.iter().zip(&next_spoken).any(|(waiting, spoken)| {
+                run.clone().any(|column| says(waiting, spoken, column))
+                    && !(run.end..columns).any(|column| says(waiting, spoken, column))
+            })
+        };
+        // How many decode words ending before `column` spell out expected
+        // word `row - 1`, when that spelling stands.
+        let spelled_by = |row: usize, column: usize| {
+            let count = spellings.split[row - 1][column];
+            let stands = count > 0 && !(row == rows && costs_waiting(column - count..column));
+            stands.then_some(count)
+        };
 
         // cost[row][column]: the cheapest line-up of the first `row`
         // expected words with the first `column` decode words.
@@ -92,7 +115,7 @@ impl Opening {
                         best = [0; 3];
                     }
                 }
-                if let count @ 1.. = spellings.split[row - 1][column] {
+                if let Some(count) = spelled_by(row, column) {
                     best = best.min(add(cost[row - 1][column - count], spelled));
                 }
                 if column > 0
@@ -128,7 +151,7 @@ impl Opening {
             } else if row == 1 && clipped && (here == cost[0][column] || fragments == Some(column))
             {
                 break;
-            } else if let count @ 1.. = spellings.split[row - 1][column]
+            } else if let Some(count) = spelled_by(row, column)
                 && here == add(cost[row - 1][column - count], spelled)
             {
                 row -= 1;

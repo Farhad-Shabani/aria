@@ -306,6 +306,39 @@ fn a_word_said_again_in_the_words_that_spell_it_out_is_not_typed_again(
     assert_eq!(typed_from(first, later), typed);
 }
 
+#[rstest::rstest]
+#[case::starting_inside_the_word(
+    &[("plan", 0.0, 0.3), ("ai", 0.3, 0.6), ("I", 0.61, 0.8)],
+    &[("plan", 0.0, 0.3), ("a", 0.3, 0.45), ("I", 0.59, 0.8), ("think", 0.8, 1.1)],
+    "plan ai I think"
+)]
+#[case::shorter_than_its_edges_drift(
+    &[("plan", 0.0, 0.3), ("ai", 0.3, 0.6), ("I", 0.61, 0.69)],
+    &[("plan", 0.0, 0.3), ("a", 0.3, 0.45), ("I", 0.59, 0.8), ("think", 0.8, 1.1)],
+    "plan ai I think"
+)]
+#[case::after_a_word_the_later_decode_drops(
+    &[("plan", 0.0, 0.3), ("ai", 0.3, 0.6), ("uh", 0.61, 0.7), ("I", 0.7, 0.925)],
+    &[("plan", 0.0, 0.3), ("a", 0.3, 0.45), ("I", 0.59, 0.925), ("think", 0.925, 1.2)],
+    "plan ai I think"
+)]
+#[case::after_a_word_in_capitals(
+    &[("plan", 0.0, 0.3), ("AI", 0.3, 0.6), ("I", 0.61, 0.8)],
+    &[("plan", 0.0, 0.3), ("A", 0.3, 0.45), ("I", 0.59, 0.8), ("think", 0.8, 1.1)],
+    "plan AI I think"
+)]
+fn a_waiting_word_said_again_is_not_a_letter_of_the_word_before_it(
+    #[case] waiting: &[(&str, f32, f32)],
+    #[case] later: &[(&str, f32, f32)],
+    #[case] typed: &str,
+) {
+    // "plan AI, I think": the first decode ends on the word, the next
+    // leaves "I" waiting, and the later ones time "I" from inside the word.
+    let delivered = &waiting[..2];
+
+    assert_eq!(typed_through(&[delivered, waiting, later, later]), typed);
+}
+
 #[test]
 fn a_word_spelled_out_after_it_is_said_is_typed() {
     assert_eq!(
@@ -429,6 +462,27 @@ mod opening {
         let opening = Opening::of(expected, false, &[], &in_one_second(&[again]), None);
 
         assert_eq!((opening.words, opening.revised), (2, 0));
+    }
+
+    #[rstest::rstest]
+    #[case::said_again_after_the_letters(
+        &[("I", 0.61, 0.8)],
+        &[("a", 0.3, 0.45), ("I", 0.45, 0.62), ("I", 0.62, 0.8)]
+    )]
+    #[case::timed_apart_from_the_letters(
+        &[("PDF", 0.7, 1.0), ("I", 1.0, 1.2)],
+        &[("a", 0.3, 0.45), ("I", 0.45, 0.62), ("think", 0.7, 1.0)]
+    )]
+    fn letters_spell_the_last_word_before_a_waiting_word_like_one_of_them(
+        #[case] waiting: &[(&str, f32, f32)],
+        #[case] decode: &[(&str, f32, f32)],
+    ) {
+        let expected = spoken_at(&[("ai", 0.3, 0.6)]);
+
+        assert_eq!(
+            words_again(&expected, &spoken_at(waiting), &spoken_at(decode)),
+            2
+        );
     }
 
     #[test]
