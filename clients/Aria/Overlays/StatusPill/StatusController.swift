@@ -17,8 +17,7 @@ final class StatusController: ObservableObject {
     /// Tickets something else shows.
     var skips: @MainActor (UInt64) -> Bool = { _ in false }
     private var heard = HeardSpeaker()
-    private var foregroundState: PillState?
-    private var foregroundRun: RunID?
+    private var picker = PillPicker()
     /// The recording the daemon opened last. Only its opening event names it.
     private var lastRecording: UInt64?
     /// The app in front when that recording opened: where its words go.
@@ -64,7 +63,9 @@ final class StatusController: ObservableObject {
             MainActor.assumeIsolated { self?.promptRunsChanged() }
         }
         refusalsChange = prompts.refusals.sink { [weak self] refusal in
-            MainActor.assumeIsolated { self?.show(.refused(prompt: refusal.prompt, failure: refusal.failure)) }
+            MainActor.assumeIsolated {
+                self?.apply(.show(.refused(prompt: refusal.prompt, failure: refusal.failure), run: nil))
+            }
         }
         NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
@@ -83,7 +84,7 @@ final class StatusController: ObservableObject {
             self.capturedOn = nil
             // A new daemon numbers its recordings from 1 again.
             self.askRecording = nil
-            self.show(nil)
+            self.apply(.reset)
             return
         }
         if event.stage == .recording {
@@ -96,13 +97,16 @@ final class StatusController: ObservableObject {
             self.capturedOn = CapturedOn(event)
         }
         self.hear(event)
-        if let state = self.foregroundState?.segment(event.stage, startApp: self.startApp) {
-            self.show(state, run: self.foregroundRun)
+        if let foreground = picker.foreground,
+            let state = foreground.state.segment(event.stage, startApp: self.startApp)
+        {
+            self.apply(.show(state, run: foreground.run))
             return
         }
         // It follows the terminal stage, whose pill it keeps.
         if event.stage == .returnDropped {
-            self.show(.returnDropped(after: self.foregroundState), run: self.lastRecording.map(RunID.recording))
+            self.apply(
+                .show(.returnDropped(after: picker.foreground?.state), run: self.lastRecording.map(RunID.recording)))
             return
         }
         guard let state = PillState(event, now: effects.now(), frontApp: effects.frontmostApp()?.localizedName)
@@ -111,10 +115,10 @@ final class StatusController: ObservableObject {
         guard let shown = state.pill(for: self.route) else {
             // Text handed back ends only its own recording's pill, never a
             // refusal that beat its last event here.
-            if self.foregroundRun == run { self.show(nil) }
+            self.apply(.clear(ifRun: run))
             return
         }
-        self.show(shown, run: run)
+        self.apply(.show(shown, run: run))
     }
 
     /// From the event stream, which sends nil whenever it carries nothing.
@@ -127,7 +131,7 @@ final class StatusController: ObservableObject {
             return
         }
         if let chat, let ended = PillState(ended: chat) {
-            self.show(ended, run: .ticket(chat.ticket))
+            self.apply(.show(ended, run: .ticket(chat.ticket)))
         }
         self.asks.apply(chat, now: effects.now())
         self.render()
@@ -144,33 +148,34 @@ final class StatusController: ObservableObject {
         render()
     }
 
-    /// A press that ended keeps the pill for its own lifetime, then lets go.
-    private func show(_ state: PillState?, run: RunID? = nil) {
+    /// A pill that ended keeps its place for its own lifetime, then lets go.
+    /// A change that leaves the foreground alone leaves its expiry running.
+    private func apply(_ change: PillChange) {
+        guard case .changed(let next) = picker.apply(change) else { return }
         expiry?.cancel()
         expiry = nil
-        foregroundState = state
-        foregroundRun = run
         render()
-        guard let life = state?.life else { return }
+        guard let next else { return }
         expiry = Task { [weak self, sleep = effects.sleep] in
-            try? await sleep(life)
+            try? await sleep(next.life)
             guard !Task.isCancelled else { return }
-            self?.foregroundState = nil
+            self?.picker.expire(next)
             self?.render()
         }
     }
 
     private func render() {
         // A press is the person's turn; it outranks whatever an agent is doing.
-        let live = foregroundState ?? PillState(asks: asks)
+        let foreground = picker.foreground
+        let live = foreground?.state ?? PillState(asks: asks)
         if self.live != live { self.live = live }
-        let run = foregroundState == nil ? asks.oldest.map { RunID.ticket($0.ticket) } : foregroundRun
+        let run = foreground == nil ? asks.oldest.map { RunID.ticket($0.ticket) } : foreground?.run
         let enabled = effects.isEnabled()
         // Only a press is spoken; an agent's step has no voice to show.
         let voice: VoiceEmphasis? =
-            switch foregroundRun {
+            switch foreground?.run {
             case .ticket: nil
-            case .recording, nil: foregroundState == nil ? nil : heard.voice.map(VoiceEmphasis.init)
+            case .recording, nil: foreground == nil ? nil : heard.voice.map(VoiceEmphasis.init)
             }
         let prompt = run.flatMap(effects.promptName)
         let glows = Pill.glows(run: run, chat: askRecording, prompt: prompt)
@@ -186,9 +191,9 @@ final class StatusController: ObservableObject {
 
     func noteDelivery(_ outcome: Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) {
         switch outcome {
-        case .success(.copied): show(.replied(copied: true))
+        case .success(.copied): apply(.show(.replied(copied: true), run: nil))
         case .success: break
-        case .failure: show(.failed("couldn’t type"))
+        case .failure: apply(.show(.failed("couldn’t type"), run: nil))
         }
     }
 
