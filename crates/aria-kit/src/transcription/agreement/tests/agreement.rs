@@ -167,20 +167,17 @@ fn a_waiting_word_merged_into_a_delivered_one_goes_out_as_the_decode_marks_it(
 }
 
 #[test]
-fn letters_spell_a_delivered_word_a_lookback_heard_in_capitals() {
+fn letters_heard_in_a_lookback_spell_a_delivered_word_in_mixed_case() {
     let mut agreement = Agreement::default();
     confirmed(
         &mut agreement,
         spoken_at(&[("about", 12.39, 12.71), ("Gcp?", 13.03, 13.83)]),
     );
-    let mut agreement = agreement.next_buffer(225_792, 192_000);
+    let agreement = agreement.next_buffer(225_792, 192_000);
     let window = Some(LookbackWindow {
         from: 192_000,
         pause_end: None,
     });
-    let capitals = spoken_at(&[("about", 12.39, 12.71), ("GCP?", 13.03, 13.83)]);
-    let again = agreement.delivered_again(&capitals, window).unwrap();
-    agreement.remember(&again, &capitals);
     let letters = spoken_at(&[
         ("about", 12.39, 12.71),
         ("G", 13.03, 13.3),
@@ -290,6 +287,16 @@ fn a_word_said_again_after_itself_is_not_its_spelling() {
     "use 2-step. Then it worked"
 )]
 #[case::letters_one_by_one("say TLDR*4", "say T L D R now", "say TLDR now")]
+#[case::small_letters_after_a_symbol(
+    "open press.rs*4 now",
+    "open press dot r s now then",
+    "open press.rs now then"
+)]
+#[case::the_letters_of_the_last_word(
+    "open press dot rs*2",
+    "open press dot r s, now",
+    "open press dot rs now"
+)]
 #[case::a_symbol_with_two_names("run /review*3", "run forward slash review now", "run /review now")]
 fn a_word_said_again_in_the_words_that_spell_it_out_is_not_typed_again(
     #[case] first: &str,

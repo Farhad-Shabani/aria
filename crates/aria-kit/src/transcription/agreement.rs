@@ -656,8 +656,7 @@ struct Agreement {
     timing_recovery: bool,
     /// Delivered words a decode may hear again: the last ones from before
     /// the buffer's cut, then the buffer's own. Each keeps the timing of
-    /// the latest decode that said it again, and the capitals of one that
-    /// wrote it all in capitals.
+    /// the latest decode that said it again.
     delivered: Vec<Word>,
     /// How many of `delivered` went out before the buffer's cut.
     carried: usize,
@@ -794,12 +793,10 @@ impl Agreement {
             if lcp(&self.delivered[delivered..], &words[said..]) == 0 {
                 continue;
             }
-            let (word, heard) = (&mut self.delivered[delivered], &words[said]);
-            word.adopt_capitals(heard);
-            let Some(span) = &heard.span else {
+            let Some(span) = &words[said].span else {
                 continue;
             };
-            word.span = Some(span.clone());
+            self.delivered[delivered].span = Some(span.clone());
             if delivered + 1 == self.delivered.len() {
                 self.delivered_through = Some(span.end);
             }
@@ -1194,14 +1191,6 @@ impl Word {
             .is_some_and(|(this, other)| {
                 other.end + Self::DRIFT <= this.start || this.end + Self::DRIFT <= other.start
             })
-    }
-
-    /// Takes `heard`'s capitals when it writes this word in capitals.
-    /// Letters said one by one spell only a word in capitals.
-    fn adopt_capitals(&mut self, heard: &Self) {
-        if heard.text != self.text && heard.text == self.text.to_uppercase() {
-            self.text.clone_from(&heard.text);
-        }
     }
 
     /// This word, ending in the marks `word` ends in instead of its own.

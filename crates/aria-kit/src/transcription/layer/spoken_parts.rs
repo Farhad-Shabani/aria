@@ -16,14 +16,12 @@ pub(in crate::transcription) struct SpokenParts {
 struct Part {
     /// In lowercase.
     text: String,
-    /// Letters all in capitals, as a recognizer writes letters said one
-    /// by one.
-    capitals: bool,
 }
 
 impl Part {
-    fn is_one_capital(&self) -> bool {
-        self.capitals && self.text.chars().nth(1).is_none()
+    fn is_one_letter(&self) -> bool {
+        let mut characters = self.text.chars();
+        characters.next().is_some_and(char::is_alphabetic) && characters.next().is_none()
     }
 
     fn is_symbol(&self, symbol: char) -> bool {
@@ -44,7 +42,6 @@ impl Part {
             (None, symbol) => symbol.map(String::from),
         };
         Some(Self {
-            capitals: renamed.is_none() && run.chars().all(char::is_uppercase),
             text: renamed.unwrap_or(text),
         })
     }
@@ -71,7 +68,6 @@ impl Part {
             if symbol {
                 parts.push(Self {
                     text: character.to_string(),
-                    capitals: false,
                 });
             } else {
                 run.push(character);
@@ -99,8 +95,8 @@ impl SpokenParts {
     /// `2-step` before "two", "dash", "step". `None` when none do, or when
     /// a sentence ends inside the run.
     ///
-    /// Capitals said one by one spell only a part in capitals: "T L D R"
-    /// says `TLDR`, but "F A R" never says "far".
+    /// Letters said one by one spell a part of letters, in either case: a
+    /// recognizer writes them as "R S" or "r s", and both say `rs`.
     pub(in crate::transcription) fn said_in(&self, words: &[Self]) -> Option<usize> {
         let mut unsaid = Unsaid {
             parts: self.parts.iter(),
@@ -132,7 +128,7 @@ impl SpokenParts {
 /// The parts of a word that the words so far have not said.
 struct Unsaid<'a> {
     parts: std::slice::Iter<'a, Part>,
-    /// What is left of a part in capitals that letters are spelling.
+    /// What is left of a part that letters are spelling.
     spelling: &'a str,
 }
 
@@ -175,7 +171,7 @@ impl<'a> Unsaid<'a> {
         self.spelling = if !self.spelling.is_empty() {
             self.spelling
                 .strip_prefix(part.text.as_str())
-                .filter(|_| part.is_one_capital())?
+                .filter(|_| part.is_one_letter())?
         } else {
             let whole: &'a Part = self.parts.next()?;
             if whole.text == part.text {
@@ -184,7 +180,7 @@ impl<'a> Unsaid<'a> {
                 whole
                     .text
                     .strip_prefix(part.text.as_str())
-                    .filter(|_| whole.capitals && part.is_one_capital())?
+                    .filter(|_| part.is_one_letter())?
             }
         };
         Some(())
@@ -205,6 +201,9 @@ mod tests {
     #[case::a_named_symbol_and_digit("2-step.", &["two", "dash", "step"])]
     #[case::a_symbol_by_its_other_name("2-step", &["2", "hyphen", "step."])]
     #[case::letters_one_by_one("TLDR", &["T", "L", "D", "R"])]
+    #[case::small_letters("TLDR", &["t", "l", "d", "r"])]
+    #[case::the_letters_of_a_word_in_small_letters("rs", &["R", "S,"])]
+    #[case::small_letters_after_a_symbol("press.rs", &["press", "dot", "r", "s"])]
     #[case::letters_before_a_symbol("QA2-step", &["Q", "A", "two", "dash", "step"])]
     #[case::letters_opening_a_longer_word("QA2-step", &["Q", "A2-step"])]
     #[case::a_digit_inside("i18n", &["i", "eighteen", "n"])]
@@ -235,9 +234,7 @@ mod tests {
     #[case::a_symbol_with_no_name("C++17", &["C", "seventeen"])]
     #[case::another_symbol_with_no_name("C17", &["C#", "seventeen"])]
     #[case::letters_in_pairs("TLDR", &["TL", "DR"])]
-    #[case::the_letters_of_a_plain_word("far", &["F", "A", "R"])]
-    #[case::small_letters("TLDR", &["t", "l", "d", "r"])]
-    #[case::letters_of_a_word_in_small_letters("qa2-step", &["Q", "A", "two", "dash", "step"])]
+    #[case::digits_one_by_one("12", &["one", "two"])]
     #[case::too_few_words("2-step", &["two", "dash"])]
     #[case::a_word_of_marks("TLDR", &["T", "...", "L", "D", "R"])]
     fn a_word_is_not_said_in_other_words(#[case] word: &str, #[case] run: &[&str]) {
