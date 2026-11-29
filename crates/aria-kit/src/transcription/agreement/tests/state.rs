@@ -1,0 +1,454 @@
+use super::*;
+
+#[test]
+fn an_untimed_phrase_repeated_in_the_tail_is_kept() {
+    let run = drive(
+        20_000,
+        vec![loud_batch(); 3],
+        &["a b c d", "a b c d", "a b c d a b c d"],
+    );
+
+    assert_eq!(run.transcript(), "a b c d a b c d");
+}
+
+#[test]
+fn agreement_commits_only_the_shared_prefix() {
+    let run = drive(
+        5_000,
+        vec![loud_batch(); 3],
+        &[
+            "alpha beta gamma",
+            "alpha beta delta epsilon",
+            "alpha beta delta epsilon zeta",
+        ],
+    );
+
+    // The third word of the first decode was revised away, so only the
+    // two words both decodes heard are committed; the rest waits for a
+    // second opinion or for the end.
+    assert_eq!(run.segments, ["alpha beta", "delta epsilon", "zeta"]);
+    assert_eq!(run.transcript(), "alpha beta delta epsilon zeta");
+    assert_eq!(run.windows, [STRIDE, 2 * STRIDE, 3 * STRIDE]);
+}
+
+#[test]
+fn decodes_sharing_nothing_publish_nothing_until_the_end() {
+    let run = drive(
+        5_000,
+        vec![loud_batch(); 3],
+        &["one two", "three four", "five six"],
+    );
+
+    assert_eq!(run.segments, ["five six"]);
+    assert_eq!(run.transcript(), "five six");
+}
+
+#[test]
+fn a_revision_inside_the_emitted_prefix_emits_nothing_and_does_not_panic() {
+    let run = drive(
+        5_000,
+        vec![loud_batch(); 3],
+        &["a b c", "a b c d", "a x y z"],
+    );
+
+    // After the revision the buffer's indices sit behind what was
+    // delivered, so the tail commit loses one word.
+    assert_eq!(run.segments, ["a b c", "z"]);
+    assert_eq!(run.transcript(), "a b c z");
+}
+
+#[test]
+fn a_word_inserted_before_the_delivered_words_does_not_repeat_them() {
+    let run = drive(
+        5_000,
+        vec![loud_batch(); 4],
+        &[
+            "the quick brown fox jumps",
+            "the quick brown fox jumps",
+            "the quick brown red fox jumps over",
+            "the quick brown red fox jumps over",
+        ],
+    );
+
+    assert_eq!(run.segments, ["the quick brown fox jumps", "over"]);
+    assert_eq!(run.transcript(), "the quick brown fox jumps over");
+}
+
+#[test]
+fn a_word_dropped_before_the_delivered_words_does_not_hide_the_next() {
+    let run = drive(
+        5_000,
+        vec![loud_batch(); 4],
+        &[
+            "the quick brown fox jumps",
+            "the quick brown fox jumps",
+            "the quick brown jumps over",
+            "the quick brown jumps over",
+        ],
+    );
+
+    assert_eq!(run.segments, ["the quick brown fox jumps", "over"]);
+    assert_eq!(run.transcript(), "the quick brown fox jumps over");
+}
+
+#[test]
+fn a_decode_that_drops_most_of_its_window_is_ignored() {
+    let run = drive(
+        400,
+        vec![loud_batch(), loud_batch(), loud_batch(), loud_batch()],
+        &[
+            "alpha beta",
+            "alpha beta gamma",
+            "alpha beta gamma delta",
+            "zeta",
+        ],
+    );
+    assert_eq!(run.segments, ["alpha beta", "gamma", "delta"]);
+}
+
+#[test]
+fn an_empty_decode_does_not_poison_the_next_step() {
+    let run = drive(
+        5_000,
+        vec![loud_batch(); 3],
+        &["alpha beta", "", "alpha beta gamma"],
+    );
+
+    assert_eq!(run.segments, ["alpha beta", "gamma"]);
+    assert_eq!(run.transcript(), "alpha beta gamma");
+}
+
+#[test]
+fn the_end_commits_a_tail_that_never_got_a_second_decode() {
+    let run = drive(5_000, vec![loud_batch()], &["never confirmed"]);
+
+    assert_eq!(run.segments, ["never confirmed"]);
+    assert_eq!(run.transcript(), "never confirmed");
+    assert_eq!(run.windows, [STRIDE]);
+}
+
+#[test]
+fn a_silent_recording_finishes_without_a_transcript_instead_of_failing() {
+    let mut recording = recorded(&vec![0; STRIDE * 4]);
+    let run = run(
+        AgreementState::new(cadence(20_000)),
+        &mut recording,
+        None,
+        |_| Hypothesis::new(""),
+        |_| {},
+    );
+
+    assert_eq!(run.steps, 1, "the finishing step is delivered once");
+    assert!(run.segments.is_empty(), "silence yields no segment");
+    assert_eq!(run.final_transcript, None, "silence yields no transcript");
+}
+
+#[test]
+fn a_settled_trim_opens_the_next_buffer_at_the_pause() {
+    let mut batches = vec![loud_batch()];
+    batches.extend(vec![quiet_batch(); 5]);
+    batches.push(loud_batch());
+    batches.push(quiet_batch());
+    let run = drive(
+        5_000,
+        batches,
+        &[
+            "one",
+            "one two",
+            "one two three",
+            "one two three four",
+            "one two three four five",
+            "one two three four five",
+            "six seven",
+            "six seven",
+        ],
+    );
+
+    // The pause behind "five" spans fourteen full frames, so the settled
+    // trim cuts at its midpoint: (4 + 14 / 2) * 512. The next decode then
+    // reads from there instead of the buffer's start, and no word repeats.
+    let cut = (4 + 7) * 512;
+    assert_eq!(
+        run.windows,
+        [
+            STRIDE,
+            2 * STRIDE,
+            3 * STRIDE,
+            4 * STRIDE,
+            5 * STRIDE,
+            6 * STRIDE,
+            7 * STRIDE - cut,
+            8 * STRIDE - cut,
+        ]
+    );
+    assert_eq!(
+        run.segments,
+        ["one", "two", "three", "four", "five", "six seven"]
+    );
+    assert_eq!(run.transcript(), "one two three four five six seven");
+}
+
+#[test]
+fn a_decode_that_comes_back_short_does_not_reopen_delivered_words() {
+    // The third decode drops "c", which the second had already
+    // delivered. Following it down would leave the fifth decode
+    // offering "c" again.
+    let mut batches = vec![quiet_batch(); 5];
+    batches.push(loud_batch());
+    let run = drive(
+        20_000,
+        batches,
+        &["a b c", "a b c x", "a b", "a b c d", "a b c d", "e f"],
+    );
+
+    // The fifth decode settles and cuts the buffer; "e f" is the next
+    // one, which is why it arrives whole.
+    assert_eq!(run.segments, ["a b c", "d", "e f"]);
+    assert!(
+        !run.transcript().contains("c c"),
+        "transcript repeated a word: {:?}",
+        run.transcript()
+    );
+}
+
+#[test]
+fn a_cap_forced_cut_commits_every_word_exactly_once() {
+    let run = drive_whole(4 * STRIDE, 300, &["p q r s t", ""]);
+
+    assert_eq!(run.segments, ["p q r s t"]);
+    assert_eq!(run.transcript(), "p q r s t");
+    assert_eq!(run.windows, [3 * STRIDE, STRIDE]);
+}
+
+#[test]
+fn a_pending_segment_keeps_its_audio_from_being_released() {
+    let mut state = AgreementState::new(cadence(5_000));
+    // What a cap-forced trim leaves behind: the buffer has moved past a
+    // segment nobody has been handed yet.
+    state.buffer_start = 10 * STRIDE as u64;
+    let mut pending = TranscriptSegment::spanned(
+        &["alpha".to_owned()],
+        Some(STRIDE as u64..2 * STRIDE as u64),
+    )
+    .unwrap();
+    pending.source_window = Some(STRIDE as u64..2 * STRIDE as u64);
+    state.pending_segment = Some(pending);
+    state.untimed = true;
+    assert_eq!(state.retained_from(), STRIDE as u64);
+
+    state.pending_segment = None;
+    assert_eq!(state.retained_from(), 10 * STRIDE as u64);
+}
+
+#[test]
+fn a_lookback_never_reaches_into_skipped_audio() {
+    let mut state = AgreementState::new(cadence(5_000));
+    let start = 5 * LOOKBACK_SAMPLES;
+    state.skip_before(start);
+
+    assert_eq!(state.retained_from(), start);
+    assert_eq!(state.lookback_before(start + LOOKBACK_SAMPLES / 2), start);
+    assert_eq!(
+        state.lookback_before(start + 2 * LOOKBACK_SAMPLES),
+        start + LOOKBACK_SAMPLES
+    );
+}
+
+#[test]
+fn an_untimed_cap_tail_keeps_the_decode_window_after_trim() {
+    let mut state = AgreementState::new(cadence(5_000));
+    state.untimed = true;
+    state.buffer_start = STRIDE as u64;
+    state.decoded_end = 10 * STRIDE as u64;
+    let confirmed = state.commit(TranscriptSegment::spanned(&["owner".into()], None));
+    let tail = state.commit(TranscriptSegment::spanned(&["guest".into()], None));
+    let agreement = state.agreement.next_buffer(0, u64::MAX);
+    let tail = state.trim(state.decoded_end, agreement, tail, None);
+    let first = state.one_at_a_time(confirmed, tail).unwrap();
+    assert_eq!(first.span(), None);
+    assert_eq!(
+        first.source_window(),
+        Some(STRIDE as u64..10 * STRIDE as u64)
+    );
+    assert_eq!(state.retained_from(), STRIDE as u64);
+    let pending = state.pending_segment.as_ref().unwrap();
+    assert_eq!(pending.source_window(), first.source_window());
+    assert_eq!(pending.span(), None);
+}
+
+#[test]
+fn a_decode_behind_its_producer_queues_no_backlog() {
+    let whole = 2 * CANONICAL_SAMPLE_RATE as usize;
+    let run = drive_whole(whole, 20_000, &["whole buffer"]);
+
+    // The first decode jumps straight to everything captured, so no
+    // second pass over stale audio can queue.
+    assert_eq!(run.windows, [whole]);
+    assert_eq!(run.segments, ["whole buffer"]);
+    assert_eq!(run.transcript(), "whole buffer");
+}
+
+#[test]
+fn a_finished_recording_longer_than_the_cap_decodes_in_capped_windows() {
+    let max_buffer_ms = 5_000;
+    let max_window = canonical_samples(Duration::from_millis(max_buffer_ms as u64)) as usize;
+    let whole = 3 * max_window;
+    let run = drive_whole(whole, max_buffer_ms, &["one", "two", "three"]);
+
+    assert_eq!(run.windows, [max_window, max_window, max_window]);
+    assert_eq!(run.segments, ["one", "two", "three"]);
+    assert_eq!(run.transcript(), "one two three");
+}
+
+#[test]
+fn segments_carry_absolute_sample_spans_from_word_timings() {
+    let mut recording = recorded(&vec![0_i16; 16_000]);
+    let mut state = AgreementState::new(cadence(5_000));
+    let cancel = CancelToken::new();
+    let decode = |_window: &[f32]| {
+        Ok(Hypothesis::with_words(
+            "alpha beta",
+            vec![
+                TimedWord {
+                    start: 0.0,
+                    end: 0.4,
+                },
+                TimedWord {
+                    start: 0.5,
+                    end: 0.9,
+                },
+            ],
+        ))
+    };
+
+    let step = state
+        .next_finalized_with(&mut recording, &cancel, decode)
+        .expect("the step succeeds")
+        .expect("a closed recording finishes in one step");
+    let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
+        panic!("the tail is delivered");
+    };
+
+    assert_eq!(segment.as_str(), "alpha beta");
+    let span = segment.span.expect("timed words produce a span");
+    assert_eq!(span.start, 0);
+    // 0.9 s at 16 kHz.
+    assert_eq!(span.end, 14_400);
+}
+
+#[test]
+fn a_decode_with_impossible_timings_is_heard_untimed() {
+    let mut recording = RecordingReader::from_samples(&[0.5; 16_000]);
+    let mut state = AgreementState::new(cadence(5_000));
+
+    let step = state
+        .next_finalized_with(&mut recording, &CancelToken::never(), |_| {
+            Ok(Hypothesis::with_words(
+                "hello",
+                vec![TimedWord {
+                    start: f32::NAN,
+                    end: 0.5,
+                }],
+            ))
+        })
+        .expect("an impossible timing does not fail the decode")
+        .expect("the tail is delivered");
+    let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
+        panic!("the tail is delivered");
+    };
+    assert_eq!(segment.as_str(), "hello");
+    assert!(segment.word_spans().is_none());
+}
+
+#[test]
+fn final_word_timings_stay_inside_the_decoded_audio() {
+    let timing = TimedWord {
+        start: 0.8,
+        end: 1.1,
+    };
+    let mut recording = RecordingReader::from_samples(&vec![0.5; 16_000]);
+    let mut state = AgreementState::new(cadence(5_000));
+    let step = state
+        .next_finalized_with(&mut recording, &CancelToken::never(), |_| {
+            Ok(Hypothesis::with_words("tail", vec![timing]))
+        })
+        .unwrap()
+        .unwrap();
+    let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
+        panic!("the tail is delivered");
+    };
+    let span = segment.word_spans().unwrap()[0].clone();
+    assert!(span.start < 16_000 && span.end <= 16_000, "{span:?}");
+}
+
+#[test]
+fn a_hypothesis_without_timings_yields_spanless_segments() {
+    let mut recording = recorded(&vec![0_i16; 2 * STRIDE]);
+    let mut state = AgreementState::new(cadence(5_000));
+    let cancel = CancelToken::new();
+    let decode = |_window: &[f32]| Ok(Hypothesis::new("no timings here"));
+
+    let step = state
+        .next_finalized_with(&mut recording, &cancel, decode)
+        .expect("the step succeeds")
+        .expect("a closed recording finishes in one step");
+    let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
+        panic!("the tail is delivered");
+    };
+
+    assert_eq!(segment.as_str(), "no timings here");
+    assert!(segment.span().is_none(), "untimed words carry no span");
+}
+
+#[test]
+fn delivered_segments_concatenate_into_the_final_transcript_across_both_trims() {
+    // Six growing decodes settle onto the pause behind "five" and trim
+    // without a forced commit. Twelve more grow across fresh buffers
+    // until the cap cuts mid-sentence, committing the unconfirmed tail
+    // "nineteen". Either way, delivery is the record.
+    let mut answers: Vec<String> = vec![
+        "one".into(),
+        "one two".into(),
+        "one two three".into(),
+        "one two three four".into(),
+        "one two three four five".into(),
+        "one two three four five".into(),
+    ];
+    let mut running = String::new();
+    for word in [
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+    ] {
+        running.push_str(if running.is_empty() { "" } else { " " });
+        running.push_str(word);
+        answers.push(running.clone());
+    }
+    answers.push(format!("{running} eighteen nineteen"));
+    // The audio after the cap's cut decodes as its own window.
+    answers.push(String::new());
+    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+
+    let mut batches = vec![loud_batch()];
+    batches.extend(vec![quiet_batch(); 5]);
+    batches.push(loud_batch());
+    batches.extend(vec![loud_batch(); 12]);
+    let run = drive(1_500, batches, &answers);
+
+    let delivered = run.segments.join(" ");
+    assert_eq!(delivered, run.transcript());
+    assert_eq!(
+        delivered,
+        "one two three four five six seven eight nine ten eleven twelve thirteen \
+         fourteen fifteen sixteen seventeen eighteen nineteen"
+    );
+}
