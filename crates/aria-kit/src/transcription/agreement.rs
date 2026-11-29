@@ -56,10 +56,6 @@ impl Cadence {
 
 /// One trim-search frame: 512 samples, about 32 ms of speech.
 const TRIM_FRAME_SAMPLES: usize = 512;
-/// A frame counts as quiet at or under this fraction of the buffer's loudest
-/// frame. In a noisy room nothing falls under it and every trim becomes a
-/// cap-forced cut.
-const TRIM_QUIET_FRACTION: f32 = 0.05;
 /// Heard words a decode may lose and still count as a revision rather than
 /// a dropped window.
 const TOLERATED_LOSS: usize = 2;

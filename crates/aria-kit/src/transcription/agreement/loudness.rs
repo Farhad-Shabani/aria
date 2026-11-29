@@ -1,8 +1,12 @@
-use super::{HEARD_MARGIN_FRAMES, SILENCE_FLOOR, TRIM_FRAME_SAMPLES, TRIM_QUIET_FRACTION, Word};
+use super::{HEARD_MARGIN_FRAMES, SILENCE_FLOOR, TRIM_FRAME_SAMPLES, Word};
 
 /// A pause must run this many frames before a cut trusts it: about 416 ms,
 /// longer than a stop closure.
 const TRIM_SILENCE_FRAMES: usize = 13;
+/// A frame counts as quiet at or under this fraction of the buffer's loudest
+/// frame. In a noisy room nothing falls under it and every trim becomes a
+/// cap-forced cut.
+const TRIM_QUIET_FRACTION: f32 = 0.05;
 /// Speech frames in a row that no word covers before the buffer counts as
 /// skipped speech: about half a second, longer than a cough or a breath.
 const UNHEARD_SPEECH_FRAMES: usize = 16;
