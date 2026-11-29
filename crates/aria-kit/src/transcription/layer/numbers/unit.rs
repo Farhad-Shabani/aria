@@ -23,13 +23,15 @@ impl Unit {
         }
     }
 
-    /// `number` with its unit: `$5`, `$2.50`, `$0.25`, `5%`. `None` for
-    /// cents that aren't a whole count.
+    /// `number` with its unit: `$5`, `$2.50`, `$2,450`, `$0.25`, `5%`. `None`
+    /// for cents with a decimal or a scale word: "two million cents".
     pub(super) fn write(self, number: &Number) -> Option<String> {
         match self {
             // One decimal place of dollars reads as tens of cents.
-            Self::Dollar if number.decimal_places() == Some(1) => Some(format!("${number}0")),
-            Self::Dollar => Some(format!("${number}")),
+            Self::Dollar if number.decimal_places() == Some(1) => {
+                Some(dollars(&format!("{number}0")))
+            }
+            Self::Dollar => Some(dollars(&number.to_string())),
             Self::Cent => number.integer().map(in_dollars),
             Self::Percent => Some(format!("{number}%")),
         }
@@ -46,5 +48,21 @@ pub(super) fn dollars_and_cents(dollars: &Number, cents: &Number) -> Option<Stri
 
 /// `cents` as dollars: 125 is `$1.25`.
 fn in_dollars(cents: u128) -> String {
-    format!("${}.{:02}", cents / 100, cents % 100)
+    dollars(&format!("{}.{:02}", cents / 100, cents % 100))
+}
+
+/// `amount` as dollars, its whole part grouped by thousands: `2450.50` is
+/// `$2,450.50`.
+fn dollars(amount: &str) -> String {
+    let whole = amount
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(amount.len());
+    let mut written = String::from("$");
+    for (at, digit) in amount[..whole].char_indices() {
+        if at > 0 && (whole - at).is_multiple_of(3) {
+            written.push(',');
+        }
+        written.push(digit);
+    }
+    written + &amount[whole..]
 }

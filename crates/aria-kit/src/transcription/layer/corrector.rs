@@ -488,6 +488,7 @@ pub(super) mod tests {
     #[case("room nine five five at ten oh five")]
     #[case("meet at nine fifty five pm or three am")]
     #[case("on March twenty first twenty fifteen and June five")]
+    #[case("pay two thousand four hundred dollars and five cents now")]
     fn any_split_types_what_the_whole_text_would(#[case] heard: &str) {
         assert_any_split_types_the_whole(heard, &Vocabulary::default(), Writing::Commands);
     }
