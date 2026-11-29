@@ -179,8 +179,8 @@ and snapshots made before encryption stay plain text.
 `~/.aria/settings.toml` holds engine and model choices, shortcuts, prompt names
 and paths, and per-app choices. It holds no recordings, transcripts, or
 credentials. Only your user account and administrators can read it. A paired
-phone can change only language, output, voice filtering, project vocabulary,
-and history settings.
+phone can change only language, output, delivery, voice filtering, project
+vocabulary, and history settings.
 
 [Transcripts](./transcribe-system-audio.md#transcript-files) are separate files
 with no automatic expiry. History lists each transcript in
