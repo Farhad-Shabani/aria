@@ -95,8 +95,8 @@ impl SpokenParts {
     /// `2-step` before "two", "dash", "step". `None` when none do, or when
     /// a sentence ends inside the run.
     ///
-    /// Letters said one by one spell a part of letters, in either case: a
-    /// recognizer writes them as "R S" or "r s", and both say `rs`.
+    /// Letters said one by one spell a part made of letters, in either
+    /// case. A recognizer writes them as "R S" or "r s", and both say `rs`.
     pub(in crate::transcription) fn said_in(&self, words: &[Self]) -> Option<usize> {
         let mut unsaid = Unsaid {
             parts: self.parts.iter(),

@@ -19,9 +19,9 @@ impl Opening {
     /// differ. A `clipped` first word may be missing at no cost, and so may
     /// the decode words its end was heard as ([`ClippedEnd`]). A timed
     /// word doesn't differ from timed words that spell it out over its
-    /// audio, as `2-step` and "two dash step", nor `1` from "one". The
-    /// last expected word is not spelled out by a decode word that a
-    /// waiting word needs to be said again ([`said_again`]): the "I" of
+    /// audio, as `2-step` and "two dash step", nor `1` from "one". Decode
+    /// words don't spell out the last expected word when a word of `next`
+    /// needs one of them to be said again ([`said_again`]). The "I" of
     /// "plan AI, I think" is no letter of `AI`.
     ///
     /// Ties go first to the new words closest to `next`, which tell a
@@ -76,12 +76,10 @@ impl Opening {
         let add = |cost: [usize; 3], step: [usize; 3]| {
             [cost[0] + step[0], cost[1] + step[1], cost[2] + step[2]]
         };
-        // A spelling costs no differing word, so it would outrank waiting
-        // words that only the decode words it takes can say again.
+        // A spelling costs no differing word, so it would outrank a waiting
+        // word the decode says again.
         let confirmed = LazyCell::new(|| said_again(next, &next_spoken, decode, said));
         let costs_waiting = |run: Range<usize>| confirmed[run.start] > confirmed[run.end];
-        // How many decode words ending before `column` spell out expected
-        // word `row - 1`, when that spelling stands.
         let spelled_by = |row: usize, column: usize| {
             let count = spellings.split[row - 1][column];
             let stands = count > 0 && !(row == rows && costs_waiting(column - count..column));
@@ -388,9 +386,10 @@ fn says_several(
     shares_audio(word, &run[..count]).then_some(count)
 }
 
-/// `said_again[at]`: how many `waiting` words the decode says again from
-/// word `at` on, in order, each by one word of its own over the same audio.
-/// `spoken` and `said` are the spoken text of `waiting` and `decode`.
+/// `said_again[at]`: how many `waiting` words the decode says again, in
+/// order, from word `at` on. A decode word says one waiting word at most.
+/// The two have the same spoken text and overlap in audio. `spoken` and
+/// `said` are the spoken text of `waiting` and `decode`.
 fn said_again(waiting: &[Word], spoken: &[String], decode: &[Word], said: &[String]) -> Vec<usize> {
     let mut later = vec![0_usize; decode.len() + 1];
     for (word, spoken) in waiting.iter().zip(spoken).rev() {

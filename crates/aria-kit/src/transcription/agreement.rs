@@ -656,7 +656,7 @@ struct Agreement {
     timing_recovery: bool,
     /// Delivered words a decode may hear again: the last ones from before
     /// the buffer's cut, then the buffer's own. Each keeps the timing of
-    /// the latest decode that said it again.
+    /// the latest decode that said it again unchanged.
     delivered: Vec<Word>,
     /// How many of `delivered` went out before the buffer's cut.
     carried: usize,

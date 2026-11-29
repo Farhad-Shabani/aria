@@ -337,8 +337,8 @@ fn a_waiting_word_said_again_is_not_a_letter_of_the_word_before_it(
     #[case] later: &[(&str, f32, f32)],
     #[case] typed: &str,
 ) {
-    // "plan AI, I think": the first decode ends on the word, the next
-    // leaves "I" waiting, and the later ones time "I" from inside the word.
+    // "plan AI, I think": the later decodes time "I" from inside the
+    // typed word.
     let delivered = &waiting[..2];
 
     assert_eq!(typed_through(&[delivered, waiting, later, later]), typed);
