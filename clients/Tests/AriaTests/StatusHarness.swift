@@ -44,6 +44,7 @@ final class FakeClock {
 final class StatusHarness {
     private final class Fakes {
         var isEnabled = true
+        var frontmostApp: NSRunningApplication?
         var promptNames: [RunID: String] = [:]
         var draws: [Pill?] = []
     }
@@ -59,6 +60,11 @@ final class StatusHarness {
         set { fakes.isEnabled = newValue }
     }
 
+    var frontmostApp: NSRunningApplication? {
+        get { fakes.frontmostApp }
+        set { fakes.frontmostApp = newValue }
+    }
+
     var promptNames: [RunID: String] {
         get { fakes.promptNames }
         set { fakes.promptNames = newValue }
@@ -69,7 +75,7 @@ final class StatusHarness {
     init() {
         let effects = StatusController.Effects(
             now: { [clock] in clock.now },
-            frontmostApp: { nil },
+            frontmostApp: { [fakes] in fakes.frontmostApp },
             isEnabled: { [fakes] in fakes.isEnabled },
             schedule: { [clock] delay, action in clock.schedule(delay, action) },
             promptName: { [fakes] run in fakes.promptNames[run] },
@@ -93,16 +99,6 @@ final class StatusHarness {
     func refuse(prompt: String?) {
         refusals.send((prompt, .refused(.promptUnreadable)))
     }
-
-    func setEnabled(_ enabled: Bool) async {
-        isEnabled = enabled
-        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: nil)
-        // The controller hears the notice on the main operation queue. An
-        // operation queued after it runs once the controller has.
-        await withCheckedContinuation { continuation in
-            OperationQueue.main.addOperation { continuation.resume() }
-        }
-    }
 }
 
 enum StatusEvents {
@@ -116,6 +112,17 @@ enum StatusEvents {
         event.recordingID = recording
         configure(&event)
         return event
+    }
+
+    static func delivered(
+        recording: UInt64 = 1,
+        outcome: Aria_Daemon_V1_DeliveryOutcome,
+        words: UInt32
+    ) -> Aria_Daemon_V1_DictationEvent {
+        dictation(.delivered, recording: recording) {
+            $0.outcome = outcome
+            $0.wordCount = words
+        }
     }
 
     static func chat(

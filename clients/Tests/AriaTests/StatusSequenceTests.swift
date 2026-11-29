@@ -33,11 +33,7 @@ final class StatusSequenceTests: XCTestCase {
     func testADroppedReturnKeepsThePressItFollows() {
         let status = StatusHarness()
         status.receive(Events.dictation(.recording))
-        status.receive(
-            Events.dictation(.delivered) {
-                $0.outcome = .copied
-                $0.wordCount = 3
-            })
+        status.receive(Events.delivered(outcome: .copied, words: 3))
         status.receive(Events.dictation(.returnDropped))
         XCTAssertEqual(status.shown?.label, "copied · 3 words · return not sent")
     }
@@ -62,11 +58,7 @@ final class StatusSequenceTests: XCTestCase {
     func testATranscriptOnlyDeliveryClearsItsOwnRecording() {
         let status = StatusHarness()
         status.receive(Events.dictation(.recording, recording: 8) { $0.route = .transcriptOnly })
-        status.receive(
-            Events.dictation(.delivered, recording: 8) {
-                $0.outcome = .inserted
-                $0.wordCount = 2
-            })
+        status.receive(Events.delivered(recording: 8, outcome: .inserted, words: 2))
         XCTAssertNil(status.controller.live)
         XCTAssertNil(status.shown)
     }
@@ -80,11 +72,7 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertEqual(refusal, .failed("Polish · file unavailable"))
 
         status.clock.advance(by: 4)
-        status.receive(
-            Events.dictation(.delivered, recording: 7) {
-                $0.outcome = .inserted
-                $0.wordCount = 2
-            })
+        status.receive(Events.delivered(recording: 7, outcome: .inserted, words: 2))
         XCTAssertEqual(status.controller.live, refusal)
 
         status.clock.advance(by: 0.9)
@@ -115,11 +103,7 @@ final class StatusSequenceTests: XCTestCase {
     func testARedrawLeavesTheExpiryRunning() {
         let status = StatusHarness()
         status.receive(Events.dictation(.recording, recording: 3))
-        status.receive(
-            Events.dictation(.delivered, recording: 3) {
-                $0.outcome = .inserted
-                $0.wordCount = 1
-            })
+        status.receive(Events.delivered(recording: 3, outcome: .inserted, words: 1))
         status.clock.advance(by: 1)
         status.promptNames[.recording(3)] = "Polish"
         status.promptRunsChanged.send()
@@ -134,7 +118,13 @@ final class StatusSequenceTests: XCTestCase {
         status.receive(Events.dictation(.recording))
         XCTAssertNotNil(status.shown)
 
-        await status.setEnabled(false)
+        status.isEnabled = false
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: nil)
+        // The controller hears the notice on the main operation queue. An
+        // operation queued after it runs once the controller has.
+        await withCheckedContinuation { continuation in
+            OperationQueue.main.addOperation { continuation.resume() }
+        }
         XCTAssertNil(status.shown)
         let draws = status.draws.count
 
@@ -160,6 +150,8 @@ final class StatusSequenceTests: XCTestCase {
 
     func testQueuedWordsWaitForTheStartAppUntilOneTypes() {
         let status = StatusHarness()
+        // An app with no bundle ID has no icon, so the pill says "waiting".
+        status.frontmostApp = nil
         status.receive(Events.dictation(.recording))
         status.receive(Events.dictation(.segmentQueued))
         XCTAssertEqual(status.shown?.label, "waiting")
