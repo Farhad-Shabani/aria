@@ -3,13 +3,16 @@ import XCTest
 @testable import Aria
 
 /// The status pill's rules, as the event sequences that show them. Each test
-/// drives the production `StatusController` through `StatusHarness`.
+/// drives the production `StatusController` through `StatusHarness`, and
+/// `StatusOracleSequenceTests` runs them again on the oracle.
 @MainActor
-final class StatusSequenceTests: XCTestCase {
+class StatusSequenceTests: XCTestCase {
     private typealias Events = StatusEvents
 
+    class var subject: any StatusSubject.Type { StatusController.self }
+
     func testAChatReplyReplacesARecordingThatDoesNotComeBack() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         await status.receive(Events.chat(.working, ticket: 1))
         let second = status.clock.now
         await status.receive(Events.chat(.working, ticket: 2))
@@ -24,7 +27,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testADroppedReturnBuildsOnlyOnTheForeground() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         await status.receive(Events.chat(.working, ticket: 1))
         XCTAssertEqual(status.shown?.label, "thinking")
 
@@ -33,7 +36,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testADroppedReturnKeepsThePressItFollows() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         await status.receive(Events.dictation(.recording))
         await status.receive(
             Events.dictation(.delivered) {
@@ -45,7 +48,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testALostStreamClearsEverythingAndForgetsTheAskRecording() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         status.controller.noteAsk(.recording(5))
         await status.receive(Events.dictation(.recording, recording: 5))
         XCTAssertEqual(status.shown?.glows, true)
@@ -62,7 +65,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testATranscriptOnlyDeliveryClearsItsOwnRecording() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         await status.receive(Events.dictation(.recording, recording: 8) { $0.route = .transcriptOnly })
         await status.receive(
             Events.dictation(.delivered, recording: 8) {
@@ -74,7 +77,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testARejectedClearKeepsTheRefusalsOwnExpiry() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         await status.receive(Events.dictation(.recording, recording: 7) { $0.route = .transcriptOnly })
         await status.receive(Events.dictation(.transcribing, recording: 7))
         await status.refuse(prompt: "Polish")
@@ -96,7 +99,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testTheShownPillRedrawsWhileItsStateStays() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         await status.receive(Events.dictation(.recording, recording: 3))
         let recording = status.controller.live
 
@@ -115,7 +118,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testARedrawLeavesTheExpiryRunning() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         await status.receive(Events.dictation(.recording, recording: 3))
         await status.receive(
             Events.dictation(.delivered, recording: 3) {
@@ -132,7 +135,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testASwitchedOffPillHidesWhileTheMenuBarFollows() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         await status.receive(Events.dictation(.recording))
         XCTAssertNotNil(status.shown)
 
@@ -147,7 +150,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testANewNoticeAtTheSameInstantKeepsItsOwnExpiry() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         await status.receive(Events.dictation(.recording, recording: 2))
         status.controller.noteDelivery(.success(.copied))
         await status.receive(
@@ -164,7 +167,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testQueuedWordsWaitForTheStartAppUntilOneTypes() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         await status.receive(Events.dictation(.recording))
         await status.receive(Events.dictation(.segmentQueued))
         XCTAssertEqual(status.shown?.label, "waiting")
@@ -175,7 +178,7 @@ final class StatusSequenceTests: XCTestCase {
     }
 
     func testAChatSomethingElseShowsNeverReachesThePill() async {
-        let status = StatusHarness()
+        let status = StatusHarness(Self.subject)
         status.controller.skips = { $0 == 4 }
         await status.receive(Events.chat(.working, ticket: 4))
         XCTAssertNil(status.controller.live)

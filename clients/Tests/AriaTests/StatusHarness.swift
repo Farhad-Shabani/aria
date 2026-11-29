@@ -11,6 +11,9 @@ final class FakeClock {
     private(set) var now = Date(timeIntervalSince1970: 1_000)
     private var sleepers: [(wake: Date, sleeper: Sleeper)] = []
 
+    /// When each sleep still waiting will wake, earliest first.
+    var pendingWakes: [Date] { sleepers.filter { $0.sleeper.isPending }.map(\.wake).sorted() }
+
     func sleep(for duration: Duration) async throws {
         let wake = now.addingTimeInterval(Self.seconds(duration))
         let sleeper = Sleeper()
@@ -29,6 +32,14 @@ final class FakeClock {
         let due = sleepers.filter { $0.wake <= now }
         sleepers.removeAll { $0.wake <= now }
         for entry in due { entry.sleeper.wake() }
+        await settle()
+    }
+
+    /// Ends every sleep still waiting, so no expiry outlives its test.
+    func cancelSleeps() async {
+        let waiting = sleepers
+        sleepers = []
+        for entry in waiting { entry.sleeper.cancel() }
         await settle()
     }
 
@@ -53,6 +64,8 @@ private final class Sleeper: Sendable {
     }
 
     private let state = Mutex(State())
+
+    var isPending: Bool { state.withLock { !$0.isDone && !$0.isCancelled } }
 
     func wait(_ continuation: CheckedContinuation<Void, any Error>) {
         let cancelled = state.withLock { state in
@@ -90,7 +103,25 @@ private final class Sleeper: Sendable {
     }
 }
 
-/// Owns a `StatusController` with every effect faked: the clock, the app in
+/// What the harness drives: the production controller, or the oracle that
+/// pins its behavior.
+@MainActor
+protocol StatusSubject: AnyObject {
+    init(events: DaemonEvents, prompts: PromptHotkeys, effects: StatusController.Effects)
+    var live: PillState? { get }
+    var skips: @MainActor (UInt64) -> Bool { get set }
+    func start()
+    func receive(_ event: Aria_Daemon_V1_DictationEvent?)
+    func receive(_ chat: Aria_Daemon_V1_ChatEvent?)
+    func promptRunsChanged()
+    func noteDelivery(_ outcome: Result<Aria_Daemon_V1_DeliveryOutcome, any Error>)
+    func noteAsk(_ run: RunID)
+}
+
+extension StatusController: StatusSubject {}
+extension StatusOracle: StatusSubject {}
+
+/// Owns a status subject with every effect faked: the clock, the app in
 /// front, the setting, prompt names, and the panel, which records each
 /// `Pill?` it is asked to draw.
 @MainActor
@@ -100,9 +131,9 @@ final class StatusHarness {
     var isEnabled = true
     var promptNames: [RunID: String] = [:]
     private(set) var draws: [Pill?] = []
-    private(set) var controller: StatusController!
+    private(set) var controller: (any StatusSubject)!
 
-    init() {
+    init(_ subject: any StatusSubject.Type = StatusController.self) {
         let effects = StatusController.Effects(
             now: { [clock] in clock.now },
             frontmostApp: { nil },
@@ -110,7 +141,7 @@ final class StatusHarness {
             sleep: { [clock] duration in try await clock.sleep(for: duration) },
             promptName: { [weak self] run in self?.promptNames[run] },
             draw: { [weak self] pill, _ in self?.draws.append(pill) })
-        controller = StatusController(events: DaemonEvents(), prompts: prompts, effects: effects)
+        controller = subject.init(events: DaemonEvents(), prompts: prompts, effects: effects)
         controller.start()
     }
 
@@ -128,8 +159,12 @@ final class StatusHarness {
     }
 
     func refuse(prompt: String?) async {
-        prompts.refusals.send((prompt, .refused(.promptUnreadable)))
+        refuseNow(prompt: prompt)
         await clock.settle()
+    }
+
+    func refuseNow(prompt: String?) {
+        prompts.refusals.send((prompt, .refused(.promptUnreadable)))
     }
 
     /// Flips the setting and posts the notice the controller listens for.
