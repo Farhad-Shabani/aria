@@ -112,24 +112,11 @@ final class StatusController: ObservableObject {
     }
 
     private func render() {
-        // A press is the person's turn; it outranks whatever an agent is doing.
         let selection = picker.selected(fallback: chats.fallback)
         let live = selection?.state
         if self.live != live { self.live = live }
-        let run = selection?.run
-        let enabled = effects.isEnabled()
-        // Only a press is spoken; an agent's step has no voice to show.
-        let voice: VoiceEmphasis? =
-            switch run {
-            case .ticket: nil
-            case .recording, nil: selection?.isForeground == true ? press.voice.map(VoiceEmphasis.init) : nil
-            }
-        let prompt = run.flatMap(effects.promptName)
-        let glows = Pill.glows(run: run, chat: press.askRecording, prompt: prompt)
-        let wanted =
-            enabled
-            ? live.map { Pill(state: $0, prompt: prompt, voice: voice, glows: glows, capturedOn: press.capturedOn) }
-            : nil
+        let prompt = selection?.run.flatMap(effects.promptName)
+        let wanted = effects.isEnabled() ? selection.map { Pill($0, press: press, prompt: prompt) } : nil
         guard wanted != shown else { return }
         shown = wanted
         // A new press starts from silence rather than the last one's level.
