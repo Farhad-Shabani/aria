@@ -1,92 +1,44 @@
 import AppKit
-import Synchronization
+import Combine
 
 @testable import Aria
 
-/// A clock the test moves by hand. An expiry sleeps on it until the test
-/// advances past its wake time, and a cancelled sleep wakes at once, as
-/// `Task.sleep` does.
+/// A clock the test moves by hand. An expiry the controller schedules is
+/// recorded at once, with its wake time, and runs when the test advances past
+/// it, unless it was cancelled first.
 @MainActor
 final class FakeClock {
-    private(set) var now = Date(timeIntervalSince1970: 1_000)
-    private var sleepers: [(wake: Date, sleeper: Sleeper)] = []
-
-    func sleep(for duration: Duration) async throws {
-        let wake = now.addingTimeInterval(Self.seconds(duration))
-        let sleeper = Sleeper()
-        sleepers.append((wake, sleeper))
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { sleeper.wait($0) }
-        } onCancel: {
-            sleeper.cancel()
-        }
-    }
-
-    /// Moves the clock on, wakes every sleep now due, and lets the woken
-    /// work run.
-    func advance(by seconds: TimeInterval) async {
-        now = now.addingTimeInterval(seconds)
-        let due = sleepers.filter { $0.wake <= now }
-        sleepers.removeAll { $0.wake <= now }
-        for entry in due { entry.sleeper.wake() }
-        await settle()
-    }
-
-    /// Lets work queued on the main actor run, such as a cancelled expiry.
-    func settle() async {
-        for _ in 0..<20 { await Task.yield() }
-    }
-
-    private static func seconds(_ duration: Duration) -> TimeInterval {
-        let parts = duration.components
-        return TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18
-    }
-}
-
-/// One sleep's continuation, resumed exactly once: by a wake or a cancel,
-/// whichever comes first.
-private final class Sleeper: Sendable {
-    private struct State {
-        var continuation: CheckedContinuation<Void, any Error>?
+    private final class Scheduled {
+        let wake: Date
+        let action: @MainActor () -> Void
         var isCancelled = false
-        var isDone = false
-    }
 
-    private let state = Mutex(State())
-
-    func wait(_ continuation: CheckedContinuation<Void, any Error>) {
-        let cancelled = state.withLock { state in
-            guard !state.isCancelled else {
-                state.isDone = true
-                return true
-            }
-            state.continuation = continuation
-            return false
+        init(wake: Date, action: @escaping @MainActor () -> Void) {
+            self.wake = wake
+            self.action = action
         }
-        if cancelled { continuation.resume(throwing: CancellationError()) }
     }
 
-    func wake() {
-        take()?.resume()
+    private(set) var now = Date(timeIntervalSince1970: 1_000)
+    private var scheduled: [Scheduled] = []
+
+    func schedule(_ delay: Duration, _ action: @escaping @MainActor () -> Void) -> AnyCancellable {
+        let parts = delay.components
+        let seconds = TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18
+        let entry = Scheduled(wake: now.addingTimeInterval(seconds), action: action)
+        scheduled.append(entry)
+        return AnyCancellable { entry.isCancelled = true }
     }
 
-    func cancel() {
-        let continuation = state.withLock { state in
-            state.isCancelled = true
-            return take(&state)
+    /// Moves the clock on and runs every action now due, earliest first,
+    /// including any a due action schedules.
+    func advance(by seconds: TimeInterval) {
+        now = now.addingTimeInterval(seconds)
+        scheduled.removeAll(where: \.isCancelled)
+        while let next = scheduled.filter({ !$0.isCancelled && $0.wake <= now }).min(by: { $0.wake < $1.wake }) {
+            scheduled.removeAll { $0 === next }
+            next.action()
         }
-        continuation?.resume(throwing: CancellationError())
-    }
-
-    private func take() -> CheckedContinuation<Void, any Error>? {
-        state.withLock { take(&$0) }
-    }
-
-    private func take(_ state: inout State) -> CheckedContinuation<Void, any Error>? {
-        guard !state.isDone, let continuation = state.continuation else { return nil }
-        state.isDone = true
-        state.continuation = nil
-        return continuation
     }
 }
 
@@ -124,7 +76,7 @@ final class StatusHarness {
             now: { [clock] in clock.now },
             frontmostApp: { nil },
             isEnabled: { [fakes] in fakes.isEnabled },
-            sleep: { [clock] duration in try await clock.sleep(for: duration) },
+            schedule: { [clock] delay, action in clock.schedule(delay, action) },
             promptName: { [fakes] run in fakes.promptNames[run] },
             draw: { [fakes] pill, _ in fakes.draws.append(pill) })
         controller = StatusController(events: DaemonEvents(), prompts: prompts, effects: effects)
@@ -134,26 +86,27 @@ final class StatusHarness {
     /// The pill on screen: the last one drawn, or none.
     var shown: Pill? { draws.last ?? nil }
 
-    func receive(_ event: Aria_Daemon_V1_DictationEvent?) async {
+    func receive(_ event: Aria_Daemon_V1_DictationEvent?) {
         controller.receive(event)
-        await clock.settle()
     }
 
-    func receive(_ chat: Aria_Daemon_V1_ChatEvent?) async {
+    func receive(_ chat: Aria_Daemon_V1_ChatEvent?) {
         controller.receive(chat)
-        await clock.settle()
     }
 
-    func refuse(prompt: String?) async {
+    func refuse(prompt: String?) {
         prompts.refusals.send((prompt, .refused(.promptUnreadable)))
-        await clock.settle()
     }
 
     /// Flips the setting and posts the notice the controller listens for.
     func setEnabled(_ enabled: Bool) async {
         isEnabled = enabled
         NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: nil)
-        await clock.settle()
+        // The controller hears the notice on the main operation queue. An
+        // operation queued after it runs once the controller has.
+        await withCheckedContinuation { continuation in
+            OperationQueue.main.addOperation { continuation.resume() }
+        }
     }
 }
 

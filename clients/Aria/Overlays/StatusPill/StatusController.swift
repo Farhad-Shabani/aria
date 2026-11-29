@@ -25,8 +25,8 @@ final class StatusController: ObservableObject {
     /// The microphone, as of the last level the daemon sent. The ribbon
     /// reads it every frame, so a new level needs no redraw of the pill.
     private let level = LiveLevel()
-    /// Clears a finished press once its words have been read.
-    private var expiry: Task<Void, Never>?
+    /// Ends the foreground pill once its life is up.
+    private var expiry: AnyCancellable?
 
     /// Shares the caption's stream: one subscription feeds every overlay.
     init(events: DaemonEvents, prompts: PromptHotkeys, effects: Effects) {
@@ -103,9 +103,7 @@ final class StatusController: ObservableObject {
         expiry = nil
         render()
         guard let next else { return }
-        expiry = Task { [weak self, sleep = effects.sleep] in
-            try? await sleep(next.life)
-            guard !Task.isCancelled else { return }
+        expiry = effects.schedule(next.life) { [weak self] in
             self?.picker.expire(next)
             self?.render()
         }
@@ -140,7 +138,9 @@ extension StatusController {
         var now: @MainActor () -> Date
         var frontmostApp: @MainActor () -> NSRunningApplication?
         var isEnabled: @MainActor () -> Bool
-        var sleep: @Sendable (Duration) async throws -> Void
+        /// Runs `action` once `delay` passes, unless the returned value is
+        /// cancelled first.
+        var schedule: @MainActor (_ delay: Duration, _ action: @escaping @MainActor () -> Void) -> AnyCancellable
         var promptName: @MainActor (RunID) -> String?
         var draw: @MainActor (Pill?, LiveLevel) -> Void
     }
@@ -153,7 +153,15 @@ extension StatusController.Effects {
             now: { Date() },
             frontmostApp: { NSWorkspace.shared.frontmostApplication },
             isEnabled: { UserDefaults.standard.bool(forKey: StatusController.enabledKey) },
-            sleep: { try await Task.sleep(for: $0) },
+            schedule: { delay, action in
+                let task = Task { @MainActor in
+                    try? await Task.sleep(for: delay)
+                    // A cancelled sleep wakes at once.
+                    guard !Task.isCancelled else { return }
+                    action()
+                }
+                return AnyCancellable { task.cancel() }
+            },
             promptName: { [weak prompts] run in prompts?.runs.prompt(of: run) },
             draw: { pill, level in
                 if let pill {
