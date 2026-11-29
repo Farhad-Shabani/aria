@@ -174,6 +174,18 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertEqual(status.controller.live, .recording(since: status.clock.now))
     }
 
+    func testAChatClaimedAfterItShowedLeavesThePillWithItsReply() async {
+        let status = StatusHarness()
+        await status.receive(Events.chat(.working, ticket: 4))
+        XCTAssertEqual(status.shown?.label, "thinking")
+
+        // The palette learns it owns the ticket only after the pill showed it.
+        status.controller.skips = { $0 == 4 }
+        await status.receive(Events.chat(.replied, ticket: 4))
+        XCTAssertNil(status.controller.live)
+        XCTAssertNil(status.shown)
+    }
+
     func testAChatSomethingElseShowsNeverReachesThePill() async {
         let status = StatusHarness()
         status.controller.skips = { $0 == 4 }
