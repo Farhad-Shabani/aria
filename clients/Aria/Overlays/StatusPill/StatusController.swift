@@ -12,7 +12,6 @@ final class StatusController: ObservableObject {
     @Published private(set) var live: PillState?
 
     private let events: DaemonEvents
-    private let prompts: PromptHotkeys
     private let effects: Effects
     /// Tickets something else shows.
     var skips: @MainActor (UInt64) -> Bool = { _ in false }
@@ -25,13 +24,11 @@ final class StatusController: ObservableObject {
     /// The microphone, as of the last level the daemon sent. The ribbon
     /// reads it every frame, so a new level needs no redraw of the pill.
     private let level = LiveLevel()
-    /// Ends the foreground pill once its life is up.
     private var expiry: AnyCancellable?
 
     /// Shares the caption's stream: one subscription feeds every overlay.
-    init(events: DaemonEvents, prompts: PromptHotkeys, effects: Effects) {
+    init(events: DaemonEvents, effects: Effects) {
         self.events = events
-        self.prompts = prompts
         self.effects = effects
     }
 
@@ -47,11 +44,12 @@ final class StatusController: ObservableObject {
         events.onLevel { [weak self] level in
             self?.level.value = level
         }
-        // Published values arrive before they are stored, hence the hop.
-        runsChange = prompts.$runs.receive(on: DispatchQueue.main).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.promptRunsChanged() }
+        // A chord learns its recording and ticket on its own call, which can
+        // land after the event that opened them, so a late name redraws.
+        runsChange = effects.promptRunsChanged.sink { [weak self] in
+            MainActor.assumeIsolated { self?.render() }
         }
-        refusalsChange = prompts.refusals.sink { [weak self] refusal in
+        refusalsChange = effects.refusals.sink { [weak self] refusal in
             MainActor.assumeIsolated {
                 self?.apply(.show(.refused(prompt: refusal.prompt, failure: refusal.failure), run: nil))
             }
@@ -86,12 +84,6 @@ final class StatusController: ObservableObject {
         }
         if let chat, let ended = ChatPill.ending(chat) { apply(ended) }
         chats.apply(chat, now: effects.now())
-        render()
-    }
-
-    /// A chord learns its recording and ticket on its own call, which can
-    /// land after the event that opened them, so a late name redraws.
-    func promptRunsChanged() {
         render()
     }
 
@@ -133,15 +125,14 @@ final class StatusController: ObservableObject {
 }
 
 extension StatusController {
-    /// What the pill reads from, and draws to, outside its own state.
     struct Effects {
         var now: @MainActor () -> Date
         var frontmostApp: @MainActor () -> NSRunningApplication?
         var isEnabled: @MainActor () -> Bool
-        /// Runs `action` once `delay` passes, unless the returned value is
-        /// cancelled first.
         var schedule: @MainActor (_ delay: Duration, _ action: @escaping @MainActor () -> Void) -> AnyCancellable
         var promptName: @MainActor (RunID) -> String?
+        var promptRunsChanged: AnyPublisher<Void, Never>
+        var refusals: AnyPublisher<(prompt: String?, failure: DaemonFailure), Never>
         var draw: @MainActor (Pill?, LiveLevel) -> Void
     }
 }
@@ -163,6 +154,9 @@ extension StatusController.Effects {
                 return AnyCancellable { task.cancel() }
             },
             promptName: { [weak prompts] run in prompts?.runs.prompt(of: run) },
+            // Published values arrive before they are stored, hence the hop.
+            promptRunsChanged: prompts.$runs.receive(on: DispatchQueue.main).map { _ in }.eraseToAnyPublisher(),
+            refusals: prompts.refusals.eraseToAnyPublisher(),
             draw: { pill, level in
                 if let pill {
                     panel.show(StatusPillView(pill: pill, level: level))

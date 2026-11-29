@@ -67,9 +67,7 @@ enum VoiceEmphasis: Equatable {
 }
 
 extension Pill {
-    /// The pill for what the picker selected, dressed in the press it
-    /// belongs to. Only a press is spoken; an agent's step has no voice to
-    /// show.
+    /// Only a press is spoken; an agent's step has no voice to show.
     @MainActor
     init(_ selection: PillPicker.Selection, press: PressPill, prompt: String?) {
         let voice: VoiceEmphasis? =

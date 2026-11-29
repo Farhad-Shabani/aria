@@ -30,8 +30,6 @@ final class FakeClock {
         return AnyCancellable { entry.isCancelled = true }
     }
 
-    /// Moves the clock on and runs every action now due, earliest first,
-    /// including any a due action schedules.
     func advance(by seconds: TimeInterval) {
         now = now.addingTimeInterval(seconds)
         scheduled.removeAll(where: \.isCancelled)
@@ -42,12 +40,8 @@ final class FakeClock {
     }
 }
 
-/// Owns a `StatusController` with every effect faked: the clock, the app in
-/// front, the setting, prompt names, and the panel, which records each
-/// `Pill?` it is asked to draw.
 @MainActor
 final class StatusHarness {
-    /// What the faked effects read, and the panel's record of each draw.
     private final class Fakes {
         var isEnabled = true
         var promptNames: [RunID: String] = [:]
@@ -55,7 +49,8 @@ final class StatusHarness {
     }
 
     let clock = FakeClock()
-    let prompts = PromptHotkeys(events: DaemonEvents())
+    let promptRunsChanged = PassthroughSubject<Void, Never>()
+    let refusals = PassthroughSubject<(prompt: String?, failure: DaemonFailure), Never>()
     let controller: StatusController
     private let fakes = Fakes()
 
@@ -78,12 +73,13 @@ final class StatusHarness {
             isEnabled: { [fakes] in fakes.isEnabled },
             schedule: { [clock] delay, action in clock.schedule(delay, action) },
             promptName: { [fakes] run in fakes.promptNames[run] },
+            promptRunsChanged: promptRunsChanged.eraseToAnyPublisher(),
+            refusals: refusals.eraseToAnyPublisher(),
             draw: { [fakes] pill, _ in fakes.draws.append(pill) })
-        controller = StatusController(events: DaemonEvents(), prompts: prompts, effects: effects)
+        controller = StatusController(events: DaemonEvents(), effects: effects)
         controller.start()
     }
 
-    /// The pill on screen: the last one drawn, or none.
     var shown: Pill? { draws.last ?? nil }
 
     func receive(_ event: Aria_Daemon_V1_DictationEvent?) {
@@ -95,10 +91,9 @@ final class StatusHarness {
     }
 
     func refuse(prompt: String?) {
-        prompts.refusals.send((prompt, .refused(.promptUnreadable)))
+        refusals.send((prompt, .refused(.promptUnreadable)))
     }
 
-    /// Flips the setting and posts the notice the controller listens for.
     func setEnabled(_ enabled: Bool) async {
         isEnabled = enabled
         NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: nil)
@@ -110,7 +105,6 @@ final class StatusHarness {
     }
 }
 
-/// Builds daemon events with only the fields a test names.
 enum StatusEvents {
     static func dictation(
         _ stage: Aria_Daemon_V1_DictationStage,

@@ -2,8 +2,6 @@ import XCTest
 
 @testable import Aria
 
-/// The status pill's rules, as the event sequences that show them. Each test
-/// drives the production `StatusController` through `StatusHarness`.
 @MainActor
 final class StatusSequenceTests: XCTestCase {
     private typealias Events = StatusEvents
@@ -108,7 +106,7 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertEqual(status.shown?.voice, .keptOut)
 
         status.promptNames[.recording(3)] = "Polish"
-        status.controller.promptRunsChanged()
+        status.promptRunsChanged.send()
         XCTAssertEqual(status.shown?.label, "Polish")
         XCTAssertEqual(status.shown?.glows, false)
         XCTAssertEqual(status.controller.live, recording)
@@ -124,7 +122,7 @@ final class StatusSequenceTests: XCTestCase {
             })
         status.clock.advance(by: 1)
         status.promptNames[.recording(3)] = "Polish"
-        status.controller.promptRunsChanged()
+        status.promptRunsChanged.send()
         XCTAssertEqual(status.shown?.label, "Polish · 1 word")
 
         status.clock.advance(by: 0.3)

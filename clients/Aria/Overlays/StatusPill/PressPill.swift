@@ -1,8 +1,5 @@
 import AppKit
 
-/// The press the pill follows, read from the daemon's dictation events: the
-/// recording it opened last, where that recording's text goes, the app it
-/// started in, its microphone, and the voice heard in it.
 @MainActor
 struct PressPill {
     /// Where the last recording captures, as its CAPTURING event says.
@@ -18,12 +15,11 @@ struct PressPill {
     /// That recording's route, which also only its opening event names.
     private var route = Aria_Daemon_V1_TranscriptRoute.unspecified
 
-    /// The voice in the press on screen.
     var voice: HeardSpeaker.Voice? { heard.voice }
 
-    /// Takes in one event and returns what it changes in front. `foreground`
-    /// is the picker's foreground, never the fallback: a streamed segment and
-    /// a dropped Return build on it alone. `nil` is the stream going away.
+    /// `foreground` is the picker's foreground, never the fallback: a streamed
+    /// segment and a dropped Return build on it alone. `nil` is the stream
+    /// going away.
     mutating func apply(
         _ event: Aria_Daemon_V1_DictationEvent?,
         foreground: PillPicker.Foreground?,
@@ -63,8 +59,7 @@ struct PressPill {
         return .show(shown, run: run)
     }
 
-    /// Marks a recording a chat press started, so its pill glows. Returns
-    /// whether it marked one.
+    /// Marks a recording a chat press started, so its pill glows.
     mutating func noteAsk(_ run: RunID) -> Bool {
         // A ticket is Aria's work anyway; only the recording needs marking.
         guard case .recording = run else { return false }

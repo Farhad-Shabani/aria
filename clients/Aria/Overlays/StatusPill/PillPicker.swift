@@ -1,8 +1,6 @@
 import Foundation
 
-/// A change an input asks of the pill's foreground.
 enum PillChange: Equatable {
-    /// Shows `state` in front, for `run` when it belongs to one.
     case show(PillState, run: RunID?)
     /// Clears the foreground only while `run` still owns it, so text handed
     /// back never ends a refusal that came after its press.
@@ -21,7 +19,6 @@ struct PillPicker {
         let run: RunID?
     }
 
-    /// When a foreground pill ends, and which one it ends.
     struct Expiry: Equatable {
         fileprivate let show: UInt64
         let life: Duration
@@ -55,15 +52,13 @@ struct PillPicker {
         }
     }
 
-    /// Ends the foreground pill `expiry` was set for, if it still shows.
     mutating func expire(_ expiry: Expiry) {
         guard expiry.show == shows else { return }
         foreground = nil
     }
 
-    /// The foreground, or else the fallback. A press is the person's turn; it
-    /// outranks whatever an agent is doing. The fallback is built only when
-    /// nothing is in front.
+    /// A press is the person's turn; it outranks whatever an agent is doing.
+    /// The fallback is built only when nothing is in front.
     func selected(fallback: @autoclosure () -> (state: PillState, run: RunID)?) -> Selection? {
         if let foreground {
             return Selection(state: foreground.state, run: foreground.run, isForeground: true)

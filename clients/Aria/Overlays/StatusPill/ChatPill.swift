@@ -1,13 +1,10 @@
 import Foundation
 
-/// The chats in flight, read from the daemon's chat events. The oldest
-/// working chat is the pill's fallback, and a chat that ends shows in front.
 struct ChatPill: Equatable {
     private var asks: [UInt64: PendingAsk] = [:]
 
     var count: Int { asks.count }
 
-    /// The oldest working chat, with the count of the rest behind it.
     var fallback: (state: PillState, run: RunID)? {
         guard let oldest = asks.min(by: { $0.key < $1.key })?.value else { return nil }
         var step = oldest.stepLabel
@@ -41,14 +38,10 @@ struct ChatPill: Equatable {
         }
     }
 
-    /// What a chat that just ended shows in front, or nothing for one under
-    /// way.
     static func ending(_ chat: Aria_Daemon_V1_ChatEvent) -> PillChange? {
         PillState(ended: chat).map { .show($0, run: .ticket(chat.ticket)) }
     }
 
-    /// What a reply's delivery shows in front: a reply copied instead of
-    /// typed, or one that couldn't type. A typed reply shows nothing.
     static func delivered(_ outcome: Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> PillChange? {
         switch outcome {
         case .success(.copied): .show(.replied(copied: true), run: nil)
@@ -70,7 +63,6 @@ extension PillState {
 }
 
 extension DaemonFailure {
-    /// What a prompt that ran nothing says after its name.
     var promptMessage: String {
         guard case .refused(let code) = self else { return "couldn’t run" }
         return code.askMessage ?? "couldn’t run"
