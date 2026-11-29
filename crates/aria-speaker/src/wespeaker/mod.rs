@@ -20,6 +20,7 @@ mod fbank;
 
 use std::path::{Path, PathBuf};
 
+use aria_kit::backend::onnx::session_builder;
 use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::speaker::{Embedder, Engine, SpeakerError, normalized, validate_model_file};
 use ort::session::Session;
@@ -79,7 +80,7 @@ impl Engine for WeSpeaker {
 
     fn load_from(config: Self::Config) -> Result<Self, SpeakerError> {
         let model = Self::check_from(&config)?;
-        let mut session = Session::builder()
+        let mut session = session_builder()
             .and_then(|mut builder| builder.commit_from_file(&model))
             .map_err(|source| SpeakerError::Load {
                 backend: NAME,

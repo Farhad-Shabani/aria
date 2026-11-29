@@ -8,6 +8,7 @@ use ort::{
     value::{Outlet, Tensor, TensorElementType, ValueType},
 };
 
+use aria_kit::backend::onnx::session_builder;
 use aria_kit::backend::{ModelError, validate_model_file};
 
 pub(crate) const FEATURE_LEN: usize = FEATURE_WINDOW_FRAMES * FEATURE_WIDTH;
@@ -261,7 +262,7 @@ fn trusted_model(path: &Path, role: &'static str) -> Result<PathBuf, Error> {
 }
 
 fn load(path: &Path, role: &'static str) -> Result<Session, Error> {
-    Session::builder()
+    session_builder()
         .and_then(|mut builder| builder.commit_from_file(path))
         .map_err(|source| Error::Load {
             role,

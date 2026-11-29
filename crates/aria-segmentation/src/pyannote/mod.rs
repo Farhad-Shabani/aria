@@ -22,6 +22,7 @@
 
 use std::path::PathBuf;
 
+use aria_kit::backend::onnx::session_builder;
 use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::segmentation::{
     Activity, ChunkShape, Engine, SegmentationError, Segmenter, validate_model_file,
@@ -80,7 +81,7 @@ impl Engine for Pyannote {
 
     fn load_from(config: Self::Config) -> Result<Self, SegmentationError> {
         let model = Self::check_from(&config)?;
-        let session = Session::builder()
+        let session = session_builder()
             .and_then(|mut builder| builder.commit_from_file(&model))
             .map_err(|source| SegmentationError::Load {
                 backend: NAME,

@@ -30,6 +30,7 @@ use parakeet_rs::ExecutionProvider;
 use parakeet_rs::{ExecutionConfig, ParakeetTDT, TimedToken, TimestampMode, Transcriber as _};
 
 use aria_kit::audio::{CANONICAL_SAMPLE_RATE, CHANNELS};
+use aria_kit::backend::onnx::{environment, without_environment_providers};
 use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
@@ -150,16 +151,19 @@ impl Engine for Parakeet {
         let directory = Self::check_from(&config)?;
 
         let graphs = Graphs::from_config(&config)?;
-        let model = ParakeetTDT::from_pretrained_with_joint_config(
-            &directory,
-            Some(graphs.encoder),
-            Some(graphs.joint),
-        )
-        .map_err(|source| TranscriptionError::Load {
+        let load_error = |source: BackendError| TranscriptionError::Load {
             backend: BACKEND,
             model: directory.display().to_string(),
-            source: BackendError::engine(source),
-        })?;
+            source,
+        };
+        let environment =
+            environment().map_err(|source| load_error(BackendError::engine(source)))?;
+        let model = ParakeetTDT::from_pretrained_with_joint_config(
+            &directory,
+            Some(graphs.encoder.with_environment(environment.clone())),
+            Some(graphs.joint.with_environment(environment)),
+        )
+        .map_err(|source| load_error(BackendError::engine(source)))?;
         check_cancelled(cancel)?;
         Ok(Self {
             model: Mutex::new(Box::new(model)),
@@ -223,7 +227,9 @@ impl Graphs {
 // Use available CPU parallelism instead of the bindings' four-thread default.
 fn execution(device: Device) -> Result<ExecutionConfig, TranscriptionError> {
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
-    let config = ExecutionConfig::new().with_intra_threads(threads);
+    let config = ExecutionConfig::new()
+        .with_intra_threads(threads)
+        .with_custom_configure(without_environment_providers);
     match device {
         Device::Cpu => Ok(config),
         #[cfg(all(target_os = "macos", feature = "parakeet-gpu"))]

@@ -1,10 +1,12 @@
 //! What every engine backend shares, whichever capability it serves: the
-//! boxed shape of its own failures, the files its model downloads as, and
-//! validation of the model files it loads. Each capability wraps these in
-//! its own error vocabulary.
+//! boxed shape of its own failures, the files its model downloads as,
+//! validation of the model files it loads, and the ONNX Runtime environment.
+//! Each capability wraps these in its own error vocabulary.
 
 #[cfg(not(target_family = "wasm"))]
 mod model_path;
+#[cfg(all(feature = "onnx", not(target_family = "wasm")))]
+pub mod onnx;
 
 use aria_primitives::Cause;
 use std::path::PathBuf;

@@ -82,7 +82,7 @@ rust-kit-features:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo check --locked -p aria-kit --no-default-features --all-targets
-    for feature in microphone playback silero; do
+    for feature in microphone onnx playback silero; do
         cargo check --locked -p aria-kit --no-default-features --all-targets --features "$feature"
     done
 
