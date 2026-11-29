@@ -12,5 +12,5 @@ keywords             = [ "diarization", "speaker", "segmentation", "pyannote", "
 workspace = true
 
 [dependencies]
-aria-kit = { workspace = true }
+aria-kit = { workspace = true, features = [ "onnx" ] }
 ort      = { workspace = true }

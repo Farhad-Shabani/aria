@@ -12,6 +12,6 @@ keywords             = [ "speaker", "speaker-verification", "embedding", "wespea
 workspace = true
 
 [dependencies]
-aria-kit = { workspace = true }
+aria-kit = { workspace = true, features = [ "onnx" ] }
 ort      = { workspace = true }
 realfft  = "3.5"

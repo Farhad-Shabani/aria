@@ -17,7 +17,7 @@ workspace = true
 
 [features]
 default = [  ]
-kokoro  = [ "dep:misaki-rs", "dep:npyz", "dep:ort", "dep:thiserror", "dep:zip" ]
+kokoro  = [ "aria-kit/onnx", "dep:misaki-rs", "dep:npyz", "dep:ort", "dep:thiserror", "dep:zip" ]
 qwen    = [ "dep:candle-core", "dep:candle-nn", "dep:rand", "dep:serde", "dep:serde_json", "dep:thiserror", "dep:tokenizers" ]
 system  = [ "dep:thiserror" ]
 # Apple-only Candle backends; Linux selects the qwen CPU feature.

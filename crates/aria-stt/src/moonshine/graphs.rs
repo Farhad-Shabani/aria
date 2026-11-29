@@ -10,6 +10,7 @@ use ort::session::{Session, SessionInputValue, SessionOutputs};
 use ort::value::{DynValue, Tensor, TensorElementType, ValueType};
 
 use aria_kit::backend::BackendError;
+use aria_kit::backend::onnx::session_builder;
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{TranscriptionError, check_cancelled};
 
@@ -300,7 +301,7 @@ fn best_token(shape: &[i64], scores: &[f32]) -> Option<u32> {
 
 fn open(directory: &Path, file: &'static str) -> Result<Session, TranscriptionError> {
     let path = directory.join(file);
-    Session::builder()
+    session_builder()
         .and_then(|mut builder| builder.commit_from_file(&path))
         .map_err(|source| TranscriptionError::Load {
             backend: BACKEND,

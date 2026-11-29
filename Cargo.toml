@@ -73,7 +73,7 @@ clap              = { version = "4", features = [ "derive" ] }
 getrandom         = "0.3"
 # One version for every crate that uses it. A second version would link a
 # second copy of the native ONNX Runtime.
-ort          = "=2.0.0-rc.13"
+ort          = "=2.0.0-rc.15"
 libc         = "0.2"
 rustix       = "1"
 serde        = { version = "1", features = [ "derive" ] }

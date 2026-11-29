@@ -17,7 +17,8 @@ workspace = true
 [features]
 microphone = [ "dep:cidre", "dep:cpal", "dep:rtrb", "silero" ]
 playback   = [ "dep:cpal" ]
-silero     = [ "dep:ort" ]
+onnx       = [ "dep:ort" ]
+silero     = [ "onnx" ]
 # Exposes test fixtures to downstream crates' tests.
 test-support = [  ]
 
@@ -49,6 +50,15 @@ serde_json = { workspace = true }
 sha2       = { workspace = true }
 tempfile   = { workspace = true }
 
+# Lets a test register CoreML on a host's environment. macOS builds of ONNX
+# Runtime ship it either way, so the runtime the tests link doesn't change.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+ort = { workspace = true, features = [ "coreml" ] }
+
 [[test]]
 name              = "silero"
+required-features = [ "silero" ]
+
+[[test]]
+name              = "host_environment"
 required-features = [ "silero" ]

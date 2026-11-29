@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use aria_kit::backend::BackendError;
+use aria_kit::backend::onnx::session_builder;
 use aria_kit::speaker::{Label, SpeakerError};
 use aria_speaker::wespeaker::Config as SpeakerConfig;
 use ort::session::Session;
@@ -313,7 +314,7 @@ fn loudest(frame: &[f32]) -> [bool; LOCAL_SPEAKERS] {
 }
 
 fn open(model: &Path) -> Result<Session, BenchError> {
-    Session::builder()
+    session_builder()
         .and_then(|mut builder| builder.commit_from_file(model))
         .map_err(|source| {
             BenchError::SpeakerModel(SpeakerError::Load {

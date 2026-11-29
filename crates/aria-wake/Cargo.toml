@@ -16,8 +16,8 @@ workspace = true
 
 [features]
 default      = [  ]
-livekit      = [ "dep:ort", "dep:thiserror" ]
-openwakeword = [ "dep:ort", "dep:thiserror" ]
+livekit      = [ "aria-kit/onnx", "dep:ort", "dep:thiserror" ]
+openwakeword = [ "aria-kit/onnx", "dep:ort", "dep:thiserror" ]
 
 [dependencies]
 aria-kit = { workspace = true }

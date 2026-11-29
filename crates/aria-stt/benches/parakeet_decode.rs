@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use aria_harness::{inputs, stats};
 use aria_kit::audio::{CANONICAL_SAMPLE_RATE, CHANNELS, read_wav};
-use parakeet_rs::{ParakeetTDT, Transcriber};
+use aria_kit::backend::onnx::environment;
+use parakeet_rs::{ExecutionConfig, ParakeetTDT, Transcriber};
 
 const BENCH: &str = "parakeet decode";
 const PARAKEET_MODEL_ENV: &str = "ARIA_TEST_PARAKEET_MODEL";
@@ -43,7 +44,8 @@ fn main() -> anyhow::Result<()> {
     println!("audio {} ({available}s)", inputs.wav.display());
 
     let load_started = Instant::now();
-    let mut parakeet = ParakeetTDT::from_pretrained(&inputs.model, None)
+    let execution = ExecutionConfig::new().with_environment(environment()?);
+    let mut parakeet = ParakeetTDT::from_pretrained(&inputs.model, Some(execution))
         .map_err(|error| anyhow::anyhow!("failed to load the parakeet model: {error}"))?;
     println!("load  {:?}\n", load_started.elapsed());
 

@@ -39,6 +39,7 @@ use misaki_rs::{G2P, Language};
 use ort::session::Session as OrtSession;
 use ort::value::Tensor;
 
+use aria_kit::backend::onnx::session_builder;
 use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::synthesis::{
@@ -131,7 +132,7 @@ impl Engine for Kokoro {
             model: config.voices.display().to_string(),
             source: BackendError::engine(source),
         })?;
-        let session = OrtSession::builder()
+        let session = session_builder()
             .and_then(|mut builder| builder.commit_from_file(&model))
             .map_err(|source| SynthesisError::Load {
                 backend: NAME,

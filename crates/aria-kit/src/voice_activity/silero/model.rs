@@ -6,6 +6,7 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionOutputs};
 use ort::value::TensorRef;
 
+use crate::backend::onnx::session_builder;
 use crate::voice_activity::VoiceActivityError;
 
 pub(super) const FRAME_SAMPLES: usize = 512;
@@ -38,7 +39,7 @@ impl Model {
     pub(super) fn load() -> Result<Self, VoiceActivityError> {
         // The golden scores in `tests/fixtures` were recorded at Level3, which
         // isn't ORT's default.
-        let session = Session::builder()
+        let session = session_builder()
             .and_then(|builder| {
                 builder
                     .with_optimization_level(GraphOptimizationLevel::Level3)
