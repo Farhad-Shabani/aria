@@ -26,34 +26,6 @@ enum PillState: Equatable {
     /// pressed. Keeps the pill it follows.
     indirect case returnDropped(after: PillState?)
 
-    init?(
-        _ event: Aria_Daemon_V1_DictationEvent?,
-        now: Date = Date(),
-        frontApp: @autoclosure () -> String? = NSWorkspace.shared.frontmostApplication?.localizedName
-    ) {
-        guard let event else { return nil }
-        switch event.stage {
-        case .recording: self = .recording(since: now)
-        case .transcribing: self = .transcribing
-        case .delivering: self = .delivering
-        case .delivered: self = .delivered(DeliveryOutcome(event.outcome), words: Int(event.wordCount))
-        case .cancelled: self = .cancelled
-        case .failed where [.deliveryTargetChanged, .deliveryInterrupted].contains(event.errorCode):
-            self = .interrupted
-        case .failed where event.errorCode == .applicationExcluded: self = .excluded(frontApp())
-        case .failed where event.errorCode == .noTextField: self = .noTextField
-        case .failed: self = .failed(event.errorCode.dictationMessage)
-        // A segment or a voice arrives while the speaker is still talking,
-        // so it says nothing about the press.
-        case .segmentTranscribed, .segmentDelivered, .segmentQueued, .speakerChanged: return nil
-        // Names the microphone of a press already recording.
-        case .capturing: return nil
-        // Follows the terminal stage, whose pill it keeps.
-        case .returnDropped: return nil
-        case .unspecified, .UNRECOGNIZED: return nil
-        }
-    }
-
     /// After a prompt's name, before or after its recording.
     static let unreadablePrompt = "file unavailable"
 
@@ -78,25 +50,6 @@ enum PillState: Equatable {
             step += " · +\(asks.count - 1)"
         }
         self = .asking(step, since: oldest.since)
-    }
-
-    /// The live press after a streamed segment: queued words wait for
-    /// `startApp`, typed words end the wait. Nil when the pill shows no
-    /// recording.
-    func segment(_ stage: Aria_Daemon_V1_DictationStage, startApp: StartApp) -> PillState? {
-        guard case .recording(let since, _) = self else { return nil }
-        switch stage {
-        case .segmentQueued: return .recording(since: since, waitingFor: startApp)
-        case .segmentDelivered: return .recording(since: since)
-        default: return nil
-        }
-    }
-
-    /// Text only handed back ends with its caller, which shows what comes
-    /// next: an ask, a prompt, or setup's try-out.
-    func pill(for route: Aria_Daemon_V1_TranscriptRoute) -> PillState? {
-        if case .delivered = self, route == .transcriptOnly { return nil }
-        return self
     }
 
     /// How long the pill stays once the press is over. A live press has no
@@ -221,16 +174,6 @@ enum DeliveryOutcome: Equatable {
     /// A press that asked only for its text, or a daemon too old to say.
     case unknown
 
-    init(_ code: Aria_Daemon_V1_DeliveryOutcome) {
-        switch code {
-        case .inserted: self = .inserted
-        case .copied: self = .copied
-        case .inHistory: self = .inHistory
-        case .notTyped: self = .notTyped
-        case .unspecified, .UNRECOGNIZED: self = .unknown
-        }
-    }
-
 }
 
 extension DaemonFailure {
@@ -241,18 +184,6 @@ extension DaemonFailure {
 }
 
 extension Aria_Daemon_V1_ErrorCode {
-    /// What a failed press says. The daemon logs a code; a person reads this.
-    fileprivate var dictationMessage: String {
-        switch self {
-        case .noSpeech: return "no speech"
-        case .captureFailed: return "couldn’t record"
-        case .transcriptionFailed: return "couldn’t transcribe"
-        case .deliveryFailed, .deliveryTimeout: return "couldn’t type"
-        case .recordingTimeout, .overallTimeout: return "timed out"
-        default: return "couldn’t dictate"
-        }
-    }
-
     /// What a failed chat says when the person can fix the cause.
     fileprivate var askMessage: String? {
         switch self {

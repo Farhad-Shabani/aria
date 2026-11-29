@@ -23,21 +23,6 @@ enum CapturedOn: Equatable {
         case watch
     }
 
-    /// Nil for your Mac's own microphone, for audio recorded before, and
-    /// for a remote device this app doesn't know.
-    init?(_ event: Aria_Daemon_V1_DictationEvent) {
-        switch event.microphone {
-        case .phone: self = .attachedPhone
-        case .remote(let remote):
-            switch remote.device {
-            case .phone: self = .remote(.phone)
-            case .watch: self = .remote(.watch)
-            case .unspecified, .UNRECOGNIZED: return nil
-            }
-        case .device, nil: return nil
-        }
-    }
-
     var symbol: String {
         switch self {
         case .attachedPhone, .remote(.phone): "iphone"

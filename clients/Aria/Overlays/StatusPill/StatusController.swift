@@ -16,20 +16,9 @@ final class StatusController: ObservableObject {
     private let effects: Effects
     /// Tickets something else shows.
     var skips: @MainActor (UInt64) -> Bool = { _ in false }
-    private var heard = HeardSpeaker()
     private var picker = PillPicker()
-    /// The recording the daemon opened last. Only its opening event names it.
-    private var lastRecording: UInt64?
-    /// The app in front when that recording opened: where its words go.
-    private var startApp = StartApp(bundleID: nil)
-    /// That recording's route, which also only its opening event names.
-    private var route = Aria_Daemon_V1_TranscriptRoute.unspecified
-    /// Where that recording captures, as its CAPTURING event says.
-    private var capturedOn: CapturedOn?
+    private var press = PressPill()
     private var asks = AsksInFlight()
-    /// The last recording a chat press started. Its events carry no sign of
-    /// the chat, so the press reports it.
-    private var askRecording: RunID?
     private var runsChange: AnyCancellable?
     private var refusalsChange: AnyCancellable?
     private var shown: Pill?
@@ -78,47 +67,12 @@ final class StatusController: ObservableObject {
 
     /// From the event stream, which sends nil whenever it carries nothing.
     func receive(_ event: Aria_Daemon_V1_DictationEvent?) {
-        guard let event else {
-            self.heard.apply(nil)
-            self.lastRecording = nil
-            self.capturedOn = nil
-            // A new daemon numbers its recordings from 1 again.
-            self.askRecording = nil
-            self.apply(.reset)
-            return
-        }
-        if event.stage == .recording {
-            self.lastRecording = event.recordingID
-            self.route = event.route
-            self.startApp = StartApp(bundleID: effects.frontmostApp()?.bundleIdentifier)
-            self.capturedOn = nil
-        }
-        if event.stage == .capturing, event.recordingID == self.lastRecording {
-            self.capturedOn = CapturedOn(event)
-        }
-        self.hear(event)
-        if let foreground = picker.foreground,
-            let state = foreground.state.segment(event.stage, startApp: self.startApp)
-        {
-            self.apply(.show(state, run: foreground.run))
-            return
-        }
-        // It follows the terminal stage, whose pill it keeps.
-        if event.stage == .returnDropped {
-            self.apply(
-                .show(.returnDropped(after: picker.foreground?.state), run: self.lastRecording.map(RunID.recording)))
-            return
-        }
-        guard let state = PillState(event, now: effects.now(), frontApp: effects.frontmostApp()?.localizedName)
-        else { return }
-        let run = self.lastRecording.map(RunID.recording)
-        guard let shown = state.pill(for: self.route) else {
-            // Text handed back ends only its own recording's pill, never a
-            // refusal that beat its last event here.
-            self.apply(.clear(ifRun: run))
-            return
-        }
-        self.apply(.show(shown, run: run))
+        let change = press.apply(
+            event, foreground: picker.foreground, now: effects.now(), frontmostApp: effects.frontmostApp)
+        // An event can change the press's microphone or voice with nothing
+        // new in front.
+        if event != nil { render() }
+        if let change { apply(change) }
     }
 
     /// From the event stream, which sends nil whenever it carries nothing.
@@ -140,11 +94,6 @@ final class StatusController: ObservableObject {
     /// A chord learns its recording and ticket on its own call, which can
     /// land after the event that opened them, so a late name redraws.
     func promptRunsChanged() {
-        render()
-    }
-
-    private func hear(_ event: Aria_Daemon_V1_DictationEvent) {
-        heard.apply(event)
         render()
     }
 
@@ -175,13 +124,14 @@ final class StatusController: ObservableObject {
         let voice: VoiceEmphasis? =
             switch foreground?.run {
             case .ticket: nil
-            case .recording, nil: foreground == nil ? nil : heard.voice.map(VoiceEmphasis.init)
+            case .recording, nil: foreground == nil ? nil : press.voice.map(VoiceEmphasis.init)
             }
         let prompt = run.flatMap(effects.promptName)
-        let glows = Pill.glows(run: run, chat: askRecording, prompt: prompt)
+        let glows = Pill.glows(run: run, chat: press.askRecording, prompt: prompt)
         let wanted =
             enabled
-            ? live.map { Pill(state: $0, prompt: prompt, voice: voice, glows: glows, capturedOn: capturedOn) } : nil
+            ? live.map { Pill(state: $0, prompt: prompt, voice: voice, glows: glows, capturedOn: press.capturedOn) }
+            : nil
         guard wanted != shown else { return }
         shown = wanted
         // A new press starts from silence rather than the last one's level.
@@ -198,9 +148,7 @@ final class StatusController: ObservableObject {
     }
 
     func noteAsk(_ run: RunID) {
-        // A ticket is Aria's work anyway; only the recording needs marking.
-        guard case .recording = run else { return }
-        askRecording = run
+        guard press.noteAsk(run) else { return }
         render()
     }
 }
