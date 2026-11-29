@@ -126,21 +126,38 @@ extension StatusOracle: StatusSubject {}
 /// `Pill?` it is asked to draw.
 @MainActor
 final class StatusHarness {
+    /// What the faked effects read, and the panel's record of each draw.
+    private final class Fakes {
+        var isEnabled = true
+        var promptNames: [RunID: String] = [:]
+        var draws: [Pill?] = []
+    }
+
     let clock = FakeClock()
     let prompts = PromptHotkeys(events: DaemonEvents())
-    var isEnabled = true
-    var promptNames: [RunID: String] = [:]
-    private(set) var draws: [Pill?] = []
-    private(set) var controller: (any StatusSubject)!
+    let controller: any StatusSubject
+    private let fakes = Fakes()
+
+    var isEnabled: Bool {
+        get { fakes.isEnabled }
+        set { fakes.isEnabled = newValue }
+    }
+
+    var promptNames: [RunID: String] {
+        get { fakes.promptNames }
+        set { fakes.promptNames = newValue }
+    }
+
+    var draws: [Pill?] { fakes.draws }
 
     init(_ subject: any StatusSubject.Type = StatusController.self) {
         let effects = StatusController.Effects(
             now: { [clock] in clock.now },
             frontmostApp: { nil },
-            isEnabled: { [weak self] in self?.isEnabled ?? true },
+            isEnabled: { [fakes] in fakes.isEnabled },
             sleep: { [clock] duration in try await clock.sleep(for: duration) },
-            promptName: { [weak self] run in self?.promptNames[run] },
-            draw: { [weak self] pill, _ in self?.draws.append(pill) })
+            promptName: { [fakes] run in fakes.promptNames[run] },
+            draw: { [fakes] pill, _ in fakes.draws.append(pill) })
         controller = subject.init(events: DaemonEvents(), prompts: prompts, effects: effects)
         controller.start()
     }
