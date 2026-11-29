@@ -214,6 +214,7 @@ pub(super) fn scoped(patch: wire::SettingsPatch) -> Result<wire::SettingsPatch, 
     Ok(wire::SettingsPatch {
         stt_language,
         output_mode,
+        delivery_mode,
         own_voice_only,
         vocabulary_enabled,
         vocabulary_dir,
@@ -400,10 +401,11 @@ mod tests {
     }
 
     #[test]
-    fn the_seven_relay_settings_pass_unchanged() {
+    fn the_phone_settings_pass_unchanged() {
         let patch = wire::SettingsPatch {
             stt_language: Some("auto".to_owned()),
             output_mode: Some(wire::OutputMode::Insert as i32),
+            delivery_mode: Some(wire::DeliveryMode::Complete as i32),
             own_voice_only: Some(true),
             vocabulary_enabled: Some(true),
             vocabulary_dir: Some(String::new()),
@@ -446,10 +448,6 @@ mod tests {
                 ..Default::default()
             },
             wire::SettingsPatch {
-                delivery_mode: Some(wire::DeliveryMode::Streaming as i32),
-                ..Default::default()
-            },
-            wire::SettingsPatch {
                 silence_duration_ms: Some(500),
                 ..Default::default()
             },
@@ -479,6 +477,22 @@ mod tests {
             },
             wire::SettingsPatch {
                 mute_sound: Some(true),
+                ..Default::default()
+            },
+            wire::SettingsPatch {
+                hold_microphone: Some(true),
+                ..Default::default()
+            },
+            wire::SettingsPatch {
+                return_sends: Some(true),
+                ..Default::default()
+            },
+            wire::SettingsPatch {
+                cleanup_fillers: Some(true),
+                ..Default::default()
+            },
+            wire::SettingsPatch {
+                cleanup_llm_enabled: Some(true),
                 ..Default::default()
             },
             wire::SettingsPatch {

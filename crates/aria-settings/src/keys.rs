@@ -15,8 +15,8 @@ pub enum Apply {
     Restart,
 }
 
-/// Who may write the key. The phone's allowlist is every `Phone` key; a key
-/// that controls egress or runs code stays `Mac`.
+/// Who may write the key. The phone's allowlist is every `Phone` key. A key
+/// that picks a network destination or runs code stays `Mac`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Mac,
@@ -140,7 +140,7 @@ macro_rules! keys {
 keys! {
     DictationOutputMode: "dictation.output_mode", Live, Phone, [], Kind::Choice(OUTPUT_MODES), Some(DEFAULT_OUTPUT_MODE),
         "How text reaches the app in front: insert, insert_and_submit, insert_or_copy or copy.";
-    DictationDeliveryMode: "dictation.delivery_mode", Live, Mac, [], Kind::Choice(DELIVERY_MODES), Some("streaming"),
+    DictationDeliveryMode: "dictation.delivery_mode", Live, Phone, [], Kind::Choice(DELIVERY_MODES), Some("streaming"),
         "streaming types as you speak. complete types once recording stops.";
     DictationSilenceDurationMs: "dictation.silence_duration_ms", Live, Mac, [], Kind::Integer, Some("1500"),
         "Silence, in ms, that ends a recording that stops on silence. 100 to 10000.";
@@ -394,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn the_phone_writes_no_egress_or_code_key() {
+    fn the_phone_writes_no_destination_or_code_key() {
         let phone: Vec<Key> = Key::ALL
             .iter()
             .copied()
@@ -404,6 +404,7 @@ mod tests {
             phone,
             [
                 Key::DictationOutputMode,
+                Key::DictationDeliveryMode,
                 Key::DictationOwnVoiceOnly,
                 Key::DictationVocabularyEnabled,
                 Key::DictationVocabularyDir,

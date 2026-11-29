@@ -80,24 +80,11 @@ struct DictationSettings: View {
         } label: {
             Text(SettingsRow.deliver.title)
             if let unavailable {
-                Text(reason(unavailable))
+                let models = setup.speechModels
+                Text(unavailable.explanation(model: models.current.flatMap(models.model)?.label))
             }
         }
         .disabled(unavailable != nil)
-    }
-
-    private func reason(_ reason: Aria_Daemon_V1_StreamingUnavailable) -> String {
-        switch reason {
-        case .copy:
-            return "Copying always delivers after recording stops."
-        case .platform:
-            return "Aria pastes here, so it delivers after recording stops."
-        case .model:
-            let models = setup.speechModels
-            return "\(models.current.flatMap(models.model)?.label ?? "This model") can’t type while you speak."
-        case .unspecified, .UNRECOGNIZED:
-            return "Aria delivers after recording stops."
-        }
     }
 
     private func autoStop(_ editor: SettingsEditor) -> some View {

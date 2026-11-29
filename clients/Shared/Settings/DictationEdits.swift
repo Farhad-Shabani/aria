@@ -78,6 +78,17 @@ extension Aria_Daemon_V1_DeliveryMode {
     }
 }
 
+extension Aria_Daemon_V1_StreamingUnavailable {
+    func explanation(model: String?) -> String {
+        switch self {
+        case .copy: return "Copying always delivers after recording stops."
+        case .platform: return "Aria pastes here, so it delivers after recording stops."
+        case .model: return "\(model ?? "Your Mac’s speech model") can’t type while you speak."
+        case .unspecified, .UNRECOGNIZED: return "Aria delivers after recording stops."
+        }
+    }
+}
+
 extension Aria_Daemon_V1_SettingsPatch {
     func apply(to patch: inout Aria_Daemon_V1_SettingsPatch) {
         if hasOutputMode { patch.outputMode = outputMode }
