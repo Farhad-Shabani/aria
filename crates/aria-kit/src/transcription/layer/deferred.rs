@@ -196,6 +196,22 @@ mod tests {
     use super::super::corrector::tests::{crowded, listing, names, streamed};
     use super::*;
 
+    /// Holds `text` with nothing typed before it, written as commands.
+    fn hold(
+        words: &mut DeferredWords,
+        text: &str,
+        sentence_ended_before: Option<bool>,
+        vocabulary: &Vocabulary,
+    ) -> Unheld {
+        words.hold(
+            text,
+            sentence_ended_before,
+            |_| Preceding::Start,
+            vocabulary,
+            Writing::Commands,
+        )
+    }
+
     #[test]
     fn a_held_symbol_joins_the_word_typed_before_it() {
         let vocabulary = Vocabulary::default();
@@ -231,37 +247,9 @@ mod tests {
     fn a_whole_held_segment_keeps_its_reading() {
         let vocabulary = Vocabulary::default();
         let mut words = DeferredWords::default();
-        assert_eq!(
-            words
-                .hold(
-                    "Hello.",
-                    None,
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
-            "Hello."
-        );
-        assert_eq!(
-            words
-                .hold(
-                    "Twenty",
-                    Some(true),
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
-            ""
-        );
-        let unheld = words.hold(
-            "one apples.",
-            Some(false),
-            |_| Preceding::Start,
-            &vocabulary,
-            Writing::Commands,
-        );
+        assert_eq!(hold(&mut words, "Hello.", None, &vocabulary).text, "Hello.");
+        assert_eq!(hold(&mut words, "Twenty", Some(true), &vocabulary).text, "");
+        let unheld = hold(&mut words, "one apples.", Some(false), &vocabulary);
         assert_eq!(unheld.text, "Twenty one apples.");
         assert_eq!(unheld.sentence_ended_before, Some(true));
     }
@@ -271,24 +259,10 @@ mod tests {
         let vocabulary = Vocabulary::default();
         let mut words = DeferredWords::default();
         assert_eq!(
-            words
-                .hold(
-                    "It is. Twenty",
-                    Some(false),
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
+            hold(&mut words, "It is. Twenty", Some(false), &vocabulary).text,
             "It is."
         );
-        let unheld = words.hold(
-            "apples.",
-            Some(false),
-            |_| Preceding::Start,
-            &vocabulary,
-            Writing::Commands,
-        );
+        let unheld = hold(&mut words, "apples.", Some(false), &vocabulary);
         assert_eq!(unheld.text, "Twenty apples.");
         assert_eq!(unheld.sentence_ended_before, Some(true));
     }
@@ -298,15 +272,7 @@ mod tests {
         let vocabulary = listing(&["db2"]);
         let mut words = DeferredWords::default();
         assert_eq!(
-            words
-                .hold(
-                    "run d b two",
-                    None,
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
+            hold(&mut words, "run d b two", None, &vocabulary).text,
             "run d b two"
         );
         assert!(words.finish().is_none());
@@ -317,18 +283,7 @@ mod tests {
         let vocabulary = Vocabulary::new(["Area Fifty One"]).unwrap();
         let mut words = DeferredWords::default();
         let heard = "visit area fifty one";
-        assert_eq!(
-            words
-                .hold(
-                    heard,
-                    None,
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
-            heard
-        );
+        assert_eq!(hold(&mut words, heard, None, &vocabulary).text, heard);
         assert!(words.finish().is_none());
     }
 
@@ -337,29 +292,10 @@ mod tests {
         let vocabulary = Vocabulary::default();
         let mut words = DeferredWords::default();
         assert_eq!(
-            words
-                .hold(
-                    "I have twenty.",
-                    None,
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
+            hold(&mut words, "I have twenty.", None, &vocabulary).text,
             "I have"
         );
-        assert_eq!(
-            words
-                .hold(
-                    "",
-                    Some(false),
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
-            ""
-        );
+        assert_eq!(hold(&mut words, "", Some(false), &vocabulary).text, "");
         assert_eq!(words.finish().unwrap().text, "twenty.");
     }
 
@@ -368,18 +304,14 @@ mod tests {
         let v = listing(&["PostgreSQL"]);
         for name in ["Pablo", "Priya", "PyTorch", "postgr2"] {
             assert_eq!(
-                DeferredWords::default()
-                    .hold(name, None, |_| Preceding::Start, &v, Writing::Commands)
-                    .text,
+                hold(&mut DeferredWords::default(), name, None, &v).text,
                 name
             );
         }
         // No ASCII word can supply a listed word's full-width digit.
         let wide = listing(&["Nvidia\u{ff12}"]);
         assert_eq!(
-            DeferredWords::default()
-                .hold("nvid", None, |_| Preceding::Start, &wide, Writing::Commands)
-                .text,
+            hold(&mut DeferredWords::default(), "nvid", None, &wide).text,
             "nvid"
         );
         for (start, end) in [("use postgre", "sql"), ("use pyst", "gresql")] {
@@ -395,23 +327,14 @@ mod tests {
         let vocabulary = listing(&["ID"]);
         let mut words = DeferredWords::default();
         assert_eq!(
-            words
-                .hold(
-                    "set x='server",
-                    None,
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
+            hold(&mut words, "set x='server", None, &vocabulary).text,
             "set"
         );
-        let released = words.hold(
+        let released = hold(
+            &mut words,
             "one two three four five six seven eight nine",
             None,
-            |_| Preceding::Start,
             &vocabulary,
-            Writing::Commands,
         );
         assert!(released.text.starts_with("x='server one two"));
     }
@@ -441,32 +364,14 @@ mod tests {
     fn a_pause_releases_held_words_but_a_slash_waits_for_its_word() {
         let vocabulary = Vocabulary::default();
         let mut words = DeferredWords::default();
-        let typed = words.hold(
-            "open src forward slash",
-            None,
-            |_| Preceding::Start,
-            &vocabulary,
-            Writing::Commands,
-        );
+        let typed = hold(&mut words, "open src forward slash", None, &vocabulary);
         assert_eq!(typed.text, "open src");
         assert!(words.release_paused(&vocabulary).is_none());
-        let next = words.hold(
-            "main",
-            None,
-            |_| Preceding::Start,
-            &vocabulary,
-            Writing::Commands,
-        );
+        let next = hold(&mut words, "main", None, &vocabulary);
         assert_eq!(next.text, "forward slash main");
 
         let mut words = DeferredWords::default();
-        let typed = words.hold(
-            "version two dot",
-            None,
-            |_| Preceding::Start,
-            &vocabulary,
-            Writing::Commands,
-        );
+        let typed = hold(&mut words, "version two dot", None, &vocabulary);
         assert_eq!(typed.text, "version");
         let released = words.release_paused(&vocabulary).map(|unheld| unheld.text);
         assert_eq!(released.as_deref(), Some("two dot"));
@@ -501,22 +406,10 @@ mod tests {
     ) {
         let vocabulary = Vocabulary::default();
         let mut words = DeferredWords::default();
-        let first = words.hold(
-            said,
-            None,
-            |_| Preceding::Start,
-            &vocabulary,
-            Writing::Commands,
-        );
+        let first = hold(&mut words, said, None, &vocabulary);
         assert_eq!(first.text, typed);
         assert!(words.release_paused(&vocabulary).is_none());
-        let next = words.hold(
-            after_the_pause,
-            Some(false),
-            |_| Preceding::Start,
-            &vocabulary,
-            Writing::Commands,
-        );
+        let next = hold(&mut words, after_the_pause, Some(false), &vocabulary);
         assert_eq!(next.text, released);
     }
 
@@ -557,15 +450,7 @@ mod tests {
         let vocabulary = Vocabulary::new(["New York City"]).unwrap();
         let mut words = DeferredWords::default();
         assert_eq!(
-            words
-                .hold(
-                    "visit new york",
-                    None,
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
+            hold(&mut words, "visit new york", None, &vocabulary).text,
             "visit new york"
         );
         assert!(words.finish().is_none());
@@ -576,32 +461,10 @@ mod tests {
         let vocabulary = Vocabulary::default();
         let mut words = DeferredWords::default();
         let nine = "one two three four five six seven eight nine";
-        assert_eq!(
-            words
-                .hold(
-                    nine,
-                    None,
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
-            nine
-        );
+        assert_eq!(hold(&mut words, nine, None, &vocabulary).text, nine);
         assert!(words.finish().is_none());
         let eight = "one two three four five six seven eight";
-        assert_eq!(
-            words
-                .hold(
-                    eight,
-                    None,
-                    |_| Preceding::Start,
-                    &vocabulary,
-                    Writing::Commands
-                )
-                .text,
-            ""
-        );
+        assert_eq!(hold(&mut words, eight, None, &vocabulary).text, "");
     }
 
     #[test]

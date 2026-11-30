@@ -492,7 +492,7 @@ pub(super) mod tests {
         assert_eq!(streamed(&pieces, &vocabulary, Writing::Commands), typed);
     }
 
-    /// Every way to cut each sentence into two or three segments.
+    /// Every way to cut each sentence into segments.
     #[rstest]
     #[case("it costs twenty five dollars and fifty cents today")]
     #[case("pay nine dollars and one cent now")]
@@ -516,7 +516,7 @@ pub(super) mod tests {
     #[case("open app dot t s x now")]
     #[case("open press dot R S now")]
     #[case("archive dot tar dot gz is ready")]
-    #[case("open decoder_tdt.r s now")]
+    #[case("open http_client.r s now")]
     #[case("Rscript analysis.R S now")]
     #[case("go to www dot example.com now")]
     #[case("unpack archive dot tar.gz now")]
@@ -617,6 +617,14 @@ pub(super) mod tests {
     #[case::after_a_word_that_holds_a_symbol(&["dark-mode dot com"], "use dark-mode dot com now")]
     #[case::with_every_word(&["dot com bubble", "example.com"], "the example dot com bubble burst")]
     #[case::beside_numbers(&["one dot two dot three"], "say one dot two dot three now")]
+    #[case::overlapping_another_phrase(
+        &["red dot com report", "report dot com two"],
+        "red dot com report dot com two"
+    )]
+    #[case::overlapping_another_phrase_of_numbers(
+        &["one dot two dot three dot four", "three dot four dot five dot six"],
+        "one dot two dot three dot four dot five dot six"
+    )]
     fn any_split_keeps_a_listed_phrase_as_said(#[case] listed: &[&str], #[case] heard: &str) {
         let vocabulary = listing(listed);
         assert_eq!(whole(heard, &vocabulary, Writing::Commands), heard);
@@ -838,7 +846,6 @@ pub(super) mod tests {
         Vocabulary::compile(&[], PersonalRules::new(listed, vec![])).unwrap()
     }
 
-    /// Cuts `heard` at its spaces into two or three segments, every way.
     /// Cuts `heard` before any of its words, in every combination.
     fn assert_any_split_types_the_whole(heard: &str, vocabulary: &Vocabulary, writing: Writing) {
         let whole = whole(heard, vocabulary, writing);

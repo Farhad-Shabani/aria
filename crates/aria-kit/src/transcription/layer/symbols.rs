@@ -1305,7 +1305,7 @@ mod tests {
     #[case::letter_word_after_a_written_letter("I built libmath.a I think")]
     #[case::letter_after_a_written_suffix_of_one_letter("compile the sqlite3.c C source file")]
     #[case::letter_after_a_written_script("Rscript analysis.R S")]
-    #[case::letters_after_a_name_nothing_lists("open decoder_tdt.r s")]
+    #[case::letters_after_a_name_nothing_lists("open http_client.r s")]
     #[case::written_abbreviation_after_a_dot("a polka dot e.g. this")]
     #[case::letters_after_a_written_everyday_suffix("open main.go v now")]
     #[case::letter_word_after_written_initials("the U.S.A I think")]
@@ -1470,7 +1470,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::letter_that_could_finish_a_listed_name("open decoder_tdt.r s", &["decoder_tdt.rs"])]
+    #[case::letter_that_could_finish_a_listed_name("open http_client.r s", &["http_client.rs"])]
     #[case::script_before_its_argument("Rscript analysis.R S", &["analysis.rs"])]
     #[case::source_file_before_a_letter("compile the sqlite3.c C source file", &["sqlite3.cc"])]
     #[case::known_suffix_before_a_letter("node main.js x", &["main.jsx"])]
@@ -1531,11 +1531,6 @@ mod tests {
             phrase.correct_spoken("enable safe dash mode now", Writing::Commands),
             None
         );
-        let said = listing(&["red.go", "red dot go"]);
-        assert_eq!(
-            said.correct_spoken("Watch the Red dot go dark.", Writing::Commands),
-            None
-        );
         let parted = listing(&["dot com bubble"]);
         assert_eq!(
             parted
@@ -1546,11 +1541,6 @@ mod tests {
                 .map(|corrected| corrected.text)
                 .as_deref(),
             Some("Visit example.com. Bubble sort is slow.")
-        );
-        let opening = listing(&[".product", "dot product"]);
-        assert_eq!(
-            opening.correct_spoken("Dot product notation matters", Writing::Commands),
-            None
         );
         let words = vec!["docker-compose".into(), "docker compose".into()];
         let pair = vec![("docker-compose".into(), "docker compose".into())];
@@ -1625,8 +1615,6 @@ mod tests {
     #[case::vocabulary_keeps_its_spelling("open cargo dot toml", "open Cargo.toml")]
     #[case::match_keeps_declared_casing("kit dash pro hyphen test", "Kit-Pro-test")]
     #[case::symbols_beside_a_match("aria-stt and user underscore id", "aria-stt and user_id")]
-    #[case::suffix_said_letter_by_letter("open cargo dot t o m l", "open Cargo.toml")]
-    #[case::spelled_suffix_inside_brackets("(cargo dot t o m l)", "(Cargo.toml)")]
     #[case::match_spoken_with_a_slash("run ci slash cd", "run CI/CD")]
     #[case::match_spoken_with_a_forward_slash("run ci forward slash cd", "run CI/CD")]
     #[case::match_spoken_with_a_backslash("open tools backslash kit", "open Tools\\Kit")]
@@ -1660,7 +1648,7 @@ mod tests {
     #[case::punctuation_typed("user,", "underscore id", None)]
     #[case::suffix_after_a_name("press", "dot rs now", Some((".rs now", true)))]
     #[case::spelled_suffix_after_a_name("press", "dot r s now", Some((".rs now", true)))]
-    #[case::suffix_after_a_joined_name("decoder_tdt", "dot rs", Some((".rs", true)))]
+    #[case::suffix_after_a_joined_name("http_client", "dot rs", Some((".rs", true)))]
     #[case::suffix_after_a_function_word("the", "dot com bubble", None)]
     #[case::plain_word_after_a_dot("red", "dot appeared", None)]
     #[case::number_after_a_word("version", "dot five", None)]

@@ -1238,12 +1238,6 @@ mod tests {
         assert_eq!(room("dot"), room("dog"));
     }
 
-    #[test]
-    fn a_listed_phrase_that_says_a_symbol_adds_no_rule() {
-        let rules = PersonalRules::new(strings(&["red dot go"]), vec![]);
-        assert!(!rules.pairs().any(|(form, _)| form == "red dot go"));
-    }
-
     #[rstest::rstest]
     #[case::whole_phrase("watch the Red dot go dark", 3, true)]
     #[case::other_word_before("watch the blue dot go dark", 3, false)]

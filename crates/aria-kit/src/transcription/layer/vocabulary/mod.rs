@@ -959,8 +959,8 @@ fn spoken_words(part: &str) -> Vec<&str> {
 mod tests {
     use rstest::rstest;
 
+    use super::super::Writing;
     use super::super::corrector::tests::streamed;
-    use super::super::{SegmentCorrector, Writing};
     use super::*;
 
     #[rstest]
@@ -978,30 +978,6 @@ mod tests {
         );
         let pieces: Vec<_> = pieces.iter().map(|&piece| (piece, None)).collect();
         assert_eq!(streamed(&pieces, &vocabulary, Writing::Commands), expected);
-    }
-
-    #[rstest]
-    #[case("red dot com report dot com two", ["red dot com report", "report dot com two"])]
-    #[case("one dot two dot three dot four dot five dot six", ["one dot two dot three dot four", "three dot four dot five dot six"])]
-    fn a_stream_keeps_overlapping_dictionary_phrases_whole(
-        #[case] heard: &str,
-        #[case] phrases: [&str; 2],
-    ) {
-        let vocabulary = Vocabulary::compile(
-            &[],
-            PersonalRules::new(phrases.into_iter().map(str::to_owned).collect(), vec![]),
-        )
-        .unwrap();
-        assert!(
-            vocabulary
-                .correct_spoken(heard, Writing::Commands)
-                .is_none()
-        );
-        let mut stream = SegmentCorrector::new(&vocabulary).with_writing(Writing::Commands);
-        for word in heard.split_whitespace() {
-            let _ = stream.push(word, None);
-        }
-        assert_eq!(stream.finish().text, heard);
     }
 
     #[test]
