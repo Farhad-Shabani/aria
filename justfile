@@ -475,7 +475,7 @@ bench-smoke corpus=(justfile_directory() + "/build/corpus/smoke/manifest.tsv") *
 
 # Build both books
 book: book-user book-dev
-    cp book/index.html book/sitemap.xml build/
+    cp book/index.html book/sitemap.xml book/robots.txt build/
 
 # Build user guide
 book-user:
