@@ -5,7 +5,7 @@
 const SYMBOLS: [(&str, &[&str], Joins); 5] = [
     ("_", &["underscore"], Joins::Both),
     ("-", &["hyphen"], Joins::Both),
-    (".", &["dot"], Joins::Both),
+    (".", &["dot"], Joins::Suffix),
     ("/", &["forward slash"], Joins::Always),
     ("\\", &["backslash", "back slash"], Joins::Always),
 ];
@@ -23,6 +23,85 @@ const RUNS: [(&str, Joins); 8] = [
     ("../", Joins::After),
 ];
 
+// What follows the dot in a file or site name. "dot" is a word of plain
+// talk too, so no verb or small word that follows it there is listed:
+// "watch the red dot go dark", "the dot zip across the screen". Those join
+// only inside a listed name, as `main.go`. So does `net`: "dot net" names a
+// product.
+const SUFFIXES: [&str; 99] = [
+    "ai", "bak", "bib", "bin", "cc", "cfg", "cjs", "cmake", "co", "com", "conf", "cpp", "crt",
+    "css", "csv", "db", "dev", "dll", "dmg", "docx", "dylib", "edu", "exe", "flac", "gif", "git",
+    "gov", "gql", "gradle", "graphql", "gz", "heic", "hpp", "htm", "html", "ico", "ini", "io",
+    "ipynb", "java", "jpeg", "jpg", "js", "json", "jsonl", "jsx", "kt", "lua", "md", "mdx", "mjs",
+    "mm", "mov", "mp3", "mp4", "nix", "onnx", "org", "otf", "pdf", "pem", "php", "pkg", "plist",
+    "png", "pptx", "proto", "py", "rb", "rs", "rst", "scss", "sh", "sql", "sqlite", "svg", "swift",
+    "tar", "tex", "tf", "tgz", "tmp", "toml", "ts", "tsv", "tsx", "ttf", "txt", "vue", "wasm",
+    "wav", "webp", "xlsx", "xml", "xyz", "yaml", "yml", "zig", "zsh",
+];
+
+// Names said after a dot that opens a dictation: "dot env" → `.env`.
+const DOT_NAMES: [&str; 20] = [
+    "bashrc",
+    "cargo",
+    "config",
+    "dockerignore",
+    "editorconfig",
+    "env",
+    "git",
+    "gitattributes",
+    "github",
+    "gitignore",
+    "gitmodules",
+    "local",
+    "npmrc",
+    "nvmrc",
+    "ssh",
+    "venv",
+    "vimrc",
+    "vscode",
+    "zprofile",
+    "zshrc",
+];
+
+// A country's letters end a site name only after one of these: `uk` in
+// `example.co.uk`.
+const SITE_SUFFIXES: [&str; 6] = ["ac", "co", "com", "edu", "gov", "org"];
+const COUNTRIES: [&str; 12] = [
+    "au", "br", "ca", "cn", "de", "fr", "jp", "kr", "nl", "nz", "uk", "za",
+];
+
+/// Whether `word`, in small letters, is a country's letters after a site
+/// name `typed` so far: "uk" after `example.co`.
+pub(super) fn is_country_after(typed: &str, word: &str) -> bool {
+    let site = typed
+        .rsplit_once('.')
+        .map(|(_, suffix)| suffix.to_lowercase());
+    site.is_some_and(|suffix| SITE_SUFFIXES.contains(&suffix.as_str())) && COUNTRIES.contains(&word)
+}
+
+/// The fewest letters said one by one that spell a suffix: "r s" → `rs`.
+pub(super) const MIN_SPELLED_SUFFIX: usize = 2;
+
+/// Whether `word`, in small letters, follows the dot in a file or site
+/// name: `rs` in `press.rs`, `com` in `example.com`.
+pub(super) fn is_suffix(word: &str) -> bool {
+    SUFFIXES.binary_search(&word).is_ok()
+}
+
+/// Whether more letters can make `letters`, in small letters, a suffix:
+/// "t" and "ts" may still spell `tsx`.
+pub(super) fn begins_a_longer_suffix(letters: &str) -> bool {
+    SUFFIXES
+        .iter()
+        .any(|suffix| suffix.len() > letters.len() && suffix.starts_with(letters))
+}
+
+/// Whether `word`, in small letters, names a file or folder after its
+/// opening dot: `env` in `.env`.
+pub(super) fn is_dot_name(word: &str) -> bool {
+    DOT_NAMES.binary_search(&word).is_ok()
+}
+
 /// The most words any name takes: "dot dot forward slash" → `../`.
 pub(super) const MAX_NAME_WORDS: usize = 4;
 
@@ -31,6 +110,9 @@ pub(super) const MAX_NAME_WORDS: usize = 4;
 pub(super) enum Joins {
     /// "user underscore id" → `user_id`, only when both words can join.
     Both,
+    /// "press dot rs" → `press.rs`, only before a name's suffix or between
+    /// two numbers. "dot" is also a word: "the dot is missing".
+    Suffix,
     /// Types even with no word to join: "src forward slash" → `src/`.
     Always,
     /// "hyphen hyphen verbose" → `--verbose`.
@@ -52,6 +134,8 @@ pub(super) struct SymbolName {
 /// Commas inside a run drop: "dot, dot, dot" → `...`. A comma inside a
 /// name, as "back, slash", or after a lone symbol leaves plain words,
 /// unless the symbol [joins always](Joins::Always): "back slash," → `\`.
+/// Two dots with a comma between them are plain talk too: "connect the
+/// dot, dot the i".
 pub(super) fn leading_name<'a>(
     mut words: impl Iterator<Item = &'a str> + Clone,
 ) -> Option<SymbolName> {
@@ -65,10 +149,11 @@ pub(super) fn leading_name<'a>(
             _ => completed_run(&runs),
         };
         count += said.word_count;
-        let named = named.filter(|(_, joins)| {
-            !said.ends_in_comma
+        let named = named.filter(|(typed, joins)| {
+            let run_ends_here = !said.ends_in_comma
                 || listed
-                || (said.joins == Joins::Always && *joins == Joins::Always)
+                || (said.joins == Joins::Always && *joins == Joins::Always);
+            run_ends_here && !(listed && *typed == "..")
         });
         if let Some((typed, joins)) = named {
             longest = Some(SymbolName {
@@ -270,6 +355,12 @@ fn run_can_grow(runs: &[Option<&'static str>; RUNS.len()]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suffix_tables_are_sorted_for_their_search() {
+        assert!(SUFFIXES.is_sorted());
+        assert!(DOT_NAMES.is_sorted());
+    }
 
     #[test]
     fn the_longest_name_takes_longest_name_words() {

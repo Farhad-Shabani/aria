@@ -323,10 +323,10 @@ pub(super) fn waiting_from(
         let consumed = fix.as_ref().map_or(length, |(length, _)| *length);
         if start + consumed == rest.len() {
             let waits = match fix {
-                // Before an already held join the near miss still types. At
-                // segment end the next word could claim it as part of a join.
                 Some((_, Fix::Capitals(_))) => true,
-                Some((_, Fix::Spelling(_))) => after == AfterCut::SegmentEnd,
+                // A join can claim the second word of a fuzzy pair on
+                // its own. Once merged, the pair can't be split again.
+                Some((_, Fix::Spelling(_))) => consumed > length || after == AfterCut::SegmentEnd,
                 None => !in_a_written_name(&rest[..start], "") && begins_a_merge(word, known),
             };
             return waits.then_some(text.len() - rest.len() + start);
@@ -501,6 +501,21 @@ fn longest_match<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transcription::layer::Writing;
+    use crate::transcription::layer::corrector::tests::{listing, streamed};
+
+    #[rstest::rstest]
+    #[case(&["dot about html dot", "csv"], "about.html", "dot about html.csv")]
+    #[case(&["dot about html hyphen", "about"], "About.html", "dot about html-about")]
+    fn a_join_on_the_second_word_preempts_a_fuzzy_merge(
+        #[case] segments: &[&str],
+        #[case] term: &str,
+        #[case] expected: &str,
+    ) {
+        let vocabulary = listing(&[term]);
+        let pieces: Vec<_> = segments.iter().map(|&part| (part, None)).collect();
+        assert_eq!(streamed(&pieces, &vocabulary, Writing::Commands), expected);
+    }
 
     #[test]
     fn ratio_matches_difflib() {

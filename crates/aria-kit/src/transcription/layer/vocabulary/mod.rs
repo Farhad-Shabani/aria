@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::ops::Range;
 
 use crate::cancel::CancelToken;
 
@@ -368,11 +369,51 @@ impl Vocabulary {
     }
 
     /// Whether `said` begins a longer spelling of a name, as "aria" does
-    /// "aria hyphen kit".
+    /// "aria hyphen kit". A bracket or quote may open it: "(aria".
     fn begins_a_name(&self, said: &str) -> bool {
-        first_word(said)
+        let said = said.trim_start_matches(OPENING_MARKS);
+        let indexed = first_word(said)
             .and_then(|first| self.index.get(first.as_ref()))
-            .is_some_and(|bucket| bucket.begins_a_spelled_form(&normalize(said)))
+            .is_some_and(|bucket| bucket.begins_a_spelled_form(&normalize(said)));
+        indexed || self.begins_a_dictionary_name(said)
+    }
+
+    /// Whether `said` begins a dictionary word that holds a symbol, up to
+    /// one of its symbols: "cargo" and "cargo dot" begin `Cargo.toml`. Its
+    /// joined words type its spelling through [`Self::spelling_of_name`].
+    fn begins_a_dictionary_name(&self, said: &str) -> bool {
+        let written = joined(said);
+        let ends_on_a_symbol = written.ends_with(symbol_words::is_symbol);
+        self.personal
+            .chars_after(&written)
+            .any(|next| ends_on_a_symbol || symbol_words::is_symbol(next))
+    }
+
+    /// The spelling the project or the dictionary lists a name in, whatever
+    /// case `written` is in: `Cargo.toml` for "cargo.toml".
+    pub(super) fn spelling_of_name(&self, written: &str) -> Option<&str> {
+        let form = normalize(written);
+        let indexed = first_word(&form)
+            .and_then(|first| self.index.get(first.as_ref()))
+            .and_then(|bucket| bucket.aliases.get(&form))
+            .and_then(|candidate| candidate.name.typed());
+        indexed.or_else(|| self.personal.listed_spelling(written))
+    }
+
+    /// Whether `written`, in any case, begins a longer listed name:
+    /// `press.r` begins `press.rs`.
+    pub(super) fn begins_a_written_name(&self, written: &str) -> bool {
+        let form = normalize(written);
+        let indexed = first_word(&form)
+            .and_then(|first| self.index.get(first.as_ref()))
+            .is_some_and(|bucket| {
+                bucket.aliases.iter().any(|(alias, candidate)| {
+                    candidate.name.typed().is_some()
+                        && alias.len() > form.len()
+                        && alias.starts_with(&form)
+                })
+            });
+        indexed || self.personal.chars_after(&form).next().is_some()
     }
 
     pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
@@ -385,6 +426,16 @@ impl Vocabulary {
         self.personal.lists_as_written(words)
     }
 
+    /// The bytes of `text` that say a whole dictionary phrase with a
+    /// symbol's name among its words. The name is a word there.
+    pub(super) fn phrases_said(&self, text: &str) -> Vec<Range<usize>> {
+        self.personal.phrases_said(text)
+    }
+
+    pub(super) fn starts_with_phrase(&self, text: &str, allow_unfinished: bool) -> bool {
+        self.personal.starts_with_phrase(text, allow_unfinished)
+    }
+
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
         self.personal.acronyms()
     }
@@ -394,12 +445,10 @@ impl Vocabulary {
     pub(super) fn defer_waiting_names(
         &self,
         text: &str,
+        typed_len: usize,
         max_words: usize,
         claimed: &mut Claimed<'_>,
     ) {
-        if self.index.is_empty() {
-            return;
-        }
         let begins_a_name = |start: usize| {
             !continues_word(text[..start].chars().rev()) && self.begins_a_name(&text[start..])
         };
@@ -408,6 +457,7 @@ impl Vocabulary {
         let earliest = words[words.len().saturating_sub(max_words)..]
             .iter()
             .map(|word| word.span.start)
+            .filter(|&start| start >= typed_len)
             .filter(|&start| text[start..].split_whitespace().nth(max_words).is_none())
             .find(|&start| begins_a_name(start));
         if let Some(start) = earliest {
@@ -701,13 +751,18 @@ impl Iterator for QuotedValues<'_> {
     }
 }
 
-pub(super) fn defer_unclosed_assignment(text: &str, max_words: usize, claimed: &mut Claimed<'_>) {
+pub(super) fn defer_unclosed_assignment(
+    text: &str,
+    typed_len: usize,
+    max_words: usize,
+    claimed: &mut Claimed<'_>,
+) {
     for value in QuotedValues::new(text).filter(|value| !value.closed) {
         // Keep the assignment name with its value across the segment join.
         let start = text[..value.span.start]
             .trim_end_matches(|c: char| !c.is_whitespace())
             .len();
-        if text[start..].split_whitespace().nth(max_words).is_none() {
+        if start >= typed_len && text[start..].split_whitespace().nth(max_words).is_none() {
             claimed.defer_at(start);
             break;
         }
@@ -724,6 +779,9 @@ fn validate_name(name: &str) -> Result<(), MatchError> {
     }
     Ok(())
 }
+
+/// The marks that open a bracket or a quote before a word.
+pub(super) const OPENING_MARKS: [char; 6] = ['(', '[', '{', '"', '\'', '’'];
 
 // A symbol with no word beyond it, as a sentence's final dot, ends the word.
 fn continues_word(mut outward: impl Iterator<Item = char>) -> bool {
@@ -764,6 +822,27 @@ fn first_word(text: &str) -> Option<Cow<'_, str>> {
 
 pub fn matching_forms(canonical: &str) -> impl Iterator<Item = String> {
     std::iter::once(normalize(canonical)).chain(aliases(canonical))
+}
+
+/// What `said` types with each symbol's name as its symbol and no spaces,
+/// in small letters: "cargo dot" → `cargo.`.
+fn joined(said: &str) -> String {
+    let words: Vec<&str> = said.split_whitespace().collect();
+    let mut joined = String::new();
+    let mut index = 0;
+    while index < words.len() {
+        match symbol_words::leading_name(words[index..].iter().copied()) {
+            Some(name) if name.sentence_mark.is_none() => {
+                joined.push_str(name.typed);
+                index += name.word_count;
+            }
+            _ => {
+                joined.push_str(&words[index].to_lowercase());
+                index += 1;
+            }
+        }
+    }
+    joined
 }
 
 fn normalize(text: &str) -> String {
@@ -880,7 +959,25 @@ mod tests {
     use rstest::rstest;
 
     use super::super::Writing;
+    use super::super::corrector::tests::streamed;
     use super::*;
+
+    #[rstest]
+    #[case(&["I use .NET dot", "com"], "I use .NET dot com")]
+    #[case(&["I use", ".NET", "dot com"], "I use .NET dot com")]
+    #[case(&["I use", ".NET", "today"], "I use.NET today")]
+    #[case(&["open report", ".pdf"], "open report.pdf")]
+    fn a_written_period_stands_apart_in_a_listed_phrase(
+        #[case] pieces: &[&str],
+        #[case] expected: &str,
+    ) {
+        let vocabulary = compile(
+            &["use.NET"],
+            PersonalRules::new(vec![".NET dot com".into()], vec![]),
+        );
+        let pieces: Vec<_> = pieces.iter().map(|&piece| (piece, None)).collect();
+        assert_eq!(streamed(&pieces, &vocabulary, Writing::Commands), expected);
+    }
 
     #[test]
     fn checked_correction_bounds_personal_fuzzy_and_accumulated_output() {
@@ -1303,6 +1400,17 @@ mod tests {
         ));
         let fitted = Vocabulary::compile_within(&terms, personal(), bytes, &never).unwrap();
         assert_eq!(fitted.estimated_bytes(), bytes);
+    }
+
+    #[test]
+    fn a_dictionary_name_takes_no_room_in_the_matcher() {
+        let plain = PersonalRules::new(vec!["cargotoml".into()], vec![]);
+        let named = PersonalRules::new(vec!["Cargo.toml".into()], vec![]);
+        let room = |rules: PersonalRules| {
+            let rules_bytes = rules.estimated_bytes();
+            Vocabulary::compile(&[], rules).unwrap().estimated_bytes() - rules_bytes
+        };
+        assert_eq!(room(named), room(plain));
     }
 
     #[test]
