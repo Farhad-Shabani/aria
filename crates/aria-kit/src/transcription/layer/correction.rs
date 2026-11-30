@@ -93,9 +93,9 @@ pub(super) struct JoinContext<'a> {
     pub(super) phrases: &'a [Range<usize>],
 }
 
-/// The parts of a completed dictionary phrase still visible in a fragment
-/// after a stream cut through it. A phrase cut on the left covers a prefix,
-/// and one cut on the right covers a suffix.
+/// The parts of a dictionary phrase, said whole, that a stream's cut left
+/// in a text. A phrase cut on its left covers the text's start, and one
+/// cut on its right covers its end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct PhraseEdges {
     prefix_end: usize,
@@ -218,7 +218,8 @@ pub(super) enum Preceding<'a> {
     /// A trailing space in the text stops the join. Empty text is
     /// [`Self::Start`].
     Text(&'a str),
-    /// The last spoken word licensed a numeric reading of a following `oh`.
+    /// Text typed earlier whose last heard word names a symbol. An "oh"
+    /// said next may start a number.
     AfterSymbol(&'a str),
     /// A finished sentence. "forward slash main" → ` /main`.
     SentenceEnd,
@@ -361,7 +362,8 @@ impl Vocabulary {
     /// [`DeferredWords`](super::DeferredWords) holds.
     ///
     /// `before` is what [`Self::correct_spoken_after`] will type the words
-    /// after, so the hold reads a symbol that opens them as it will.
+    /// after, so the hold reads a symbol that opens them as that correction
+    /// will.
     ///
     /// Only the steps before the first join claim, because more speech may
     /// still undo a join. Next, the vocabulary defers a name the text ends
@@ -385,8 +387,8 @@ impl Vocabulary {
         from.saturating_sub(typed.len() + 1)
     }
 
-    /// [`Self::spoken_deferred_from_with_phrases`] for `text` whose first `typed_len`
-    /// bytes are a word already typed, which no cut holds back.
+    /// [`Self::spoken_deferred_from_with_phrases`] for `text` whose first
+    /// `typed_len` bytes are a word already typed.
     fn deferred_from(
         &self,
         text: &str,
@@ -421,11 +423,11 @@ impl Vocabulary {
                 let ended = self.claimed_spoken(before, typed_len, |claimed| {
                     claim_each(unjoined, before, reading, claimed);
                 });
-                // A number the held words leave as it is types now, when
-                // they open on a dot, which joins it typed: `2026` before
-                // "dot summary dot". A number word does only inside a
-                // name, as "two" in "service hyphen two". Alone it is a
-                // count, which a dot reads only while it is heard.
+                // Held words that open on a dot join a number typed before
+                // them. So a number they leave as it is types now: `2026`
+                // before "dot summary dot". A number word types now only
+                // inside a name, as "two" in "service hyphen two". Alone it
+                // is a count, which a dot reads only while it is heard.
                 let settled = symbols::opens_on_a_dot(&text[from..])
                     && ended.words().last().is_some_and(|last| {
                         let heard = claimed.words();

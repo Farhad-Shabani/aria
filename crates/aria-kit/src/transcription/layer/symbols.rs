@@ -541,8 +541,8 @@ fn dot_glue(
 }
 
 struct SaidAfterADot {
-    /// Heard words type in small letters, with the marks after them:
-    /// "HTML." → `html.`.
+    /// A suffix or dot name types in small letters, with the marks after
+    /// it: "HTML." → `html.`.
     words: Merged,
     /// `rs` after a name, rather than a dot name that only opens one, as
     /// `env`.
@@ -576,8 +576,8 @@ struct Wait {
     held_before: usize,
 }
 
-/// The most parts between a name's first word and its suffix: `spec` and
-/// `config` in `app.spec.config.ts`.
+/// The most parts between a name's first word and its suffix.
+/// `app.spec.config.ts` has two: `spec` and `config`.
 const MAX_INNER_PARTS: usize = 3;
 
 /// What the words after the dot at `index` make of it. They may say a
@@ -587,9 +587,10 @@ const MAX_INNER_PARTS: usize = 3;
 /// next word is a part of the name, one of `wait.parts_left` at most.
 ///
 /// `typed_before` is the word typed up to the dot. After a site name a
-/// country ends the name, `example.co` → `uk`, and after a dot name
-/// another does, `.env` → `local`. So does the rest of a name the
-/// recognizer wrote through its suffix: `example.com` after "www dot".
+/// country ends the name, `example.co` → `uk`, and after a name that
+/// opens on a dot a dot name does, `.env` → `local`. So does the rest of
+/// a name the recognizer wrote through its suffix: `example.com` after
+/// "www dot".
 ///
 /// A stream holds the words from the dot on until they are settled, and
 /// holds at most [`MAX_HELD_WORDS`]. The word before the dot is among them
@@ -1040,15 +1041,15 @@ fn cut_for_edge_symbol(
     if !names_a_symbol[index] {
         return None;
     }
-    // If the right word is held, the selected join decides whether the
-    // symbol goes with it: the dashes in `dot --help` do, the first dot
-    // in "two dot test dot sqlite" doesn't.
+    // When the word after the symbol is held, the symbol goes with it if
+    // it joins that word: the dashes in `dot --help` do, the first dot in
+    // "two dot test dot sqlite" doesn't.
     if !at_cut && let Some(right) = words.get(first) {
         if glues[index].is_some_and(Glue::joins_right) {
             return Some(words[index].span.start);
         }
-        // A held "one one" cannot join as words, but its next digit can
-        // settle it as `112`. The left edge must still wait for that form.
+        // A held "one one" can't join as words, but one more digit types
+        // it as `112`, which joins. So the symbol may still wait with it.
         if joinable_after_a_symbol(right.typed(text))
             || !right.joined.as_deref().is_some_and(joinable_after_a_symbol)
         {

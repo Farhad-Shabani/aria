@@ -379,9 +379,8 @@ impl Vocabulary {
     }
 
     /// Whether `said` begins a dictionary word that holds a symbol, up to
-    /// one of its symbols: "cargo" and "cargo dot" begin `Cargo.toml`. The
-    /// dictionary lists no spoken form for such a word. Its joined words
-    /// type its spelling through [`Self::spelling_of_name`].
+    /// one of its symbols: "cargo" and "cargo dot" begin `Cargo.toml`. Its
+    /// joined words type its spelling through [`Self::spelling_of_name`].
     fn begins_a_dictionary_name(&self, said: &str) -> bool {
         let written = joined(said);
         let ends_on_a_symbol = written.ends_with(symbol_words::is_symbol);
