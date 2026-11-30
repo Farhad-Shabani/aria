@@ -26,5 +26,7 @@ aria-stt     = { workspace = true, features = [ "whisper-candle" ] }
 thiserror    = { workspace = true }
 wasm-bindgen = "0.2"
 
+# Selects the browser entropy source for the getrandom that candle reaches
+# through rand, so the version follows candle, not the workspace.
 [target.'cfg(target_family = "wasm")'.dependencies]
-getrandom = { workspace = true, features = [ "wasm_js" ] }
+getrandom = { version = "0.3", features = [ "wasm_js" ] }

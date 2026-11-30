@@ -1138,7 +1138,7 @@ impl Score {
         let all_typed = counts(&delivered);
         let word_evidence: Vec<_> = normalized_words(&delivered)
             .map(|word| WordEvidence {
-                sha256: format!("{:x}", Sha256::digest(word.as_bytes())),
+                sha256: sha256_hex(word.as_bytes()),
                 reference: match (
                     owner_said.contains_key(&word),
                     other_said.contains_key(&word),
@@ -1251,6 +1251,13 @@ impl Score {
             .map(|(delay, _)| *delay)
             .collect()
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1417,10 +1424,7 @@ fn other_repetitions_are_not_capped_by_reference_count() {
     let row = score.row("owner", "synthetic", PRESSES[1], &ShownScore::default());
     let evidence = row["normalized_word_evidence"].as_array().unwrap();
     assert_eq!(evidence.len(), 6);
-    assert_eq!(
-        evidence[0]["sha256"],
-        format!("{:x}", Sha256::digest(b"alpha"))
-    );
+    assert_eq!(evidence[0]["sha256"], sha256_hex(b"alpha"));
     assert_eq!(evidence[1], evidence[2]);
     assert_eq!(evidence[2], evidence[3]);
     assert_eq!(evidence[1]["reference"], "other");

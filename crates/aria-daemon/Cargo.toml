@@ -70,5 +70,5 @@ tokio = { workspace = true, features = [ "test-util" ] }
 
 [build-dependencies]
 prost             = "0.14"
-protox            = "0.9"
+protox            = "0.10"
 tonic-prost-build = "0.14"

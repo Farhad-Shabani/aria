@@ -1,5 +1,5 @@
 [workspace.package]
-version    = "0.11.0"
+version    = "0.12.0"
 edition    = "2024"
 repository = "https://github.com/Farhad-Shabani/aria"
 readme     = "README.md"
@@ -52,25 +52,25 @@ strip = "none"
 # stays in that member's manifest.
 [workspace.dependencies]
 # crates.io requires a version beside each internal path.
-aria-assistant    = { path = "crates/aria-assistant", version = "0.11.0" }
-aria-daemon       = { path = "crates/aria-daemon", version = "0.11.0" }
-aria-harness      = { path = "crates/aria-harness", version = "0.11.0" }
-aria-kit          = { path = "crates/aria-kit", version = "0.11.0" }
-aria-platform     = { path = "crates/aria-platform", version = "0.11.0" }
-aria-primitives   = { path = "crates/aria-primitives", version = "0.11.0" }
-aria-provider     = { path = "crates/aria-provider", version = "0.11.0" }
-aria-segmentation = { path = "crates/aria-segmentation", version = "0.11.0" }
-aria-settings     = { path = "crates/aria-settings", version = "0.11.0" }
-aria-speaker      = { path = "crates/aria-speaker", version = "0.11.0" }
-aria-stt          = { path = "crates/aria-stt", version = "0.11.0" }
-aria-tts          = { path = "crates/aria-tts", version = "0.11.0" }
-aria-voice        = { path = "crates/aria-voice", version = "0.11.0" }
-aria-wake         = { path = "crates/aria-wake", version = "0.11.0" }
+aria-assistant    = { path = "crates/aria-assistant", version = "0.12.0" }
+aria-daemon       = { path = "crates/aria-daemon", version = "0.12.0" }
+aria-harness      = { path = "crates/aria-harness", version = "0.12.0" }
+aria-kit          = { path = "crates/aria-kit", version = "0.12.0" }
+aria-platform     = { path = "crates/aria-platform", version = "0.12.0" }
+aria-primitives   = { path = "crates/aria-primitives", version = "0.12.0" }
+aria-provider     = { path = "crates/aria-provider", version = "0.12.0" }
+aria-segmentation = { path = "crates/aria-segmentation", version = "0.12.0" }
+aria-settings     = { path = "crates/aria-settings", version = "0.12.0" }
+aria-speaker      = { path = "crates/aria-speaker", version = "0.12.0" }
+aria-stt          = { path = "crates/aria-stt", version = "0.12.0" }
+aria-tts          = { path = "crates/aria-tts", version = "0.12.0" }
+aria-voice        = { path = "crates/aria-voice", version = "0.12.0" }
+aria-wake         = { path = "crates/aria-wake", version = "0.12.0" }
 hound             = "3.5"
-rubato            = "4"
+rubato            = "5"
 anyhow            = "1"
 clap              = { version = "4", features = [ "derive" ] }
-getrandom         = "0.3"
+getrandom         = "0.4"
 # One version for every crate that uses it. A second version would link a
 # second copy of the native ONNX Runtime.
 ort          = "=2.0.0-rc.15"
@@ -78,20 +78,20 @@ libc         = "0.2"
 rustix       = "1"
 serde        = { version = "1", features = [ "derive" ] }
 serde_json   = "1"
-serde-saphyr = { version = "0.0.29", default-features = false, features = [ "deserialize" ] }
+serde-saphyr = { version = "2.2", default-features = false, features = [ "deserialize" ] }
 tempfile     = "3"
 thiserror    = "2"
 toml_edit    = { version = "0.25", default-features = false }
 tracing      = "0.1"
 
-cidre                  = { version = "=0.28.0", default-features = false }
+cidre                  = { version = "=0.30.1", default-features = false }
 core-foundation        = { version = "0.10", default-features = false }
 objc2                  = "0.6"
 objc2-foundation       = { version = "0.3.2", default-features = false }
 rusqlite               = { version = "0.43", features = [ "bundled", "hooks" ] }
 security-framework     = { version = "3.7", default-features = false }
 security-framework-sys = { version = "2.17", default-features = false }
-sha2                   = "0.10"
+sha2                   = "0.11"
 time                   = { version = "0.3", features = [ "formatting", "macros" ] }
 tokio                  = "1"
 tracing-subscriber     = { version = "0.3", features = [ "env-filter" ] }

@@ -206,9 +206,14 @@ fn finish(part: &Path, file: &ModelDownload, dest: &Path) -> Result<(), SetupErr
         path: part.to_path_buf(),
         source,
     };
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha256Writer(Sha256::new());
     io::copy(&mut File::open(part).map_err(read_error)?, &mut hasher).map_err(read_error)?;
-    let actual = format!("{:x}", hasher.finalize());
+    let actual: String = hasher
+        .0
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     if actual != file.sha256 {
         let _ = fs::remove_file(part);
         return Err(SetupError::WrongHash {
@@ -218,6 +223,19 @@ fn finish(part: &Path, file: &ModelDownload, dest: &Path) -> Result<(), SetupErr
         });
     }
     promote(part, dest)
+}
+
+struct Sha256Writer(Sha256);
+
+impl io::Write for Sha256Writer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Ctrl-C ends the transfer instead of the program, because the child runs

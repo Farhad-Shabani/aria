@@ -201,7 +201,10 @@ mod tests {
     #[test]
     fn the_bundled_model_is_silero_v6_2() {
         assert_eq!(
-            format!("{:x}", Sha256::digest(BUNDLED)),
+            Sha256::digest(BUNDLED)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
             "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
         );
     }
