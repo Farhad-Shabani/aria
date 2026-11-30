@@ -78,5 +78,5 @@ name    = "first_text"
 harness = false
 
 [build-dependencies]
-protox            = "0.9"
+protox            = "0.10"
 tonic-prost-build = "0.14"
