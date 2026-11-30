@@ -38,9 +38,9 @@ use super::symbol_words::{MAX_NAME_WORDS, is_symbol, leading_name};
 /// A number the text ends on is deferred while more speech may go on with
 /// it: more number words, a "point" or "and" it ends on, cents after its
 /// dollars, or a day and year after a month.
-pub(super) fn claim(text: &str, claimed: &mut Claimed<'_>, after_symbol: bool) -> bool {
+pub(super) fn claim(text: &str, claimed: &mut Claimed<'_>, after_typed_symbol: bool) -> bool {
     let words = claimed.take_words();
-    let scan = Scan::new(text, &words, after_symbol);
+    let scan = Scan::new(text, &words, after_typed_symbol);
     let mut index = 0;
     while index < words.len() {
         let whole = |end: usize| words[index].span.start..words[end - 1].span.end;

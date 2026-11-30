@@ -970,13 +970,11 @@ fn merge_names<'a>(
         let name = leading_name(unclaimed_words_from(text, &words, index));
         let last = index + name.map_or(1, |name| name.word_count) - 1;
         let named = words[index].span.start..words[last].span.end;
-        let listed_as_a_word = name.is_some() && {
-            let covers = |said: &Range<usize>| said.start <= named.start && named.end <= said.end;
-            phrases.iter().any(covers)
-        };
+        let covers = |said: &Range<usize>| said.start <= named.start && named.end <= said.end;
+        let listed_as_a_word = phrases.iter().any(covers);
         match name.filter(|_| !listed_as_a_word) {
             Some(name) => {
-                whole.push(Word::plain(words[index].span.start..words[last].span.end));
+                whole.push(Word::plain(named));
                 names.push(Some(name));
             }
             None => {

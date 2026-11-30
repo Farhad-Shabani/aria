@@ -86,7 +86,7 @@ impl DeferredWords {
         let mut unheld = self.release(text, sentence_ended_before, vocabulary);
         let unmarked = without_closing_mark(&unheld.text);
         let before = before(unheld.sentence_ended_before);
-        let from = vocabulary.spoken_deferred_from_with_phrases(
+        let from = vocabulary.spoken_deferred_from(
             unmarked,
             before,
             MAX_HELD_WORDS,
@@ -356,6 +356,7 @@ mod tests {
             Preceding::Start,
             MAX_HELD_WORDS,
             Writing::Commands,
+            PhraseEdges::default(),
         );
         assert_eq!(&heard[..from.min(heard.len())], typed);
     }
@@ -422,6 +423,7 @@ mod tests {
             Preceding::Start,
             MAX_HELD_WORDS,
             Writing::Commands,
+            PhraseEdges::default(),
         );
         assert_eq!(&heard[..from], "x a dash b dash c dash ");
     }
@@ -441,6 +443,7 @@ mod tests {
             Preceding::Start,
             MAX_HELD_WORDS,
             Writing::Commands,
+            PhraseEdges::default(),
         );
         assert_eq!(&heard[..from], typed);
     }
@@ -472,10 +475,22 @@ mod tests {
         let vocabulary = crowded();
         let forms = "cd tilde dot tilde dot tilde dot tilde dot tilde dot tilde";
         assert_eq!(
-            vocabulary.spoken_deferred_from(forms, Preceding::Start, usize::MAX, Writing::Commands),
+            vocabulary.spoken_deferred_from(
+                forms,
+                Preceding::Start,
+                usize::MAX,
+                Writing::Commands,
+                PhraseEdges::default()
+            ),
             "cd ".len()
         );
-        let from = vocabulary.spoken_deferred_from(forms, Preceding::Start, 2, Writing::Commands);
+        let from = vocabulary.spoken_deferred_from(
+            forms,
+            Preceding::Start,
+            2,
+            Writing::Commands,
+            PhraseEdges::default(),
+        );
         assert!(from > "cd ".len() && forms[from..].split_whitespace().count() > 2);
     }
 }

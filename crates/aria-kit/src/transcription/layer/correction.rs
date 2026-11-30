@@ -340,23 +340,6 @@ impl Vocabulary {
         (corrected.map(|text| (text, result.0)), result.1)
     }
 
-    #[cfg(test)]
-    pub(super) fn spoken_deferred_from(
-        &self,
-        text: &str,
-        before: Preceding<'_>,
-        max_words: usize,
-        writing: Writing,
-    ) -> usize {
-        self.spoken_deferred_from_with_phrases(
-            text,
-            before,
-            max_words,
-            writing,
-            PhraseEdges::default(),
-        )
-    }
-
     /// Where the words at the end of dictated `text` that more speech may
     /// still change begin: the text's length when none may. This is what
     /// [`DeferredWords`](super::DeferredWords) holds.
@@ -370,7 +353,7 @@ impl Vocabulary {
     /// partway through. Then every step defers more words until the cut
     /// stays put, or until more than `max_words` are deferred, which a hold
     /// types rather than holds.
-    pub(super) fn spoken_deferred_from_with_phrases(
+    pub(super) fn spoken_deferred_from(
         &self,
         text: &str,
         before: Preceding<'_>,
@@ -387,7 +370,7 @@ impl Vocabulary {
         from.saturating_sub(typed.len() + 1)
     }
 
-    /// [`Self::spoken_deferred_from_with_phrases`] for `text` whose first
+    /// [`Self::spoken_deferred_from`] for `text` whose first
     /// `typed_len` bytes are a word already typed.
     fn deferred_from(
         &self,
