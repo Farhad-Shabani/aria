@@ -42,7 +42,7 @@ impl Provenance {
 pub fn fingerprint(path: &Path) -> Result<String, ArtifactError> {
     let mut digest = Sha256::new();
     hash_path(path, path, &mut digest)?;
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(lower_hex(&digest.finalize()))
 }
 
 fn hash_path(root: &Path, path: &Path, digest: &mut Sha256) -> Result<(), ArtifactError> {
@@ -82,7 +82,11 @@ fn hash_path(root: &Path, path: &Path, digest: &mut Sha256) -> Result<(), Artifa
 
 pub fn fingerprint_value(value: &impl Serialize) -> Result<String, ArtifactError> {
     let encoded = serde_json::to_vec(value)?;
-    Ok(format!("{:x}", Sha256::digest(encoded)))
+    Ok(lower_hex(&Sha256::digest(encoded)))
+}
+
+fn lower_hex(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Identifies a text in an artifact without storing it.

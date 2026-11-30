@@ -222,7 +222,14 @@ fn read_source(path: &Path) -> Result<(Value, String)> {
     let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
     let value = serde_json::from_slice(&bytes)
         .with_context(|| format!("invalid JSON: {}", path.display()))?;
-    Ok((value, format!("{:x}", Sha256::digest(&bytes))))
+    Ok((value, sha256_hex(&bytes)))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -244,7 +251,7 @@ mod tests {
             let output = directory.path().join("output.json");
             let bytes =
                 serde_json::to_vec_pretty(&if exporting { report() } else { dataset() }).unwrap();
-            let expected_hash = format!("{:x}", Sha256::digest(&bytes));
+            let expected_hash = sha256_hex(&bytes);
             fs::write(&replacement, b"{}").unwrap();
             let mut fifo = ChildProcess::spawn(Command::new("mkfifo").arg(&source)).unwrap();
             assert!(matches!(
