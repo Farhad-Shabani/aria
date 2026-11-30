@@ -511,6 +511,7 @@ pub(super) mod tests {
     #[case("open report hyphen two thousand and twenty six dot summary dot pdf")]
     #[case("open data underscore twenty one dot s q l i t e")]
     #[case("open service hyphen two dot api dot integration dot test dot ts")]
+    #[case("five five dot c c")]
     #[case("open x dot b dot c dot s q l i t e now")]
     #[case("dot env is missing")]
     #[case("dot r s files only")]
@@ -596,6 +597,7 @@ pub(super) mod tests {
     #[case::ending_on_the_symbol(&["polka dot", "polka.rs"], "a polka dot rs file")]
     #[case::after_a_word_that_holds_a_symbol(&["dark-mode dot com"], "use dark-mode dot com now")]
     #[case::with_every_word(&["dot com bubble", "example.com"], "the example dot com bubble burst")]
+    #[case::beside_numbers(&["one dot two dot three"], "say one dot two dot three now")]
     fn any_split_keeps_a_listed_phrase_as_said(#[case] listed: &[&str], #[case] heard: &str) {
         let vocabulary = listing(listed);
         assert_eq!(whole(heard, &vocabulary, Writing::Commands), heard);
@@ -818,20 +820,25 @@ pub(super) mod tests {
     }
 
     /// Cuts `heard` at its spaces into two or three segments, every way.
+    /// Cuts `heard` before any of its words, in every combination.
     fn assert_any_split_types_the_whole(heard: &str, vocabulary: &Vocabulary, writing: Writing) {
         let whole = whole(heard, vocabulary, writing);
         let words: Vec<&str> = heard.split(' ').collect();
-        for first in 1..words.len() {
-            for second in first..words.len() {
-                let pieces = [&words[..first], &words[first..second], &words[second..]]
-                    .map(|piece| piece.join(" "));
-                let pieces: Vec<(&str, Option<bool>)> = pieces
-                    .iter()
-                    .filter(|piece| !piece.is_empty())
-                    .map(|piece| (piece.as_str(), None))
-                    .collect();
-                assert_eq!(streamed(&pieces, vocabulary, writing), whole, "{pieces:?}");
+        for cuts in 1u32..1 << (words.len() - 1) {
+            let mut pieces = vec![words[0].to_owned()];
+            for (at, word) in words.iter().enumerate().skip(1) {
+                match cuts >> (at - 1) & 1 {
+                    1 => pieces.push((*word).to_owned()),
+                    _ => {
+                        let last = pieces.last_mut().unwrap();
+                        last.push(' ');
+                        last.push_str(word);
+                    }
+                }
             }
+            let pieces: Vec<(&str, Option<bool>)> =
+                pieces.iter().map(|piece| (piece.as_str(), None)).collect();
+            assert_eq!(streamed(&pieces, vocabulary, writing), whole, "{pieces:?}");
         }
     }
 

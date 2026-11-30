@@ -355,6 +355,7 @@ impl Vocabulary {
     }
 
     pub(super) fn claim_forms<'a>(&'a self, text: &str, place: Place, claimed: &mut Claimed<'a>) {
+        self.personal.keep_phrases_whole(text, claimed);
         self.personal.claim(text, place, claimed);
     }
 
@@ -427,10 +428,10 @@ impl Vocabulary {
         self.personal.lists_as_written(words)
     }
 
-    /// Whether a dictionary phrase holds the words at `named`, a symbol's
-    /// name, as words: `heard` says the whole phrase around them.
-    pub(super) fn lists_as_words(&self, heard: &[&str], named: Range<usize>) -> bool {
-        self.personal.lists_as_words(heard, named)
+    /// The words of `heard` that say a whole dictionary phrase with a
+    /// symbol's name among its words. The name is a word there.
+    pub(super) fn phrases_said(&self, heard: &[&str]) -> Vec<Range<usize>> {
+        self.personal.phrases_said(heard)
     }
 
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {

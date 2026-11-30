@@ -329,16 +329,24 @@ impl Vocabulary {
                 });
                 // A number the held words leave as it is types now, when
                 // they open on a dot, which joins it typed: `2026` before
-                // "dot summary dot".
+                // "dot summary dot". A number word does only inside a
+                // name, as "two" in "service hyphen two". Alone it is a
+                // count, which a dot reads only while it is heard.
                 let settled = symbols::opens_on_a_dot(&text[from..])
                     && ended.words().last().is_some_and(|last| {
+                        let heard = claimed.words();
+                        let in_a_name = || {
+                            let start = last.span.start;
+                            last.joined.is_some()
+                                && symbols::joins_the_word_before(text, reading, heard, start)
+                        };
                         last.span.start == ended.deferred_from()
-                            && (last.claim.is_some() || last.joined.is_some())
-                            && claimed.words().iter().any(|word| {
+                            && heard.iter().any(|word| {
                                 word.span == last.span
                                     && word.claim == last.claim
                                     && word.joined == last.joined
                             })
+                            && (last.claim.is_some() || in_a_name())
                     });
                 if ended.deferred_from() < before.len() && !settled {
                     claimed.defer_at(ended.deferred_from());

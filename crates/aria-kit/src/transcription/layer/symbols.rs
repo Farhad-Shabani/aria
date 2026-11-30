@@ -1,6 +1,7 @@
 //! The spoken-symbols correction step: "user underscore id" → `user_id`.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use super::Vocabulary;
 use super::claim::{Claimed, Place, Word};
@@ -226,6 +227,23 @@ pub(super) fn defer(text: &str, reading: JoinContext<'_>, claimed: &mut Claimed<
 /// joins a number said before it.
 pub(super) fn opens_on_a_dot(text: &str) -> bool {
     leading_name(text.split_whitespace()).is_some_and(|name| name.joins == Joins::Suffix)
+}
+
+/// Whether a symbol joins the word of `heard` that starts at `start` to
+/// the word before it, as "two" in "service hyphen two".
+pub(super) fn joins_the_word_before(
+    text: &str,
+    reading: JoinContext<'_>,
+    heard: &[Word<'_>],
+    start: usize,
+) -> bool {
+    let (mut words, mut names) = merge_names(text, heard.to_vec(), reading.vocabulary);
+    let glues = glues(text, &mut words, &mut names, reading).glues;
+    let link = words
+        .iter()
+        .position(|word| word.span.start == start)
+        .and_then(|at| at.checked_sub(1));
+    link.is_some_and(|link| matches!(glues[link], Some(Glue::Both(_))))
 }
 
 /// Whether `text` ends on the name of a slash or backslash with no mark
@@ -937,6 +955,7 @@ fn merge_names<'a>(
     let heard_at = |at: usize| {
         heard.partition_point(|word| (word.as_ptr() as usize - text.as_ptr() as usize) < at)
     };
+    let mut phrases: Option<Vec<Range<usize>>> = None;
     let mut whole: Vec<Word<'a>> = Vec::with_capacity(words.len());
     let mut names = Vec::with_capacity(words.len());
     let mut index = 0;
@@ -944,7 +963,11 @@ fn merge_names<'a>(
         let name = leading_name(unclaimed_words_from(text, &words, index));
         let last = index + name.map_or(1, |name| name.word_count) - 1;
         let named = heard_at(words[index].span.start)..heard_at(words[last].span.end);
-        let listed_as_a_word = name.is_some() && vocabulary.lists_as_words(&heard, named);
+        let listed_as_a_word = name.is_some() && {
+            let phrases = phrases.get_or_insert_with(|| vocabulary.phrases_said(&heard));
+            let covers = |said: &Range<usize>| said.start <= named.start && named.end <= said.end;
+            phrases.iter().any(covers)
+        };
         match name.filter(|_| !listed_as_a_word) {
             Some(name) => {
                 whole.push(Word::plain(words[index].span.start..words[last].span.end));
@@ -1024,14 +1047,19 @@ fn cut_for_edge_symbol(
     // next text reads it the same way.
     let reads_apart = always && plain_word_before(text, words, names, index);
     // A dot joins digits typed before it, so a number already typed in
-    // digits types now: `2026` before "dot". So does a number word once
-    // the word after the dot is no number: "two" before "dot api".
+    // digits types now: `2026` before "dot". So does a number word joined
+    // to the word before it, once the word after the dot is no number:
+    // "two" in "service hyphen two dot api". Alone it is a count, which a
+    // dot reads only while it is heard.
     let types_now = |word: &Word<'_>| {
         let before_a_word = words
             .get(index + 1)
             .is_some_and(|next| next.joined.is_none() && !names_a_symbol[index + 1]);
+        let in_a_name = left
+            .checked_sub(1)
+            .is_some_and(|link| matches!(glues[link], Some(Glue::Both(_))));
         names[index].is_some_and(|name| name.joins == Joins::Suffix)
-            && (word.joined.as_deref() == Some(word.typed(text)) || before_a_word)
+            && (word.joined.as_deref() == Some(word.typed(text)) || (before_a_word && in_a_name))
     };
     let defers_left = match joins {
         false => at_cut && !reads_apart,
@@ -1463,6 +1491,17 @@ mod tests {
         assert_eq!(
             said.correct_spoken("Watch the Red dot go dark.", Writing::Commands),
             None
+        );
+        let parted = listing(&["dot com bubble"]);
+        assert_eq!(
+            parted
+                .correct_spoken(
+                    "Visit example dot com. Bubble sort is slow.",
+                    Writing::Commands
+                )
+                .map(|corrected| corrected.text)
+                .as_deref(),
+            Some("Visit example.com. Bubble sort is slow.")
         );
         let opening = listing(&[".product", "dot product"]);
         assert_eq!(
