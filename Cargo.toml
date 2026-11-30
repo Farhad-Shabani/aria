@@ -67,7 +67,7 @@ aria-tts          = { path = "crates/aria-tts", version = "0.12.0" }
 aria-voice        = { path = "crates/aria-voice", version = "0.12.0" }
 aria-wake         = { path = "crates/aria-wake", version = "0.12.0" }
 hound             = "3.5"
-rubato            = "4"
+rubato            = "5"
 anyhow            = "1"
 clap              = { version = "4", features = [ "derive" ] }
 getrandom         = "0.3"
