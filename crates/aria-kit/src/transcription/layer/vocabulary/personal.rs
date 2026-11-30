@@ -349,6 +349,10 @@ impl PersonalRules {
         listed_spelling(letters, &self.terms, &self.known)
     }
 
+    pub(super) fn terms(&self) -> &[String] {
+        &self.terms
+    }
+
     pub(super) fn lists_as_written(&self, words: &str) -> bool {
         self.terms.iter().any(|term| {
             let mut listed = term.split_whitespace();

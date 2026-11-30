@@ -184,12 +184,10 @@ const CONTRACTION_TAILS: [&str; 7] = ["s", "t", "d", "m", "re", "ll", "ve"];
 /// Whether `text` begins with something that attaches to the text before it:
 /// closing punctuation, or an apostrophe that starts a contraction ending.
 /// An apostrophe before anything else opens a word, as in `'90s` or `'cause`.
-/// So does a period before a letter or digit, as in `.env` or `.5`.
 fn attaches_before(text: &str) -> bool {
     let mut chars = text.chars();
     match chars.next() {
-        Some('.') => !chars.as_str().starts_with(char::is_alphanumeric),
-        Some(',' | '!' | '?' | ':' | ';' | ')' | ']' | '}' | '%' | '”') => true,
+        Some('.' | ',' | '!' | '?' | ':' | ';' | ')' | ']' | '}' | '%' | '”') => true,
         Some('\'' | '’') => {
             let rest = chars.as_str();
             CONTRACTION_TAILS.iter().any(|tail| {
@@ -308,14 +306,6 @@ mod tests {
         assert_eq!(spaced("the", "'90s", ""), " '90s");
         assert_eq!(spaced("said", "'cause", ""), " 'cause");
         assert_eq!(spaced("said", "'til then", ""), " 'til then");
-    }
-
-    #[test]
-    fn a_period_attaches_unless_it_opens_a_word() {
-        assert_eq!(spaced("ends with", ".rs", ""), " .rs");
-        assert_eq!(spaced("about", ".5", ""), " .5");
-        assert_eq!(spaced("wait", "...", ""), "...");
-        assert_eq!(spaced("done", ". Then", ""), ". Then");
     }
 
     #[test]

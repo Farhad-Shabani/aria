@@ -24,19 +24,19 @@ const RUNS: [(&str, Joins); 8] = [
 ];
 
 // What follows the dot in a file or site name. "dot" is a word of plain
-// talk too, so none of these is a word that follows it there: "watch the
-// red dot go dark". `go`, `is`, `it`, `in`, `me`, `so`, `to`, `at`, `c`
-// and `h` join only inside a listed name, as `main.go`. So does `net`:
-// "dot net" names a product.
-const SUFFIXES: [&str; 99] = [
+// talk too, so no verb or small word that follows it there is listed:
+// "watch the red dot go dark", "the dot zip across the screen". Those join
+// only inside a listed name, as `main.go`. So does `net`: "dot net" names a
+// product.
+const SUFFIXES: [&str; 98] = [
     "ai", "bak", "bib", "bin", "cc", "cfg", "cjs", "cmake", "co", "com", "conf", "cpp", "crt",
-    "css", "csv", "dart", "db", "dev", "dll", "dmg", "docx", "dylib", "edu", "exe", "flac", "gif",
+    "css", "csv", "db", "dev", "dll", "dmg", "docx", "dylib", "edu", "exe", "flac", "gif", "git",
     "gov", "gql", "gradle", "graphql", "gz", "heic", "hpp", "htm", "html", "ico", "ini", "io",
     "ipynb", "java", "jpeg", "jpg", "js", "json", "jsonl", "jsx", "kt", "lua", "md", "mdx", "mjs",
     "mm", "mov", "mp3", "mp4", "nix", "onnx", "org", "otf", "pdf", "pem", "php", "pkg", "plist",
     "png", "pptx", "proto", "py", "rb", "rs", "rst", "scss", "sh", "sql", "sqlite", "svg", "swift",
     "tar", "tex", "tf", "tgz", "tmp", "toml", "ts", "tsv", "tsx", "ttf", "txt", "vue", "wasm",
-    "wav", "webp", "xlsx", "xml", "yaml", "yml", "zig", "zip", "zsh",
+    "wav", "webp", "xlsx", "xml", "yaml", "yml", "zig", "zsh",
 ];
 
 // Names said after a dot that opens a dictation: "dot env" → `.env`.
@@ -62,6 +62,22 @@ const DOT_NAMES: [&str; 20] = [
     "zprofile",
     "zshrc",
 ];
+
+// A country's letters end a site name only after one of these: `uk` in
+// `example.co.uk`.
+const SITE_SUFFIXES: [&str; 6] = ["ac", "co", "com", "edu", "gov", "org"];
+const COUNTRIES: [&str; 12] = [
+    "au", "br", "ca", "cn", "de", "fr", "jp", "kr", "nl", "nz", "uk", "za",
+];
+
+/// Whether `word`, in small letters, is a country's letters after a site
+/// name `typed` so far: "uk" after `example.co`.
+pub(super) fn is_country_after(typed: &str, word: &str) -> bool {
+    let site = typed
+        .rsplit_once('.')
+        .map(|(_, suffix)| suffix.to_lowercase());
+    site.is_some_and(|suffix| SITE_SUFFIXES.contains(&suffix.as_str())) && COUNTRIES.contains(&word)
+}
 
 /// The fewest letters said one by one that spell a suffix: "r s" → `rs`.
 pub(super) const MIN_SPELLED_SUFFIX: usize = 2;

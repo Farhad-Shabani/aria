@@ -1,16 +1,18 @@
-use super::super::Caret;
 use super::super::sentences::{ends_sentence, goes_on, without_closing_mark};
+use super::super::spacing::{Attachment, Caret, Ending, Spacing};
 use super::{Vocabulary, Writing, letters, symbols};
 
 /// More held words than this are typed rather than held, which bounds the
-/// delay.
-const MAX_HELD_WORDS: usize = 8;
+/// delay. A step reads no join across more words than this, so a stream
+/// types what the whole text does.
+pub(super) const MAX_HELD_WORDS: usize = 8;
 
 /// Holds a segment's last words while the next segment may still change
 /// them: a spoken symbol it may join, a number it may go on, a name it may
 /// complete, a fragment it may merge into a listed word, a quoted
-/// assignment its closing quote may complete, or letters that may still
-/// spell an acronym.
+/// assignment its closing quote may complete, letters that may still spell
+/// an acronym or a suffix, or the parts of a name that may still reach a
+/// suffix.
 ///
 /// Streaming can split "user underscore id", "twenty one" or "aria hyphen
 /// kit" across segments. Correct what [`hold`](Self::hold) releases with
@@ -71,7 +73,7 @@ impl DeferredWords {
                 sentence_ended_before,
             };
         }
-        let mut unheld = self.release(text, sentence_ended_before);
+        let mut unheld = self.release(text, sentence_ended_before, vocabulary);
         let unmarked = without_closing_mark(&unheld.text);
         let from = vocabulary.spoken_deferred_from(unmarked, MAX_HELD_WORDS, writing);
         let (rest, held) = unheld.text.split_at(from);
@@ -122,7 +124,12 @@ impl DeferredWords {
     /// The held words, then `text`. The result keeps the held words'
     /// sentence reading. The held words drop their closing mark when `text`
     /// goes on with their sentence.
-    fn release(&mut self, text: &str, sentence_ended_before: Option<bool>) -> Unheld {
+    fn release(
+        &mut self,
+        text: &str,
+        sentence_ended_before: Option<bool>,
+        vocabulary: &Vocabulary,
+    ) -> Unheld {
         let Some(held) = self.held.take() else {
             return Unheld {
                 text: text.to_owned(),
@@ -135,15 +142,24 @@ impl DeferredWords {
             &held.words
         };
         Unheld {
-            text: joined(words, text),
+            text: joined(words, text, vocabulary),
             sentence_ended_before: held.sentence_ended_before,
         }
     }
 }
 
-fn joined(held: &str, text: &str) -> String {
+fn joined(held: &str, text: &str, vocabulary: &Vocabulary) -> String {
+    let last_held = held.split_whitespace().next_back();
+    let attachment = match symbols::period_opens_a_word(last_held, text, text, vocabulary) {
+        true => Attachment::Spaced,
+        false => Attachment::Auto,
+    };
+    let spacing = Spacing {
+        attachment,
+        ending: Ending::Open,
+    };
     let mut joined = held.to_owned();
-    joined.push_str(&Caret::between(held, "").insert_open(text));
+    joined.push_str(&Caret::between(held, "").insert_with(text, spacing));
     joined
 }
 

@@ -207,7 +207,9 @@ impl Vocabulary {
         if terms.len() > MAX_TERMS || base > snapshot_limit {
             return Err(MatchError::TooLarge);
         }
-        let respellings = if terms.iter().any(|term| has_symbol(&term.canonical)) {
+        let names = dictionary_names(&personal);
+        let named = terms.iter().chain(&names);
+        let respellings = if named.clone().any(|term| has_symbol(&term.canonical)) {
             match personal.respellings(build_budget - base, cancel) {
                 Ok(index) => index,
                 Err(MatchError::TooLarge) => Respellings::default(),
@@ -217,12 +219,18 @@ impl Vocabulary {
             Respellings::default()
         };
         let limit_with_index = snapshot_limit.min(build_budget - respellings.estimated_bytes());
-        let built = match Self::build(terms, &personal, &respellings, limit_with_index, cancel) {
+        let built = match Self::build(
+            named.clone(),
+            &personal,
+            &respellings,
+            limit_with_index,
+            cancel,
+        ) {
             // Free the optional index before giving the canonical names the full budget.
             Err(MatchError::TooLarge) if !respellings.is_empty() => {
                 drop(respellings);
                 Self::build(
-                    terms,
+                    named,
                     &personal,
                     &Respellings::default(),
                     snapshot_limit,
@@ -232,6 +240,7 @@ impl Vocabulary {
             built => built,
         };
         let mut matcher = built?;
+        matcher.term_count = terms.len();
         matcher.personal = personal;
         Ok(matcher)
     }
@@ -368,11 +377,35 @@ impl Vocabulary {
     }
 
     /// Whether `said` begins a longer spelling of a name, as "aria" does
-    /// "aria hyphen kit".
+    /// "aria hyphen kit". A bracket or quote may open it: "(aria".
     fn begins_a_name(&self, said: &str) -> bool {
+        let said = said.trim_start_matches(OPENING_MARKS);
         first_word(said)
             .and_then(|first| self.index.get(first.as_ref()))
             .is_some_and(|bucket| bucket.begins_a_spelled_form(&normalize(said)))
+    }
+
+    /// The spelling the vocabulary lists a name in, whatever case `written`
+    /// is in: `Cargo.toml` for "cargo.toml".
+    pub(super) fn spelling_of_name(&self, written: &str) -> Option<&str> {
+        let form = normalize(written);
+        let bucket = self.index.get(first_word(&form)?.as_ref())?;
+        bucket.aliases.get(&form)?.name.typed()
+    }
+
+    /// Whether `written`, in any case, begins a longer listed name:
+    /// `press.r` begins `press.rs`.
+    pub(super) fn begins_a_written_name(&self, written: &str) -> bool {
+        let form = normalize(written);
+        first_word(&form)
+            .and_then(|first| self.index.get(first.as_ref()))
+            .is_some_and(|bucket| {
+                bucket.aliases.iter().any(|(alias, candidate)| {
+                    candidate.name.typed().is_some()
+                        && alias.len() > form.len()
+                        && alias.starts_with(&form)
+                })
+            })
     }
 
     pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
@@ -415,8 +448,8 @@ impl Vocabulary {
         }
     }
 
-    fn build(
-        terms: &[Term],
+    fn build<'t>(
+        terms: impl Iterator<Item = &'t Term>,
         personal: &PersonalRules,
         respellings: &Respellings,
         limit: usize,
@@ -426,7 +459,7 @@ impl Vocabulary {
             index: HashMap::new(),
             path_names: HashSet::new(),
             personal: PersonalRules::default(),
-            term_count: terms.len(),
+            term_count: 0,
             estimated_bytes: 0,
         };
         matcher.grow(
@@ -714,6 +747,20 @@ pub(super) fn defer_unclosed_assignment(text: &str, max_words: usize, claimed: &
     }
 }
 
+/// The dictionary's words that hold a symbol. Each is a name, said and
+/// typed as a project's name is: "cargo dot toml" → `Cargo.toml`. On a
+/// spoken form a project name shares, the dictionary's word wins.
+fn dictionary_names(personal: &PersonalRules) -> Vec<Term> {
+    let names = personal.terms().iter();
+    let names = names.filter(|word| has_symbol(word) && validate_name(word).is_ok());
+    names
+        .map(|word| Term {
+            canonical: word.clone(),
+            priority: u32::MAX,
+        })
+        .collect()
+}
+
 fn validate_name(name: &str) -> Result<(), MatchError> {
     if name.is_empty()
         || name.len() > MAX_NAME_BYTES
@@ -724,6 +771,9 @@ fn validate_name(name: &str) -> Result<(), MatchError> {
     }
     Ok(())
 }
+
+/// The marks that open a bracket or a quote before a word.
+pub(super) const OPENING_MARKS: [char; 6] = ['(', '[', '{', '"', '\'', '’'];
 
 // A symbol with no word beyond it, as a sentence's final dot, ends the word.
 fn continues_word(mut outward: impl Iterator<Item = char>) -> bool {

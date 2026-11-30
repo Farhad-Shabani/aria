@@ -496,6 +496,13 @@ pub(super) mod tests {
     #[case("open press dot R S now")]
     #[case("archive dot tar dot gz is ready")]
     #[case("open decoder_tdt.r s now")]
+    #[case("Rscript analysis.R S now")]
+    #[case("go to www dot example.com now")]
+    #[case("unpack archive dot tar.gz now")]
+    #[case("open app dot config dot g r a p h q l now")]
+    #[case("open x dot b dot c dot s q l i t x now")]
+    #[case("open 2026 dot 11 dot csv now")]
+    #[case("open app dot test dot ts dot j s o n now")]
     #[case("dot env is missing")]
     #[case("dot r s files only")]
     #[case("give me the dot dot dot okay")]
@@ -507,6 +514,18 @@ pub(super) mod tests {
     #[case("connect the dot, dot the i")]
     #[case("I have three dot md files now")]
     #[case("only dot pdf files are allowed")]
+    #[case("open part underscore 2 dot rs now")]
+    #[case("open vite dot config dot ts now")]
+    #[case("open vite dot config dot t s now")]
+    #[case("open app dot spec dot config dot t s now")]
+    #[case("visit oxford dot ac dot uk today")]
+    #[case("compile the sqlite3.c C source file")]
+    #[case("go to www dot example dot com now")]
+    #[case("visit example dot co dot uk today")]
+    #[case("email first dot last now")]
+    #[case("dot env dot local is missing")]
+    #[case("open v2 dot five now")]
+    #[case("the red dot a I mean the blue one")]
     fn any_split_types_what_the_whole_text_would(#[case] heard: &str) {
         assert_any_split_types_the_whole(heard, &Vocabulary::default(), Writing::Commands);
     }
@@ -522,6 +541,65 @@ pub(super) mod tests {
     fn any_split_types_a_spoken_form_whole(#[case] heard: &str) {
         let vocabulary = listing(&["db1", "db1-backup", "i18n", "Aria"]);
         assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+    }
+
+    #[rstest]
+    #[case::suffix_spelled("open cargo dot t o m l now", "open Cargo.toml now")]
+    #[case::in_brackets("open (cargo dot toml) now", "open (Cargo.toml) now")]
+    #[case::in_quotes("open \"cargo dot toml\" now", "open \"Cargo.toml\" now")]
+    #[case::suffix_spelled_in_brackets("(cargo dot t o m l) now", "(Cargo.toml) now")]
+    #[case::suffix_spelled_after_parts("open app dot config dot t s now", "open App.Config.ts now")]
+    #[case::cut_after_a_written_dot("open press.r s now", "open press.rs now")]
+    #[case::everyday_suffix("open main dot go now", "open Main.go now")]
+    #[case::after_a_function_word("open about dot html now", "open About.html now")]
+    fn any_split_types_a_listed_name_in_its_spelling(#[case] heard: &str, #[case] typed: &str) {
+        let names = [
+            "Cargo.toml",
+            "App.Config.ts",
+            "press.rs",
+            "Main.go",
+            "About.html",
+        ];
+        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+            assert_eq!(whole(heard, &vocabulary, Writing::Commands), typed);
+            assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+        }
+    }
+
+    #[test]
+    fn any_split_types_a_listed_name_beside_a_shorter_listed_name() {
+        let names = ["cargo", "Cargo.toml"];
+        let heard = "open cargo dot t o m l now";
+        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+            assert_eq!(
+                whole(heard, &vocabulary, Writing::Commands),
+                "open Cargo.toml now"
+            );
+            assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+        }
+    }
+
+    #[test]
+    fn a_period_opening_a_segment_joins_the_word_it_makes_a_listed_name_with() {
+        let names = ["about.html"];
+        let pieces = [("open about", None), (".html now", None)];
+        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+            assert_eq!(
+                streamed(&pieces, &vocabulary, Writing::Commands),
+                "open about.html now"
+            );
+        }
+    }
+
+    #[rstest]
+    #[case::suffix_that_begins_a_name("open vite dot config dot ts now")]
+    #[case::letter_that_begins_a_name("open x dot b dot c dot t s x now")]
+    #[case::letter_after_one_dot("open app dot t s x")]
+    fn any_split_types_a_dotted_name_whole_beside_a_listed_name(#[case] heard: &str) {
+        let names = ["ts-node", "X.B.C.tsx"];
+        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+            assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+        }
     }
 
     #[test]
@@ -636,7 +714,7 @@ pub(super) mod tests {
     #[case::suffix_letter_by_letter(&["open press dot", "r", "s now"], "open press.rs now")]
     #[case::suffix_cut_after_a_written_dot(&["open press.r", "s now"], "open press.rs now")]
     fn a_dot_ending_a_segment_waits_for_the_next(#[case] pieces: &[&str], #[case] typed: &str) {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = Vocabulary::new(["press.rs"]).unwrap();
         let mut corrector = SegmentCorrector::new(&vocabulary);
         let first = corrector.push(pieces[0], None).unwrap();
         assert!(!first.text.contains("dot") && !first.text.contains('.'));
@@ -644,6 +722,24 @@ pub(super) mod tests {
             let _ = corrector.push(piece, None);
         }
         assert_eq!(corrector.finish().text, typed);
+    }
+
+    #[rstest]
+    #[case::decimal(&["the temperature is 3", ".5"], "the temperature is 3.5")]
+    #[case::site_name(&["go to example", ".com now"], "go to example.com now")]
+    #[case::numbered_name(&["open report2", ".pdf"], "open report2.pdf")]
+    #[case::after_a_function_word(&["The file ends with", ".rs"], "The file ends with .rs")]
+    #[case::after_a_count(&["there are 2", ".env files"], "there are 2 .env files")]
+    #[case::after_the_word_dot(&["Add a dot", ".rs file"], "Add a dot .rs file")]
+    fn a_period_opening_a_segment_joins_only_a_name_or_a_number(
+        #[case] pieces: &[&str],
+        #[case] typed: &str,
+    ) {
+        let pieces: Vec<_> = pieces.iter().map(|piece| (*piece, None)).collect();
+        assert_eq!(
+            streamed(&pieces, &Vocabulary::default(), Writing::Commands),
+            typed
+        );
     }
 
     #[rstest]
@@ -920,5 +1016,18 @@ pub(super) mod tests {
         #[case] typed: &str,
     ) {
         assert_eq!(streamed(pieces, &names(), Writing::Commands), typed);
+    }
+
+    /// Every phrase of four words from a small set, cut every way. The
+    /// set holds what a dotted name is made of, and a word that begins a
+    /// listed name, which waits on its own.
+    #[test]
+    fn any_split_of_any_short_dot_phrase_types_the_whole() {
+        let said = ["the", "app", "dot", "config", "ts", "t", "s"];
+        let vocabulary = listing(&["ts-node", "App.Config.ts"]);
+        for phrase in 0..said.len().pow(4) {
+            let words = [0, 1, 2, 3].map(|place| said[phrase / said.len().pow(place) % said.len()]);
+            assert_any_split_types_the_whole(&words.join(" "), &vocabulary, Writing::Commands);
+        }
     }
 }

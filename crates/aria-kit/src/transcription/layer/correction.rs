@@ -23,6 +23,7 @@ impl Layer for JoinSymbols {
                     vocabulary: &vocabulary,
                     writing: Writing::default(),
                     place: Place::MidDictation,
+                    typed_len: 0,
                 };
                 claim_each(&[Step::Symbols], text, reading, claimed);
             },
@@ -81,6 +82,9 @@ pub(super) struct JoinContext<'a> {
     pub(super) vocabulary: &'a Vocabulary,
     pub(super) writing: Writing,
     pub(super) place: Place,
+    /// How many bytes at the start of the text are a word typed earlier,
+    /// which no join can retype.
+    pub(super) typed_len: usize,
 }
 
 /// The steps of [`Vocabulary::correct_spoken`], in order.
@@ -198,28 +202,33 @@ impl Vocabulary {
             ),
         };
         let lead = text.len() - text.trim_start().len();
-        let attachment = |apart: &[usize], start: usize| match apart.contains(&start) {
-            true => Attachment::Spaced,
-            false => Attachment::Auto,
+        let attachment = |apart: &[usize], start: usize, corrected: &str| {
+            let apart = apart.contains(&start)
+                || symbols::period_opens_a_word(typed, corrected, text, self);
+            match apart {
+                true => Attachment::Spaced,
+                false => Attachment::Auto,
+            }
         };
         let Some(typed) = typed else {
             let (text, apart) = self.spoken(text, 0, place, writing)?;
             return Some(Corrected {
+                attachment: attachment(&apart, lead, &text),
                 text,
-                attachment: attachment(&apart, lead),
             });
         };
         // The typed word reads as the first word, so a symbol after it joins
         // it as it would any word. Whether a space still follows it says
         // whether one did.
         let read = format!("{typed} {text}");
-        let (corrected, apart) = self.spoken(&read, typed.len(), place, writing)?;
+        let spoken = self.spoken(&read, typed.len(), place, writing);
+        let (corrected, apart) = spoken.unwrap_or((read, Vec::new()));
         let after = &corrected[typed.len()..];
         let (after, attachment) = match after.strip_prefix(' ') {
-            Some(after) => (after, attachment(&apart, typed.len() + 1 + lead)),
+            Some(after) => (after, attachment(&apart, typed.len() + 1 + lead, after)),
             None => (after, Attachment::Joined),
         };
-        (attachment == Attachment::Joined || after != text).then(|| Corrected {
+        (attachment != Attachment::Auto || after != text).then(|| Corrected {
             text: after.to_owned(),
             attachment,
         })
@@ -243,6 +252,7 @@ impl Vocabulary {
                 vocabulary: self,
                 writing,
                 place,
+                typed_len,
             };
             apart = claim_each(&SPOKEN, text, reading, claimed);
         })?;
@@ -265,13 +275,13 @@ impl Vocabulary {
         writing: Writing,
     ) -> usize {
         let unjoined = &SPOKEN[..SPOKEN.iter().take_while(|step| !step.joins()).count()];
-        // The hold can't see the typed text, so it reads `text` as
-        // mid-dictation. A form that starts with a symbol then stays
-        // unclaimed, which only holds more words.
+        // The hold can't see the typed text. A form that starts with a
+        // symbol then stays unclaimed, which only holds more words.
         let reading = JoinContext {
             vocabulary: self,
             writing,
-            place: Place::MidDictation,
+            place: Place::Unread,
+            typed_len: 0,
         };
         let mut claimed = self.claimed_spoken(text, 0, |claimed| {
             claim_each(unjoined, text, reading, claimed);
