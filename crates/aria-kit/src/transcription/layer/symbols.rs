@@ -926,40 +926,25 @@ fn prefix_run_alone(
 /// Merges each name said in several words, as "back slash", into one
 /// word, and returns each word's name.
 ///
-/// A name a dictionary phrase lists as a word beside its neighbors names
-/// no symbol: "dot" in "red dot go", with that phrase listed.
+/// A name inside a dictionary phrase the text says whole names no symbol:
+/// "dot" in "red dot go", with that phrase listed.
 fn merge_names<'a>(
     text: &str,
     words: Vec<Word<'a>>,
     vocabulary: &Vocabulary,
 ) -> (Vec<Word<'a>>, Vec<Option<SymbolName>>) {
-    fn unmarked(word: &str) -> &str {
-        word.trim_matches(|c: char| c.is_ascii_punctuation())
-    }
-    // A word typed earlier may hold the words joined before it, as
-    // `user_id` holds "id".
-    fn last_part(word: &str) -> &str {
-        let part = unmarked(word).rsplit(|c: char| !c.is_alphanumeric()).next();
-        part.unwrap_or_default()
-    }
+    let heard: Vec<&str> = text.split_whitespace().collect();
+    let heard_at = |at: usize| {
+        heard.partition_point(|word| (word.as_ptr() as usize - text.as_ptr() as usize) < at)
+    };
     let mut whole: Vec<Word<'a>> = Vec::with_capacity(words.len());
     let mut names = Vec::with_capacity(words.len());
     let mut index = 0;
     while index < words.len() {
         let name = leading_name(unclaimed_words_from(text, &words, index));
         let last = index + name.map_or(1, |name| name.word_count) - 1;
-        let listed_as_a_word = name.is_some() && {
-            let before = whole
-                .last()
-                .and_then(|word| word.typed(text).split_whitespace().last());
-            let after = words.get(last + 1);
-            let after = after.and_then(|word| word.typed(text).split_whitespace().next());
-            vocabulary.lists_as_a_word(
-                before.map(last_part),
-                &text[words[index].span.start..words[last].span.end],
-                after.map(unmarked),
-            )
-        };
+        let named = heard_at(words[index].span.start)..heard_at(words[last].span.end);
+        let listed_as_a_word = name.is_some() && vocabulary.lists_as_words(&heard, named);
         match name.filter(|_| !listed_as_a_word) {
             Some(name) => {
                 whole.push(Word::plain(words[index].span.start..words[last].span.end));
@@ -1039,10 +1024,14 @@ fn cut_for_edge_symbol(
     // next text reads it the same way.
     let reads_apart = always && plain_word_before(text, words, names, index);
     // A dot joins digits typed before it, so a number already typed in
-    // digits types now: `2026` before "dot".
+    // digits types now: `2026` before "dot". So does a number word once
+    // the word after the dot is no number: "two" before "dot api".
     let types_now = |word: &Word<'_>| {
+        let before_a_word = words
+            .get(index + 1)
+            .is_some_and(|next| next.joined.is_none() && !names_a_symbol[index + 1]);
         names[index].is_some_and(|name| name.joins == Joins::Suffix)
-            && word.joined.as_deref() == Some(word.typed(text))
+            && (word.joined.as_deref() == Some(word.typed(text)) || before_a_word)
     };
     let defers_left = match joins {
         false => at_cut && !reads_apart,

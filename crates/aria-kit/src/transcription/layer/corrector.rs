@@ -510,6 +510,7 @@ pub(super) mod tests {
     #[case("download report hyphen 2026 dot draft dot pdf")]
     #[case("open report hyphen two thousand and twenty six dot summary dot pdf")]
     #[case("open data underscore twenty one dot s q l i t e")]
+    #[case("open service hyphen two dot api dot integration dot test dot ts")]
     #[case("open x dot b dot c dot s q l i t e now")]
     #[case("dot env is missing")]
     #[case("dot r s files only")]
@@ -593,9 +594,28 @@ pub(super) mod tests {
     #[case::beside_its_name(&["red dot go", "red.go"], "Watch the Red dot go dark")]
     #[case::opening_on_the_symbol(&["dot product", ".product"], "Dot product notation matters")]
     #[case::ending_on_the_symbol(&["polka dot", "polka.rs"], "a polka dot rs file")]
+    #[case::after_a_word_that_holds_a_symbol(&["dark-mode dot com"], "use dark-mode dot com now")]
+    #[case::with_every_word(&["dot com bubble", "example.com"], "the example dot com bubble burst")]
     fn any_split_keeps_a_listed_phrase_as_said(#[case] listed: &[&str], #[case] heard: &str) {
         let vocabulary = listing(listed);
         assert_eq!(whole(heard, &vocabulary, Writing::Commands), heard);
+        assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+    }
+
+    #[rstest]
+    #[case::alone(&["dot com bubble"], "Visit example dot com", "Visit example.com")]
+    #[case::beside_a_listed_name(
+        &["dot com bubble", "example.com"],
+        "Visit example dot com now",
+        "Visit example.com now"
+    )]
+    fn any_split_joins_past_a_listed_phrase_cut_short(
+        #[case] listed: &[&str],
+        #[case] heard: &str,
+        #[case] typed: &str,
+    ) {
+        let vocabulary = listing(listed);
+        assert_eq!(whole(heard, &vocabulary, Writing::Commands), typed);
         assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
     }
 

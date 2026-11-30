@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::ops::Range;
 
 use crate::cancel::CancelToken;
 
@@ -426,15 +427,10 @@ impl Vocabulary {
         self.personal.lists_as_written(words)
     }
 
-    /// Whether a dictionary phrase says `name`, a symbol's name, as a word
-    /// between `before` and `after`, in any case: "red dot go".
-    pub(super) fn lists_as_a_word(
-        &self,
-        before: Option<&str>,
-        name: &str,
-        after: Option<&str>,
-    ) -> bool {
-        self.personal.lists_as_a_word(before, name, after)
+    /// Whether a dictionary phrase holds the words at `named`, a symbol's
+    /// name, as words: `heard` says the whole phrase around them.
+    pub(super) fn lists_as_words(&self, heard: &[&str], named: Range<usize>) -> bool {
+        self.personal.lists_as_words(heard, named)
     }
 
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {

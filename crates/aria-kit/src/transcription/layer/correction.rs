@@ -327,17 +327,18 @@ impl Vocabulary {
                 let ended = self.claimed_spoken(before, typed_len, |claimed| {
                     claim_each(unjoined, before, reading, claimed);
                 });
-                // A claim the held words leave as it is types now, when
+                // A number the held words leave as it is types now, when
                 // they open on a dot, which joins it typed: `2026` before
                 // "dot summary dot".
                 let settled = symbols::opens_on_a_dot(&text[from..])
                     && ended.words().last().is_some_and(|last| {
                         last.span.start == ended.deferred_from()
-                            && last.claim.is_some()
-                            && claimed
-                                .words()
-                                .iter()
-                                .any(|word| word.span == last.span && word.claim == last.claim)
+                            && (last.claim.is_some() || last.joined.is_some())
+                            && claimed.words().iter().any(|word| {
+                                word.span == last.span
+                                    && word.claim == last.claim
+                                    && word.joined == last.joined
+                            })
                     });
                 if ended.deferred_from() < before.len() && !settled {
                     claimed.defer_at(ended.deferred_from());
