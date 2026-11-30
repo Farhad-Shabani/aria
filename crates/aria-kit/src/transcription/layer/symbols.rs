@@ -26,7 +26,7 @@ pub(super) fn claim<'a>(
     reading: JoinContext<'_>,
     claimed: &mut Claimed<'a>,
 ) -> Vec<usize> {
-    let (mut words, mut names) = merge_names(text, claimed.take_words(), reading.vocabulary);
+    let (mut words, mut names) = merge_names(text, claimed.take_words(), reading.phrases);
     let glues = glues(text, &mut words, &mut names, reading).glues;
     let link = |index: usize| glues.get(index).copied().flatten().and_then(Glue::between);
     let in_joined_form = |index: usize| {
@@ -135,6 +135,7 @@ pub(super) fn period_opens_a_word(
     corrected: &str,
     heard: &str,
     vocabulary: &Vocabulary,
+    starts_phrase: impl FnOnce() -> bool,
 ) -> bool {
     let Some(word) = corrected.trim_start().strip_prefix('.') else {
         return false;
@@ -142,7 +143,8 @@ pub(super) fn period_opens_a_word(
     if !word.starts_with(char::is_alphanumeric) {
         return false;
     }
-    if !heard.trim_start().starts_with('.') {
+    let heard = heard.trim_start();
+    if !heard.starts_with('.') || starts_phrase() {
         return true;
     }
     let digit = |c: char| c.is_ascii_digit();
@@ -174,7 +176,7 @@ pub(super) fn defer(text: &str, reading: JoinContext<'_>, claimed: &mut Claimed<
     let heard = claimed.words();
     let open = unfinished_name_at_end(text, heard);
     let (named, open) = heard.split_at(open.unwrap_or(heard.len()));
-    let (mut words, mut names) = merge_names(text, named.to_vec(), reading.vocabulary);
+    let (mut words, mut names) = merge_names(text, named.to_vec(), reading.phrases);
     let open = open.first().zip(open.last());
     let open = open.map(|(first, last)| first.span.start..last.span.end);
     let cut = claimed.deferred_from();
@@ -229,21 +231,20 @@ pub(super) fn opens_on_a_dot(text: &str) -> bool {
     leading_name(text.split_whitespace()).is_some_and(|name| name.joins == Joins::Suffix)
 }
 
-/// Whether a symbol joins the word of `heard` that starts at `start` to
-/// the word before it, as "two" in "service hyphen two".
-pub(super) fn joins_the_word_before(
+/// Whether the word at `start` will be typed with a symbol on its left.
+pub(super) fn has_joined_prefix(
     text: &str,
     reading: JoinContext<'_>,
     heard: &[Word<'_>],
     start: usize,
 ) -> bool {
-    let (mut words, mut names) = merge_names(text, heard.to_vec(), reading.vocabulary);
+    let (mut words, mut names) = merge_names(text, heard.to_vec(), reading.phrases);
     let glues = glues(text, &mut words, &mut names, reading).glues;
     let link = words
         .iter()
         .position(|word| word.span.start == start)
         .and_then(|at| at.checked_sub(1));
-    link.is_some_and(|link| matches!(glues[link], Some(Glue::Both(_))))
+    link.is_some_and(|link| glues[link].is_some_and(Glue::joins_right))
 }
 
 /// Whether `text` ends on the name of a slash or backslash with no mark
@@ -273,6 +274,10 @@ enum Glue {
 }
 
 impl Glue {
+    fn joins_right(self) -> bool {
+        matches!(self, Self::After(_) | Self::Both(_))
+    }
+
     fn between(self) -> Option<&'static str> {
         match self {
             Self::Both(link) => Some(link),
@@ -611,7 +616,8 @@ fn after_a_dot(
     let holds = |through: usize| {
         let held = &text[words[index].span.start..words[through].span.end];
         // The bound already leaves room for the word before the dot.
-        held.split_whitespace().count() + wait.held_before.saturating_sub(1) < MAX_HELD_WORDS
+        held.split_whitespace().take(MAX_HELD_WORDS).count() + wait.held_before.saturating_sub(1)
+            < MAX_HELD_WORDS
     };
     if index == last {
         return read(None, true, index);
@@ -666,14 +672,19 @@ fn after_a_dot(
         return read(said, false, index);
     }
     let part = index + 1;
-    if wait.parts_left == 0 || !is_inner_part(text, words, names, part) {
-        return read(said, false, index);
+    if wait.parts_left == 0
+        || !is_inner_part(text, words, names, part)
+        || (part < last && !is_dot(names, part + 1))
+    {
+        // The vocabulary reads first: "about dot html" can become the
+        // single word `about.html` after this dot, though "about" alone
+        // cannot be an inner part.
+        let heard = &text[words[part].span.start..words[last].span.end];
+        let waits = holds(last) && !heard.contains('\n') && vocabulary.ends_inside_a_term(heard);
+        return read(said, waits, if waits { last } else { index });
     }
     if part == last {
         return read(said, holds(last), last);
-    }
-    if !is_dot(names, part + 1) {
-        return read(said, false, index);
     }
     let typed = format!("{typed_before}.{}", words[part].typed(text));
     let rest = after_a_dot(
@@ -949,22 +960,16 @@ fn prefix_run_alone(
 fn merge_names<'a>(
     text: &str,
     words: Vec<Word<'a>>,
-    vocabulary: &Vocabulary,
+    phrases: &[Range<usize>],
 ) -> (Vec<Word<'a>>, Vec<Option<SymbolName>>) {
-    let heard: Vec<&str> = text.split_whitespace().collect();
-    let heard_at = |at: usize| {
-        heard.partition_point(|word| (word.as_ptr() as usize - text.as_ptr() as usize) < at)
-    };
-    let mut phrases: Option<Vec<Range<usize>>> = None;
     let mut whole: Vec<Word<'a>> = Vec::with_capacity(words.len());
     let mut names = Vec::with_capacity(words.len());
     let mut index = 0;
     while index < words.len() {
         let name = leading_name(unclaimed_words_from(text, &words, index));
         let last = index + name.map_or(1, |name| name.word_count) - 1;
-        let named = heard_at(words[index].span.start)..heard_at(words[last].span.end);
+        let named = words[index].span.start..words[last].span.end;
         let listed_as_a_word = name.is_some() && {
-            let phrases = phrases.get_or_insert_with(|| vocabulary.phrases_said(&heard));
             let covers = |said: &Range<usize>| said.start <= named.start && named.end <= said.end;
             phrases.iter().any(covers)
         };
@@ -1035,6 +1040,21 @@ fn cut_for_edge_symbol(
     if !names_a_symbol[index] {
         return None;
     }
+    // If the right word is held, the selected join decides whether the
+    // symbol goes with it: the dashes in `dot --help` do, the first dot
+    // in "two dot test dot sqlite" doesn't.
+    if !at_cut && let Some(right) = words.get(first) {
+        if glues[index].is_some_and(Glue::joins_right) {
+            return Some(words[index].span.start);
+        }
+        // A held "one one" cannot join as words, but its next digit can
+        // settle it as `112`. The left edge must still wait for that form.
+        if joinable_after_a_symbol(right.typed(text))
+            || !right.joined.as_deref().is_some_and(joinable_after_a_symbol)
+        {
+            return None;
+        }
+    }
     let Some(left) = index.checked_sub(1) else {
         return (!at_cut).then(|| words[index].span.start);
     };
@@ -1057,7 +1077,7 @@ fn cut_for_edge_symbol(
             .is_some_and(|next| next.joined.is_none() && !names_a_symbol[index + 1]);
         let in_a_name = left
             .checked_sub(1)
-            .is_some_and(|link| matches!(glues[link], Some(Glue::Both(_))));
+            .is_some_and(|link| glues[link].is_some_and(Glue::joins_right));
         names[index].is_some_and(|name| name.joins == Joins::Suffix)
             && (word.joined.as_deref() == Some(word.typed(text)) || (before_a_word && in_a_name))
     };
@@ -1150,7 +1170,7 @@ mod tests {
 
     use super::super::super::Attachment;
     use super::super::correction::Preceding;
-    use super::super::corrector::tests::listing;
+    use super::super::corrector::tests::{listing, streamed};
     use super::super::vocabulary::PersonalRules;
     use super::super::{JoinSymbols, Layer, Vocabulary, Writing};
     use crate::cancel::CancelToken;
@@ -1159,6 +1179,30 @@ mod tests {
         let mut text = heard.to_owned();
         JoinSymbols.apply(&mut text, &CancelToken::never()).unwrap();
         text
+    }
+
+    #[rstest]
+    #[case("dot about", "dot html now", ".about.html now")]
+    #[case(
+        "visit example dot about",
+        "dot html now",
+        "visit example.about.html now"
+    )]
+    #[case("dot about", "the topic now", "dot about the topic now")]
+    fn a_dot_waits_for_the_name_after_it(
+        #[case] before: &str,
+        #[case] after: &str,
+        #[case] expected: &str,
+    ) {
+        let vocabulary = Vocabulary::new(["about.html"]).unwrap();
+        assert_eq!(
+            streamed(
+                &[(before, None), (after, None)],
+                &vocabulary,
+                Writing::Commands
+            ),
+            expected
+        );
     }
 
     #[rstest]

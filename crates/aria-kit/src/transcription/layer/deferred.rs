@@ -1,6 +1,6 @@
 use super::super::sentences::{ends_sentence, goes_on, without_closing_mark};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
-use super::correction::Preceding;
+use super::correction::{PhraseEdges, Preceding};
 use super::{Vocabulary, Writing, letters, symbols};
 
 /// More held words than this are typed rather than held, which bounds the
@@ -40,6 +40,8 @@ pub(super) struct DeferredWords {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
     words: String,
+    /// Bytes at the start belonging to a listed phrase that began in released text.
+    phrase_prefix: usize,
     /// Whether a sentence ended before the first held word.
     sentence_ended_before: Option<bool>,
 }
@@ -48,6 +50,7 @@ struct Held {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Unheld {
     pub(super) text: String,
+    pub(super) phrase_edges: PhraseEdges,
     /// Whether a sentence ended before `text`. Words held from an earlier
     /// segment keep that segment's reading.
     pub(super) sentence_ended_before: Option<bool>,
@@ -76,26 +79,36 @@ impl DeferredWords {
         if text.trim().is_empty() {
             return Unheld {
                 text: String::new(),
+                phrase_edges: PhraseEdges::default(),
                 sentence_ended_before,
             };
         }
         let mut unheld = self.release(text, sentence_ended_before, vocabulary);
         let unmarked = without_closing_mark(&unheld.text);
         let before = before(unheld.sentence_ended_before);
-        let from = vocabulary.spoken_deferred_from(unmarked, before, MAX_HELD_WORDS, writing);
+        let from = vocabulary.spoken_deferred_from_with_phrases(
+            unmarked,
+            before,
+            MAX_HELD_WORDS,
+            writing,
+            unheld.phrase_edges,
+        );
         let (rest, held) = unheld.text.split_at(from);
         if from == unmarked.len() || held.split_whitespace().count() > MAX_HELD_WORDS {
             return unheld;
         }
         let rest = rest.trim_end();
+        let (edges, phrase_prefix) = unheld.phrase_edges.split(&unheld.text, from, vocabulary);
         self.held = Some(Held {
             words: held.to_owned(),
+            phrase_prefix,
             sentence_ended_before: match rest {
                 "" => unheld.sentence_ended_before,
                 rest => Some(ends_sentence(rest)),
             },
         });
         unheld.text.truncate(rest.len());
+        unheld.phrase_edges = edges;
         unheld
     }
 
@@ -124,6 +137,7 @@ impl DeferredWords {
     pub(super) fn finish(&mut self) -> Option<Unheld> {
         self.held.take().map(|held| Unheld {
             text: held.words,
+            phrase_edges: PhraseEdges::prefix(held.phrase_prefix),
             sentence_ended_before: held.sentence_ended_before,
         })
     }
@@ -140,6 +154,7 @@ impl DeferredWords {
         let Some(held) = self.held.take() else {
             return Unheld {
                 text: text.to_owned(),
+                phrase_edges: PhraseEdges::default(),
                 sentence_ended_before,
             };
         };
@@ -150,6 +165,7 @@ impl DeferredWords {
         };
         Unheld {
             text: joined(words, text, vocabulary),
+            phrase_edges: PhraseEdges::prefix(held.phrase_prefix.min(words.len())),
             sentence_ended_before: held.sentence_ended_before,
         }
     }
@@ -157,7 +173,9 @@ impl DeferredWords {
 
 fn joined(held: &str, text: &str, vocabulary: &Vocabulary) -> String {
     let last_held = held.split_whitespace().next_back();
-    let attachment = match symbols::period_opens_a_word(last_held, text, text, vocabulary) {
+    let attachment = match symbols::period_opens_a_word(last_held, text, text, vocabulary, || {
+        vocabulary.starts_with_phrase(text, true)
+    }) {
         true => Attachment::Spaced,
         false => Attachment::Auto,
     };

@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::cancel::CancelToken;
 
 use super::super::Attachment;
@@ -24,6 +26,8 @@ impl Layer for JoinSymbols {
                     writing: Writing::default(),
                     place: Place::MidDictation,
                     typed_len: 0,
+                    after_symbol: false,
+                    phrases: &[],
                 };
                 claim_each(&[Step::Symbols], text, reading, claimed);
             },
@@ -85,6 +89,54 @@ pub(super) struct JoinContext<'a> {
     /// How many bytes at the start of the text are a word typed earlier,
     /// which no join can retype.
     pub(super) typed_len: usize,
+    after_symbol: bool,
+    pub(super) phrases: &'a [Range<usize>],
+}
+
+/// The parts of a completed dictionary phrase still visible in a fragment
+/// after a stream cut through it. A phrase cut on the left covers a prefix,
+/// and one cut on the right covers a suffix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PhraseEdges {
+    prefix_end: usize,
+    suffix_start: Option<usize>,
+}
+
+impl PhraseEdges {
+    pub(super) fn prefix(end: usize) -> Self {
+        Self {
+            prefix_end: end,
+            suffix_start: None,
+        }
+    }
+
+    fn spans(self, text: &str, typed_len: usize, vocabulary: &Vocabulary) -> Vec<Range<usize>> {
+        let mut spans = vocabulary.phrases_said(text);
+        let offset = if typed_len == 0 { 0 } else { typed_len + 1 };
+        if self.prefix_end > 0 {
+            spans.push(offset..(offset + self.prefix_end).min(text.len()));
+        }
+        if let Some(start) = self.suffix_start {
+            spans.push(offset + start..text.len());
+        }
+        spans
+    }
+
+    pub(super) fn split(self, text: &str, at: usize, vocabulary: &Vocabulary) -> (Self, usize) {
+        if at == 0 {
+            return (Self::default(), self.prefix_end);
+        }
+        let mut left = Self::prefix(self.prefix_end.min(at));
+        let mut right_end = self.prefix_end.saturating_sub(at);
+        for span in self.spans(text, 0, vocabulary) {
+            if span.start < at && at < span.end {
+                left.suffix_start =
+                    Some(left.suffix_start.map_or(span.start, |s| s.min(span.start)));
+                right_end = right_end.max(span.end - at);
+            }
+        }
+        (left, right_end)
+    }
 }
 
 /// The steps of [`Vocabulary::correct_spoken`], in order.
@@ -106,21 +158,6 @@ const _: () = {
 };
 
 impl Step {
-    fn claim<'a>(
-        self,
-        text: &str,
-        reading: JoinContext<'a>,
-        claimed: &mut Claimed<'a>,
-    ) -> Vec<usize> {
-        match self {
-            Self::Forms => reading.vocabulary.claim_forms(text, reading.place, claimed),
-            Self::Letters => letters::claim(text, reading.vocabulary, claimed),
-            Self::Numbers => numbers::claim(text, claimed),
-            Self::Symbols => return symbols::claim(text, reading, claimed),
-        }
-        Vec::new()
-    }
-
     /// Defers more words, given where the cut now falls.
     fn defer(self, text: &str, reading: JoinContext<'_>, claimed: &mut Claimed<'_>) {
         match self {
@@ -154,11 +191,21 @@ fn claim_each<'a>(
     text: &str,
     reading: JoinContext<'a>,
     claimed: &mut Claimed<'a>,
-) -> Vec<usize> {
-    steps
-        .iter()
-        .flat_map(|step| step.claim(text, reading, claimed))
-        .collect()
+) -> (Vec<usize>, bool) {
+    let mut apart = Vec::new();
+    let mut ends_on_symbol = false;
+    for step in steps {
+        match step {
+            Step::Forms => reading.vocabulary.claim_forms(text, reading.place, claimed),
+            Step::Letters => letters::claim(text, reading.vocabulary, claimed),
+            Step::Numbers => {
+                ends_on_symbol =
+                    numbers::claim(text, claimed, reading.typed_len > 0 && reading.after_symbol);
+            }
+            Step::Symbols => apart = symbols::claim(text, reading, claimed),
+        }
+    }
+    (apart, ends_on_symbol)
 }
 
 /// What sits right before new dictated text. A spoken symbol at the
@@ -171,6 +218,8 @@ pub(super) enum Preceding<'a> {
     /// A trailing space in the text stops the join. Empty text is
     /// [`Self::Start`].
     Text(&'a str),
+    /// The last spoken word licensed a numeric reading of a following `oh`.
+    AfterSymbol(&'a str),
     /// A finished sentence. "forward slash main" → ` /main`.
     SentenceEnd,
 }
@@ -180,9 +229,9 @@ impl<'a> Preceding<'a> {
     /// where the new text sits in its dictation.
     fn read(self) -> (Option<&'a str>, Place) {
         match self {
-            Self::Start | Self::Text("") => (None, Place::Start),
+            Self::Start | Self::Text("") | Self::AfterSymbol("") => (None, Place::Start),
             Self::SentenceEnd => (None, Place::MidDictation),
-            Self::Text(before) => (
+            Self::Text(before) | Self::AfterSymbol(before) => (
                 before
                     .split_whitespace()
                     .next_back()
@@ -208,38 +257,57 @@ impl Vocabulary {
         before: Preceding<'_>,
         writing: Writing,
     ) -> Option<Corrected> {
-        let (typed, place) = before.read();
+        self.correct_spoken_after_with_phrases(text, before, writing, PhraseEdges::default())
+            .0
+    }
+
+    pub(super) fn correct_spoken_after_with_phrases(
+        &self,
+        text: &str,
+        before: Preceding<'_>,
+        writing: Writing,
+        edges: PhraseEdges,
+    ) -> (Option<Corrected>, bool) {
+        let (typed, _) = before.read();
         let lead = text.len() - text.trim_start().len();
         let attachment = |apart: &[usize], start: usize, corrected: &str| {
             let apart = apart.contains(&start)
-                || symbols::period_opens_a_word(typed, corrected, text, self);
+                || symbols::period_opens_a_word(typed, corrected, text, self, || {
+                    edges.prefix_end > lead
+                        || edges.suffix_start == Some(lead)
+                        || self.starts_with_phrase(text, false)
+                });
             match apart {
                 true => Attachment::Spaced,
                 false => Attachment::Auto,
             }
         };
         let Some(typed) = typed else {
-            let (text, apart) = self.spoken(text, 0, place, writing)?;
-            return Some(Corrected {
-                attachment: attachment(&apart, lead, &text),
-                text,
-            });
+            let (result, ends_on_symbol) = self.spoken(text, 0, before, writing, edges);
+            return (
+                result.map(|(text, apart)| Corrected {
+                    attachment: attachment(&apart, lead, &text),
+                    text,
+                }),
+                ends_on_symbol,
+            );
         };
         // The typed word reads as the first word, so a symbol after it joins
         // it as it would any word. Whether a space still follows it says
         // whether one did.
         let read = format!("{typed} {text}");
-        let spoken = self.spoken(&read, typed.len(), place, writing);
+        let (spoken, ends_on_symbol) = self.spoken(&read, typed.len(), before, writing, edges);
         let (corrected, apart) = spoken.unwrap_or((read, Vec::new()));
         let after = &corrected[typed.len()..];
         let (after, attachment) = match after.strip_prefix(' ') {
             Some(after) => (after, attachment(&apart, typed.len() + 1 + lead, after)),
             None => (after, Attachment::Joined),
         };
-        (attachment != Attachment::Auto || after != text).then(|| Corrected {
+        let corrected = (attachment != Attachment::Auto || after != text).then(|| Corrected {
             text: after.to_owned(),
             attachment,
-        })
+        });
+        (corrected, ends_on_symbol)
     }
 
     /// `text` corrected by every step, after its first `typed_len` bytes,
@@ -251,20 +319,41 @@ impl Vocabulary {
         &self,
         text: &str,
         typed_len: usize,
-        place: Place,
+        before: Preceding<'_>,
         writing: Writing,
-    ) -> Option<(String, Vec<usize>)> {
-        let mut apart = Vec::new();
+        edges: PhraseEdges,
+    ) -> (Option<(String, Vec<usize>)>, bool) {
+        let mut result = (Vec::new(), false);
+        let phrases = edges.spans(text, typed_len, self);
         let corrected = self.correct_spoken_with(text, typed_len, |claimed| {
             let reading = JoinContext {
                 vocabulary: self,
                 writing,
-                place,
+                place: before.read().1,
+                after_symbol: matches!(before, Preceding::AfterSymbol(_)),
                 typed_len,
+                phrases: &phrases,
             };
-            apart = claim_each(&SPOKEN, text, reading, claimed);
-        })?;
-        Some((corrected, apart))
+            result = claim_each(&SPOKEN, text, reading, claimed);
+        });
+        (corrected.map(|text| (text, result.0)), result.1)
+    }
+
+    #[cfg(test)]
+    pub(super) fn spoken_deferred_from(
+        &self,
+        text: &str,
+        before: Preceding<'_>,
+        max_words: usize,
+        writing: Writing,
+    ) -> usize {
+        self.spoken_deferred_from_with_phrases(
+            text,
+            before,
+            max_words,
+            writing,
+            PhraseEdges::default(),
+        )
     }
 
     /// Where the words at the end of dictated `text` that more speech may
@@ -279,38 +368,43 @@ impl Vocabulary {
     /// partway through. Then every step defers more words until the cut
     /// stays put, or until more than `max_words` are deferred, which a hold
     /// types rather than holds.
-    pub(super) fn spoken_deferred_from(
+    pub(super) fn spoken_deferred_from_with_phrases(
         &self,
         text: &str,
         before: Preceding<'_>,
         max_words: usize,
         writing: Writing,
+        edges: PhraseEdges,
     ) -> usize {
-        let (typed, place) = before.read();
+        let (typed, _) = before.read();
         let Some(typed) = typed else {
-            return self.deferred_from(text, 0, place, max_words, writing);
+            return self.deferred_from(text, 0, before, max_words, writing, edges);
         };
         let read = format!("{typed} {text}");
-        let from = self.deferred_from(&read, typed.len(), place, max_words, writing);
+        let from = self.deferred_from(&read, typed.len(), before, max_words, writing, edges);
         from.saturating_sub(typed.len() + 1)
     }
 
-    /// [`Self::spoken_deferred_from`] for `text` whose first `typed_len`
+    /// [`Self::spoken_deferred_from_with_phrases`] for `text` whose first `typed_len`
     /// bytes are a word already typed, which no cut holds back.
     fn deferred_from(
         &self,
         text: &str,
         typed_len: usize,
-        place: Place,
+        before: Preceding<'_>,
         max_words: usize,
         writing: Writing,
+        edges: PhraseEdges,
     ) -> usize {
         let unjoined = &SPOKEN[..SPOKEN.iter().take_while(|step| !step.joins()).count()];
+        let phrases = edges.spans(text, typed_len, self);
         let reading = JoinContext {
             vocabulary: self,
             writing,
-            place,
+            place: before.read().1,
+            after_symbol: matches!(before, Preceding::AfterSymbol(_)),
             typed_len,
+            phrases: &phrases,
         };
         let mut claimed = self.claimed_spoken(text, typed_len, |claimed| {
             claim_each(unjoined, text, reading, claimed);
@@ -338,7 +432,7 @@ impl Vocabulary {
                         let in_a_name = || {
                             let start = last.span.start;
                             last.joined.is_some()
-                                && symbols::joins_the_word_before(text, reading, heard, start)
+                                && symbols::has_joined_prefix(text, reading, heard, start)
                         };
                         last.span.start == ended.deferred_from()
                             && heard.iter().any(|word| {
@@ -367,8 +461,69 @@ impl Vocabulary {
 mod tests {
     use rstest::rstest;
 
+    use super::super::corrector::tests::{listing, streamed};
     use super::super::vocabulary::PersonalRules;
     use super::super::{Vocabulary, Writing};
+
+    #[rstest]
+    #[case::relative_path(
+        Vocabulary::default(),
+        "open dot forward slash one dot service dot test dot",
+        "js",
+        "open ./one.service.test.js"
+    )]
+    #[case::absolute_path(
+        Vocabulary::default(),
+        "open forward slash two dot g r a p h q",
+        "l",
+        "open /two.graphql"
+    )]
+    #[case::count_before_a_listed_stem(
+        Vocabulary::new(["test.js"]).unwrap(), "I have two dot test dot s q l i t", "e files",
+        "I have two dot test.sqlite files"
+    )]
+    #[case::option_before_a_listed_stem(
+        listing(&["help.md"]), "dot", "hyphen hyphen help", "dot --help"
+    )]
+    #[case::number_run_after_a_link(
+        Vocabulary::default(),
+        "report hyphen one one",
+        "two",
+        "report-112"
+    )]
+    #[case::number_run_after_an_opener(
+        Vocabulary::default(),
+        "hyphen one one",
+        "one open",
+        "-111 open"
+    )]
+    #[case::path_opener_before_number_words_that_stay_words(
+        Vocabulary::default(),
+        "dot forward slash",
+        "five five",
+        "dot forward slash five five"
+    )]
+    fn a_stream_releases_only_settled_symbol_joins(
+        #[case] vocabulary: Vocabulary,
+        #[case] first: &str,
+        #[case] second: &str,
+        #[case] expected: &str,
+    ) {
+        let heard = format!("{first} {second}");
+        let whole = vocabulary.correct_spoken(&heard, Writing::Commands);
+        assert_eq!(
+            whole.as_ref().map_or(heard.as_str(), |text| &text.text),
+            expected
+        );
+        assert_eq!(
+            streamed(
+                &[(first, None), (second, None)],
+                &vocabulary,
+                Writing::Commands
+            ),
+            expected
+        );
+    }
 
     fn corrected(heard: &str, terms: &[&str], learned: &[(&str, &str)]) -> String {
         let terms = terms.iter().map(|term| (*term).to_owned()).collect();

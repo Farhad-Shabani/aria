@@ -38,9 +38,9 @@ use super::symbol_words::{MAX_NAME_WORDS, is_symbol, leading_name};
 /// A number the text ends on is deferred while more speech may go on with
 /// it: more number words, a "point" or "and" it ends on, cents after its
 /// dollars, or a day and year after a month.
-pub(super) fn claim<'a>(text: &str, claimed: &mut Claimed<'a>) {
+pub(super) fn claim(text: &str, claimed: &mut Claimed<'_>, after_symbol: bool) -> bool {
     let words = claimed.take_words();
-    let scan = Scan::new(text, &words);
+    let scan = Scan::new(text, &words, after_symbol);
     let mut index = 0;
     while index < words.len() {
         let whole = |end: usize| words[index].span.start..words[end - 1].span.end;
@@ -92,6 +92,7 @@ pub(super) fn claim<'a>(text: &str, claimed: &mut Claimed<'a>) {
             }
         }
     }
+    scan.ends_bare() && scan.ends_a_symbol_name(words.len() - 1)
 }
 
 /// `word` with itself as its joined form when it is written in digits.
@@ -158,10 +159,11 @@ struct Scan<'t, 'w, 'a> {
     words: &'w [Word<'a>],
     /// `None` for a word an earlier step claimed: no number takes it.
     parts: Vec<Option<Parts<'t>>>,
+    after_typed_symbol: bool,
 }
 
 impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
-    fn new(text: &'t str, words: &'w [Word<'a>]) -> Self {
+    fn new(text: &'t str, words: &'w [Word<'a>], after_typed_symbol: bool) -> Self {
         let parts = words
             .iter()
             .map(|word| {
@@ -170,7 +172,12 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
                     .then(|| Parts::of(&text[word.span.clone()]))
             })
             .collect();
-        Self { text, words, parts }
+        Self {
+            text,
+            words,
+            parts,
+            after_typed_symbol,
+        }
     }
 
     /// Whether the text ends on a word no step claimed, with no punctuation
@@ -258,16 +265,18 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
         Some(start..last + 1)
     }
 
-    /// Whether a spoken symbol reads on into the word at `start`.
     fn after_symbol(&self, start: usize) -> bool {
-        let Some(before) = start.checked_sub(1) else {
+        let Some(last) = start.checked_sub(1) else {
             return false;
         };
-        self.following(before).is_some() && self.ends_a_symbol_name(before)
+        if last == 0 && self.after_typed_symbol {
+            return self.part(start).is_some_and(|part| part.lead.is_empty())
+                && !self.text[self.words[last].span.end..self.words[start].span.start]
+                    .contains('\n');
+        }
+        self.following(last).is_some() && self.ends_a_symbol_name(last)
     }
 
-    /// Whether the words ending at `last` name a symbol, as "back slash"
-    /// does in "thirty back slash o one" → `30\01`.
     fn ends_a_symbol_name(&self, last: usize) -> bool {
         let earliest = (last + 1).saturating_sub(MAX_NAME_WORDS);
         (earliest..=last).rev().any(|first| {
@@ -525,7 +534,22 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
 mod tests {
     use rstest::rstest;
 
+    use super::super::corrector::tests::streamed;
     use super::super::{Vocabulary, Writing};
+
+    #[rstest]
+    #[case(&[("dot", None), ("underscore o dot o", None)], "dot underscore 0.0")]
+    #[case(&[("dot underscore", None), ("o dot o", None)], "dot underscore 0.0")]
+    #[case(&[("dot twenty", None), ("oh open", None)], "dot twenty oh open")]
+    #[case(&[("dot two five", None), ("oh report", None)], "dot 250 report")]
+    #[case(&[("forward slash dot", None), ("oh twenty", None)], "/ dot oh twenty")]
+    fn a_spoken_zero_keeps_the_symbol_that_lets_it_start_a_number(
+        #[case] segments: &[(&str, Option<bool>)],
+        #[case] expected: &str,
+    ) {
+        let vocabulary = Vocabulary::default();
+        assert_eq!(streamed(segments, &vocabulary, Writing::Commands), expected);
+    }
 
     fn written(heard: &str) -> String {
         Vocabulary::default()

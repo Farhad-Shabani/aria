@@ -27,6 +27,7 @@ pub struct SegmentCorrector<'a> {
     writing: Writing,
     closing_mark: ClosingMark,
     words: DeferredWords,
+    after_symbol: bool,
     sentences: SentenceEnds,
     /// Everything typed so far, spaced as typed.
     text: String,
@@ -51,6 +52,7 @@ impl<'a> SegmentCorrector<'a> {
             writing: Writing::default(),
             closing_mark,
             words: DeferredWords::default(),
+            after_symbol: false,
             sentences: SentenceEnds::default(),
             text: String::new(),
         }
@@ -82,11 +84,11 @@ impl<'a> SegmentCorrector<'a> {
         } else {
             None
         };
-        let (text, sentences) = (&self.text, &self.sentences);
+        let (text, sentences, after_symbol) = (&self.text, &self.sentences, self.after_symbol);
         let unheld = self.words.hold(
             segment,
             sentence_ended_before,
-            |ended_before| preceding(text, sentences, ended_before),
+            |ended_before| preceding(text, sentences, ended_before, after_symbol),
             self.vocabulary,
             self.writing,
         );
@@ -134,14 +136,26 @@ impl<'a> SegmentCorrector<'a> {
     }
 
     fn correct(&mut self, unheld: Unheld) -> Option<Punctuated> {
-        let before = preceding(&self.text, &self.sentences, unheld.sentence_ended_before);
-        let corrected = self
-            .vocabulary
-            .correct_spoken_after(&unheld.text, before, self.writing)
-            .unwrap_or(Corrected {
-                text: unheld.text,
-                attachment: Attachment::default(),
-            });
+        if unheld.text.is_empty() {
+            return None;
+        }
+        let before = preceding(
+            &self.text,
+            &self.sentences,
+            unheld.sentence_ended_before,
+            self.after_symbol,
+        );
+        let (corrected, after_symbol) = self.vocabulary.correct_spoken_after_with_phrases(
+            &unheld.text,
+            before,
+            self.writing,
+            unheld.phrase_edges,
+        );
+        self.after_symbol = after_symbol;
+        let corrected = corrected.unwrap_or(Corrected {
+            text: unheld.text,
+            attachment: Attachment::default(),
+        });
         self.punctuate(corrected, unheld.sentence_ended_before)
     }
 
@@ -226,11 +240,16 @@ fn preceding<'a>(
     typed: &'a str,
     sentences: &SentenceEnds,
     sentence_ended_before: Option<bool>,
+    after_symbol: bool,
 ) -> Preceding<'a> {
     if typed.is_empty() {
         Preceding::Start
     } else if sentences.reads_on(sentence_ended_before) {
-        Preceding::Text(typed)
+        if after_symbol {
+            Preceding::AfterSymbol(typed)
+        } else {
+            Preceding::Text(typed)
+        }
     } else {
         Preceding::SentenceEnd
     }

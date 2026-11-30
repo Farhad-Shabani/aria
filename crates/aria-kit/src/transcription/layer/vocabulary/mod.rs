@@ -355,7 +355,6 @@ impl Vocabulary {
     }
 
     pub(super) fn claim_forms<'a>(&'a self, text: &str, place: Place, claimed: &mut Claimed<'a>) {
-        self.personal.keep_phrases_whole(text, claimed);
         self.personal.claim(text, place, claimed);
     }
 
@@ -428,10 +427,14 @@ impl Vocabulary {
         self.personal.lists_as_written(words)
     }
 
-    /// The words of `heard` that say a whole dictionary phrase with a
+    /// The bytes of `text` that say a whole dictionary phrase with a
     /// symbol's name among its words. The name is a word there.
-    pub(super) fn phrases_said(&self, heard: &[&str]) -> Vec<Range<usize>> {
-        self.personal.phrases_said(heard)
+    pub(super) fn phrases_said(&self, text: &str) -> Vec<Range<usize>> {
+        self.personal.phrases_said(text)
+    }
+
+    pub(super) fn starts_with_phrase(&self, text: &str, allow_unfinished: bool) -> bool {
+        self.personal.starts_with_phrase(text, allow_unfinished)
     }
 
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
@@ -956,8 +959,50 @@ fn spoken_words(part: &str) -> Vec<&str> {
 mod tests {
     use rstest::rstest;
 
-    use super::super::Writing;
+    use super::super::corrector::tests::streamed;
+    use super::super::{SegmentCorrector, Writing};
     use super::*;
+
+    #[rstest]
+    #[case(&["I use .NET dot", "com"], "I use .NET dot com")]
+    #[case(&["I use", ".NET", "dot com"], "I use .NET dot com")]
+    #[case(&["I use", ".NET", "today"], "I use.NET today")]
+    #[case(&["open report", ".pdf"], "open report.pdf")]
+    fn a_written_period_stands_apart_in_a_listed_phrase(
+        #[case] pieces: &[&str],
+        #[case] expected: &str,
+    ) {
+        let vocabulary = compile(
+            &["use.NET"],
+            PersonalRules::new(vec![".NET dot com".into()], vec![]),
+        );
+        let pieces: Vec<_> = pieces.iter().map(|&piece| (piece, None)).collect();
+        assert_eq!(streamed(&pieces, &vocabulary, Writing::Commands), expected);
+    }
+
+    #[rstest]
+    #[case("red dot com report dot com two", ["red dot com report", "report dot com two"])]
+    #[case("one dot two dot three dot four dot five dot six", ["one dot two dot three dot four", "three dot four dot five dot six"])]
+    fn a_stream_keeps_overlapping_dictionary_phrases_whole(
+        #[case] heard: &str,
+        #[case] phrases: [&str; 2],
+    ) {
+        let vocabulary = Vocabulary::compile(
+            &[],
+            PersonalRules::new(phrases.into_iter().map(str::to_owned).collect(), vec![]),
+        )
+        .unwrap();
+        assert!(
+            vocabulary
+                .correct_spoken(heard, Writing::Commands)
+                .is_none()
+        );
+        let mut stream = SegmentCorrector::new(&vocabulary).with_writing(Writing::Commands);
+        for word in heard.split_whitespace() {
+            let _ = stream.push(word, None);
+        }
+        assert_eq!(stream.finish().text, heard);
+    }
 
     #[test]
     fn checked_correction_bounds_personal_fuzzy_and_accumulated_output() {

@@ -374,31 +374,40 @@ impl PersonalRules {
         })
     }
 
-    /// Keeps each listed phrase the text says whole, so no cut reads half
-    /// of it as symbols: "one dot two dot" before "three".
-    pub(super) fn keep_phrases_whole(&self, text: &str, claimed: &mut Claimed<'_>) {
-        let heard: Vec<&str> = text.split_whitespace().collect();
-        let offset = |word: &str| word.as_ptr() as usize - text.as_ptr() as usize;
-        for said in self.phrases_said(&heard) {
-            let last = heard[said.end - 1];
-            claimed.keep_whole(offset(heard[said.start])..offset(last) + last.len());
-        }
-    }
-
-    /// The words of `heard` that say a whole listed phrase with a symbol's
+    /// The bytes of `text` that say a whole listed phrase with a symbol's
     /// name among its words, in any case: "red dot go" in "watch the red
     /// dot go dark". The name is a word there, and names no symbol.
-    pub(super) fn phrases_said(&self, heard: &[&str]) -> Vec<Range<usize>> {
+    pub(super) fn phrases_said(&self, text: &str) -> Vec<Range<usize>> {
         let mut said = Vec::new();
-        for phrase in self.phrases_opening_in(heard) {
-            let len = phrase.split_whitespace().count();
-            let whole = (0..(heard.len() + 1).saturating_sub(len))
-                .map(|first| first..first + len)
-                .filter(|words| says_the_start(phrase, &heard[words.clone()]));
-            let before = said.len();
-            said.extend(whole);
-            if said.len() > before && !says_a_symbol(phrase) {
-                said.truncate(before);
+        if self.terms.is_empty() {
+            return said;
+        }
+        let offset = |word: &str| word.as_ptr() as usize - text.as_ptr() as usize;
+        for line in text.split(['\r', '\n']) {
+            let heard: Vec<_> = line.split_whitespace().collect();
+            if heard.len() < 2 {
+                continue;
+            }
+            // A longer phrase with the same start covers every name a shorter one does.
+            let mut lengths = vec![0; heard.len()];
+            for phrase in self.phrases_opening_in(&heard) {
+                let len = phrase.split_whitespace().count();
+                if len > heard.len() || len > MAX_PHRASE_WORDS {
+                    continue;
+                }
+                let mut has_symbol = None;
+                for (longest, words) in lengths.iter_mut().zip(heard.windows(len)) {
+                    if *longest < len
+                        && says_the_start(phrase, words)
+                        && *has_symbol.get_or_insert_with(|| says_a_symbol(phrase))
+                    {
+                        *longest = len;
+                    }
+                }
+            }
+            for (first, len) in lengths.into_iter().enumerate().filter(|&(_, len)| len > 0) {
+                let last = heard[first + len - 1];
+                said.push(offset(heard[first])..offset(last) + last.len());
             }
         }
         said
@@ -412,9 +421,27 @@ impl PersonalRules {
             words.next().zip(words.next()).is_some_and(|(first, _)| {
                 heard
                     .iter()
-                    .any(|heard| first.eq_ignore_ascii_case(heard.trim_start_matches(is_mark)))
+                    .any(|heard| phrase_word_matches(first, heard, true, false))
             })
         })
+    }
+
+    pub(super) fn starts_with_phrase(&self, text: &str, allow_unfinished: bool) -> bool {
+        if self.terms.is_empty() {
+            return false;
+        }
+        let line = text.split(['\r', '\n']).next().unwrap_or_default();
+        let heard: Vec<_> = line.split_whitespace().take(MAX_PHRASE_WORDS).collect();
+        let Some(first) = heard.first() else {
+            return false;
+        };
+        self.phrases_opening_in(std::slice::from_ref(first))
+            .any(|phrase| {
+                (phrase.split_whitespace().count() <= heard.len()
+                    || allow_unfinished && line.len() == text.len())
+                    && says_the_start(phrase, &heard)
+                    && says_a_symbol(phrase)
+            })
     }
 
     /// The terms written as an acronym: letters alone, with a capital past
@@ -440,7 +467,11 @@ impl PersonalRules {
     /// that says a symbol's name: "the red" may go on as "red dot go",
     /// whose "dot" is a word.
     fn defer_an_unfinished_phrase(&self, text: &str, claimed: &mut Claimed<'_>) {
-        let heard: Vec<&str> = text.split_whitespace().collect();
+        let line = text.rsplit(['\r', '\n']).next().unwrap_or_default();
+        let heard: Vec<&str> = line.split_whitespace().collect();
+        if heard.is_empty() {
+            return;
+        }
         let begun = self
             .phrases_opening_in(&heard)
             .filter_map(|phrase| {
@@ -491,14 +522,29 @@ impl PersonalRules {
             return;
         };
         let (offsets, chars): (Vec<usize>, Vec<char>) = text[gap.clone()].char_indices().unzip();
+        let before_held =
+            (cut < text.len()).then(|| text[..cut].trim_end_matches([' ', '\t']).len());
+        let byte = |index| gap.start + offsets.get(index).copied().unwrap_or(gap.len());
         let cut = offsets.partition_point(|offset| gap.start + offset < cut);
         let forms = self
             .forms_typed(&chars, &|| Ok::<_, std::convert::Infallible>(()))
             .unwrap_or_else(|never| match never {});
-        if let Some((form, _)) = forms
-            .iter()
-            .find(|(form, _)| form.start < cut && cut < form.end)
-        {
+        let waits = |form: &Range<usize>| {
+            if form.start < cut && cut < form.end {
+                return true;
+            }
+            // A form ending on a symbol still needs its right neighbor:
+            // "tilde dot" can type `~.` or give the dot to the next word.
+            let end = byte(form.end);
+            if before_held != Some(end) {
+                return false;
+            }
+            let words = text[byte(form.start)..end]
+                .split_whitespace()
+                .collect::<Vec<_>>();
+            ends_on_a_symbol(&words)
+        };
+        if let Some((form, _)) = forms.iter().find(|(form, _)| waits(form)) {
             claimed.defer_at(gap.start + offsets[form.start]);
         }
     }
@@ -656,9 +702,14 @@ fn waits_on_a_symbol(spoken: &[char], opens_the_dictation: bool) -> bool {
         return false;
     }
     let opens = named > 0 && !opens_the_dictation;
-    let ends = (1..words.len())
-        .any(|from| name_from(from).is_some_and(|name| from + name.word_count == words.len()));
-    opens || ends
+    opens || ends_on_a_symbol(&words)
+}
+
+fn ends_on_a_symbol(words: &[&str]) -> bool {
+    (1..words.len()).any(|from| {
+        leading_name(words[from..].iter().copied())
+            .is_some_and(|name| from + name.word_count == words.len())
+    })
 }
 
 const MAX_VARIANTS: usize = 8;
@@ -1029,10 +1080,6 @@ fn says_a_symbol(term: &str) -> bool {
         && (0..words.len()).any(|from| leading_name(words[from..].iter().copied()).is_some())
 }
 
-fn is_mark(c: char) -> bool {
-    c.is_ascii_punctuation()
-}
-
 /// Whether `heard` says the first words of `phrase`, in any case. A mark
 /// may sit before the first word, and after the last word of the phrase.
 /// One anywhere else parts the words: "com." ends a sentence before
@@ -1040,17 +1087,41 @@ fn is_mark(c: char) -> bool {
 fn says_the_start(phrase: &str, heard: &[&str]) -> bool {
     let len = phrase.split_whitespace().count();
     let listed = phrase.split_whitespace();
-    listed.zip(heard).enumerate().all(|(at, (listed, heard))| {
-        let heard = match at {
-            0 if !listed.starts_with(is_mark) => heard.trim_start_matches(is_mark),
-            _ => heard,
+    listed
+        .zip(heard)
+        .enumerate()
+        .all(|(at, (listed, heard))| phrase_word_matches(listed, heard, at == 0, at + 1 == len))
+}
+
+fn phrase_word_matches(listed: &str, mut heard: &str, first: bool, last: bool) -> bool {
+    let opening = |c| super::OPENING_MARKS.contains(&c) || matches!(c, '‘' | '“');
+    let closing = |c| {
+        matches!(
+            c,
+            '.' | ',' | ':' | ';' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '’' | '”' | '…'
+        )
+    };
+    if first && heard.starts_with(opening) {
+        let outer = &heard[..heard.len() - heard.trim_start_matches(opening).len()];
+        let required = &listed[..listed.len() - listed.trim_start_matches(opening).len()];
+        let Some(extra) = outer.strip_suffix(required) else {
+            return false;
         };
-        let heard = match at + 1 == len {
-            true => heard.trim_end_matches(is_mark),
-            false => heard,
+        heard = &heard[extra.len()..];
+    }
+    if last && heard.ends_with(closing) {
+        let outer = &heard[heard.trim_end_matches(closing).len()..];
+        let required = &listed[listed.trim_end_matches(closing).len()..];
+        let Some(extra) = outer.strip_prefix(required) else {
+            return false;
         };
+        heard = &heard[..heard.len() - extra.len()];
+    }
+    if heard.is_ascii() && listed.is_ascii() {
         listed.eq_ignore_ascii_case(heard)
-    })
+    } else {
+        listed.to_lowercase() == heard.to_lowercase()
+    }
 }
 
 /// Every listed casing of each word, by the word in lowercase.
@@ -1184,6 +1255,12 @@ mod tests {
     #[case::name_listed_alone("a hyphen b", 1, false)]
     #[case::marks_around_the_phrase("see (red dot go).", 2, true)]
     #[case::sentence_end_inside("Visit example dot com. Bubble sort is slow.", 2, false)]
+    #[case::line_end_inside("Visit example dot com\nBubble sort is slow.", 2, false)]
+    #[case::listed_opening_mark("see (.NET dot com).", 2, true)]
+    #[case::missing_opening_mark("see NET dot com", 2, false)]
+    #[case::listed_closing_marks("say dot com for C++.", 1, true)]
+    #[case::missing_closing_mark("say dot com for C+", 1, false)]
+    #[case::unicode_capitals("CAFÉ dot com", 1, true)]
     fn a_listed_phrase_lists_a_symbol_name_among_its_words(
         #[case] heard: &str,
         #[case] named: usize,
@@ -1193,12 +1270,16 @@ mod tests {
             "red dot go",
             "dot com bubble",
             "dark-mode dot com",
+            ".NET dot com",
+            "dot com for C++",
+            "café dot com",
             "hyphen",
         ];
         let rules = PersonalRules::new(strings(&terms), vec![]);
-        let heard: Vec<&str> = heard.split_whitespace().collect();
-        let covers = |said: &Range<usize>| said.contains(&named);
-        assert_eq!(rules.phrases_said(&heard).iter().any(covers), listed);
+        let word = heard.split_whitespace().nth(named).unwrap();
+        let at = word.as_ptr() as usize - heard.as_ptr() as usize;
+        let covers = |said: &Range<usize>| said.contains(&at);
+        assert_eq!(rules.phrases_said(heard).iter().any(covers), listed);
     }
 
     #[test]
