@@ -45,7 +45,7 @@ ort = { workspace = true, optional = true }
 cidre = { workspace = true, features = [ "core_audio", "dispatch", "macos_14_2" ], optional = true }
 
 [dev-dependencies]
-rstest     = { version = "0.28", default-features = false }
+rstest     = { version = "0.29", default-features = false }
 serde_json = { workspace = true }
 sha2       = { workspace = true }
 tempfile   = { workspace = true }
