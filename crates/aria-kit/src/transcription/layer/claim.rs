@@ -8,10 +8,6 @@ pub(super) enum Place {
     Start,
     /// Words came before, typed or not. "dot env" stays `dot env`.
     MidDictation,
-    /// A word was typed before, which the reader can't see, as when a
-    /// hold reads its words. A dot they open on reads as after a plain
-    /// name, so it waits for what follows as it would inside the text.
-    Unread,
 }
 
 /// A span of the text: plain text between spaces or claims, a run of words

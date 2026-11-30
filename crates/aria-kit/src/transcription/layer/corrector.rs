@@ -82,9 +82,11 @@ impl<'a> SegmentCorrector<'a> {
         } else {
             None
         };
+        let (text, sentences) = (&self.text, &self.sentences);
         let unheld = self.words.hold(
             segment,
             sentence_ended_before,
+            |ended_before| preceding(text, sentences, ended_before),
             self.vocabulary,
             self.writing,
         );
@@ -502,7 +504,13 @@ pub(super) mod tests {
     #[case("open app dot config dot g r a p h q l now")]
     #[case("open x dot b dot c dot s q l i t x now")]
     #[case("open 2026 dot 11 dot csv now")]
+    #[case("open 2026 dot eleven dot c s v")]
+    #[case("open v2 dot five dot c s v now")]
     #[case("open app dot test dot ts dot j s o n now")]
+    #[case("download report hyphen 2026 dot draft dot pdf")]
+    #[case("open report hyphen two thousand and twenty six dot summary dot pdf")]
+    #[case("open data underscore twenty one dot s q l i t e")]
+    #[case("open x dot b dot c dot s q l i t e now")]
     #[case("dot env is missing")]
     #[case("dot r s files only")]
     #[case("give me the dot dot dot okay")]
@@ -549,9 +557,11 @@ pub(super) mod tests {
     #[case::in_quotes("open \"cargo dot toml\" now", "open \"Cargo.toml\" now")]
     #[case::suffix_spelled_in_brackets("(cargo dot t o m l) now", "(Cargo.toml) now")]
     #[case::suffix_spelled_after_parts("open app dot config dot t s now", "open App.Config.ts now")]
-    #[case::cut_after_a_written_dot("open press.r s now", "open press.rs now")]
     #[case::everyday_suffix("open main dot go now", "open Main.go now")]
     #[case::after_a_function_word("open about dot html now", "open About.html now")]
+    #[case::spelled_after_a_function_word("open about dot h t m l now", "open About.html now")]
+    #[case::before_another_suffix("open about dot html dot bak now", "open About.html.bak now")]
+    #[case::before_another_symbol("open main dot go hyphen old now", "open Main.go-old now")]
     fn any_split_types_a_listed_name_in_its_spelling(#[case] heard: &str, #[case] typed: &str) {
         let names = [
             "Cargo.toml",
@@ -574,6 +584,29 @@ pub(super) mod tests {
             assert_eq!(
                 whole(heard, &vocabulary, Writing::Commands),
                 "open Cargo.toml now"
+            );
+            assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+        }
+    }
+
+    #[rstest]
+    #[case::beside_its_name(&["red dot go", "red.go"], "Watch the Red dot go dark")]
+    #[case::opening_on_the_symbol(&["dot product", ".product"], "Dot product notation matters")]
+    #[case::ending_on_the_symbol(&["polka dot", "polka.rs"], "a polka dot rs file")]
+    fn any_split_keeps_a_listed_phrase_as_said(#[case] listed: &[&str], #[case] heard: &str) {
+        let vocabulary = listing(listed);
+        assert_eq!(whole(heard, &vocabulary, Writing::Commands), heard);
+        assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+    }
+
+    #[test]
+    fn any_split_leaves_the_dot_of_a_name_longer_than_the_hold() {
+        let names = ["my_app_config.sqlite"];
+        let heard = "open my underscore app underscore config dot s q l i t e";
+        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+            assert_eq!(
+                whole(heard, &vocabulary, Writing::Commands),
+                "open my_app_config dot s q l i t e"
             );
             assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
         }
@@ -712,7 +745,6 @@ pub(super) mod tests {
     #[case::plain_words(&["give me the dot", "is missing"], "give me the dot is missing")]
     #[case::suffix(&["open press dot", "rs now"], "open press.rs now")]
     #[case::suffix_letter_by_letter(&["open press dot", "r", "s now"], "open press.rs now")]
-    #[case::suffix_cut_after_a_written_dot(&["open press.r", "s now"], "open press.rs now")]
     fn a_dot_ending_a_segment_waits_for_the_next(#[case] pieces: &[&str], #[case] typed: &str) {
         let vocabulary = Vocabulary::new(["press.rs"]).unwrap();
         let mut corrector = SegmentCorrector::new(&vocabulary);

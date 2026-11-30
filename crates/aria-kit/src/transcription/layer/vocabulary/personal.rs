@@ -349,8 +349,14 @@ impl PersonalRules {
         listed_spelling(letters, &self.terms, &self.known)
     }
 
-    pub(super) fn terms(&self) -> &[String] {
-        &self.terms
+    /// The char after `written`, in small letters, in each longer listed
+    /// word it begins: `.` after "cargo" with `Cargo.toml` listed.
+    pub(super) fn chars_after<'a>(&'a self, written: &'a str) -> impl Iterator<Item = char> + 'a {
+        let len = written.chars().count();
+        self.known.iter().filter_map(move |term| {
+            let begun = term.len() > len && term.iter().copied().take(len).eq(written.chars());
+            begun.then(|| term[len])
+        })
     }
 
     pub(super) fn lists_as_written(&self, words: &str) -> bool {
@@ -364,6 +370,45 @@ impl PersonalRules {
                     _ => return false,
                 }
             }
+        })
+    }
+
+    /// Whether a listed phrase says `name`, a symbol's name, as a word
+    /// between `before` and `after`: "red dot go" lists "dot" after "red"
+    /// and before "go". A phrase that opens or ends on the name lists it
+    /// beside any word.
+    pub(super) fn lists_as_a_word(
+        &self,
+        before: Option<&str>,
+        name: &str,
+        after: Option<&str>,
+    ) -> bool {
+        let same = |listed: &str, heard: &str| listed.eq_ignore_ascii_case(heard);
+        let name_len = name.split_whitespace().count();
+        let opens_the_name = |listed: &str| {
+            name.split_whitespace()
+                .next()
+                .is_some_and(|heard| same(listed, heard))
+        };
+        self.terms.iter().any(|term| {
+            if !term.split_whitespace().any(opens_the_name) {
+                return false;
+            }
+            let listed: Vec<&str> = term.split_whitespace().collect();
+            let starts = 0..(listed.len() + 1).saturating_sub(name_len);
+            listed.len() > name_len
+                && starts.into_iter().any(|start| {
+                    let end = start + name_len;
+                    let says_the_name = listed[start..end]
+                        .iter()
+                        .zip(name.split_whitespace())
+                        .all(|(listed, heard)| same(listed, heard));
+                    let follows =
+                        start == 0 || before.is_some_and(|before| same(listed[start - 1], before));
+                    let leads =
+                        end == listed.len() || after.is_some_and(|after| same(listed[end], after));
+                    says_the_name && follows && leads
+                })
         })
     }
 
@@ -1050,6 +1095,39 @@ mod tests {
             PersonalRules::from_stored(strings(&["Aria"]), learned, &CancelToken::never()).unwrap();
 
         assert_eq!(stored.apply("saying arya now").0, "saying Aria now");
+    }
+
+    #[test]
+    fn a_listed_phrase_that_says_a_symbol_adds_no_rule() {
+        let rules = PersonalRules::new(strings(&["red dot go"]), vec![]);
+        assert!(!rules.pairs().any(|(form, _)| form == "red dot go"));
+    }
+
+    #[rstest::rstest]
+    #[case::between_its_words(Some("Red"), "dot", Some("go"), true)]
+    #[case::after_another_word(Some("blue"), "dot", Some("go"), false)]
+    #[case::before_another_word(Some("red"), "dot", Some("went"), false)]
+    #[case::with_no_word_after(Some("red"), "dot", None, false)]
+    #[case::opening_a_phrase(Some("the"), "Dot", Some("product"), true)]
+    #[case::opening_a_phrase_first(None, "dot", Some("product"), true)]
+    #[case::ending_a_phrase(Some("polka"), "dot", Some("rs"), true)]
+    #[case::name_of_two_words(Some("go"), "forward slash", Some("now"), true)]
+    #[case::listed_alone(Some("a"), "hyphen", Some("b"), false)]
+    fn a_listed_phrase_lists_a_symbol_name_as_a_word(
+        #[case] before: Option<&str>,
+        #[case] name: &str,
+        #[case] after: Option<&str>,
+        #[case] listed: bool,
+    ) {
+        let terms = [
+            "red dot go",
+            "dot product",
+            "polka dot",
+            "go forward slash now",
+            "hyphen",
+        ];
+        let rules = PersonalRules::new(strings(&terms), vec![]);
+        assert_eq!(rules.lists_as_a_word(before, name, after), listed);
     }
 
     #[test]

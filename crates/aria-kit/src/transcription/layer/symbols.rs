@@ -25,7 +25,7 @@ pub(super) fn claim<'a>(
     reading: JoinContext<'_>,
     claimed: &mut Claimed<'a>,
 ) -> Vec<usize> {
-    let (mut words, mut names) = merge_names(text, claimed.take_words());
+    let (mut words, mut names) = merge_names(text, claimed.take_words(), reading.vocabulary);
     let glues = glues(text, &mut words, &mut names, reading).glues;
     let link = |index: usize| glues.get(index).copied().flatten().and_then(Glue::between);
     let in_joined_form = |index: usize| {
@@ -66,9 +66,11 @@ pub(super) fn claim<'a>(
         }
         let mut typed_run = opening.unwrap_or_default().to_owned();
         typed_run.push_str(word_typed(first));
+        let mut name_ends = Vec::new();
         for at in (first + 1..last).step_by(2) {
             typed_run.push_str(link(at).unwrap_or_default());
             typed_run.push_str(word_typed(at + 1));
+            name_ends.push(typed_run.len());
         }
         if closing {
             last += 1;
@@ -80,12 +82,31 @@ pub(super) fn claim<'a>(
         }
         // A word typed earlier keeps the spelling it was typed in.
         if words[first].span.start >= reading.typed_len {
-            typed_run = listed_spelling(&typed_run, reading.vocabulary).unwrap_or(typed_run);
+            typed_run = spelled_as_listed(typed_run, &name_ends, reading.vocabulary);
         }
         claimed.push(Word::claimed(span, Cow::Owned(typed_run)));
         index = last + 1;
     }
     apart
+}
+
+/// `typed_run` with its listed spelling: the whole run's, or else that of
+/// the longest name it opens with, which a stream types before the rest
+/// is said: `About.html` in "about dot html dot html". `name_ends` is
+/// where each such name may end.
+fn spelled_as_listed(typed_run: String, name_ends: &[usize], vocabulary: &Vocabulary) -> String {
+    if let Some(listed) = listed_spelling(&typed_run, vocabulary) {
+        return listed;
+    }
+    name_ends
+        .iter()
+        .rev()
+        .filter(|&&end| end < typed_run.len())
+        .find_map(|&end| {
+            let listed = listed_spelling(&typed_run[..end], vocabulary)?;
+            Some(listed + &typed_run[end..])
+        })
+        .unwrap_or(typed_run)
 }
 
 /// `typed` as the vocabulary lists it, when the joined words spell a
@@ -152,7 +173,7 @@ pub(super) fn defer(text: &str, reading: JoinContext<'_>, claimed: &mut Claimed<
     let heard = claimed.words();
     let open = unfinished_name_at_end(text, heard);
     let (named, open) = heard.split_at(open.unwrap_or(heard.len()));
-    let (mut words, mut names) = merge_names(text, named.to_vec());
+    let (mut words, mut names) = merge_names(text, named.to_vec(), reading.vocabulary);
     let open = open.first().zip(open.last());
     let open = open.map(|(first, last)| first.span.start..last.span.end);
     let cut = claimed.deferred_from();
@@ -201,6 +222,12 @@ pub(super) fn defer(text: &str, reading: JoinContext<'_>, claimed: &mut Claimed<
     }
 }
 
+/// Whether `text` opens on "dot", which joins digits typed before it as it
+/// joins a number said before it.
+pub(super) fn opens_on_a_dot(text: &str) -> bool {
+    leading_name(text.split_whitespace()).is_some_and(|name| name.joins == Joins::Suffix)
+}
+
 /// Whether `text` ends on the name of a slash or backslash with no mark
 /// after it, as "src forward slash" and "dot dot forward slash" do.
 pub(super) fn ends_on_named_slash(text: &str) -> bool {
@@ -239,16 +266,14 @@ impl Glue {
 struct Glued {
     /// `None` for a plain word or a symbol left a word.
     glues: Vec<Option<Glue>>,
-    /// One for each dot, and each word the recognizer wrote a dot in.
+    /// One for each dot.
     readings: Vec<Reading>,
 }
 
-/// How a dot reads, or a word the recognizer wrote a dot in. The same
-/// reading types the words and holds them, so a stream types what the
-/// whole text does.
+/// How a dot reads. The same reading types the words and holds them, so a
+/// stream types what the whole text does.
 struct Reading {
-    /// What it joins: `rs` for the dot of "dot r s", `press.rs` for
-    /// `press.r` before "s". `None` when it stays as heard.
+    /// What the dot joins: `rs` for "dot r s". `None` when it stays a word.
     joined: Option<String>,
     /// More speech may still change `joined`: "t s" may go on to `tsx`.
     waits: bool,
@@ -273,26 +298,13 @@ fn glues(
     let mut readings = Vec::new();
     // `goes_on` is what a symbol glued onto the next plain word: `user_`
     // before `id`. `run_from` is where the words typed so far begin.
-    let mut typed_so_far = match reading.place {
-        Place::Unread => UNREAD_NAME.to_owned(),
-        Place::Start | Place::MidDictation => String::new(),
-    };
+    let mut typed_so_far = String::new();
     let mut goes_on: Option<String> = None;
     let mut run_from = 0;
     let mut index = 0;
     while index < words.len() {
         let start = words[index].span.start;
         let Some(name) = names[index] else {
-            if let Some(written) = written_suffix(text, words, names, index, vocabulary) {
-                readings.push(Reading {
-                    joined: written.name.as_ref().map(|name| name.typed.clone()),
-                    waits: written.waits,
-                    held_from: start,
-                });
-                if let Some(name) = written.name {
-                    merge_words(words, names, index, name);
-                }
-            }
             if goes_on.is_none() {
                 run_from = start;
             }
@@ -316,18 +328,31 @@ fn glues(
                 })
             }
             Joins::Suffix => {
-                let dot = dot_glue(text, words, names, index, &typed_so_far, reading);
-                let next = dot.glue.and_then(|_| words.get(index + 1));
+                let named = &text[run_from..words[index].span.end];
+                let begins_a_listed_name = vocabulary.ends_inside_a_term(named);
                 // A listed name types its own spelling, so its first
                 // words wait with the dot: "cargo" in "cargo dot t".
-                let named = &text[run_from..words[index].span.end];
+                let held_from = match begins_a_listed_name {
+                    true => run_from,
+                    false => start,
+                };
+                let dot = dot_glue(
+                    text,
+                    words,
+                    names,
+                    index,
+                    &typed_so_far,
+                    reading,
+                    Named {
+                        begins_a_listed_name,
+                        held_before: text[held_from..start].split_whitespace().count(),
+                    },
+                );
+                let next = dot.glue.and_then(|_| words.get(index + 1));
                 readings.push(Reading {
                     joined: next.map(|next| next.typed(text).to_owned()),
                     waits: dot.waits,
-                    held_from: match vocabulary.ends_inside_a_term(named) {
-                        true => run_from,
-                        false => start,
-                    },
+                    held_from,
                 });
                 dot.glue
             }
@@ -370,15 +395,20 @@ fn is_function_word(typed: &str) -> bool {
     FUNCTION_WORDS.contains(&word.as_str())
 }
 
+/// The words before a dot, as the name they may begin.
+#[derive(Clone, Copy)]
+struct Named {
+    /// They and the dot begin a listed name.
+    begins_a_listed_name: bool,
+    /// How many of them a stream holds with the dot.
+    held_before: usize,
+}
+
 struct DotGlue {
     glue: Option<Glue>,
     /// More speech may still change how the dot glues.
     waits: bool,
 }
-
-/// Stands for the word typed before the text, where the reader can't see
-/// it: [`Place::Unread`].
-const UNREAD_NAME: &str = "name";
 
 /// How "dot" at `index` glues. It joins two numbers, "two dot five" →
 /// `2.5`, or a word and the suffix said after it, "press dot rs" →
@@ -386,8 +416,11 @@ const UNREAD_NAME: &str = "name";
 /// Opening the dictation it joins a suffix or a dot name: "dot env" →
 /// `.env`. Anywhere else it is a word: "a red dot appeared".
 ///
-/// `typed_before` is the text typed up to the dot. The words that say a
-/// joined suffix merge into one.
+/// A listed name outranks those rules: `about.html` joins after its
+/// function word, and `main.go` at its everyday suffix.
+///
+/// `typed_before` is the text typed up to the dot, and `named` reads its
+/// words as a name. The words that say a joined suffix merge into one.
 fn dot_glue(
     text: &str,
     words: &mut Vec<Word<'_>>,
@@ -395,22 +428,26 @@ fn dot_glue(
     index: usize,
     typed_before: &str,
     reading: JoinContext<'_>,
+    named: Named,
 ) -> DotGlue {
     let settled = |glue| DotGlue { glue, waits: false };
     let Some(dot) = names[index].map(|name| name.typed) else {
         return settled(None);
     };
     let stem = last_word(typed_before);
-    let after_unread_text = index == 0 && reading.place == Place::Unread;
     let after_a_word = index > 0
         && plain_word_before(text, words, names, index)
         && joins_after(text, words, index - 1);
-    let joins_the_next = match after_unread_text {
-        true => glues_to_next(text, words, names, index),
-        false => after_a_word && joins_a_pair(text, words, index),
-    };
+    let joins_the_next = after_a_word && joins_a_pair(text, words, index);
     let digit = |c: char| c.is_ascii_digit();
-    if after_a_word && joins_the_next {
+    // A number said in several words pairs with digits typed earlier
+    // through its joined form: `-20`, "dot one two" → `-20.12`.
+    let joins_typed_digits = after_a_word
+        && stem.ends_with(digit)
+        && words.get(index + 1).is_some_and(|after| {
+            after.joined.is_some() && names[index + 1].is_none() && !line_break(text, words, index)
+        });
+    if joins_the_next || joins_typed_digits {
         let (before, after) = (&words[index - 1], &words[index + 1]);
         let number_before = before.joined.is_some() || stem.ends_with(digit);
         let number_after = after.joined.is_some() || after.typed(text).starts_with(digit);
@@ -440,17 +477,31 @@ fn dot_glue(
         let whole_number = |number: &str| number.chars().all(digit);
         stem == word.typed(text) && word.joined.as_deref().is_some_and(whole_number)
     };
-    let names_a_file = (after_a_word || after_unread_text)
+    let names_a_file = after_a_word
         && !is_function_word(stem)
         && !stem.chars().all(digit)
         && !index
             .checked_sub(1)
             .is_some_and(|before| counts(&words[before]));
-    let after = after_a_dot(text, words, names, index, stem, MAX_INNER_PARTS);
-    let waits = names_a_file && after.waits;
-    let joins = names_a_file && joins_the_next;
+    let vocabulary = reading.vocabulary;
+    let after = after_a_dot(
+        text,
+        words,
+        names,
+        index,
+        stem,
+        vocabulary,
+        Wait {
+            parts_left: MAX_INNER_PARTS,
+            held_before: named.held_before,
+        },
+    );
+    let opens_the_dictation = index == 0 && reading.place == Place::Start;
+    let waits = after.waits
+        && (names_a_file || opens_the_dictation || (after_a_word && named.begins_a_listed_name));
+    let joins = joins_the_next && (names_a_file || after.listed);
     let glue = match &after.said {
-        Some(_) if index == 0 && reading.place == Place::Start => Glue::After(dot),
+        Some(_) if opens_the_dictation => Glue::After(dot),
         Some(said) if said.ends_a_name && joins => Glue::Both(dot),
         _ => {
             let glue = (joins && after.reaches_a_suffix).then_some(Glue::Both(dot));
@@ -473,10 +524,14 @@ struct SaidAfterADot {
     /// `rs` after a name, rather than a dot name that only opens one, as
     /// `env`.
     ends_a_name: bool,
+    /// It ends a name the vocabulary lists: `go` after `main`.
+    listed: bool,
 }
 
 /// What the words after a dot make of it.
 struct AfterADot {
+    /// The name the dot joins is one the vocabulary lists.
+    listed: bool,
     /// The suffix or dot name said right after the dot.
     said: Option<SaidAfterADot>,
     /// The next word is a part of the name, and a later dot ends the name
@@ -489,6 +544,15 @@ struct AfterADot {
     waited_through: usize,
 }
 
+/// How far a dot's reading may go on.
+#[derive(Clone, Copy)]
+struct Wait {
+    /// The parts the name may still hold before its suffix.
+    parts_left: usize,
+    /// The words before the dot that a stream holds with it.
+    held_before: usize,
+}
+
 /// The most parts between a name's first word and its suffix: `spec` and
 /// `config` in `app.spec.config.ts`.
 const MAX_INNER_PARTS: usize = 3;
@@ -497,7 +561,7 @@ const MAX_INNER_PARTS: usize = 3;
 /// suffix or a dot name: "rs", or letters one by one, as "r s". The
 /// longest suffix the letters spell wins: "t s x" → `tsx`. Letters that
 /// are each a word spell nothing: "a I" in "the red dot a I mean". Or the
-/// next word is a part of the name, one of `parts_left` at most.
+/// next word is a part of the name, one of `wait.parts_left` at most.
 ///
 /// `typed_before` is the word typed up to the dot. After a site name a
 /// country ends the name, `example.co` → `uk`, and after a dot name
@@ -505,18 +569,21 @@ const MAX_INNER_PARTS: usize = 3;
 /// recognizer wrote through its suffix: `example.com` after "www dot".
 ///
 /// A stream holds the words from the dot on until they are settled, and
-/// holds at most [`MAX_HELD_WORDS`], the name's first word among them when
-/// a listed spelling may retype it. A name that needs a longer wait leaves
-/// the dot a word, whole or streamed.
+/// holds at most [`MAX_HELD_WORDS`]. The word before the dot is among them
+/// when its form may change, and so are the `wait.held_before` first
+/// words of a listed name, which its spelling may retype. A name that
+/// needs a longer wait leaves the dot a word, whole or streamed.
 fn after_a_dot(
     text: &str,
     words: &[Word<'_>],
     names: &[Option<SymbolName>],
     index: usize,
     typed_before: &str,
-    parts_left: usize,
+    vocabulary: &Vocabulary,
+    wait: Wait,
 ) -> AfterADot {
-    let read = |said, waits, waited_through| AfterADot {
+    let read = |said: Option<SaidAfterADot>, waits, waited_through| AfterADot {
+        listed: said.as_ref().is_some_and(|said| said.listed),
         said,
         reaches_a_suffix: false,
         waits,
@@ -525,7 +592,8 @@ fn after_a_dot(
     let last = words.len() - 1;
     let holds = |through: usize| {
         let held = &text[words[index].span.start..words[through].span.end];
-        held.split_whitespace().count() < MAX_HELD_WORDS
+        // The bound already leaves room for the word before the dot.
+        held.split_whitespace().count() + wait.held_before.saturating_sub(1) < MAX_HELD_WORDS
     };
     if index == last {
         return read(None, true, index);
@@ -533,21 +601,37 @@ fn after_a_dot(
     if names[index + 1].is_some() || line_break(text, words, index) {
         return read(None, false, index);
     }
-    let said = said_in_a_word(text, &words[index + 1], typed_before);
-    if said.as_ref().is_some_and(|said| said.ends_a_name) {
-        return read(said, false, index);
-    }
+    let said = said_in_a_word(text, &words[index + 1], typed_before, vocabulary);
+    let ends_a_name = said.as_ref().is_some_and(|said| said.ends_a_name);
+    // A letter that ends a listed name gives way only to a longer listed
+    // name: `main.cpp` outranks `main.c`, which outranks an unlisted
+    // `main.csv`.
+    let ends_a_listed_name = said.as_ref().is_some_and(|said| said.listed);
     let letters = letters_from(text, words, names, index + 1);
     let run: String = letters.iter().map(|said| said.letter).collect();
+    let name = |count: usize| {
+        let stem = typed_before.trim_start_matches(OPENING_MARKS);
+        format!("{stem}.{}", &run[..count])
+    };
     let waited = (1..=run.len())
-        .take_while(|&count| begins_a_longer_suffix(&run[..count]))
+        .take_while(|&count| {
+            (!ends_a_listed_name && begins_a_longer_suffix(&run[..count]))
+                || vocabulary.begins_a_written_name(&name(count))
+        })
         .count();
     let spelled = (MIN_SPELLED_SUFFIX..=letters.len())
         .rev()
-        .find(|&count| is_suffix(&run[..count]) && !is_spelled_by_one_letter_words(&run[..count]))
+        .find_map(|count| {
+            let listed = vocabulary.spelling_of_name(&name(count)).is_some();
+            let spells = !ends_a_listed_name
+                && is_suffix(&run[..count])
+                && !is_spelled_by_one_letter_words(&run[..count]);
+            (listed || spells).then_some((count, listed))
+        })
         .filter(|_| holds(index + waited))
-        .map(|count| SaidAfterADot {
+        .map(|(count, listed)| SaidAfterADot {
             ends_a_name: true,
+            listed,
             words: Merged {
                 word_count: count,
                 typed: run[..count].to_owned() + letters[count - 1].marks,
@@ -557,10 +641,14 @@ fn after_a_dot(
         index + letters.len() == last && letters.last().is_some_and(|said| said.marks.is_empty());
     let may_go_on = ends_the_text && waited == letters.len() && holds(last);
     if spelled.is_some() || may_go_on {
-        return read(spelled, may_go_on, index + waited);
+        let said = spelled.or(said.filter(|_| ends_a_name));
+        return read(said, may_go_on, index + waited);
+    }
+    if ends_a_name {
+        return read(said, false, index);
     }
     let part = index + 1;
-    if parts_left == 0 || !is_inner_part(text, words, names, part) {
+    if wait.parts_left == 0 || !is_inner_part(text, words, names, part) {
         return read(said, false, index);
     }
     if part == last {
@@ -570,12 +658,25 @@ fn after_a_dot(
         return read(said, false, index);
     }
     let typed = format!("{typed_before}.{}", words[part].typed(text));
-    let rest = after_a_dot(text, words, names, part + 1, &typed, parts_left - 1);
+    let rest = after_a_dot(
+        text,
+        words,
+        names,
+        part + 1,
+        &typed,
+        vocabulary,
+        Wait {
+            parts_left: wait.parts_left - 1,
+            ..wait
+        },
+    );
     let ends =
         rest.said.is_some_and(|said| said.ends_a_name) && joins_a_pair(text, words, part + 1);
+    let reaches_a_suffix = (ends || rest.reaches_a_suffix) && holds(rest.waited_through);
     AfterADot {
+        listed: reaches_a_suffix && rest.listed,
         said,
-        reaches_a_suffix: (ends || rest.reaches_a_suffix) && holds(rest.waited_through),
+        reaches_a_suffix,
         waits: rest.waits && holds(last),
         waited_through: rest.waited_through,
     }
@@ -583,10 +684,20 @@ fn after_a_dot(
 
 /// The suffix or dot name `next` says after a dot, or the rest of a name
 /// it goes on through.
-fn said_in_a_word(text: &str, next: &Word<'_>, typed_before: &str) -> Option<SaidAfterADot> {
+fn said_in_a_word(
+    text: &str,
+    next: &Word<'_>,
+    typed_before: &str,
+    vocabulary: &Vocabulary,
+) -> Option<SaidAfterADot> {
     let (word, marks) = split_marks(next.typed(text));
     let lowered = word.to_lowercase();
-    let ends_a_name = is_suffix(&lowered)
+    let stem = typed_before.trim_start_matches(OPENING_MARKS);
+    let listed = vocabulary
+        .spelling_of_name(&format!("{stem}.{lowered}"))
+        .is_some();
+    let ends_a_name = listed
+        || is_suffix(&lowered)
         || is_country_after(typed_before, &lowered)
         || (typed_before.starts_with('.') && is_dot_name(&lowered));
     if ends_a_name || is_dot_name(&lowered) {
@@ -597,6 +708,7 @@ fn said_in_a_word(text: &str, next: &Word<'_>, typed_before: &str) -> Option<Sai
         };
         return Some(SaidAfterADot {
             ends_a_name,
+            listed,
             words: Merged {
                 word_count: 1,
                 typed: format!("{spelled}{marks}"),
@@ -605,6 +717,7 @@ fn said_in_a_word(text: &str, next: &Word<'_>, typed_before: &str) -> Option<Sai
     }
     ends_in_a_written_suffix(typed_before, word).then(|| SaidAfterADot {
         ends_a_name: true,
+        listed: false,
         words: Merged {
             word_count: 1,
             typed: next.typed(text).to_owned(),
@@ -655,78 +768,6 @@ fn is_inner_part(
 struct Merged {
     word_count: usize,
     typed: String,
-}
-
-struct WrittenSuffix {
-    /// The word and the letters that finish it, as one listed name.
-    name: Option<Merged>,
-    /// More letters may still make a longer listed name.
-    waits: bool,
-}
-
-/// The word at `index` and the letters after it, when they say a listed
-/// name the recognizer cut inside its suffix: `press.r`, "s" → `press.rs`.
-/// The listing alone tells that from a whole name before a letter, as
-/// `analysis.R` before "S".
-fn written_suffix(
-    text: &str,
-    words: &[Word<'_>],
-    names: &[Option<SymbolName>],
-    index: usize,
-    vocabulary: &Vocabulary,
-) -> Option<WrittenSuffix> {
-    let written = word_with_a_written_dot(text, &words[index])?;
-    let letters = letters_after_a_written_dot(text, words, names, index + 1);
-    let through = |count: usize| {
-        let mut name = written.to_owned();
-        name.extend(letters[..count].iter().map(|said| said.letter));
-        name
-    };
-    let name = (1..=letters.len()).rev().find_map(|count| {
-        let name = through(count) + letters[count - 1].marks;
-        listed_spelling(&name, vocabulary).map(|typed| Merged {
-            word_count: count + 1,
-            typed,
-        })
-    });
-    let ends_the_text = index + letters.len() + 1 == words.len()
-        && letters.last().is_none_or(|said| said.marks.is_empty());
-    let begun = through(letters.len());
-    let waits =
-        ends_the_text && vocabulary.begins_a_written_name(begun.trim_start_matches(OPENING_MARKS));
-    Some(WrittenSuffix { name, waits })
-}
-
-/// The letters from `first` on that may finish a suffix the recognizer
-/// wrote the start of. Nobody said "dot" here, so a letter that is also a
-/// word ends them: "I" in "I built libmath.a I think".
-fn letters_after_a_written_dot<'t>(
-    text: &'t str,
-    words: &[Word<'_>],
-    names: &[Option<SymbolName>],
-    first: usize,
-) -> Vec<SaidLetter<'t>> {
-    let mut letters = letters_from(text, words, names, first);
-    let mut utf8 = [0; 4];
-    let words_too =
-        |said: &SaidLetter<'_>| is_spelled_by_one_letter_words(said.letter.encode_utf8(&mut utf8));
-    if let Some(word) = letters.iter().position(words_too) {
-        letters.truncate(word);
-    }
-    letters
-}
-
-/// An unclaimed word the recognizer wrote a dot in, with letters after
-/// the dot: `press.r`.
-fn word_with_a_written_dot<'t>(text: &'t str, word: &Word<'_>) -> Option<&'t str> {
-    if word.claim.is_some() {
-        return None;
-    }
-    let written = &text[word.span.clone()];
-    let (name, begun) = written.rsplit_once('.')?;
-    let named = name.trim_start_matches(|c: char| c.is_ascii_punctuation());
-    let lettered = !begun.is_empty() && begun.chars().all(|c| c.is_ascii_alphabetic());
-    (is_joinable(named) && lettered).then_some(written)
 }
 
 /// A letter said on its own, in small letters, and the marks after it.
@@ -884,20 +925,51 @@ fn prefix_run_alone(
 
 /// Merges each name said in several words, as "back slash", into one
 /// word, and returns each word's name.
-fn merge_names<'a>(text: &str, words: Vec<Word<'a>>) -> (Vec<Word<'a>>, Vec<Option<SymbolName>>) {
-    let mut whole = Vec::with_capacity(words.len());
+///
+/// A name a dictionary phrase lists as a word beside its neighbors names
+/// no symbol: "dot" in "red dot go", with that phrase listed.
+fn merge_names<'a>(
+    text: &str,
+    words: Vec<Word<'a>>,
+    vocabulary: &Vocabulary,
+) -> (Vec<Word<'a>>, Vec<Option<SymbolName>>) {
+    fn unmarked(word: &str) -> &str {
+        word.trim_matches(|c: char| c.is_ascii_punctuation())
+    }
+    // A word typed earlier may hold the words joined before it, as
+    // `user_id` holds "id".
+    fn last_part(word: &str) -> &str {
+        let part = unmarked(word).rsplit(|c: char| !c.is_alphanumeric()).next();
+        part.unwrap_or_default()
+    }
+    let mut whole: Vec<Word<'a>> = Vec::with_capacity(words.len());
     let mut names = Vec::with_capacity(words.len());
     let mut index = 0;
     while index < words.len() {
-        let Some(name) = leading_name(unclaimed_words_from(text, &words, index)) else {
-            whole.push(words[index].clone());
-            names.push(None);
-            index += 1;
-            continue;
+        let name = leading_name(unclaimed_words_from(text, &words, index));
+        let last = index + name.map_or(1, |name| name.word_count) - 1;
+        let listed_as_a_word = name.is_some() && {
+            let before = whole
+                .last()
+                .and_then(|word| word.typed(text).split_whitespace().last());
+            let after = words.get(last + 1);
+            let after = after.and_then(|word| word.typed(text).split_whitespace().next());
+            vocabulary.lists_as_a_word(
+                before.map(last_part),
+                &text[words[index].span.start..words[last].span.end],
+                after.map(unmarked),
+            )
         };
-        let last = index + name.word_count - 1;
-        whole.push(Word::plain(words[index].span.start..words[last].span.end));
-        names.push(Some(name));
+        match name.filter(|_| !listed_as_a_word) {
+            Some(name) => {
+                whole.push(Word::plain(words[index].span.start..words[last].span.end));
+                names.push(Some(name));
+            }
+            None => {
+                whole.extend(words[index..=last].iter().cloned());
+                names.extend((index..=last).map(|_| None));
+            }
+        }
         index = last + 1;
     }
     (whole, names)
@@ -966,9 +1038,15 @@ fn cut_for_edge_symbol(
     // An English word before a slash, as `run` in `run /`, types now. The
     // next text reads it the same way.
     let reads_apart = always && plain_word_before(text, words, names, index);
+    // A dot joins digits typed before it, so a number already typed in
+    // digits types now: `2026` before "dot".
+    let types_now = |word: &Word<'_>| {
+        names[index].is_some_and(|name| name.joins == Joins::Suffix)
+            && word.joined.as_deref() == Some(word.typed(text))
+    };
     let defers_left = match joins {
         false => at_cut && !reads_apart,
-        true => words[left].joined.is_some(),
+        true => words[left].joined.is_some() && !types_now(&words[left]),
     };
     if defers_left {
         return Some(words[left].span.start);
@@ -1331,28 +1409,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::listed_name("open decoder_tdt.r s", "open decoder_tdt.rs")]
-    #[case::letters_in_capitals("open decoder_tdt.R S now", "open decoder_tdt.rs now")]
-    #[case::listed_spelling("open index.h t m l", "open Index.html")]
-    #[case::unlisted_name("Rscript analysis.R S", "Rscript analysis.R S")]
-    #[case::letter_that_is_a_word("I built libmath.a I think", "I built libmath.a I think")]
-    #[case::name_listed_as_written("node main.js x", "node main.js x")]
-    fn letters_after_a_written_dot_finish_only_a_listed_name(
+    #[case::letter_that_could_finish_a_listed_name("open decoder_tdt.r s", &["decoder_tdt.rs"])]
+    #[case::script_before_its_argument("Rscript analysis.R S", &["analysis.rs"])]
+    #[case::source_file_before_a_letter("compile the sqlite3.c C source file", &["sqlite3.cc"])]
+    #[case::known_suffix_before_a_letter("node main.js x", &["main.jsx"])]
+    #[case::letters_that_could_spell_a_listed_suffix("open index.h t m l", &["Index.html"])]
+    fn a_name_written_with_its_dot_keeps_the_words_after_it(
         #[case] heard: &str,
-        #[case] typed: &str,
+        #[case] names: &[&str],
     ) {
-        let names = [
-            "decoder_tdt.rs",
-            "Index.html",
-            "libmath.ai",
-            "main.js",
-            "main.jsx",
-        ];
-        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
-            let corrected = vocabulary
-                .correct_spoken(heard, Writing::Commands)
-                .map(|corrected| corrected.text);
-            assert_eq!(corrected.as_deref().unwrap_or(heard), typed);
+        for vocabulary in [Vocabulary::new(names).unwrap(), listing(names)] {
+            assert_eq!(vocabulary.correct_spoken(heard, Writing::Commands), None);
         }
     }
 
@@ -1362,12 +1429,67 @@ mod tests {
     #[case::inside_brackets("(cargo dot t o m l)", "(Cargo.toml)")]
     #[case::joined_by_another_symbol("set user underscore id", "set User_ID")]
     #[case::after_a_function_word("open about dot html", "open About.html")]
-    #[case::hyphen_said_as_dash("run aria dash kit", "run Aria-Kit")]
-    fn a_joined_name_types_its_dictionary_spelling(#[case] heard: &str, #[case] typed: &str) {
-        let corrected = listing(&["Cargo.toml", "User_ID", "About.html", "Aria-Kit"])
-            .correct_spoken(heard, Writing::Commands)
-            .map(|corrected| corrected.text);
-        assert_eq!(corrected.as_deref(), Some(typed));
+    #[case::spelled_after_a_function_word("open about dot h t m l", "open About.html")]
+    #[case::parts_after_a_function_word("open about dot config dot ts", "open About.config.ts")]
+    #[case::everyday_suffix_spelled("open main dot g o", "open Main.go")]
+    fn a_joined_name_types_its_listed_spelling(#[case] heard: &str, #[case] typed: &str) {
+        let names = [
+            "Cargo.toml",
+            "User_ID",
+            "About.html",
+            "About.config.ts",
+            "Main.go",
+        ];
+        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+            let corrected = vocabulary
+                .correct_spoken(heard, Writing::Commands)
+                .map(|corrected| corrected.text);
+            assert_eq!(corrected.as_deref(), Some(typed));
+        }
+    }
+
+    #[rstest]
+    #[case::longer_listed_name("open main dot c p p", "open main.cpp")]
+    #[case::listed_letter("open main dot c now", "open main.c now")]
+    #[case::listed_letter_before_an_unlisted_suffix("open main dot c s v", "open main.c s v")]
+    #[case::letters_short_of_the_longer_name("open main dot c p now", "open main.c p now")]
+    fn letters_after_a_dot_spell_the_longest_listed_name(#[case] heard: &str, #[case] typed: &str) {
+        let names = ["main.c", "main.cpp"];
+        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+            let corrected = vocabulary
+                .correct_spoken(heard, Writing::Commands)
+                .map(|corrected| corrected.text);
+            assert_eq!(corrected.as_deref(), Some(typed));
+        }
+    }
+
+    #[test]
+    fn a_dictionary_phrase_and_pair_outrank_a_dictionary_name() {
+        let phrase = listing(&["safe-mode", "safe dash mode"]);
+        assert_eq!(
+            phrase.correct_spoken("enable safe dash mode now", Writing::Commands),
+            None
+        );
+        let said = listing(&["red.go", "red dot go"]);
+        assert_eq!(
+            said.correct_spoken("Watch the Red dot go dark.", Writing::Commands),
+            None
+        );
+        let opening = listing(&[".product", "dot product"]);
+        assert_eq!(
+            opening.correct_spoken("Dot product notation matters", Writing::Commands),
+            None
+        );
+        let words = vec!["docker-compose".into(), "docker compose".into()];
+        let pair = vec![("docker-compose".into(), "docker compose".into())];
+        let paired = Vocabulary::compile(&[], PersonalRules::new(words, pair)).unwrap();
+        assert_eq!(
+            paired
+                .correct_spoken("docker-compose up", Writing::Commands)
+                .map(|corrected| corrected.text)
+                .as_deref(),
+            Some("docker compose up")
+        );
     }
 
     #[rstest]

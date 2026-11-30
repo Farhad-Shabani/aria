@@ -175,6 +175,24 @@ pub(super) enum Preceding<'a> {
     SentenceEnd,
 }
 
+impl<'a> Preceding<'a> {
+    /// The typed word a symbol that opens the new text may join, and
+    /// where the new text sits in its dictation.
+    fn read(self) -> (Option<&'a str>, Place) {
+        match self {
+            Self::Start | Self::Text("") => (None, Place::Start),
+            Self::SentenceEnd => (None, Place::MidDictation),
+            Self::Text(before) => (
+                before
+                    .split_whitespace()
+                    .next_back()
+                    .filter(|_| !before.ends_with(char::is_whitespace)),
+                Place::MidDictation,
+            ),
+        }
+    }
+}
+
 impl Vocabulary {
     /// Corrects a dictation's whole `text` in one pass: terms, spoken forms,
     /// spelled acronyms, numbers, symbols, then personal rules on what
@@ -190,17 +208,7 @@ impl Vocabulary {
         before: Preceding<'_>,
         writing: Writing,
     ) -> Option<Corrected> {
-        let (typed, place) = match before {
-            Preceding::Start | Preceding::Text("") => (None, Place::Start),
-            Preceding::SentenceEnd => (None, Place::MidDictation),
-            Preceding::Text(before) => (
-                before
-                    .split_whitespace()
-                    .next_back()
-                    .filter(|_| !before.ends_with(char::is_whitespace)),
-                Place::MidDictation,
-            ),
-        };
+        let (typed, place) = before.read();
         let lead = text.len() - text.trim_start().len();
         let attachment = |apart: &[usize], start: usize, corrected: &str| {
             let apart = apart.contains(&start)
@@ -263,6 +271,9 @@ impl Vocabulary {
     /// still change begin: the text's length when none may. This is what
     /// [`DeferredWords`](super::DeferredWords) holds.
     ///
+    /// `before` is what [`Self::correct_spoken_after`] will type the words
+    /// after, so the hold reads a symbol that opens them as it will.
+    ///
     /// Only the steps before the first join claim, because more speech may
     /// still undo a join. Next, the vocabulary defers a name the text ends
     /// partway through. Then every step defers more words until the cut
@@ -271,34 +282,64 @@ impl Vocabulary {
     pub(super) fn spoken_deferred_from(
         &self,
         text: &str,
+        before: Preceding<'_>,
+        max_words: usize,
+        writing: Writing,
+    ) -> usize {
+        let (typed, place) = before.read();
+        let Some(typed) = typed else {
+            return self.deferred_from(text, 0, place, max_words, writing);
+        };
+        let read = format!("{typed} {text}");
+        let from = self.deferred_from(&read, typed.len(), place, max_words, writing);
+        from.saturating_sub(typed.len() + 1)
+    }
+
+    /// [`Self::spoken_deferred_from`] for `text` whose first `typed_len`
+    /// bytes are a word already typed, which no cut holds back.
+    fn deferred_from(
+        &self,
+        text: &str,
+        typed_len: usize,
+        place: Place,
         max_words: usize,
         writing: Writing,
     ) -> usize {
         let unjoined = &SPOKEN[..SPOKEN.iter().take_while(|step| !step.joins()).count()];
-        // The hold can't see the typed text. A form that starts with a
-        // symbol then stays unclaimed, which only holds more words.
         let reading = JoinContext {
             vocabulary: self,
             writing,
-            place: Place::Unread,
-            typed_len: 0,
+            place,
+            typed_len,
         };
-        let mut claimed = self.claimed_spoken(text, 0, |claimed| {
+        let mut claimed = self.claimed_spoken(text, typed_len, |claimed| {
             claim_each(unjoined, text, reading, claimed);
         });
         // Outside the loop: where a name starts doesn't move with the cut.
-        super::vocabulary::defer_unclosed_assignment(text, max_words, &mut claimed);
-        self.defer_waiting_names(text, max_words, &mut claimed);
+        super::vocabulary::defer_unclosed_assignment(text, typed_len, max_words, &mut claimed);
+        self.defer_waiting_names(text, typed_len, max_words, &mut claimed);
         loop {
             let from = claimed.deferred_from();
             // The words before the cut type as their own text, so a step may
             // defer their end, as "two five oh" waits for more digits.
             let before = text[..from].trim_end();
-            if before.len() < text.len() {
-                let ended = self.claimed_spoken(before, 0, |claimed| {
+            if typed_len < before.len() && before.len() < text.len() {
+                let ended = self.claimed_spoken(before, typed_len, |claimed| {
                     claim_each(unjoined, before, reading, claimed);
                 });
-                if ended.deferred_from() < before.len() {
+                // A claim the held words leave as it is types now, when
+                // they open on a dot, which joins it typed: `2026` before
+                // "dot summary dot".
+                let settled = symbols::opens_on_a_dot(&text[from..])
+                    && ended.words().last().is_some_and(|last| {
+                        last.span.start == ended.deferred_from()
+                            && last.claim.is_some()
+                            && claimed
+                                .words()
+                                .iter()
+                                .any(|word| word.span == last.span && word.claim == last.claim)
+                    });
+                if ended.deferred_from() < before.len() && !settled {
                     claimed.defer_at(ended.deferred_from());
                 }
             }

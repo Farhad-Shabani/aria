@@ -1,5 +1,6 @@
 use super::super::sentences::{ends_sentence, goes_on, without_closing_mark};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
+use super::correction::Preceding;
 use super::{Vocabulary, Writing, letters, symbols};
 
 /// More held words than this are typed rather than held, which bounds the
@@ -58,11 +59,16 @@ impl DeferredWords {
     /// [`Vocabulary::correct_spoken`] say which those are: each defers its
     /// own words. The held words keep their closing mark unless
     /// `sentence_ended_before` says the sentence goes on.
+    ///
+    /// `before` gives what the released text is typed after, from whether
+    /// a sentence ended before it. The steps read the text after it, as
+    /// the correction will.
     #[must_use = "held words are owed to the transcript"]
-    pub(super) fn hold(
+    pub(super) fn hold<'t>(
         &mut self,
         text: &str,
         sentence_ended_before: Option<bool>,
+        before: impl FnOnce(Option<bool>) -> Preceding<'t>,
         vocabulary: &Vocabulary,
         writing: Writing,
     ) -> Unheld {
@@ -75,7 +81,8 @@ impl DeferredWords {
         }
         let mut unheld = self.release(text, sentence_ended_before, vocabulary);
         let unmarked = without_closing_mark(&unheld.text);
-        let from = vocabulary.spoken_deferred_from(unmarked, MAX_HELD_WORDS, writing);
+        let before = before(unheld.sentence_ended_before);
+        let from = vocabulary.spoken_deferred_from(unmarked, before, MAX_HELD_WORDS, writing);
         let (rest, held) = unheld.text.split_at(from);
         if from == unmarked.len() || held.split_whitespace().count() > MAX_HELD_WORDS {
             return unheld;
@@ -168,7 +175,6 @@ mod tests {
     use rstest::rstest;
 
     use super::super::super::Attachment;
-    use super::super::correction::Preceding;
     use super::super::corrector::tests::{crowded, listing, names, streamed};
     use super::*;
 
@@ -179,13 +185,21 @@ mod tests {
         let mut words = DeferredWords::default();
         assert_eq!(
             words
-                .hold("user underscore", None, &vocabulary, writing)
+                .hold(
+                    "user underscore",
+                    None,
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    writing
+                )
                 .text,
             "user"
         );
-        let next = words.hold("id", None, &vocabulary, writing).text;
-        assert_eq!(next, "underscore id");
         let before = Preceding::Text("user");
+        let next = words
+            .hold("id", None, |_| before, &vocabulary, writing)
+            .text;
+        assert_eq!(next, "underscore id");
         let corrected = vocabulary
             .correct_spoken_after(&next, before, writing)
             .unwrap();
@@ -201,17 +215,35 @@ mod tests {
         let mut words = DeferredWords::default();
         assert_eq!(
             words
-                .hold("Hello.", None, &vocabulary, Writing::Commands)
+                .hold(
+                    "Hello.",
+                    None,
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
                 .text,
             "Hello."
         );
         assert_eq!(
             words
-                .hold("Twenty", Some(true), &vocabulary, Writing::Commands)
+                .hold(
+                    "Twenty",
+                    Some(true),
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
                 .text,
             ""
         );
-        let unheld = words.hold("one apples.", Some(false), &vocabulary, Writing::Commands);
+        let unheld = words.hold(
+            "one apples.",
+            Some(false),
+            |_| Preceding::Start,
+            &vocabulary,
+            Writing::Commands,
+        );
         assert_eq!(unheld.text, "Twenty one apples.");
         assert_eq!(unheld.sentence_ended_before, Some(true));
     }
@@ -222,11 +254,23 @@ mod tests {
         let mut words = DeferredWords::default();
         assert_eq!(
             words
-                .hold("It is. Twenty", Some(false), &vocabulary, Writing::Commands)
+                .hold(
+                    "It is. Twenty",
+                    Some(false),
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
                 .text,
             "It is."
         );
-        let unheld = words.hold("apples.", Some(false), &vocabulary, Writing::Commands);
+        let unheld = words.hold(
+            "apples.",
+            Some(false),
+            |_| Preceding::Start,
+            &vocabulary,
+            Writing::Commands,
+        );
         assert_eq!(unheld.text, "Twenty apples.");
         assert_eq!(unheld.sentence_ended_before, Some(true));
     }
@@ -237,7 +281,13 @@ mod tests {
         let mut words = DeferredWords::default();
         assert_eq!(
             words
-                .hold("run d b two", None, &vocabulary, Writing::Commands)
+                .hold(
+                    "run d b two",
+                    None,
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
                 .text,
             "run d b two"
         );
@@ -250,7 +300,15 @@ mod tests {
         let mut words = DeferredWords::default();
         let heard = "visit area fifty one";
         assert_eq!(
-            words.hold(heard, None, &vocabulary, Writing::Commands).text,
+            words
+                .hold(
+                    heard,
+                    None,
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
+                .text,
             heard
         );
         assert!(words.finish().is_none());
@@ -262,13 +320,25 @@ mod tests {
         let mut words = DeferredWords::default();
         assert_eq!(
             words
-                .hold("I have twenty.", None, &vocabulary, Writing::Commands)
+                .hold(
+                    "I have twenty.",
+                    None,
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
                 .text,
             "I have"
         );
         assert_eq!(
             words
-                .hold("", Some(false), &vocabulary, Writing::Commands)
+                .hold(
+                    "",
+                    Some(false),
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
                 .text,
             ""
         );
@@ -281,7 +351,7 @@ mod tests {
         for name in ["Pablo", "Priya", "PyTorch", "postgr2"] {
             assert_eq!(
                 DeferredWords::default()
-                    .hold(name, None, &v, Writing::Commands)
+                    .hold(name, None, |_| Preceding::Start, &v, Writing::Commands)
                     .text,
                 name
             );
@@ -290,7 +360,7 @@ mod tests {
         let wide = listing(&["Nvidia\u{ff12}"]);
         assert_eq!(
             DeferredWords::default()
-                .hold("nvid", None, &wide, Writing::Commands)
+                .hold("nvid", None, |_| Preceding::Start, &wide, Writing::Commands)
                 .text,
             "nvid"
         );
@@ -308,13 +378,20 @@ mod tests {
         let mut words = DeferredWords::default();
         assert_eq!(
             words
-                .hold("set x='server", None, &vocabulary, Writing::Commands)
+                .hold(
+                    "set x='server",
+                    None,
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
                 .text,
             "set"
         );
         let released = words.hold(
             "one two three four five six seven eight nine",
             None,
+            |_| Preceding::Start,
             &vocabulary,
             Writing::Commands,
         );
@@ -335,6 +412,7 @@ mod tests {
     fn each_step_says_which_words_it_defers(#[case] heard: &str, #[case] typed: &str) {
         let from = Vocabulary::default().spoken_deferred_from(
             without_closing_mark(heard),
+            Preceding::Start,
             MAX_HELD_WORDS,
             Writing::Commands,
         );
@@ -348,16 +426,29 @@ mod tests {
         let typed = words.hold(
             "open src forward slash",
             None,
+            |_| Preceding::Start,
             &vocabulary,
             Writing::Commands,
         );
         assert_eq!(typed.text, "open src");
         assert!(words.release_paused(&vocabulary).is_none());
-        let next = words.hold("main", None, &vocabulary, Writing::Commands);
+        let next = words.hold(
+            "main",
+            None,
+            |_| Preceding::Start,
+            &vocabulary,
+            Writing::Commands,
+        );
         assert_eq!(next.text, "forward slash main");
 
         let mut words = DeferredWords::default();
-        let typed = words.hold("version two dot", None, &vocabulary, Writing::Commands);
+        let typed = words.hold(
+            "version two dot",
+            None,
+            |_| Preceding::Start,
+            &vocabulary,
+            Writing::Commands,
+        );
         assert_eq!(typed.text, "version");
         let released = words.release_paused(&vocabulary).map(|unheld| unheld.text);
         assert_eq!(released.as_deref(), Some("two dot"));
@@ -392,10 +483,22 @@ mod tests {
     ) {
         let vocabulary = Vocabulary::default();
         let mut words = DeferredWords::default();
-        let first = words.hold(said, None, &vocabulary, Writing::Commands);
+        let first = words.hold(
+            said,
+            None,
+            |_| Preceding::Start,
+            &vocabulary,
+            Writing::Commands,
+        );
         assert_eq!(first.text, typed);
         assert!(words.release_paused(&vocabulary).is_none());
-        let next = words.hold(after_the_pause, Some(false), &vocabulary, Writing::Commands);
+        let next = words.hold(
+            after_the_pause,
+            Some(false),
+            |_| Preceding::Start,
+            &vocabulary,
+            Writing::Commands,
+        );
         assert_eq!(next.text, released);
     }
 
@@ -403,7 +506,12 @@ mod tests {
     fn a_name_start_past_the_word_bound_is_typed_and_a_shorter_one_held() {
         let vocabulary = Vocabulary::new(["a-b-c-d-e-f", "b-c", "d-e-g"]).unwrap();
         let heard = "x a dash b dash c dash d dash e";
-        let from = vocabulary.spoken_deferred_from(heard, MAX_HELD_WORDS, Writing::Commands);
+        let from = vocabulary.spoken_deferred_from(
+            heard,
+            Preceding::Start,
+            MAX_HELD_WORDS,
+            Writing::Commands,
+        );
         assert_eq!(&heard[..from], "x a dash b dash c dash ");
     }
 
@@ -417,7 +525,12 @@ mod tests {
     #[case::ends_on_a_multibyte_letter("open café", "open café")]
     fn a_segment_holds_the_start_of_a_spelled_name(#[case] heard: &str, #[case] typed: &str) {
         let vocabulary = names();
-        let from = vocabulary.spoken_deferred_from(heard, MAX_HELD_WORDS, Writing::Commands);
+        let from = vocabulary.spoken_deferred_from(
+            heard,
+            Preceding::Start,
+            MAX_HELD_WORDS,
+            Writing::Commands,
+        );
         assert_eq!(&heard[..from], typed);
     }
 
@@ -427,7 +540,13 @@ mod tests {
         let mut words = DeferredWords::default();
         assert_eq!(
             words
-                .hold("visit new york", None, &vocabulary, Writing::Commands)
+                .hold(
+                    "visit new york",
+                    None,
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
                 .text,
             "visit new york"
         );
@@ -440,13 +559,29 @@ mod tests {
         let mut words = DeferredWords::default();
         let nine = "one two three four five six seven eight nine";
         assert_eq!(
-            words.hold(nine, None, &vocabulary, Writing::Commands).text,
+            words
+                .hold(
+                    nine,
+                    None,
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
+                .text,
             nine
         );
         assert!(words.finish().is_none());
         let eight = "one two three four five six seven eight";
         assert_eq!(
-            words.hold(eight, None, &vocabulary, Writing::Commands).text,
+            words
+                .hold(
+                    eight,
+                    None,
+                    |_| Preceding::Start,
+                    &vocabulary,
+                    Writing::Commands
+                )
+                .text,
             ""
         );
     }
@@ -456,10 +591,10 @@ mod tests {
         let vocabulary = crowded();
         let forms = "cd tilde dot tilde dot tilde dot tilde dot tilde dot tilde";
         assert_eq!(
-            vocabulary.spoken_deferred_from(forms, usize::MAX, Writing::Commands),
+            vocabulary.spoken_deferred_from(forms, Preceding::Start, usize::MAX, Writing::Commands),
             "cd ".len()
         );
-        let from = vocabulary.spoken_deferred_from(forms, 2, Writing::Commands);
+        let from = vocabulary.spoken_deferred_from(forms, Preceding::Start, 2, Writing::Commands);
         assert!(from > "cd ".len() && forms[from..].split_whitespace().count() > 2);
     }
 }
