@@ -28,7 +28,7 @@ const RUNS: [(&str, Joins); 8] = [
 // "watch the red dot go dark", "the dot zip across the screen". Those join
 // only inside a listed name, as `main.go`. So does `net`: "dot net" names a
 // product.
-const SUFFIXES: [&str; 98] = [
+const SUFFIXES: [&str; 99] = [
     "ai", "bak", "bib", "bin", "cc", "cfg", "cjs", "cmake", "co", "com", "conf", "cpp", "crt",
     "css", "csv", "db", "dev", "dll", "dmg", "docx", "dylib", "edu", "exe", "flac", "gif", "git",
     "gov", "gql", "gradle", "graphql", "gz", "heic", "hpp", "htm", "html", "ico", "ini", "io",
@@ -36,7 +36,7 @@ const SUFFIXES: [&str; 98] = [
     "mm", "mov", "mp3", "mp4", "nix", "onnx", "org", "otf", "pdf", "pem", "php", "pkg", "plist",
     "png", "pptx", "proto", "py", "rb", "rs", "rst", "scss", "sh", "sql", "sqlite", "svg", "swift",
     "tar", "tex", "tf", "tgz", "tmp", "toml", "ts", "tsv", "tsx", "ttf", "txt", "vue", "wasm",
-    "wav", "webp", "xlsx", "xml", "yaml", "yml", "zig", "zsh",
+    "wav", "webp", "xlsx", "xml", "xyz", "yaml", "yml", "zig", "zsh",
 ];
 
 // Names said after a dot that opens a dictation: "dot env" → `.env`.

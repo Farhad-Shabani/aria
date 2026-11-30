@@ -472,6 +472,8 @@ mod tests {
         "js",
         "open ./one.service.test.js"
     )]
+    #[case::xyz_domain(Vocabulary::default(), "example", "dot xyz", "example.xyz")]
+    #[case::xyz_domain_spelled(Vocabulary::default(), "example dot x", "y z", "example.xyz")]
     #[case::absolute_path(
         Vocabulary::default(),
         "open forward slash two dot g r a p h q",
