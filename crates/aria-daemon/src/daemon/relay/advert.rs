@@ -34,8 +34,13 @@ pub const SERVICE_TYPE: &str = "_aria-grpc._tcp";
 /// publish the fingerprint and port beyond the LAN.
 const DOMAIN: &str = "local";
 
-/// Which shape of the record the phone is reading, for when it grows a key.
+/// Numbers the record's shape.
 const TXT_VERSION: &str = "version=1";
+
+/// Tells a phone when this Mac needs an update. Raise it only when the phone
+/// apps start needing something new from this daemon. A `u16`, as the phone
+/// parses one.
+const PROTOCOL: u16 = 1;
 
 /// Registering waits for mDNSResponder's answer. A wedged mDNSResponder must
 /// not hold up the daemon's start.
@@ -54,17 +59,9 @@ impl Advert {
         let registering = tokio::task::spawn_blocking({
             let instance = instance.clone();
             move || {
-                Registration::new(
-                    &instance,
-                    SERVICE_TYPE,
-                    DOMAIN,
-                    port,
-                    &[
-                        TXT_VERSION,
-                        &format!("name={}", hostname()),
-                        &id_record(&id),
-                    ],
-                )
+                let txt = txt_records(&id);
+                let txt: Vec<&str> = txt.iter().map(String::as_str).collect();
+                Registration::new(&instance, SERVICE_TYPE, DOMAIN, port, &txt)
             }
         });
         let registration = tokio::time::timeout(REGISTER_TIMEOUT, registering)
@@ -87,6 +84,15 @@ impl Advert {
 /// phone knows this Mac by the `id` TXT record.
 pub(in crate::daemon) fn instance_name() -> String {
     format!("Aria ({})", hostname())
+}
+
+fn txt_records(id: &[u8; 32]) -> [String; 4] {
+    [
+        TXT_VERSION.to_owned(),
+        format!("name={}", hostname()),
+        id_record(id),
+        format!("protocol={PROTOCOL}"),
+    ]
 }
 
 fn id_record(fingerprint: &[u8; 32]) -> String {
