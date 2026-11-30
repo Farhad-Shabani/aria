@@ -70,7 +70,7 @@ hound             = "3.5"
 rubato            = "5"
 anyhow            = "1"
 clap              = { version = "4", features = [ "derive" ] }
-getrandom         = "0.3"
+getrandom         = "0.4"
 # One version for every crate that uses it. A second version would link a
 # second copy of the native ONNX Runtime.
 ort          = "=2.0.0-rc.15"
