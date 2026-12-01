@@ -51,23 +51,22 @@ Aria sits in the menu bar. The Aria key, right Option by default, runs it:
 
 ## Get started
 
-Download the [macOS desktop app](https://github.com/Farhad-Shabani/aria/releases/latest/download/Aria.dmg).
-Drag Aria to Applications, then open it for guided setup.
+On an Apple silicon Mac or on Linux x86_64, run the installer:
 
-Or use Homebrew to install the app and the `aria` command:
+```sh
+curl -fsSL https://ariavoice.dev/install.sh | bash
+```
+
+It installs Aria and starts its guided setup.
+
+On a Mac, you can also use Homebrew:
 
 ```sh
 brew install --cask farhad-shabani/tap/aria
 ```
 
-On Linux x86_64, the installer checks the download and starts setup:
-
-```sh
-curl \
-  --fail \
-  --location \
-  https://github.com/Farhad-Shabani/aria/releases/latest/download/install.sh | bash
-```
+Or download the [macOS desktop app](https://github.com/Farhad-Shabani/aria/releases/latest/download/Aria.dmg),
+drag Aria to Applications, and open it for guided setup.
 
 Then try it from a terminal:
 
