@@ -8,23 +8,18 @@ Releases run on Apple silicon Macs with macOS 15 or later, and on x86_64 Linux.
 
 ## Mac
 
-With [Homebrew](https://brew.sh), this installs Aria and links the `aria`
-command:
+Run the installer:
 
 ```sh
-brew install --cask farhad-shabani/tap/aria
+curl -fsSL https://ariavoice.dev/install.sh | bash
 ```
 
-If Aria is already in Applications, add `--force` to replace it. Then open Aria
-to finish setup, as in step 3 below.
+The installer checks the download, its signature, and Apple's notarization.
+It installs Aria in Applications and opens it. If Homebrew already manages
+Aria, the installer stops and names the Homebrew command to run instead.
 
-Without Homebrew:
-
-1. Download [Aria.dmg](https://github.com/Farhad-Shabani/aria/releases/latest/download/Aria.dmg).
-2. Open it and drag **Aria** to **Applications**.
-3. Open Aria from Applications. It appears in the menu bar and opens its setup
-   window. **Continue** uses the defaults; **Customize…** lets you choose engines
-   and models.
+Aria appears in the menu bar and opens its setup window. **Continue** uses the
+defaults. **Customize…** lets you choose engines and models.
 
 When setup finishes, Aria asks for your password to add the `aria` command to
 the terminal. Skip it if you only use the menu bar app. **Aria Setup** in
@@ -37,6 +32,24 @@ instead:
 export PATH="/Applications/Aria.app/Contents/Helpers:$PATH"
 ```
 
+### Install with Homebrew
+
+With [Homebrew](https://brew.sh), this installs Aria and links the `aria`
+command:
+
+```sh
+brew install --cask farhad-shabani/tap/aria
+```
+
+If Aria is already in Applications, add `--force` to replace it. Then open Aria
+to finish setup.
+
+### Install from the disk image
+
+1. Download [Aria.dmg](https://github.com/Farhad-Shabani/aria/releases/latest/download/Aria.dmg).
+2. Open it and drag **Aria** to **Applications**.
+3. Open Aria from Applications to finish setup.
+
 Continue to [Mac dictation](./macos.md).
 
 ## Linux
@@ -44,7 +57,7 @@ Continue to [Mac dictation](./macos.md).
 Run:
 
 ```sh
-curl -fsSL https://github.com/Farhad-Shabani/aria/releases/latest/download/install.sh | bash
+curl -fsSL https://ariavoice.dev/install.sh | bash
 ```
 
 The installer checks the download, installs the `aria` command in
@@ -152,16 +165,21 @@ its menu to check now, or set automatic checks and installs in
 **Settings → About**. With Homebrew, run `brew upgrade --cask --greedy aria`,
 because Aria updates itself and a plain `brew upgrade` skips it.
 
-To remove Aria from a Mac, quit it and move it to the Trash, or run
-`brew uninstall --cask aria`. The `aria` command stays behind. Remove it with
-`sudo rm /usr/local/bin/aria`.
-
 On Linux, rerun the install command to update. It keeps your setup answers
-and downloads nothing new; run `aria setup` to change them. To remove Aria:
+and downloads no models. Run `aria setup` to change them.
+
+If you used the installer, remove Aria on a Mac or on Linux with:
 
 ```sh
-curl -fsSL https://github.com/Farhad-Shabani/aria/releases/latest/download/install.sh | bash -s -- --uninstall
+curl -fsSL https://ariavoice.dev/install.sh | bash -s -- --uninstall
 ```
+
+The installer prints the `sudo` command for anything only an administrator can
+remove, such as the `aria` command on a Mac.
+
+Without the installer, quit Aria and move it to the Trash, or run
+`brew uninstall --cask aria`. The `aria` command stays behind. Remove it with
+`sudo rm /usr/local/bin/aria`.
 
 Removing Aria leaves `~/.aria`, models included, in place. To delete saved
 dictations, use the [history controls](./history.md#delete) first.
