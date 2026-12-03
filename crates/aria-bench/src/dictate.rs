@@ -65,19 +65,29 @@ pub fn press(wav: &Path, model: &Arc<Parakeet>, pace: Pace) -> Result<Typed, Dic
     let policy =
         DictationPolicy::new(LONGEST * 2).expect("twice the longest replay is a valid limit");
     let control = ExecutionControl::unattended(StopMode::Manual, policy);
-    pipeline.execute(
+    heard(pipeline.execute(
         settings(),
         PressAudio::Captured,
         &control,
         &DictationEventEmitter::forwarded_by(|_| {}),
         None,
-    )?;
+    ))?;
     let typed = std::mem::take(
         &mut *typed
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()),
     );
     Ok(typed)
+}
+
+/// Whether a press ran to its end. Hearing no speech is one end: its
+/// reference scores as deletions, as the STT bench scores it, rather than
+/// ending the run.
+fn heard<T>(executed: Result<T, DictationError>) -> Result<(), DictateError> {
+    match executed {
+        Ok(_) | Err(DictationError::NoSpeech) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// What a press measures: Parakeet's streamed text, typed as it was heard,
@@ -193,4 +203,15 @@ pub enum DictateError {
     Replay(#[from] CaptureError),
     #[error(transparent)]
     Dictation(#[from] DictationError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_press_that_heard_no_speech_ran_to_its_end() {
+        assert!(heard::<()>(Err(DictationError::NoSpeech)).is_ok());
+        assert!(heard::<()>(Err(DictationError::Cancelled)).is_err());
+    }
 }

@@ -2,14 +2,12 @@
 //! dictation pipeline, with what it typed and when, scored against each
 //! recording's reference text.
 
-use std::fs::File;
-use std::io::{BufWriter, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
 use aria_bench::dictate::{Pace, press};
-use aria_bench::stt::{Corpus, reference_matches, word_errors};
+use aria_bench::stt::{Corpus, RecordWriter, reference_matches, word_errors};
 use aria_stt::parakeet::{Device, Parakeet};
 use clap::Parser;
 use serde_json::json;
@@ -51,10 +49,8 @@ pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
     let device = if cli.gpu { Device::Gpu } else { Device::Cpu };
     let model =
         Arc::new(Parakeet::load(expand(&cli.parakeet)?, device).context("Parakeet did not load")?);
-    let mut out = match &cli.out {
-        Some(path) => Some(BufWriter::new(File::create(expand(path)?)?)),
-        None => None,
-    };
+    // Only once the model loaded, so a retry finds no output left behind.
+    let mut out = output(cli)?;
     let mut totals = Totals::default();
     for (wav, reference) in &recordings {
         let typed =
@@ -85,8 +81,11 @@ pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
         }
         println!("{row}");
         if let Some(out) = &mut out {
-            writeln!(out, "{row}")?;
+            out.write(&row)?;
         }
+    }
+    if let Some(out) = out {
+        out.finish()?;
     }
     if totals.reference_words > 0 {
         let errors = totals.substitutions + totals.deletions + totals.insertions;
@@ -110,6 +109,15 @@ struct Totals {
     insertions: usize,
 }
 
+/// The rows hold reference and typed text, which may be the user's own
+/// speech: the file is new and private, never one that exists.
+fn output(cli: &Cli) -> anyhow::Result<Option<RecordWriter>> {
+    let Some(path) = &cli.out else {
+        return Ok(None);
+    };
+    Ok(Some(RecordWriter::create(expand(path)?)?))
+}
+
 fn recordings(cli: &Cli) -> anyhow::Result<Vec<(PathBuf, Option<String>)>> {
     let mut recordings = Vec::new();
     for manifest in &cli.manifests {
@@ -121,8 +129,9 @@ fn recordings(cli: &Cli) -> anyhow::Result<Vec<(PathBuf, Option<String>)>> {
             )
         }));
     }
+    // A replay takes only an absolute path.
     for wav in &cli.wavs {
-        recordings.push((expand(wav)?, None));
+        recordings.push((std::path::absolute(expand(wav)?)?, None));
     }
     Ok(recordings)
 }
@@ -146,5 +155,45 @@ mod tests {
 
             assert!(recordings(&cli).is_err(), "{contents:?} is refused");
         }
+    }
+
+    #[test]
+    fn a_relative_recording_is_found_from_the_working_directory() {
+        let cli = Cli::parse_from(["dictate", "--wav", "dictation.wav"]);
+
+        let recordings = recordings(&cli).unwrap();
+
+        let expected = std::env::current_dir().unwrap().join("dictation.wav");
+        assert_eq!(recordings, [(expected, None)]);
+    }
+
+    #[test]
+    fn an_existing_output_is_refused_and_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("typed.jsonl");
+        std::fs::write(&path, "kept").unwrap();
+        let cli = Cli::parse_from(["dictate", "--out", path.to_str().unwrap()]);
+
+        assert!(output(&cli).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "kept");
+    }
+
+    #[test]
+    fn a_model_that_fails_to_load_leaves_no_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("typed.jsonl");
+        let missing = directory.path().join("missing");
+        let cli = Cli::parse_from([
+            "dictate",
+            "--wav",
+            "dictation.wav",
+            "--parakeet",
+            missing.to_str().unwrap(),
+            "--out",
+            path.to_str().unwrap(),
+        ]);
+
+        assert!(run(&cli).is_err());
+        assert!(!path.exists());
     }
 }
