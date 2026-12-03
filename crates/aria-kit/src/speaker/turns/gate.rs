@@ -13,6 +13,7 @@ use crate::voice_activity::SpeechMap;
 /// Under [`Admission::Spoken`], a segment with less speech than this, whose
 /// segment before it had less too, is music or noise. Unless its utterance
 /// holds this much: a short word said on its own decode is still speech.
+/// Until its utterance closes, it waits for the utterance to reach this.
 const MIN_SPEECH_SAMPLES: u64 = canonical_samples(Duration::from_millis(200));
 
 /// Which words a session lets out. The tracker reads it to know what to
@@ -166,9 +167,15 @@ impl Gate {
                         break;
                     }
                     let heard_speech = speech.speech(&heard.window);
+                    let utterance = (heard_speech > 0)
+                        .then(|| utterance_speech(speech, &heard.window))
+                        .flatten();
                     let enough = heard_speech.max(self.previous_speech) >= MIN_SPEECH_SAMPLES
-                        || heard_speech > 0
-                            && utterance_speech(speech, &heard.window) >= MIN_SPEECH_SAMPLES;
+                        || utterance.is_some_and(|(held, _)| held >= MIN_SPEECH_SAMPLES);
+                    if !enough && utterance.is_some_and(|(_, open)| open) {
+                        self.held.push_front(heard);
+                        break;
+                    }
                     self.previous_speech = heard_speech;
                     enough
                 }
@@ -254,16 +261,31 @@ impl Gate {
     }
 }
 
-/// The speech in the first utterance `window` overlaps.
-fn utterance_speech(speech: &SpeechMap, window: &Range<u64>) -> u64 {
-    speech
-        .utterance_after(window.start)
+/// The most speech so far in an utterance with speech under `window`, and
+/// whether one of those utterances may still go on. An utterance whose
+/// closing silence alone the window overlaps lent the window none of its
+/// speech.
+fn utterance_speech(speech: &SpeechMap, window: &Range<u64>) -> Option<(u64, bool)> {
+    let mut found: Option<(u64, bool)> = None;
+    let mut at = window.start;
+    while let Some(utterance) = speech
+        .utterance_after(at)
         .filter(|utterance| utterance.start() < window.end)
-        .map(|utterance| {
-            let end = utterance.end().unwrap_or(speech.reached());
-            speech.speech(&(utterance.start()..end))
-        })
-        .unwrap_or(0)
+    {
+        let end = utterance.end();
+        let spoken = utterance.start()..end.unwrap_or(speech.reached());
+        let under = window.start.max(spoken.start)..window.end.min(spoken.end);
+        if speech.speech(&under) > 0 {
+            let held = speech.speech(&spoken);
+            let open = end.is_none() && !speech.is_finished();
+            found = Some(found.map_or((held, open), |(most, any_open)| {
+                (most.max(held), any_open || open)
+            }));
+        }
+        let Some(end) = end else { break };
+        at = end;
+    }
+    found
 }
 
 fn word_admissions(timeline: &Timeline, heard: &Heard, from: u64) -> Option<Vec<bool>> {
@@ -367,6 +389,53 @@ mod tests {
             .collect();
         assert_eq!(released, ["but", "not"]);
         assert!(decision.dropped.is_empty());
+    }
+
+    #[test]
+    fn spoken_admission_judges_a_short_word_by_its_whole_utterance() {
+        let mut speech = SpeechDetector::new(Loud, 0);
+        speech
+            .hear(&audio(&[(0.0, 1.0), (OWN_LEVEL, 0.1), (0.0, 0.3)]))
+            .unwrap();
+        let mut gate = Gate::new(Admission::Spoken, 0);
+        gate.hold(heard_text("so", seconds(1.0, 1.1)));
+
+        // Decided in the pause, before the utterance goes on.
+        let paused = gate.decide(&Timeline::default(), Some(speech.map()));
+        speech
+            .hear(&audio(&[(0.0, 0.2), (OWN_LEVEL, 0.2), (0.0, 1.0)]))
+            .unwrap();
+        let resumed = gate.decide(&Timeline::default(), Some(speech.map()));
+
+        assert!(paused.dropped.is_empty() && resumed.dropped.is_empty());
+        let released: Vec<_> = [paused, resumed]
+            .iter()
+            .flat_map(|decision| &decision.released)
+            .map(|released| released.heard.segment.as_str().to_owned())
+            .collect();
+        assert_eq!(released, ["so"]);
+    }
+
+    #[test]
+    fn spoken_admission_judges_a_short_word_by_the_utterance_its_speech_is_in() {
+        let mut speech = SpeechDetector::new(Loud, 0);
+        speech
+            .hear(&audio(&[
+                (OWN_LEVEL, 0.4),
+                (0.0, 0.75),
+                (OWN_LEVEL, 0.06),
+                (0.0, 1.0),
+            ]))
+            .unwrap();
+        let mut gate = Gate::new(Admission::Spoken, 0);
+        // Over the transient, starting inside the first utterance's closing
+        // silence.
+        gate.hold(heard_text("yes", seconds(1.08, 1.21)));
+
+        let decision = gate.decide(&Timeline::default(), Some(speech.map()));
+
+        assert!(decision.released.is_empty());
+        assert_eq!(decision.dropped.len(), 1);
     }
 
     #[test]
