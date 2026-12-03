@@ -55,6 +55,35 @@ impl Cadence {
     }
 }
 
+/// What a model needs of where its windows open.
+///
+/// Agreement decodes a growing buffer again and again. It picks where each
+/// window it hands [`Recognizer::recognize_with`] begins: where it last cut
+/// the buffer, or a few seconds before that cut.
+///
+/// To choose, decode windows of one recording that open inside a word, and
+/// count those that return no words. A model that returns words for nearly
+/// all of them decodes a window anywhere.
+///
+/// [`Recognizer::recognize_with`]: super::Recognizer::recognize_with
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowOpening {
+    /// The model decodes a window wherever it opens: inside a word, or deep
+    /// in a pause. Whisper is one. Opened on lead-ins instead, it types
+    /// more words twice.
+    Anywhere,
+    /// The model needs a window to open as an utterance does, on a lead-in:
+    /// 100 to 400 ms of quiet, then speech. Handed a window that opens
+    /// inside speech, it returns no words for that speech a third to half
+    /// of the time. A longer quiet costs less, and still more than a
+    /// lead-in. Parakeet is one.
+    ///
+    /// Such a stream opens each window on the lead-in after a pause, where
+    /// the audio before the cut holds one. Where it holds none, the window
+    /// opens as any other stream's does.
+    OnLeadIn,
+}
+
 /// One trim-search frame: 512 samples, about 32 ms of speech.
 const TRIM_FRAME_SAMPLES: usize = 512;
 /// Heard words a decode may lose and still count as a revision rather than
@@ -81,13 +110,21 @@ const RESTORE_ANCHOR_WORDS: usize = 4;
 const RESTORE_MIN_MISSING_WORDS: usize = 3;
 const RESTORE_TIMING_TOLERANCE_SAMPLES: u64 = canonical_samples(Duration::from_millis(240));
 const RESTORE_MARGIN_SAMPLES: u64 = canonical_samples(Duration::from_millis(96));
-/// Audio before a cut, decoded again with the buffer. Alone, a buffer
-/// always opens a new sentence.
+/// The least audio before a cut that is decoded again with the buffer.
+/// Alone, a buffer always opens a new sentence.
 const LOOKBACK_SAMPLES: u64 = canonical_samples(Duration::from_secs(3));
+/// How far before a cut a lookback may open, to open on a lead-in.
+const LOOKBACK_REACH_SAMPLES: u64 = canonical_samples(Duration::from_secs(6));
+/// How much quiet a lead-in holds: 200 ms, inside the range
+/// [`WindowOpening::OnLeadIn`] names.
+const LEAD_IN_SAMPLES: u64 = canonical_samples(Duration::from_millis(200));
 
 /// A cut the decodes still reach back past.
-#[derive(Default)]
 struct Lookback {
+    /// Where its decodes open. Chosen at the cut and kept: later decodes
+    /// move the delivered words' timings, and a start that followed them
+    /// would hand each decode a different window.
+    from: u64,
     /// How the latest decode wrote the last word before the cut.
     sentence_ended_at_cut: Option<bool>,
 }
@@ -102,6 +139,7 @@ struct LookbackWindow {
 /// it confirms, one segment per step.
 pub struct AgreementState {
     cadence: Cadence,
+    opening: WindowOpening,
     /// Where reading starts. No audio before it was ever read, so a
     /// lookback never reaches behind it.
     read_from: u64,
@@ -125,6 +163,17 @@ pub struct AgreementState {
     untimed: bool,
 }
 
+/// How the pause a buffer was cut in stands in the audio the buffer holds.
+#[derive(Clone, Copy)]
+enum BufferPause {
+    /// The buffer opened on sound.
+    None,
+    /// Nothing has broken the pause.
+    Unbroken,
+    /// Sound breaks the pause at this stream position.
+    BrokenAt(u64),
+}
+
 /// What the audio ahead allows the next decode.
 enum Stride {
     /// A decode of the buffer up to here.
@@ -142,6 +191,7 @@ impl AgreementState {
     pub(super) fn new(cadence: Cadence) -> Self {
         Self {
             cadence,
+            opening: WindowOpening::Anywhere,
             read_from: 0,
             buffer_start: 0,
             decoded_end: 0,
@@ -154,6 +204,11 @@ impl AgreementState {
             lookback: None,
             untimed: false,
         }
+    }
+
+    pub(super) fn with_opening(mut self, opening: WindowOpening) -> Self {
+        self.opening = opening;
+        self
     }
 
     /// Whether a skip is allowed: only while nothing was decoded since
@@ -192,20 +247,45 @@ impl AgreementState {
             .iter()
             .filter_map(|word| word.span.as_ref())
             .map(|span| span.start);
-        waiting.chain(pending).fold(self.lookback_from(), u64::min)
+        waiting
+            .chain(pending)
+            .fold(self.lookback_reach(self.buffer_start), u64::min)
     }
 
-    /// Where a lookback starts. The buffer's opening when the engine times
-    /// no words.
-    fn lookback_from(&self) -> u64 {
-        self.lookback_before(self.buffer_start)
-    }
-
-    fn lookback_before(&self, cut: u64) -> u64 {
+    /// The earliest a lookback may open before `cut`. The cut itself when
+    /// the engine times no words.
+    fn lookback_reach(&self, cut: u64) -> u64 {
         if self.untimed {
-            cut
-        } else {
-            cut.saturating_sub(LOOKBACK_SAMPLES).max(self.read_from)
+            return cut;
+        }
+        let reach = match self.opening {
+            WindowOpening::Anywhere => LOOKBACK_SAMPLES,
+            WindowOpening::OnLeadIn => LOOKBACK_REACH_SAMPLES,
+        };
+        cut.saturating_sub(reach).max(self.read_from)
+    }
+
+    /// Where the lookback of a buffer cut at `cut` opens: [`LOOKBACK_SAMPLES`]
+    /// back. A stream that opens on a lead-in reaches further, to the
+    /// lead-in after the last pause in reach, when there is one.
+    ///
+    /// `loudness` is the buffer's, whose speech level judges the audio
+    /// before it too.
+    fn lookback_before(&self, cut: u64, recording: &RecordingReader, loudness: &Loudness) -> u64 {
+        if self.untimed {
+            return cut;
+        }
+        let reach = self.lookback_reach(cut).max(recording.held_from());
+        let least = cut.saturating_sub(LOOKBACK_SAMPLES).max(reach);
+        match self.opening {
+            WindowOpening::Anywhere => least,
+            WindowOpening::OnLeadIn => loudness
+                .last_pause_end(recording.span(reach..least))
+                .map_or(least, |end| {
+                    (reach + end as u64)
+                        .saturating_sub(LEAD_IN_SAMPLES)
+                        .max(reach)
+                }),
         }
     }
 
@@ -362,26 +442,27 @@ impl AgreementState {
         let behind =
             available.saturating_sub(self.decoded_end + self.cadence.stride_samples as u64);
         self.decoded_end = available;
+        let loudness = Loudness::of(recording.span(self.buffer_start..available));
+        let pause = self.opening_pause(&loudness);
         // The decode opens on the lookback until the buffer has delivered
-        // its first words.
-        let decode_from = if self.lookback.is_some() {
-            self.lookback_from()
-        } else {
-            self.buffer_start
-        };
+        // its first words, then on the buffer alone.
+        let decode_from = self
+            .lookback
+            .as_ref()
+            .map(|lookback| lookback.from)
+            .filter(|&from| from < self.buffer_start)
+            .unwrap_or_else(|| self.buffer_from(pause));
         // The width this step handed the model, read before the trim moves
         // the buffer on.
         let decoded = available - decode_from;
 
-        let buffer = recording.span(self.buffer_start..available);
         let (hypothesis, decode_ms) = timed(|| decode(recording.span(decode_from..available)));
         let hypothesis = hypothesis?;
         check_cancelled(cancel)?;
         if hypothesis.words().is_empty() && !hypothesis.as_str().trim().is_empty() {
             self.untimed = true;
         }
-        let loudness = Loudness::of(buffer);
-        let heard = self.read_decode(&hypothesis, decode_from, &loudness);
+        let heard = self.read_decode(&hypothesis, decode_from, pause);
         let heard_count = heard.len();
         let skipped = self.skipped_speech(&loudness, &heard);
         let (confirmed, standing) = self.agreement.agree(heard, skipped);
@@ -392,7 +473,7 @@ impl AgreementState {
         let step = if recording.reached_end() && available == recording.held_to() {
             self.finish_after(confirmed)?
         } else {
-            let tail = self.trim_when_due(&loudness, available, standing);
+            let tail = self.trim_when_due(recording, &loudness, available, standing);
             self.one_at_a_time(confirmed, tail)
                 .map(|segment| ChunkStep {
                     update: Some(TranscriptUpdate::Finalized(segment)),
@@ -416,6 +497,28 @@ impl AgreementState {
         Ok(step)
     }
 
+    fn opening_pause(&self, loudness: &Loudness) -> BufferPause {
+        let Some(level) = self.pause_level else {
+            return BufferPause::None;
+        };
+        match loudness.end_of_pause(level) {
+            Some(offset) => BufferPause::BrokenAt(self.buffer_start + offset as u64),
+            None => BufferPause::Unbroken,
+        }
+    }
+
+    /// Where a decode of the buffer alone opens: at the cut. A stream that
+    /// opens on a lead-in opens on the one before the sound that broke the
+    /// pause the buffer was cut in, however long that pause ran.
+    fn buffer_from(&self, pause: BufferPause) -> u64 {
+        match (self.opening, pause) {
+            (WindowOpening::OnLeadIn, BufferPause::BrokenAt(at)) => {
+                at.saturating_sub(LEAD_IN_SAMPLES).max(self.buffer_start)
+            }
+            _ => self.buffer_start,
+        }
+    }
+
     /// The decode's words at their stream positions, untimed when timings
     /// do not align. A lookback decode keeps only the buffer's own words,
     /// and reads the cut from the one before them. Empty when none can go
@@ -424,16 +527,15 @@ impl AgreementState {
         &mut self,
         hypothesis: &Hypothesis,
         decoded_from: u64,
-        loudness: &Loudness,
+        pause: BufferPause,
     ) -> Vec<Word> {
-        let pause_end = if let Some(level) = self.pause_level {
-            let Some(offset) = loudness.end_of_pause(level) else {
+        let pause_end = match pause {
+            BufferPause::None => None,
+            BufferPause::Unbroken => {
                 tracing::debug!("buffer holds only the pause; decode ignored");
                 return Vec::new();
-            };
-            Some(self.buffer_start + offset as u64)
-        } else {
-            None
+            }
+            BufferPause::BrokenAt(at) => Some(at),
         };
         let mut words = self.words_of(hypothesis, decoded_from);
         if let Some(lookback) = &mut self.lookback
@@ -548,6 +650,7 @@ impl AgreementState {
     /// Returns the tail a cap cut delivers unconfirmed.
     fn trim_when_due(
         &mut self,
+        recording: &RecordingReader,
         loudness: &Loudness,
         available: u64,
         standing: Standing,
@@ -565,13 +668,12 @@ impl AgreementState {
         };
         if let Some(pause) = pause {
             let cut = self.buffer_start + pause.at as u64;
-            let agreement = self
-                .agreement
-                .next_buffer_past_pause(cut, self.lookback_before(cut));
-            return self.trim(cut, agreement, None, Some(pause.level));
+            let lookback = self.lookback_before(cut, recording, loudness);
+            let agreement = self.agreement.next_buffer_past_pause(cut, lookback);
+            return self.trim(cut, lookback, agreement, None, Some(pause.level));
         }
         if available - self.buffer_start >= self.cadence.max_buffer_samples as u64 {
-            return self.cap_cut(loudness, available);
+            return self.cap_cut(recording, loudness, available);
         }
         None
     }
@@ -612,7 +714,12 @@ impl AgreementState {
     /// lands at the end: an earlier one would re-decode words just typed.
     /// Skipped speech too near the opening to cut before is ignored, or the
     /// words heard after it would be lost.
-    fn cap_cut(&mut self, loudness: &Loudness, available: u64) -> Option<TranscriptSegment> {
+    fn cap_cut(
+        &mut self,
+        recording: &RecordingReader,
+        loudness: &Loudness,
+        available: u64,
+    ) -> Option<TranscriptSegment> {
         let skipped = self
             .skipped_speech(loudness, &self.agreement.candidate)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer_start);
@@ -632,8 +739,9 @@ impl AgreementState {
             .pause_level
             .filter(|&level| loudness.end_of_pause(level).is_none())
             .map(|level| level.max(loudness.loudest));
-        let agreement = self.agreement.next_buffer(cut, self.lookback_before(cut));
-        self.trim(cut, agreement, tail, pause_level)
+        let lookback = self.lookback_before(cut, recording, loudness);
+        let agreement = self.agreement.next_buffer(cut, lookback);
+        self.trim(cut, lookback, agreement, tail, pause_level)
     }
 
     /// Where speech the model skipped begins, past what was delivered: the
@@ -658,13 +766,17 @@ impl AgreementState {
     fn trim(
         &mut self,
         cut: u64,
+        lookback: u64,
         agreement: Agreement,
         tail: Option<TranscriptSegment>,
         pause_level: Option<f32>,
     ) -> Option<TranscriptSegment> {
         self.buffer_start = cut;
         self.pause_level = pause_level;
-        self.lookback = Some(Lookback::default());
+        self.lookback = Some(Lookback {
+            from: lookback,
+            sentence_ended_at_cut: None,
+        });
         self.agreement = agreement;
         tail
     }

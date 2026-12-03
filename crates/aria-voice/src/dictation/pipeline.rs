@@ -1838,6 +1838,7 @@ mod tests {
     use crate::speaker::testing::{OWN, Voice, diarizer, tracker};
     use crate::stt::{
         Cadence, ChunkStream, Emitted, Hypothesis, Language, Stream, Streaming, Transcription,
+        WindowOpening,
     };
     use aria_kit::audio::{Inputs, PushedFeed, Source};
     use aria_kit::audio::{
@@ -3034,7 +3035,10 @@ mod tests {
     fn a_lexicon_keeps_streaming_delivery_history_and_result_in_agreement() {
         for (stream, expected_text, expected_log) in [
             (
-                Stream::Agreement(Cadence::from_millis(100, 20_000)),
+                Stream::Agreement {
+                    cadence: Cadence::from_millis(100, 20_000),
+                    opening: WindowOpening::Anywhere,
+                },
                 "run db2",
                 &[
                     "prepare:Insert",
@@ -3139,7 +3143,10 @@ mod tests {
                             if native {
                                 Stream::Native
                             } else {
-                                Stream::Agreement(Cadence::from_millis(100, 20_000))
+                                Stream::Agreement {
+                                    cadence: Cadence::from_millis(100, 20_000),
+                                    opening: WindowOpening::Anywhere,
+                                }
                             },
                             Answering("please open aria dash stt now"),
                         ),
@@ -3729,7 +3736,10 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::stream(
-                    Stream::Agreement(Cadence::from_millis(100, 20_000)),
+                    Stream::Agreement {
+                        cadence: Cadence::from_millis(100, 20_000),
+                        opening: WindowOpening::Anywhere,
+                    },
                     Answering(heard),
                 ),
                 (log.history(), log.cursor()),

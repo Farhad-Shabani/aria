@@ -173,6 +173,34 @@ fn a_buffer_after_a_cut_hears_its_lookback_and_reads_the_boundary() {
 }
 
 #[test]
+fn a_stream_that_opens_on_a_lead_in_opens_its_lookback_after_the_last_pause() {
+    // "two" runs four seconds, so three seconds before the cut that
+    // follows it fall inside the word.
+    const SPOKEN: [Spoken; 3] = [
+        ("one", 8_000, 0.2, 0.6),
+        ("two", 7_000, 1.0, 5.0),
+        ("three", 6_000, 5.8, 6.2),
+    ];
+    let cadence = Cadence::from_millis(500, 20_000);
+    let audio = spoken_audio(&SPOKEN, 7.5);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let run = run(
+        AgreementState::new(cadence).with_opening(WindowOpening::OnLeadIn),
+        &mut recording,
+        Some(&pace),
+        |window| whole_hypothesis(&SPOKEN, window),
+        |_| {},
+    );
+
+    // The decode at 6.0 s cuts in the pause behind "two". "two" begins in
+    // frame 31, after the pause behind "one", and the next two decodes
+    // open on the lead-in to it.
+    let lead_in = 31 * TRIM_FRAME_SAMPLES - LEAD_IN_SAMPLES as usize;
+    assert_eq!(run.windows[12..14], [104_000 - lead_in, 112_000 - lead_in]);
+    assert_eq!(run.segments, ["one", "two", "three"]);
+}
+
+#[test]
 fn a_buffer_word_the_lookback_decode_times_across_the_cut_goes_out() {
     // Engines time the first word after a pause early. The decode
     // that hears "one" again opens "two" where "one" ends, before
@@ -885,6 +913,55 @@ fn transcript_by_peak(batches: Vec<Vec<i16>>, word: impl Fn(f32) -> &'static str
         |_| {},
     );
     run.transcript().to_owned()
+}
+
+/// The windows decoded of speech, two seconds of pause, then speech again.
+fn windows_across_a_long_pause(opening: WindowOpening) -> Vec<usize> {
+    let mut batches = vec![loud_batch(); 3];
+    batches.extend(vec![quiet_batch(); 20]);
+    batches.extend(vec![loud_batch(); 3]);
+    let (mut recording, pace) = paced(batches);
+    let run = run(
+        AgreementState::new(cadence(20_000)).with_opening(opening),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let loud = window.iter().any(|sample| sample.abs() > 0.01);
+            Hypothesis::new(if loud { "one" } else { "" })
+        },
+        |_| {},
+    );
+    run.windows
+}
+
+#[test]
+fn a_stream_that_opens_on_a_lead_in_decodes_a_buffer_from_just_before_its_speech() {
+    let windows = windows_across_a_long_pause(WindowOpening::OnLeadIn);
+
+    // The speech breaks the pause in the frame that holds its first
+    // sample. Every decode from then on opens the lead-in before that
+    // frame, however long the pause ran.
+    let breaks = 23 * STRIDE / TRIM_FRAME_SAMPLES * TRIM_FRAME_SAMPLES;
+    let lead_in = breaks - LEAD_IN_SAMPLES as usize;
+    assert_eq!(
+        windows[23..],
+        [
+            24 * STRIDE - lead_in,
+            25 * STRIDE - lead_in,
+            26 * STRIDE - lead_in
+        ]
+    );
+}
+
+#[test]
+fn a_stream_that_opens_anywhere_decodes_a_buffer_from_inside_its_pause() {
+    let windows = windows_across_a_long_pause(WindowOpening::Anywhere);
+
+    // The cut fell in the pause as it stood when it was found, more than a
+    // second before the speech.
+    let opens = 24 * STRIDE - windows[23];
+    let second = CANONICAL_SAMPLE_RATE as usize;
+    assert!(opens + second < 23 * STRIDE, "{opens}");
 }
 
 #[test]

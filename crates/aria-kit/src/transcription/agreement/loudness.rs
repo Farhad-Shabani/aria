@@ -18,6 +18,9 @@ const PAUSE_BREAK_FRAMES: usize = 3;
 /// No frame this quiet is speech, however quiet the pause it follows:
 /// -60 dBFS, under any distant voice and over a muted stream's dither.
 const QUIETEST_SPEECH: f32 = 1e-6;
+/// Frames without speech in a row that make a pause a decode may open
+/// after: about 160 ms, longer than a stop closure inside a word.
+const OPENING_PAUSE_FRAMES: usize = 5;
 
 fn room_noise(squares: &[f32]) -> f32 {
     if squares.is_empty() {
@@ -127,6 +130,35 @@ impl Loudness {
             } else {
                 run = 0;
             }
+        }
+        None
+    }
+
+    /// Where the last pause in `audio` gives way to speech, as a sample
+    /// offset into it. `audio` lies beside the buffer, in the same room, so
+    /// the buffer's speech level judges it. A pause still running where
+    /// `audio` ends has no speech after it and does not count.
+    pub(super) fn last_pause_end(&self, audio: &[f32]) -> Option<usize> {
+        let speech: Vec<bool> = audio
+            .chunks_exact(TRIM_FRAME_SAMPLES)
+            .map(|frame| {
+                let square =
+                    frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32;
+                square > self.speech
+            })
+            .collect();
+        let mut end = speech.len();
+        while let Some(sound) = speech[..end].iter().rposition(|&speech| speech) {
+            let quiet = speech[..sound]
+                .iter()
+                .rev()
+                .take_while(|&&speech| !speech)
+                .count();
+            let pause = sound - quiet;
+            if quiet >= OPENING_PAUSE_FRAMES {
+                return Some(sound * TRIM_FRAME_SAMPLES);
+            }
+            end = pause;
         }
         None
     }

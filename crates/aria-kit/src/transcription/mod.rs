@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use crate::audio::{CANONICAL_SAMPLE_RATE, CaptureError, RecordingReader};
 use crate::backend::{BackendError, ModelDownload, ModelError};
 use crate::cancel::CancelToken;
-pub use agreement::Cadence;
+pub use agreement::{Cadence, WindowOpening};
 pub use session::Session;
 
 /// The embedder-facing surface, re-exported by `aria-stt` so a consumer
@@ -134,7 +134,16 @@ pub struct Emitted {
 /// decodes agree on its words, or natively, one chunk at a time.
 #[derive(Clone, Copy)]
 pub enum Stream {
-    Agreement(Cadence),
+    /// Decodes a growing buffer again and again, and sends out the words
+    /// two decodes in a row agree on. For a model that decodes one bounded
+    /// window at a time.
+    Agreement {
+        /// How often it decodes, and how far the buffer may grow.
+        cadence: Cadence,
+        /// What the model needs of where a window opens.
+        opening: WindowOpening,
+    },
+    /// The engine's own stream, from [`Recognizer::open_stream`].
     Native,
 }
 
@@ -581,8 +590,8 @@ impl sealed::Sealed for Streaming {
         cancel: &CancelToken,
     ) -> Result<Strategy, TranscriptionError> {
         match config {
-            Stream::Agreement(cadence) => Ok(Strategy::Agreement(Box::new(
-                agreement::AgreementState::new(cadence),
+            Stream::Agreement { cadence, opening } => Ok(Strategy::Agreement(Box::new(
+                agreement::AgreementState::new(cadence).with_opening(opening),
             ))),
             Stream::Native => match recognizer.open_stream(language, cancel)? {
                 Some(stream) => Ok(Strategy::Native(Box::new(native::NativeState::new(stream)))),
@@ -605,10 +614,12 @@ impl<T> Transcription<T, Whole> {
 
 impl<T> Transcription<T, Streaming> {
     /// The escape hatch: agreement over an engine that has not verified a
-    /// cadence, for experiments. A supported streaming path goes through
+    /// cadence, for experiments. It takes the engine to decode a window
+    /// wherever it opens. A supported streaming path goes through
     /// [`Transcription::streaming`].
     pub fn agreement(cadence: Cadence, recognizer: T) -> Self {
-        Self::stream(Stream::Agreement(cadence), recognizer)
+        let opening = WindowOpening::Anywhere;
+        Self::stream(Stream::Agreement { cadence, opening }, recognizer)
     }
 
     /// Streams the way `stream` says, over any recognizer. A wrapper around

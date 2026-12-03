@@ -41,8 +41,8 @@ use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
     Cadence, Engine, Hypothesis, Language, Recognizer, SILENCE_FLOOR, Stream, StreamingEngine,
-    TimedWord, TranscriptionError, check_cancelled, english_only, validate_model_file,
-    word_timings,
+    TimedWord, TranscriptionError, WindowOpening, check_cancelled, english_only,
+    validate_model_file, word_timings,
 };
 
 /// Names this engine under `stt.backend` and in its own errors.
@@ -145,7 +145,10 @@ impl Engine for Whisper {
 }
 
 impl StreamingEngine for Whisper {
-    const STREAM: Stream = Stream::Agreement(CADENCE);
+    const STREAM: Stream = Stream::Agreement {
+        cadence: CADENCE,
+        opening: WindowOpening::Anywhere,
+    };
 }
 
 impl Recognizer for Whisper {

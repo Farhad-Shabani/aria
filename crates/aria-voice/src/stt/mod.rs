@@ -17,7 +17,7 @@ pub use aria_kit::backend::ModelError;
 pub use aria_kit::transcription::{
     Cadence, ChunkStream, Emitted, Engine, Hypothesis, Language, LanguageCode, LanguageCodeError,
     Mode, Operation, Recognizer, Stream, Streaming, StreamingEngine, Transcript, TranscriptSegment,
-    TranscriptUpdate, Transcription, TranscriptionError, Whole,
+    TranscriptUpdate, Transcription, TranscriptionError, Whole, WindowOpening,
 };
 
 impl TryFrom<SttConfig> for EngineConfig {

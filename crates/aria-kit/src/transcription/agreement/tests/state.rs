@@ -240,17 +240,79 @@ fn a_pending_segment_keeps_its_audio_from_being_released() {
     assert_eq!(state.retained_from(), 10 * STRIDE as u64);
 }
 
+/// A finished recording of `samples` of speech, silent over `pauses`, with
+/// the loudness of all of it.
+fn heard_with_pauses(
+    samples: u64,
+    pauses: impl IntoIterator<Item = std::ops::Range<u64>>,
+) -> (RecordingReader, Loudness) {
+    let mut audio = vec![8_192_i16; samples as usize];
+    for pause in pauses {
+        audio[pause.start as usize..pause.end as usize].fill(0);
+    }
+    let mut recording = recorded(&audio);
+    recording.fill().expect("the recording is whole");
+    let loudness = Loudness::of(recording.samples());
+    (recording, loudness)
+}
+
+#[test]
+fn a_lookback_opens_on_the_lead_in_after_the_last_pause_only_when_the_stream_asks() {
+    let frame = TRIM_FRAME_SAMPLES as u64;
+    let reach = 10 * frame;
+    let cut = reach + LOOKBACK_REACH_SAMPLES;
+    // Two pauses in reach, and one nearer the cut than a lookback's least
+    // length.
+    let pauses = [
+        reach + 10 * frame..reach + 20 * frame,
+        reach + 40 * frame..reach + 50 * frame,
+        cut - 40 * frame..cut - 30 * frame,
+    ];
+    let (recording, loudness) = heard_with_pauses(cut + LOOKBACK_SAMPLES, pauses);
+    let opens = |opening| {
+        AgreementState::new(cadence(20_000))
+            .with_opening(opening)
+            .lookback_before(cut, &recording, &loudness)
+    };
+
+    assert_eq!(
+        opens(WindowOpening::OnLeadIn),
+        reach + 50 * frame - LEAD_IN_SAMPLES
+    );
+    assert_eq!(opens(WindowOpening::Anywhere), cut - LOOKBACK_SAMPLES);
+}
+
+#[test]
+fn a_lookback_with_no_pause_in_reach_opens_its_least_length_back() {
+    let state = AgreementState::new(cadence(20_000)).with_opening(WindowOpening::OnLeadIn);
+    let frame = TRIM_FRAME_SAMPLES as u64;
+    let cut = 3 * LOOKBACK_SAMPLES;
+    // The one pause is nearer the cut than a lookback's least length.
+    let pause = cut - 40 * frame..cut - 30 * frame;
+    let (recording, loudness) = heard_with_pauses(cut + LOOKBACK_SAMPLES, Some(pause));
+
+    assert_eq!(
+        state.lookback_before(cut, &recording, &loudness),
+        cut - LOOKBACK_SAMPLES
+    );
+}
+
 #[test]
 fn a_lookback_never_reaches_into_skipped_audio() {
-    let mut state = AgreementState::new(cadence(5_000));
-    let start = 5 * LOOKBACK_SAMPLES;
+    let mut state = AgreementState::new(cadence(5_000)).with_opening(WindowOpening::OnLeadIn);
+    let start = 2 * LOOKBACK_SAMPLES;
+    // A pause ends just before the skip, in audio no decode may read.
+    let pause = start - 4 * STRIDE as u64..start - STRIDE as u64;
+    let (recording, loudness) = heard_with_pauses(5 * LOOKBACK_SAMPLES, Some(pause));
     state.skip_before(start);
 
     assert_eq!(state.retained_from(), start);
-    assert_eq!(state.lookback_before(start + LOOKBACK_SAMPLES / 2), start);
+    let near = start + LOOKBACK_SAMPLES / 2;
+    assert_eq!(state.lookback_before(near, &recording, &loudness), start);
+    let far = start + LOOKBACK_SAMPLES + LOOKBACK_SAMPLES / 2;
     assert_eq!(
-        state.lookback_before(start + 2 * LOOKBACK_SAMPLES),
-        start + LOOKBACK_SAMPLES
+        state.lookback_before(far, &recording, &loudness),
+        far - LOOKBACK_SAMPLES
     );
 }
 
@@ -263,7 +325,7 @@ fn an_untimed_cap_tail_keeps_the_decode_window_after_trim() {
     let confirmed = state.commit(TranscriptSegment::spanned(&["owner".into()], None));
     let tail = state.commit(TranscriptSegment::spanned(&["guest".into()], None));
     let agreement = state.agreement.next_buffer(0, u64::MAX);
-    let tail = state.trim(state.decoded_end, agreement, tail, None);
+    let tail = state.trim(state.decoded_end, state.decoded_end, agreement, tail, None);
     let first = state.one_at_a_time(confirmed, tail).unwrap();
     assert_eq!(first.span(), None);
     assert_eq!(
