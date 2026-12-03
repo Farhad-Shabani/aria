@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
-use aria_bench::dictate::{Pace, press};
+use aria_bench::dictate::{DecodeTally, Pace, press};
 use aria_bench::stt::{Corpus, RecordWriter, reference_matches, word_errors};
 use aria_stt::parakeet::{Device, Parakeet};
 use clap::Parser;
@@ -53,8 +53,9 @@ pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
     let mut out = output(cli)?;
     let mut totals = Totals::default();
     for (wav, reference) in &recordings {
-        let typed =
+        let pressed =
             press(wav, &model, cli.pace).with_context(|| format!("pressing {}", wav.display()))?;
+        let (typed, decodes) = (pressed.typed, pressed.decodes);
         let text: String = typed.iter().map(|(_, text)| text.as_str()).collect();
         let scored = reference.as_deref().map(|reference| {
             let errors = word_errors(reference, &text);
@@ -71,7 +72,13 @@ pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
             "deletions": scored.map(|(errors, _)| errors.deletions),
             "insertions": scored.map(|(errors, _)| errors.insertions),
             "last_word_kept": scored.and_then(|(_, kept)| kept),
+            "decodes": decodes.count,
+            "empty_decodes": decodes.empty,
+            "decoded_seconds": decodes.audio.as_secs_f64(),
         });
+        totals.decodes.count += decodes.count;
+        totals.decodes.empty += decodes.empty;
+        totals.decodes.audio += decodes.audio;
         if let Some((errors, _)) = scored {
             totals.reference_words +=
                 aria_bench::stt::words(reference.as_deref().unwrap_or("")).len();
@@ -87,6 +94,13 @@ pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
     if let Some(out) = out {
         out.finish()?;
     }
+    eprintln!(
+        "decodes {}, empty {} ({:.1}%), mean window {:.2} s",
+        totals.decodes.count,
+        totals.decodes.empty,
+        100.0 * totals.decodes.empty as f64 / totals.decodes.count.max(1) as f64,
+        totals.decodes.audio.as_secs_f64() / totals.decodes.count.max(1) as f64
+    );
     if totals.reference_words > 0 {
         let errors = totals.substitutions + totals.deletions + totals.insertions;
         eprintln!(
@@ -107,6 +121,7 @@ struct Totals {
     substitutions: usize,
     deletions: usize,
     insertions: usize,
+    decodes: DecodeTally,
 }
 
 /// The rows hold reference and typed text, which may be the user's own
