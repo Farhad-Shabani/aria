@@ -9,7 +9,11 @@ mod session;
 mod spacing;
 
 #[cfg(test)]
-mod horizon_tests;
+mod tests {
+    use super::*;
+
+    mod horizon;
+}
 
 pub use heard::{Heard, HeardUpdate, next_heard, next_heard_update, next_heard_update_within};
 pub use layer::{
