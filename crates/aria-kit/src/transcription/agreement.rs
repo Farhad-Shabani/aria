@@ -308,6 +308,11 @@ impl AgreementState {
             if let Some(step) = step {
                 return Ok(Some(Pulled::Update(step)));
             }
+            // Only the caller can tell whether the speech went on, so
+            // reading on here would hold every later word on a stale end.
+            if held_from.is_some_and(|at| self.decoded_end > at) {
+                return Ok(Some(Pulled::AtHorizon));
+            }
         }
     }
 

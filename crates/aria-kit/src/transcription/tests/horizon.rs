@@ -70,6 +70,10 @@ impl Recognizer for Levels {
 }
 
 fn speech_noise_speech() -> RecordingReader {
+    RecordingReader::from_samples(&speech_noise_speech_audio())
+}
+
+fn speech_noise_speech_audio() -> Vec<f32> {
     let mut samples = vec![0.0; 1_600];
     samples.extend([0.5; 4_800]);
     samples.extend([0.0; 1_600]);
@@ -77,7 +81,7 @@ fn speech_noise_speech() -> RecordingReader {
     samples.extend([0.0; 1_600]);
     samples.extend([0.6; 4_800]);
     samples.extend([0.0; 8_000]);
-    RecordingReader::from_samples(&samples)
+    samples
 }
 
 /// Where the first word's speech, and the silence after it, end.
@@ -346,6 +350,31 @@ fn words_held_past_a_possible_end_go_out_once_the_speech_goes_on() {
 }
 
 #[test]
+fn a_pull_that_may_end_hands_back_before_reading_into_the_next_speech() {
+    let recognizer = Arc::new(Levels::default());
+    let transcription = streamed(Arc::clone(&recognizer));
+    // Paced as capture is, so no decode catches up past the end at once.
+    let (_directory, mut recording) = replayed_in_lockstep(speech_noise_speech_audio());
+    let mut operation = transcription.start(&Language::Automatic).unwrap();
+
+    let pulled = pulled_within(
+        &mut operation,
+        &mut recording,
+        false,
+        Horizon::MayEndAt(FIRST_ENDS),
+    );
+
+    assert_eq!(pulled, ["one", "|"]);
+    let heard_next_speech = recognizer
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|window| window.iter().any(|&sample| is_level(sample, 0.6)));
+    assert!(!heard_next_speech, "decoded on past a possible end");
+}
+
+#[test]
 fn a_pull_ending_at_a_horizon_clears_the_preview_after_its_words() {
     let transcription = streamed(Levels::default());
     let mut recording = speech_noise_speech();
@@ -378,7 +407,8 @@ fn a_skip_counts_as_read() {
 fn a_pull_before_a_horizon_reads_no_audio_past_it() {
     let recognizer = Arc::new(Levels::default());
     let transcription = streamed(Arc::clone(&recognizer));
-    let mut recording = speech_noise_speech();
+    // Paced as capture is, so no decode catches up past the end at once.
+    let (_directory, mut recording) = replayed_in_lockstep(speech_noise_speech_audio());
     let mut operation = transcription.start(&Language::Automatic).unwrap();
 
     let pulled = pulled_within(
