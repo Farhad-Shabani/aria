@@ -11,7 +11,8 @@ use crate::transcription::Heard;
 use crate::voice_activity::SpeechMap;
 
 /// Under [`Admission::Spoken`], a segment with less speech than this, whose
-/// segment before it had less too, is music or noise.
+/// segment before it had less too, is music or noise. Unless its utterance
+/// holds this much: a short word said on its own decode is still speech.
 const MIN_SPEECH_SAMPLES: u64 = canonical_samples(Duration::from_millis(200));
 
 /// Which words a session lets out. The tracker reads it to know what to
@@ -165,7 +166,9 @@ impl Gate {
                         break;
                     }
                     let heard_speech = speech.speech(&heard.window);
-                    let enough = heard_speech.max(self.previous_speech) >= MIN_SPEECH_SAMPLES;
+                    let enough = heard_speech.max(self.previous_speech) >= MIN_SPEECH_SAMPLES
+                        || heard_speech > 0
+                            && utterance_speech(speech, &heard.window) >= MIN_SPEECH_SAMPLES;
                     self.previous_speech = heard_speech;
                     enough
                 }
@@ -251,6 +254,18 @@ impl Gate {
     }
 }
 
+/// The speech in the first utterance `window` overlaps.
+fn utterance_speech(speech: &SpeechMap, window: &Range<u64>) -> u64 {
+    speech
+        .utterance_after(window.start)
+        .filter(|utterance| utterance.start() < window.end)
+        .map(|utterance| {
+            let end = utterance.end().unwrap_or(speech.reached());
+            speech.speech(&(utterance.start()..end))
+        })
+        .unwrap_or(0)
+}
+
 fn word_admissions(timeline: &Timeline, heard: &Heard, from: u64) -> Option<Vec<bool>> {
     let source = heard.segment.source_window();
     match heard.segment.word_spans() {
@@ -330,6 +345,28 @@ mod tests {
         );
         assert_eq!(texts(decision.dropped.iter().collect()), ["noise"]);
         assert!(gate.undecided_from().is_some());
+    }
+
+    #[test]
+    fn spoken_admission_keeps_short_words_said_inside_an_utterance() {
+        let mut speech = SpeechDetector::new(Loud, 0);
+        speech
+            .hear(&audio(&[(OWN_LEVEL, 2.0), (0.0, 1.0)]))
+            .unwrap();
+        let mut gate = Gate::new(Admission::Spoken, 0);
+        // Words confirmed one decode apart, each shorter than the minimum.
+        gate.hold(heard_text("but", seconds(1.0, 1.1)));
+        gate.hold(heard_text("not", seconds(1.1, 1.2)));
+
+        let decision = gate.decide(&Timeline::default(), Some(speech.map()));
+
+        let released: Vec<_> = decision
+            .released
+            .iter()
+            .map(|released| released.heard.segment.as_str())
+            .collect();
+        assert_eq!(released, ["but", "not"]);
+        assert!(decision.dropped.is_empty());
     }
 
     #[test]
