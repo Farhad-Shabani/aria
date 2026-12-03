@@ -668,17 +668,23 @@ impl RecordingReader {
     }
 
     /// Waits up to `timeout` for capture to end, reading nothing. Returns
-    /// whether it ended.
+    /// whether it ended. A lockstep writer counts this reader as caught up
+    /// meanwhile, or capture would never end.
     #[cfg(not(target_family = "wasm"))]
     #[must_use]
     pub fn wait_for_end(&self, timeout: Duration) -> bool {
-        let state = self.recording.lock();
-        let (state, _timed_out) = self
-            .recording
-            .changed
-            .wait_timeout_while(state, timeout, |state| state.ended.is_none())
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.ended.is_some()
+        self.wait_elsewhere(
+            || false,
+            || {
+                let state = self.recording.lock();
+                let (state, _timed_out) = self
+                    .recording
+                    .changed
+                    .wait_timeout_while(state, timeout, |state| state.ended.is_none())
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.ended.is_some()
+            },
+        )
     }
 
     /// Waits up to `timeout` for audio this reader has not taken, for

@@ -330,6 +330,13 @@ mod tests {
     }
 
     #[test]
+    fn a_lockstep_replay_ends_while_its_reader_waits_for_the_end() {
+        let (_directory, recording) = started(ReplayPace::Lockstep, StopSignal::never());
+
+        assert!(recording.wait_for_end(Duration::from_secs(5)));
+    }
+
+    #[test]
     fn a_lockstep_replay_writes_the_same_chunks_however_slow_its_readers_are() {
         let trace = |seed: u64| {
             let (_directory, mut recording) = started(ReplayPace::Lockstep, StopSignal::never());
