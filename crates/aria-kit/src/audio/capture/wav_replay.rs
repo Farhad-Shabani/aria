@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::StopSignal;
 use crate::audio::limit::{LimitedWriter, maximum_samples};
-use crate::audio::recording;
+use crate::audio::recording::{self, Halt};
 use crate::audio::wav::{
     WavFileReader, check_declared_length, collect_samples, open_canonical_wav,
 };
@@ -26,14 +26,22 @@ type Result<T> = std::result::Result<T, WavReplayError>;
 /// Short enough that a reader is never far behind the fixture's clock.
 const PACED_CHUNK: Duration = Duration::from_millis(100);
 const CHUNK_SAMPLES: usize = canonical_samples(PACED_CHUNK) as usize;
+/// Longer than any reader spends on one chunk, a slow decode included. When
+/// no reader of a lockstep replay moves for this long, one of them is stuck.
+const STALL: Duration = Duration::from_secs(120);
 
 /// How a WAV replay delivers its samples. `Immediate` writes the whole file
 /// before `start` returns. `Realtime` writes it at recorded speed, so
-/// transcription overlaps capture as on a real press.
+/// transcription overlaps capture as on a real press. `Lockstep` writes it
+/// in the same chunks as `Realtime`, but writes each chunk only after every
+/// reader has finished with the one before. Readers then see the same audio
+/// at the same points however fast the machine runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReplayPace {
     Immediate,
     Realtime,
+    Lockstep,
 }
 
 #[derive(Debug)]
@@ -59,9 +67,9 @@ impl WavReplayCapture {
 }
 
 impl AudioCapture for WavReplayCapture {
-    /// Replays the WAV into a new recording. A `Realtime` replay ends early
-    /// when `stop` fires. `mode` is ignored: replay runs no voice-activity
-    /// detection.
+    /// Replays the WAV into a new recording. A `Realtime` or `Lockstep`
+    /// replay ends early when `stop` fires. `mode` is ignored: replay runs
+    /// no voice-activity detection.
     fn start(
         &self,
         _mode: RecordingMode,
@@ -73,22 +81,9 @@ impl AudioCapture for WavReplayCapture {
         };
         let mut recording = match self.pace {
             ReplayPace::Immediate => RecordingReader::from_pcm16(&self.samples),
-            ReplayPace::Realtime => {
-                let (recording, writer) = recording::ends();
-                let limited = LimitedWriter::new(self.maximum_duration, &writer)?;
-                let samples = Arc::clone(&self.samples);
-                writer.begin(RecordingSource::Prerecorded);
-                thread::Builder::new()
-                    .name("aria-wav-replay".to_owned())
-                    .spawn(move || {
-                        let result = replay_paced(limited, &samples, &stop);
-                        // Drop `stop` before closing the writer, so state it
-                        // owns is released before a reader sees capture end.
-                        drop(stop);
-                        writer.close(result);
-                    })
-                    .map_err(WavReplayError::SpawnReplay)?;
-                recording
+            ReplayPace::Realtime => self.spawn(recording::ends(), stop, replay_paced)?,
+            ReplayPace::Lockstep => {
+                self.spawn(recording::ends_in_lockstep(), stop, replay_in_lockstep)?
             }
         };
         recording.wait_for_capture()?;
@@ -97,6 +92,30 @@ impl AudioCapture for WavReplayCapture {
 }
 
 impl WavReplayCapture {
+    /// Writes the samples into `ends` from a thread of its own, at the pace
+    /// `replay` keeps.
+    fn spawn(
+        &self,
+        (recording, writer): (RecordingReader, recording::RecordingWriter),
+        stop: StopSignal,
+        replay: fn(LimitedWriter, &[i16], &StopSignal) -> std::result::Result<(), CaptureError>,
+    ) -> std::result::Result<RecordingReader, CaptureError> {
+        let limited = LimitedWriter::new(self.maximum_duration, &writer)?;
+        let samples = Arc::clone(&self.samples);
+        writer.begin(RecordingSource::Prerecorded);
+        thread::Builder::new()
+            .name("aria-wav-replay".to_owned())
+            .spawn(move || {
+                let result = replay(limited, &samples, &stop);
+                // Drop `stop` before closing the writer, so state it
+                // owns is released before a reader sees capture end.
+                drop(stop);
+                writer.close(result);
+            })
+            .map_err(WavReplayError::SpawnReplay)?;
+        Ok(recording)
+    }
+
     /// Runs the checks `new` runs on a fixture, without reading its samples.
     /// Returns the validated path.
     pub fn check(
@@ -133,6 +152,26 @@ fn replay_paced(
     Ok(limited.finish()?)
 }
 
+/// Writes the samples to `limited` in the chunks `replay_paced` writes, each
+/// once every reader has caught up, until they run out or `stop` fires.
+/// When the samples run out, capture ends only after every reader has
+/// finished with the last chunk, as when a person stops after speaking.
+fn replay_in_lockstep(
+    mut limited: LimitedWriter,
+    samples: &[i16],
+    stop: &StopSignal,
+) -> std::result::Result<(), CaptureError> {
+    let stopped = || stop.should_stop();
+    for batch in samples.chunks(CHUNK_SAMPLES).chain([&[][..]]) {
+        match limited.push_when_caught_up(batch, &stopped, STALL)? {
+            Ok(()) => {}
+            Err(Halt::Stopped) => break,
+            Err(Halt::Stalled(after)) => return Err(WavReplayError::Stalled(after).into()),
+        }
+    }
+    Ok(limited.finish()?)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WavReplayError {
     #[error("the capture WAV file cannot be used")]
@@ -140,6 +179,9 @@ pub enum WavReplayError {
 
     #[error("failed to start the paced replay thread")]
     SpawnReplay(#[source] std::io::Error),
+
+    #[error("no reader of the lockstep replay moved for {0:?}")]
+    Stalled(Duration),
 }
 
 /// Rejects fixtures another user could have planted or tampered with — the
@@ -213,19 +255,24 @@ mod tests {
         assert_eq!(finished.try_iter().count(), 0);
     }
 
-    #[test]
-    fn replays_the_fixture_as_recorded_audio() {
+    fn started(pace: ReplayPace, stop: StopSignal) -> (tempfile::TempDir, RecordingReader) {
         let directory = tempfile::tempdir().expect("tempdir must be creatable");
         let fixture = canonical_fixture(directory.path());
         let capture =
-            WavReplayCapture::new(MAXIMUM_DURATION, &fixture, PACE).expect("fixture must load");
-        let mut recording = capture
+            WavReplayCapture::new(MAXIMUM_DURATION, &fixture, pace).expect("fixture must load");
+        let recording = capture
             .start(
                 RecordingMode::UntilStopped,
                 Source::Microphone(Inputs::Local),
-                StopSignal::never(),
+                stop,
             )
-            .expect("replay must succeed");
+            .expect("replay must start");
+        (directory, recording)
+    }
+
+    #[test]
+    fn replays_the_fixture_as_recorded_audio() {
+        let (_directory, mut recording) = started(PACE, StopSignal::never());
         assert_eq!(recording.source(), Some(RecordingSource::Prerecorded));
         recording.fill().expect("the replay already ended");
         assert_eq!(recording.duration(), Duration::from_secs(1));
@@ -235,18 +282,8 @@ mod tests {
     /// is still arriving.
     #[test]
     fn a_paced_replay_arrives_while_the_reader_waits() {
-        let directory = tempfile::tempdir().expect("tempdir must be creatable");
-        let fixture = canonical_fixture(directory.path());
-        let capture = WavReplayCapture::new(MAXIMUM_DURATION, &fixture, ReplayPace::Realtime)
-            .expect("fixture must load");
+        let (_directory, mut recording) = started(ReplayPace::Realtime, StopSignal::never());
 
-        let mut recording = capture
-            .start(
-                RecordingMode::UntilStopped,
-                Source::Microphone(Inputs::Local),
-                StopSignal::never(),
-            )
-            .expect("replay must start");
         recording
             .fill_through(CHUNK_SAMPLES as u64)
             .expect("the first chunk arrives");
@@ -275,6 +312,78 @@ mod tests {
         recording.fill_through(1).expect("the first chunk arrives");
 
         assert!(started.elapsed() >= PACED_CHUNK);
+    }
+
+    #[test]
+    fn a_lockstep_replay_writes_one_chunk_each_time_its_reader_waits() {
+        let (_directory, mut recording) = started(ReplayPace::Lockstep, StopSignal::never());
+
+        std::thread::sleep(PACED_CHUNK);
+        let before_any_wait = recording.written();
+        recording.fill_through(1).expect("the first chunk arrives");
+        let after_one_wait = recording.written();
+        recording.fill().expect("the rest arrives");
+
+        assert_eq!(before_any_wait, 0);
+        assert_eq!(after_one_wait, CHUNK_SAMPLES as u64);
+        assert_eq!(recording.samples().len(), FIXTURE_SAMPLES);
+    }
+
+    #[test]
+    fn a_lockstep_replay_writes_the_same_chunks_however_slow_its_readers_are() {
+        let trace = |seed: u64| {
+            let (_directory, mut recording) = started(ReplayPace::Lockstep, StopSignal::never());
+            let mut fork = recording.fork();
+            fork.hold_lockstep();
+            let read = |reader: &mut RecordingReader, salt: u64| {
+                let mut seen = Vec::new();
+                for step in 0..FIXTURE_SAMPLES as u64 / CHUNK_SAMPLES as u64 {
+                    let pause = (step * 7 + seed * 13 + salt) % 5;
+                    std::thread::sleep(Duration::from_millis(pause));
+                    reader.fill_through(reader.held_to() + 1).unwrap();
+                    seen.push((reader.held_to(), reader.written()));
+                }
+                seen
+            };
+            std::thread::scope(|scope| {
+                let forked = scope.spawn(|| read(&mut fork, 3));
+                (read(&mut recording, 0), forked.join().unwrap())
+            })
+        };
+
+        let first = trace(1);
+
+        assert_eq!(first, trace(2));
+        assert_eq!(first, trace(3));
+    }
+
+    #[test]
+    fn a_lockstep_replay_ends_when_stopped_while_its_reader_is_at_work() {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (_directory, mut recording) = started(
+            ReplayPace::Lockstep,
+            StopSignal::from_fn({
+                let stop = Arc::clone(&stop);
+                move || stop.load(std::sync::atomic::Ordering::Relaxed)
+            }),
+        );
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = recording.fill();
+
+        assert!(recording.reached_end());
+        assert_eq!(recording.written(), 0);
+    }
+
+    #[test]
+    fn a_lockstep_replay_whose_reader_dropped_writes_on_for_a_fork_kept_for_later() {
+        let (_directory, recording) = started(ReplayPace::Lockstep, StopSignal::never());
+        let mut kept = recording.fork();
+        drop(recording);
+
+        kept.fill().expect("the replay ends");
+
+        assert_eq!(kept.samples().len(), FIXTURE_SAMPLES);
     }
 
     #[test]

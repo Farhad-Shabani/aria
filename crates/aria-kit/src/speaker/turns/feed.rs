@@ -36,6 +36,9 @@ impl<V: VoiceActivityDetector, K: SpeakerTracker> TurnFeed<V, K> {
         tracker: Option<K>,
     ) -> Self {
         let audio = recording.fork_window();
+        // The fork reads on its own thread from here on. Until its first
+        // read, a lockstep replay would not wait for it.
+        audio.hold_lockstep();
         let from = audio.held_from();
         debug_assert_eq!(
             speech.map().reached(),
@@ -224,6 +227,43 @@ mod tests {
         );
 
         assert_eq!(feed.held_from(), SECOND as u64);
+    }
+
+    #[test]
+    fn a_feed_holds_a_lockstep_replay_back_before_it_first_hears() {
+        use crate::audio::{
+            AudioCapture, Inputs, RecordingMode, ReplayPace, Source, StopSignal, WavReplayCapture,
+            canonical_fixture,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let replay = WavReplayCapture::new(
+            Duration::from_secs(10),
+            &canonical_fixture(directory.path()),
+            ReplayPace::Lockstep,
+        )
+        .unwrap();
+        let mut recording = replay
+            .start(
+                RecordingMode::UntilStopped,
+                Source::Microphone(Inputs::Local),
+                StopSignal::never(),
+            )
+            .unwrap();
+        let _feed = TurnFeed::start(
+            &mut recording,
+            SpeechDetector::new(Loud, 0),
+            None::<VoiceprintTracker<'_, VoiceByLevel>>,
+        );
+
+        let written = recording.wait_elsewhere(
+            || false,
+            || {
+                std::thread::sleep(Duration::from_millis(100));
+                recording.written()
+            },
+        );
+
+        assert_eq!(written, 0, "the replay waits for the feed's first read");
     }
 
     #[test]
