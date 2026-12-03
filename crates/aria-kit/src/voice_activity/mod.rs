@@ -13,7 +13,7 @@ pub use endpointer::{Boundary, Endpointer};
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 pub(crate) use map::Progress;
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
-pub use map::{SpeechDetector, SpeechMap};
+pub use map::{SpeechDetector, SpeechMap, Utterance};
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 pub use silero::{SileroVad, Speech};
 

@@ -88,6 +88,10 @@ fn whole_words(spoken: &[Spoken], window: &[f32]) -> (Vec<&'static str>, Vec<Tim
     (words, timings)
 }
 
+fn unheard_speech(loudness: &Loudness, words: &[Word]) -> Option<u64> {
+    skipped::unheard_speech(loudness, FrameGrid::new(0), words, 0)
+}
+
 fn timed_word(first_frame: usize, frames: usize) -> Word {
     let start = (first_frame * TRIM_FRAME_SAMPLES) as u64;
     Word {
@@ -1000,7 +1004,7 @@ fn skipped_speech_is_a_run_of_speech_frames_no_word_covers() {
     // count as skipped speech.
     let scattered: Vec<Word> = (0..10).map(|word| timed_word(word * 18, 10)).collect();
     assert_eq!(
-        Loudness::of(&loud_frames(180)).unheard_speech(0, &scattered, 0),
+        unheard_speech(&Loudness::of(&loud_frames(180)), &scattered),
         None
     );
 
@@ -1010,7 +1014,7 @@ fn skipped_speech_is_a_run_of_speech_frames_no_word_covers() {
         .collect();
     let gap_opens = (3 * 18 - 8 + HEARD_MARGIN_FRAMES) * TRIM_FRAME_SAMPLES;
     assert_eq!(
-        Loudness::of(&loud_frames(210)).unheard_speech(0, &skipped, 0),
+        unheard_speech(&Loudness::of(&loud_frames(210)), &skipped),
         Some(gap_opens as u64)
     );
 }
@@ -1026,7 +1030,7 @@ fn steady_room_noise_is_not_skipped_speech() {
         "the room noise sits over the silence floor"
     );
 
-    assert_eq!(loudness.unheard_speech(0, &[timed_word(20, 2)], 0), None);
+    assert_eq!(unheard_speech(&loudness, &[timed_word(20, 2)]), None);
 }
 
 #[test]

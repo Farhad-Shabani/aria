@@ -46,7 +46,9 @@ struct Walk {
 }
 
 pub(super) struct Decoded {
-    pub(super) update: HeardUpdate,
+    /// `None` when the decoder only skipped audio, which moves where it
+    /// has read.
+    pub(super) update: Option<HeardUpdate>,
     pub(super) read_to: u64,
     /// The earliest audio a later segment can come from.
     pub(super) retained_from: u64,
@@ -218,6 +220,20 @@ impl Board {
         walk(&self.lock()).untracked
     }
 
+    /// Whether [`Self::wait_walk`] with `until` would return now, told
+    /// without waiting.
+    pub(super) fn walk_done(
+        self: &Arc<Self>,
+        until: impl Fn(&Snapshot) -> bool + Send + Sync + 'static,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
+        let board = Arc::clone(self);
+        move || {
+            let state = board.lock();
+            let walk = walk(&state);
+            board.abandoned() || walk.ended.is_some() || until(&walk.snapshot)
+        }
+    }
+
     /// The snapshot once `until` holds for it, or as far as the walk got
     /// before it ended.
     pub(super) fn wait_walk(
@@ -293,10 +309,10 @@ mod tests {
 
     fn update() -> Decoded {
         Decoded {
-            update: HeardUpdate::Provisional {
+            update: Some(HeardUpdate::Provisional {
                 text: String::new(),
                 source_window: None,
-            },
+            }),
             read_to: 0,
             retained_from: 0,
         }

@@ -3,7 +3,8 @@
 
 use crate::audio::RecordingReader;
 use crate::transcription::{
-    Layer, Operation, Recognizer, TranscriptSegment, TranscriptUpdate, TranscriptionError,
+    Horizon, Layer, Operation, Pulled, Recognizer, TranscriptSegment, TranscriptUpdate,
+    TranscriptionError,
 };
 
 /// The next finalized segment, or `None` once the recording ends. Decoding,
@@ -32,18 +33,45 @@ pub fn next_heard_update<T: Recognizer, L: Layer>(
     recording: &mut RecordingReader,
     previews: bool,
 ) -> Result<Option<HeardUpdate>, TranscriptionError> {
-    let segment = match operation.next(recording, previews)? {
-        Some(TranscriptUpdate::Finalized(segment)) => segment,
-        Some(TranscriptUpdate::Provisional {
+    Ok(operation
+        .next(recording, previews)?
+        .map(|update| heard(operation, recording, update)))
+}
+
+/// [`next_heard_update`], reading no further than `horizon` allows, as
+/// [`Operation::next_within`] does.
+pub fn next_heard_update_within<T: Recognizer, L: Layer>(
+    operation: &mut Operation<'_, T, L>,
+    recording: &mut RecordingReader,
+    previews: bool,
+    horizon: Horizon,
+) -> Result<Option<Pulled<HeardUpdate>>, TranscriptionError> {
+    Ok(operation
+        .next_within(recording, previews, horizon)?
+        .map(|pulled| match pulled {
+            Pulled::Update(update) => Pulled::Update(heard(operation, recording, update)),
+            Pulled::AtHorizon => Pulled::AtHorizon,
+        }))
+}
+
+/// Places a finalized segment in the recording, and frees the audio behind
+/// the decoder.
+fn heard<T: Recognizer, L: Layer>(
+    operation: &Operation<'_, T, L>,
+    recording: &mut RecordingReader,
+    update: TranscriptUpdate,
+) -> HeardUpdate {
+    let segment = match update {
+        TranscriptUpdate::Finalized(segment) => segment,
+        TranscriptUpdate::Provisional {
             text,
             source_window,
-        }) => {
-            return Ok(Some(HeardUpdate::Provisional {
+        } => {
+            return HeardUpdate::Provisional {
                 text,
                 source_window,
-            }));
+            };
         }
-        None => return Ok(None),
     };
     let span = (segment.word_spans().is_some() || segment.source_window().is_some())
         .then(|| segment.span())
@@ -53,11 +81,11 @@ pub fn next_heard_update<T: Recognizer, L: Layer>(
         .or_else(|| segment.source_window())
         .unwrap_or(0..operation.read_to());
     recording.release_before(operation.retained_from());
-    Ok(Some(HeardUpdate::Finalized(Heard {
+    HeardUpdate::Finalized(Heard {
         segment,
         span,
         window,
-    })))
+    })
 }
 
 pub enum HeardUpdate {

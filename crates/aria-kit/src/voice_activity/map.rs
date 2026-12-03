@@ -29,11 +29,25 @@ pub(crate) enum Progress {
     Broken,
 }
 
+/// Speech between silences of at least the utterance gap, as far as the
+/// detector has scored.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Utterance {
+pub struct Utterance {
     start: u64,
     /// The end of the frame that completed its trailing silence.
     end: Option<u64>,
+}
+
+impl Utterance {
+    /// The first frame scored as speech.
+    pub fn start(&self) -> u64 {
+        self.start
+    }
+
+    /// Where the silence that closes it ends. `None` while it is open.
+    pub fn end(&self) -> Option<u64> {
+        self.end
+    }
 }
 
 /// A run of the trailing-silence clock inside an utterance.
@@ -80,6 +94,13 @@ impl SpeechMap {
     /// The end of the last frame scored.
     pub fn reached(&self) -> u64 {
         self.reached
+    }
+
+    /// The soonest an utterance still open can end: where the next frame
+    /// scored ends. Audio before it is inside that utterance, though the
+    /// detector has not scored all of it.
+    pub fn earliest_end(&self) -> u64 {
+        self.reached + self.frame_samples as u64
     }
 
     /// The start of the frame that holds `at`.
@@ -163,6 +184,15 @@ impl SpeechMap {
             .filter(move |pause| pause.end < at)
             .take_while(move |pause| open.is_some_and(|start| pause.start >= start))
             .take(PAUSES_KEPT)
+    }
+
+    /// The first utterance still open, or closing after `at`. `None` when
+    /// every utterance so far closed by `at`.
+    pub fn utterance_after(&self, at: u64) -> Option<Utterance> {
+        self.utterances
+            .iter()
+            .find(|utterance| utterance.end.is_none_or(|end| end > at))
+            .cloned()
     }
 
     /// Where the first speech scored starts. `None` before any speech.
@@ -360,6 +390,24 @@ mod tests {
     }
 
     #[test]
+    fn an_open_utterance_ends_no_sooner_than_its_earliest_end() {
+        let mut scores = vec![0.9];
+        scores.extend([0.0; 31]);
+        let mut detector = detector(&scores, 30, 0);
+        let frame = [0.0; Scripted::FRAME_SAMPLES];
+
+        let closed = scores.iter().find_map(|_| {
+            let soonest = detector.map().earliest_end();
+            detector.hear(&frame).expect("the scripted VAD scores");
+            let end = detector.map().utterance_after(0)?.end()?;
+            Some((end, soonest))
+        });
+
+        let (end, soonest) = closed.expect("the silence closes the utterance");
+        assert_eq!(end, soonest);
+    }
+
+    #[test]
     fn a_pause_is_a_silence_too_short_to_end_the_utterance() {
         let mut scores = vec![0.9];
         scores.extend([0.0; 15]);
@@ -390,6 +438,23 @@ mod tests {
             assert!(map.opens_at(13 * FRAME), "pieces of {piece}");
             assert!(!map.opens_at(0) && !map.closes_at(3 * FRAME));
         }
+    }
+
+    #[test]
+    fn the_utterance_after_a_position_is_the_first_open_or_closing_past_it() {
+        // Speech in frames 1-2, closed by ten quiet frames; speech again at 13.
+        let mut scores = vec![0.0, 0.9, 0.9];
+        scores.extend([0.0; 10]);
+        scores.extend([0.9, 0.0]);
+        let map = heard(&scores, 10, 160);
+
+        let first = map.utterance_after(0).expect("the first utterance");
+        assert_eq!((first.start(), first.end()), (FRAME, Some(13 * FRAME)));
+        let second = map
+            .utterance_after(13 * FRAME)
+            .expect("the second utterance");
+        assert_eq!((second.start(), second.end()), (13 * FRAME, None));
+        assert_eq!(map.utterance_after(12 * FRAME), Some(first));
     }
 
     #[test]
