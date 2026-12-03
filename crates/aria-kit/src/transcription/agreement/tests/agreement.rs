@@ -11,8 +11,8 @@ fn heard(list: &[&str]) -> Vec<Word> {
 
 /// Agrees `words` twice, so the second decode confirms them.
 fn confirmed(agreement: &mut Agreement, words: Vec<Word>) -> Option<TranscriptSegment> {
-    agreement.agree(words.clone(), None, None);
-    agreement.agree(words, None, None).0
+    agreement.agree(words.clone(), None);
+    agreement.agree(words, None).0
 }
 
 fn text_of(segment: Option<TranscriptSegment>) -> Option<String> {
@@ -76,7 +76,6 @@ fn a_reworded_last_delivered_word_is_told_by_the_words_that_followed_it() {
     agreement.agree(
         timed(&["cock", "robin", "is", "to", "be", "read", "and", "of", "a"]),
         None,
-        None,
     );
     let (confirmed, _) = agreement.agree(
         timed(&[
@@ -90,7 +89,6 @@ fn a_reworded_last_delivered_word_is_told_by_the_words_that_followed_it() {
             "a",
             "grass",
         ]),
-        None,
         None,
     );
 
@@ -157,12 +155,11 @@ fn a_waiting_word_merged_into_a_delivered_one_goes_out_as_the_decode_marks_it(
 ) {
     let mut agreement = Agreement::default();
     let delivered = (delivered, 19.99, 20.15);
-    agreement.agree(spoken_at(&[delivered]), None, None);
-    agreement.agree(spoken_at(&[delivered, (waiting, 20.55, 20.71)]), None, None);
+    agreement.agree(spoken_at(&[delivered]), None);
+    agreement.agree(spoken_at(&[delivered, (waiting, 20.55, 20.71)]), None);
 
     let (out, _) = agreement.agree(
         spoken_at(&[(merged, 20.03, 20.83), ("continues", 20.9, 21.4)]),
-        None,
         None,
     );
 
@@ -215,7 +212,7 @@ fn typed_through(decodes: &[&[(&str, f32, f32)]]) -> String {
     let mut agreement = Agreement::default();
     let typed: Vec<String> = decodes
         .iter()
-        .filter_map(|decode| text_of(agreement.agree(spoken_at(decode), None, None).0))
+        .filter_map(|decode| text_of(agreement.agree(spoken_at(decode), None).0))
         .collect();
     typed.join(" ")
 }
@@ -235,7 +232,7 @@ fn typed_from(first: &str, later: &str) -> String {
                 (word, from, start)
             })
             .collect();
-        typed.extend(text_of(agreement.agree(spoken_at(&words), None, None).0));
+        typed.extend(text_of(agreement.agree(spoken_at(&words), None).0));
     }
     typed.extend(text_of(agreement.take_tail(None)));
     typed.join(" ")
@@ -385,7 +382,7 @@ fn the_delivered_end_follows_the_latest_timing_of_the_last_delivered_word() {
         spoken_at(&[("one", 0.0, 0.3), ("two", 1.0, 1.6)]),
     );
     let later = spoken_at(&[("one", 0.0, 0.3), ("two", 0.3, 0.6), ("three", 0.7, 1.0)]);
-    agreement.agree(later.clone(), None, None);
+    agreement.agree(later.clone(), None);
 
     assert_eq!(
         agreement.delivered_through,
@@ -738,9 +735,9 @@ fn an_omitted_opening_and_new_final_words_both_survive() {
     let expected = format!("And to spread abroad its widening tale. {suffix}");
     for repetitions in [1, 2] {
         let mut agreement = Agreement::default();
-        agreement.agree(previous.clone(), None, None);
+        agreement.agree(previous.clone(), None);
         for _ in 0..repetitions {
-            let (segment, standing) = agreement.agree(current.clone(), None, None);
+            let (segment, standing) = agreement.agree(current.clone(), None);
             assert!(
                 segment.is_none(),
                 "retained words are not a second observation"
@@ -762,9 +759,9 @@ fn a_later_complete_decode_can_correct_the_retained_opening() {
     recovered.extend(current.clone());
     let expected = text_of(segment_of(&recovered)).unwrap();
     let mut agreement = Agreement::default();
-    agreement.agree(previous, None, None);
-    agreement.agree(current, None, None);
-    let (confirmed, _) = agreement.agree(recovered, None, None);
+    agreement.agree(previous, None);
+    agreement.agree(current, None);
+    let (confirmed, _) = agreement.agree(recovered, None);
     let actual = format!(
         "{} {}",
         text_of(confirmed).unwrap(),
@@ -784,9 +781,9 @@ fn a_revision_covering_the_earlier_audio_replaces_the_opening() {
     }
     let expected = text_of(segment_of(&current));
     let mut agreement = Agreement::default();
-    agreement.agree(previous, None, None);
-    agreement.agree(current.clone(), None, None);
-    let (confirmed, standing) = agreement.agree(current, None, None);
+    agreement.agree(previous, None);
+    agreement.agree(current.clone(), None);
+    let (confirmed, standing) = agreement.agree(current, None);
     assert_eq!(text_of(confirmed), expected);
     assert_eq!(standing, Standing::Settled);
 }
@@ -804,9 +801,9 @@ fn an_untimed_revision_does_not_restore_an_opening() {
         }
         let expected = text_of(segment_of(&current));
         let mut agreement = Agreement::default();
-        agreement.agree(previous, None, None);
-        agreement.agree(current.clone(), None, None);
-        let (confirmed, _) = agreement.agree(current, None, None);
+        agreement.agree(previous, None);
+        agreement.agree(current.clone(), None);
+        let (confirmed, _) = agreement.agree(current, None);
         assert_eq!(text_of(confirmed), expected);
     }
 }
@@ -817,10 +814,10 @@ fn a_delivered_opening_is_not_repeated() {
     let suffix = text_of(segment_of(&current)).unwrap();
     let expected = format!("And to spread abroad its widening tale. {suffix}");
     let mut agreement = Agreement::default();
-    agreement.agree(previous.clone(), None, None);
-    let (first, _) = agreement.agree(previous, None, None);
-    agreement.agree(current.clone(), None, None);
-    let (second, _) = agreement.agree(current, None, None);
+    agreement.agree(previous.clone(), None);
+    let (first, _) = agreement.agree(previous, None);
+    agreement.agree(current.clone(), None);
+    let (second, _) = agreement.agree(current, None);
     assert_eq!(
         format!("{} {}", text_of(first).unwrap(), text_of(second).unwrap()),
         expected
@@ -842,10 +839,10 @@ fn timed(list: &[&str]) -> Vec<Word> {
 #[test]
 fn a_revised_word_in_a_delivered_slot_is_not_taken_for_a_dropped_one() {
     let mut agreement = Agreement::default();
-    agreement.agree(timed(&["jumps", "over", "the", "the"]), None, None);
-    let (first, _) = agreement.agree(timed(&["jumps", "over", "the", "the"]), None, None);
-    agreement.agree(timed(&["jumps", "over", "the", "lazy", "dog"]), None, None);
-    let (second, _) = agreement.agree(timed(&["jumps", "over", "the", "lazy", "dog"]), None, None);
+    agreement.agree(timed(&["jumps", "over", "the", "the"]), None);
+    let (first, _) = agreement.agree(timed(&["jumps", "over", "the", "the"]), None);
+    agreement.agree(timed(&["jumps", "over", "the", "lazy", "dog"]), None);
+    let (second, _) = agreement.agree(timed(&["jumps", "over", "the", "lazy", "dog"]), None);
 
     assert_eq!(text_of(first).as_deref(), Some("jumps over the the"));
     assert_eq!(text_of(second).as_deref(), Some("dog"));
@@ -860,7 +857,7 @@ fn a_timed_revision_at_eof_drains_only_audio_past_the_delivered_end() {
     let through = agreement.delivered_through.unwrap();
     let early = (HEARD_MARGIN_FRAMES * TRIM_FRAME_SAMPLES) as u64 + 100;
     revised[4].span = Some(through - early..through + 100);
-    agreement.agree(revised, None, None);
+    agreement.agree(revised, None);
     assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("later"));
 }
 
@@ -872,7 +869,7 @@ fn a_recovered_word_that_drifted_early_is_still_new_speech() {
     let mut revised = timed(&["different", "words", "replace", "the", "opening", "later"]);
     let through = agreement.delivered_through.unwrap();
     revised[4].span = Some(through - 100..through + 100);
-    agreement.agree(revised, None, None);
+    agreement.agree(revised, None);
     assert_eq!(
         text_of(agreement.take_tail(None)).as_deref(),
         Some("opening later")
@@ -896,15 +893,10 @@ fn a_timed_recovery_does_not_reopen_audio_when_the_prefix_returns() {
     ]);
     let early = (HEARD_MARGIN_FRAMES * TRIM_FRAME_SAMPLES) as u64 + 100;
     revised[3].span.as_mut().unwrap().start = agreement.delivered_through.unwrap() - early;
-    assert!(
-        agreement
-            .agree(revised[4..].to_vec(), None, None)
-            .0
-            .is_none()
-    );
-    let (confirmed, _) = agreement.agree(revised.clone(), None, None);
+    assert!(agreement.agree(revised[4..].to_vec(), None).0.is_none());
+    let (confirmed, _) = agreement.agree(revised.clone(), None);
     assert_eq!(text_of(confirmed).as_deref(), Some("new speech is here"));
-    assert!(agreement.agree(revised, None, None).0.is_none());
+    assert!(agreement.agree(revised, None).0.is_none());
     assert!(agreement.take_tail(None).is_none());
 }
 
@@ -915,7 +907,7 @@ fn unplaceable_untimed_speech_does_not_repeat_delivered_audio() {
     confirmed(&mut agreement, opening);
     let revised = heard(&["a", "completely", "different", "opening", "new", "speech"]);
     for _ in 0..2 {
-        assert!(agreement.agree(revised.clone(), None, None).0.is_none());
+        assert!(agreement.agree(revised.clone(), None).0.is_none());
     }
     assert!(agreement.take_tail(None).is_none());
 }
@@ -932,11 +924,11 @@ fn a_stable_delivered_prefix_survives_timing_drift() {
             let boundary = continued[4].span.as_ref().unwrap().start - drift;
             continued[3].span.as_mut().unwrap().end = boundary;
             continued[4].span.as_mut().unwrap().start = boundary;
-            agreement.agree(continued.clone(), None, None);
+            agreement.agree(continued.clone(), None);
             let confirmed = if finish_at_eof {
                 agreement.take_tail(None)
             } else {
-                agreement.agree(continued, None, None).0
+                agreement.agree(continued, None).0
             };
             assert_eq!(text_of(confirmed).as_deref(), Some("five"));
             assert!(agreement.take_tail(None).is_none());
@@ -958,11 +950,11 @@ fn delivering_a_short_recovered_tail_does_not_reopen_the_discarded_prefix() {
         "speech",
         "here",
     ]);
-    agreement.agree(revised[4..].to_vec(), None, None);
-    let (confirmed, _) = agreement.agree(revised[4..].to_vec(), None, None);
+    agreement.agree(revised[4..].to_vec(), None);
+    let (confirmed, _) = agreement.agree(revised[4..].to_vec(), None);
     assert_eq!(text_of(confirmed).as_deref(), Some("new speech here"));
     for _ in 0..2 {
-        assert!(agreement.agree(revised.clone(), None, None).0.is_none());
+        assert!(agreement.agree(revised.clone(), None).0.is_none());
     }
     assert!(agreement.take_tail(None).is_none());
 }
@@ -984,12 +976,12 @@ fn a_short_timed_recovery_does_not_lower_the_delivered_audio_boundary() {
     for length in [4, 5, 6, 7] {
         assert!(
             agreement
-                .agree(revised[..length].to_vec(), None, None)
+                .agree(revised[..length].to_vec(), None)
                 .0
                 .is_none()
         );
     }
-    let (confirmed, _) = agreement.agree(revised, None, None);
+    let (confirmed, _) = agreement.agree(revised, None);
     assert_eq!(text_of(confirmed).as_deref(), Some("seven"));
     assert!(agreement.take_tail(None).is_none());
 }
@@ -1013,8 +1005,8 @@ fn a_delivered_anchor_after_recovery_allows_timing_drift() {
     let drifted_end = agreement.delivered_through.unwrap() - 2_048;
     continued[5].span.as_mut().unwrap().end = drifted_end;
     continued[6].span.as_mut().unwrap().start = drifted_end;
-    agreement.agree(continued.clone(), None, None);
-    let (confirmed, _) = agreement.agree(continued, None, None);
+    agreement.agree(continued.clone(), None);
+    let (confirmed, _) = agreement.agree(continued, None);
     assert_eq!(text_of(confirmed).as_deref(), Some("continues"));
     assert!(agreement.take_tail(None).is_none());
 }
@@ -1025,11 +1017,11 @@ fn a_recovered_delivered_anchor_survives_loss_and_return_of_timings() {
     let opening = timed(&["one", "two", "three", "four"]);
     confirmed(&mut agreement, opening);
     let revised = timed(&["a", "completely", "different", "opening", "new", "speech"]);
-    let (first, standing) = agreement.agree(revised.clone(), None, None);
+    let (first, standing) = agreement.agree(revised.clone(), None);
     assert!(first.is_none());
     assert_ne!(standing, Standing::Settled);
-    assert_eq!(agreement.preview(None), "new speech");
-    let (confirmed, _) = agreement.agree(revised, None, None);
+    assert_eq!(agreement.preview(), "new speech");
+    let (confirmed, _) = agreement.agree(revised, None);
     assert_eq!(text_of(confirmed).as_deref(), Some("new speech"));
 
     let untimed = heard(&[
@@ -1041,8 +1033,8 @@ fn a_recovered_delivered_anchor_survives_loss_and_return_of_timings() {
         "speech",
         "continues",
     ]);
-    agreement.agree(untimed.clone(), None, None);
-    let (confirmed, _) = agreement.agree(untimed, None, None);
+    agreement.agree(untimed.clone(), None);
+    let (confirmed, _) = agreement.agree(untimed, None);
     assert_eq!(text_of(confirmed).as_deref(), Some("continues"));
 
     let timed = timed(&[
@@ -1055,8 +1047,8 @@ fn a_recovered_delivered_anchor_survives_loss_and_return_of_timings() {
         "continues",
         "later",
     ]);
-    agreement.agree(timed.clone(), None, None);
-    let (confirmed, _) = agreement.agree(timed, None, None);
+    agreement.agree(timed.clone(), None);
+    let (confirmed, _) = agreement.agree(timed, None);
     assert_eq!(text_of(confirmed).as_deref(), Some("later"));
     assert!(agreement.take_tail(None).is_none());
 }
@@ -1069,7 +1061,6 @@ fn an_untimed_candidate_cannot_anchor_a_discarded_prefix() {
     agreement.agree(
         timed(&["a", "completely", "different", "opening", "new", "speech"]),
         None,
-        None,
     );
     let untimed = heard(&[
         "a",
@@ -1081,7 +1072,7 @@ fn an_untimed_candidate_cannot_anchor_a_discarded_prefix() {
         "continues",
     ]);
     for _ in 0..2 {
-        assert!(agreement.agree(untimed.clone(), None, None).0.is_none());
+        assert!(agreement.agree(untimed.clone(), None).0.is_none());
     }
     assert_eq!(
         text_of(agreement.take_tail(None)).as_deref(),
@@ -1092,15 +1083,15 @@ fn an_untimed_candidate_cannot_anchor_a_discarded_prefix() {
 #[test]
 fn a_phrase_said_again_in_a_fresh_buffer_is_new_speech() {
     let mut agreement = Agreement::default();
-    agreement.agree(timed(&["a", "b", "c", "d"]), None, None);
-    agreement.agree(timed(&["a", "b", "c", "d"]), None, None);
+    agreement.agree(timed(&["a", "b", "c", "d"]), None);
+    agreement.agree(timed(&["a", "b", "c", "d"]), None);
     let mut agreement = agreement.next_buffer(0, u64::MAX);
 
     // The fresh buffer starts after "d" and hears the phrase again.
     let later = timed(&["a", "b", "c", "d", "e", "f", "g", "a", "b", "c", "d", "h"]);
     let later = later[4..].to_vec();
-    agreement.agree(later.clone(), None, None);
-    let (confirmed, _) = agreement.agree(later, None, None);
+    agreement.agree(later.clone(), None);
+    let (confirmed, _) = agreement.agree(later, None);
 
     assert_eq!(text_of(confirmed).as_deref(), Some("e f g a b c d h"));
 }
@@ -1108,11 +1099,11 @@ fn a_phrase_said_again_in_a_fresh_buffer_is_new_speech() {
 #[test]
 fn agreement_delivers_a_confirmed_prefix_once() {
     let mut agreement = Agreement::default();
-    let (first, standing) = agreement.agree(heard(&["one", "two"]), None, None);
+    let (first, standing) = agreement.agree(heard(&["one", "two"]), None);
     assert_eq!(text_of(first), None, "one decode confirms nothing");
     assert_ne!(standing, Standing::Settled);
 
-    let (second, standing) = agreement.agree(heard(&["one", "two", "three"]), None, None);
+    let (second, standing) = agreement.agree(heard(&["one", "two", "three"]), None);
     assert_eq!(text_of(second).as_deref(), Some("one two"));
     assert_ne!(
         standing,
@@ -1120,7 +1111,7 @@ fn agreement_delivers_a_confirmed_prefix_once() {
         "a decode that grew has not settled"
     );
 
-    let (third, standing) = agreement.agree(heard(&["one", "two", "three"]), None, None);
+    let (third, standing) = agreement.agree(heard(&["one", "two", "three"]), None);
     assert_eq!(text_of(third).as_deref(), Some("three"));
     assert_eq!(standing, Standing::Settled, "two identical decodes settle");
     assert_eq!(text_of(agreement.take_tail(None)), None);
@@ -1129,8 +1120,8 @@ fn agreement_delivers_a_confirmed_prefix_once() {
 #[test]
 fn an_empty_decode_keeps_the_last_one_in_force() {
     let mut agreement = Agreement::default();
-    agreement.agree(heard(&["one", "two"]), None, None);
-    let (confirmed, standing) = agreement.agree(heard(&[]), None, None);
+    agreement.agree(heard(&["one", "two"]), None);
+    let (confirmed, standing) = agreement.agree(heard(&[]), None);
     assert_eq!(text_of(confirmed), None);
     assert_ne!(standing, Standing::Settled);
     assert_eq!(
@@ -1159,9 +1150,9 @@ fn lcp_stops_at_the_first_disagreement_ignoring_case_and_punctuation() {
 #[test]
 fn a_word_goes_out_though_decodes_dispute_its_closing_mark() {
     let mut agreement = Agreement::default();
-    agreement.agree(heard(&["the", "end."]), None, None);
+    agreement.agree(heard(&["the", "end."]), None);
 
-    let confirmed = agreement.agree(heard(&["the", "end"]), None, None).0;
+    let confirmed = agreement.agree(heard(&["the", "end"]), None).0;
 
     assert_eq!(text_of(confirmed).as_deref(), Some("the end"));
 }
@@ -1172,11 +1163,10 @@ fn a_shorter_decode_said_twice_running_replaces_the_one_in_force() {
     agreement.agree(
         heard(&["it", "rained,", "but", "only", "a", "little."]),
         None,
-        None,
     );
-    agreement.agree(heard(&["it", "snowed."]), None, None);
+    agreement.agree(heard(&["it", "snowed."]), None);
 
-    agreement.agree(heard(&["it", "snowed."]), None, None);
+    agreement.agree(heard(&["it", "snowed."]), None);
 
     assert_eq!(
         text_of(agreement.take_tail(None)).as_deref(),

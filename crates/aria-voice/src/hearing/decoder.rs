@@ -167,9 +167,9 @@ fn post<T: Recognizer>(
 ///   capture.
 /// - A closed utterance: to where its closing silence ends. When the next
 ///   one opens within [`SKIPPED_GAP`], the two join.
-/// - A gap not yet that long: the decoder reads on into it, so the words
-///   before it go out without waiting. Words it hears in the gap wait until
-///   the map shows whether the speech went on.
+/// - A gap not yet that long: through the utterance's end, short of a
+///   stride if need be, until the map shows whether the speech went on. A
+///   decode past it would hear audio the next utterance may still need.
 ///
 /// A broken map bounds nothing.
 fn horizon(speech: &SpeechMap, heard_from: u64) -> Horizon {
@@ -454,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_utterance_may_end_until_no_utterance_can_open_within_the_skipped_gap() {
+    fn a_closed_utterance_is_read_to_its_end_until_no_utterance_can_open_within_the_skipped_gap() {
         let audio = speech_noise_speech();
         let whole = heard(&audio);
         let end = whole.utterance_after(0).unwrap().end().unwrap();

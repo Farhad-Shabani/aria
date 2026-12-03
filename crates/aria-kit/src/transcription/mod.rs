@@ -386,14 +386,14 @@ pub enum Horizon {
     Unbounded,
     /// Audio before `at`. A later pull may read further.
     Before(u64),
-    /// The speech the operation hears may end at `at`: it reads on, but
-    /// no word heard after `at` goes out until a later pull decides. A
-    /// decode that sends nothing out ends the pull, so that later pull
-    /// comes.
+    /// The speech the operation hears may end at `at`, or go on after a
+    /// gap. It decodes through `at`, even short of a stride, so the words
+    /// before it need not wait to be heard again. It sends out nothing more
+    /// than any decode does. A later pull may read further.
     MayEndAt(u64),
     /// The speech the operation hears ends at `at`: it decodes through
-    /// `at` and sends out the words still waiting, unless its last decode
-    /// left them out. A later pull to the same end reads nothing more;
+    /// `at` and sends out the words still waiting, except any its last
+    /// decode left out. A later pull to the same end reads nothing more;
     /// any other reads on from where decoding stopped.
     EndsAt(u64),
 }
@@ -402,8 +402,7 @@ pub enum Horizon {
 #[derive(Debug)]
 pub enum Pulled<T> {
     Update(T),
-    /// The pull read as far as its horizon allows, or, under
-    /// [`Horizon::MayEndAt`], decoded words it may not send out yet.
+    /// The pull read as far as its horizon allows.
     AtHorizon,
 }
 

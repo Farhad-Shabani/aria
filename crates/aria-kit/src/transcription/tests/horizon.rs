@@ -223,34 +223,6 @@ fn words_a_later_decode_left_out_stay_out_where_the_speech_ends() {
 }
 
 #[test]
-fn a_word_held_past_a_possible_end_goes_out_where_the_speech_ends() {
-    let transcription = streamed(Levels::default());
-    let mut samples = vec![0.0; 1_600];
-    samples.extend([0.5; 4_800]);
-    samples.extend([0.0; 16_000]);
-    samples.extend([0.6; 4_800]);
-    samples.extend([0.0; 24_000]);
-    let (_directory, mut recording) = replayed_in_lockstep(samples);
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
-
-    let undecided = pulled_within(
-        &mut operation,
-        &mut recording,
-        false,
-        Horizon::MayEndAt(17_600),
-    );
-    let ended = pulled_within(
-        &mut operation,
-        &mut recording,
-        false,
-        Horizon::EndsAt(38_400),
-    );
-
-    assert_eq!(undecided, ["one", "|"]);
-    assert_eq!(ended, ["two", "|"]);
-}
-
-#[test]
 fn an_unbounded_pull_after_the_speech_ended_reads_on() {
     let transcription = streamed(Levels::default());
     let mut recording = speech_noise_speech();
@@ -296,82 +268,6 @@ fn a_bounded_pull_after_the_speech_ended_reads_on() {
 
     assert_eq!(again, ["|"]);
     assert!(on.iter().any(|text| text.contains("two")), "{on:?}");
-}
-
-#[test]
-fn a_pull_that_may_end_reads_on_but_holds_the_words_past_its_end() {
-    let recognizer = Arc::new(Levels::default());
-    let transcription = streamed(Arc::clone(&recognizer));
-    let mut recording = speech_noise_speech();
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
-
-    let undecided = pulled_within(
-        &mut operation,
-        &mut recording,
-        true,
-        Horizon::MayEndAt(FIRST_ENDS),
-    );
-    let ended = pulled_within(
-        &mut operation,
-        &mut recording,
-        true,
-        Horizon::EndsAt(FIRST_ENDS),
-    );
-
-    assert!(recognizer.heard_noise());
-    let typed: Vec<_> = undecided
-        .iter()
-        .filter(|text| !text.starts_with('('))
-        .collect();
-    assert_eq!(typed, ["one", "|"]);
-    assert!(
-        undecided.iter().all(|text| !text.contains("ghost")),
-        "{undecided:?}"
-    );
-    assert_eq!(ended, ["()", "|"]);
-}
-
-#[test]
-fn words_held_past_a_possible_end_go_out_once_the_speech_goes_on() {
-    let transcription = streamed(Levels::default());
-    let mut recording = speech_noise_speech();
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
-
-    pulled_within(
-        &mut operation,
-        &mut recording,
-        false,
-        Horizon::MayEndAt(FIRST_ENDS),
-    );
-    pulled_within(&mut operation, &mut recording, false, Horizon::Unbounded);
-    let transcript = operation.finish(&mut recording).unwrap();
-
-    assert_eq!(transcript.as_str(), "one ghost two");
-}
-
-#[test]
-fn a_pull_that_may_end_hands_back_before_reading_into_the_next_speech() {
-    let recognizer = Arc::new(Levels::default());
-    let transcription = streamed(Arc::clone(&recognizer));
-    // Paced as capture is, so no decode catches up past the end at once.
-    let (_directory, mut recording) = replayed_in_lockstep(speech_noise_speech_audio());
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
-
-    let pulled = pulled_within(
-        &mut operation,
-        &mut recording,
-        false,
-        Horizon::MayEndAt(FIRST_ENDS),
-    );
-
-    assert_eq!(pulled, ["one", "|"]);
-    let heard_next_speech = recognizer
-        .0
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|window| window.iter().any(|&sample| is_level(sample, 0.6)));
-    assert!(!heard_next_speech, "decoded on past a possible end");
 }
 
 #[test]
@@ -446,4 +342,104 @@ fn an_agreement_stream_refuses_a_skip_while_its_words_wait() {
             .skip_before(&mut recording, SECOND_STARTS)
             .unwrap()
     );
+}
+
+/// Answers each decode with the next of its timed hypotheses.
+struct Timed(Mutex<std::collections::VecDeque<Hypothesis>>);
+
+impl Timed {
+    fn new(decodes: &[&[(&str, f32, f32)]]) -> Self {
+        let hypotheses = decodes.iter().map(|words| {
+            let text: Vec<_> = words.iter().map(|(text, ..)| *text).collect();
+            let timings = words
+                .iter()
+                .map(|&(_, start, end)| TimedWord { start, end })
+                .collect();
+            Hypothesis::with_words(text.join(" "), timings)
+        });
+        Self(Mutex::new(hypotheses.collect()))
+    }
+}
+
+impl Recognizer for Timed {
+    fn validate_language(
+        &self,
+        _language: &Language,
+        _cancel: &CancelToken,
+    ) -> Result<(), TranscriptionError> {
+        Ok(())
+    }
+
+    fn recognize_with(
+        &self,
+        _samples: &[f32],
+        _language: &Language,
+        _cancel: &CancelToken,
+    ) -> Result<Hypothesis, TranscriptionError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("a hypothesis per decode"))
+    }
+}
+
+#[test]
+fn words_a_shorter_last_decode_said_again_go_out_where_the_speech_ends() {
+    const FIVE: [(&str, f32, f32); 5] = [
+        ("one", 0.1, 0.2),
+        ("two", 0.3, 0.4),
+        ("three", 0.5, 0.6),
+        ("four", 0.7, 0.8),
+        ("five", 0.85, 0.95),
+    ];
+    let transcription = Transcription::agreement(
+        Cadence::from_millis(1_000, 20_000),
+        Timed::new(&[&FIVE, &FIVE[..2]]),
+    );
+    let mut samples = vec![0.5; 16_000];
+    samples.extend([0.0; 32_000]);
+    let mut recording = RecordingReader::from_samples(&samples);
+    let mut operation = transcription.start(&Language::Automatic).unwrap();
+
+    let open = pulled_within(
+        &mut operation,
+        &mut recording,
+        false,
+        Horizon::Before(16_000),
+    );
+    let ended = pulled_within(
+        &mut operation,
+        &mut recording,
+        false,
+        Horizon::EndsAt(32_000),
+    );
+
+    assert_eq!(open, ["|"]);
+    assert_eq!(ended, ["one two", "|"]);
+}
+
+#[test]
+fn a_pull_that_may_end_decodes_to_the_end_short_of_a_stride() {
+    let recognizer = Arc::new(Levels::default());
+    let transcription = streamed(Arc::clone(&recognizer));
+    let mut samples = vec![0.0; 1_600];
+    samples.extend([0.5; 4_800]);
+    samples.extend([0.0; 8_000]);
+    // Paced as capture is, so decodes fall on the stride grid.
+    let (_directory, mut recording) = replayed_in_lockstep(samples);
+    let mut operation = transcription.start(&Language::Automatic).unwrap();
+
+    // The last full stride before the end is the first to hear "one".
+    let pulled = pulled_within(
+        &mut operation,
+        &mut recording,
+        false,
+        Horizon::MayEndAt(9_000),
+    );
+
+    let windows = recognizer.0.lock().unwrap();
+    assert_eq!(pulled, ["one", "|"]);
+    assert_eq!(windows.last().map(Vec::len), Some(9_000));
 }

@@ -131,8 +131,8 @@ enum Stride {
     Through(u64),
     /// Capture ended and nothing new arrived: what remains is the tail.
     Tail,
-    /// The pull's horizon allows no full stride more, or the recording
-    /// ended before the pull could tell where the speech ends.
+    /// The pull's horizon allows no full stride more, or it ends where
+    /// decoding last stopped.
     Bounded,
     /// The speech heard ended at this position, and was all decoded.
     Ended(u64),
@@ -247,10 +247,6 @@ impl AgreementState {
         mut decode: impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
     ) -> Result<Option<Pulled<ChunkStep>>, TranscriptionError> {
         let previews = pull.previews;
-        let held_from = match pull.horizon {
-            Horizon::MayEndAt(at) => Some(at),
-            Horizon::Unbounded | Horizon::Before(_) | Horizon::EndsAt(_) => None,
-        };
         if previews {
             check_cancelled(cancel)?;
         }
@@ -277,7 +273,7 @@ impl AgreementState {
         loop {
             let step = match self.await_stride(recording, cancel, pull.horizon)? {
                 Stride::Through(available) => {
-                    self.step(recording, available, held_from, cancel, &mut decode)?
+                    self.step(recording, available, cancel, &mut decode)?
                 }
                 Stride::Tail => self.finish_after(None)?,
                 Stride::Bounded => return Ok(Some(Pulled::AtHorizon)),
@@ -286,7 +282,7 @@ impl AgreementState {
             // Every stride's provisional text goes out, changed or not. The caller
             // decides what is worth showing.
             if previews {
-                let text = self.agreement.preview(held_from);
+                let text = self.agreement.preview();
                 let source_window = self.buffer_start..self.decoded_end;
                 let finalized = step.as_ref().is_some_and(|step| {
                     matches!(step.update, Some(TranscriptUpdate::Finalized(_)))
@@ -308,11 +304,6 @@ impl AgreementState {
             if let Some(step) = step {
                 return Ok(Some(Pulled::Update(step)));
             }
-            // Only the caller can tell whether the speech went on, so
-            // reading on here would hold every later word on a stale end.
-            if held_from.is_some_and(|at| self.decoded_end > at) {
-                return Ok(Some(Pulled::AtHorizon));
-            }
         }
     }
 
@@ -327,17 +318,18 @@ impl AgreementState {
         check_cancelled(cancel)?;
         let stride_end = self.decoded_end + self.cadence.stride_samples as u64;
         let (target, limit) = match horizon {
-            Horizon::Unbounded | Horizon::MayEndAt(_) => (stride_end, u64::MAX),
+            Horizon::Unbounded => (stride_end, u64::MAX),
             // Audio past the horizon may still be on its way, so waiting
             // here for a full stride could wait on capture.
             Horizon::Before(at) if stride_end > at => return Ok(Stride::Bounded),
             Horizon::Before(at) => (stride_end, at),
+            Horizon::MayEndAt(at) if self.decoded_end >= at => return Ok(Stride::Bounded),
             // Nothing decoded since the last end or skip: nothing to end.
             Horizon::EndsAt(at) if self.decoded_end >= at && self.decoded_end == self.read_from => {
                 return Ok(Stride::Bounded);
             }
             Horizon::EndsAt(at) if self.decoded_end >= at => return Ok(Stride::Ended(at)),
-            Horizon::EndsAt(at) => (stride_end.min(at), at),
+            Horizon::MayEndAt(at) | Horizon::EndsAt(at) => (stride_end.min(at), at),
         };
         recording
             .fill_through(target)
@@ -348,11 +340,7 @@ impl AgreementState {
         let buffer_end = self.buffer_start + self.cadence.max_buffer_samples as u64;
         let available = recording.held_to().min(buffer_end).min(limit);
         if available == self.decoded_end && recording.reached_end() {
-            // Words past a possible end wait for the pull that decides it.
-            return Ok(match horizon {
-                Horizon::MayEndAt(_) => Stride::Bounded,
-                Horizon::Unbounded | Horizon::Before(_) | Horizon::EndsAt(_) => Stride::Tail,
-            });
+            return Ok(Stride::Tail);
         }
         Ok(Stride::Through(available))
     }
@@ -363,7 +351,6 @@ impl AgreementState {
         &mut self,
         recording: &RecordingReader,
         available: u64,
-        held_from: Option<u64>,
         cancel: &CancelToken,
         decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
@@ -397,22 +384,21 @@ impl AgreementState {
         let heard = self.read_decode(&hypothesis, decode_from, &loudness);
         let heard_count = heard.len();
         let skipped = self.skipped_speech(&loudness, &heard);
-        let (confirmed, standing) = self.agreement.agree(heard, skipped, held_from);
+        let (confirmed, standing) = self.agreement.agree(heard, skipped);
         let confirmed = self.commit(confirmed);
         // Relative to this decode's window, so it is read before the trim
         // moves the window on.
         let skipped = skipped.map(|at| at - self.buffer_start);
-        let step =
-            if held_from.is_none() && recording.reached_end() && available == recording.held_to() {
-                self.finish_after(confirmed)?
-            } else {
-                let tail = self.trim_when_due(&loudness, available, standing, held_from);
-                self.one_at_a_time(confirmed, tail)
-                    .map(|segment| ChunkStep {
-                        update: Some(TranscriptUpdate::Finalized(segment)),
-                        transcript: None,
-                    })
-            };
+        let step = if recording.reached_end() && available == recording.held_to() {
+            self.finish_after(confirmed)?
+        } else {
+            let tail = self.trim_when_due(&loudness, available, standing);
+            self.one_at_a_time(confirmed, tail)
+                .map(|segment| ChunkStep {
+                    update: Some(TranscriptUpdate::Finalized(segment)),
+                    transcript: None,
+                })
+        };
         // A step hands out one segment and parks any second for the next call.
         let released = step.as_ref().and_then(|step| match &step.update {
             Some(TranscriptUpdate::Finalized(segment)) => Some(segment),
@@ -565,7 +551,6 @@ impl AgreementState {
         loudness: &Loudness,
         available: u64,
         standing: Standing,
-        held_from: Option<u64>,
     ) -> Option<TranscriptSegment> {
         let pause = match standing {
             Standing::Ignored => None,
@@ -573,15 +558,10 @@ impl AgreementState {
             // A further stride added no words: a pause, or a word the model
             // holds back until it hears its end. Without a delivered word to
             // place the pause, only a pause the buffer ends in tells them
-            // apart. A word held past a possible end still waits, and a cut
-            // past it would leave it no audio to be heard in again.
-            Standing::Settled => self.pause_past_delivered(loudness).or_else(|| {
-                self.agreement
-                    .waiting()
-                    .is_empty()
-                    .then(|| loudness.trailing_pause())
-                    .flatten()
-            }),
+            // apart. Nothing waits to carry past it.
+            Standing::Settled => self
+                .pause_past_delivered(loudness)
+                .or_else(|| loudness.trailing_pause()),
         };
         if let Some(pause) = pause {
             let cut = self.buffer_start + pause.at as u64;
@@ -591,7 +571,7 @@ impl AgreementState {
             return self.trim(cut, agreement, None, Some(pause.level));
         }
         if available - self.buffer_start >= self.cadence.max_buffer_samples as u64 {
-            return self.cap_cut(loudness, available, held_from);
+            return self.cap_cut(loudness, available);
         }
         None
     }
@@ -632,18 +612,11 @@ impl AgreementState {
     /// lands at the end: an earlier one would re-decode words just typed.
     /// Skipped speech too near the opening to cut before is ignored, or the
     /// words heard after it would be lost.
-    fn cap_cut(
-        &mut self,
-        loudness: &Loudness,
-        available: u64,
-        held_from: Option<u64>,
-    ) -> Option<TranscriptSegment> {
+    fn cap_cut(&mut self, loudness: &Loudness, available: u64) -> Option<TranscriptSegment> {
         let skipped = self
             .skipped_speech(loudness, &self.agreement.candidate)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer_start);
-        let tail = self
-            .agreement
-            .take_tail([skipped, held_from].into_iter().flatten().min());
+        let tail = self.agreement.take_tail(skipped);
         let tail = self.commit(tail);
         let cut = [self.agreement.delivered_through, skipped]
             .into_iter()
@@ -715,16 +688,16 @@ impl AgreementState {
     /// The speech heard ended, and every decode of it is done: sends out
     /// the words still waiting, then starts afresh where decoding stopped.
     ///
-    /// When the last decode was ignored and did not say the waiting words,
-    /// they stay out. That decode heard their audio and the closing silence
-    /// after it, so only an older decode named them, as a recognizer names
-    /// words in noise. An empty last decode counts here, unlike at the end
-    /// of a recording. A decoder that fell behind still heard them in its
-    /// last decode, so they go out.
+    /// When the last decode was ignored, only the waiting words it said
+    /// again go out. It heard their audio and the closing silence after
+    /// it, so a word only an older decode named was named as a recognizer
+    /// names words in noise. An empty last decode counts here, unlike at
+    /// the end of a recording. A decoder that fell behind still heard them
+    /// in its last decode, so they go out.
     fn end(&mut self, at: u64) -> Option<ChunkStep> {
         let tail = match self.agreement.waiting_words {
-            WaitingWords::LeftOut => None,
             WaitingWords::Heard => self.agreement.take_tail(Some(at)),
+            WaitingWords::SaidAgain(count) => self.agreement.take_said_again(count, at),
         };
         let tail = self.commit(tail);
         // What the decodes heard past the end, or left out, stays out of
@@ -801,11 +774,11 @@ struct Agreement {
 /// What the last decode made of the words waiting.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum WaitingWords {
-    /// It became the decode in force, or said them again.
+    /// It became the decode in force.
     #[default]
     Heard,
-    /// It was ignored, and did not say them.
-    LeftOut,
+    /// It was ignored, and said this many of them again, from the first.
+    SaidAgain(usize),
 }
 
 impl Agreement {
@@ -957,18 +930,16 @@ impl Agreement {
         &mut self,
         current: Vec<Word>,
         skipped: Option<u64>,
-        held_from: Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
         let waiting = self.waiting();
-        let says_waiting = !waiting.is_empty()
-            && current
-                .windows(waiting.len())
-                .any(|run| lcp(waiting, run) == waiting.len());
-        let agreed = self.take_decode(current, skipped, held_from);
-        self.waiting_words = if agreed.1 == Standing::Ignored && !says_waiting {
-            WaitingWords::LeftOut
-        } else {
-            WaitingWords::Heard
+        let said_again = (0..current.len())
+            .map(|at| lcp(waiting, &current[at..]))
+            .max()
+            .unwrap_or(0);
+        let agreed = self.take_decode(current, skipped);
+        self.waiting_words = match agreed.1 {
+            Standing::Ignored => WaitingWords::SaidAgain(said_again),
+            Standing::Current | Standing::Settled => WaitingWords::Heard,
         };
         agreed
     }
@@ -977,7 +948,6 @@ impl Agreement {
         &mut self,
         mut current: Vec<Word>,
         skipped: Option<u64>,
-        held_from: Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
         // An empty decode — a dropped window, or one `read_decode` threw out —
         // leaves the last good decode in force, so the emptiness does not
@@ -1031,7 +1001,7 @@ impl Agreement {
             } else {
                 lcp(self.waiting(), &current[start..])
             };
-        let deliverable = match [skipped, held_from].into_iter().flatten().min() {
+        let deliverable = match skipped {
             Some(at) => heard_before(&current[..agreed], at),
             None => agreed,
         };
@@ -1291,8 +1261,8 @@ impl Agreement {
         undelivered..through
     }
 
-    fn preview(&self, held_from: Option<u64>) -> String {
-        self.candidate[self.tail_range(held_from)]
+    fn preview(&self) -> String {
+        self.candidate[self.tail_range(None)]
             .iter()
             .map(|word| word.text.as_str())
             .collect::<Vec<_>>()
@@ -1307,6 +1277,13 @@ impl Agreement {
         let ended_before = ended_before(&self.candidate, range.start);
         let tail: Vec<Word> = self.candidate.drain(range).collect();
         self.deliver(&tail, ended_before)
+    }
+
+    /// [`Self::take_tail`] of only the first `count` waiting words.
+    fn take_said_again(&mut self, count: usize, at: u64) -> Option<TranscriptSegment> {
+        let said = self.emitted.min(self.candidate.len()) + count;
+        self.candidate.truncate(said);
+        self.take_tail(Some(at))
     }
 }
 
