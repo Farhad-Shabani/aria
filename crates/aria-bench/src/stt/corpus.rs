@@ -7,12 +7,12 @@ use super::normalize;
 
 /// One line per utterance: an absolute path to a canonical 16 kHz mono 16-bit
 /// WAV, a tab, and the reference text.
-pub(super) struct Corpus {
+pub struct Corpus {
     pub(super) utterances: Vec<Utterance>,
 }
 
 impl Corpus {
-    pub(super) fn load(manifest: &Path) -> Result<Self, CorpusError> {
+    pub fn load(manifest: &Path) -> Result<Self, CorpusError> {
         let text = fs::read_to_string(manifest).map_err(|source| CorpusError::Read {
             path: manifest.to_path_buf(),
             source,
@@ -31,6 +31,10 @@ impl Corpus {
             });
         }
         Ok(Self { utterances })
+    }
+
+    pub fn utterances(&self) -> &[Utterance] {
+        &self.utterances
     }
 }
 
@@ -70,7 +74,7 @@ pub(super) fn write_manifest<'a>(
     Ok(built)
 }
 
-pub(super) struct Utterance {
+pub struct Utterance {
     /// Names this utterance in the result rows. Taken from the audio file name,
     /// which is how read-speech corpora identify their recordings.
     pub(super) id: String,
@@ -79,6 +83,14 @@ pub(super) struct Utterance {
 }
 
 impl Utterance {
+    pub fn audio(&self) -> &Path {
+        &self.audio
+    }
+
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+
     fn parse(line: &str, number: usize, manifest: &Path) -> Result<Self, CorpusError> {
         let (audio, reference) = line
             .split_once('\t')
