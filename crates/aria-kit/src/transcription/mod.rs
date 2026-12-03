@@ -8,7 +8,14 @@ mod sentences;
 mod session;
 mod spacing;
 
-pub use heard::{Heard, HeardUpdate, next_heard, next_heard_update};
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod horizon;
+}
+
+pub use heard::{Heard, HeardUpdate, next_heard, next_heard_update, next_heard_update_within};
 pub use layer::{
     Backtrack, Corrected, JoinSymbols, Layer, Layered, RemoveHesitations, RemoveRepeats,
     SegmentCorrector, StreamEnd, Vocabulary, Writing,
@@ -372,6 +379,39 @@ struct ChunkStep {
     transcript: Option<Transcript>,
 }
 
+/// How far one pull of an operation may read its recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Horizon {
+    /// To the recording's end.
+    Unbounded,
+    /// Audio before `at`. A later pull may read further.
+    Before(u64),
+    /// The speech the operation hears may end at `at`, or go on after a
+    /// gap. It decodes through `at`, even short of a stride, so the words
+    /// before it need not wait to be heard again. It sends out nothing more
+    /// than any decode does. A later pull may read further.
+    MayEndAt(u64),
+    /// The speech the operation hears ends at `at`: it decodes through
+    /// `at` and sends out the words still waiting, except any its last
+    /// decode left out. A later pull to the same end reads nothing more;
+    /// any other reads on from where decoding stopped.
+    EndsAt(u64),
+}
+
+/// What one pull within a horizon gives.
+#[derive(Debug)]
+pub enum Pulled<T> {
+    Update(T),
+    /// The pull read as far as its horizon allows.
+    AtHorizon,
+}
+
+#[derive(Clone, Copy)]
+struct Pull {
+    previews: bool,
+    horizon: Horizon,
+}
+
 pub enum OperationStep {
     Update {
         update: TranscriptUpdate,
@@ -700,8 +740,8 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
     }
 
     /// How far audio had been read for decoding when the latest update was
-    /// produced. A local strategy reads the caller's recording; a delegated
-    /// one reports where the recognizer read to.
+    /// produced, or a skip passed. A local strategy reads the caller's
+    /// recording; a delegated one reports where the recognizer read to.
     pub fn read_to(&self) -> u64 {
         self.read_to
     }
@@ -740,14 +780,21 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
     /// recognizer names words in audio that holds none, so a caller that
     /// knows where speech begins skips what comes before it.
     ///
-    /// `false` leaves the operation where it was: once a step has run, or
-    /// when a delegated recognizer reads the recording from its start.
+    /// An operation skips before its first step. One streamed by agreement
+    /// also skips once a pull reached its [`Horizon::EndsAt`]. `false`
+    /// leaves the operation where it was, as it always does for a delegated
+    /// recognizer, which reads the recording from its start.
     pub fn skip_before(
         &mut self,
         recording: &mut RecordingReader,
         at: u64,
     ) -> Result<bool, TranscriptionError> {
-        if self.stepped || matches!(self.strategy, Strategy::Delegated(_)) {
+        let skips = match &self.strategy {
+            Strategy::Agreement(state) => state.skips(),
+            Strategy::WholeRecording | Strategy::Native(_) => !self.stepped,
+            Strategy::Delegated(_) => false,
+        };
+        if !skips {
             return Ok(false);
         }
         check_cancelled(&self.cancel)?;
@@ -764,6 +811,7 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
             Strategy::WholeRecording | Strategy::Delegated(_) => {}
         }
         recording.release_before(at);
+        self.read_to = recording.held_to();
         Ok(true)
     }
 
@@ -781,11 +829,29 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
         recording: &mut RecordingReader,
         previews: bool,
     ) -> Result<Option<TranscriptUpdate>, TranscriptionError> {
+        Ok(self
+            .next_within(recording, previews, Horizon::Unbounded)?
+            .map(|pulled| match pulled {
+                Pulled::Update(update) => update,
+                Pulled::AtHorizon => unreachable!("an unbounded pull has no horizon"),
+            }))
+    }
+
+    /// [`Self::next`], reading no further than `horizon` allows. Only a
+    /// stream decoded by agreement honors a horizon: the other strategies
+    /// read as `next` does and never stop at one.
+    pub fn next_within(
+        &mut self,
+        recording: &mut RecordingReader,
+        previews: bool,
+        horizon: Horizon,
+    ) -> Result<Option<Pulled<TranscriptUpdate>>, TranscriptionError> {
+        let pull = Pull { previews, horizon };
         let Some(mut output) = self.output.take() else {
-            return self.next_raw_step(recording, previews);
+            return self.next_raw_step(recording, pull);
         };
         let result = check_cancelled(&self.cancel)
-            .and_then(|()| self.next_processed(recording, previews, &mut output));
+            .and_then(|()| self.next_processed(recording, pull, &mut output));
         if result.is_err() {
             output.finished = true;
             output.pending.clear();
@@ -799,17 +865,21 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
     fn next_processed(
         &mut self,
         recording: &mut RecordingReader,
-        previews: bool,
+        pull: Pull,
         output: &mut layer::Output,
-    ) -> Result<Option<TranscriptUpdate>, TranscriptionError> {
+    ) -> Result<Option<Pulled<TranscriptUpdate>>, TranscriptionError> {
         loop {
             if let Some(update) = output.pending.pop_front() {
-                return Ok(Some(update));
+                return Ok(Some(Pulled::Update(update)));
             }
             if output.finished {
                 return Ok(None);
             }
-            let update = self.next_raw_step(recording, previews)?;
+            let update = match self.next_raw_step(recording, pull)? {
+                Some(Pulled::AtHorizon) => return Ok(Some(Pulled::AtHorizon)),
+                Some(Pulled::Update(update)) => Some(update),
+                None => None,
+            };
             let finished = update.is_none() || self.transcript.is_some();
             if let Some(update) = update {
                 output.push(update, self.layers, &self.cancel)?;
@@ -817,7 +887,7 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
             if finished {
                 // Completion includes queued segments; process that tail before exposing it.
                 output.retained_from = Some(self.strategy_retained_from());
-                while let Some(update) = self.next_raw_step(recording, previews)? {
+                while let Some(Pulled::Update(update)) = self.next_raw_step(recording, pull)? {
                     output.push(update, self.layers, &self.cancel)?;
                 }
                 self.transcript = if output.text.is_empty() {
@@ -833,10 +903,10 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
     fn next_raw_step(
         &mut self,
         recording: &mut RecordingReader,
-        previews: bool,
-    ) -> Result<Option<TranscriptUpdate>, TranscriptionError> {
+        pull: Pull,
+    ) -> Result<Option<Pulled<TranscriptUpdate>>, TranscriptionError> {
         self.stepped = true;
-        let update = self.decode_step(recording, previews);
+        let update = self.decode_step(recording, pull);
         self.read_to = match &self.strategy {
             Strategy::Delegated(source) => source.read_to,
             Strategy::WholeRecording | Strategy::Agreement(_) | Strategy::Native(_) => {
@@ -849,8 +919,9 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
     fn decode_step(
         &mut self,
         recording: &mut RecordingReader,
-        previews: bool,
-    ) -> Result<Option<TranscriptUpdate>, TranscriptionError> {
+        pull: Pull,
+    ) -> Result<Option<Pulled<TranscriptUpdate>>, TranscriptionError> {
+        let previews = pull.previews;
         let step = match &mut self.strategy {
             Strategy::WholeRecording => {
                 if self.transcript.is_some() {
@@ -866,11 +937,12 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
             }
             Strategy::Agreement(state) => {
                 let cancel = self.cancel.clone();
-                match state.next_with(recording, &cancel, previews, |samples| {
+                match state.next_within(recording, &cancel, pull, |samples| {
                     self.recognizer
                         .recognize_with(samples, self.language, &cancel)
                 })? {
-                    Some(step) => step,
+                    Some(Pulled::Update(step)) => step,
+                    Some(Pulled::AtHorizon) => return Ok(Some(Pulled::AtHorizon)),
                     None => return Ok(None),
                 }
             }
@@ -888,7 +960,7 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
         if let Some(transcript) = step.transcript {
             self.transcript = Some(transcript);
         }
-        Ok(step.update)
+        Ok(step.update.map(Pulled::Update))
     }
 
     pub fn finish(
@@ -2096,6 +2168,22 @@ mod coordinator_tests {
                 }],
             ))
         }
+    }
+
+    #[test]
+    fn a_whole_recording_reads_past_any_horizon() {
+        let transcription = Transcription::complete(FakeRecognizer::answering("hello"));
+        let mut recording = recorded(&[1, 2, 3, 4]);
+        let mut operation = transcription.start(&Language::Automatic).unwrap();
+
+        let pulled = operation
+            .next_within(&mut recording, false, Horizon::Before(0))
+            .unwrap();
+
+        assert!(matches!(
+            pulled,
+            Some(Pulled::Update(TranscriptUpdate::Finalized(_)))
+        ));
     }
 
     /// Half a second of silence, then half a second of sound.

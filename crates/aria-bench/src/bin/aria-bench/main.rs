@@ -7,6 +7,7 @@
 
 mod corpus;
 mod diarize;
+mod dictate;
 mod flag_path;
 mod own_voice;
 mod stt;
@@ -33,6 +34,8 @@ enum Cli {
     Tts(tts::Cli),
     /// Speaker-label accuracy on synthesized conversations.
     Diarize(diarize::Cli),
+    /// Streaming dictation replayed through the pipeline, scored per recording.
+    Dictate(dictate::Cli),
     /// Conversations for the own-voice filter, with an enrolled owner.
     OwnVoiceCorpus(own_voice::Cli),
     /// How far apart an owner's voice and others score, by window length.
@@ -56,6 +59,7 @@ fn main() -> anyhow::Result<()> {
         Cli::Noisy(cli) => corpus::noisy(&cli),
         Cli::Tts(cli) => tts::run(&cli),
         Cli::Diarize(cli) => diarize::run(&cli),
+        Cli::Dictate(cli) => dictate::run(&cli),
         Cli::OwnVoiceCorpus(cli) => own_voice::run(&cli),
         Cli::OwnVoiceScores(cli) => own_voice::run_scores(&cli),
     }

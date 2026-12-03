@@ -128,7 +128,7 @@ impl Record {
     }
 }
 
-pub(super) struct RecordWriter {
+pub struct RecordWriter {
     path: PathBuf,
     rows: BufWriter<File>,
 }
@@ -138,7 +138,7 @@ impl RecordWriter {
     /// own speech makes those personal content, so the file is private from
     /// the moment it exists, and a symlink in its place is refused rather than
     /// followed.
-    pub(super) fn create(path: impl Into<PathBuf>) -> Result<Self, RecordError> {
+    pub fn create(path: impl Into<PathBuf>) -> Result<Self, RecordError> {
         let path = path.into();
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
@@ -163,8 +163,8 @@ impl RecordWriter {
     }
 
     /// Flushed per row, so an interrupted run keeps every finished row.
-    pub(super) fn write(&mut self, record: &Record) -> Result<(), RecordError> {
-        let row = serde_json::to_string(record).map_err(RecordError::Encode)?;
+    pub fn write(&mut self, row: &impl Serialize) -> Result<(), RecordError> {
+        let row = serde_json::to_string(row).map_err(RecordError::Encode)?;
         writeln!(self.rows, "{row}")
             .and_then(|()| self.rows.flush())
             .map_err(|source| RecordError::Write {
@@ -175,7 +175,7 @@ impl RecordWriter {
 
     /// Flushes explicitly, because a dropped writer swallows the error and a
     /// truncated result file must not look like a finished run.
-    pub(super) fn finish(mut self) -> Result<PathBuf, RecordError> {
+    pub fn finish(mut self) -> Result<PathBuf, RecordError> {
         self.rows.flush().map_err(|source| RecordError::Write {
             path: self.path.clone(),
             source,

@@ -1,4 +1,4 @@
-use super::{HEARD_MARGIN_FRAMES, SILENCE_FLOOR, TRIM_FRAME_SAMPLES, Word};
+use super::{HEARD_MARGIN_FRAMES, SILENCE_FLOOR, TRIM_FRAME_SAMPLES};
 
 /// A pause must run this many frames before a cut trusts it: about 416 ms,
 /// longer than a stop closure.
@@ -7,9 +7,6 @@ const TRIM_SILENCE_FRAMES: usize = 13;
 /// frame. In a noisy room nothing falls under it and every trim becomes a
 /// cap-forced cut.
 const TRIM_QUIET_FRACTION: f32 = 0.05;
-/// Speech frames in a row that no word covers before the buffer counts as
-/// skipped speech: about half a second, longer than a cough or a breath.
-const UNHEARD_SPEECH_FRAMES: usize = 16;
 /// A buffer's quietest tenth of frames is its room noise. The single
 /// quietest frame could be a dropout.
 const NOISE_FRAME_DIVISOR: usize = 10;
@@ -30,6 +27,34 @@ fn room_noise(squares: &[f32]) -> f32 {
     let rank = powers.len() / NOISE_FRAME_DIVISOR;
     let (_, noise, _) = powers.select_nth_unstable_by(rank, f32::total_cmp);
     *noise
+}
+
+/// Where a buffer's frames sit in the stream.
+#[derive(Clone, Copy)]
+pub(super) struct FrameGrid {
+    opening: u64,
+}
+
+impl FrameGrid {
+    pub(super) fn new(opening: u64) -> Self {
+        Self { opening }
+    }
+
+    /// The frame that holds `at`. A position before the opening falls in
+    /// the first frame.
+    pub(super) fn index(self, at: u64) -> usize {
+        at.saturating_sub(self.opening) as usize / TRIM_FRAME_SAMPLES
+    }
+
+    /// The first frame that starts at or after `at`.
+    pub(super) fn past(self, at: u64) -> usize {
+        at.saturating_sub(self.opening)
+            .div_ceil(TRIM_FRAME_SAMPLES as u64) as usize
+    }
+
+    pub(super) fn start(self, frame: usize) -> u64 {
+        self.opening + (frame * TRIM_FRAME_SAMPLES) as u64
+    }
 }
 
 pub(super) struct Pause {
@@ -74,11 +99,16 @@ impl Loudness {
         }
     }
 
-    fn is_loud(&self, frame: usize) -> bool {
+    /// How many whole frames the buffer holds.
+    pub(super) fn frames(&self) -> usize {
+        self.squares.len()
+    }
+
+    pub(super) fn is_loud(&self, frame: usize) -> bool {
         self.squares[frame] > self.quiet
     }
 
-    fn is_speech(&self, frame: usize) -> bool {
+    pub(super) fn is_speech(&self, frame: usize) -> bool {
         self.squares[frame] > self.speech
     }
 
@@ -162,48 +192,5 @@ impl Loudness {
                 .copied()
                 .fold(0.0_f32, f32::max),
         }
-    }
-
-    /// Where speech no heard word accounts for begins, at or after `from`:
-    /// the first of enough speech frames in a row outside every word's
-    /// timing. Untimed words vouch for the whole buffer.
-    ///
-    /// Before the last heard word, only loud frames count. The model skipped
-    /// past softer sound there to reach that word, so it is background. Past
-    /// the last heard word, soft sound may be words the model has not caught
-    /// yet.
-    pub(super) fn unheard_speech(
-        &self,
-        buffer_start: u64,
-        words: &[Word],
-        from: u64,
-    ) -> Option<u64> {
-        let frame =
-            |position: u64| position.saturating_sub(buffer_start) as usize / TRIM_FRAME_SAMPLES;
-        let mut heard = vec![false; self.squares.len()];
-        for word in words {
-            let span = word.span.as_ref()?;
-            let first = frame(span.start).saturating_sub(HEARD_MARGIN_FRAMES);
-            let last = (frame(span.end) + HEARD_MARGIN_FRAMES).min(heard.len());
-            heard[first.min(last)..last].fill(true);
-        }
-        let past_last_word = heard
-            .iter()
-            .rposition(|&heard| heard)
-            .map_or(0, |last| last + 1);
-        let mut run = 0;
-        for (index, &heard) in heard.iter().enumerate().skip(frame(from)) {
-            let speech = if index < past_last_word {
-                self.is_loud(index)
-            } else {
-                self.is_speech(index)
-            };
-            run = if speech && !heard { run + 1 } else { 0 };
-            if run > UNHEARD_SPEECH_FRAMES {
-                let first = index + 1 - run;
-                return Some(buffer_start + (first * TRIM_FRAME_SAMPLES) as u64);
-            }
-        }
-        None
     }
 }

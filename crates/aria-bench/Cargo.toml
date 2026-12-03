@@ -15,6 +15,7 @@ workspace = true
 aria-assistant     = { workspace = true }
 aria-settings      = { workspace = true }
 aria-voice         = { workspace = true }
+aria-platform      = { workspace = true }
 aria-bench-speaker = { path = "../aria-bench-speaker" }
 aria-harness       = { workspace = true }
 aria-kit           = { workspace = true, features = [ "silero" ] }

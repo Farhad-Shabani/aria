@@ -1,8 +1,10 @@
 //! Hears one recording. The decoder runs on one thread; the speech detector
-//! and the tracker run on another, ahead of it. The decoder starts where
-//! the detector first hears speech. The gate decides on the caller's thread
-//! whenever either moves, so a word is released as soon as its turn is
-//! judged rather than at the decoder's next step.
+//! and the tracker run on another, ahead of it. The decoder skips audio
+//! before the first speech the detector finds. A stream decoded by
+//! agreement also skips the long gaps between utterances.
+//! The gate decides on the caller's thread whenever either moves, so a word
+//! is released as soon as its turn is judged rather than at the decoder's
+//! next step.
 
 mod board;
 mod decoder;
@@ -350,7 +352,9 @@ impl<'scope> Hearing<'scope> {
             }
             match self.board.next_wake() {
                 Wake::Decoded(decoded) => {
-                    self.take(decoded.update, decoded.read_to)?;
+                    if let Some(update) = decoded.update {
+                        self.take(update, decoded.read_to)?;
+                    }
                     self.retained_from = decoded.retained_from;
                     self.read_to = decoded.read_to;
                 }

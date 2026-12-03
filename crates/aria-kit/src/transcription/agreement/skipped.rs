@@ -1,0 +1,73 @@
+//! Speech the recognizer skipped: sound that passes for speech in frames
+//! no heard word covers.
+
+use std::ops::Range;
+
+use super::loudness::{FrameGrid, Loudness};
+use super::{HEARD_MARGIN_FRAMES, Word};
+
+/// Speech frames in a row that no word covers before the buffer counts as
+/// skipped speech: about half a second, longer than a cough or a breath.
+const UNHEARD_SPEECH_FRAMES: usize = 17;
+
+/// Where speech no heard word accounts for begins, from the frame that
+/// holds `from` on:
+/// the first of enough speech frames in a row outside every word's
+/// timing. An untimed word leaves no speech skipped.
+///
+/// Before the last heard word, only loud frames count. The model skipped
+/// past softer sound there to reach that word, so it is background. Past
+/// the last heard word, soft sound may be words the model has not caught
+/// yet.
+pub(super) fn unheard_speech(
+    loudness: &Loudness,
+    frames: FrameGrid,
+    words: &[Word],
+    from: u64,
+) -> Option<u64> {
+    let heard = heard_frames(words, frames, loudness.frames())?;
+    let past_last_word = heard
+        .iter()
+        .rposition(|&heard| heard)
+        .map_or(0, |last| last + 1);
+    let unheard = |frame: usize| {
+        let sounds = if frame < past_last_word {
+            loudness.is_loud(frame)
+        } else {
+            loudness.is_speech(frame)
+        };
+        sounds && !heard[frame]
+    };
+    first_run(
+        frames.index(from)..heard.len(),
+        UNHEARD_SPEECH_FRAMES,
+        unheard,
+    )
+    .map(|frame| frames.start(frame))
+}
+
+/// Which of the buffer's `count` frames a word covers, reaching as far as
+/// its timing may be off. `None` when a word is untimed.
+fn heard_frames(words: &[Word], frames: FrameGrid, count: usize) -> Option<Vec<bool>> {
+    let mut heard = vec![false; count];
+    for word in words {
+        let span = word.span.as_ref()?;
+        let first = frames.index(span.start).saturating_sub(HEARD_MARGIN_FRAMES);
+        let last = (frames.index(span.end) + HEARD_MARGIN_FRAMES).min(count);
+        heard[first.min(last)..last].fill(true);
+    }
+    Some(heard)
+}
+
+/// The first frame of the first `length` frames in a row, among `frames`,
+/// that `holds` for.
+fn first_run(frames: Range<usize>, length: usize, holds: impl Fn(usize) -> bool) -> Option<usize> {
+    let mut run = 0;
+    for frame in frames {
+        run = if holds(frame) { run + 1 } else { 0 };
+        if run == length {
+            return Some(frame + 1 - length);
+        }
+    }
+    None
+}

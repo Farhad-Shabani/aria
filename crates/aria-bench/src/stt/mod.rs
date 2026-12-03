@@ -31,16 +31,15 @@ use aria_kit::primitives::error_chain;
 use aria_voice::stt::{Language, LanguageCode, TranscriptionError};
 
 pub use backends::{BackendRequest, SelectionError, Skipped};
-pub use corpus::{Built, CorpusError};
+pub use corpus::{Built, Corpus, CorpusError, Utterance};
 pub use normalize::words;
-pub use record::RecordError;
+pub use record::{RecordError, RecordWriter};
 pub use score::{Alignment, reference_matches, word_errors};
 
 use crate::replay::ReplayError;
 use backends::{Loaded, Selection};
 use conditions::{Conditions, Replay};
-use corpus::{Corpus, Utterance};
-use record::{Descriptor, Preview, Record, RecordWriter, Segment};
+use record::{Descriptor, Preview, Record, Segment};
 
 /// Longer than any single utterance a read-speech corpus holds.
 const MAXIMUM_UTTERANCE: Duration = Duration::from_secs(120);

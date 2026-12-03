@@ -1146,3 +1146,30 @@ fn lcp_stops_at_the_first_disagreement_ignoring_case_and_punctuation() {
         2
     );
 }
+
+#[test]
+fn a_word_goes_out_though_decodes_dispute_its_closing_mark() {
+    let mut agreement = Agreement::default();
+    agreement.agree(heard(&["the", "end."]), None);
+
+    let confirmed = agreement.agree(heard(&["the", "end"]), None).0;
+
+    assert_eq!(text_of(confirmed).as_deref(), Some("the end"));
+}
+
+#[test]
+fn a_shorter_decode_said_twice_running_replaces_the_one_in_force() {
+    let mut agreement = Agreement::default();
+    agreement.agree(
+        heard(&["it", "rained,", "but", "only", "a", "little."]),
+        None,
+    );
+    agreement.agree(heard(&["it", "snowed."]), None);
+
+    agreement.agree(heard(&["it", "snowed."]), None);
+
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some("snowed.")
+    );
+}

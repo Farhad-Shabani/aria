@@ -406,6 +406,20 @@ impl ExecutionControl {
         }
     }
 
+    /// A press no person drives, such as a replay: no Escape of theirs
+    /// cancels it, and it mutes no other app.
+    pub fn unattended(stop_mode: StopMode, policy: DictationPolicy) -> Arc<Self> {
+        Arc::new(Self::new(
+            RecordingId(0),
+            RecordingOrigin::Local,
+            stop_mode,
+            EscapeRule::Passes,
+            CancelToken::new(),
+            policy.deadline(),
+            SoundMuting::Never,
+        ))
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(stop_mode: StopMode) -> Arc<Self> {
         Self::for_test_with_cancellation(stop_mode, CancelToken::new())

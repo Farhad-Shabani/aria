@@ -796,7 +796,10 @@ where
     ) -> Result<Dictated, DictationError> {
         let (control, started_at) = (published.delivery.control, published.delivery.started_at);
         let started = |error| log_transcription_error(error, control, started_at);
-        let timeline = hear_to_end(feed, cancel, heard)
+        // This reader waits on the walk until capture ends, and nothing is
+        // written after that, so it never holds a lockstep replay back.
+        let timeline = recording
+            .wait_elsewhere(|| false, || hear_to_end(feed, cancel, heard))
             .map_err(|error| hearing_failed(error, control, started_at))?;
         recording.fill().map_err(DictationError::Capture)?;
         let decoded = self
@@ -6057,6 +6060,160 @@ mod tests {
         }
     }
 
+    /// Hears speech in any sound, as [`Loud`] does, in frames of `FRAME`
+    /// samples, spending `.0` on every 100 ms of audio.
+    struct SlowLoud<const FRAME: usize>(Duration, usize);
+
+    impl<const FRAME: usize> VoiceActivityDetector for SlowLoud<FRAME> {
+        const FRAME_SAMPLES: usize = FRAME;
+
+        fn probability(
+            &mut self,
+            frame: &[i16],
+        ) -> Result<f32, aria_kit::voice_activity::VoiceActivityError> {
+            self.1 += FRAME;
+            if self.1 >= 1_600 {
+                self.1 -= 1_600;
+                std::thread::sleep(self.0);
+            }
+            Ok(if frame.iter().any(|&sample| sample != 0) {
+                1.0
+            } else {
+                0.0
+            })
+        }
+    }
+
+    /// How long each thread of a lockstep press takes over its work.
+    #[derive(Clone, Copy)]
+    struct Speeds {
+        walk: Duration,
+        decode: Duration,
+        caller: Duration,
+    }
+
+    /// What a lockstep press did: the width of every window decoded, every
+    /// call it made to its sinks, and the text typed.
+    type Pressed = (Vec<usize>, Vec<String>, String);
+
+    fn runs_of(runs: &[(f32, usize)]) -> Vec<f32> {
+        runs.iter()
+            .flat_map(|&(level, samples)| std::iter::repeat_n(level, samples))
+            .collect()
+    }
+
+    fn lockstep_press<const FRAME: usize>(
+        audio: Vec<f32>,
+        hear: fn(&[f32]) -> Hypothesis,
+        speeds: Speeds,
+    ) -> Pressed {
+        let Speeds {
+            walk,
+            decode,
+            caller,
+        } = speeds;
+        let directory = tempfile::tempdir().expect("test directory is created");
+        let path = directory.path().join("press.wav");
+        aria_kit::audio::write_wav(
+            &path,
+            &aria_kit::audio::Clip::new(16_000, audio).expect("canonical audio"),
+        )
+        .expect("the press is written");
+        let capture = WavReplayCapture::new(Duration::from_secs(10), &path, ReplayPace::Lockstep)
+            .expect("the press is replayable");
+        let windows = Arc::new(Mutex::new(Vec::new()));
+        let engine = Hypotheses({
+            let windows = Arc::clone(&windows);
+            move |samples: &[f32]| {
+                windows.lock().unwrap().push(samples.len());
+                std::thread::sleep(decode);
+                Ok(hear(samples))
+            }
+        });
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let log = CallLog::default();
+            let pipeline = DictationPipeline::new(
+                capture,
+                Transcription::agreement(Cadence::from_millis(500, 20_000), engine),
+                (log.history(), log.cursor()),
+            )
+            .hearing_speech(Some(SlowLoud::<FRAME>(walk, 0)));
+            // The caller's thread runs every observer, so a slow one slows
+            // that thread.
+            let events = DictationEventEmitter::forwarded_by(move |_event| {
+                std::thread::sleep(caller);
+            });
+            let result = pipeline.run_observed(
+                settings(DeliveryMode::Streaming, OutputMode::Insert),
+                &events,
+            );
+            let _ = done.send((result, log.entries()));
+        });
+        let (result, log) = finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("a lockstep press ends");
+        let text = result.expect("the press is heard").text;
+        let windows = windows.lock().unwrap().clone();
+        (windows, log, text)
+    }
+
+    /// The same press with each of its threads slowed in turn.
+    fn slowed(even: Speeds) -> [(&'static str, Speeds); 3] {
+        let slow = Duration::from_millis(3);
+        [
+            ("speech detector", Speeds { walk: slow, ..even }),
+            (
+                "decoder",
+                Speeds {
+                    decode: slow,
+                    ..even
+                },
+            ),
+            (
+                "caller",
+                Speeds {
+                    caller: slow,
+                    ..even
+                },
+            ),
+        ]
+    }
+
+    const EVEN: Speeds = Speeds {
+        walk: Duration::ZERO,
+        decode: Duration::ZERO,
+        caller: Duration::ZERO,
+    };
+
+    #[test]
+    fn a_lockstep_press_decodes_the_same_windows_however_fast_its_threads_run() {
+        fn hear(samples: &[f32]) -> Hypothesis {
+            Hypothesis::new(if samples.contains(&0.5) { "hello" } else { "" })
+        }
+        // Each length moves, by one chunk, the moment the walk sees the
+        // long gap. One of them lands that moment right where the decoder
+        // checks the speech map.
+        for spoken in (8_000..16_000).step_by(1_600) {
+            let audio = runs_of(&[
+                (0.0, 4_000),
+                (0.5, 8_000),
+                (0.0, 24_000),
+                (0.5, spoken),
+                (0.0, 64_000),
+                (0.5, 8_000),
+                (0.0, 16_000),
+            ]);
+            let pressed = lockstep_press::<4>(audio.clone(), hear, EVEN);
+
+            assert!(!pressed.0.is_empty());
+            for (thread, speeds) in slowed(EVEN) {
+                let slowed = lockstep_press::<4>(audio.clone(), hear, speeds);
+                assert_eq!(slowed, pressed, "a slow {thread}, {spoken}");
+            }
+        }
+    }
+
     #[test]
     fn a_press_without_speech_is_never_decoded() {
         let (engine, decodes) = guessing_in_silence();
@@ -6436,6 +6593,36 @@ mod tests {
                 "completed:hello"
             ]
         );
+    }
+
+    #[test]
+    fn a_lockstep_press_heard_whole_for_its_owner_ends() {
+        let directory = tempfile::tempdir().expect("test directory is created");
+        let fixture = fixture_of(directory.path(), 64_000);
+        let capture =
+            WavReplayCapture::new(Duration::from_secs(10), &fixture, ReplayPace::Lockstep)
+                .expect("fixture is replayable");
+        let (done, finished) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            let log = CallLog::default();
+            let pipeline = filtered_pipeline(
+                capture,
+                diarizer(Voice(OWN)),
+                Transcription::complete(Echoing),
+                (log.history(), log.cursor()),
+            );
+            let result = pipeline.run(own_voice_only(settings(
+                DeliveryMode::Complete,
+                OutputMode::Insert,
+            )));
+            let _ = done.send(result.map(|result| result.text));
+        });
+
+        let text = finished
+            .recv_timeout(Duration::from_secs(30))
+            .expect("a lockstep press ends");
+        assert_eq!(text.expect("the owner is heard"), "hello");
     }
 
     #[test]

@@ -59,8 +59,22 @@ pub enum CaptureError {
 
 /// The two ends of one recording, before capture begins.
 pub(super) fn ends() -> (RecordingReader, RecordingWriter) {
-    let recording = Arc::new(Recording::new());
+    ends_paced(Pace::Free)
+}
+
+/// The two ends of one recording whose writer waits for its readers to
+/// catch up before each write: see [`Recording::append_when_caught_up`].
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn ends_in_lockstep() -> (RecordingReader, RecordingWriter) {
+    ends_paced(Pace::Lockstep)
+}
+
+/// The two ends of one recording. In lockstep, the reader made here holds
+/// the writer back from the start.
+fn ends_paced(pace: Pace) -> (RecordingReader, RecordingWriter) {
+    let recording = Arc::new(Recording::new(pace));
     let (queue, _from) = recording.enrol();
+    recording.mark(queue, Reading::Busy);
     let reader = RecordingReader {
         recording: Arc::clone(&recording),
         samples: Vec::new(),
@@ -78,6 +92,9 @@ pub(super) fn ends() -> (RecordingReader, RecordingWriter) {
 pub struct Recording {
     state: Mutex<State>,
     changed: Condvar,
+    /// Notified when a reader of a lockstep recording changes what it is
+    /// doing.
+    paced: Condvar,
 }
 
 #[derive(Default)]
@@ -94,23 +111,131 @@ struct State {
     /// Samples written so far. Stream positions count from the first.
     appended: usize,
     ended: Option<Ended>,
+    /// Set when the recording is made, never after.
+    pace: Pace,
+    /// Counts every change in what a lockstep recording's readers are
+    /// doing. A writer that checked the readers and then released the lock
+    /// compares counts to tell whether anything changed since.
+    generation: u64,
+}
+
+/// How a recording's writer paces its writes.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Pace {
+    /// It writes as audio arrives.
+    #[default]
+    Free,
+    /// It waits for every reader to catch up before each write.
+    Lockstep,
 }
 
 /// What capture has written that one reader has not taken yet.
 struct Queue {
     id: u64,
     pending: Vec<f32>,
+    /// Tracked only in lockstep.
+    reading: Reading,
+}
+
+/// What one reader of a lockstep recording is doing.
+#[derive(Clone, Default)]
+enum Reading {
+    /// It has not read yet. A fork kept to read later holds nothing back.
+    #[default]
+    Unread,
+    /// It is at work and has not waited since: it took audio, is about to
+    /// read, or a wait on another thread returned.
+    Busy,
+    Waiting,
+    /// It waits on another thread, until `done`.
+    #[cfg(not(target_family = "wasm"))]
+    Elsewhere(Arc<dyn Fn() -> bool + Send + Sync>),
+}
+
+/// Where a lockstep recording's readers stand.
+#[cfg(not(target_family = "wasm"))]
+enum Standing {
+    /// A reader is at work, or waits for audio while some sits in its
+    /// queue.
+    Behind,
+    /// Every reader waits. Those waiting on another thread count as caught
+    /// up only while each `done` here is still false.
+    CaughtUp(Vec<Arc<dyn Fn() -> bool + Send + Sync>>),
+}
+
+/// Why a lockstep writer stopped waiting for its readers.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Halt {
+    Stopped,
+    /// No reader changed what it was doing for this long.
+    Stalled(Duration),
 }
 
 impl State {
+    fn extend(&mut self, samples: impl ExactSizeIterator<Item = f32>) {
+        if self.ended.is_some() {
+            return;
+        }
+        let count = samples.len();
+        self.appended += count;
+        // Written once into the first queue, then copied across from there,
+        // so the iterator is walked once however many readers there are.
+        if let Some((first, rest)) = self.queues.split_first_mut() {
+            first.pending.extend(samples);
+            let written = first.pending.len().saturating_sub(count);
+            for queue in rest {
+                queue.pending.extend_from_slice(&first.pending[written..]);
+            }
+        }
+    }
+
     fn enrol(&mut self) -> u64 {
         let id = self.next_queue;
         self.next_queue += 1;
         self.queues.push(Queue {
             id,
             pending: Vec::new(),
+            reading: Reading::Unread,
         });
         id
+    }
+
+    /// Notes what one reader of a lockstep recording is doing. Returns
+    /// whether that changed. A reader that wakes from a timeout and waits
+    /// again changes nothing, so it does not reset a writer's stall timer.
+    fn mark(&mut self, id: u64, reading: Reading) -> bool {
+        if self.pace == Pace::Free {
+            return false;
+        }
+        let queue = self.queue(id);
+        let same = matches!(
+            (&queue.reading, &reading),
+            (Reading::Unread, Reading::Unread)
+                | (Reading::Busy, Reading::Busy)
+                | (Reading::Waiting, Reading::Waiting)
+        );
+        queue.reading = reading;
+        if !same {
+            self.generation += 1;
+        }
+        !same
+    }
+
+    /// Where the readers other than `except` stand. A reader that has not
+    /// read yet counts as caught up.
+    #[cfg(not(target_family = "wasm"))]
+    fn standing(&self, except: Option<u64>) -> Standing {
+        let mut elsewhere = Vec::new();
+        for queue in self.queues.iter().filter(|queue| Some(queue.id) != except) {
+            match &queue.reading {
+                Reading::Busy => return Standing::Behind,
+                Reading::Waiting if !queue.pending.is_empty() => return Standing::Behind,
+                Reading::Unread | Reading::Waiting => {}
+                Reading::Elsewhere(done) => elsewhere.push(Arc::clone(done)),
+            }
+        }
+        Standing::CaughtUp(elsewhere)
     }
 
     /// One reader's queue. A live `RecordingReader` always has one — its
@@ -196,10 +321,14 @@ impl Drop for RecordingWriter {
 }
 
 impl Recording {
-    fn new() -> Self {
+    fn new(pace: Pace) -> Self {
         Self {
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                pace,
+                ..State::default()
+            }),
             changed: Condvar::new(),
+            paced: Condvar::new(),
         }
     }
 
@@ -217,24 +346,87 @@ impl Recording {
         self.extend(samples.iter().copied().map(f32_from_pcm16));
     }
 
-    fn extend(&self, samples: impl ExactSizeIterator<Item = f32>) {
-        let mut state = self.lock();
-        if state.ended.is_some() {
-            return;
-        }
-        let count = samples.len();
-        state.appended += count;
-        // Written once into the first queue, then copied across from there,
-        // so the iterator is walked once however many readers there are.
-        if let Some((first, rest)) = state.queues.split_first_mut() {
-            first.pending.extend(samples);
-            let written = first.pending.len().saturating_sub(count);
-            for queue in rest {
-                queue.pending.extend_from_slice(&first.pending[written..]);
-            }
-        }
-        drop(state);
+    /// [`Self::append`], once every reader has caught up. Each reader that
+    /// has read must be waiting for audio it has not got, or waiting on
+    /// another thread whose `done` is still false. Then what each reader
+    /// made of the audio so far does not depend on how fast it ran.
+    ///
+    /// Gives up once `stopped`, or once no reader has changed what it was
+    /// doing for `stall`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn append_when_caught_up(
+        &self,
+        samples: &[i16],
+        stopped: &dyn Fn() -> bool,
+        stall: Duration,
+    ) -> Result<(), Halt> {
+        self.when_caught_up(None, stopped, Some(stall), |state| {
+            state.extend(samples.iter().copied().map(f32_from_pcm16));
+        })?;
         self.changed.notify_all();
+        Ok(())
+    }
+
+    fn extend(&self, samples: impl ExactSizeIterator<Item = f32>) {
+        self.lock().extend(samples);
+        self.changed.notify_all();
+    }
+
+    fn mark(&self, id: u64, reading: Reading) {
+        if self.lock().mark(id, reading) {
+            self.paced.notify_all();
+        }
+    }
+
+    /// Runs `then` under the lock once the readers other than `except` have
+    /// caught up.
+    ///
+    /// `stopped` and each reader's `done` are called without the lock,
+    /// because they may take locks of their own. While every reader waits,
+    /// nothing changes what a `done` reads. A reader that moves meanwhile
+    /// bumps the generation, and the check starts over.
+    #[cfg(not(target_family = "wasm"))]
+    fn when_caught_up<T>(
+        &self,
+        except: Option<u64>,
+        stopped: &dyn Fn() -> bool,
+        stall: Option<Duration>,
+        then: impl FnOnce(&mut State) -> T,
+    ) -> Result<T, Halt> {
+        /// How often a waiting writer checks again. A `done` that turns
+        /// true does not notify the recording, and `stopped` is polled.
+        const LOOK: Duration = Duration::from_millis(1);
+        let mut seen = None;
+        let mut since = Instant::now();
+        loop {
+            if stopped() {
+                return Err(Halt::Stopped);
+            }
+            let mut state = self.lock();
+            if let Standing::CaughtUp(elsewhere) = state.standing(except) {
+                let generation = state.generation;
+                drop(state);
+                let done = elsewhere.iter().any(|done| done());
+                state = self.lock();
+                if state.generation != generation {
+                    continue;
+                }
+                if !done {
+                    return Ok(then(&mut state));
+                }
+            }
+            if seen != Some(state.generation) {
+                seen = Some(state.generation);
+                since = Instant::now();
+            } else if let Some(stall) = stall.filter(|stall| since.elapsed() >= *stall) {
+                return Err(Halt::Stalled(stall));
+            }
+            drop(
+                self.paced
+                    .wait_timeout(state, LOOK)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
+        }
     }
 
     /// Opens a queue for one reader, and says where it opened: the recording
@@ -251,7 +443,14 @@ impl Recording {
 
     /// Closes a reader's queue, so capture stops copying into it.
     fn retire(&self, queue: u64) {
-        self.lock().queues.retain(|held| held.id != queue);
+        let mut state = self.lock();
+        state.queues.retain(|held| held.id != queue);
+        state.generation += 1;
+        let pace = state.pace;
+        drop(state);
+        if pace == Pace::Lockstep {
+            self.paced.notify_all();
+        }
     }
 
     /// The first outcome stands, so a reader learns why capture stopped rather
@@ -469,17 +668,23 @@ impl RecordingReader {
     }
 
     /// Waits up to `timeout` for capture to end, reading nothing. Returns
-    /// whether it ended.
+    /// whether it ended. A lockstep writer counts this reader as caught up
+    /// meanwhile, or capture would never end.
     #[cfg(not(target_family = "wasm"))]
     #[must_use]
     pub fn wait_for_end(&self, timeout: Duration) -> bool {
-        let state = self.recording.lock();
-        let (state, _timed_out) = self
-            .recording
-            .changed
-            .wait_timeout_while(state, timeout, |state| state.ended.is_none())
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.ended.is_some()
+        self.wait_elsewhere(
+            || false,
+            || {
+                let state = self.recording.lock();
+                let (state, _timed_out) = self
+                    .recording
+                    .changed
+                    .wait_timeout_while(state, timeout, |state| state.ended.is_none())
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.ended.is_some()
+            },
+        )
     }
 
     /// Waits up to `timeout` for audio this reader has not taken, for
@@ -489,7 +694,10 @@ impl RecordingReader {
     #[cfg(all(feature = "silero", not(target_family = "wasm")))]
     pub(crate) fn wait_for_audio(&self, timeout: Duration, stopped: impl Fn() -> bool) {
         let queue = self.queue;
-        let state = self.recording.lock();
+        let mut state = self.recording.lock();
+        if state.mark(queue, Reading::Waiting) {
+            self.recording.paced.notify_all();
+        }
         let _ = self
             .recording
             .changed
@@ -497,6 +705,50 @@ impl RecordingReader {
                 state.queue(queue).pending.is_empty() && state.ended.is_none() && !stopped()
             })
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+
+    /// Runs `wait`, which blocks on another thread that itself reads this
+    /// recording. `done` tells, without blocking, whether `wait` would
+    /// return now.
+    ///
+    /// A recording written in lockstep counts this reader as caught up
+    /// while `done` is false, and as at work from the moment `wait` returns.
+    /// Any other recording only runs `wait`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn wait_elsewhere<T>(
+        &self,
+        done: impl Fn() -> bool + Send + Sync + 'static,
+        wait: impl FnOnce() -> T,
+    ) -> T {
+        self.recording
+            .mark(self.queue, Reading::Elsewhere(Arc::new(done)));
+        // Marked back at work however `wait` ends, a panic included.
+        let _back = BackAtWork(self);
+        wait()
+    }
+
+    /// Waits until every other reader of a recording written in lockstep
+    /// has caught up, so what they made of the audio so far is complete.
+    /// Returns at once for any other recording, or once capture ended.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn wait_until_caught_up(&self) {
+        if self.recording.lock().pace == Pace::Free {
+            return;
+        }
+        // Once capture ended nothing more is written, so nothing waits on
+        // a reader that never moves again.
+        let ended = || self.recording.lock().ended.is_some();
+        let _ended = self
+            .recording
+            .when_caught_up(Some(self.queue), &ended, None, |_| ());
+    }
+
+    /// Makes a lockstep writer wait for this reader from now on, even
+    /// before its first read. For a fork that starts reading at once on a
+    /// thread of its own.
+    #[cfg(all(any(feature = "silero", test), not(target_family = "wasm")))]
+    pub(crate) fn hold_lockstep(&self) {
+        self.recording.mark(self.queue, Reading::Busy);
     }
 
     /// Wakes this recording's waiting readers without writing to it.
@@ -551,9 +803,15 @@ impl RecordingReader {
         // Another reader's queue filling wakes this one too, so the wait
         // re-checks its own rather than trusting the notification.
         while state.queue(self.queue).pending.is_empty() && state.ended.is_none() {
+            if state.mark(self.queue, Reading::Waiting) {
+                self.recording.paced.notify_all();
+            }
             state = self.wait_for_more(state)?;
         }
         self.samples.append(&mut state.queue(self.queue).pending);
+        if state.mark(self.queue, Reading::Busy) {
+            self.recording.paced.notify_all();
+        }
 
         let Some(ended) = &mut state.ended else {
             return Ok(());
@@ -593,6 +851,17 @@ impl RecordingReader {
             Some(Ending::Failed) => Err(CaptureError::AlreadyFailed),
             _live_or_recorded => Ok(()),
         }
+    }
+}
+
+/// Marks a reader waiting on another thread back at work.
+#[cfg(not(target_family = "wasm"))]
+struct BackAtWork<'a>(&'a RecordingReader);
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for BackAtWork<'_> {
+    fn drop(&mut self) {
+        self.0.recording.mark(self.0.queue, Reading::Busy);
     }
 }
 
@@ -979,5 +1248,225 @@ mod tests {
             error,
             CaptureError::Microphone(MicrophoneError::NoInputDevice)
         ));
+    }
+
+    fn in_lockstep() -> (RecordingReader, RecordingWriter) {
+        let (reader, writer) = ends_in_lockstep();
+        writer.begin(RecordingSource::Prerecorded);
+        (reader, writer)
+    }
+
+    /// Whether a lockstep writer may write now.
+    fn caught_up(reader: &RecordingReader) -> bool {
+        let standing = reader.recording.lock().standing(None);
+        match standing {
+            Standing::Behind => false,
+            Standing::CaughtUp(elsewhere) => elsewhere.iter().all(|done| !done()),
+        }
+    }
+
+    /// Polls `holds` for up to five seconds, for a reader on another thread
+    /// to reach its wait.
+    fn eventually(holds: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if holds() {
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        false
+    }
+
+    #[test]
+    fn a_reader_that_took_audio_holds_a_lockstep_writer_until_it_waits_again() {
+        let (reader, mut writer) = in_lockstep();
+        let mut fork = reader.fork();
+        writer.push(&[0.5; 4]);
+        fork.fill_available().unwrap();
+
+        let at_work = reader.wait_elsewhere(|| false, || caught_up(&reader));
+        let (waiting, waited) = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| fork.fill_through(8));
+            let waited = reader.wait_elsewhere(|| false, || eventually(|| caught_up(&reader)));
+            writer.push(&[0.5; 4]);
+            (waiting.join().unwrap(), waited)
+        });
+
+        assert!(!at_work, "a reader holding audio it took is at work");
+        assert!(waited, "a reader waiting for audio has caught up");
+        assert!(waiting.unwrap());
+    }
+
+    #[test]
+    fn a_reader_waiting_elsewhere_holds_a_lockstep_writer_once_its_wait_is_over() {
+        let (reader, _writer) = in_lockstep();
+
+        let waiting = reader.wait_elsewhere(|| false, || caught_up(&reader));
+        let over = reader.wait_elsewhere(|| true, || caught_up(&reader));
+
+        assert!(waiting);
+        assert!(!over);
+        assert!(!caught_up(&reader), "back at work once the wait returns");
+    }
+
+    #[test]
+    fn a_fork_nobody_reads_never_holds_a_lockstep_writer() {
+        let (reader, mut writer) = in_lockstep();
+        let _kept_for_later = reader.fork();
+        writer.push(&[0.5; 4]);
+
+        assert!(reader.wait_elsewhere(|| false, || caught_up(&reader)));
+    }
+
+    #[test]
+    fn a_fork_reading_at_once_holds_a_lockstep_writer_before_its_first_read() {
+        let (reader, _writer) = in_lockstep();
+        let fork = reader.fork();
+        fork.hold_lockstep();
+
+        assert!(!reader.wait_elsewhere(|| false, || caught_up(&reader)));
+    }
+
+    #[test]
+    fn a_dropped_reader_stops_holding_a_lockstep_writer() {
+        let (reader, mut writer) = in_lockstep();
+        let mut fork = reader.fork();
+        writer.push(&[0.5; 4]);
+        fork.fill_available().unwrap();
+        drop(fork);
+
+        assert!(reader.wait_elsewhere(|| false, || caught_up(&reader)));
+    }
+
+    #[test]
+    #[cfg(feature = "silero")]
+    fn a_reader_woken_by_a_timeout_has_still_caught_up() {
+        let (reader, _writer) = in_lockstep();
+        let fork = reader.fork();
+        fork.hold_lockstep();
+
+        fork.wait_for_audio(Duration::from_millis(1), || false);
+
+        assert!(reader.wait_elsewhere(|| false, || caught_up(&reader)));
+    }
+
+    #[test]
+    fn a_lockstep_writer_writes_once_its_readers_wait_and_gives_up_when_stopped() {
+        let (reader, writer) = in_lockstep();
+        let recording = writer.recording();
+        let stall = Duration::from_millis(20);
+
+        let stalled = recording.append_when_caught_up(&[1], &|| false, stall);
+        let stopped = recording.append_when_caught_up(&[1], &|| true, stall);
+        let woken = reader.wait_elsewhere(
+            || true,
+            || recording.append_when_caught_up(&[1], &|| false, stall),
+        );
+        let written = reader.wait_elsewhere(
+            || false,
+            || recording.append_when_caught_up(&[1], &|| false, stall),
+        );
+
+        assert_eq!(stalled, Err(Halt::Stalled(stall)));
+        assert_eq!(stopped, Err(Halt::Stopped));
+        assert_eq!(
+            woken,
+            Err(Halt::Stalled(stall)),
+            "a reader whose wait is over is at work"
+        );
+        assert_eq!(written, Ok(()));
+        assert_eq!(reader.written(), 1);
+    }
+
+    #[test]
+    #[cfg(feature = "silero")]
+    fn a_lockstep_writer_stalls_on_a_stuck_reader_while_another_idles() {
+        let (stuck, writer) = in_lockstep();
+        let recording = writer.recording();
+        let idle = stuck.fork();
+        let stall = Duration::from_millis(50);
+        let given_up = Instant::now() + Duration::from_secs(5);
+        let done = std::sync::atomic::AtomicBool::new(false);
+
+        let written = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    idle.wait_for_audio(Duration::from_millis(5), || false);
+                }
+            });
+            let written =
+                recording.append_when_caught_up(&[1], &|| Instant::now() > given_up, stall);
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            written
+        });
+
+        assert_eq!(written, Err(Halt::Stalled(stall)));
+    }
+
+    #[test]
+    fn a_lockstep_writer_may_look_at_its_recording_to_tell_it_stopped() {
+        let (reader, writer) = in_lockstep();
+        let recording = writer.recording();
+        let (sent, received) = std::sync::mpsc::channel();
+
+        // Every end of the recording stays on that thread, so a writer
+        // that locks itself out fails the test rather than hanging it.
+        std::thread::spawn(move || {
+            let _writer = writer;
+            let stopped = || reader.written() == 0;
+            let pushed = recording.append_when_caught_up(&[1], &stopped, Duration::from_secs(5));
+            sent.send(pushed).unwrap();
+        });
+
+        let pushed = received.recv_timeout(Duration::from_secs(5));
+        assert_eq!(pushed, Ok(Err(Halt::Stopped)));
+    }
+
+    #[test]
+    fn waiting_until_caught_up_returns_once_capture_ended() {
+        let (reader, mut writer) = in_lockstep();
+        let mut stuck = reader.fork();
+        writer.push(&[0.5; 4]);
+        stuck.fill_available().unwrap();
+        let (returned, waited) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            reader.wait_until_caught_up();
+            returned.send(()).unwrap();
+        });
+        writer.finish();
+
+        assert!(waited.recv_timeout(Duration::from_secs(5)).is_ok());
+        drop(stuck);
+    }
+
+    #[test]
+    fn waiting_until_caught_up_returns_at_once_without_lockstep() {
+        let (reader, mut writer) = Recording::open();
+        let mut fork = reader.fork();
+        writer.push(&[0.5; 4]);
+        fork.fill_available().unwrap();
+
+        let (returned, waited) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                reader.wait_until_caught_up();
+                returned.send(()).unwrap();
+            });
+            assert!(waited.recv_timeout(Duration::from_secs(5)).is_ok());
+        });
+    }
+
+    #[test]
+    fn waiting_elsewhere_only_runs_its_wait_without_lockstep() {
+        let (reader, _writer) = Recording::open();
+
+        let waited = reader.wait_elsewhere(|| true, || 7);
+
+        assert_eq!(waited, 7);
+        let state = reader.recording.lock();
+        assert!(matches!(state.queues[0].reading, Reading::Unread));
+        assert_eq!(state.generation, 0);
     }
 }

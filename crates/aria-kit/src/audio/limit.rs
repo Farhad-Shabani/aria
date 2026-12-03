@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::recording::{Recording, RecordingWriter};
+use super::recording::{Halt, Recording, RecordingWriter};
 use super::{CANONICAL_SAMPLE_RATE, MAX_RECORDING_DURATION, canonical_samples};
 
 const MIN_RECORDING_DURATION: Duration =
@@ -30,6 +30,32 @@ impl LimitedWriter {
     }
 
     pub(super) fn push(&mut self, samples: &[i16]) -> Result<()> {
+        self.samples_written = self.checked(samples)?;
+        self.recording.append(samples);
+        Ok(())
+    }
+
+    /// [`Self::push`], once every reader has caught up: see
+    /// [`Recording::append_when_caught_up`].
+    pub(super) fn push_when_caught_up(
+        &mut self,
+        samples: &[i16],
+        stopped: &dyn Fn() -> bool,
+        stall: Duration,
+    ) -> Result<std::result::Result<(), Halt>> {
+        let written = self.checked(samples)?;
+        let pushed = self
+            .recording
+            .append_when_caught_up(samples, stopped, stall);
+        if pushed.is_ok() {
+            self.samples_written = written;
+        }
+        Ok(pushed)
+    }
+
+    /// How many samples the recording holds once `samples` are written, if
+    /// that stays within its limit.
+    fn checked(&self, samples: &[i16]) -> Result<u64> {
         let attempted_samples = self.samples_written + samples.len() as u64;
         if attempted_samples > self.maximum_samples {
             return Err(LengthError::LimitExceeded {
@@ -37,9 +63,7 @@ impl LimitedWriter {
                 maximum_samples: self.maximum_samples,
             });
         }
-        self.samples_written = attempted_samples;
-        self.recording.append(samples);
-        Ok(())
+        Ok(attempted_samples)
     }
 
     /// Refuses a recording that got no samples.
