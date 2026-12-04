@@ -27,16 +27,18 @@ struct PaletteLiveRow: View {
         }
     }
 
+    /// A new line pushes the last one up. Words that join a line glide into it.
     private var heard: some View {
-        let words = systemTranscription.transcript.lines.last?.text ?? "Live Transcript"
+        let line = systemTranscription.transcript.lines.last
         return ZStack(alignment: .leading) {
-            Text(words)
+            Text(line?.text ?? "Live Transcript")
                 .paletteRowText(truncation: .head)
-                .id(words)
-                .transition(reduceMotion ? .identity : .push(from: .bottom))
+                .contentTransition(reduceMotion ? .opacity : .interpolate)
+                .id(line?.id)
+                .transition(reduceMotion ? .opacity : .push(from: .bottom))
         }
         .clipped()
-        .animation(reduceMotion ? nil : .smooth, value: words)
+        .animation(.smooth(duration: 0.35), value: line)
     }
 
     /// Red while recording, as a recorder's is. Hovering turns it into a stop symbol.
