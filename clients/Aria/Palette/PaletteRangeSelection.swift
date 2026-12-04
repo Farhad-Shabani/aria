@@ -3,7 +3,6 @@
 /// items that come. Unless `follow` ran, a cursor whose item is gone reads as the last item,
 /// and an anchor whose item is gone reads as the cursor.
 struct RangeSelection<Item: Hashable>: Equatable {
-    /// Both `nil` while resting.
     private var anchor: Item?
     private var cursor: Item?
 

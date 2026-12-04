@@ -27,7 +27,6 @@ struct PaletteLiveRow: View {
         }
     }
 
-    /// A new line pushes the last one up. Words that join a line glide into it.
     private var heard: some View {
         let line = systemTranscription.transcript.lines.last
         return ZStack(alignment: .leading) {

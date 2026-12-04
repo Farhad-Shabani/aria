@@ -37,8 +37,8 @@ struct SystemTranscript: Equatable {
         }
     }
 
-    /// The event stream went down. A new one replays nothing, so the next segment may go on
-    /// in a paragraph whose start was missed, and it opens a line of its own.
+    /// The event stream went down. A new one replays nothing, so the next segment that goes on
+    /// a paragraph opens a line of its own. The paragraph's start may be missing.
     mutating func markStreamDown() {
         hasMissedEvents = true
     }
@@ -59,7 +59,6 @@ struct SystemTranscript: Equatable {
         String(format: "[%02llu:%02llu:%02llu]", seconds / 3600, seconds % 3600 / 60, seconds % 60)
     }
 
-    /// `M:SS`, or `H:MM:SS` from an hour on, as a player shows a time.
     static func shortStamp(_ seconds: UInt64) -> String {
         let hours = seconds / 3600
         let minutes = seconds % 3600 / 60
@@ -77,8 +76,6 @@ struct SystemTranscript: Equatable {
         return !lines.indices.contains(before) || lines[before].speakerLabel != line.speakerLabel
     }
 
-    /// A line starts where the daemon says the transcript file starts a paragraph. From a
-    /// daemon that doesn't say, a speaker change or a `paragraphGap` wait starts one.
     private mutating func append(_ event: Aria_Daemon_V1_SystemTranscriptionEvent, at now: Date) {
         let text = event.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }

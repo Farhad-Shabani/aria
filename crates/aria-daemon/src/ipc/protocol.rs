@@ -1628,8 +1628,6 @@ fn paragraph_join_to_wire(join: Option<ParagraphJoin>) -> i32 {
     join as i32
 }
 
-/// `None` for a value this build does not know, as for a daemon that does
-/// not say.
 fn paragraph_join(join: i32) -> Option<ParagraphJoin> {
     match wire::ParagraphJoin::try_from(join) {
         Ok(wire::ParagraphJoin::Starts) => Some(ParagraphJoin::Starts),

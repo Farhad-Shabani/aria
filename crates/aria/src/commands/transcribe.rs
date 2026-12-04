@@ -116,8 +116,6 @@ const UNMARKED_PARAGRAPH_GAP: Duration = Duration::from_secs(3);
 fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
     let transcript_path = follow.transcript.display().to_string();
 
-    // The stamp is the recording's own clock, so it reads the same as the
-    // file however late this attached.
     // The open paragraph's label; `None` while none is open.
     let mut open_label: Option<Option<Arc<str>>> = None;
     let mut last_segment = Instant::now();
@@ -140,8 +138,6 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
                     Some(ParagraphJoin::Continues | ParagraphJoin::ContinuesPastClosingMark) => {
                         open_label.is_none()
                     }
-                    // From a daemon that does not say, a speaker change or
-                    // a long wait opens a line.
                     None => {
                         open_label.as_ref() != Some(&label)
                             || last_segment.elapsed() >= UNMARKED_PARAGRAPH_GAP

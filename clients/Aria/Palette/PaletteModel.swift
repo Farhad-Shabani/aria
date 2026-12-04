@@ -723,7 +723,6 @@ struct PaletteModel: Equatable {
             return false
         }
         guard requestClose() else { return false }
-        // The first Escape clears the marked lines. The next closes the page.
         if page == .liveTranscript, !lineSelection.isResting {
             lineSelection = LineSelection()
             return false

@@ -322,8 +322,8 @@ impl TranscriptFile {
         let at = canonical_duration(heard_at).as_secs();
         let now = Instant::now();
         // The pause is read off the recording. Arrivals also wait on the
-        // decoder, which says nothing of the speaker. Only the arrival of
-        // a segment nobody timed is known.
+        // decoder, which says nothing of the speaker. Unless both segments
+        // were timed, only their arrivals are known.
         let pause = match (self.last_heard_to, &span) {
             (Some(heard_to), Some(span)) => canonical_duration(span.start.saturating_sub(heard_to)),
             _ => now.duration_since(self.last_segment),
