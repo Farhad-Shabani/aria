@@ -135,7 +135,7 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
                     // A follower that attached mid-paragraph opens its own
                     // line. The terminal only appends, so a closing mark
                     // already printed stays.
-                    Some(ParagraphJoin::Continues | ParagraphJoin::ContinuesPastClosingMark) => {
+                    Some(ParagraphJoin::Continues | ParagraphJoin::TakesBackClosingMark) => {
                         open_label.is_none()
                     }
                     None => {

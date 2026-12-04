@@ -86,13 +86,13 @@ struct SystemTranscript: Equatable {
         let opensLine =
             switch event.paragraphJoin {
             case .starts: true
-            case .continues, .continuesPastClosingMark: hasMissedEvents
+            case .continues, .takesBackClosingMark: hasMissedEvents
             case .unspecified, .UNRECOGNIZED:
                 lines.last?.speakerLabel != event.speakerLabel
                     || lastSegmentAt.map { now.timeIntervalSince($0) >= Self.paragraphGap } ?? true
             }
         if let last = lines.indices.last, !opensLine {
-            if event.paragraphJoin == .continuesPastClosingMark, let mark = lines[last].text.last,
+            if event.paragraphJoin == .takesBackClosingMark, let mark = lines[last].text.last,
                 ".?!".contains(mark)
             {
                 lines[last].text.removeLast()

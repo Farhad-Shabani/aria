@@ -43,7 +43,7 @@ pub enum ParagraphJoin {
     Starts,
     Continues,
     /// The file removed the closing mark the open paragraph ended on.
-    ContinuesPastClosingMark,
+    TakesBackClosingMark,
 }
 
 /// Whether the speaker model was on disk as the session started. Without it

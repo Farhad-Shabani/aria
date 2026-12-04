@@ -173,7 +173,7 @@ enum ParagraphJoin {
   PARAGRAPH_JOIN_CONTINUES = 2;
   // The transcript file removed the `.`, `?` or `!` that closed the text
   // before the segment. A follower that can change its text removes it too.
-  PARAGRAPH_JOIN_CONTINUES_PAST_CLOSING_MARK = 3;
+  PARAGRAPH_JOIN_TAKES_BACK_CLOSING_MARK = 3;
 }
 
 enum SystemTranscriptionStage {

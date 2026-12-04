@@ -91,7 +91,7 @@ public nonisolated enum Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf.Enum, Swift.
 
   /// The transcript file removed the `.`, `?` or `!` that closed the text
   /// before the segment. A follower that can change its text removes it too.
-  case continuesPastClosingMark // = 3
+  case takesBackClosingMark // = 3
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -103,7 +103,7 @@ public nonisolated enum Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf.Enum, Swift.
     case 0: self = .unspecified
     case 1: self = .starts
     case 2: self = .continues
-    case 3: self = .continuesPastClosingMark
+    case 3: self = .takesBackClosingMark
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -113,7 +113,7 @@ public nonisolated enum Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf.Enum, Swift.
     case .unspecified: return 0
     case .starts: return 1
     case .continues: return 2
-    case .continuesPastClosingMark: return 3
+    case .takesBackClosingMark: return 3
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -123,7 +123,7 @@ public nonisolated enum Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf.Enum, Swift.
     .unspecified,
     .starts,
     .continues,
-    .continuesPastClosingMark,
+    .takesBackClosingMark,
   ]
 
 }
@@ -499,7 +499,7 @@ nonisolated extension Aria_Daemon_V1_TranscriptSaving: SwiftProtobuf._ProtoNameP
 }
 
 nonisolated extension Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PARAGRAPH_JOIN_UNSPECIFIED\0\u{1}PARAGRAPH_JOIN_STARTS\0\u{1}PARAGRAPH_JOIN_CONTINUES\0\u{1}PARAGRAPH_JOIN_CONTINUES_PAST_CLOSING_MARK\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PARAGRAPH_JOIN_UNSPECIFIED\0\u{1}PARAGRAPH_JOIN_STARTS\0\u{1}PARAGRAPH_JOIN_CONTINUES\0\u{1}PARAGRAPH_JOIN_TAKES_BACK_CLOSING_MARK\0")
 }
 
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf._ProtoNameProviding {

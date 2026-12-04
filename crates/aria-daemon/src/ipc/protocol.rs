@@ -1621,9 +1621,7 @@ fn paragraph_join_to_wire(join: Option<ParagraphJoin>) -> i32 {
         None => wire::ParagraphJoin::Unspecified,
         Some(ParagraphJoin::Starts) => wire::ParagraphJoin::Starts,
         Some(ParagraphJoin::Continues) => wire::ParagraphJoin::Continues,
-        Some(ParagraphJoin::ContinuesPastClosingMark) => {
-            wire::ParagraphJoin::ContinuesPastClosingMark
-        }
+        Some(ParagraphJoin::TakesBackClosingMark) => wire::ParagraphJoin::TakesBackClosingMark,
     };
     join as i32
 }
@@ -1632,9 +1630,7 @@ fn paragraph_join(join: i32) -> Option<ParagraphJoin> {
     match wire::ParagraphJoin::try_from(join) {
         Ok(wire::ParagraphJoin::Starts) => Some(ParagraphJoin::Starts),
         Ok(wire::ParagraphJoin::Continues) => Some(ParagraphJoin::Continues),
-        Ok(wire::ParagraphJoin::ContinuesPastClosingMark) => {
-            Some(ParagraphJoin::ContinuesPastClosingMark)
-        }
+        Ok(wire::ParagraphJoin::TakesBackClosingMark) => Some(ParagraphJoin::TakesBackClosingMark),
         Ok(wire::ParagraphJoin::Unspecified) | Err(_) => None,
     }
 }
@@ -5451,7 +5447,7 @@ mod tests {
                 text: Arc::from("hello"),
                 label: None,
                 at_seconds: 0,
-                paragraph_join: Some(ParagraphJoin::ContinuesPastClosingMark),
+                paragraph_join: Some(ParagraphJoin::TakesBackClosingMark),
             },
             SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from("hello"),

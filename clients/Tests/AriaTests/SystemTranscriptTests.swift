@@ -52,7 +52,7 @@ final class SystemTranscriptTests: XCTestCase {
         var transcript = SystemTranscript()
         transcript.apply(event(.segmentTranscribed, text: "Taken from the series Friends."), at: start)
         transcript.apply(
-            event(.segmentTranscribed, text: "when Joey committed.", joining: .continuesPastClosingMark),
+            event(.segmentTranscribed, text: "when Joey committed.", joining: .takesBackClosingMark),
             at: start)
         transcript.apply(event(.segmentTranscribed, text: "Next."), at: start)
 
@@ -65,7 +65,7 @@ final class SystemTranscriptTests: XCTestCase {
         transcript.markStreamDown()
         // Its paragraph started while the stream was down.
         let segments: [(String, Aria_Daemon_V1_ParagraphJoin)] = [
-            ("missed start", .continuesPastClosingMark), ("goes on", .continues),
+            ("missed start", .takesBackClosingMark), ("goes on", .continues),
         ]
         for (text, join) in segments {
             transcript.apply(

@@ -377,7 +377,7 @@ impl TranscriptFile {
         Ok(if starts_paragraph {
             ParagraphJoin::Starts
         } else if takes_back_closing_mark {
-            ParagraphJoin::ContinuesPastClosingMark
+            ParagraphJoin::TakesBackClosingMark
         } else {
             ParagraphJoin::Continues
         })
@@ -892,7 +892,7 @@ mod tests {
             segments,
             [
                 ParagraphJoin::Starts,
-                ParagraphJoin::ContinuesPastClosingMark,
+                ParagraphJoin::TakesBackClosingMark,
                 ParagraphJoin::Starts,
                 ParagraphJoin::Continues,
             ]
