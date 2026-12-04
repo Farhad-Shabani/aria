@@ -223,7 +223,7 @@ fn a_buffer_decodes_alone_once_its_engine_times_no_words() {
         },
         |state| {
             if state.buffer.lookback.is_some() {
-                cut = Some(state.buffer.start as usize);
+                cut = Some(state.buffer.start() as usize);
             }
         },
     );
@@ -318,8 +318,8 @@ fn a_second_cap_lookback_keeps_its_waiting_word() {
             Hypothesis::with_words(words.join(" "), timings)
         },
         |state| {
-            if state.buffer.start > 0 && cut.is_none() {
-                cut = Some((state.buffer.start, state.buffer.pause_level));
+            if state.buffer.start() > 0 && cut.is_none() {
+                cut = Some((state.buffer.start(), state.buffer.pause_level));
             }
         },
     );
@@ -550,7 +550,7 @@ fn speech_the_model_skipped_after_a_cut_holds_the_words_after_it() {
             Hypothesis::with_words(words.join(" "), timings)
         },
         |state| {
-            if state.buffer.start > 0 {
+            if state.buffer.start() > 0 {
                 cut_at.get_or_insert(state.decoded_end);
             }
         },
@@ -756,8 +756,8 @@ fn a_pause_is_cut_when_the_delivered_words_timing_runs_into_the_next_words() {
             Hypothesis::with_words(words.join(" "), timings)
         },
         |state| {
-            if cuts.last() != Some(&state.buffer.start) {
-                cuts.push(state.buffer.start);
+            if cuts.last() != Some(&state.buffer.start()) {
+                cuts.push(state.buffer.start());
             }
         },
     );
@@ -805,8 +805,8 @@ fn a_pause_is_found_once_a_later_decode_times_the_delivered_word_where_it_sounds
             }
         },
         |state| {
-            if cuts.last() != Some(&state.buffer.start) {
-                cuts.push(state.buffer.start);
+            if cuts.last() != Some(&state.buffer.start()) {
+                cuts.push(state.buffer.start());
             }
         },
     );
@@ -840,9 +840,9 @@ fn pauses_cut(spoken: &[Spoken], late: Option<usize>) -> (Vec<usize>, String) {
         |state| {
             let gap = spoken
                 .iter()
-                .take_while(|word| sample_at(word.3) as u64 <= state.buffer.start)
+                .take_while(|word| sample_at(word.3) as u64 <= state.buffer.start())
                 .count();
-            if state.buffer.start > 0 && gaps.last() != Some(&gap) {
+            if state.buffer.start() > 0 && gaps.last() != Some(&gap) {
                 gaps.push(gap);
             }
         },
