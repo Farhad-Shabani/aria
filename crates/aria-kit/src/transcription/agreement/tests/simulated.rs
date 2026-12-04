@@ -365,8 +365,7 @@ fn simulate(seed: u64, noise: &Noise, arrival: Arrival, opening: WindowOpening) 
     let mut injected = Vec::new();
     let mut last_retained = 0;
 
-    // A stream that opens on a lead-in does so in full only inside a
-    // horizon.
+    // Only inside a horizon does a buffer open on a lead-in.
     let horizon = match opening {
         WindowOpening::Anywhere => Horizon::Unbounded,
         WindowOpening::OnLeadIn => BOUNDED,

@@ -759,8 +759,8 @@ pub(crate) fn stream_description(stream: Stream) -> String {
             "agreement; stride_samples={}; max_buffer_samples={}{}",
             cadence.stride_samples(),
             cadence.max_buffer_samples(),
-            // Named only where it departs from the cut, so the results of
-            // the engines it leaves alone still compare with older runs.
+            // Named only for a lead-in, so the other engines' results
+            // still compare with older runs.
             match opening {
                 WindowOpening::Anywhere => "",
                 WindowOpening::OnLeadIn => "; opening=lead-in",

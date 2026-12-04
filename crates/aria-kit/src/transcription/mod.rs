@@ -134,13 +134,9 @@ pub struct Emitted {
 /// decodes agree on its words, or natively, one chunk at a time.
 #[derive(Clone, Copy)]
 pub enum Stream {
-    /// Decodes a growing buffer again and again, and sends out the words
-    /// two decodes in a row agree on. For a model that decodes one bounded
-    /// window at a time.
+    /// For a model that decodes one bounded window at a time.
     Agreement {
-        /// How often it decodes, and how far the buffer may grow.
         cadence: Cadence,
-        /// What the model needs of where a window opens.
         opening: WindowOpening,
     },
     /// The engine's own stream, from [`Recognizer::open_stream`].
@@ -615,7 +611,7 @@ impl<T> Transcription<T, Whole> {
 
 impl<T> Transcription<T, Streaming> {
     /// The escape hatch: agreement over an engine that has not verified a
-    /// cadence, for experiments. It takes the engine to decode a window
+    /// cadence, for experiments. It assumes the engine decodes a window
     /// wherever it opens. A supported streaming path goes through
     /// [`Transcription::streaming`].
     pub fn agreement(cadence: Cadence, recognizer: T) -> Self {

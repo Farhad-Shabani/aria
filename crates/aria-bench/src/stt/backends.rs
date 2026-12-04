@@ -111,8 +111,6 @@ impl Selection {
             Decoding::Agreement { .. } => {
                 let cadence = self.cadence.expect("agreement cadence");
                 Composed::Streaming(match shipped {
-                    // A cadence named on the command line still opens its
-                    // windows the way the engine ships.
                     Some(Stream::Agreement { opening, .. }) => {
                         Transcription::stream(Stream::Agreement { cadence, opening }, engine)
                     }

@@ -47,8 +47,7 @@ impl Run {
     }
 }
 
-/// A horizon no pull reaches: the stream reads to its end, as one a
-/// caller bounds by utterance.
+/// A horizon no pull reaches, so a bounded stream reads to its end.
 const BOUNDED: Horizon = Horizon::Before(u64::MAX);
 
 /// Drives `state` over `recording` to completion. With a pace, each
@@ -65,7 +64,6 @@ fn run(
     run_within(Horizon::Unbounded, state, recording, pace, decode, inspect)
 }
 
-/// [`run`], with every pull inside `horizon`.
 fn run_within(
     horizon: Horizon,
     mut state: AgreementState,

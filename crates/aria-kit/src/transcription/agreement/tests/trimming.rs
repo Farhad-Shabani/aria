@@ -206,7 +206,6 @@ fn a_buffer_decodes_alone_once_its_engine_times_no_words() {
     let audio = spoken_audio(&SPOKEN, 3.0);
     let (mut recording, pace) = paced(strides(&audio));
     let mut decodes = 0;
-    // Where the buffer opens once the pause behind "one" is cut.
     let mut cut = None;
     let run = run(
         AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
@@ -956,8 +955,8 @@ fn transcript_by_peak(batches: Vec<Vec<i16>>, word: impl Fn(f32) -> &'static str
     run.transcript().to_owned()
 }
 
-/// The windows decoded of speech, two seconds of pause split by `breath`
-/// strides of faint sound, then speech again.
+/// The windows decoded of speech, a two-second pause whose last `breath`
+/// strides are faint sound, then speech again.
 fn windows_across_a_long_pause(
     opening: WindowOpening,
     horizon: Horizon,
@@ -982,8 +981,6 @@ fn windows_across_a_long_pause(
     run.windows
 }
 
-/// What the three decodes after that pause span, opened on the lead-in to
-/// the speech that follows it.
 fn windows_on_the_lead_in() -> [usize; 3] {
     // The speech begins in the frame that holds its first sample.
     let speech = 23 * STRIDE / TRIM_FRAME_SAMPLES * TRIM_FRAME_SAMPLES;
@@ -999,14 +996,12 @@ fn windows_on_the_lead_in() -> [usize; 3] {
 fn a_bounded_stream_that_opens_on_a_lead_in_decodes_a_buffer_from_just_before_its_speech() {
     let windows = windows_across_a_long_pause(WindowOpening::OnLeadIn, BOUNDED, 0);
 
-    // However long the pause ran.
     assert_eq!(windows[23..], windows_on_the_lead_in());
 }
 
 #[test]
 fn a_breath_in_the_pause_is_not_the_speech_a_buffer_opens_before() {
-    // Half a second of faint sound breaks the pause, so its decodes count.
-    // The lead-in is still the one to the words.
+    // Half a second of faint sound breaks the pause.
     let windows = windows_across_a_long_pause(WindowOpening::OnLeadIn, BOUNDED, 5);
 
     assert_eq!(windows[23..], windows_on_the_lead_in());

@@ -56,12 +56,9 @@ pub struct Pressed {
     pub decodes: DecodeTally,
 }
 
-/// A stream decoded by agreement waits a stride for each decode that names
-/// no word.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DecodeTally {
     pub count: u64,
-    /// How many named no word.
     pub empty: u64,
     /// The audio every decode was handed, added up.
     pub audio: Duration,
@@ -104,7 +101,7 @@ pub fn press(wav: &Path, model: &Arc<Parakeet>, pace: Pace) -> Result<Pressed, D
     })
 }
 
-/// Counts the decodes a recognizer is asked for. It keeps no decoded text.
+/// Keeps no decoded text.
 struct Counted<T> {
     recognizer: T,
     count: AtomicU64,
@@ -304,7 +301,6 @@ pub enum DictateError {
 mod tests {
     use super::*;
 
-    /// Names one word in a window that holds any sound.
     struct Loud;
 
     impl Recognizer for Loud {

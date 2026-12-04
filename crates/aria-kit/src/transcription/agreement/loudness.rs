@@ -116,9 +116,7 @@ impl Loudness {
     }
 
     /// Where the buffer's speech begins, as a sample offset into it: the
-    /// first of enough speech frames in a row to be more than a click.
-    /// Later than [`Self::end_of_pause`], which a breath or a far voice
-    /// breaks: a decode opens on the lead-in to this.
+    /// first run of speech frames too long to be a click.
     pub(super) fn speech_start(&self) -> Option<usize> {
         let mut run = 0;
         for frame in 0..self.frames() {
@@ -151,10 +149,8 @@ impl Loudness {
 
     /// Where the last pause in `audio` gives way to speech, as a sample
     /// offset into it. `audio` lies beside the buffer, in the same room, so
-    /// the buffer's speech level judges it. [`Self::end_of_pause`] can't:
-    /// it reads a pause against the level it was cut at, and no cut found
-    /// this one. A pause still running where `audio` ends has no speech
-    /// after it and does not count.
+    /// the buffer's speech level judges it. A pause still running where
+    /// `audio` ends does not count.
     pub(super) fn last_pause_end(&self, audio: &[f32]) -> Option<usize> {
         let speech: Vec<bool> = audio
             .chunks_exact(TRIM_FRAME_SAMPLES)

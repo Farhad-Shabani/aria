@@ -85,9 +85,8 @@ const RESTORE_TIMING_TOLERANCE_SAMPLES: u64 = canonical_samples(Duration::from_m
 const RESTORE_MARGIN_SAMPLES: u64 = canonical_samples(Duration::from_millis(96));
 /// A cut the decodes still reach back past.
 struct Lookback {
-    /// Where its decodes open. Chosen at the cut and kept: the speech
-    /// level that finds its pause follows the buffer, and a start found
-    /// again would hand each decode a different window.
+    /// Where its decodes open. Kept from the cut: the buffer's speech level
+    /// changes as it grows, and a start found again would move with it.
     from: u64,
     /// How the latest decode wrote the last word before the cut.
     sentence_ended_at_cut: Option<bool>,
@@ -121,11 +120,8 @@ pub struct AgreementState {
     untimed: bool,
 }
 
-/// The audio since the last cut, decoded again at every stride, and what
-/// its decodes agree on. A cut or a skip replaces it whole, so nothing of
-/// the buffer before outlives it.
+/// What a cut or a skip replaces, whole.
 struct Buffer {
-    /// Stream position the buffer opens at.
     start: u64,
     /// The loudest frame of the pause the buffer opened in. While nothing
     /// since has broken that pause, its decode is ignored.
@@ -135,7 +131,6 @@ struct Buffer {
 }
 
 impl Buffer {
-    /// A buffer that opens at `start` with nothing decoded before it.
     fn new(start: u64) -> Self {
         Self {
             start,
@@ -145,8 +140,6 @@ impl Buffer {
         }
     }
 
-    /// The buffer a cut at `start` opens. Its first decodes open at
-    /// `lookback`.
     fn after_cut(
         start: u64,
         pause_level: Option<f32>,
@@ -175,14 +168,12 @@ impl Buffer {
     }
 }
 
-/// How the pause a buffer was cut in stands in the audio the buffer holds.
+/// The pause a buffer was cut in, as its audio now shows it.
 #[derive(Clone, Copy)]
 enum BufferPause {
-    /// The buffer opened on sound.
+    /// The buffer was not cut in a pause.
     None,
-    /// Nothing has broken the pause.
     Unbroken,
-    /// Sound breaks the pause at this stream position.
     BrokenAt(u64),
 }
 
@@ -254,8 +245,7 @@ impl AgreementState {
             .fold(self.lookback_reach(self.buffer.start), u64::min)
     }
 
-    /// The earliest a lookback may open before `cut`. The cut itself when
-    /// the engine times no words.
+    /// The earliest a lookback may open before `cut`.
     fn lookback_reach(&self, cut: u64) -> u64 {
         if self.untimed {
             return cut;
@@ -264,17 +254,15 @@ impl AgreementState {
             .max(self.read_from)
     }
 
-    /// Where the standing lookback's decodes open. Never before the audio
-    /// kept for it: once the engine times no words, none is, and the buffer
-    /// decodes alone.
+    /// Where the standing lookback's decodes open, never before the audio
+    /// kept for it. Once the engine times no words none is kept, and the
+    /// buffer decodes alone.
     fn lookback_from(&self) -> Option<u64> {
         let lookback = self.buffer.lookback.as_ref()?;
         let from = lookback.from.max(self.lookback_reach(self.buffer.start));
         (from < self.buffer.start).then_some(from)
     }
 
-    /// Where the lookback of a buffer cut at `cut` opens, within the audio
-    /// still held.
     fn lookback_before(&self, cut: u64, recording: &RecordingReader, loudness: &Loudness) -> u64 {
         if self.untimed {
             return cut;

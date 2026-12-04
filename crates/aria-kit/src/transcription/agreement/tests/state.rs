@@ -240,8 +240,6 @@ fn a_pending_segment_keeps_its_audio_from_being_released() {
     assert_eq!(state.retained_from(), 10 * STRIDE as u64);
 }
 
-/// A finished recording of `samples` of speech, silent over `pauses`, with
-/// the loudness of all of it.
 fn heard_with_pauses(
     samples: u64,
     pauses: impl IntoIterator<Item = std::ops::Range<u64>>,
