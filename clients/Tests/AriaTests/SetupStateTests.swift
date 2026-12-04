@@ -13,8 +13,6 @@ final class SetupStateTests: XCTestCase {
         var onEvent: (@Sendable (Aria_Setup_V1_SetupEvent) -> Void)?
         var applyError: Error?
         var applyContinuation: CheckedContinuation<Aria_Setup_V1_Summary, Error>?
-        var stoppedDaemon = 0
-        var startedDaemon = 0
         var ariaKey = AriaKeyState.needsAccessibility
         var openedFor = [AriaKeyState]()
         var speakers = [EnrolledSpeaker]()
@@ -34,8 +32,6 @@ final class SetupStateTests: XCTestCase {
                     if let error = self.applyError { throw error }
                     return try await withCheckedThrowingContinuation { self.applyContinuation = $0 }
                 },
-                stopDaemon: { self.stoppedDaemon += 1 },
-                startDaemon: { self.startedDaemon += 1 },
                 ariaKeyState: { self.ariaKey },
                 openPrivacySettings: { self.openedFor.append($0) },
                 speakers: { self.speakers },
@@ -269,13 +265,11 @@ final class SetupStateTests: XCTestCase {
         XCTAssertEqual(state.selections.ttsEngineID, "system")
         XCTAssertFalse(state.selections.wake)
         XCTAssertEqual(harness.applied?.downloads, ["parakeet", "segmentation"], "the speaker model is off by default")
-        XCTAssertEqual(harness.stoppedDaemon, 1, "a spawned daemon must give the socket to the service")
         XCTAssertEqual(harness.launchAtLogin, 0, "login waits for the install to finish")
         XCTAssertEqual(harness.installedCommandLineTool, 0)
 
         harness.applyContinuation?.resume(returning: harness.summary)
         await waitUntil { state.step == .voice }
-        XCTAssertEqual(harness.startedDaemon, 0, "the service owns the daemon after a finished apply")
         XCTAssertEqual(harness.launchAtLogin, 1, "the install ends while the person still watches it")
         XCTAssertEqual(harness.installedCommandLineTool, 1)
 
@@ -338,7 +332,6 @@ final class SetupStateTests: XCTestCase {
         state.cancel()
         harness.applyContinuation?.resume(throwing: SetupClientError.cancelled)
         await waitUntil { state.step == .choices }
-        XCTAssertEqual(harness.startedDaemon, 1, "a cancelled apply must restart the daemon it stopped")
     }
 
     func testApplyFailureIsShownAndRetryReinspects() async {
@@ -348,22 +341,9 @@ final class SetupStateTests: XCTestCase {
         state.next()
         state.next()
         await waitUntil { state.step == .failed(SetupState.applyFailure) }
-        XCTAssertEqual(harness.startedDaemon, 1, "a failed apply must restart the daemon it stopped")
 
         state.retry()
         await waitUntil { state.step == .welcome }
-    }
-
-    func testApplyFailureLeavesAServiceDaemonAlone() async {
-        let harness = Harness()
-        harness.inspection.service.job = .running
-        harness.applyError = SetupClientError.failed("curl exited with 22")
-        let state = await welcome(harness)
-        state.next()
-        state.next()
-        await waitUntil { state.step == .failed(SetupState.applyFailure) }
-        XCTAssertEqual(harness.stoppedDaemon, 0)
-        XCTAssertEqual(harness.startedDaemon, 0, "the service supervises its own daemon")
     }
 
     func testGrantWaitsUntilTheHotkeyArms() async {

@@ -210,60 +210,6 @@ enum SetupClient {
         if let url = URL(string: pane) { NSWorkspace.shared.open(url) }
     }
 
-    /// Waits for a signalled daemon to let go of the socket. One that will
-    /// not is left for the service install to refuse loudly.
-    static func awaitDaemonSocketClosed(probes: Int = 40, every: Duration = .milliseconds(250)) async {
-        let client = DaemonProcess()
-        for _ in 0..<probes {
-            if await !client.isRunning() { return }
-            try? await Task.sleep(for: every)
-        }
-    }
-
-    /// Without a service, the app runs its own daemon, which holds the socket
-    /// the service needs. It stops first and returns if apply fails.
-    @MainActor static func handingOffDaemon<Result>(
-        _ inspection: Aria_Setup_V1_Inspection,
-        stop: () async throws -> Void,
-        start: () async -> Void,
-        apply: () async throws -> Result
-    ) async throws -> Result {
-        let stopsDaemon = inspection.service.job == .absent
-        if stopsDaemon { try await stop() }
-        do {
-            return try await apply()
-        } catch {
-            if stopsDaemon { await start() }
-            throw error
-        }
-    }
-
-    /// Stopping would end a Mac Audio session in that daemon, which setup's
-    /// own check can't see once the daemon is gone. A daemon that can't
-    /// answer counts as idle.
-    static func stopDaemonBeforeApply() async throws {
-        if (try? await SystemTranscriptionClient.status())?.isRunning == true {
-            throw SetupClientError.transcribing
-        }
-        do {
-            try await DaemonProcess().stop()
-        } catch {
-            log.error("Daemon not stopped before apply: \(String(describing: error), privacy: .private)")
-            return
-        }
-        await awaitDaemonSocketClosed()
-    }
-
-    static func startDaemonAfterFailedApply() async {
-        do {
-            // A new Task, so a cancelled apply cannot cut short the
-            // agent-load wait inside `start`.
-            try await Task { try await DaemonProcess().start() }.value
-        } catch {
-            log.error("Daemon not restarted after apply: \(String(describing: error), privacy: .private)")
-        }
-    }
-
     private static func failure(status: Int32, stderr: Data) -> SetupClientError {
         if status == SetupClientError.busyStatus { return .busy }
         if status == SetupClientError.transcribingStatus { return .transcribing }
@@ -277,8 +223,6 @@ extension SetupState.Effects {
         .init(
             inspect: { try await SetupClient.inspect() },
             apply: { request, onEvent in try await SetupClient.apply(request, onEvent: onEvent) },
-            stopDaemon: { try await SetupClient.stopDaemonBeforeApply() },
-            startDaemon: { await SetupClient.startDaemonAfterFailedApply() },
             ariaKeyState: { await HotkeyClient.state() },
             openPrivacySettings: { SetupClient.openPrivacySettings(for: $0) },
             speakers: { try await SpeakerClient.list() },

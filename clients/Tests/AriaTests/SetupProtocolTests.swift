@@ -120,27 +120,6 @@ final class SetupProtocolTests: XCTestCase {
             SetupClientError.transcribingMessage)
     }
 
-    @MainActor
-    func testAnOwnDaemonThatWontStopRunsNoApply() async {
-        var inspection = Aria_Setup_V1_Inspection()
-        inspection.service.job = .absent
-        var applied = false
-        var restarted = false
-
-        do {
-            try await SetupClient.handingOffDaemon(
-                inspection,
-                stop: { throw SetupClientError.transcribing },
-                start: { restarted = true },
-                apply: { applied = true })
-            XCTFail("the refusal should end the run")
-        } catch {
-            XCTAssertEqual(error as? SetupClientError, .transcribing)
-        }
-        XCTAssertFalse(applied)
-        XCTAssertFalse(restarted, "a daemon that never stopped needs no restart")
-    }
-
     func testOutcomeReportsTruncationWithoutHidingCancellationOrChildFailure() {
         var run = SetupClient.Run<Aria_Setup_V1_Summary>(
             summary: nil, status: 0, stderr: Data(), frameError: .truncated)

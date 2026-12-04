@@ -12,10 +12,6 @@ final class SetupState: ObservableObject {
         var apply:
             (Aria_Setup_V1_ApplyRequest, @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void) async throws
                 -> Aria_Setup_V1_Summary
-        /// Requests a stop before the service takes the socket; waits only
-        /// for a bounded time.
-        var stopDaemon: () async throws -> Void
-        var startDaemon: () async -> Void
         var ariaKeyState: () async -> AriaKeyState
         var openPrivacySettings: (AriaKeyState) -> Void
         var speakers: () async throws -> [EnrolledSpeaker]
@@ -445,12 +441,8 @@ final class SetupState: ObservableObject {
         applyTask = Task {
             do {
                 let summary = try await runner.run {
-                    try await SetupClient.handingOffDaemon(
-                        inspection, stop: effects.stopDaemon, start: effects.startDaemon
-                    ) {
-                        try await effects.apply(request) { event in
-                            Task { @MainActor in self.absorb(event) }
-                        }
+                    try await effects.apply(request) { event in
+                        Task { @MainActor in self.absorb(event) }
                     }
                 }
                 await finishApply(summary)
