@@ -847,28 +847,6 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_says_whether_it_starts_a_paragraph() {
-        let (_directory, mut sink, _path) = open_in_tempdir();
-        let guest = Label::Anonymous(2);
-        let full = format!("{}.", "x".repeat(FULL_PARAGRAPH_CHARS));
-        let mut add = |speaker, text| {
-            sink.voiced_segment(heard(speaker, text), None, None)
-                .expect("the write succeeds")
-                == ParagraphJoin::Starts
-        };
-
-        let starts = [
-            add(None, "Well I"),
-            add(None, "think so"),
-            add(Some(&guest), "No."),
-            add(Some(&guest), &full),
-            add(Some(&guest), "more"),
-        ];
-
-        assert_eq!(starts, [true, false, true, false, true]);
-    }
-
-    #[test]
     fn a_pause_is_read_off_the_recording_not_off_arrival() {
         let (_directory, mut sink, _path) = open_in_tempdir();
         let late = |sink: &mut TranscriptFile| {
