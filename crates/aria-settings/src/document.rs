@@ -163,6 +163,11 @@ impl Loaded {
         &self.settings
     }
 
+    /// The hash of the values, which a daemon reports once it holds them.
+    pub fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
     pub fn into_settings(self) -> CheckedSettings {
         self.settings
     }

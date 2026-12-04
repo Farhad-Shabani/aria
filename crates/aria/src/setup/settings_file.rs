@@ -33,6 +33,27 @@ pub enum SettingsWrite {
     Written,
 }
 
+/// Whether a write changes a key the daemon reads only at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RestartKeys {
+    Unchanged,
+    Changed,
+}
+
+/// The file as setup left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Wrote {
+    pub(super) change: SettingsWrite,
+    /// The revision the daemon reports once it has read the file.
+    pub(super) revision: u64,
+}
+
+/// What the write path made of a patch.
+struct Accepted {
+    revision: u64,
+    restart_keys: RestartKeys,
+}
+
 impl Existing {
     pub(super) fn of(settings: &SettingsFile) -> Self {
         Self {
@@ -46,12 +67,12 @@ impl Existing {
 impl Selections {
     /// Checks the answers against the file without writing, so a refused
     /// write fails before any download.
-    pub(super) fn check(&self, home: &Path) -> Result<(), SetupError> {
+    pub(super) fn check(&self, home: &Path) -> Result<RestartKeys, SetupError> {
         let current = read(home)?;
         check(home, &self.patch(&current))
     }
 
-    pub(super) fn write(&self, home: &Path) -> Result<SettingsWrite, SetupError> {
+    pub(super) fn write(&self, home: &Path) -> Result<Wrote, SetupError> {
         write(home, |current| self.patch(current))
     }
 
@@ -104,17 +125,18 @@ pub(super) fn check_stt(
 ) -> Result<(), SetupError> {
     let mut patch = Patch::new();
     stt_patch(&mut patch, current, engine);
-    check(home, &patch)
+    check(home, &patch).map(drop)
 }
 
 /// Writes only the `stt` keys that name `engine`, so every other choice
 /// stays as the file has it now.
 pub(super) fn write_stt(home: &Path, engine: &str) -> Result<SettingsWrite, SetupError> {
-    write(home, |current| {
+    let wrote = write(home, |current| {
         let mut patch = Patch::new();
         stt_patch(&mut patch, current, engine);
         patch
-    })
+    })?;
+    Ok(wrote.change)
 }
 
 pub(super) fn check_runs_on(
@@ -122,27 +144,25 @@ pub(super) fn check_runs_on(
     current: &SettingsFile,
     runs_on: RunsOn,
 ) -> Result<(), SetupError> {
-    check(home, &runs_on_patch(current, runs_on))
+    check(home, &runs_on_patch(current, runs_on)).map(drop)
 }
 
 /// Writes only `stt.runs_on`, so the local engine and its keys stay for
 /// the way back.
 pub(super) fn write_runs_on(home: &Path, runs_on: RunsOn) -> Result<SettingsWrite, SetupError> {
-    write(home, |current| runs_on_patch(current, runs_on))
+    Ok(write(home, |current| runs_on_patch(current, runs_on))?.change)
 }
 
-fn check(home: &Path, patch: &Patch) -> Result<(), SetupError> {
-    accepted(aria_settings::check_patch(
+fn check(home: &Path, patch: &Patch) -> Result<RestartKeys, SetupError> {
+    let accepted = accepted(aria_settings::check_patch(
         &aria_settings::default_path(home),
         home,
         patch,
-    )?)
+    )?)?;
+    Ok(accepted.restart_keys)
 }
 
-fn write(
-    home: &Path,
-    patch: impl FnOnce(&SettingsFile) -> Patch,
-) -> Result<SettingsWrite, SetupError> {
+fn write(home: &Path, patch: impl FnOnce(&SettingsFile) -> Patch) -> Result<Wrote, SetupError> {
     let mut changed = false;
     let written =
         aria_settings::modify(&aria_settings::default_path(home), home, None, |current| {
@@ -150,11 +170,14 @@ fn write(
             changed = !patch.is_empty();
             Ok::<_, SettingsError>(patch)
         })?;
-    accepted(written)?;
-    Ok(if changed {
-        SettingsWrite::Written
-    } else {
-        SettingsWrite::Unchanged
+    let accepted = accepted(written)?;
+    Ok(Wrote {
+        change: if changed {
+            SettingsWrite::Written
+        } else {
+            SettingsWrite::Unchanged
+        },
+        revision: accepted.revision,
     })
 }
 
@@ -162,9 +185,16 @@ pub(super) fn read(home: &Path) -> Result<CheckedSettings, SetupError> {
     aria_settings::load(home).map_err(SetupError::Settings)
 }
 
-fn accepted(written: Written) -> Result<(), SetupError> {
+fn accepted(written: Written) -> Result<Accepted, SetupError> {
     match written {
-        Written::Applied(_) | Written::AppliedRestartKey(_) => Ok(()),
+        Written::Applied(loaded) => Ok(Accepted {
+            revision: loaded.revision(),
+            restart_keys: RestartKeys::Unchanged,
+        }),
+        Written::AppliedRestartKey(loaded) => Ok(Accepted {
+            revision: loaded.revision(),
+            restart_keys: RestartKeys::Changed,
+        }),
         Written::Refused(Refusal::FileInvalid(error) | Refusal::Invalid(error)) => {
             Err(SetupError::SettingsRefused(error))
         }
@@ -207,7 +237,7 @@ mod tests {
         let first = selections().write(home.path()).unwrap();
         let read = Existing::of(&read(home.path()).unwrap());
 
-        assert_eq!(first, SettingsWrite::Written);
+        assert_eq!(first.change, SettingsWrite::Written);
         assert_eq!(
             read,
             Existing {
@@ -306,7 +336,7 @@ mod tests {
 
         let again = selections().write(home.path()).unwrap();
 
-        assert_eq!(again, SettingsWrite::Unchanged);
+        assert_eq!(again.change, SettingsWrite::Unchanged);
         assert_eq!(
             fs::metadata(settings_path(home.path()))
                 .unwrap()

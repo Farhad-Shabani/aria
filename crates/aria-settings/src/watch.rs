@@ -827,6 +827,28 @@ mod tests {
         );
     }
 
+    /// Setup knows the daemon holds what it wrote once the status shows the
+    /// revision its write returned.
+    #[test]
+    fn a_write_from_another_process_reaches_the_status_with_its_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path(), "[memory]\nenabled = false\n");
+        let mut patch = Patch::new();
+        patch.set(Key::MemoryEnabled, true);
+
+        thread::sleep(Duration::from_millis(20));
+        let written = crate::write::modify(&store.path, Path::new(HOME), None, |_current| {
+            Ok::<_, SettingsError>(patch)
+        })
+        .expect("writes");
+        store.poll().unwrap();
+
+        let Written::Applied(loaded) = written else {
+            panic!("the write applies: {written:?}");
+        };
+        assert_eq!(store.status().borrow().revision, loaded.revision());
+    }
+
     /// The app learns of a hand edit from this: it reads the values again
     /// when the status moves.
     #[test]

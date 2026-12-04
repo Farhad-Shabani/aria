@@ -1,6 +1,8 @@
 use std::io::IsTerminal;
 
-use crate::setup::{Enrolled, Grant, Options as SetupOptions, SettingsWrite, TryOut};
+use crate::setup::{
+    Enrolled, Grant, Options as SetupOptions, RestartReason, ServiceChange, SettingsWrite, TryOut,
+};
 use anyhow::Context;
 use aria_settings::RunsOn;
 use clap::Subcommand;
@@ -23,6 +25,9 @@ pub(super) enum SetupCommand {
     /// Read one SetSttRunsOnRequest, write responses until the summary
     #[command(hide = true)]
     SetSttRunsOn,
+    /// Read one DownloadModelRequest, write responses until the summary
+    #[command(hide = true)]
+    DownloadModel,
 }
 
 pub(super) fn run(yes: bool, skip_models: bool) -> anyhow::Result<()> {
@@ -91,6 +96,7 @@ fn print_summary(summary: &crate::setup::Summary) {
     if let Some(unit) = &summary.legacy_agent {
         println!("removed      {} (the Python wake agent)", unit.display());
     }
+    println!("service      {}", service_change_message(&summary.change));
     println!("{}", service_status_message(&summary.service));
     if let Some(voice) = enrolled_message(&summary.enrolled) {
         println!("voice        {voice}");
@@ -128,12 +134,36 @@ pub(super) fn run_for_app(command: SetupCommand) -> anyhow::Result<()> {
         SetupCommand::SetSttRunsOn => {
             crate::setup::wire::set_stt_runs_on(&mut std::io::stdin().lock(), &mut stdout)
         }
+        SetupCommand::DownloadModel => {
+            crate::setup::wire::download_model(&mut std::io::stdin().lock(), &mut stdout)
+        }
     }
     .context("setup did not finish")
 }
 
 fn on_off(enabled: bool) -> &'static str {
     if enabled { "on" } else { "off" }
+}
+
+fn service_change_message(change: &ServiceChange) -> String {
+    let reasons = match change {
+        ServiceChange::Kept => return "left running; nothing needs a restart".to_owned(),
+        ServiceChange::Installed => return "installed".to_owned(),
+        ServiceChange::Started => return "started".to_owned(),
+        ServiceChange::Restarted(reasons) => reasons,
+    };
+    let reasons: Vec<String> = reasons
+        .iter()
+        .map(|reason| match reason {
+            RestartReason::UnitChanged => "the service unit changed".to_owned(),
+            RestartReason::ExecutableReplaced => {
+                "the aria binary changed since it started".to_owned()
+            }
+            RestartReason::Settings(keys) => format!("settings {}", keys.join(", ")),
+            RestartReason::NotAnswering => "the service wasn't answering".to_owned(),
+        })
+        .collect();
+    format!("restarted: {}", reasons.join("; "))
 }
 
 fn settings_write_message(write: &SettingsWrite) -> String {
@@ -241,6 +271,14 @@ mod tests {
             cli.command,
             Command::Setup {
                 command: Some(SetupCommand::SetSttEngine),
+                ..
+            }
+        ));
+        let cli = Cli::try_parse_from(["aria", "setup", "download-model"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Setup {
+                command: Some(SetupCommand::DownloadModel),
                 ..
             }
         ));

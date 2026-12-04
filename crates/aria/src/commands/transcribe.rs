@@ -99,7 +99,7 @@ fn warn_unlabeled(speaker_model: SpeakerModel) {
     if speaker_model == SpeakerModel::Missing {
         eprintln!(
             "speakers stay unlabeled: no speaker model at `speaker.model`; \
-             run `aria setup` to download it, or fix the path"
+             run `aria models download speaker`, or fix the path"
         );
     }
 }

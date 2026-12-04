@@ -44,6 +44,7 @@ mod backends;
 mod download;
 pub mod models;
 mod prompt;
+mod service;
 mod settings_file;
 pub mod stt_engine;
 pub mod stt_runs_on;
@@ -56,6 +57,7 @@ pub use backends::{Availability, Choice};
 use backends::{Backend, Host, Stt, Tts, choices};
 use models::ModelFiles;
 use prompt::Prompts;
+pub use service::{RestartReason, ServiceChange};
 pub use settings_file::{Existing, Selections, SettingsWrite};
 
 /// Where setup installs the wake-word models, inside the models directory.
@@ -200,6 +202,7 @@ pub struct Summary {
     pub models: Vec<(&'static str, Outcome)>,
     pub legacy_agent: Option<PathBuf>,
     pub service: Status,
+    pub change: ServiceChange,
     pub enrolled: Enrolled,
     pub tried: TryOut,
     pub grant: Grant,
@@ -515,7 +518,10 @@ pub fn apply(
     // Checked here so a refused write fails before any download. Written
     // after the models, so a failed download leaves the file untouched and
     // the write keeps edits made meanwhile.
-    selections.check(&inspection.home)?;
+    let planned = selections.check(&inspection.home)?;
+    if service::would_end_daemon(&inspection.service, planned).map_err(SetupError::Service)? {
+        check_transcription_idle(&inspection.service.socket)?;
+    }
 
     let models_dir = aria_settings::config::models_dir(&inspection.home);
     observe(SetupEvent::Started(Step::Wakeword))?;
@@ -529,23 +535,46 @@ pub fn apply(
         options.transfer_meter,
         observe,
     )?;
-    let settings = selections.write(&inspection.home)?;
+    let wrote = selections.write(&inspection.home)?;
 
     observe(SetupEvent::Started(Step::Service))?;
     let legacy_agent =
         supervisor::remove_legacy_wake_agent(&inspection.home).map_err(SetupError::Service)?;
-    let service = Supervisor::open()
-        .and_then(|supervisor| supervisor.install())
+    let supervisor = Supervisor::open().map_err(SetupError::Service)?;
+    let change = supervisor
+        .status()
+        .and_then(|status| {
+            service::gather(
+                &status,
+                || supervisor.unit_changed(),
+                service::READY_WAIT,
+                Some(wrote.revision),
+            )
+        })
+        .map(|facts| service::decide(&facts))
         .map_err(SetupError::Service)?;
-    let grant = hotkey_grant(&service.socket, GRANT_WAIT);
+    if change.ends_daemon() {
+        // Again, for a session started during the downloads.
+        check_transcription_idle(&inspection.service.socket)?;
+    }
+    let service = service::act(&supervisor, &change).map_err(SetupError::Service)?;
+    let grant = hotkey_grant(
+        &service.socket,
+        if change == ServiceChange::Kept {
+            Duration::ZERO
+        } else {
+            GRANT_WAIT
+        },
+    );
 
     Ok(Summary {
         selections: selections.clone(),
-        settings,
+        settings: wrote.change,
         wakeword,
         models,
         legacy_agent,
         service,
+        change,
         enrolled: Enrolled::NotOffered,
         tried: TryOut::NotOffered,
         grant,
@@ -813,6 +842,27 @@ fn try_it_out(
     Ok(TryOut::Done { heard, spoke })
 }
 
+/// Runs only before setup restarts a daemon that serves, which would end
+/// its Mac Audio session. One that can't answer is let through: refusing
+/// would leave setup, the way to repair it, stuck.
+fn check_transcription_idle(socket: &Path) -> Result<(), SetupError> {
+    let status = match probe_daemon(socket) {
+        Ok(Liveness::Ready(client)) => client
+            .system_transcription_status()
+            .map_err(|error| error_chain(&error)),
+        Ok(Liveness::NotRunning(_) | Liveness::Starting(_)) => return Ok(()),
+        Err(error) => Err(error_chain(&error)),
+    };
+    match status {
+        Ok(status) if status.running => Err(SetupError::Transcribing),
+        Ok(_) => Ok(()),
+        Err(error) => {
+            tracing::warn!(%error, "couldn't ask the daemon whether Mac Audio runs");
+            Ok(())
+        }
+    }
+}
+
 /// Whether the daemon's hotkey listener has armed, giving it `wait` to do
 /// so. Anything short of an armed listener reads as the grant being owed.
 pub fn hotkey_grant(socket: &Path, wait: Duration) -> Grant {
@@ -944,6 +994,9 @@ pub enum SetupError {
     #[error("another setup is already running")]
     Busy,
 
+    #[error("Mac Audio is transcribing, and setup would end it; try again when it stops")]
+    Transcribing,
+
     #[error("speech recognition runs on the paired server; run `aria setup --local` first")]
     ServerInUse,
 
@@ -964,6 +1017,9 @@ pub enum SetupError {
 
     #[error("{name} is not on disk")]
     ModelNotInstalled { name: &'static str },
+
+    #[error("settings load {name} from outside the models folder; point them at it to download it")]
+    ModelLoadedElsewhere { name: &'static str },
 
     #[error("failed to read the setup request")]
     Request(#[source] io::Error),
@@ -1217,7 +1273,7 @@ mod tests {
         };
 
         assert_eq!(label(backend::WHISPER), Stt::Whisper.label());
-        assert_eq!(label("speaker"), "Speaker verification");
+        assert_eq!(label("speaker"), "Speaker recognition");
     }
 
     pub(super) fn configured() -> Existing {
@@ -1296,6 +1352,21 @@ mod tests {
                 .iter()
                 .all(|model| model.name != "moonshine")
         );
+    }
+
+    #[test]
+    fn a_fresh_setup_downloads_the_speaker_model_unasked() {
+        let inspection = inspection(Existing::default());
+        let selections = Selections::defaults(&inspection);
+
+        let unasked: Vec<&str> = inspection
+            .downloads_for(&selections)
+            .into_iter()
+            .filter(|model| model.default)
+            .map(|model| model.name)
+            .collect();
+
+        assert!(unasked.contains(&SPEAKER_ASSET), "{unasked:?}");
     }
 
     #[test]

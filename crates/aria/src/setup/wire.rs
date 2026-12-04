@@ -78,6 +78,29 @@ pub fn set_stt_engine(input: &mut impl Read, output: &mut impl Write) -> Result<
     write(output, &response)
 }
 
+/// Reads one `DownloadModelRequest`, then answers a response per event and
+/// one more carrying the summary.
+pub fn download_model(input: &mut impl Read, output: &mut impl Write) -> Result<(), SetupError> {
+    use generated::download_model_response::Body;
+    let mut frame = Vec::new();
+    input.read_to_end(&mut frame).map_err(SetupError::Request)?;
+    let request = generated::DownloadModelRequest::decode_length_delimited(frame.as_slice())
+        .map_err(SetupError::Decode)?;
+
+    let (model, outcome) = super::models::download(&request.model_id, false, &mut |event| {
+        let response = generated::DownloadModelResponse {
+            body: Some(Body::Event(event.into())),
+        };
+        write(output, &response)
+    })?;
+    let response = generated::DownloadModelResponse {
+        body: Some(Body::Summary(generated::DownloadModelSummary {
+            model: model_outcomes(&[(model, outcome)]).pop(),
+        })),
+    };
+    write(output, &response)
+}
+
 /// Reads one `SetSttRunsOnRequest`, then answers a response per
 /// event and one more carrying the summary.
 pub fn set_stt_runs_on(input: &mut impl Read, output: &mut impl Write) -> Result<(), SetupError> {
