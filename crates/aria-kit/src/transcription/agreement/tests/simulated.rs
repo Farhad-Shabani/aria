@@ -352,7 +352,7 @@ fn simulate(seed: u64, noise: &Noise, arrival: Arrival, opening: WindowOpening) 
     let speech = Speech::random(&mut rng, noise.timed);
     let truth = speech.names.clone();
     let max_buffer_ms = [1_500, 3_000, 20_000][rng.below(3) as usize];
-    let lookback = opening.lookback_reach();
+    let lookback = opening.longest_lookback();
     let max_window =
         max_buffer_ms * CANONICAL_SAMPLE_RATE as usize / 1000 + 2 * STRIDE + lookback as usize;
     let (mut recording, pace) = match arrival {

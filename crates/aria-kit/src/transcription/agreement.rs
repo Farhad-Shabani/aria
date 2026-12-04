@@ -107,24 +107,72 @@ pub struct AgreementState {
     /// Where reading starts. No audio before it was ever read, so a
     /// lookback never reaches behind it.
     read_from: u64,
-    /// Stream position the buffer opens at. Moves only on a trim.
-    buffer_start: u64,
+    buffer: Buffer,
     /// Stream position the last decode reached.
     decoded_end: u64,
-    /// The loudest frame of the pause the buffer opened in. While nothing
-    /// since has broken that pause, its decode is ignored.
-    pause_level: Option<f32>,
-    agreement: Agreement,
     transcript: Vec<String>,
     /// A segment waiting for the next call, so a step carries one segment
     /// even when a trim or an ending produces two.
     pending_segment: Option<TranscriptSegment>,
     pending_preview: Option<(String, std::ops::Range<u64>)>,
     finished: bool,
-    lookback: Option<Lookback>,
     /// The engine times no words, so a lookback can't be split off. Every
     /// buffer from here on decodes alone.
     untimed: bool,
+}
+
+/// The audio since the last cut, decoded again at every stride, and what
+/// its decodes agree on. A cut or a skip replaces it whole, so nothing of
+/// the buffer before outlives it.
+struct Buffer {
+    /// Stream position the buffer opens at.
+    start: u64,
+    /// The loudest frame of the pause the buffer opened in. While nothing
+    /// since has broken that pause, its decode is ignored.
+    pause_level: Option<f32>,
+    lookback: Option<Lookback>,
+    agreement: Agreement,
+}
+
+impl Buffer {
+    /// A buffer that opens at `start` with nothing decoded before it.
+    fn new(start: u64) -> Self {
+        Self {
+            start,
+            pause_level: None,
+            lookback: None,
+            agreement: Agreement::default(),
+        }
+    }
+
+    /// The buffer a cut at `start` opens. Its first decodes open at
+    /// `lookback`.
+    fn after_cut(
+        start: u64,
+        pause_level: Option<f32>,
+        lookback: u64,
+        agreement: Agreement,
+    ) -> Self {
+        Self {
+            start,
+            pause_level,
+            lookback: Some(Lookback {
+                from: lookback,
+                sentence_ended_at_cut: None,
+            }),
+            agreement,
+        }
+    }
+
+    fn pause(&self, loudness: &Loudness) -> BufferPause {
+        let Some(level) = self.pause_level else {
+            return BufferPause::None;
+        };
+        match loudness.end_of_pause(level) {
+            Some(offset) => BufferPause::BrokenAt(self.start + offset as u64),
+            None => BufferPause::Unbroken,
+        }
+    }
 }
 
 /// How the pause a buffer was cut in stands in the audio the buffer holds.
@@ -157,15 +205,12 @@ impl AgreementState {
             cadence,
             opening,
             read_from: 0,
-            buffer_start: 0,
+            buffer: Buffer::new(0),
             decoded_end: 0,
-            pause_level: None,
-            agreement: Agreement::default(),
             transcript: Vec::new(),
             pending_segment: None,
             pending_preview: None,
             finished: false,
-            lookback: None,
             untimed: false,
         }
     }
@@ -180,11 +225,8 @@ impl AgreementState {
     /// that opens there. Only asked when [`Self::skips`] allows it.
     pub(super) fn skip_before(&mut self, at: u64) {
         self.read_from = at;
-        self.buffer_start = at;
+        self.buffer = Buffer::new(at);
         self.decoded_end = at;
-        self.pause_level = None;
-        self.lookback = None;
-        self.agreement = Agreement::default();
         self.pending_preview = None;
     }
 
@@ -201,6 +243,7 @@ impl AgreementState {
             .and_then(TranscriptSegment::source_window)
             .map(|span| span.start);
         let waiting = self
+            .buffer
             .agreement
             .waiting()
             .iter()
@@ -208,7 +251,7 @@ impl AgreementState {
             .map(|span| span.start);
         waiting
             .chain(pending)
-            .fold(self.lookback_reach(self.buffer_start), u64::min)
+            .fold(self.lookback_reach(self.buffer.start), u64::min)
     }
 
     /// The earliest a lookback may open before `cut`. The cut itself when
@@ -217,7 +260,7 @@ impl AgreementState {
         if self.untimed {
             return cut;
         }
-        cut.saturating_sub(self.opening.lookback_reach())
+        cut.saturating_sub(self.opening.longest_lookback())
             .max(self.read_from)
     }
 
@@ -225,9 +268,9 @@ impl AgreementState {
     /// kept for it: once the engine times no words, none is, and the buffer
     /// decodes alone.
     fn lookback_from(&self) -> Option<u64> {
-        let lookback = self.lookback.as_ref()?;
-        let from = lookback.from.max(self.lookback_reach(self.buffer_start));
-        (from < self.buffer_start).then_some(from)
+        let lookback = self.buffer.lookback.as_ref()?;
+        let from = lookback.from.max(self.lookback_reach(self.buffer.start));
+        (from < self.buffer.start).then_some(from)
     }
 
     /// Where the lookback of a buffer cut at `cut` opens, within the audio
@@ -314,8 +357,8 @@ impl AgreementState {
             // Every stride's provisional text goes out, changed or not. The caller
             // decides what is worth showing.
             if previews {
-                let text = self.agreement.preview();
-                let source_window = self.buffer_start..self.decoded_end;
+                let text = self.buffer.agreement.preview();
+                let source_window = self.buffer.start..self.decoded_end;
                 let finalized = step.as_ref().is_some_and(|step| {
                     matches!(step.update, Some(TranscriptUpdate::Finalized(_)))
                 });
@@ -369,7 +412,7 @@ impl AgreementState {
         check_cancelled(cancel)?;
         // The cap bounds a decode that fell behind capture; without it a
         // finished recording decodes as one window.
-        let buffer_end = self.buffer_start + self.cadence.max_buffer_samples as u64;
+        let buffer_end = self.buffer.start + self.cadence.max_buffer_samples as u64;
         let available = recording.held_to().min(buffer_end).min(limit);
         if available == self.decoded_end && recording.reached_end() {
             return Ok(Stride::Tail);
@@ -395,13 +438,13 @@ impl AgreementState {
         let behind =
             available.saturating_sub(self.decoded_end + self.cadence.stride_samples as u64);
         self.decoded_end = available;
-        let loudness = Loudness::of(recording.span(self.buffer_start..available));
-        let pause = self.buffer_pause(&loudness);
+        let loudness = Loudness::of(recording.span(self.buffer.start..available));
+        let pause = self.buffer.pause(&loudness);
         // The decode opens on the lookback until the buffer has delivered
         // its first words, then on the buffer alone.
         let decode_from = match self.lookback_from() {
             Some(from) => from,
-            None => self.buffer_start + self.opening.buffer_in(pause, horizon, &loudness) as u64,
+            None => self.buffer.start + self.opening.buffer_in(pause, horizon, &loudness) as u64,
         };
         // The width this step handed the model, read before the trim moves
         // the buffer on.
@@ -416,11 +459,11 @@ impl AgreementState {
         let heard = self.read_decode(&hypothesis, decode_from, pause);
         let heard_count = heard.len();
         let skipped = self.skipped_speech(&loudness, &heard);
-        let (confirmed, standing) = self.agreement.agree(heard, skipped);
+        let (confirmed, standing) = self.buffer.agreement.agree(heard, skipped);
         let confirmed = self.commit(confirmed);
         // Relative to this decode's window, so it is read before the trim
         // moves the window on.
-        let skipped = skipped.map(|at| at - self.buffer_start);
+        let skipped = skipped.map(|at| at - self.buffer.start);
         let step = if recording.reached_end() && available == recording.held_to() {
             self.finish_after(confirmed)?
         } else {
@@ -448,16 +491,6 @@ impl AgreementState {
         Ok(step)
     }
 
-    fn buffer_pause(&self, loudness: &Loudness) -> BufferPause {
-        let Some(level) = self.pause_level else {
-            return BufferPause::None;
-        };
-        match loudness.end_of_pause(level) {
-            Some(offset) => BufferPause::BrokenAt(self.buffer_start + offset as u64),
-            None => BufferPause::Unbroken,
-        }
-    }
-
     /// The decode's words at their stream positions, untimed when timings
     /// do not align. A lookback decode keeps only the buffer's own words,
     /// and reads the cut from the one before them. Empty when none can go
@@ -477,18 +510,18 @@ impl AgreementState {
             BufferPause::BrokenAt(at) => Some(at),
         };
         let mut words = self.words_of(hypothesis, decoded_from);
-        if let Some(lookback) = &mut self.lookback
-            && decoded_from < self.buffer_start
+        if let Some(lookback) = &mut self.buffer.lookback
+            && decoded_from < self.buffer.start
         {
             if words.iter().any(|word| word.span.is_none()) {
                 tracing::debug!("lookback decode has an untimed word; buffers decode alone");
                 self.untimed = true;
-                self.lookback = None;
+                self.buffer.lookback = None;
                 return Vec::new();
             }
             // The delivered words place the split when the decode says
             // them again. Otherwise only its timings are left.
-            let again = self.agreement.delivered_again(
+            let again = self.buffer.agreement.delivered_again(
                 &words,
                 Some(LookbackWindow {
                     from: decoded_from,
@@ -496,7 +529,7 @@ impl AgreementState {
                 }),
             );
             if let Some(again) = &again {
-                self.agreement.remember(again, &words);
+                self.buffer.agreement.remember(again, &words);
             }
             let by_text = again.map(|again| again.words);
             let buffer_words = by_text.unwrap_or_else(|| {
@@ -505,7 +538,7 @@ impl AgreementState {
                     .position(|word| {
                         word.span
                             .as_ref()
-                            .is_some_and(|span| span.start >= self.buffer_start)
+                            .is_some_and(|span| span.start >= self.buffer.start)
                     })
                     .unwrap_or(words.len())
             });
@@ -569,6 +602,7 @@ impl AgreementState {
     fn commit(&mut self, segment: Option<TranscriptSegment>) -> Option<TranscriptSegment> {
         let mut segment = segment.map(|segment| {
             let at_cut = self
+                .buffer
                 .lookback
                 .take()
                 .and_then(|lookback| lookback.sentence_ended_at_cut);
@@ -579,7 +613,7 @@ impl AgreementState {
             // A word kept from a lookback decode may open before the buffer.
             let from = segment
                 .span()
-                .map_or(self.buffer_start, |span| span.start.min(self.buffer_start));
+                .map_or(self.buffer.start, |span| span.start.min(self.buffer.start));
             segment.source_window = Some(from..self.decoded_end);
             self.transcript.push(segment.as_str().to_owned());
         }
@@ -607,12 +641,13 @@ impl AgreementState {
                 .or_else(|| loudness.trailing_pause()),
         };
         if let Some(pause) = pause {
-            let cut = self.buffer_start + pause.at as u64;
+            let cut = self.buffer.start + pause.at as u64;
             let lookback = self.lookback_before(cut, recording, loudness);
-            let agreement = self.agreement.next_buffer_past_pause(cut, lookback);
-            return self.trim(cut, lookback, agreement, None, Some(pause.level));
+            let agreement = self.buffer.agreement.next_buffer_past_pause(cut, lookback);
+            self.buffer = Buffer::after_cut(cut, Some(pause.level), lookback, agreement);
+            return None;
         }
-        if available - self.buffer_start >= self.cadence.max_buffer_samples as u64 {
+        if available - self.buffer.start >= self.cadence.max_buffer_samples as u64 {
             return self.cap_cut(recording, loudness, opened_in, available);
         }
         None
@@ -627,20 +662,21 @@ impl AgreementState {
     /// buffer, since the loudness holds no frame before the opening.
     fn pause_past_delivered(&self, loudness: &Loudness) -> Option<Pause> {
         let last = self
+            .buffer
             .agreement
             .delivered
             .last()?
             .span
             .as_ref()
-            .filter(|span| span.start >= self.buffer_start)?;
-        let until = match self.agreement.waiting().first() {
+            .filter(|span| span.start >= self.buffer.start)?;
+        let until = match self.buffer.agreement.waiting().first() {
             Some(word) => word.span.as_ref()?.start,
             None => self.decoded_end,
         };
         if until < last.end {
             return None;
         }
-        let frames = FrameGrid::new(self.buffer_start);
+        let frames = FrameGrid::new(self.buffer.start);
         loudness.pause_after(
             frames.index(last.start)..frames.past(last.end),
             frames.index(until),
@@ -662,27 +698,31 @@ impl AgreementState {
         available: u64,
     ) -> Option<TranscriptSegment> {
         let skipped = self
-            .skipped_speech(loudness, &self.agreement.candidate)
-            .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer_start);
-        let tail = self.agreement.take_tail(skipped);
+            .skipped_speech(loudness, &self.buffer.agreement.candidate)
+            .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer.start);
+        let tail = self.buffer.agreement.take_tail(skipped);
         let tail = self.commit(tail);
-        let cut = [self.agreement.delivered_through, skipped]
+        let cut = [self.buffer.agreement.delivered_through, skipped]
             .into_iter()
             .flatten()
             .map(|through| through.saturating_sub(CUT_OVERLAP_SAMPLES))
-            .filter(|&through| through > self.buffer_start)
+            .filter(|&through| through > self.buffer.start)
             .min()
             .map_or(available, |through| through.min(available));
         // A pause nobody has broken since the last pause cut is still the
         // same pause, cap or no cap. Its level follows the room, so noise
         // that creeps up over many caps stays the pause.
         let pause_level = match opened_in {
-            BufferPause::Unbroken => self.pause_level.map(|level| level.max(loudness.loudest)),
+            BufferPause::Unbroken => self
+                .buffer
+                .pause_level
+                .map(|level| level.max(loudness.loudest)),
             BufferPause::None | BufferPause::BrokenAt(_) => None,
         };
         let lookback = self.lookback_before(cut, recording, loudness);
-        let agreement = self.agreement.next_buffer(cut, lookback);
-        self.trim(cut, lookback, agreement, tail, pause_level)
+        let agreement = self.buffer.agreement.next_buffer(cut, lookback);
+        self.buffer = Buffer::after_cut(cut, pause_level, lookback, agreement);
+        tail
     }
 
     /// Where speech the model skipped begins, past what was delivered: the
@@ -692,34 +732,17 @@ impl AgreementState {
     /// starts on no sound, so all its speech counts, or the words after a
     /// skipped first word would go out ahead of it.
     fn skipped_speech(&self, loudness: &Loudness, heard: &[Word]) -> Option<u64> {
-        let opening = match self.pause_level {
-            Some(_) => self.buffer_start,
-            None => self.buffer_start + self.cadence.stride_samples as u64,
+        let opening = match self.buffer.pause_level {
+            Some(_) => self.buffer.start,
+            None => self.buffer.start + self.cadence.stride_samples as u64,
         };
         let from = self
+            .buffer
             .agreement
             .delivered_through
-            .unwrap_or(self.buffer_start)
+            .unwrap_or(self.buffer.start)
             .max(opening);
-        skipped::unheard_speech(loudness, FrameGrid::new(self.buffer_start), heard, from)
-    }
-
-    fn trim(
-        &mut self,
-        cut: u64,
-        lookback: u64,
-        agreement: Agreement,
-        tail: Option<TranscriptSegment>,
-        pause_level: Option<f32>,
-    ) -> Option<TranscriptSegment> {
-        self.buffer_start = cut;
-        self.pause_level = pause_level;
-        self.lookback = Some(Lookback {
-            from: lookback,
-            sentence_ended_at_cut: None,
-        });
-        self.agreement = agreement;
-        tail
+        skipped::unheard_speech(loudness, FrameGrid::new(self.buffer.start), heard, from)
     }
 
     /// A step carries one segment. When it produced two, the second waits
@@ -748,9 +771,9 @@ impl AgreementState {
     /// the end of a recording. A decoder that fell behind still heard them
     /// in its last decode, so they go out.
     fn end(&mut self, at: u64) -> Option<ChunkStep> {
-        let tail = match self.agreement.waiting_words {
-            WaitingWords::Heard => self.agreement.take_tail(Some(at)),
-            WaitingWords::SaidAgain(count) => self.agreement.take_said_again(count, at),
+        let tail = match self.buffer.agreement.waiting_words {
+            WaitingWords::Heard => self.buffer.agreement.take_tail(Some(at)),
+            WaitingWords::SaidAgain(count) => self.buffer.agreement.take_said_again(count, at),
         };
         let tail = self.commit(tail);
         // What the decodes heard past the end, or left out, stays out of
@@ -769,7 +792,7 @@ impl AgreementState {
         &mut self,
         committed: Option<TranscriptSegment>,
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
-        let tail = self.agreement.take_tail(None);
+        let tail = self.buffer.agreement.take_tail(None);
         let tail = self.commit(tail);
         // Nobody spoke, which is an ordinary end to a streaming transcription, not a
         // failure. `Operation::finish` still answers `NoSpeech` for callers

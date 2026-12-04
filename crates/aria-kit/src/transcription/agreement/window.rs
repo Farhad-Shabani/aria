@@ -49,7 +49,7 @@ pub enum WindowOpening {
 
 impl WindowOpening {
     /// The most audio before a cut that a lookback may open on.
-    pub(super) fn lookback_reach(self) -> u64 {
+    pub(super) fn longest_lookback(self) -> u64 {
         match self {
             Self::Anywhere => LOOKBACK_MIN_SAMPLES,
             Self::OnLeadIn => LOOKBACK_MAX_SAMPLES,

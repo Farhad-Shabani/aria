@@ -225,7 +225,7 @@ fn a_pending_segment_keeps_its_audio_from_being_released() {
     let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
     // What a cap-forced trim leaves behind: the buffer has moved past a
     // segment nobody has been handed yet.
-    state.buffer_start = 10 * STRIDE as u64;
+    state.buffer.start = 10 * STRIDE as u64;
     let mut pending = TranscriptSegment::spanned(
         &["alpha".to_owned()],
         Some(STRIDE as u64..2 * STRIDE as u64),
@@ -318,12 +318,12 @@ fn a_lookback_never_reaches_into_skipped_audio() {
 fn an_untimed_cap_tail_keeps_the_decode_window_after_trim() {
     let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
     state.untimed = true;
-    state.buffer_start = STRIDE as u64;
+    state.buffer.start = STRIDE as u64;
     state.decoded_end = 10 * STRIDE as u64;
     let confirmed = state.commit(TranscriptSegment::spanned(&["owner".into()], None));
     let tail = state.commit(TranscriptSegment::spanned(&["guest".into()], None));
-    let agreement = state.agreement.next_buffer(0, u64::MAX);
-    let tail = state.trim(state.decoded_end, state.decoded_end, agreement, tail, None);
+    let agreement = state.buffer.agreement.next_buffer(0, u64::MAX);
+    state.buffer = Buffer::after_cut(state.decoded_end, None, state.decoded_end, agreement);
     let first = state.one_at_a_time(confirmed, tail).unwrap();
     assert_eq!(first.span(), None);
     assert_eq!(
