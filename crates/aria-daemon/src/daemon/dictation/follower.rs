@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use aria_kit::cancel::CancelToken;
 use aria_primitives::error_chain;
-use aria_settings::SettingsCache;
+use aria_settings::{SettingsCache, SettingsStore};
 use aria_voice::config::SttBackend;
 use aria_voice::microphone::Gate;
 use aria_voice::stt::TranscriptionError;
@@ -97,6 +97,17 @@ impl EngineFollower {
         let auto = auto_device(DaemonLifetime::Persistent);
         let target = SttBackend::load(&self.cache.effective(), &self.home, pairing, auto);
         settle(&self.slot, &self.microphone, target, &self.build, stop);
+        if stop.is_cancelled() {
+            return;
+        }
+        // Owner-only is a live setting, so its first press after turning it
+        // on would otherwise wait on the voice models.
+        let owner_only = SettingsStore::new(Arc::clone(&self.cache))
+            .snapshot()
+            .is_ok_and(|snapshot| snapshot.settings.own_voice_only);
+        if owner_only {
+            self.slot.current().preload_voices();
+        }
     }
 
     /// Whether the server engine runs on a pairing that no longer stands.
@@ -177,7 +188,7 @@ mod tests {
     use aria_voice::dictation::DictationError;
     use aria_voice::stt::TranscriptionError;
 
-    use super::super::assembly::tests::{local, named, press};
+    use super::super::assembly::tests::{local, named, press, voice_preloads};
     use super::super::model_load::Preload;
     use super::*;
 
@@ -416,5 +427,34 @@ mod tests {
 
         assert_eq!(settled, Settled::Unchanged);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_pass_preloads_the_voice_models_only_while_owner_only_is_on() {
+        for (file, expected) in [("", 0), ("[dictation]\nown_voice_only = true\n", 1)] {
+            let home = tempfile::tempdir().unwrap();
+            let path = aria_settings::default_path(home.path());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, file).unwrap();
+            let cache = Arc::new(SettingsCache::open(path, home.path().to_path_buf()).unwrap());
+            let (executor, preloads) = voice_preloads();
+            let target = SttBackend::load(
+                &cache.effective(),
+                home.path(),
+                None,
+                auto_device(DaemonLifetime::Persistent),
+            );
+            let follower = EngineFollower {
+                slot: EngineSlot::new(DictationEngine::built("current", target, executor)),
+                build: building("unused", Arc::new(AtomicBool::new(false))).0,
+                microphone: Gate::new(),
+                cache,
+                home: home.path().to_path_buf(),
+            };
+
+            follower.follow(&CancelToken::never());
+
+            assert_eq!(preloads.load(Ordering::SeqCst), expected, "{file:?}");
+        }
     }
 }

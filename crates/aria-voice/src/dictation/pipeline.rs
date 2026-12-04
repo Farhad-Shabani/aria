@@ -1,3 +1,4 @@
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -56,10 +57,92 @@ pub struct DictationPipeline<C, V, E, G, T, M: Mode, L, S> {
 struct Listening<V, E, G> {
     /// Finds where anyone spoke. `None` counts every recording as speech.
     vad: Option<V>,
-    /// Tells whose voice a turn is. `None` refuses owner-only presses.
-    diarizer: Option<Diarizer<E>>,
-    /// Finds speaker changes. `None` refuses owner-only presses.
-    segmenter: Option<G>,
+    voices: Voices<E, G>,
+}
+
+/// The models an owner-only press tracks voices with. Either one missing
+/// refuses such a press.
+struct Voices<E, G> {
+    diarizer: OnUse<Diarizer<E>>,
+    segmenter: OnUse<G>,
+    /// The profiles a refresh named before the diarizer loaded.
+    enrolled: Option<Vec<Profile>>,
+}
+
+/// A model that loads when an owner-only press first needs it, so a daemon
+/// that never filters by voice never holds it. A load that finds nothing is
+/// tried again by the next such press, which picks up a model installed
+/// meanwhile.
+enum OnUse<T> {
+    Loaded(T),
+    Unloaded(Box<dyn FnMut() -> Option<T> + Send>),
+}
+
+impl<T> OnUse<T> {
+    fn given(model: Option<T>) -> Self
+    where
+        T: 'static,
+    {
+        match model {
+            Some(model) => Self::Loaded(model),
+            None => Self::Unloaded(Box::new(|| None)),
+        }
+    }
+
+    fn get(&mut self) -> Option<&mut T> {
+        if let Self::Unloaded(load) = self {
+            // A panicking load counts as a missing model, which refuses the
+            // press instead of taking the pipeline down.
+            let model = std::panic::catch_unwind(AssertUnwindSafe(load)).unwrap_or_else(|panic| {
+                let message = panic
+                    .downcast_ref::<&str>()
+                    .map(|message| (*message).to_owned())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                tracing::error!(%message, "a voice model panicked while loading");
+                None
+            });
+            *self = Self::Loaded(model?);
+        }
+        match self {
+            Self::Loaded(model) => Some(model),
+            Self::Unloaded(_) => None,
+        }
+    }
+}
+
+impl<E: 'static, G: 'static> Voices<E, G> {
+    fn given(diarizer: Option<Diarizer<E>>, segmenter: Option<G>) -> Self {
+        Self {
+            diarizer: OnUse::given(diarizer),
+            segmenter: OnUse::given(segmenter),
+            enrolled: None,
+        }
+    }
+}
+
+impl<E: Embedder, G> Voices<E, G> {
+    /// The segmenter only serves a diarizer, so it loads only beside one.
+    fn loaded(&mut self) -> (Option<&mut Diarizer<E>>, Option<&mut G>) {
+        let mut diarizer = self.diarizer.get();
+        if let Some(diarizer) = diarizer.as_deref_mut()
+            && let Some(enrolled) = self.enrolled.take()
+        {
+            diarizer.set_enrolled(enrolled);
+        }
+        let segmenter = match diarizer {
+            Some(_) => self.segmenter.get(),
+            None => None,
+        };
+        (diarizer, segmenter)
+    }
+
+    fn set_enrolled(&mut self, profiles: Vec<Profile>) {
+        match &mut self.diarizer {
+            OnUse::Loaded(diarizer) => diarizer.set_enrolled(profiles),
+            OnUse::Unloaded(_) => self.enrolled = Some(profiles),
+        }
+    }
 }
 
 impl<V: VoiceActivityDetector, E: Embedder, G: Segmenter> Listening<V, E, G> {
@@ -84,14 +167,14 @@ impl<V: VoiceActivityDetector, E: Embedder, G: Segmenter> Listening<V, E, G> {
         }
         let unavailable = || DictationError::Speaker(TrackingError::Unavailable);
         let hears_speech = speech.is_some();
-        let (has_diarizer, has_segmenter) = (self.diarizer.is_some(), self.segmenter.is_some());
-        let (true, Some(diarizer), Some(segmenter)) = (
-            hears_speech,
-            self.diarizer.as_mut(),
-            self.segmenter.as_mut(),
-        ) else {
+        if !hears_speech {
+            tracing::warn!("own-voice filtering lacks a speech detector");
+            return (speech, Err(unavailable()));
+        }
+        let (diarizer, segmenter) = self.voices.loaded();
+        let (has_diarizer, has_segmenter) = (diarizer.is_some(), segmenter.is_some());
+        let (Some(diarizer), Some(segmenter)) = (diarizer, segmenter) else {
             tracing::warn!(
-                speech = hears_speech,
                 diarizer = has_diarizer,
                 segmenter = has_segmenter,
                 "own-voice filtering lacks a model"
@@ -119,8 +202,7 @@ impl<C, T, M: Mode, S> DictationPipeline<C, SileroVad, WeSpeaker, Pyannote, T, M
             capture,
             listening: Mutex::new(Listening {
                 vad: None,
-                diarizer: None,
-                segmenter: None,
+                voices: Voices::given(None, None),
             }),
             transcription,
             rewrites: Rewrites::new(),
@@ -145,8 +227,7 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
             capture: self.capture,
             listening: Mutex::new(Listening {
                 vad,
-                diarizer: listening.diarizer,
-                segmenter: listening.segmenter,
+                voices: listening.voices,
             }),
             transcription: self.transcription,
             rewrites: self.rewrites,
@@ -156,7 +237,7 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
 
     /// Tracks voices with `diarizer` and `segmenter`, so an owner-only
     /// press keeps out the words of other voices.
-    pub fn tracking_voices<F, H>(
+    pub fn tracking_voices<F: 'static, H: 'static>(
         self,
         diarizer: Option<Diarizer<F>>,
         segmenter: Option<H>,
@@ -169,8 +250,35 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
             capture: self.capture,
             listening: Mutex::new(Listening {
                 vad: listening.vad,
-                diarizer,
-                segmenter,
+                voices: Voices::given(diarizer, segmenter),
+            }),
+            transcription: self.transcription,
+            rewrites: self.rewrites,
+            sinks: self.sinks,
+        }
+    }
+
+    /// Like `tracking_voices`, but each model loads on the first owner-only
+    /// press that needs it. Owner-only is a live setting, so the build can't
+    /// know whether any press will need the models.
+    pub fn tracking_voices_on_first_use<F, H>(
+        self,
+        diarizer: impl FnMut() -> Option<Diarizer<F>> + Send + 'static,
+        segmenter: impl FnMut() -> Option<H> + Send + 'static,
+    ) -> DictationPipeline<C, V, F, H, T, M, L, S> {
+        let listening = self
+            .listening
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        DictationPipeline {
+            capture: self.capture,
+            listening: Mutex::new(Listening {
+                vad: listening.vad,
+                voices: Voices {
+                    diarizer: OnUse::Unloaded(Box::new(diarizer)),
+                    segmenter: OnUse::Unloaded(Box::new(segmenter)),
+                    enrolled: None,
+                },
             }),
             transcription: self.transcription,
             rewrites: self.rewrites,
@@ -209,9 +317,13 @@ impl<C, V, E: Embedder, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M,
     /// Replaces the enrolled profiles the next press is judged against. A
     /// voice enrolled while the daemon ran is invisible until this is called.
     pub fn refresh_enrolled(&self, enrolled: Vec<Profile>) {
-        if let Some(diarizer) = self.listening().diarizer.as_mut() {
-            diarizer.set_enrolled(enrolled);
-        }
+        self.listening().voices.set_enrolled(enrolled);
+    }
+
+    /// Loads the voice models an owner-only press needs, so its first one
+    /// doesn't wait on them. Waits for a press in progress, which holds them.
+    pub fn preload_voices(&self) {
+        self.listening().voices.loaded();
     }
 }
 
@@ -1902,7 +2014,7 @@ mod tests {
 
     /// A pipeline whose speech gate hears any sound, tracking voices with
     /// `diarizer` and a level segmenter.
-    fn filtered_pipeline<C, E, T, M: Mode, S>(
+    fn filtered_pipeline<C, E: 'static, T, M: Mode, S>(
         capture: C,
         diarizer: Diarizer<E>,
         transcription: Transcription<T, M>,
@@ -1911,6 +2023,18 @@ mod tests {
         DictationPipeline::new(capture, transcription, sinks)
             .hearing_speech(Some(Loud))
             .tracking_voices(Some(diarizer), Some(LevelSegmenter))
+    }
+
+    fn lazily_filtered_pipeline<C, F: Embedder, H, T, M: Mode, S>(
+        capture: C,
+        diarizer: impl FnMut() -> Option<Diarizer<F>> + Send + 'static,
+        segmenter: impl FnMut() -> Option<H> + Send + 'static,
+        transcription: Transcription<T, M>,
+        sinks: S,
+    ) -> DictationPipeline<C, Loud, F, H, T, M, (), S> {
+        DictationPipeline::new(capture, transcription, sinks)
+            .hearing_speech(Some(Loud))
+            .tracking_voices_on_first_use(diarizer, segmenter)
     }
 
     /// A case name, and models an owner-only press cannot run with.
@@ -6562,6 +6686,161 @@ mod tests {
             heard
         });
         assert!(matches!(heard, Ok(HeardSpeaker::Typed(Some(_)))));
+    }
+
+    #[test]
+    fn the_voice_models_load_only_for_the_first_owner_only_press() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (_directory, capture) = judged_capture();
+        let log = CallLog::default();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let (diarizers, segmenters) = (Arc::clone(&loads), Arc::clone(&loads));
+        let pipeline = lazily_filtered_pipeline(
+            capture,
+            move || {
+                diarizers.fetch_add(1, Ordering::SeqCst);
+                Some(diarizer(Voice(OWN)))
+            },
+            move || {
+                segmenters.fetch_add(1, Ordering::SeqCst);
+                Some(LevelSegmenter)
+            },
+            Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
+            (log.history(), log.cursor()),
+        );
+        let every_voice = settings(DeliveryMode::Streaming, OutputMode::Insert);
+
+        pipeline.run(every_voice.clone()).unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 0, "no voice is filtered");
+
+        assert!(
+            pipeline
+                .run(own_voice_only(every_voice.clone()))
+                .unwrap()
+                .own_voice
+        );
+        assert!(pipeline.run(own_voice_only(every_voice)).unwrap().own_voice);
+        assert_eq!(
+            loads.load(Ordering::SeqCst),
+            2,
+            "each loaded once, then kept"
+        );
+    }
+
+    #[test]
+    fn preloaded_voice_models_serve_the_first_owner_only_press() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (_directory, capture) = judged_capture();
+        let log = CallLog::default();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&loads);
+        let pipeline = lazily_filtered_pipeline(
+            capture,
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Some(diarizer(Voice(OWN)))
+            },
+            || Some(LevelSegmenter),
+            Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
+            (log.history(), log.cursor()),
+        );
+
+        pipeline.preload_voices();
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+        let press = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
+        assert!(pipeline.run(press).unwrap().own_voice);
+        assert_eq!(
+            loads.load(Ordering::SeqCst),
+            1,
+            "the press found them loaded"
+        );
+    }
+
+    #[test]
+    fn a_speaker_model_missing_at_the_first_owner_only_press_loads_on_a_later_one() {
+        let (_directory, capture) = judged_capture();
+        let log = CallLog::default();
+        let mut installed = [false, true].into_iter();
+        let pipeline = lazily_filtered_pipeline(
+            capture,
+            move || {
+                installed
+                    .next()
+                    .unwrap_or(true)
+                    .then(|| diarizer(Voice(OWN)))
+            },
+            || Some(LevelSegmenter),
+            Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
+            (log.history(), log.cursor()),
+        );
+        let press = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
+
+        assert!(matches!(
+            pipeline.run(press.clone()),
+            Err(DictationError::Speaker(TrackingError::Unavailable))
+        ));
+        assert!(pipeline.run(press).unwrap().own_voice);
+    }
+
+    #[test]
+    fn a_panicking_voice_load_refuses_the_press_and_is_tried_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (_directory, capture) = judged_capture();
+        let log = CallLog::default();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&loads);
+        let pipeline = lazily_filtered_pipeline(
+            capture,
+            move || -> Option<Diarizer<Voice>> {
+                counted.fetch_add(1, Ordering::SeqCst);
+                panic!("the speaker model is corrupt")
+            },
+            || Some(LevelSegmenter),
+            Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
+            (log.history(), log.cursor()),
+        );
+        let press = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
+
+        for attempt in ["first", "second"] {
+            assert!(
+                matches!(
+                    pipeline.run(press.clone()),
+                    Err(DictationError::Speaker(TrackingError::Unavailable))
+                ),
+                "{attempt}"
+            );
+        }
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn profiles_refreshed_before_the_first_load_reach_the_diarizer() {
+        let (_directory, capture) = judged_capture();
+        let log = CallLog::default();
+        let pipeline = lazily_filtered_pipeline(
+            capture,
+            || Some(Diarizer::new(Voice(OWN), Vec::new())),
+            || Some(LevelSegmenter),
+            Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
+            (log.history(), log.cursor()),
+        );
+        let owner =
+            aria_kit::speaker::enrolled_voice("alex", crate::speaker::Role::Owner, OWN.to_vec());
+
+        pipeline.refresh_enrolled(vec![owner]);
+        let result = pipeline.run(own_voice_only(settings(
+            DeliveryMode::Streaming,
+            OutputMode::Insert,
+        )));
+
+        assert!(
+            result.unwrap().own_voice,
+            "the owner enrolled before the load"
+        );
     }
 
     #[test]
