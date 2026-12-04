@@ -139,6 +139,8 @@ impl Engine for Moonshine {
 }
 
 impl StreamingEngine for Moonshine {
+    // Measured on twelve long recordings: opened on lead-ins, it reads 165
+    // wrong words against 168. No clear gain.
     const STREAM: Stream = Stream::Agreement {
         cadence: CADENCE,
         opening: WindowOpening::Anywhere,

@@ -131,7 +131,7 @@ fn the_end_commits_a_tail_that_never_got_a_second_decode() {
 fn a_silent_recording_finishes_without_a_transcript_instead_of_failing() {
     let mut recording = recorded(&vec![0; STRIDE * 4]);
     let run = run(
-        AgreementState::new(cadence(20_000)),
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
         &mut recording,
         None,
         |_| Hypothesis::new(""),
@@ -222,7 +222,7 @@ fn a_cap_forced_cut_commits_every_word_exactly_once() {
 
 #[test]
 fn a_pending_segment_keeps_its_audio_from_being_released() {
-    let mut state = AgreementState::new(cadence(5_000));
+    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
     // What a cap-forced trim leaves behind: the buffer has moved past a
     // segment nobody has been handed yet.
     state.buffer_start = 10 * STRIDE as u64;
@@ -260,7 +260,7 @@ fn heard_with_pauses(
 fn a_lookback_opens_on_the_lead_in_after_the_last_pause_only_when_the_stream_asks() {
     let frame = TRIM_FRAME_SAMPLES as u64;
     let reach = 10 * frame;
-    let cut = reach + LOOKBACK_REACH_SAMPLES;
+    let cut = reach + LOOKBACK_MAX_SAMPLES;
     // Two pauses in reach, and one nearer the cut than a lookback's least
     // length.
     let pauses = [
@@ -268,57 +268,55 @@ fn a_lookback_opens_on_the_lead_in_after_the_last_pause_only_when_the_stream_ask
         reach + 40 * frame..reach + 50 * frame,
         cut - 40 * frame..cut - 30 * frame,
     ];
-    let (recording, loudness) = heard_with_pauses(cut + LOOKBACK_SAMPLES, pauses);
+    let (recording, loudness) = heard_with_pauses(cut + LOOKBACK_MIN_SAMPLES, pauses);
     let opens = |opening| {
-        AgreementState::new(cadence(20_000))
-            .with_opening(opening)
-            .lookback_before(cut, &recording, &loudness)
+        AgreementState::new(cadence(20_000), opening).lookback_before(cut, &recording, &loudness)
     };
 
     assert_eq!(
         opens(WindowOpening::OnLeadIn),
         reach + 50 * frame - LEAD_IN_SAMPLES
     );
-    assert_eq!(opens(WindowOpening::Anywhere), cut - LOOKBACK_SAMPLES);
+    assert_eq!(opens(WindowOpening::Anywhere), cut - LOOKBACK_MIN_SAMPLES);
 }
 
 #[test]
 fn a_lookback_with_no_pause_in_reach_opens_its_least_length_back() {
-    let state = AgreementState::new(cadence(20_000)).with_opening(WindowOpening::OnLeadIn);
+    let state = AgreementState::new(cadence(20_000), WindowOpening::OnLeadIn);
     let frame = TRIM_FRAME_SAMPLES as u64;
-    let cut = 3 * LOOKBACK_SAMPLES;
+    let cut = 3 * LOOKBACK_MIN_SAMPLES;
     // The one pause is nearer the cut than a lookback's least length.
     let pause = cut - 40 * frame..cut - 30 * frame;
-    let (recording, loudness) = heard_with_pauses(cut + LOOKBACK_SAMPLES, Some(pause));
+    let (recording, loudness) = heard_with_pauses(cut + LOOKBACK_MIN_SAMPLES, Some(pause));
 
     assert_eq!(
         state.lookback_before(cut, &recording, &loudness),
-        cut - LOOKBACK_SAMPLES
+        cut - LOOKBACK_MIN_SAMPLES
     );
 }
 
 #[test]
 fn a_lookback_never_reaches_into_skipped_audio() {
-    let mut state = AgreementState::new(cadence(5_000)).with_opening(WindowOpening::OnLeadIn);
-    let start = 2 * LOOKBACK_SAMPLES;
+    let mut state = AgreementState::new(cadence(5_000), WindowOpening::OnLeadIn);
+    let start = 2 * LOOKBACK_MIN_SAMPLES;
     // A pause ends just before the skip, in audio no decode may read.
     let pause = start - 4 * STRIDE as u64..start - STRIDE as u64;
-    let (recording, loudness) = heard_with_pauses(5 * LOOKBACK_SAMPLES, Some(pause));
+    let (recording, loudness) = heard_with_pauses(5 * LOOKBACK_MIN_SAMPLES, Some(pause));
     state.skip_before(start);
 
     assert_eq!(state.retained_from(), start);
-    let near = start + LOOKBACK_SAMPLES / 2;
+    let near = start + LOOKBACK_MIN_SAMPLES / 2;
     assert_eq!(state.lookback_before(near, &recording, &loudness), start);
-    let far = start + LOOKBACK_SAMPLES + LOOKBACK_SAMPLES / 2;
+    let far = start + LOOKBACK_MIN_SAMPLES + LOOKBACK_MIN_SAMPLES / 2;
     assert_eq!(
         state.lookback_before(far, &recording, &loudness),
-        far - LOOKBACK_SAMPLES
+        far - LOOKBACK_MIN_SAMPLES
     );
 }
 
 #[test]
 fn an_untimed_cap_tail_keeps_the_decode_window_after_trim() {
-    let mut state = AgreementState::new(cadence(5_000));
+    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
     state.untimed = true;
     state.buffer_start = STRIDE as u64;
     state.decoded_end = 10 * STRIDE as u64;
@@ -365,7 +363,7 @@ fn a_finished_recording_longer_than_the_cap_decodes_in_capped_windows() {
 #[test]
 fn segments_carry_absolute_sample_spans_from_word_timings() {
     let mut recording = recorded(&vec![0_i16; 16_000]);
-    let mut state = AgreementState::new(cadence(5_000));
+    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
     let cancel = CancelToken::new();
     let decode = |_window: &[f32]| {
         Ok(Hypothesis::with_words(
@@ -401,7 +399,7 @@ fn segments_carry_absolute_sample_spans_from_word_timings() {
 #[test]
 fn a_decode_with_impossible_timings_is_heard_untimed() {
     let mut recording = RecordingReader::from_samples(&[0.5; 16_000]);
-    let mut state = AgreementState::new(cadence(5_000));
+    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
 
     let step = state
         .next_finalized_with(&mut recording, &CancelToken::never(), |_| {
@@ -429,7 +427,7 @@ fn final_word_timings_stay_inside_the_decoded_audio() {
         end: 1.1,
     };
     let mut recording = RecordingReader::from_samples(&vec![0.5; 16_000]);
-    let mut state = AgreementState::new(cadence(5_000));
+    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
     let step = state
         .next_finalized_with(&mut recording, &CancelToken::never(), |_| {
             Ok(Hypothesis::with_words("tail", vec![timing]))
@@ -446,7 +444,7 @@ fn final_word_timings_stay_inside_the_decoded_audio() {
 #[test]
 fn a_hypothesis_without_timings_yields_spanless_segments() {
     let mut recording = recorded(&vec![0_i16; 2 * STRIDE]);
-    let mut state = AgreementState::new(cadence(5_000));
+    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
     let cancel = CancelToken::new();
     let decode = |_window: &[f32]| Ok(Hypothesis::new("no timings here"));
 

@@ -353,8 +353,8 @@ fn simulate(seed: u64, noise: &Noise, arrival: Arrival, opening: WindowOpening) 
     let truth = speech.names.clone();
     let max_buffer_ms = [1_500, 3_000, 20_000][rng.below(3) as usize];
     let lookback = match opening {
-        WindowOpening::Anywhere => LOOKBACK_SAMPLES,
-        WindowOpening::OnLeadIn => LOOKBACK_REACH_SAMPLES,
+        WindowOpening::Anywhere => LOOKBACK_MIN_SAMPLES,
+        WindowOpening::OnLeadIn => LOOKBACK_MAX_SAMPLES,
     };
     let max_window =
         max_buffer_ms * CANONICAL_SAMPLE_RATE as usize / 1000 + 2 * STRIDE + lookback as usize;
@@ -368,8 +368,15 @@ fn simulate(seed: u64, noise: &Noise, arrival: Arrival, opening: WindowOpening) 
     let mut injected = Vec::new();
     let mut last_retained = 0;
 
-    let run = run(
-        AgreementState::new(cadence(max_buffer_ms)).with_opening(opening),
+    // A stream that opens on a lead-in does so in full only inside a
+    // horizon.
+    let horizon = match opening {
+        WindowOpening::Anywhere => Horizon::Unbounded,
+        WindowOpening::OnLeadIn => BOUNDED,
+    };
+    let run = run_within(
+        horizon,
+        AgreementState::new(cadence(max_buffer_ms), opening),
         &mut recording,
         pace.as_ref(),
         |window| {

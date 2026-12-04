@@ -18,9 +18,9 @@ const PAUSE_BREAK_FRAMES: usize = 3;
 /// No frame this quiet is speech, however quiet the pause it follows:
 /// -60 dBFS, under any distant voice and over a muted stream's dither.
 const QUIETEST_SPEECH: f32 = 1e-6;
-/// Frames without speech in a row that make a pause a decode may open
+/// Frames without speech in a row that make a pause a lookback may open
 /// after: about 160 ms, longer than a stop closure inside a word.
-const OPENING_PAUSE_FRAMES: usize = 5;
+const LOOKBACK_PAUSE_FRAMES: usize = 5;
 
 fn room_noise(squares: &[f32]) -> f32 {
     if squares.is_empty() {
@@ -115,6 +115,21 @@ impl Loudness {
         self.squares[frame] > self.speech
     }
 
+    /// Where the buffer's speech begins, as a sample offset into it: the
+    /// first of enough speech frames in a row to be more than a click.
+    /// Later than [`Self::end_of_pause`], which a breath or a far voice
+    /// breaks: a decode opens on the lead-in to this.
+    pub(super) fn speech_start(&self) -> Option<usize> {
+        let mut run = 0;
+        for frame in 0..self.frames() {
+            run = if self.is_speech(frame) { run + 1 } else { 0 };
+            if run == PAUSE_BREAK_FRAMES {
+                return Some((frame + 1 - run) * TRIM_FRAME_SAMPLES);
+            }
+        }
+        None
+    }
+
     /// The first sample of the frame that breaks the opening pause. A run
     /// above the room noise also counts when a distant voice stays below
     /// the ordinary speech floor.
@@ -136,8 +151,10 @@ impl Loudness {
 
     /// Where the last pause in `audio` gives way to speech, as a sample
     /// offset into it. `audio` lies beside the buffer, in the same room, so
-    /// the buffer's speech level judges it. A pause still running where
-    /// `audio` ends has no speech after it and does not count.
+    /// the buffer's speech level judges it. [`Self::end_of_pause`] can't:
+    /// it reads a pause against the level it was cut at, and no cut found
+    /// this one. A pause still running where `audio` ends has no speech
+    /// after it and does not count.
     pub(super) fn last_pause_end(&self, audio: &[f32]) -> Option<usize> {
         let speech: Vec<bool> = audio
             .chunks_exact(TRIM_FRAME_SAMPLES)
@@ -155,7 +172,7 @@ impl Loudness {
                 .take_while(|&&speech| !speech)
                 .count();
             let pause = sound - quiet;
-            if quiet >= OPENING_PAUSE_FRAMES {
+            if quiet >= LOOKBACK_PAUSE_FRAMES {
                 return Some(sound * TRIM_FRAME_SAMPLES);
             }
             end = pause;

@@ -165,7 +165,8 @@ pub trait Engine: Recognizer + Sized {
     fn load_from(config: Self::Config, cancel: &CancelToken) -> Result<Self, TranscriptionError>;
 }
 
-/// An engine with a tested streaming cadence or native chunking policy.
+/// An engine that says how it streams: by agreement, at a cadence and a
+/// window opening measured for its model, or through its own chunk stream.
 pub trait StreamingEngine: Engine {
     const STREAM: Stream;
 }
@@ -591,7 +592,7 @@ impl sealed::Sealed for Streaming {
     ) -> Result<Strategy, TranscriptionError> {
         match config {
             Stream::Agreement { cadence, opening } => Ok(Strategy::Agreement(Box::new(
-                agreement::AgreementState::new(cadence).with_opening(opening),
+                agreement::AgreementState::new(cadence, opening),
             ))),
             Stream::Native => match recognizer.open_stream(language, cancel)? {
                 Some(stream) => Ok(Strategy::Native(Box::new(native::NativeState::new(stream)))),

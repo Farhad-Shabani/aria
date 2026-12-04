@@ -145,6 +145,8 @@ impl Engine for Whisper {
 }
 
 impl StreamingEngine for Whisper {
+    // Measured on twelve long recordings: opened on lead-ins, it reads 70
+    // wrong words against 47.
     const STREAM: Stream = Stream::Agreement {
         cadence: CADENCE,
         opening: WindowOpening::Anywhere,
