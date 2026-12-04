@@ -1,5 +1,3 @@
-//! Where a decode window opens for a given model.
-
 use std::time::Duration;
 
 use super::BufferPause;
@@ -10,33 +8,23 @@ use crate::transcription::Horizon;
 /// The least audio before a cut that is decoded again with the buffer.
 /// Alone, a buffer always opens a new sentence.
 pub(super) const LOOKBACK_MIN_SAMPLES: u64 = canonical_samples(Duration::from_secs(3));
-/// The most, for a lookback that reaches back to a lead-in.
 pub(super) const LOOKBACK_MAX_SAMPLES: u64 = canonical_samples(Duration::from_secs(6));
 /// How much quiet a lead-in after a cut holds. Measured against 300 and
 /// 400 ms, it leaves the fewest empty decodes.
 pub(super) const LEAD_IN_SAMPLES: u64 = canonical_samples(Duration::from_millis(200));
 
-/// What a model needs of where its windows open.
-///
-/// Agreement picks where each window it hands
-/// [`Recognizer::recognize_with`] begins.
+/// Where a model needs the windows agreement hands it to open.
 ///
 /// To choose, decode windows of one recording that open inside a word, and
 /// count those that return no words. A model that returns words for nearly
 /// all of them decodes a window anywhere. A lead-in is no safe default: such
-/// a model may lose or repeat words on one.
-///
-/// [`Recognizer::recognize_with`]: crate::transcription::Recognizer::recognize_with
+/// a model may lose or repeat words on a lead-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowOpening {
-    /// The model decodes a window wherever it opens: inside a word, or deep
-    /// in a pause.
     Anywhere,
     /// The model needs a window to open as an utterance does, on a lead-in:
     /// 100 to 400 ms of quiet, then speech. Handed a window that opens
-    /// inside speech, it often returns no words for that speech. After a
-    /// longer quiet it does so less often, and still more than after a
-    /// lead-in.
+    /// inside speech, it often returns no words for that speech.
     ///
     /// Agreement then opens a lookback on the lead-in after an earlier
     /// pause, where one is in reach. A buffer cut in a pause opens on the
@@ -52,9 +40,8 @@ impl WindowOpening {
         }
     }
 
-    /// Where a lookback opens, as a sample offset into `before`, the audio
-    /// in its reach up to the cut: [`LOOKBACK_MIN_SAMPLES`] before the cut,
-    /// or on the lead-in after the last pause before that.
+    /// A sample offset into `before`, the audio in a lookback's reach up to
+    /// the cut.
     pub(super) fn lookback_in(self, before: &[f32], loudness: &Loudness) -> usize {
         let least = before.len().saturating_sub(LOOKBACK_MIN_SAMPLES as usize);
         match self {
@@ -66,14 +53,13 @@ impl WindowOpening {
     }
 
     /// Where a decode of the buffer alone opens, as a sample offset into
-    /// it: at the cut, or on the lead-in to the buffer's speech once sound
-    /// has broken the pause it was cut in. The speech is found again each
-    /// decode, so the opening moves on from a breath once words follow it.
+    /// it. Each decode finds the speech again, so the opening moves past a
+    /// breath once words follow it.
     ///
     /// Only a pull within a horizon opens on a lead-in: its caller stops
     /// the decodes where the speech pauses. An unbounded pull decodes on
-    /// through a pause, where two decodes agree on a word the model guessed
-    /// past the last one spoken.
+    /// through a pause. There the model guesses a word past the last one
+    /// spoken, and two decodes agree on it.
     pub(super) fn buffer_in(
         self,
         pause: BufferPause,

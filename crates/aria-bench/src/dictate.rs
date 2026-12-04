@@ -101,7 +101,6 @@ pub fn press(wav: &Path, model: &Arc<Parakeet>, pace: Pace) -> Result<Pressed, D
     })
 }
 
-/// Keeps no decoded text.
 struct Counted<T> {
     recognizer: T,
     count: AtomicU64,

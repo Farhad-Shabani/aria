@@ -134,7 +134,6 @@ pub struct Emitted {
 /// decodes agree on its words, or natively, one chunk at a time.
 #[derive(Clone, Copy)]
 pub enum Stream {
-    /// For a model that decodes one bounded window at a time.
     Agreement {
         cadence: Cadence,
         opening: WindowOpening,
@@ -161,8 +160,8 @@ pub trait Engine: Recognizer + Sized {
     fn load_from(config: Self::Config, cancel: &CancelToken) -> Result<Self, TranscriptionError>;
 }
 
-/// An engine that says how it streams: by agreement, at a cadence and a
-/// window opening measured for its model, or through its own chunk stream.
+/// An engine with a cadence and a window opening measured for its model,
+/// or with its own chunk stream.
 pub trait StreamingEngine: Engine {
     const STREAM: Stream;
 }

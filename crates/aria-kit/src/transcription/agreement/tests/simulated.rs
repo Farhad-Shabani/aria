@@ -365,7 +365,7 @@ fn simulate(seed: u64, noise: &Noise, arrival: Arrival, opening: WindowOpening) 
     let mut injected = Vec::new();
     let mut last_retained = 0;
 
-    // Only inside a horizon does a buffer open on a lead-in.
+    // A buffer opens on a lead-in only within a horizon.
     let horizon = match opening {
         WindowOpening::Anywhere => Horizon::Unbounded,
         WindowOpening::OnLeadIn => BOUNDED,

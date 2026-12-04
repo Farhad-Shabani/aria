@@ -297,7 +297,6 @@ fn a_lookback_with_no_pause_in_reach_opens_its_least_length_back() {
 fn a_lookback_never_reaches_into_skipped_audio() {
     let mut state = AgreementState::new(cadence(5_000), WindowOpening::OnLeadIn);
     let start = 2 * LOOKBACK_MIN_SAMPLES;
-    // A pause ends just before the skip, in audio no decode may read.
     let pause = start - 4 * STRIDE as u64..start - STRIDE as u64;
     let (recording, loudness) = heard_with_pauses(5 * LOOKBACK_MIN_SAMPLES, Some(pause));
     state.skip_before(start);

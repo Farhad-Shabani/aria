@@ -85,7 +85,7 @@ const RESTORE_TIMING_TOLERANCE_SAMPLES: u64 = canonical_samples(Duration::from_m
 const RESTORE_MARGIN_SAMPLES: u64 = canonical_samples(Duration::from_millis(96));
 /// A cut the decodes still reach back past.
 struct Lookback {
-    /// Where its decodes open. Kept from the cut: the buffer's speech level
+    /// Where its decodes open. Fixed at the cut: the buffer's speech level
     /// changes as it grows, and a start found again would move with it.
     from: u64,
     /// How the latest decode wrote the last word before the cut.
@@ -120,10 +120,10 @@ pub struct AgreementState {
     untimed: bool,
 }
 
-/// What a cut or a skip replaces, whole.
+/// A cut or a skip replaces it whole.
 struct Buffer {
-    /// The loudest frame of the pause the buffer opened in. While nothing
-    /// since has broken that pause, its decode is ignored.
+    /// The loudest frame of the pause the buffer opened in. Until sound
+    /// breaks that pause, the buffer's decodes are ignored.
     pause_level: Option<f32>,
     lookback: Option<Lookback>,
     agreement: Agreement,
@@ -167,10 +167,9 @@ impl Buffer {
     }
 }
 
-/// The pause a buffer was cut in, as its audio now shows it.
+/// The pause a buffer was cut in.
 #[derive(Clone, Copy)]
 enum BufferPause {
-    /// The buffer was not cut in a pause.
     None,
     Unbroken,
     BrokenAt(u64),
@@ -244,7 +243,6 @@ impl AgreementState {
             .fold(self.lookback_reach(self.buffer.start()), u64::min)
     }
 
-    /// The earliest a lookback may open before `cut`.
     fn lookback_reach(&self, cut: u64) -> u64 {
         if self.untimed {
             return cut;
@@ -253,9 +251,8 @@ impl AgreementState {
             .max(self.read_from)
     }
 
-    /// Where the standing lookback's decodes open, never before the audio
-    /// kept for it. Once the engine times no words none is kept, and the
-    /// buffer decodes alone.
+    /// Where the buffer's lookback decodes open, never before the audio
+    /// kept for it. Once the engine times no words, none is kept.
     fn lookback_from(&self) -> Option<u64> {
         let lookback = self.buffer.lookback.as_ref()?;
         let from = lookback.from.max(self.lookback_reach(self.buffer.start()));
@@ -428,7 +425,7 @@ impl AgreementState {
         let loudness = Loudness::of(recording.span(self.buffer.start()..available));
         let pause = self.buffer.pause(&loudness);
         // The decode opens on the lookback until the buffer has delivered
-        // its first words, then on the buffer alone.
+        // its first words.
         let decode_from = match self.lookback_from() {
             Some(from) => from,
             None => self.buffer.start() + self.opening.buffer_in(pause, horizon, &loudness) as u64,

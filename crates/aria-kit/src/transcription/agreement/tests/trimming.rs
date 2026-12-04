@@ -174,8 +174,8 @@ fn a_buffer_after_a_cut_hears_its_lookback_and_reads_the_boundary() {
 
 #[test]
 fn a_stream_that_opens_on_a_lead_in_opens_its_lookback_after_the_last_pause() {
-    // "two" runs four seconds, so three seconds before the cut that
-    // follows it fall inside the word.
+    // "two" outlasts a lookback's least length, so a lookback that short
+    // would open inside the word.
     const SPOKEN: [Spoken; 3] = [
         ("one", 8_000, 0.2, 0.6),
         ("two", 7_000, 1.0, 5.0),
@@ -192,9 +192,9 @@ fn a_stream_that_opens_on_a_lead_in_opens_its_lookback_after_the_last_pause() {
         |_| {},
     );
 
-    // The decode at 6.0 s cuts in the pause behind "two". "two" begins in
-    // frame 31, after the pause behind "one", and the next two decodes
-    // open on the lead-in to it.
+    // The decode at 6.0 s cuts in the pause after "two". The next two
+    // decodes open on the lead-in to "two", which begins in frame 31 after
+    // the pause that follows "one".
     let lead_in = 31 * TRIM_FRAME_SAMPLES - LEAD_IN_SAMPLES as usize;
     assert_eq!(run.windows[12..14], [104_000 - lead_in, 112_000 - lead_in]);
     assert_eq!(run.segments, ["one", "two", "three"]);
@@ -211,8 +211,7 @@ fn a_buffer_decodes_alone_once_its_engine_times_no_words() {
         AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
-        // The engine times its words for two seconds, well past the cut,
-        // then no longer.
+        // The engine stops timing its words well past the cut.
         |window| {
             decodes += 1;
             if decodes < 20 {
@@ -229,7 +228,7 @@ fn a_buffer_decodes_alone_once_its_engine_times_no_words() {
     );
 
     // The first untimed decode still opened on the lookback. No later one
-    // does: the audio before the cut is no longer kept for them.
+    // does.
     let cut = cut.expect("the pause is cut, and its lookback stands");
     assert_eq!(run.windows[19], 20 * STRIDE);
     assert_eq!(
@@ -955,8 +954,8 @@ fn transcript_by_peak(batches: Vec<Vec<i16>>, word: impl Fn(f32) -> &'static str
     run.transcript().to_owned()
 }
 
-/// The windows decoded of speech, a two-second pause whose last `breath`
-/// strides are faint sound, then speech again.
+/// Each decode's window over speech, a pause whose last `breath` strides
+/// are faint sound, then speech again.
 fn windows_across_a_long_pause(
     opening: WindowOpening,
     horizon: Horizon,
@@ -1001,7 +1000,6 @@ fn a_bounded_stream_that_opens_on_a_lead_in_decodes_a_buffer_from_just_before_it
 
 #[test]
 fn a_breath_in_the_pause_is_not_the_speech_a_buffer_opens_before() {
-    // Half a second of faint sound breaks the pause.
     let windows = windows_across_a_long_pause(WindowOpening::OnLeadIn, BOUNDED, 5);
 
     assert_eq!(windows[23..], windows_on_the_lead_in());
@@ -1021,8 +1019,8 @@ fn an_unbounded_stream_decodes_a_buffer_from_its_cut_whatever_the_engine_asks() 
 fn a_stream_that_opens_anywhere_decodes_a_buffer_from_inside_its_pause() {
     let windows = windows_across_a_long_pause(WindowOpening::Anywhere, BOUNDED, 0);
 
-    // The cut fell in the pause as it stood when it was found, more than a
-    // second before the speech.
+    // The pause was cut when it was found, more than a second before the
+    // speech.
     let opens = 24 * STRIDE - windows[23];
     let second = CANONICAL_SAMPLE_RATE as usize;
     assert!(opens + second < 23 * STRIDE, "{opens}");
