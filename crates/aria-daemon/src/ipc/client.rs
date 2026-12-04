@@ -5,6 +5,8 @@
 use super::{protocol, wire};
 use aria_assistant::chat::{AskCall, AssistantModel, ChatStage, ChatTarget, PromptCall, Ticket};
 use aria_platform::hotkey::HotkeyState;
+
+use crate::daemon::ExecutableState;
 use aria_settings::config::AssistantId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_settings::{
@@ -263,6 +265,19 @@ impl DaemonClient {
             // The daemon never registered the service, so waiting will not help.
             ServingStatus::ServiceUnknown => Err(ClientError::NotProvided),
         }
+    }
+
+    /// None when the daemon can't read its executable, or reports a state
+    /// newer than this build.
+    pub fn executable_state(&self) -> Result<Option<ExecutableState>, ClientError> {
+        let mut daemon =
+            wire::daemon_service_client::DaemonServiceClient::new(self.channel.clone());
+        let response = self.call(
+            REQUEST_TIMEOUT,
+            wire::GetDaemonStatusRequest {},
+            |request| daemon.get_status(request),
+        )?;
+        Ok(protocol::executable_state(&response))
     }
 
     /// None when the daemon has no state to report, or one newer than this
@@ -678,7 +693,7 @@ impl DaemonClient {
         SettingsSnapshot::try_from(response).map_err(ClientError::from)
     }
 
-    pub(crate) fn settings_status(&self) -> Result<SettingsStatus, ClientError> {
+    pub fn settings_status(&self) -> Result<SettingsStatus, ClientError> {
         let mut settings =
             wire::settings_service_client::SettingsServiceClient::new(self.channel.clone());
         let response = self.call(
@@ -775,9 +790,7 @@ impl DaemonClient {
         Ok(response.into())
     }
 
-    pub(crate) fn system_transcription_status(
-        &self,
-    ) -> Result<SystemTranscriptionSnapshot, ClientError> {
+    pub fn system_transcription_status(&self) -> Result<SystemTranscriptionSnapshot, ClientError> {
         let mut system_transcription =
             wire::system_transcription_service_client::SystemTranscriptionServiceClient::new(
                 self.channel.clone(),

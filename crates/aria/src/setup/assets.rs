@@ -108,8 +108,8 @@ pub(super) const SPEAKER: &str = "speaker";
 pub(super) const EXTRAS: [Asset; 2] = [
     Asset {
         name: SPEAKER,
-        title: "Speaker verification",
-        default: false,
+        title: "Speaker recognition",
+        default: true,
         folders: &[(model_folder::SPEAKER, aria_speaker::wespeaker::MODEL)],
     },
     Asset {

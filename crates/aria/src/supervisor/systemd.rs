@@ -35,6 +35,13 @@ pub(super) fn render(spec: &UnitSpec) -> String {
     )
 }
 
+/// `unit` as `render` writes it, without its `PATH` entry.
+pub(super) fn without_path(unit: &str) -> String {
+    unit.split_inclusive('\n')
+        .filter(|line| !line.starts_with("Environment=\"PATH="))
+        .collect()
+}
+
 /// The portal uses this hidden desktop entry to name Aria in its permission dialog.
 pub(super) fn companion(spec: &UnitSpec) -> Option<(PathBuf, String)> {
     let data_home = spec

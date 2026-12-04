@@ -2,7 +2,9 @@
 
 use super::wire;
 use crate::daemon::relay::{Invite, PairedPhone, RelayStage};
-use crate::daemon::{CurrentMicrophone, PhoneCommand, PhoneRecordingId, PhoneRequest};
+use crate::daemon::{
+    CurrentMicrophone, ExecutableState, PhoneCommand, PhoneRecordingId, PhoneRequest,
+};
 use aria_assistant::chat::{
     AskCall, AssistantModel, AssistantStatus, ChatChoice, ChatReply, ChatStage, ChatStageKind,
     ChatTarget, DeliverCall, Instructions, PendingAsk, PromptCall, PromptChoice, PromptInput, Step,
@@ -41,7 +43,7 @@ use aria_voice::speech::{SpeechOutcome, SpeechRequest, SpeechStage};
 use aria_voice::stt::LanguageCodeError;
 use aria_voice::system_transcription::unsaved::{UnsavedText, UnsavedTranscriptList};
 use aria_voice::system_transcription::{
-    SystemAudioLevel, SystemTranscriptionSnapshot, SystemTranscriptionStage,
+    SpeakerModel, SystemAudioLevel, SystemTranscriptionSnapshot, SystemTranscriptionStage,
     SystemTranscriptionStarted, SystemTranscriptionStopped, TranscriptSaving,
 };
 use prost::Message;
@@ -378,6 +380,30 @@ impl From<Option<HotkeyState>> for wire::GetHotkeyStatusResponse {
         Self {
             state: state.into(),
         }
+    }
+}
+
+impl From<Option<ExecutableState>> for wire::GetDaemonStatusResponse {
+    fn from(state: Option<ExecutableState>) -> Self {
+        let executable = match state {
+            None => wire::ExecutableState::Unspecified,
+            Some(ExecutableState::Current) => wire::ExecutableState::Current,
+            Some(ExecutableState::Replaced) => wire::ExecutableState::Replaced,
+        };
+        Self {
+            executable: executable.into(),
+        }
+    }
+}
+
+/// None while the daemon doesn't know.
+pub(crate) fn executable_state(
+    response: &wire::GetDaemonStatusResponse,
+) -> Option<ExecutableState> {
+    match response.executable() {
+        wire::ExecutableState::Unspecified => None,
+        wire::ExecutableState::Current => Some(ExecutableState::Current),
+        wire::ExecutableState::Replaced => Some(ExecutableState::Replaced),
     }
 }
 
@@ -1427,7 +1453,20 @@ impl From<SystemTranscriptionStarted> for wire::StartSystemTranscriptionResponse
             already_running: started.already_running,
             transcript_path: started.transcript.display().to_string(),
             saving: wire::TranscriptSaving::from(started.saving) as i32,
+            speaker_model_missing: speaker_model_missing(started.speaker_model),
         }
+    }
+}
+
+fn speaker_model_missing(model: SpeakerModel) -> bool {
+    model == SpeakerModel::Missing
+}
+
+fn speaker_model(missing: bool) -> SpeakerModel {
+    if missing {
+        SpeakerModel::Missing
+    } else {
+        SpeakerModel::Installed
     }
 }
 
@@ -1451,6 +1490,7 @@ impl TryFrom<wire::StartSystemTranscriptionResponse> for SystemTranscriptionStar
             already_running: response.already_running,
             transcript: response.transcript_path.into(),
             saving,
+            speaker_model: speaker_model(response.speaker_model_missing),
         })
     }
 }
@@ -1490,6 +1530,7 @@ impl From<SystemTranscriptionSnapshot> for wire::GetSystemTranscriptionStatusRes
             running: snapshot.running,
             transcript_path: snapshot.transcript.display().to_string(),
             error_message: snapshot.error.unwrap_or_default(),
+            speaker_model_missing: speaker_model_missing(snapshot.speaker_model),
         }
     }
 }
@@ -1499,6 +1540,7 @@ impl From<wire::GetSystemTranscriptionStatusResponse> for SystemTranscriptionSna
         Self {
             running: response.running,
             transcript: response.transcript_path.into(),
+            speaker_model: speaker_model(response.speaker_model_missing),
             error: Some(response.error_message).filter(|message| !message.is_empty()),
         }
     }
@@ -1576,9 +1618,13 @@ impl From<SystemTranscriptionStage> for wire::Event {
 impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
     fn from(stage: SystemTranscriptionStage) -> Self {
         match stage {
-            SystemTranscriptionStage::Started { transcript } => Self {
+            SystemTranscriptionStage::Started {
+                transcript,
+                speaker_model,
+            } => Self {
                 stage: wire::SystemTranscriptionStage::Started as i32,
                 transcript_path: transcript.display().to_string(),
+                speaker_model_missing: speaker_model_missing(speaker_model),
                 text: String::new(),
                 speaker_label: String::new(),
                 merged_from_label: String::new(),
@@ -1597,6 +1643,7 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 offset: Some(wire_duration(Duration::from_secs(at_seconds))),
                 error_code: 0,
                 transcript_path: String::new(),
+                speaker_model_missing: false,
             },
             SystemTranscriptionStage::SpeakerMerged { from, into } => Self {
                 stage: wire::SystemTranscriptionStage::SpeakerMerged as i32,
@@ -1606,6 +1653,7 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 offset: None,
                 error_code: 0,
                 transcript_path: String::new(),
+                speaker_model_missing: false,
             },
             SystemTranscriptionStage::Stopped => Self {
                 stage: wire::SystemTranscriptionStage::Stopped as i32,
@@ -1615,6 +1663,7 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 offset: None,
                 error_code: 0,
                 transcript_path: String::new(),
+                speaker_model_missing: false,
             },
             SystemTranscriptionStage::Failed(code) => Self {
                 stage: wire::SystemTranscriptionStage::Failed as i32,
@@ -1624,6 +1673,7 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 offset: None,
                 error_code: error_code_to_wire(code),
                 transcript_path: String::new(),
+                speaker_model_missing: false,
             },
         }
     }
@@ -1636,6 +1686,7 @@ impl TryFrom<&wire::SystemTranscriptionEvent> for SystemTranscriptionStage {
         match wire::SystemTranscriptionStage::try_from(event.stage) {
             Ok(wire::SystemTranscriptionStage::Started) => Ok(Self::Started {
                 transcript: Arc::from(std::path::Path::new(&event.transcript_path)),
+                speaker_model: speaker_model(event.speaker_model_missing),
             }),
             Ok(wire::SystemTranscriptionStage::SegmentTranscribed) => {
                 Ok(Self::SegmentTranscribed {
@@ -4288,11 +4339,36 @@ mod tests {
     }
 
     #[test]
+    fn the_start_and_status_replies_carry_a_missing_speaker_model() {
+        let started = SystemTranscriptionStarted::try_from(
+            wire::StartSystemTranscriptionResponse::from(SystemTranscriptionStarted {
+                already_running: false,
+                transcript: "/tmp/transcript.txt".into(),
+                saving: TranscriptSaving::History,
+                speaker_model: SpeakerModel::Missing,
+            }),
+        )
+        .expect("the reply should decode");
+        let status = SystemTranscriptionSnapshot::from(
+            wire::GetSystemTranscriptionStatusResponse::from(SystemTranscriptionSnapshot {
+                running: true,
+                transcript: "/tmp/transcript.txt".into(),
+                speaker_model: SpeakerModel::Missing,
+                error: None,
+            }),
+        );
+
+        assert_eq!(started.speaker_model, SpeakerModel::Missing);
+        assert_eq!(status.speaker_model, SpeakerModel::Missing);
+    }
+
+    #[test]
     fn a_system_transcription_failure_crosses_as_its_message_and_no_failure_as_none() {
         let failed = SystemTranscriptionSnapshot::from(
             wire::GetSystemTranscriptionStatusResponse::from(SystemTranscriptionSnapshot {
                 running: false,
                 transcript: "/tmp/transcript.txt".into(),
+                speaker_model: SpeakerModel::Installed,
                 error: Some("screen recording is not allowed".to_owned()),
             }),
         );
@@ -4300,6 +4376,7 @@ mod tests {
             wire::GetSystemTranscriptionStatusResponse::from(SystemTranscriptionSnapshot {
                 running: true,
                 transcript: "/tmp/transcript.txt".into(),
+                speaker_model: SpeakerModel::Installed,
                 error: None,
             });
 
@@ -5343,6 +5420,11 @@ mod tests {
             },
             SystemTranscriptionStage::Started {
                 transcript: Arc::from(std::path::Path::new("/tmp/transcript.txt")),
+                speaker_model: SpeakerModel::Installed,
+            },
+            SystemTranscriptionStage::Started {
+                transcript: Arc::from(std::path::Path::new("/tmp/transcript.txt")),
+                speaker_model: SpeakerModel::Missing,
             },
             SystemTranscriptionStage::Stopped,
             SystemTranscriptionStage::Failed(RpcErrorCode::SystemTranscriptionPermissionDenied),

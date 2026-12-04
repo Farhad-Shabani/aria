@@ -25,7 +25,7 @@ use aria_voice::dictation::{
 use aria_voice::enrollment::{EnrolledSpeaker, EnrollmentRequest, EnrollmentResult};
 use aria_voice::speaker::SpeakerName;
 use aria_voice::speech::{SpeechOutcome, SpeechRequest};
-use aria_voice::system_transcription::SystemTranscriptionStage;
+use aria_voice::system_transcription::{SpeakerModel, SystemTranscriptionStage};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -484,6 +484,7 @@ impl DaemonSession {
         Ok(SystemTranscriptionFollow {
             events,
             transcript: status.transcript,
+            speaker_model: status.speaker_model,
             ended: false,
         })
     }
@@ -494,6 +495,8 @@ impl DaemonSession {
 pub struct SystemTranscriptionFollow {
     events: EventStream,
     pub transcript: PathBuf,
+    /// From the status read, since Started may go out before this subscribes.
+    pub speaker_model: SpeakerModel,
     ended: bool,
 }
 

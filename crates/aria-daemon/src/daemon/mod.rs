@@ -10,6 +10,7 @@ mod capture;
 mod chat;
 mod context;
 mod dictation;
+mod executable;
 pub mod guided;
 mod history;
 mod host;
@@ -44,6 +45,7 @@ mod wake;
 
 pub use assembly::DaemonError;
 pub use dictation::DictationInitializationError;
+pub use executable::ExecutableState;
 pub use host::{
     Daemon, DaemonBuilder, DaemonFailure, DaemonLifetime, DaemonStopper, RunningDaemon,
 };
@@ -91,4 +93,6 @@ pub use aria_voice::enrollment::{
 };
 pub use aria_voice::speaker::{Role, SpeakerName, SpeakerNameError};
 pub use aria_voice::speech::{SpeechOutcome, SpeechRequest, SpeechStage};
-pub use aria_voice::system_transcription::{SystemTranscriptionStage, TranscriptSaving};
+pub use aria_voice::system_transcription::{
+    SpeakerModel, SystemTranscriptionStage, TranscriptSaving,
+};

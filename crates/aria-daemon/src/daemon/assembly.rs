@@ -35,8 +35,9 @@ use super::memory::{self, MemoryBacklog};
 use super::phone::{AdmitsPhone, PhoneMicrophone};
 use super::server::{Actors, Relay, Server, ServerError, Services};
 use super::service::{
-    ChatRpc, DictationRpc, EventsService, HistoryRpc, HotkeyRpc, MicrophoneRpc, PhoneMicrophoneRpc,
-    RelayRpc, SettingsRpc, SpeakerRpc, SpeechRpc, SystemTranscriptionRpc, VocabularyRpc,
+    ChatRpc, DaemonRpc, DictationRpc, EventsService, HistoryRpc, HotkeyRpc, MicrophoneRpc,
+    PhoneMicrophoneRpc, RelayRpc, SettingsRpc, SpeakerRpc, SpeechRpc, SystemTranscriptionRpc,
+    VocabularyRpc,
 };
 use super::settings;
 use super::shutdown::ShutdownError;
@@ -293,6 +294,7 @@ fn compose(
         ))),
         settings: settings_rpc,
         hotkey: HotkeyRpc::new(hotkey_status),
+        daemon: DaemonRpc::new(context.executable.clone()),
         vocabulary: VocabularyRpc::new(Arc::clone(&vocabulary)),
         speaker: SpeakerRpc::new(speaker),
         microphone: MicrophoneRpc::new(Arc::clone(&cache), Arc::clone(&phone_microphone)),

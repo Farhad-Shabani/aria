@@ -70,6 +70,20 @@ pub(super) fn render(spec: &UnitSpec) -> String {
     )
 }
 
+/// `unit` as `render` writes it, without its `PATH` entry.
+pub(super) fn without_path(unit: &str) -> String {
+    let mut kept = String::with_capacity(unit.len());
+    let mut lines = unit.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        if line.trim() == "<key>PATH</key>" {
+            lines.next();
+            continue;
+        }
+        kept.push_str(line);
+    }
+    kept
+}
+
 pub(super) fn companion(_spec: &UnitSpec) -> Option<(PathBuf, String)> {
     None
 }

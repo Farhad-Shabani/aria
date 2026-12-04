@@ -85,6 +85,10 @@ pub trait DictationExecutor: Send + Sync + 'static {
         cleanup: Cleanup,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError>;
+
+    /// Loads the voice models an owner-only press needs, so its first one
+    /// doesn't wait. Blocks until they load. The default does nothing.
+    fn preload_voices(&self) {}
 }
 
 impl<E: DictationExecutor + ?Sized> DictationExecutor for Box<E> {
@@ -115,6 +119,10 @@ impl<E: DictationExecutor + ?Sized> DictationExecutor for Box<E> {
             cleanup,
             cancel,
         )
+    }
+
+    fn preload_voices(&self) {
+        (**self).preload_voices();
     }
 }
 

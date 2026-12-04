@@ -20,7 +20,7 @@ use aria_voice::system_transcription::unsaved::{
     UnsavedFolder, UnsavedText, UnsavedTranscriptList,
 };
 use aria_voice::system_transcription::{
-    Kept, SaveHistory, SystemAudioCapture, SystemTranscriptionError,
+    Kept, SaveHistory, SpeakerModel, SystemAudioCapture, SystemTranscriptionError,
     SystemTranscriptionEventEmitter, SystemTranscriptionSnapshot, SystemTranscriptionStage,
     SystemTranscriptionStarted, SystemTranscriptionStopped, TranscriptFile, TranscriptFolders,
     TranscriptSaving, run_session,
@@ -51,6 +51,7 @@ enum Slot {
     /// reports why when it failed.
     Ended {
         transcript: PathBuf,
+        speaker_model: SpeakerModel,
         error: Option<RpcFailure>,
     },
 }
@@ -63,6 +64,7 @@ struct ActiveSystemTranscription {
     thread: JoinHandle<Result<(), SystemTranscriptionError>>,
     transcript: PathBuf,
     saving: TranscriptSaving,
+    speaker_model: SpeakerModel,
 }
 
 impl SystemTranscriptionState {
@@ -112,6 +114,7 @@ impl SystemTranscriptionState {
                     already_running: true,
                     transcript: active.transcript.clone(),
                     saving: active.saving,
+                    speaker_model: active.speaker_model,
                 });
             }
             Slot::Idle | Slot::Ended { .. } => {}
@@ -125,6 +128,8 @@ impl SystemTranscriptionState {
         let settings = self.cache.effective();
         let config = SystemTranscriptionConfig::load(&settings, &self.home).map_err(internal)?;
         let speaker = SpeakerConfig::load(&settings.speaker, &self.home);
+        // Checked once here, so the reply, status, and Started all agree.
+        let speaker_model = SpeakerModel::check(&speaker);
         // An unreadable settings file refuses the session rather than guess whether to save
         // history.
         let save = if self
@@ -161,6 +166,7 @@ impl SystemTranscriptionState {
                     let result = run_session(
                         &config,
                         &speaker,
+                        speaker_model,
                         &vocabulary,
                         &events,
                         session.capture,
@@ -199,6 +205,7 @@ impl SystemTranscriptionState {
             thread,
             transcript: transcript.clone(),
             saving,
+            speaker_model,
         });
         // A worker that already ended drops the session, which stops its
         // capture.
@@ -214,6 +221,7 @@ impl SystemTranscriptionState {
             already_running: false,
             transcript,
             saving,
+            speaker_model,
         })
     }
 
@@ -253,16 +261,23 @@ impl SystemTranscriptionState {
             Slot::Idle => SystemTranscriptionSnapshot {
                 running: false,
                 transcript: PathBuf::new(),
+                speaker_model: SpeakerModel::Installed,
                 error: None,
             },
             Slot::Running(active) => SystemTranscriptionSnapshot {
                 running: true,
                 transcript: active.transcript.clone(),
+                speaker_model: active.speaker_model,
                 error: None,
             },
-            Slot::Ended { transcript, error } => SystemTranscriptionSnapshot {
+            Slot::Ended {
+                transcript,
+                speaker_model,
+                error,
+            } => SystemTranscriptionSnapshot {
                 running: false,
                 transcript: transcript.clone(),
+                speaker_model: *speaker_model,
                 error: error.as_ref().map(ToString::to_string),
             },
         }
@@ -450,7 +465,7 @@ fn harvest(slot: &mut Slot) {
     let Slot::Running(active) = std::mem::replace(slot, Slot::Idle) else {
         unreachable!("the slot was just observed running");
     };
-    let transcript = active.transcript.clone();
+    let (transcript, speaker_model) = (active.transcript.clone(), active.speaker_model);
     let error = match join(active) {
         Ok(()) => None,
         Err(failure) => {
@@ -462,7 +477,11 @@ fn harvest(slot: &mut Slot) {
             Some(failure)
         }
     };
-    *slot = Slot::Ended { transcript, error };
+    *slot = Slot::Ended {
+        transcript,
+        speaker_model,
+        error,
+    };
 }
 
 fn join(active: ActiveSystemTranscription) -> Result<(), RpcFailure> {

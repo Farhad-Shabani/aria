@@ -12,10 +12,6 @@ final class SetupState: ObservableObject {
         var apply:
             (Aria_Setup_V1_ApplyRequest, @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void) async throws
                 -> Aria_Setup_V1_Summary
-        /// Requests a stop before the service takes the socket; waits only
-        /// for a bounded time.
-        var stopDaemon: () async -> Void
-        var startDaemon: () async -> Void
         var ariaKeyState: () async -> AriaKeyState
         var openPrivacySettings: (AriaKeyState) -> Void
         var speakers: () async throws -> [EnrolledSpeaker]
@@ -129,7 +125,7 @@ final class SetupState: ObservableObject {
     static func plan(_ inspection: Aria_Setup_V1_Inspection, _ selections: Aria_Setup_V1_Selections)
         -> [Aria_Setup_V1_Model]
     {
-        wanted(inspection, selections).filter { $0.files == .partial || $0.files == .absent }
+        wanted(inspection, selections).filter(\.needsDownload)
     }
 
     static func expressPlan(_ inspection: Aria_Setup_V1_Inspection, _ selections: Aria_Setup_V1_Selections)
@@ -162,7 +158,7 @@ final class SetupState: ObservableObject {
         }
         let models = inspection.models.filter { $0.engineID == engine.id }
         if models.contains(where: { $0.files == .external }) { return .status("Custom model") }
-        let missing = models.filter { $0.files == .partial || $0.files == .absent }
+        let missing = models.filter(\.needsDownload)
         if missing.isEmpty { return .status("Downloaded") }
         return .size(downloadSize(of: missing))
     }
@@ -445,12 +441,8 @@ final class SetupState: ObservableObject {
         applyTask = Task {
             do {
                 let summary = try await runner.run {
-                    try await SetupClient.handingOffDaemon(
-                        inspection, stop: effects.stopDaemon, start: effects.startDaemon
-                    ) {
-                        try await effects.apply(request) { event in
-                            Task { @MainActor in self.absorb(event) }
-                        }
+                    try await effects.apply(request) { event in
+                        Task { @MainActor in self.absorb(event) }
                     }
                 }
                 await finishApply(summary)
@@ -612,4 +604,8 @@ extension SetupState.Step {
         case .failed: nil
         }
     }
+}
+
+extension Aria_Setup_V1_Model {
+    var needsDownload: Bool { files == .absent || files == .partial }
 }

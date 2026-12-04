@@ -1,3 +1,5 @@
+use std::io::IsTerminal;
+
 use clap::Subcommand;
 
 #[derive(Subcommand)]
@@ -8,6 +10,8 @@ pub(super) enum ModelsCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Download a model, leaving settings and the running service alone
+    Download { name: String },
     /// Delete a downloaded model that is not in use
     #[command(visible_alias = "rm")]
     Remove { name: String },
@@ -35,6 +39,16 @@ pub(super) fn run(command: ModelsCommand) -> anyhow::Result<()> {
                     model.files.as_str()
                 );
                 println!("{}", row.trim_end());
+            }
+        }
+        ModelsCommand::Download { name } => {
+            let meter = std::io::stderr().is_terminal();
+            let (name, outcome) = crate::setup::models::download(&name, meter, &mut |_| Ok(()))?;
+            match outcome {
+                crate::setup::Outcome::Present => println!("{name} is already downloaded"),
+                crate::setup::Outcome::Downloaded | crate::setup::Outcome::Skipped => {
+                    println!("downloaded {name}");
+                }
             }
         }
         ModelsCommand::Remove { name } => {
@@ -66,6 +80,16 @@ mod tests {
     use super::*;
     use crate::commands::{Cli, Command};
     use clap::Parser;
+
+    #[test]
+    fn models_download_parses_a_name() {
+        assert!(matches!(
+            Cli::try_parse_from(["aria", "models", "download", "speaker"])
+                .unwrap()
+                .command,
+            Command::Models { command: ModelsCommand::Download { name } } if name == "speaker"
+        ));
+    }
 
     #[test]
     fn models_remove_parses_a_name() {

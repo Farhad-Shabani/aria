@@ -93,16 +93,21 @@ impl Supervisor {
     /// Writes the unit, loads it, and lets the supervisor start the daemon.
     /// Rerunning replaces the unit and restarts. A job Aria.app registered
     /// under the same label is restarted instead, so one supervisor owns the
-    /// daemon. Refuses while another process owns the socket; a job unloaded
-    /// on that path stays unloaded until the next login or the next install.
+    /// daemon.
     pub fn install(&self) -> Result<Status, SupervisorError> {
         if platform::app_owns_job(&self.unit)? {
             return self.restart();
         }
+        self.reinstall()
+    }
+
+    /// Unloads the job, writes the unit, and loads it again, which starts the
+    /// daemon. Refuses while another process owns the socket; a job unloaded
+    /// on that path stays unloaded until the next login or the next install.
+    pub(crate) fn reinstall(&self) -> Result<Status, SupervisorError> {
         platform::unload()?;
         self.refuse_foreign_owner()?;
-        write_file(&self.unit, &platform::render(&self.spec))?;
-        if let Some((path, contents)) = platform::companion(&self.spec) {
+        for (path, contents) in self.unit_files() {
             write_file(&path, &contents)?;
         }
         platform::load(&self.unit)?;
@@ -115,8 +120,7 @@ impl Supervisor {
         if !platform::app_owns_job(&self.unit)? {
             platform::unload()?;
         }
-        let companion = platform::companion(&self.spec).map(|(path, _)| path);
-        for path in std::iter::once(self.unit.clone()).chain(companion) {
+        for (path, _) in self.unit_files() {
             match fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -160,9 +164,30 @@ impl Supervisor {
         self.status()
     }
 
-    fn restart(&self) -> Result<Status, SupervisorError> {
+    pub(crate) fn restart(&self) -> Result<Status, SupervisorError> {
         self.stop()?;
         self.start()
+    }
+
+    /// Whether the unit on disk differs from the one this install would
+    /// write. A missing unit counts as changed. `PATH` doesn't count: it
+    /// differs between a terminal and Aria.app.
+    pub(crate) fn unit_changed(&self) -> Result<bool, SupervisorError> {
+        for (path, contents) in self.unit_files() {
+            if differs(&path, &contents).map_err(|source| SupervisorError::ReadUnit {
+                path: path.clone(),
+                source,
+            })? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The unit, and the companion file a platform keeps beside it.
+    fn unit_files(&self) -> impl Iterator<Item = (PathBuf, String)> {
+        std::iter::once((self.unit.clone(), platform::render(&self.spec)))
+            .chain(platform::companion(&self.spec))
     }
 
     pub fn status(&self) -> Result<Status, SupervisorError> {
@@ -208,6 +233,14 @@ impl Supervisor {
             Err(ProbeError::Connect(error)) => Err(SupervisorError::Connect(error)),
             Err(ProbeError::Readiness(error)) => Err(SupervisorError::Readiness(error)),
         }
+    }
+}
+
+fn differs(path: &Path, contents: &str) -> io::Result<bool> {
+    match fs::read_to_string(path) {
+        Ok(current) => Ok(platform::without_path(&current) != platform::without_path(contents)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
     }
 }
 
@@ -359,6 +392,13 @@ pub enum SupervisorError {
         source: std::io::Error,
     },
 
+    #[error("failed to read {}", path.display())]
+    ReadUnit {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("failed to remove {}", path.display())]
     RemoveUnit {
         path: PathBuf,
@@ -417,6 +457,42 @@ mod tests {
                 .map(|(name, value)| (*name, OsString::from(value)))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn only_a_unit_naming_another_binary_or_a_missing_one_differs() {
+        let directory = tempfile::tempdir().unwrap();
+        let unit = directory.path().join("aria.unit");
+        let installed = platform::render(&spec("/opt/aria", &[("PATH", "/bin")]));
+        fs::write(&unit, &installed).unwrap();
+
+        assert!(!differs(&unit, &installed).unwrap());
+        assert!(
+            !differs(
+                &unit,
+                &platform::render(&spec("/opt/aria", &[("PATH", "/usr/bin:/bin")]))
+            )
+            .unwrap(),
+            "a terminal and Aria.app pass different PATHs"
+        );
+        assert!(
+            differs(
+                &unit,
+                &platform::render(&spec(
+                    "/opt/aria",
+                    &[("PATH", "/bin"), (RUNTIME_DIR_ENV, "/tmp/aria")]
+                ))
+            )
+            .unwrap()
+        );
+        assert!(
+            differs(
+                &unit,
+                &platform::render(&spec("/opt/aria-2", &[("PATH", "/bin")]))
+            )
+            .unwrap()
+        );
+        assert!(differs(&directory.path().join("missing.unit"), &installed).unwrap());
     }
 
     #[test]

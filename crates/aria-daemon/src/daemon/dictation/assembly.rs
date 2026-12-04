@@ -129,6 +129,10 @@ where
             )
         })
     }
+
+    fn preload_voices(&self) {
+        self.pipeline.preload_voices();
+    }
 }
 
 impl From<&DictationInitializationError> for RpcErrorCode {
@@ -298,7 +302,7 @@ impl ExecutionParts {
         T: Recognizer,
         M: Mode,
     {
-        let (diarizer, segmenter) = speaker::tracking_models(&self.speaker);
+        let (diarizer_config, segmenter_config) = (self.speaker.clone(), self.speaker.clone());
         Box::new(EngineExecution::<T, M> {
             engine,
             pipeline: DictationPipeline::new(
@@ -310,7 +314,10 @@ impl ExecutionParts {
                 ),
             )
             .hearing_speech(speaker::speech_gate())
-            .tracking_voices(diarizer, segmenter)
+            .tracking_voices_on_first_use(
+                move || speaker::tracking_diarizer(&diarizer_config),
+                move || speaker::tracking_segmenter(&segmenter_config),
+            )
             .rewriting(self.rewrites),
             wake: self.wake,
             speaker: self.speaker,
@@ -421,6 +428,10 @@ impl DictationExecutor for EngineSlot {
             cancel,
         )
     }
+
+    fn preload_voices(&self) {
+        self.current().executor.preload_voices();
+    }
 }
 
 /// Shared, so an engine that can't be built tries again on each press.
@@ -466,6 +477,10 @@ impl DictationEngine {
         self.preload
             .as_ref()
             .map_or(Ok(()), |preload| preload(stop))
+    }
+
+    pub(super) fn preload_voices(&self) {
+        self.executor.preload_voices();
     }
 }
 
@@ -774,6 +789,42 @@ pub(in crate::daemon::dictation) mod tests {
         ) -> Result<Transcribed, DictationError> {
             panic!("these tests only press");
         }
+    }
+
+    struct VoicePreloads(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl DictationExecutor for VoicePreloads {
+        fn execute(
+            &self,
+            _: DictationSettings,
+            _: PressAudio,
+            _: &Arc<ExecutionControl>,
+            _: &DictationEventEmitter,
+        ) -> Result<Executed, DictationError> {
+            panic!("these tests only preload");
+        }
+
+        fn transcribe(
+            &self,
+            _: &mut RecordingReader,
+            _: &Language,
+            _: bool,
+            _: Option<&aria_settings::Directory>,
+            _: Cleanup,
+            _: &CancelToken,
+        ) -> Result<Transcribed, DictationError> {
+            panic!("these tests only preload");
+        }
+
+        fn preload_voices(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(in crate::daemon::dictation) fn voice_preloads()
+    -> (RuntimeExecutor, Arc<std::sync::atomic::AtomicUsize>) {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (Box::new(VoicePreloads(Arc::clone(&count))), count)
     }
 
     pub(in crate::daemon::dictation) fn named(

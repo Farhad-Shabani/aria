@@ -3,31 +3,32 @@ import os
 
 private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "ModelDownload")
 
-/// Fetches one model where Finish Setting Up Aria lists it. It runs the same
-/// `aria setup apply` as Aria Setup, which also writes the current choices
-/// back and installs the background service.
+/// Fetches one model for Settings. The settings and the running background
+/// service stay as they are.
 @MainActor
 final class ModelDownload: ObservableObject {
     struct Effects {
-        var inspect: () async throws -> Aria_Setup_V1_Inspection
-        var apply:
+        var download:
             (
-                Aria_Setup_V1_ApplyRequest,
+                Aria_Setup_V1_DownloadModelRequest,
                 @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
-            ) async throws -> Aria_Setup_V1_Summary
-        var stopDaemon: () async -> Void
-        var startDaemon: () async -> Void
+            ) async throws -> Aria_Setup_V1_DownloadModelSummary
     }
 
     enum State: Equatable {
         case idle
         case downloading(ModelTransfer?)
-        /// The model is in place. Setup installs the service and checks the Aria key.
+        /// The model is in place, and `downloaded` still runs.
         case finishing
         case failed(String)
     }
 
-    static let failure = "Aria couldn’t download the speech model. Try again."
+    /// Settings downloads the speaker model or a speech model, nothing else.
+    static func failure(_ modelID: String) -> String {
+        modelID == SetupStatus.speakerModelID
+            ? "Aria couldn’t download speaker recognition. Try again."
+            : "Aria couldn’t download the speech model. Try again."
+    }
 
     private struct Run {
         let model: String
@@ -60,7 +61,7 @@ final class ModelDownload: ObservableObject {
         self.runner = runner
     }
 
-    /// `downloaded` runs only once setup finishes, never after a failure.
+    /// `downloaded` runs only after a successful download.
     func start(_ modelID: String, then downloaded: @escaping @MainActor () async -> Void) {
         guard task == nil else { return }
         run = Run(model: modelID, state: .downloading(nil))
@@ -68,6 +69,7 @@ final class ModelDownload: ObservableObject {
             defer { task = nil }
             do {
                 try await runner.run { try await fetch(modelID) }
+                run?.state = .finishing
                 await downloaded()
                 reset()
             } catch  where Task.isCancelled {
@@ -76,24 +78,16 @@ final class ModelDownload: ObservableObject {
                 reset()
             } catch {
                 log.error("Model download failed: \(String(describing: error), privacy: .private)")
-                run?.state = .failed(SetupClientError.message(for: error, otherwise: Self.failure))
+                run?.state = .failed(SetupClientError.message(for: error, otherwise: Self.failure(modelID)))
             }
         }
     }
 
-    /// Reads the choices now: apply writes them back, and an older inspection
-    /// would undo a change made since.
     private func fetch(_ modelID: String) async throws {
-        let inspection = try await effects.inspect()
-        var request = Aria_Setup_V1_ApplyRequest()
-        request.selections = inspection.defaults
-        request.downloads = [modelID]
-        _ = try await SetupClient.handingOffDaemon(
-            inspection, stop: effects.stopDaemon, start: effects.startDaemon
-        ) {
-            try await effects.apply(request) { event in
-                Task { @MainActor in self.absorb(event) }
-            }
+        var request = Aria_Setup_V1_DownloadModelRequest()
+        request.modelID = modelID
+        _ = try await effects.download(request) { event in
+            Task { @MainActor in self.absorb(event) }
         }
     }
 
@@ -110,7 +104,6 @@ final class ModelDownload: ObservableObject {
         switch event.event {
         case .download(let progress):
             if let transfer = ModelTransfer(progress) { run?.state = .downloading(transfer) }
-        case .started(.service): run?.state = .finishing
         case .started, nil: break
         }
     }
@@ -118,11 +111,8 @@ final class ModelDownload: ObservableObject {
 
 extension ModelDownload.Effects {
     static var live: Self {
-        .init(
-            inspect: { try await SetupClient.inspect() },
-            apply: { request, onEvent in try await SetupClient.apply(request, onEvent: onEvent) },
-            stopDaemon: { await SetupClient.stopDaemonBeforeApply() },
-            startDaemon: { await SetupClient.startDaemonAfterFailedApply() }
-        )
+        .init(download: { request, onEvent in
+            try await SetupClient.downloadModel(request, onEvent: onEvent)
+        })
     }
 }

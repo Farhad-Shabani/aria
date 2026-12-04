@@ -24,9 +24,7 @@ enum RunsOn: Equatable {
 @MainActor
 final class SetupStatus: ObservableObject {
     @Published private(set) var items: [SetupItem] = []
-    /// Optimistic until inspected: a failed inspection should not lock out
-    /// voice setup, and enrolling reports a missing model itself.
-    @Published private(set) var hasSpeakerModelOnDisk = true
+    @Published private(set) var speakerModel = SpeakerModelState.unknown
     @Published private(set) var server: Aria_Setup_V1_PairedServer?
     @Published private(set) var sttRunsOn = RunsOn.local
     @Published private(set) var speechModels = SpeechModels()
@@ -47,7 +45,7 @@ final class SetupStatus: ObservableObject {
     func show(_ inspection: Aria_Setup_V1_Inspection) {
         inspectionID = nil
         items = SetupItem.items(in: inspection, ariaKey: ariaKey)
-        hasSpeakerModelOnDisk = Self.hasSpeakerModelOnDisk(in: inspection)
+        speakerModel = SpeakerModelState(inspection)
         server = inspection.hasServer ? inspection.server : nil
         sttRunsOn = RunsOn(inspection.sttRunsOn)
         speechModels = SpeechModels(inspection)
@@ -76,9 +74,31 @@ final class SetupStatus: ObservableObject {
     }
 
     /// Setup's name for the embedding model an enrollment needs.
-    static let speakerModel = "speaker"
+    nonisolated static let speakerModelID = "speaker"
+}
 
-    static func hasSpeakerModelOnDisk(in inspection: Aria_Setup_V1_Inspection) -> Bool {
-        inspection.models.contains { $0.id == speakerModel && ($0.files == .complete || $0.files == .external) }
+enum SpeakerModelState: Equatable {
+    /// Not inspected yet. Voice setup stays open, since enrolling reports a
+    /// missing model itself.
+    case unknown
+    /// Missing or partly downloaded.
+    case absent(size: String)
+    case onDisk
+    /// `speaker.model` names a file outside Aria's models folder, so a
+    /// download can't supply it.
+    case external
+
+    /// A model the inspection doesn't list, or a state this build doesn't
+    /// know, reads as on disk: nothing here could download it.
+    init(_ inspection: Aria_Setup_V1_Inspection) {
+        guard let model = inspection.models.first(where: { $0.id == SetupStatus.speakerModelID }) else {
+            self = .onDisk
+            return
+        }
+        switch model.files {
+        case .absent, .partial: self = .absent(size: SetupState.downloadSize(of: [model]))
+        case .external: self = .external
+        case .complete, .unspecified, .UNRECOGNIZED: self = .onDisk
+        }
     }
 }

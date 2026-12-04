@@ -31,8 +31,9 @@ use super::host::DaemonLifetime;
 use super::hotkey::HotkeyTrigger;
 use super::memory::MemoryBacklog;
 use super::service::{
-    ChatRpc, DictationRpc, EventsService, HistoryRpc, HistoryWorker, HotkeyRpc, MicrophoneRpc,
-    PairingAdminRpc, SettingsRpc, SpeakerRpc, SpeechRpc, SystemTranscriptionRpc, VocabularyRpc,
+    ChatRpc, DaemonRpc, DictationRpc, EventsService, HistoryRpc, HistoryWorker, HotkeyRpc,
+    MicrophoneRpc, PairingAdminRpc, SettingsRpc, SpeakerRpc, SpeechRpc, SystemTranscriptionRpc,
+    VocabularyRpc,
 };
 use super::settings::SettingsActor;
 use super::shutdown::ShutdownSignal;
@@ -294,6 +295,7 @@ pub(super) struct Services {
     pub(super) system_transcription: SystemTranscriptionRpc,
     pub(super) settings: SettingsRpc,
     pub(super) hotkey: HotkeyRpc,
+    pub(super) daemon: DaemonRpc,
     pub(super) vocabulary: VocabularyRpc,
     pub(super) speaker: SpeakerRpc,
     pub(super) microphone: MicrophoneRpc,
@@ -329,6 +331,9 @@ async fn build_router(
         .await;
     health_reporter
         .set_serving::<wire::hotkey_service_server::HotkeyServiceServer<HotkeyRpc>>()
+        .await;
+    health_reporter
+        .set_serving::<wire::daemon_service_server::DaemonServiceServer<DaemonRpc>>()
         .await;
     health_reporter
         .set_serving::<wire::speaker_service_server::SpeakerServiceServer<SpeakerRpc>>()
@@ -386,6 +391,9 @@ async fn build_router(
         ))
         .add_service(wire::hotkey_service_server::HotkeyServiceServer::new(
             services.hotkey,
+        ))
+        .add_service(wire::daemon_service_server::DaemonServiceServer::new(
+            services.daemon,
         ))
         .add_service(wire::speaker_service_server::SpeakerServiceServer::new(
             services.speaker,
@@ -707,6 +715,7 @@ mod tests {
                 wire::chat_service_server::ChatServiceServer::<ChatRpc>::NAME,
                 wire::settings_service_server::SettingsServiceServer::<SettingsRpc>::NAME,
                 wire::hotkey_service_server::HotkeyServiceServer::<HotkeyRpc>::NAME,
+                wire::daemon_service_server::DaemonServiceServer::<DaemonRpc>::NAME,
                 wire::history_service_server::HistoryServiceServer::<HistoryRpc>::NAME,
                 wire::system_transcription_service_server::SystemTranscriptionServiceServer::<
                     SystemTranscriptionRpc,

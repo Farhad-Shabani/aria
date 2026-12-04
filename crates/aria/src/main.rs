@@ -9,6 +9,10 @@ use clap::Parser;
 /// can succeed. Aria.app tells it apart from a failure by this code.
 const SETUP_BUSY: u8 = 75;
 
+/// A Mac Audio session runs, and setup's service restart would end it.
+/// Outside the sysexits range, since none of its codes means that.
+const SETUP_TRANSCRIBING: u8 = 79;
+
 fn main() -> ExitCode {
     match commands::run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -26,10 +30,14 @@ fn error_line(error: &anyhow::Error) -> String {
 }
 
 fn status(error: &anyhow::Error) -> u8 {
-    let busy = error
+    let setup = error
         .chain()
-        .any(|cause| matches!(cause.downcast_ref(), Some(SetupError::Busy)));
-    if busy { SETUP_BUSY } else { 1 }
+        .find_map(|cause| cause.downcast_ref::<SetupError>());
+    match setup {
+        Some(SetupError::Busy) => SETUP_BUSY,
+        Some(SetupError::Transcribing) => SETUP_TRANSCRIBING,
+        _ => 1,
+    }
 }
 
 #[cfg(test)]
@@ -54,5 +62,12 @@ mod tests {
 
         assert_eq!(status(&busy), SETUP_BUSY);
         assert_eq!(status(&failed), 1);
+    }
+
+    #[test]
+    fn a_setup_run_refused_under_mac_audio_exits_with_its_own_code() {
+        let refused = anyhow::Error::new(SetupError::Transcribing).context("setup did not finish");
+
+        assert_eq!(status(&refused), SETUP_TRANSCRIBING);
     }
 }

@@ -108,6 +108,10 @@ for English audio. Setup doesn't download it for you.
 3. Run `aria settings check`. The next transcription uses the model, with no
    restart.
 
+Speaker labels need the **Speaker recognition** model. Without it, the live
+transcript says so. Download it from that note, or run
+`aria models download speaker`.
+
 [Voice profiles](./speaker-verification.md) can name the speakers. For
 permission or model failures, see
 [Troubleshooting](./troubleshooting.md#transcription-fails).

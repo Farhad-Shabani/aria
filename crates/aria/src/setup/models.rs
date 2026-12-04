@@ -8,7 +8,9 @@ use aria_settings::CheckedSettings;
 use aria_voice::config::{LoadedModel, Section};
 
 use super::assets::{self, Asset};
-use super::{SetupError, model_states, settings_file};
+use super::{
+    ModelState, Outcome, SetupError, SetupEvent, Step, fetch, model_states, settings_file,
+};
 
 /// One model setup can download.
 pub struct Model {
@@ -60,6 +62,48 @@ pub fn list() -> Result<Vec<Model>, SetupError> {
     listed(&home, &file)
 }
 
+/// Fetches one model into the models folder. It writes no settings and
+/// leaves the daemon running: each feature finds the model the next time it
+/// loads one.
+pub fn download(
+    name: &str,
+    transfer_meter: bool,
+    observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
+) -> Result<(&'static str, Outcome), SetupError> {
+    let home = user_home::resolve().map_err(SetupError::Home)?;
+    download_at(&home, name, transfer_meter, observe)
+}
+
+/// Under setup's lock, so a removal can't take the files mid-download.
+fn download_at(
+    home: &Path,
+    name: &str,
+    transfer_meter: bool,
+    observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
+) -> Result<(&'static str, Outcome), SetupError> {
+    let _lock = super::lock_setup(&aria_settings::default_path(home))?;
+    let file = settings_file::read(home)?;
+    let model = named(home, &file, name)?;
+    if model.files == ModelFiles::External {
+        return Err(SetupError::ModelLoadedElsewhere { name: model.name });
+    }
+    if !model.files.needs_download() {
+        return Ok((model.name, Outcome::Present));
+    }
+    observe(SetupEvent::Started(Step::Models))?;
+    let fetched = fetch(
+        &aria_settings::config::models_dir(home),
+        std::iter::once(&model),
+        |_| true,
+        transfer_meter,
+        observe,
+    )?;
+    Ok(fetched
+        .into_iter()
+        .next()
+        .unwrap_or((model.name, Outcome::Present)))
+}
+
 /// Deletes one model's files and returns the bytes freed.
 pub fn remove(name: &str) -> Result<u64, SetupError> {
     let home = user_home::resolve().map_err(SetupError::Home)?;
@@ -86,13 +130,17 @@ fn listed(home: &Path, file: &CheckedSettings) -> Result<Vec<Model>, SetupError>
         .collect())
 }
 
-fn removed(home: &Path, file: &CheckedSettings, name: &str) -> Result<u64, SetupError> {
-    let model = model_states(home, file)?
+fn named(home: &Path, file: &CheckedSettings, name: &str) -> Result<ModelState, SetupError> {
+    model_states(home, file)?
         .into_iter()
         .find(|model| model.name == name)
         .ok_or_else(|| SetupError::UnknownModel {
             name: name.to_owned(),
-        })?;
+        })
+}
+
+fn removed(home: &Path, file: &CheckedSettings, name: &str) -> Result<u64, SetupError> {
+    let model = named(home, file, name)?;
     if !model.used_by.is_empty() {
         return Err(SetupError::ModelInUse {
             name: model.name,
@@ -250,6 +298,64 @@ mod tests {
 
         assert!(!model.join("tokenizer.json").exists());
         assert!(model.join("notes.txt").exists());
+    }
+
+    fn downloaded(
+        home: &Path,
+        name: &str,
+    ) -> (Result<(&'static str, Outcome), SetupError>, Vec<SetupEvent>) {
+        let mut events = Vec::new();
+        let result = download_at(home, name, false, &mut |event| {
+            events.push(event);
+            Ok(())
+        });
+        (result, events)
+    }
+
+    #[test]
+    fn a_model_on_disk_downloads_nothing_and_writes_no_settings() {
+        let (home, models) = home();
+        for (relative, _) in assets::PARAKEET.files() {
+            touch(&models.join(relative));
+        }
+
+        let (result, events) = downloaded(home.path(), "parakeet");
+
+        assert!(matches!(result, Ok(("parakeet", Outcome::Present))));
+        assert!(events.is_empty(), "{events:?}");
+        assert!(!aria_settings::default_path(home.path()).exists());
+    }
+
+    #[test]
+    fn download_refuses_a_model_it_cannot_fetch() {
+        let (home, _) = home();
+        let settings = aria_settings::default_path(home.path());
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(
+            settings,
+            "[stt]\nbackend = \"parakeet\"\nmodel = \"/elsewhere/tdt\"\n",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            downloaded(home.path(), "parakeet").0,
+            Err(SetupError::ModelLoadedElsewhere { name: "parakeet" })
+        ));
+        assert!(matches!(
+            downloaded(home.path(), "gpt").0,
+            Err(SetupError::UnknownModel { .. })
+        ));
+    }
+
+    #[test]
+    fn download_waits_for_no_setup_run() {
+        let (home, _) = home();
+        let _running = super::super::lock_setup(&aria_settings::default_path(home.path())).unwrap();
+
+        assert!(matches!(
+            downloaded(home.path(), "speaker").0,
+            Err(SetupError::Busy)
+        ));
     }
 
     #[test]

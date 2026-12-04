@@ -10,7 +10,9 @@ mod track;
 pub mod unsaved;
 
 pub use event::{EVENT_THREAD, SystemTranscriptionEventEmitter};
-pub use event::{SystemAudioLevel, SystemTranscriptionEvent, SystemTranscriptionStage};
+pub use event::{
+    SpeakerModel, SystemAudioLevel, SystemTranscriptionEvent, SystemTranscriptionStage,
+};
 pub use folders::{FolderError, Kept, OutputError, SaveHistory, StartError, TranscriptFolders};
 pub use session::run_session;
 pub use sink::TranscriptFile;
@@ -27,6 +29,7 @@ pub struct SystemTranscriptionStarted {
     pub already_running: bool,
     pub transcript: PathBuf,
     pub saving: TranscriptSaving,
+    pub speaker_model: SpeakerModel,
 }
 
 /// What keeps a session's transcript once it ends.
@@ -50,6 +53,9 @@ pub struct SystemTranscriptionStopped {
 pub struct SystemTranscriptionSnapshot {
     pub running: bool,
     pub transcript: PathBuf,
+    /// For the running session, or one that ended on its own, so a client
+    /// that missed Started still sees it. `Installed` otherwise.
+    pub speaker_model: SpeakerModel,
     /// How the last session ended, when it failed after Start answered.
     pub error: Option<String>,
 }

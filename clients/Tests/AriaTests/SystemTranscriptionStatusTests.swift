@@ -177,9 +177,11 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testAnAcceptedStartRunsAndARefusedOneSaysSo() async {
-        let started = SystemTranscriptionStatus(readStatus: { .idle }, startSession: {})
+        let started = SystemTranscriptionStatus(
+            readStatus: { .idle }, startSession: { .init(isUnlabeled: true) })
         await started.start()
         XCTAssertTrue(started.isRunning)
+        XCTAssertTrue(started.isUnlabeled, "Start's reply says so before STARTED arrives")
         XCTAssertFalse(started.didFailToStart)
 
         let refused = SystemTranscriptionStatus(readStatus: { .idle }, startSession: { throw Unreachable() })
@@ -197,9 +199,41 @@ final class SystemTranscriptionStatusTests: XCTestCase {
         XCTAssertEqual(status.transcriptFile, URL(filePath: "/tmp/standup.txt"))
     }
 
+    func testOnlyASessionStartedWithoutTheSpeakerModelIsUnlabeled() {
+        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        var unlabeled = event(.started)
+        unlabeled.speakerModelMissing = true
+        status.handle(unlabeled)
+        XCTAssertTrue(status.isUnlabeled)
+        status.handle(event(.stopped))
+        status.handle(event(.started))
+        XCTAssertFalse(status.isUnlabeled)
+    }
+
+    func testAReadTellsWhetherASessionJoinedLateIsUnlabeled() async {
+        let file = URL(filePath: "/tmp/standup.txt")
+        let unlabeled = SystemTranscriptionStatus(readStatus: {
+            .init(isRunning: true, transcriptFile: file, isUnlabeled: true)
+        })
+        await unlabeled.catchUp()
+        XCTAssertTrue(unlabeled.isUnlabeled, "its STARTED went out before Aria listened")
+
+        var missing = event(.started)
+        missing.speakerModelMissing = true
+        let labeled = SystemTranscriptionStatus(readStatus: {
+            .init(isRunning: true, transcriptFile: file, isUnlabeled: false)
+        })
+        labeled.handle(missing)
+        labeled.handle(nil)
+        await labeled.catchUp()
+        XCTAssertFalse(labeled.isUnlabeled, "the session after a dropped stream has the model")
+    }
+
     func testAReadNamesTheFileOfASessionJoinedLate() async {
         let file = URL(filePath: "/tmp/standup.txt")
-        let status = SystemTranscriptionStatus(readStatus: { .init(isRunning: true, transcriptFile: file) })
+        let status = SystemTranscriptionStatus(readStatus: {
+            .init(isRunning: true, transcriptFile: file, isUnlabeled: false)
+        })
         await status.catchUp()
         XCTAssertEqual(status.transcriptFile, file)
     }
@@ -228,8 +262,8 @@ final class SystemTranscriptionStatusTests: XCTestCase {
 }
 
 extension SystemTranscriptionSnapshot {
-    fileprivate static let idle = Self(isRunning: false, transcriptFile: nil)
-    fileprivate static let running = Self(isRunning: true, transcriptFile: nil)
+    fileprivate static let idle = Self(isRunning: false, transcriptFile: nil, isUnlabeled: false)
+    fileprivate static let running = Self(isRunning: true, transcriptFile: nil, isUnlabeled: false)
 }
 
 /// Answers each read from a script, repeating the last answer once it runs out.

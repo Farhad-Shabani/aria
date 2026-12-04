@@ -94,5 +94,9 @@ schemes:
       targets:
         Aria: all
     test:
+      # Formatting tests expect US English; a Mac set to another region
+      # writes lists and units its own way.
+      language: en
+      region: US
       targets:
         - AriaTests

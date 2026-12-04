@@ -3,10 +3,11 @@ import SwiftUI
 struct VoiceSection: View {
     private static let monogramSide: CGFloat = 28
 
-    @Environment(\.openWindow) private var openWindow
     @ObservedObject var voices: VoiceProfiles
     @ObservedObject var setup: SetupStatus
+    let download: ModelDownload
     let editor: SettingsEditor
+    let downloaded: @MainActor () async -> Void
     @State private var removing: EnrolledSpeaker?
 
     var body: some View {
@@ -20,7 +21,7 @@ struct VoiceSection: View {
                 // view, and a task there would not run again once it loads.
                 .task { await voices.refresh() }
         } header: {
-            Text("Voice")
+            Text("Speakers")
         } footer: {
             NoticeText(notice: voices.failure)
         }
@@ -48,13 +49,14 @@ struct VoiceSection: View {
 
     @ViewBuilder
     private func profiles(_ speakers: [EnrolledSpeaker]) -> some View {
-        if !setup.hasSpeakerModelOnDisk {
-            LabeledContent {
-                Button("Aria Setup…") { openWindow(id: WindowID.setup) }
-            } label: {
-                Text("Your Voice")
-                Text("Needs the speaker verification model.")
-            }
+        if case .absent(let size) = setup.speakerModel {
+            ModelDownloadRow(
+                id: SetupStatus.speakerModelID,
+                title: "Speaker recognition",
+                detail: Self.speakerModelDetail(size),
+                download: download,
+                downloaded: downloaded
+            )
         } else if speakers.isEmpty {
             LabeledContent {
                 Button("Set Up…") { voices.beginAdding() }
@@ -72,6 +74,10 @@ struct VoiceSection: View {
                 Button("Add Voice…") { voices.beginAdding() }
             }
         }
+    }
+
+    private static func speakerModelDetail(_ size: String) -> String {
+        "Labels speakers in Mac Audio and lets Aria recognize your voice (\(size))."
     }
 
     private func row(_ speaker: EnrolledSpeaker) -> some View {

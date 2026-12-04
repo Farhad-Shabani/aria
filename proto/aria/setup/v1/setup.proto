@@ -3,9 +3,10 @@
 // Setup as `aria::setup` exposes it: look at what the machine has, then
 // put the chosen pieces in place. Aria.app speaks it over the stdio of
 // the hidden `aria setup inspect`, `aria setup apply`,
-// `aria setup set-stt-engine` and `aria setup set-stt-runs-on`, one
-// message per length-delimited frame. Apply runs the whole of setup; the
-// two setters each change one choice alone.
+// `aria setup set-stt-engine`, `aria setup set-stt-runs-on` and
+// `aria setup download-model`, one message per length-delimited frame.
+// Apply runs the whole of setup; the two setters each change one choice
+// alone, and download-model fetches one model.
 //
 // Recording a voice and the test press are not here: they are ordinary
 // daemon RPCs (SpeakerService, DictationService, SpeechService), and the
@@ -241,6 +242,26 @@ message SetSttRunsOnResponse {
 message SetSttRunsOnSummary {
   SettingsWrite settings = 1;
   repeated ModelOutcome models = 2;
+}
+
+// Fetches one model into the models folder. Writes no settings and leaves
+// the daemon running: each feature finds the model the next time it loads
+// one. Refused for a model the settings load from elsewhere.
+message DownloadModelRequest {
+  string model_id = 1;
+}
+
+// Events until the download ends, then exactly one summary. STEP_MODELS
+// starts only when it fetches something.
+message DownloadModelResponse {
+  oneof body {
+    SetupEvent event = 1;
+    DownloadModelSummary summary = 2;
+  }
+}
+
+message DownloadModelSummary {
+  ModelOutcome model = 1;
 }
 
 message ModelOutcome {

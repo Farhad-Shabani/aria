@@ -21,6 +21,11 @@ struct SettingsView: View {
     @State private var revealed: SettingsRow?
     @State private var focusRequest: SettingsRow?
 
+    private func modelDownloaded() async {
+        await setupStatus.refresh()
+        await poller.ensureRunning()
+    }
+
     private var setupItems: [SetupItem] {
         SetupItem.all(setup: setupStatus, health: settingsHealth, poller: poller)
     }
@@ -129,8 +134,8 @@ struct SettingsView: View {
         switch pane {
         case .finishSetup:
             FinishSetupSettings(
-                items: setupItems, setup: setupStatus, download: modelDownload, health: settingsHealth, poller: poller,
-                open: { history.open(.pane($0)) })
+                items: setupItems, download: modelDownload, downloaded: modelDownloaded,
+                health: settingsHealth, open: { history.open(.pane($0)) })
         case .general:
             GeneralSettings(
                 settings: settings, catalog: assistantCatalog, setup: setupStatus,
@@ -141,7 +146,8 @@ struct SettingsView: View {
         case .recognition:
             RecognitionSettings(
                 settings: settings, voices: voices, serverStt: serverStt,
-                setup: setupStatus)
+                setup: setupStatus, download: modelDownload,
+                downloaded: modelDownloaded)
         case .shortcuts:
             ShortcutsSettings(
                 settings: settings,

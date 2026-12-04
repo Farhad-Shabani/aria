@@ -6,6 +6,7 @@
 //! method and how it ended.
 
 mod chat;
+mod daemon;
 mod dictation;
 mod events;
 mod history;
@@ -28,6 +29,7 @@ use aria_primitives::error_chain;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 
 pub(super) use chat::ChatRpc;
+pub(super) use daemon::DaemonRpc;
 pub(super) use dictation::DictationRpc;
 pub(super) use events::EventsService;
 pub(super) use history::{HistoryRpc, HistoryWorker};

@@ -192,6 +192,17 @@ final class PaletteController: ObservableObject {
         }
     }
 
+    /// `nil` shows the pane Settings last showed.
+    func showSettings(_ pane: SettingsPane?) {
+        closeForWindow()
+        openSettings(pane)
+    }
+
+    func openSettingsFile() {
+        closeForWindow()
+        Task { await settingsHealth.openSettingsFile() }
+    }
+
     func run(_ command: PaletteCommand) {
         switch command.action {
         case .showLiveTranscript:
@@ -224,8 +235,7 @@ final class PaletteController: ObservableObject {
             gesture.chose(id)
             prompts.press(id)
         case .openSettings(let pane):
-            closeForWindow()
-            openSettings(pane)
+            showSettings(pane)
         case .openSetup:
             closeForWindow()
             openSetup()
@@ -783,7 +793,8 @@ final class PaletteController: ObservableObject {
         readDictionary()
         panel.show(
             PaletteView(
-                controller: self, systemTranscription: systemTranscription, history: history, unsaved: unsaved))
+                controller: self, systemTranscription: systemTranscription, setup: setup, history: history,
+                unsaved: unsaved))
     }
 
     /// On every open, since an editor can change the file between opens.

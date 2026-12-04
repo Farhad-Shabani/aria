@@ -110,6 +110,14 @@ final class SetupProtocolTests: XCTestCase {
             summary: nil, status: SetupClientError.busyStatus,
             stderr: Data("error: another setup is already running\n".utf8))
         XCTAssertEqual(SetupClient.outcome(busy, cancelled: false).failure, .busy)
+
+        let transcribing = SetupClient.Run<Aria_Setup_V1_Summary>(
+            summary: nil, status: SetupClientError.transcribingStatus, stderr: Data())
+        let refusal = SetupClient.outcome(transcribing, cancelled: false).failure
+        XCTAssertEqual(refusal, .transcribing)
+        XCTAssertEqual(
+            SetupClientError.message(for: SetupClientError.transcribing, otherwise: "fallback"),
+            SetupClientError.transcribingMessage)
     }
 
     func testOutcomeReportsTruncationWithoutHidingCancellationOrChildFailure() {

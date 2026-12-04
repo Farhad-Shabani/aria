@@ -1,6 +1,9 @@
 use std::io::Write;
 
-use aria_daemon::{DaemonSession, SystemTranscriptionStage, TranscriptSaving};
+use aria_daemon::{
+    DaemonSession, SpeakerModel, SystemTranscriptionFollow, SystemTranscriptionStage,
+    TranscriptSaving,
+};
 use clap::Subcommand;
 
 use super::runtime_paths;
@@ -38,11 +41,15 @@ pub(super) fn run(command: TranscribeCommand) -> anyhow::Result<()> {
         TranscribeCommand::Start { output, follow } => {
             start(&session, output)?;
             if follow {
-                follow_transcript(&session)?;
+                print_transcript(session.follow_system_transcription()?)?;
             }
             Ok(())
         }
-        TranscribeCommand::Follow => follow_transcript(&session),
+        TranscribeCommand::Follow => {
+            let follow = session.follow_system_transcription()?;
+            warn_unlabeled(follow.speaker_model);
+            print_transcript(follow)
+        }
         TranscribeCommand::Stop => stop(&session),
         TranscribeCommand::Status => {
             let status = session.system_transcription_status()?;
@@ -84,14 +91,23 @@ fn start(session: &DaemonSession, output: Option<std::path::PathBuf>) -> anyhow:
     if let Some(reason) = unsaved {
         println!("unsaved because {reason}; open Aria to save or discard it when it ends");
     }
+    warn_unlabeled(started.speaker_model);
     Ok(())
+}
+
+fn warn_unlabeled(speaker_model: SpeakerModel) {
+    if speaker_model == SpeakerModel::Missing {
+        eprintln!(
+            "speakers stay unlabeled: no speaker model at `speaker.model`; \
+             run `aria models download speaker`, or fix the path"
+        );
+    }
 }
 
 /// Streams the running session's segments here as they finalize, until
 /// Ctrl-C or stop. Labels are the tentative live ones; the transcript
 /// file's final rewrite may settle on others.
-fn follow_transcript(session: &DaemonSession) -> anyhow::Result<()> {
-    let follow = session.follow_system_transcription()?;
+fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
     let transcript_path = follow.transcript.display().to_string();
 
     // Paragraph-style streaming, mirroring the transcript file's look: a

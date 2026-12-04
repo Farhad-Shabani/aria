@@ -100,10 +100,12 @@ fn pairing_failure(error: &crate::setup::SetupError) -> aria_daemon::PairingFail
         | SetupError::ServerNotPaired
         | SetupError::PairingUnusable { .. }
         | SetupError::ServerInUse
+        | SetupError::Transcribing
         | SetupError::Forget(_)
         | SetupError::ModelInUse { .. }
         | SetupError::Config(_)
         | SetupError::ModelNotInstalled { .. }
+        | SetupError::ModelLoadedElsewhere { .. }
         | SetupError::Request(_)
         | SetupError::Decode(_)
         | SetupError::Invalid(_)

@@ -10,6 +10,7 @@ use aria_settings::config::{ConfigError, UNATTENDED_ENV, unattended};
 use aria_voice::dictation::SoundMuting;
 
 use super::config::HotkeyConfig;
+use super::executable::Executable;
 use super::host::DaemonLifetime;
 
 const CODEX_HOME_ENV: &str = "CODEX_HOME";
@@ -22,6 +23,7 @@ pub(super) struct Context<'runtime> {
     pub(super) delivery: DeliveryFactory,
     pub(super) lifetime: DaemonLifetime,
     pub(super) attended: bool,
+    pub(super) executable: Option<Executable>,
 }
 
 impl<'runtime> Context<'runtime> {
@@ -47,6 +49,7 @@ impl<'runtime> Context<'runtime> {
             delivery,
             lifetime,
             attended,
+            executable: Executable::detect(),
         })
     }
 

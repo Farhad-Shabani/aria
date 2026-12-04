@@ -8,7 +8,7 @@ pub(crate) mod testing;
 use std::time::Instant;
 
 use aria_kit::segmentation::Engine as SegmentationEngine;
-use aria_kit::speaker::Engine as SpeakerEngine;
+use aria_kit::speaker::{Engine as SpeakerEngine, SpeakerError};
 use aria_kit::voice_activity::SileroVad;
 use aria_segmentation::pyannote::{self, Pyannote};
 
@@ -31,15 +31,12 @@ pub type VoiceTrack = PyannoteVoices<Pyannote, WeSpeaker>;
 /// The speaker model. `None` when it is not installed, which is ordinary —
 /// it ships with nothing.
 pub(crate) fn embedder(config: &SpeakerConfig) -> Option<WeSpeaker> {
-    let model = wespeaker::Config {
-        model: config.model.clone(),
-    };
-    if let Err(error) = WeSpeaker::check_from(&model) {
+    if let Err(error) = check_model(config) {
         tracing::info!(%error, "no speaker model; the transcript stays unlabeled");
         return None;
     }
     let started = Instant::now();
-    match WeSpeaker::load_from(model) {
+    match WeSpeaker::load_from(model_config(config)) {
         Ok(embedder) => {
             tracing::info!(
                 engine = wespeaker::NAME,
@@ -55,6 +52,16 @@ pub(crate) fn embedder(config: &SpeakerConfig) -> Option<WeSpeaker> {
             );
             None
         }
+    }
+}
+
+pub(crate) fn check_model(config: &SpeakerConfig) -> Result<(), SpeakerError> {
+    WeSpeaker::check_from(&model_config(config)).map(drop)
+}
+
+fn model_config(config: &SpeakerConfig) -> wespeaker::Config {
+    wespeaker::Config {
+        model: config.model.clone(),
     }
 }
 
@@ -75,11 +82,18 @@ pub fn speech_gate() -> Option<SileroVad> {
 /// segmenter. A segmenter only serves a diarizer, so it loads only beside
 /// one.
 pub fn tracking_models(config: &SpeakerConfig) -> (Option<Diarizer<WeSpeaker>>, Option<Pyannote>) {
-    let Some(embedder) = embedder(config) else {
+    let Some(diarizer) = tracking_diarizer(config) else {
         return (None, None);
     };
-    let diarizer = Diarizer::new(embedder, enrolled(config));
-    (Some(diarizer), segmenter(&config.segmentation_model))
+    (Some(diarizer), tracking_segmenter(config))
+}
+
+pub fn tracking_diarizer(config: &SpeakerConfig) -> Option<Diarizer<WeSpeaker>> {
+    embedder(config).map(|embedder| Diarizer::new(embedder, enrolled(config)))
+}
+
+pub fn tracking_segmenter(config: &SpeakerConfig) -> Option<Pyannote> {
+    segmenter(&config.segmentation_model)
 }
 
 /// The profiles the shipped embedder can compare against. One enrollment

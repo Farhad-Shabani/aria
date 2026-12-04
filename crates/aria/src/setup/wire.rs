@@ -1,7 +1,7 @@
 //! The setup contract as Aria.app speaks it: `aria.setup.v1` messages,
 //! one per length-delimited frame, over the stdio of `aria setup inspect`,
-//! `aria setup apply`, `aria setup set-stt-engine` and
-//! `aria setup set-stt-runs-on`.
+//! `aria setup apply`, `aria setup set-stt-engine`,
+//! `aria setup set-stt-runs-on` and `aria setup download-model`.
 
 use aria_voice::config::Section;
 use std::io::{Read, Write};
@@ -38,10 +38,7 @@ pub fn inspect(output: &mut impl Write) -> Result<(), SetupError> {
 /// one more carrying the summary. A response that cannot be written ends
 /// the run: the app that was reading has gone.
 pub fn apply(input: &mut impl Read, output: &mut impl Write) -> Result<(), SetupError> {
-    let mut frame = Vec::new();
-    input.read_to_end(&mut frame).map_err(SetupError::Request)?;
-    let request = generated::ApplyRequest::decode_length_delimited(frame.as_slice())
-        .map_err(SetupError::Decode)?;
+    let request: generated::ApplyRequest = request(input)?;
     let (selections, options) = request.try_into()?;
     let inspection = super::inspect()?;
 
@@ -61,10 +58,7 @@ pub fn apply(input: &mut impl Read, output: &mut impl Write) -> Result<(), Setup
 /// event and one more carrying the summary.
 pub fn set_stt_engine(input: &mut impl Read, output: &mut impl Write) -> Result<(), SetupError> {
     use generated::set_stt_engine_response::Body;
-    let mut frame = Vec::new();
-    input.read_to_end(&mut frame).map_err(SetupError::Request)?;
-    let request = generated::SetSttEngineRequest::decode_length_delimited(frame.as_slice())
-        .map_err(SetupError::Decode)?;
+    let request: generated::SetSttEngineRequest = request(input)?;
 
     let summary = super::stt_engine::set_stt_engine(&request.engine_id, false, &mut |event| {
         let response = generated::SetSttEngineResponse {
@@ -78,14 +72,31 @@ pub fn set_stt_engine(input: &mut impl Read, output: &mut impl Write) -> Result<
     write(output, &response)
 }
 
+/// Reads one `DownloadModelRequest`, then answers a response per event and
+/// one more carrying the summary.
+pub fn download_model(input: &mut impl Read, output: &mut impl Write) -> Result<(), SetupError> {
+    use generated::download_model_response::Body;
+    let request: generated::DownloadModelRequest = request(input)?;
+
+    let (model, outcome) = super::models::download(&request.model_id, false, &mut |event| {
+        let response = generated::DownloadModelResponse {
+            body: Some(Body::Event(event.into())),
+        };
+        write(output, &response)
+    })?;
+    let response = generated::DownloadModelResponse {
+        body: Some(Body::Summary(generated::DownloadModelSummary {
+            model: model_outcomes(&[(model, outcome)]).pop(),
+        })),
+    };
+    write(output, &response)
+}
+
 /// Reads one `SetSttRunsOnRequest`, then answers a response per
 /// event and one more carrying the summary.
 pub fn set_stt_runs_on(input: &mut impl Read, output: &mut impl Write) -> Result<(), SetupError> {
     use generated::set_stt_runs_on_response::Body;
-    let mut frame = Vec::new();
-    input.read_to_end(&mut frame).map_err(SetupError::Request)?;
-    let request = generated::SetSttRunsOnRequest::decode_length_delimited(frame.as_slice())
-        .map_err(SetupError::Decode)?;
+    let request: generated::SetSttRunsOnRequest = request(input)?;
     let runs_on = runs_on(request.runs_on)?;
 
     let summary = super::stt_runs_on::set_stt_runs_on(runs_on, false, &mut |event| {
@@ -117,6 +128,12 @@ impl From<RunsOn> for generated::RunsOn {
             RunsOn::Server => Self::Server,
         }
     }
+}
+
+fn request<M: Message + Default>(input: &mut impl Read) -> Result<M, SetupError> {
+    let mut frame = Vec::new();
+    input.read_to_end(&mut frame).map_err(SetupError::Request)?;
+    M::decode_length_delimited(frame.as_slice()).map_err(SetupError::Decode)
 }
 
 fn write(output: &mut impl Write, message: &impl Message) -> Result<(), SetupError> {

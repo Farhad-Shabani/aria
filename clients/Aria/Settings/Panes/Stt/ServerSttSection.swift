@@ -79,7 +79,7 @@ struct ServerSttSection: View {
                 HStack {
                     if let transfer {
                         Text(
-                            "Downloading the speech model… \(SetupState.size(transfer.received)) of \(SetupState.size(transfer.total))"
+                            "Downloading the speech model… \(transfer.progress)"
                         )
                         .monospacedDigit()
                     } else {

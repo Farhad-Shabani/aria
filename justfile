@@ -32,8 +32,9 @@ support-check:
 rust-check package="aria":
     cargo check --locked -p {{ package }}
 
-# Quickly lint one Rust package
+# Check format, then lint one Rust package
 rust-lint package="aria":
+    cargo fmt -p {{ package }} -- --check
     cargo clippy --locked -p {{ package }} --all-targets -- -D warnings
 
 # Quickly test one Rust package, optionally with a test filter

@@ -12,17 +12,26 @@ enum SetupClientError: Error, Equatable {
     case cancelled
     /// Another setup run holds the lock, here or in Terminal.
     case busy
+    /// Mac Audio is transcribing, and setup would end it.
+    case transcribing
     case failed(String)
     case invalidOutput(SetupFrames.FrameError)
 
     static let busyMessage = "Aria is finishing another change. Try again when it’s done."
+    static let transcribingMessage =
+        "Aria can’t finish this while transcribing your Mac’s audio. Try again when it stops."
 
     /// The code `aria` exits with while another setup run holds the lock.
     static let busyStatus: Int32 = 75
+    /// The code `aria setup` exits with while Mac Audio runs.
+    static let transcribingStatus: Int32 = 79
 
-    /// What a failed run tells the person: why it's busy, else `fallback`.
     static func message(for error: any Error, otherwise fallback: String) -> String {
-        error as? SetupClientError == .busy ? busyMessage : fallback
+        switch error as? SetupClientError {
+        case .busy: busyMessage
+        case .transcribing: transcribingMessage
+        default: fallback
+        }
     }
 }
 
@@ -90,6 +99,19 @@ enum SetupClient {
     ) async throws -> Aria_Setup_V1_SetSttRunsOnSummary {
         try await run("set-stt-runs-on", request, onEvent: onEvent) { bytes in
             switch try Aria_Setup_V1_SetSttRunsOnResponse(serializedBytes: bytes).body {
+            case .event(let event): .event(event)
+            case .summary(let summary): .summary(summary)
+            case nil: nil
+            }
+        }
+    }
+
+    static func downloadModel(
+        _ request: Aria_Setup_V1_DownloadModelRequest,
+        onEvent: @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
+    ) async throws -> Aria_Setup_V1_DownloadModelSummary {
+        try await run("download-model", request, onEvent: onEvent) { bytes in
+            switch try Aria_Setup_V1_DownloadModelResponse(serializedBytes: bytes).body {
             case .event(let event): .event(event)
             case .summary(let summary): .summary(summary)
             case nil: nil
@@ -186,56 +208,9 @@ enum SetupClient {
         if let url = URL(string: pane) { NSWorkspace.shared.open(url) }
     }
 
-    /// Waits for a signalled daemon to let go of the socket. One that will
-    /// not is left for the service install to refuse loudly.
-    static func awaitDaemonSocketClosed(probes: Int = 40, every: Duration = .milliseconds(250)) async {
-        let client = DaemonProcess()
-        for _ in 0..<probes {
-            if await !client.isRunning() { return }
-            try? await Task.sleep(for: every)
-        }
-    }
-
-    /// Without a service, the app runs its own daemon, which holds the socket
-    /// the service needs. It stops first and returns if apply fails.
-    @MainActor static func handingOffDaemon<Result>(
-        _ inspection: Aria_Setup_V1_Inspection,
-        stop: () async -> Void,
-        start: () async -> Void,
-        apply: () async throws -> Result
-    ) async throws -> Result {
-        let stopsDaemon = inspection.service.job == .absent
-        if stopsDaemon { await stop() }
-        do {
-            return try await apply()
-        } catch {
-            if stopsDaemon { await start() }
-            throw error
-        }
-    }
-
-    static func stopDaemonBeforeApply() async {
-        do {
-            try await DaemonProcess().stop()
-        } catch {
-            log.error("Daemon not stopped before apply: \(String(describing: error), privacy: .private)")
-            return
-        }
-        await awaitDaemonSocketClosed()
-    }
-
-    static func startDaemonAfterFailedApply() async {
-        do {
-            // A new Task, so a cancelled apply cannot cut short the
-            // agent-load wait inside `start`.
-            try await Task { try await DaemonProcess().start() }.value
-        } catch {
-            log.error("Daemon not restarted after apply: \(String(describing: error), privacy: .private)")
-        }
-    }
-
     private static func failure(status: Int32, stderr: Data) -> SetupClientError {
         if status == SetupClientError.busyStatus { return .busy }
+        if status == SetupClientError.transcribingStatus { return .transcribing }
         let message = String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return .failed(message.isEmpty ? "aria setup exited with \(status)" : message)
     }
@@ -246,8 +221,6 @@ extension SetupState.Effects {
         .init(
             inspect: { try await SetupClient.inspect() },
             apply: { request, onEvent in try await SetupClient.apply(request, onEvent: onEvent) },
-            stopDaemon: { await SetupClient.stopDaemonBeforeApply() },
-            startDaemon: { await SetupClient.startDaemonAfterFailedApply() },
             ariaKeyState: { await HotkeyClient.state() },
             openPrivacySettings: { SetupClient.openPrivacySettings(for: $0) },
             speakers: { try await SpeakerClient.list() },

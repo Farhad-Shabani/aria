@@ -51,7 +51,7 @@ struct InstallingPage: View {
     /// The one wait people ask about, in Software Update's form.
     private func total(_ transfer: ModelTransfer) -> some View {
         ProgressView(value: transfer.fraction) {
-            Text("\(SetupState.size(transfer.received)) of \(SetupState.size(transfer.total))")
+            Text("\(transfer.progress)")
                 .monospacedDigit()
         } currentValueLabel: {
             if transfer.fraction < 1 {

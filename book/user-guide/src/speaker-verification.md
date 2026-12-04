@@ -18,7 +18,7 @@ Complete [setup](./installation.md#setup), accept the speaker-model download,
 and keep the background service running. Allow microphone access when asked.
 
 In the Mac app, open **Settings → Recognition** and click **Set Up…** under
-**Voice**. Enter your name, click **Start**, and read each sentence aloud.
+**Speakers**. Enter your name, click **Start**, and read each sentence aloud.
 Pause after each one; the pause tells Aria the sentence is done. A voice
 added while there is no owner becomes the owner. Other voices are guests; add
 one with **Add Voice…**.

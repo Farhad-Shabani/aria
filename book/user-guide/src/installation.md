@@ -121,6 +121,9 @@ Setup saves `~/.aria/settings.toml`, downloads the models you select, and
 starts Aria's background service. If a model download is interrupted,
 rerun setup to resume it.
 
+If setup needs to restart the service while Mac Audio transcribes, it stops
+with exit code 79. Stop the transcription and run setup again.
+
 To check the result:
 
 ```sh
@@ -143,6 +146,16 @@ aria setup --stt moonshine
 The names are the ones `stt.backend` takes. For Parakeet (MLX), run
 `aria setup` instead. To recognize speech on your own server, see
 [Server inference](./settings.md#server-inference).
+
+### Download a model
+
+To download one model without changing your settings:
+
+```sh
+aria models download speaker
+```
+
+`aria models list` shows the names.
 
 ### Free model space
 
