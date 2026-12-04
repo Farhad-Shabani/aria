@@ -87,6 +87,7 @@ final class SystemTranscriptionStatus: ObservableObject {
             isRunning = false
             // A new stream replays no levels from before it.
             areLevelsStale = false
+            transcript.markStreamDown()
             return
         }
         transcript.apply(event, at: now)

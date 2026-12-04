@@ -18,8 +18,10 @@ struct PaletteLivePage: View {
                         showSettings: { controller.showSettings(.recognition) },
                         openSettingsFile: controller.openSettingsFile)
                 }
+                let marked = controller.model.lineSelection.marked(in: systemTranscription.transcript.lineIDs)
                 SystemTranscriptView(
-                    transcript: systemTranscription.transcript, isRunning: systemTranscription.isRunning)
+                    transcript: systemTranscription.transcript, isRunning: systemTranscription.isRunning,
+                    marked: Set(marked?.lines ?? []), focus: marked?.focus, select: controller.selectLine)
             }
         } bottom: {
             PaletteFooter {

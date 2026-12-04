@@ -1278,6 +1278,37 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(selection.selected(in: asks).count, 1, "a plain move drops the rest")
     }
 
+    func testASelectionWhoseAskLeftFallsBackToTheNewestMessage() {
+        var chat = Self.repliedChat(question: "Text 2", reply: "Noon.")
+        chat.append(ChatAsk(live: 1, question: "And dinner?"))
+        var model = modelOnChatPage()
+        model.messageSelection.move(by: -1, extending: false, in: chat.asks)
+        XCTAssertEqual(model.messageSelection.text(in: chat.asks), "And dinner?")
+
+        var saved = Self.entry(3, at: 300)
+        saved.kind = .ask(reply: "At seven.")
+        saved.text = "And dinner?"
+        var replaced = chat
+        replaced.replace([.live(1)], with: ChatPage(asks: [saved], older: nil))
+        XCTAssertEqual(model.messageSelection.focusedAsk(in: replaced.asks)?.id, .saved(3), "saved under a new id")
+        XCTAssertEqual(
+            PaletteActions(model: model, chat: replaced, hasFrontApp: true).all.first?.kind, .copyText("At seven."))
+
+        let removed = Array(chat.asks.dropLast())
+        XCTAssertEqual(model.messageSelection.text(in: removed), "Noon.")
+    }
+
+    func testARangeWhoseAnchorsAskLeftKeepsItsCursorAlone() {
+        var chat = Self.repliedChat(question: "Text 2", reply: "Noon.")
+        chat.append(ChatAsk(live: 1, question: "And dinner?"))
+        var selection = MessageSelection()
+        selection.move(by: -1, extending: false, in: chat.asks)
+        selection.move(by: -1, extending: true, in: chat.asks)
+        XCTAssertEqual(selection.text(in: chat.asks), "Noon.\n\nAnd dinner?")
+
+        XCTAssertEqual(selection.text(in: Array(chat.asks.dropLast())), "Noon.")
+    }
+
     func testCopyAndReturnTakeTheSelectedQuestionAlone() {
         var model = modelOnChatPage()
         let chat = Self.repliedChat(question: "Text 2", reply: "Noon.")
