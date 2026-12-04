@@ -48,6 +48,9 @@ message StartSystemTranscriptionResponse {
   bool already_running = 1;
   string transcript_path = 2;
   TranscriptSaving saving = 3;
+  // The session runs without the speaker model, so its transcript labels no
+  // speakers.
+  bool speaker_model_missing = 4;
 }
 
 // What keeps a session's transcript once it ends.
@@ -124,6 +127,9 @@ message GetSystemTranscriptionStatusResponse {
   // How the last system transcription ended, when it failed after Start returned — a
   // denied recording permission surfaces here. Empty otherwise.
   string error_message = 3;
+  // The running session, or one that ended on its own, started without the
+  // speaker model, so its transcript labels no speakers. False otherwise.
+  bool speaker_model_missing = 4;
 }
 
 message SystemTranscriptionEvent {
@@ -143,6 +149,9 @@ message SystemTranscriptionEvent {
   string merged_from_label = 6;
   // The file the session writes; only for STARTED.
   string transcript_path = 7;
+  // Only for STARTED: the speaker model isn't installed, so the transcript
+  // labels no speakers.
+  bool speaker_model_missing = 8;
 }
 
 // How loud the Mac's audio is while a system transcription runs, about 20

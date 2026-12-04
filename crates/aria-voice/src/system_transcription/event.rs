@@ -6,6 +6,8 @@ use std::sync::Arc;
 use aria_settings::event::EventEmitter;
 use aria_settings::rpc::RpcErrorCode;
 
+use crate::config::SpeakerConfig;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemTranscriptionStage {
     /// The session was accepted. Capture may still fail to start, which
@@ -13,6 +15,7 @@ pub enum SystemTranscriptionStage {
     Started {
         /// The file the session writes.
         transcript: Arc<Path>,
+        speaker_model: SpeakerModel,
     },
     SegmentTranscribed {
         text: Arc<str>,
@@ -30,6 +33,25 @@ pub enum SystemTranscriptionStage {
     Stopped,
     /// The session ended on its own, and why.
     Failed(RpcErrorCode),
+}
+
+/// Whether the speaker model was on disk as the session started. Without it
+/// the transcript names no speakers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeakerModel {
+    Installed,
+    Missing,
+}
+
+impl SpeakerModel {
+    /// Only a file check, so a model that is in place but won't load still
+    /// reads as installed.
+    pub fn check(config: &SpeakerConfig) -> Self {
+        match crate::speaker::check_model(config) {
+            Ok(()) => Self::Installed,
+            Err(_) => Self::Missing,
+        }
+    }
 }
 
 /// How loud the Mac's audio is right now, from silent to pinned. About 20

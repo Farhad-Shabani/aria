@@ -108,6 +108,11 @@ for English audio. Setup doesn't download it for you.
 3. Run `aria settings check`. The next transcription uses the model, with no
    restart.
 
+Aria labels speakers only with **Speaker recognition** downloaded. Without
+it, Aria shows a note on the live transcript. On a Mac, click
+**Download Speaker Recognition…** there. In Terminal, run
+`aria models download speaker`. The next transcription labels speakers.
+
 [Voice profiles](./speaker-verification.md) can name the speakers. For
 permission or model failures, see
 [Troubleshooting](./troubleshooting.md#transcription-fails).

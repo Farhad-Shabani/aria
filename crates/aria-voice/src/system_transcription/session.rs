@@ -19,7 +19,9 @@ use crate::stt::{Language, Recognizer, Stream, Streaming, Transcription, Transcr
 use crate::vocabulary::Vocabulary;
 use aria_kit::audio::RecordingReader;
 
-use super::event::{SystemAudioLevel, SystemTranscriptionEventEmitter, SystemTranscriptionStage};
+use super::event::{
+    SpeakerModel, SystemAudioLevel, SystemTranscriptionEventEmitter, SystemTranscriptionStage,
+};
 use super::{SystemAudioCapture, SystemTranscriptionError, TranscriptFile};
 use crate::level::{Meter, Scale};
 
@@ -31,7 +33,9 @@ use super::track::VoiceThread;
 
 /// Loads the engine and transcribes until capture ends, then returns how the session ended. The
 /// transcript file is final by then. The caller announces the end with `Stopped` or `Failed`.
-/// `vocabulary` corrects each segment before it is written.
+/// `vocabulary` corrects each segment before it is written. `speaker_model` is
+/// what Start checked and answered with. Started says the same, and the
+/// session labels speakers only when it says installed.
 #[allow(
     clippy::too_many_arguments,
     reason = "the daemon hands over each part a session owns"
@@ -39,6 +43,7 @@ use super::track::VoiceThread;
 pub fn run_session(
     config: &SystemTranscriptionConfig,
     speaker_config: &SpeakerConfig,
+    speaker_model: SpeakerModel,
     vocabulary: &Vocabulary,
     events: &SystemTranscriptionEventEmitter,
     capture: SystemAudioCapture,
@@ -48,8 +53,13 @@ pub fn run_session(
 ) -> Result<(), SystemTranscriptionError> {
     events.emit(SystemTranscriptionStage::Started {
         transcript: Arc::from(sink.path()),
+        speaker_model,
     });
-    let session = Session { vocabulary, events };
+    let session = Session {
+        vocabulary,
+        events,
+        speaker_model,
+    };
     session.run(
         &config.engine,
         cancel,
@@ -63,6 +73,7 @@ pub fn run_session(
 struct Session<'a> {
     vocabulary: &'a Vocabulary,
     events: &'a SystemTranscriptionEventEmitter,
+    speaker_model: SpeakerModel,
 }
 
 /// The models that system transcription tells speech and voices apart with: VAD, the diarizer
@@ -76,9 +87,18 @@ struct Listening<V> {
 }
 
 impl Listening<aria_kit::voice_activity::SileroVad> {
-    fn load(config: &SpeakerConfig) -> Self {
-        let enrolled = speaker::enrolled(config);
+    /// A model Start reported missing stays unloaded, even if it arrived
+    /// since, so the transcript matches what the session announced.
+    fn load(config: &SpeakerConfig, speaker_model: SpeakerModel) -> Self {
         let vad = speaker::speech_gate();
+        if speaker_model == SpeakerModel::Missing {
+            return Self {
+                vad,
+                diarizer: None,
+                track: None,
+            };
+        }
+        let enrolled = speaker::enrolled(config);
         // The diarizer labels the speech detector's turns. Without one, it
         // would load and never run.
         let diarizer = vad
@@ -129,7 +149,7 @@ impl Session<'_> {
             Ok((stream, engine)) => self.transcribe_all(
                 recording,
                 &Transcription::stream(stream, engine),
-                Listening::load(speaker),
+                Listening::load(speaker, self.speaker_model),
                 track_audio,
                 &mut sink,
                 || capture.stopper().stop(),
@@ -424,6 +444,7 @@ mod tests {
         let session = Session {
             vocabulary: &vocabulary,
             events: &events,
+            speaker_model: SpeakerModel::Missing,
         };
         let parakeet = SystemTranscriptionEngine::new(SttConfig::Parakeet {
             model_directory: directory.path().to_path_buf(),
@@ -434,6 +455,21 @@ mod tests {
         let result = session.run(&parakeet, &cancel, &speaker, capture, recording, sink);
 
         (result, stopped.is_stopped())
+    }
+
+    #[test]
+    fn the_speaker_model_reads_missing_until_its_file_is_in_place() {
+        let directory = tempfile::tempdir().unwrap();
+        let speaker = SpeakerConfig {
+            model: directory.path().join("speaker.onnx"),
+            segmentation_model: directory.path().join("segmentation"),
+            profiles_dir: directory.path().join("profiles"),
+        };
+        assert_eq!(SpeakerModel::check(&speaker), SpeakerModel::Missing);
+
+        std::fs::write(&speaker.model, b"model").unwrap();
+
+        assert_eq!(SpeakerModel::check(&speaker), SpeakerModel::Installed);
     }
 
     #[test]
@@ -487,6 +523,7 @@ mod tests {
         let session = Session {
             vocabulary,
             events: &SystemTranscriptionEventEmitter::unsubscribed(),
+            speaker_model: SpeakerModel::Missing,
         };
         let listening = Listening {
             vad,

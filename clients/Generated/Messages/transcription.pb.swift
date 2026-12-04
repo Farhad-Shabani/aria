@@ -171,6 +171,10 @@ public nonisolated struct Aria_Daemon_V1_StartSystemTranscriptionResponse: Senda
 
   public var saving: Aria_Daemon_V1_TranscriptSaving = .unspecified
 
+  /// The session runs without the speaker model, so its transcript labels no
+  /// speakers.
+  public var speakerModelMissing: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -364,6 +368,10 @@ public nonisolated struct Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: S
   /// denied recording permission surfaces here. Empty otherwise.
   public var errorMessage: String = String()
 
+  /// The running session, or one that ended on its own, started without the
+  /// speaker model, so its transcript labels no speakers. False otherwise.
+  public var speakerModelMissing: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -403,6 +411,10 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
 
   /// The file the session writes; only for STARTED.
   public var transcriptPath: String = String()
+
+  /// Only for STARTED: the speaker model isn't installed, so the transcript
+  /// labels no speakers.
+  public var speakerModelMissing: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -475,7 +487,7 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionRequest: SwiftProto
 
 nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StartSystemTranscriptionResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}already_running\0\u{3}transcript_path\0\u{1}saving\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}already_running\0\u{3}transcript_path\0\u{1}saving\0\u{3}speaker_model_missing\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -486,6 +498,7 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionResponse: SwiftProt
       case 1: try { try decoder.decodeSingularBoolField(value: &self.alreadyRunning) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.transcriptPath) }()
       case 3: try { try decoder.decodeSingularEnumField(value: &self.saving) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.speakerModelMissing) }()
       default: break
       }
     }
@@ -501,6 +514,9 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionResponse: SwiftProt
     if self.saving != .unspecified {
       try visitor.visitSingularEnumField(value: self.saving, fieldNumber: 3)
     }
+    if self.speakerModelMissing != false {
+      try visitor.visitSingularBoolField(value: self.speakerModelMissing, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -508,6 +524,7 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionResponse: SwiftProt
     if lhs.alreadyRunning != rhs.alreadyRunning {return false}
     if lhs.transcriptPath != rhs.transcriptPath {return false}
     if lhs.saving != rhs.saving {return false}
+    if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -870,7 +887,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusRequest: SwiftP
 
 nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetSystemTranscriptionStatusResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}transcript_path\0\u{3}error_message\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}transcript_path\0\u{3}error_message\0\u{3}speaker_model_missing\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -881,6 +898,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
       case 1: try { try decoder.decodeSingularBoolField(value: &self.running) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.transcriptPath) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.errorMessage) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.speakerModelMissing) }()
       default: break
       }
     }
@@ -896,6 +914,9 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
     if !self.errorMessage.isEmpty {
       try visitor.visitSingularStringField(value: self.errorMessage, fieldNumber: 3)
     }
+    if self.speakerModelMissing != false {
+      try visitor.visitSingularBoolField(value: self.speakerModelMissing, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -903,6 +924,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
     if lhs.running != rhs.running {return false}
     if lhs.transcriptPath != rhs.transcriptPath {return false}
     if lhs.errorMessage != rhs.errorMessage {return false}
+    if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -910,7 +932,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
 
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SystemTranscriptionEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -925,6 +947,7 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
       case 5: try { try decoder.decodeSingularMessageField(value: &self._offset) }()
       case 6: try { try decoder.decodeSingularStringField(value: &self.mergedFromLabel) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self.transcriptPath) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.speakerModelMissing) }()
       default: break
       }
     }
@@ -956,6 +979,9 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
     if !self.transcriptPath.isEmpty {
       try visitor.visitSingularStringField(value: self.transcriptPath, fieldNumber: 7)
     }
+    if self.speakerModelMissing != false {
+      try visitor.visitSingularBoolField(value: self.speakerModelMissing, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -967,6 +993,7 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
     if lhs._offset != rhs._offset {return false}
     if lhs.mergedFromLabel != rhs.mergedFromLabel {return false}
     if lhs.transcriptPath != rhs.transcriptPath {return false}
+    if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
