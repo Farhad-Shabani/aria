@@ -310,11 +310,9 @@ impl Session<'_> {
             if let Some(track) = track {
                 let merged = track.merged();
                 emit_merges(self.events, &merged);
-                // Only a merge changes a label already written. The flush it
-                // forces can split a paragraph, which the next rewrite's
-                // coalescing joins back up.
+                // Only a merge changes a label already written.
                 if !merged.is_empty() {
-                    sink.rewrite(|spans| attribute_reached(track, spans))
+                    sink.rewrite_closed(|spans| attribute_reached(track, spans))
                         .map_err(SystemTranscriptionError::Transcript)?;
                 }
             }
@@ -333,23 +331,28 @@ impl Session<'_> {
             text = corrected;
         }
         let label = released.speaker;
+        // Written first, so the event can say how the file took it.
+        let joined = sink
+            .voiced_segment(
+                Utterance {
+                    text: &text,
+                    speaker: label.as_ref(),
+                    at: heard.window.start,
+                    span: heard.span,
+                    spacing: Spacing::default(),
+                },
+                heard.segment.sentence_ended_before(),
+                released.embedding.as_deref(),
+            )
+            .map_err(SystemTranscriptionError::Transcript)?;
         self.events
             .emit(SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from(text.as_str()),
                 label: label.as_ref().map(|label| Arc::from(label.to_string())),
                 at_seconds: canonical_duration(heard.window.start).as_secs(),
+                paragraph_join: Some(joined),
             });
-        sink.voiced_segment(
-            Utterance {
-                text: &text,
-                speaker: label.as_ref(),
-                at: heard.window.start,
-                span: heard.span,
-                spacing: Spacing::default(),
-            },
-            released.embedding.as_deref(),
-        )
-        .map_err(SystemTranscriptionError::Transcript)
+        Ok(())
     }
 }
 

@@ -109,12 +109,12 @@ pub(crate) fn goes_on(sentence_ended_before: Option<bool>) -> bool {
 }
 
 /// Whether `word` ends a sentence: a lone mark, not "U.S." or "etc.".
-pub(crate) fn ends_sentence(word: &str) -> bool {
+pub fn ends_sentence(word: &str) -> bool {
     closing_mark(word).is_some()
 }
 
 /// `text` without the mark that ends it as a sentence.
-pub(crate) fn without_closing_mark(text: &str) -> &str {
+pub fn without_closing_mark(text: &str) -> &str {
     match closing_mark(text) {
         Some(mark) => &text[..text.len() - mark.len_utf8()],
         None => text,
