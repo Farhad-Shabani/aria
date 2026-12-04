@@ -8,7 +8,7 @@ struct PaletteActions {
     var result: PaletteResult?
     var isSystemTranscriptionRunning = false
     var isStopping = false
-    var hasTranscript = false
+    var transcript = SystemTranscript()
     /// The entry the entry page shows.
     var detail: HistoryItem?
     /// The chat the chat page shows.
@@ -41,7 +41,9 @@ struct PaletteActions {
         case .entry:
             return detail.map { actions(for: $0, isOpen: true) } ?? []
         case .liveTranscript:
-            let copy = PaletteAction(kind: .copyTranscript, isInFooter: true, isEnabled: hasTranscript)
+            let copy =
+                model.lineSelection.text(in: transcript).map { PaletteAction(kind: .copyText($0), isInFooter: true) }
+                ?? PaletteAction(kind: .copyTranscript, isInFooter: true, isEnabled: !transcript.lines.isEmpty)
             return isSystemTranscriptionRunning ? [copy, stop] : [copy]
         case .phonePairing:
             switch phonePairingStatus {

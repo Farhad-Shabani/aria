@@ -39,8 +39,8 @@ pub struct Gate {
     /// of speech still passes when this was enough: decode windows lag the
     /// words at a boundary.
     previous_speech: u64,
-    /// An owner-only release dropped a whole segment, so the next one's
-    /// reading describes words that never went out.
+    /// A whole segment was dropped since the last release, so the next
+    /// one's reading describes words that never went out.
     dropped_since_release: bool,
 }
 
@@ -181,10 +181,15 @@ impl Gate {
                 }
             };
             if spoken {
+                let mut heard = heard;
+                if std::mem::take(&mut self.dropped_since_release) {
+                    heard.segment = heard.segment.with_sentence_ended_before(None);
+                }
                 decision.released.push(Released::new(heard, timeline));
             } else {
                 tracing::debug!("a segment with no speech under it was dropped");
                 decision.dropped.push(heard);
+                self.dropped_since_release = true;
             }
         }
     }
@@ -367,6 +372,47 @@ mod tests {
         );
         assert_eq!(texts(decision.dropped.iter().collect()), ["noise"]);
         assert!(gate.undecided_from().is_some());
+    }
+
+    #[test]
+    fn a_spoken_segment_after_a_dropped_one_loses_its_reading_of_the_dropped_words() {
+        let mut speech = SpeechDetector::new(Loud, 0);
+        speech
+            .hear(&audio(&[(OWN_LEVEL, 1.0), (0.0, 2.0), (OWN_LEVEL, 1.0)]))
+            .unwrap();
+        speech.finish();
+        let mut gate = Gate::new(Admission::Spoken, 0);
+        let went_on = |text, window| {
+            let mut heard = heard_text(text, window);
+            heard.segment = heard.segment.with_sentence_ended_before(Some(false));
+            heard
+        };
+        gate.hold(heard_text("It ended.", seconds(0.0, 1.0)));
+        gate.hold(went_on("tail", seconds(1.0, 1.5)));
+        gate.hold(heard_text("noise", seconds(1.5, 2.5)));
+        // Read against "noise", which never goes out.
+        gate.hold(went_on("next thing", seconds(3.0, 4.0)));
+
+        let decision = gate.decide(&Timeline::default(), Some(speech.map()));
+        let readings: Vec<_> = decision
+            .released
+            .iter()
+            .map(|released| {
+                (
+                    released.heard.segment.as_str(),
+                    released.heard.segment.sentence_ended_before(),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            readings,
+            [
+                ("It ended.", None),
+                ("tail", Some(false)),
+                ("next thing", None)
+            ]
+        );
     }
 
     #[test]

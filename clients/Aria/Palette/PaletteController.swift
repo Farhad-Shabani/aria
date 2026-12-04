@@ -46,6 +46,7 @@ final class PaletteController: ObservableObject {
     private var assistantChange: AnyCancellable?
     private var systemTranscriptionChange: AnyCancellable?
     private var transcriptFileChange: AnyCancellable?
+    private var transcriptChange: AnyCancellable?
     private var unsavedChange: AnyCancellable?
     private var entriesChange: AnyCancellable?
     private var filterChange: AnyCancellable?
@@ -121,6 +122,12 @@ final class PaletteController: ObservableObject {
         transcriptFileChange = systemTranscription.$transcriptFile
             .removeDuplicates()
             .sink { [weak self] file in self?.model.transcriptFile = file }
+        transcriptChange = systemTranscription.$transcript
+            .sink { [weak self] transcript in
+                // At rest no line is marked, and a write would publish the model on every segment.
+                guard let self, !model.lineSelection.isResting else { return }
+                model.lineSelection.follow(transcript.lineIDs)
+            }
         unsavedChange = unsaved.$transcripts
             .sink { [weak self] transcripts in self?.model.replace(unsaved: transcripts) }
         entriesChange = history.$days
@@ -190,6 +197,10 @@ final class PaletteController: ObservableObject {
         case .close:
             if model.requestClose() { close() }
         }
+    }
+
+    func selectLine(_ line: SystemTranscript.Line.ID, extending: Bool) {
+        model.lineSelection.select(line, extending: extending, in: systemTranscription.transcript.lineIDs)
     }
 
     /// `nil` shows the pane Settings last showed.
@@ -435,7 +446,7 @@ final class PaletteController: ObservableObject {
         PaletteActions(
             model: model, result: promptRun.result, isSystemTranscriptionRunning: systemTranscription.isRunning,
             isStopping: systemTranscription.isStopping,
-            hasTranscript: !systemTranscription.transcript.lines.isEmpty, detail: history.detail,
+            transcript: systemTranscription.transcript, detail: history.detail,
             chat: chats.shown, replying: selectedReplying, history: history.work, hasFrontApp: frontApp != nil,
             phonePairingStatus: phonePairing?.status ?? .loading,
             canSwitchPhonePairing: phonePairing?.canSwitch ?? false, isEditingDictionary: dictionaryEdit != nil,
@@ -549,6 +560,17 @@ final class PaletteController: ObservableObject {
             // With a follow-up typed, ⌘A selects its text instead.
             if PaletteKey.selectAll.matches(event), model.followUp.isEmpty {
                 model.messageSelection.selectAll(in: asks)
+                return true
+            }
+        }
+        if model.page == .liveTranscript {
+            let lines = systemTranscription.transcript.lineIDs
+            if let step = Self.step(for: event) ?? Self.arrowStep(for: event) {
+                model.lineSelection.markNewestOrMove(by: step, extending: false, in: lines)
+                return true
+            }
+            if let step = Self.extendStep(for: event) {
+                model.lineSelection.markNewestOrMove(by: step, extending: true, in: lines)
                 return true
             }
         }

@@ -323,7 +323,7 @@ fn an_untimed_cap_tail_keeps_the_decode_window_after_trim() {
         .buffer
         .agreement
         .next_buffer(state.decoded_end, u64::MAX);
-    state.buffer = Buffer::after_cut(None, state.decoded_end, agreement);
+    state.buffer = Buffer::after_cut(None, state.decoded_end, None, agreement);
     let first = state.one_at_a_time(confirmed, tail).unwrap();
     assert_eq!(first.span(), None);
     assert_eq!(

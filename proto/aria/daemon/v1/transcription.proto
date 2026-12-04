@@ -152,6 +152,10 @@ message SystemTranscriptionEvent {
   // Only for STARTED: the speaker model isn't installed, so the transcript
   // labels no speakers.
   bool speaker_model_missing = 8;
+  // Only for SEGMENT_TRANSCRIBED: how the segment joins the transcript
+  // file's text. Unspecified from a daemon that does not say. A follower
+  // then splits on a speaker change or a 3 s wait.
+  ParagraphJoin paragraph_join = 9;
 }
 
 // How loud the Mac's audio is while a system transcription runs, about 20
@@ -160,6 +164,16 @@ message SystemTranscriptionEvent {
 message SystemAudioLevel {
   // 0 at the noise floor, 1 at loud audio.
   float level = 1;
+}
+
+// How a transcribed segment joins the transcript file's text.
+enum ParagraphJoin {
+  PARAGRAPH_JOIN_UNSPECIFIED = 0;
+  PARAGRAPH_JOIN_STARTS = 1;
+  PARAGRAPH_JOIN_CONTINUES = 2;
+  // The transcript file removed the `.`, `?` or `!` that closed the text
+  // before the segment. A follower that can change its text removes it too.
+  PARAGRAPH_JOIN_TAKES_BACK_CLOSING_MARK = 3;
 }
 
 enum SystemTranscriptionStage {

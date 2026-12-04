@@ -11,7 +11,8 @@ pub mod unsaved;
 
 pub use event::{EVENT_THREAD, SystemTranscriptionEventEmitter};
 pub use event::{
-    SpeakerModel, SystemAudioLevel, SystemTranscriptionEvent, SystemTranscriptionStage,
+    ParagraphJoin, SpeakerModel, SystemAudioLevel, SystemTranscriptionEvent,
+    SystemTranscriptionStage,
 };
 pub use folders::{FolderError, Kept, OutputError, SaveHistory, StartError, TranscriptFolders};
 pub use session::run_session;

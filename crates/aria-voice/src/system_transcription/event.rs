@@ -25,6 +25,8 @@ pub enum SystemTranscriptionStage {
         /// Seconds into the recording, so a follower's clock reads the same
         /// as the transcript file's whenever it attached.
         at_seconds: u64,
+        /// `None` from a daemon that does not say.
+        paragraph_join: Option<ParagraphJoin>,
     },
     /// A voice turned out to be one already heard. Everything `from` was
     /// named is now `into`, in the file and from here on.
@@ -33,6 +35,15 @@ pub enum SystemTranscriptionStage {
     Stopped,
     /// The session ended on its own, and why.
     Failed(RpcErrorCode),
+}
+
+/// How a segment joined the transcript file's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParagraphJoin {
+    Starts,
+    Continues,
+    /// The file removed the closing mark the open paragraph ended on.
+    TakesBackClosingMark,
 }
 
 /// Whether the speaker model was on disk as the session started. Without it

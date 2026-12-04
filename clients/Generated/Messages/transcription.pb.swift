@@ -82,6 +82,52 @@ public nonisolated enum Aria_Daemon_V1_TranscriptSaving: SwiftProtobuf.Enum, Swi
 
 }
 
+/// How a transcribed segment joins the transcript file's text.
+public nonisolated enum Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case starts // = 1
+  case continues // = 2
+
+  /// The transcript file removed the `.`, `?` or `!` that closed the text
+  /// before the segment. A follower that can change its text removes it too.
+  case takesBackClosingMark // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .starts
+    case 2: self = .continues
+    case 3: self = .takesBackClosingMark
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .starts: return 1
+    case .continues: return 2
+    case .takesBackClosingMark: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_ParagraphJoin] = [
+    .unspecified,
+    .starts,
+    .continues,
+    .takesBackClosingMark,
+  ]
+
+}
+
 public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
@@ -416,6 +462,11 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   /// labels no speakers.
   public var speakerModelMissing: Bool = false
 
+  /// Only for SEGMENT_TRANSCRIBED: how the segment joins the transcript
+  /// file's text. Unspecified from a daemon that does not say. A follower
+  /// then splits on a speaker change or a 3 s wait.
+  public var paragraphJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -445,6 +496,10 @@ fileprivate nonisolated let _protobuf_package = "aria.daemon.v1"
 
 nonisolated extension Aria_Daemon_V1_TranscriptSaving: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TRANSCRIPT_SAVING_UNSPECIFIED\0\u{1}TRANSCRIPT_SAVING_HISTORY\0\u{1}TRANSCRIPT_SAVING_HISTORY_OFF\0\u{1}TRANSCRIPT_SAVING_HISTORY_FULL\0\u{1}TRANSCRIPT_SAVING_OUTPUT\0")
+}
+
+nonisolated extension Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PARAGRAPH_JOIN_UNSPECIFIED\0\u{1}PARAGRAPH_JOIN_STARTS\0\u{1}PARAGRAPH_JOIN_CONTINUES\0\u{1}PARAGRAPH_JOIN_TAKES_BACK_CLOSING_MARK\0")
 }
 
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf._ProtoNameProviding {
@@ -932,7 +987,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
 
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SystemTranscriptionEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0\u{3}paragraph_join\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -948,6 +1003,7 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
       case 6: try { try decoder.decodeSingularStringField(value: &self.mergedFromLabel) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self.transcriptPath) }()
       case 8: try { try decoder.decodeSingularBoolField(value: &self.speakerModelMissing) }()
+      case 9: try { try decoder.decodeSingularEnumField(value: &self.paragraphJoin) }()
       default: break
       }
     }
@@ -982,6 +1038,9 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
     if self.speakerModelMissing != false {
       try visitor.visitSingularBoolField(value: self.speakerModelMissing, fieldNumber: 8)
     }
+    if self.paragraphJoin != .unspecified {
+      try visitor.visitSingularEnumField(value: self.paragraphJoin, fieldNumber: 9)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -994,6 +1053,7 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
     if lhs.mergedFromLabel != rhs.mergedFromLabel {return false}
     if lhs.transcriptPath != rhs.transcriptPath {return false}
     if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
+    if lhs.paragraphJoin != rhs.paragraphJoin {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

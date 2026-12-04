@@ -1173,3 +1173,16 @@ fn a_shorter_decode_said_twice_running_replaces_the_one_in_force() {
         Some("snowed.")
     );
 }
+
+#[test]
+fn eight_words_are_invented_only_when_faster_than_anyone_speaks() {
+    let said = |length: f32| -> Vec<Word> {
+        let words: Vec<(&str, f32, f32)> = (0..8)
+            .map(|word| ("word", word as f32 * length, (word + 1) as f32 * length))
+            .collect();
+        spoken_at(&words)
+    };
+
+    assert!(!crammed(&said(0.12)), "a fast phrase is speech");
+    assert!(crammed(&said(0.05)));
+}

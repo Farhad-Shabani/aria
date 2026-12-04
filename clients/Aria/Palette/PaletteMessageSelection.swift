@@ -13,50 +13,27 @@ struct ChatMessage: Hashable {
     }
 }
 
-/// A run of messages from `anchor` to `cursor`, as ⇧ and the arrows extend a list's selection.
-/// Until the keys move, the selection rests on the newest reply and follows the asks that come.
-struct MessageSelection: Equatable {
-    private var anchor: ChatMessage?
-    private var cursor: ChatMessage?
+typealias MessageSelection = RangeSelection<ChatMessage>
 
+extension RangeSelection where Item == ChatMessage {
     func selected(in asks: [ChatAsk]) -> [ChatMessage] {
-        let messages = ChatMessage.messages(in: asks)
-        guard let last = messages.indices.last else { return [] }
-        let end = index(of: cursor, in: messages) ?? last
-        let start = index(of: anchor, in: messages) ?? end
-        return Array(messages[min(start, end)...max(start, end)])
+        selected(in: ChatMessage.messages(in: asks))
     }
 
     mutating func move(by step: Int, extending: Bool, in asks: [ChatAsk]) {
-        let messages = ChatMessage.messages(in: asks)
-        guard let last = messages.indices.last else { return }
-        let from = index(of: cursor, in: messages) ?? last
-        let start = index(of: anchor, in: messages) ?? from
-        let to = min(max(from + step, 0), last)
-        cursor = messages[to]
-        anchor = extending ? messages[start] : cursor
+        move(by: step, extending: extending, in: ChatMessage.messages(in: asks))
     }
 
     mutating func selectAll(in asks: [ChatAsk]) {
-        let messages = ChatMessage.messages(in: asks)
-        anchor = messages.first
-        cursor = messages.last
+        selectAll(in: ChatMessage.messages(in: asks))
     }
 
-    /// Returns whether more than the cursor was selected.
     mutating func collapse(in asks: [ChatAsk]) -> Bool {
-        guard selected(in: asks).count > 1 else { return false }
-        anchor = cursor
-        return true
+        collapse(in: ChatMessage.messages(in: asks))
     }
 
-    /// Resting on the newest reply, as a page opens, before the keys move.
-    var isResting: Bool { anchor == nil && cursor == nil }
-
-    /// The message the keys moved to last, or the newest while resting.
     func focused(in asks: [ChatAsk]) -> ChatMessage? {
-        let messages = ChatMessage.messages(in: asks)
-        return index(of: cursor, in: messages).map { messages[$0] } ?? messages.last
+        focused(in: ChatMessage.messages(in: asks))
     }
 
     func focusedAsk(in asks: [ChatAsk]) -> ChatAsk? {
@@ -70,9 +47,5 @@ struct MessageSelection: Equatable {
             return message.side == .question ? ask.question : ask.reply
         }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
-    }
-
-    private func index(of message: ChatMessage?, in messages: [ChatMessage]) -> Int? {
-        message.flatMap { messages.firstIndex(of: $0) }
     }
 }

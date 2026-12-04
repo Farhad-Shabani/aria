@@ -1,8 +1,10 @@
 use std::io::Write;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aria_daemon::{
-    DaemonSession, SpeakerModel, SystemTranscriptionFollow, SystemTranscriptionStage,
-    TranscriptSaving,
+    DaemonSession, ParagraphJoin, SpeakerModel, SystemTranscriptionFollow,
+    SystemTranscriptionStage, TranscriptSaving,
 };
 use clap::Subcommand;
 
@@ -104,19 +106,19 @@ fn warn_unlabeled(speaker_model: SpeakerModel) {
     }
 }
 
+/// From a daemon that marks no paragraphs, a wait this long between
+/// segments opens a new line.
+const UNMARKED_PARAGRAPH_GAP: Duration = Duration::from_secs(3);
+
 /// Streams the running session's segments here as they finalize, until
 /// Ctrl-C or stop. Labels are the tentative live ones; the transcript
 /// file's final rewrite may settle on others.
 fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
     let transcript_path = follow.transcript.display().to_string();
 
-    // Paragraph-style streaming, mirroring the transcript file's look: a
-    // pause or a speaker change opens a fresh timestamped line, and the words
-    // of one paragraph flow onto it as they finalize. The stamp is the
-    // recording's own clock, so it reads the same as the file however late
-    // this attached.
-    let mut open_label: Option<Option<String>> = None;
-    let mut last_segment = std::time::Instant::now();
+    // The open paragraph's label; `None` while none is open.
+    let mut open_label: Option<Option<Arc<str>>> = None;
+    let mut last_segment = Instant::now();
     let mut failure = None;
     for stage in follow {
         match stage? {
@@ -125,14 +127,24 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
                 text,
                 label,
                 at_seconds,
+                paragraph_join,
             } => {
-                let now = std::time::Instant::now();
-                let label = label.as_deref().map(str::to_owned);
                 let mut stdout = std::io::stdout().lock();
-                if open_label.as_ref() != Some(&label)
-                    || now.duration_since(last_segment)
-                        >= aria_voice::system_transcription::GAP_BREAK
-                {
+                let opens = match paragraph_join {
+                    Some(ParagraphJoin::Starts) => true,
+                    // A follower that attached mid-paragraph opens its own
+                    // line. The terminal only appends, so a closing mark
+                    // already printed stays.
+                    Some(ParagraphJoin::Continues | ParagraphJoin::TakesBackClosingMark) => {
+                        open_label.is_none()
+                    }
+                    None => {
+                        open_label.as_ref() != Some(&label)
+                            || last_segment.elapsed() >= UNMARKED_PARAGRAPH_GAP
+                    }
+                };
+                last_segment = Instant::now();
+                if opens {
                     if open_label.is_some() {
                         writeln!(stdout)?;
                         writeln!(stdout)?;
@@ -151,7 +163,6 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
                 }
                 stdout.flush()?;
                 open_label = Some(label);
-                last_segment = now;
             }
             // The terminal only appends, so a correction is a note rather
             // than a rewrite of what is already on screen. The file is where

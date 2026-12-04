@@ -20,7 +20,7 @@ pub use layer::{
     Backtrack, Corrected, JoinSymbols, Layer, Layered, RemoveHesitations, RemoveRepeats,
     SegmentCorrector, StreamEnd, Vocabulary, Writing,
 };
-pub use sentences::{Punctuated, SentenceEnds};
+pub use sentences::{Punctuated, SentenceEnds, ends_sentence, without_closing_mark};
 pub use spacing::{Attachment, Caret, Ending, Spacing};
 
 use std::path::PathBuf;

@@ -6,8 +6,7 @@ struct SystemTranscript: Equatable {
     /// An hours-long session stays small in memory. Older lines stay in the
     /// transcript file.
     static let lineLimit = 2000
-    /// A gap this long opens a new line, as `GAP_BREAK` does for the transcript file and `aria
-    /// transcribe follow`.
+    /// From a daemon that marks no paragraphs, a gap this long between segments opens a new line.
     static let paragraphGap: TimeInterval = 3
 
     struct Line: Equatable, Identifiable {
@@ -22,8 +21,8 @@ struct SystemTranscript: Equatable {
     private(set) var offsetSeconds: UInt64 = 0
     private var nextID = 0
     private var lastSegmentAt: Date?
+    private var hasMissedEvents = false
 
-    /// `now` is when the event arrived: a gap between arrivals ends a line.
     mutating func apply(_ event: Aria_Daemon_V1_SystemTranscriptionEvent, at now: Date) {
         offsetSeconds = max(offsetSeconds, event.offsetSeconds)
         switch event.stage {
@@ -38,9 +37,18 @@ struct SystemTranscript: Equatable {
         }
     }
 
-    var text: String {
+    /// The event stream went down. A new one replays nothing, so the next segment that goes on
+    /// a paragraph opens a line of its own. The paragraph's start may be missing.
+    mutating func markStreamDown() {
+        hasMissedEvents = true
+    }
+
+    var text: String { Self.text(of: lines) }
+
+    /// As the transcript file writes them.
+    static func text(of lines: [Line]) -> String {
         lines.map { line in
-            let stamp = Self.stamp(line.offsetSeconds)
+            let stamp = stamp(line.offsetSeconds)
             return line.speakerLabel.isEmpty ? "\(stamp) \(line.text)" : "\(stamp) \(line.speakerLabel): \(line.text)"
         }
         .joined(separator: "\n\n")
@@ -51,13 +59,44 @@ struct SystemTranscript: Equatable {
         String(format: "[%02llu:%02llu:%02llu]", seconds / 3600, seconds % 3600 / 60, seconds % 60)
     }
 
+    static func shortStamp(_ seconds: UInt64) -> String {
+        let hours = seconds / 3600
+        let minutes = seconds % 3600 / 60
+        return hours > 0
+            ? String(format: "%llu:%02llu:%02llu", hours, minutes, seconds % 60)
+            : String(format: "%llu:%02llu", minutes, seconds % 60)
+    }
+
+    var lineIDs: [Line.ID] { lines.map(\.id) }
+
+    func startsSpeaker(_ line: Line) -> Bool {
+        guard !line.speakerLabel.isEmpty, let first = lines.first else { return false }
+        // Ids count up by one and lines leave only from the front, so an id gives its line's place.
+        let before = line.id - first.id - 1
+        return !lines.indices.contains(before) || lines[before].speakerLabel != line.speakerLabel
+    }
+
     private mutating func append(_ event: Aria_Daemon_V1_SystemTranscriptionEvent, at now: Date) {
         let text = event.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        defer { lastSegmentAt = now }
-        if let last = lines.indices.last, lines[last].speakerLabel == event.speakerLabel,
-            let lastSegmentAt, now.timeIntervalSince(lastSegmentAt) < Self.paragraphGap
-        {
+        defer {
+            lastSegmentAt = now
+            hasMissedEvents = false
+        }
+        let opensLine =
+            switch event.paragraphJoin {
+            case .starts: true
+            case .continues, .takesBackClosingMark: hasMissedEvents
+            case .unspecified, .UNRECOGNIZED:
+                lines.last?.speakerLabel != event.speakerLabel
+                    || lastSegmentAt.map { now.timeIntervalSince($0) >= Self.paragraphGap } ?? true
+            }
+        if let last = lines.indices.last, !opensLine {
+            if event.paragraphJoin == .takesBackClosingMark, let mark = lines[last].text.last,
+                ".?!".contains(mark)
+            {
+                lines[last].text.removeLast()
+            }
             lines[last].text += " " + text
             return
         }

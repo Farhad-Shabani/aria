@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aria_kit::audio::canonical_duration;
+use aria_kit::transcription::{ends_sentence, without_closing_mark};
 use time::OffsetDateTime;
 
+use super::event::ParagraphJoin;
 use crate::dictation::{TranscriptSink, Utterance};
 use crate::history::{CreateError, Store};
 use crate::speaker::Label;
@@ -16,11 +18,14 @@ use crate::transcript_file::{self, Creation};
 
 /// A pause this long always starts a new paragraph.
 pub const GAP_BREAK: Duration = Duration::from_secs(3);
-/// After a sentence-final segment, even a short pause starts one — it often
-/// lands near a speaker change.
+/// After a sentence ends, even a short pause starts one. Such a pause
+/// often lands near a speaker change.
 const SENTENCE_GAP: Duration = Duration::from_secs(1);
-/// Gapless audio (music, back-to-back talk) still breaks eventually.
-const MAX_PARAGRAPH_CHARS: usize = 600;
+/// Gapless audio (music, back-to-back talk) still breaks: at the first
+/// sentence end past this size.
+const FULL_PARAGRAPH_CHARS: usize = 400;
+/// Text nothing punctuates breaks here, mid-sentence.
+const MAX_PARAGRAPH_CHARS: usize = 3 * FULL_PARAGRAPH_CHARS;
 
 /// One transcript file per session: timestamped paragraphs, broken on pauses
 /// and speaker changes. A paragraph is flushed whole when it closes, so a
@@ -41,6 +46,11 @@ pub struct TranscriptFile {
     paragraph_span: Option<Range<u64>>,
     /// Sum of the open paragraph's segment embeddings.
     paragraph_embedding: Vec<f32>,
+    /// A pause or the size cap opened the open paragraph.
+    paragraph_after_break: bool,
+    /// Where the latest segment's words ended in the recording. `None` when
+    /// nobody timed it.
+    last_heard_to: Option<u64>,
     last_segment: Instant,
     separate: bool,
     history: Vec<Paragraph>,
@@ -55,6 +65,9 @@ struct Paragraph {
     span: Option<Range<u64>>,
     /// Unit-norm. `None` when no segment in it carried an embedding.
     embedding: Option<Vec<f32>>,
+    /// A pause or the size cap opened it, so a rewrite keeps it apart from
+    /// the one before. A label change or a rewrite's own flush did not.
+    after_break: bool,
     text: String,
 }
 
@@ -116,7 +129,9 @@ impl TranscriptFile {
             paragraph_ended: 0,
             paragraph_span: None,
             paragraph_embedding: Vec::new(),
+            paragraph_after_break: false,
             label: None,
+            last_heard_to: None,
             last_segment: now,
             separate: false,
             history: Vec::new(),
@@ -149,6 +164,17 @@ impl TranscriptFile {
         label: impl FnOnce(&[Option<Range<u64>>]) -> Vec<Option<Label>>,
     ) -> io::Result<()> {
         self.flush_paragraph()?;
+        self.rewrite_closed(label)
+    }
+
+    /// [`Self::rewrite`] while the session goes on. The open paragraph stays
+    /// open under its live label, so a correction breaks no paragraph. The
+    /// track numbers voices on its own, so its labels say nothing of a live
+    /// one.
+    pub(crate) fn rewrite_closed(
+        &mut self,
+        label: impl FnOnce(&[Option<Range<u64>>]) -> Vec<Option<Label>>,
+    ) -> io::Result<()> {
         if self.history.is_empty() || self.owner == Owner::Caller {
             return Ok(());
         }
@@ -172,7 +198,9 @@ impl TranscriptFile {
         for (paragraph, label) in self.history.iter().zip(labels) {
             match blocks.last_mut() {
                 Some(last)
-                    if last.label == label && paragraph.at.saturating_sub(last.ended) <= 1 =>
+                    if last.label == label
+                        && !paragraph.after_break
+                        && paragraph.at.saturating_sub(last.ended) <= 1 =>
                 {
                     last.text.push(' ');
                     last.text.push_str(&paragraph.text);
@@ -215,13 +243,15 @@ impl TranscriptFile {
     }
 
     /// Adds a segment and the embedding of its audio, which
-    /// [`Self::relabel`] reads.
+    /// [`Self::relabel`] reads. `sentence_ended_before` is how the decode
+    /// that delivered the segment read the boundary before it.
     pub(crate) fn voiced_segment(
         &mut self,
         utterance: Utterance<'_>,
+        sentence_ended_before: Option<bool>,
         embedding: Option<&[f32]>,
-    ) -> io::Result<()> {
-        self.segment(utterance)?;
+    ) -> io::Result<ParagraphJoin> {
+        let joined = self.add(utterance, sentence_ended_before)?;
         if let Some(embedding) = embedding {
             if self.paragraph_embedding.is_empty() {
                 self.paragraph_embedding.resize(embedding.len(), 0.0);
@@ -230,7 +260,7 @@ impl TranscriptFile {
                 *sum += value;
             }
         }
-        Ok(())
+        Ok(joined)
     }
 
     fn flush_paragraph(&mut self) -> io::Result<()> {
@@ -250,6 +280,7 @@ impl TranscriptFile {
             ended: self.paragraph_ended,
             span: self.paragraph_span.take(),
             embedding: crate::speaker::normalized(std::mem::take(&mut self.paragraph_embedding)),
+            after_break: self.paragraph_after_break,
             text: std::mem::take(&mut self.paragraph),
         });
         self.separate = true;
@@ -264,6 +295,20 @@ impl TranscriptSink for TranscriptFile {
     type Error = std::io::Error;
 
     fn segment(&mut self, utterance: Utterance<'_>) -> io::Result<()> {
+        self.add(utterance, None).map(drop)
+    }
+
+    fn completed(&mut self, _whole: Utterance<'_>) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl TranscriptFile {
+    fn add(
+        &mut self,
+        utterance: Utterance<'_>,
+        sentence_ended_before: Option<bool>,
+    ) -> io::Result<ParagraphJoin> {
         let Utterance {
             text,
             speaker: label,
@@ -276,16 +321,35 @@ impl TranscriptSink for TranscriptFile {
         // speaker timeline is read on.
         let at = canonical_duration(heard_at).as_secs();
         let now = Instant::now();
+        // The pause is read off the recording. Arrivals also wait on the
+        // decoder, which says nothing of the speaker. Unless both segments
+        // were timed, only their arrivals are known.
+        let pause = match (self.last_heard_to, &span) {
+            (Some(heard_to), Some(span)) => canonical_duration(span.start.saturating_sub(heard_to)),
+            _ => now.duration_since(self.last_segment),
+        };
         let speaker_changed = !self.paragraph.is_empty() && self.label.as_ref() != label;
-        if speaker_changed || breaks_before(now.duration_since(self.last_segment), &self.paragraph)
-        {
+        let breaks = breaks_before(pause, &self.paragraph, sentence_ended_before);
+        if speaker_changed || breaks {
             self.flush_paragraph()?;
         }
-        if self.paragraph.is_empty() {
+        let starts_paragraph = self.paragraph.is_empty();
+        if starts_paragraph {
             self.paragraph_at = at;
             self.paragraph_span = None;
+            self.paragraph_after_break = breaks;
             self.label = label.cloned();
-        } else {
+        }
+        // The decoder takes back only a mark its own rule reads as closing,
+        // so the dot of "U.S." stays.
+        let kept = without_closing_mark(&self.paragraph).len();
+        let takes_back_closing_mark = !starts_paragraph
+            && sentence_ended_before == Some(false)
+            && kept < self.paragraph.len();
+        if takes_back_closing_mark {
+            self.paragraph.truncate(kept);
+        }
+        if !starts_paragraph {
             self.paragraph.push(' ');
         }
         self.paragraph.push_str(text.trim());
@@ -308,12 +372,15 @@ impl TranscriptSink for TranscriptFile {
                 None => span.clone(),
             });
         }
+        self.last_heard_to = span.map(|span| span.end);
         self.last_segment = now;
-        Ok(())
-    }
-
-    fn completed(&mut self, _whole: Utterance<'_>) -> io::Result<()> {
-        Ok(())
+        Ok(if starts_paragraph {
+            ParagraphJoin::Starts
+        } else if takes_back_closing_mark {
+            ParagraphJoin::TakesBackClosingMark
+        } else {
+            ParagraphJoin::Continues
+        })
     }
 }
 
@@ -343,21 +410,20 @@ fn render(at: u64, label: Option<&Label>, text: &str) -> String {
     }
 }
 
-/// Whether the pause before an arriving segment closes the open paragraph.
-/// Nothing finalizes during silence, so the wall-clock gap between segment
-/// arrivals is the silence signal — no VAD needed.
-fn breaks_before(gap: Duration, paragraph: &str) -> bool {
+/// Whether an arriving segment closes the open paragraph, after `pause`.
+///
+/// A closing mark ends a sentence only while the segment's decode agrees:
+/// a decode writes one at its window's end, and the next takes it back when
+/// the speaker goes on.
+fn breaks_before(pause: Duration, paragraph: &str, sentence_ended_before: Option<bool>) -> bool {
     if paragraph.is_empty() {
         return false;
     }
-    if paragraph.len() >= MAX_PARAGRAPH_CHARS || gap >= GAP_BREAK {
+    if paragraph.len() >= MAX_PARAGRAPH_CHARS || pause >= GAP_BREAK {
         return true;
     }
-    gap >= SENTENCE_GAP && ends_sentence(paragraph)
-}
-
-fn ends_sentence(paragraph: &str) -> bool {
-    matches!(paragraph.trim_end().chars().last(), Some('.' | '!' | '?'))
+    let sentence_ended = ends_sentence(paragraph) && sentence_ended_before != Some(false);
+    sentence_ended && (pause >= SENTENCE_GAP || paragraph.len() >= FULL_PARAGRAPH_CHARS)
 }
 
 #[cfg(test)]
@@ -732,12 +798,21 @@ mod tests {
         let (_directory, mut sink, path) = open_in_tempdir();
         let speaker = Label::Anonymous(1);
 
-        sink.voiced_segment(spanning(0, 1, Some(&speaker), "hello"), Some(&[0.6, 0.8]))
-            .expect("the write succeeds");
-        sink.voiced_segment(spanning(1, 1, Some(&speaker), "there"), Some(&[0.6, -0.8]))
-            .expect("the write succeeds");
+        sink.voiced_segment(
+            spanning(0, 1, Some(&speaker), "hello"),
+            None,
+            Some(&[0.6, 0.8]),
+        )
+        .expect("the write succeeds");
+        sink.voiced_segment(
+            spanning(1, 1, Some(&speaker), "there"),
+            None,
+            Some(&[0.6, -0.8]),
+        )
+        .expect("the write succeeds");
         sink.voiced_segment(
             spanning(9, 1, Some(&Label::Anonymous(2)), "hi back"),
+            None,
             Some(&[0.0, 1.0]),
         )
         .expect("the write succeeds");
@@ -772,7 +847,144 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_is_read_off_the_recording_not_off_arrival() {
+        let (_directory, mut sink, _path) = open_in_tempdir();
+        let late = |sink: &mut TranscriptFile| {
+            sink.last_segment = Instant::now() - GAP_BREAK;
+        };
+        let mut starts = Vec::new();
+        for (at, seconds, text) in [
+            (0, 2, "One sentence."),
+            // Said right after it, and decoded late.
+            (2, 1, "Another."),
+            // Said after a long pause, and decoded at once.
+            (7, 1, "much later"),
+        ] {
+            starts.push(
+                sink.voiced_segment(spanning(at, seconds, None, text), None, None)
+                    .expect("the write succeeds")
+                    == ParagraphJoin::Starts,
+            );
+            if at == 0 {
+                late(&mut sink);
+            }
+        }
+
+        assert_eq!(starts, [true, false, true]);
+    }
+
+    #[test]
+    fn a_closing_mark_the_next_decode_took_back_comes_out_and_ends_no_paragraph() {
+        let (_directory, mut sink, path) = open_in_tempdir();
+        let mut add = |at, text, sentence_ended_before| {
+            sink.voiced_segment(spanning(at, 1, None, text), sentence_ended_before, None)
+                .expect("the write succeeds")
+        };
+        let segments = [
+            add(0, "taken from the series Friends.", None),
+            add(2, "when Joey committed.", Some(false)),
+            add(4, "This recording", Some(true)),
+            add(5, "was taken", Some(false)),
+        ];
+        drop(sink);
+
+        assert_eq!(
+            segments,
+            [
+                ParagraphJoin::Starts,
+                ParagraphJoin::TakesBackClosingMark,
+                ParagraphJoin::Starts,
+                ParagraphJoin::Continues,
+            ]
+        );
+        let written = fs::read_to_string(&path).expect("the transcript file is readable");
+        assert_eq!(
+            written,
+            "[00:00:00] taken from the series Friends when Joey committed.\n\n\
+             [00:00:04] This recording was taken\n"
+        );
+    }
+
+    #[test]
+    fn a_dot_that_closes_no_sentence_is_not_taken_back() {
+        let (_directory, mut sink, path) = open_in_tempdir();
+        let mut add = |at, text, sentence_ended_before| {
+            sink.voiced_segment(spanning(at, 1, None, text), sentence_ended_before, None)
+                .expect("the write succeeds")
+        };
+
+        let joins = [
+            add(0, "They moved to the U.S.", None),
+            add(1, "and stayed, etc.", Some(false)),
+            add(2, "and so on...", Some(false)),
+            add(3, "until now", Some(false)),
+        ];
+        drop(sink);
+
+        assert_eq!(joins[1..], [ParagraphJoin::Continues; 3]);
+        let written = fs::read_to_string(&path).expect("the transcript file is readable");
+        assert_eq!(
+            written,
+            "[00:00:00] They moved to the U.S. and stayed, etc. and so on... until now\n"
+        );
+    }
+
+    #[test]
+    fn a_rewrite_mid_paragraph_leaves_the_paragraph_open_under_its_live_label() {
+        let (_directory, mut sink, path) = open_in_tempdir();
+        let (first, live) = (Label::Anonymous(1), Label::Anonymous(5));
+
+        sink.segment(spanning(0, 1, Some(&first), "Closed before."))
+            .expect("the write succeeds");
+        sink.segment(spanning(5, 1, Some(&live), "one voice"))
+            .expect("the write succeeds");
+        // The track joined its own Speaker 5 into its Speaker 1.
+        sink.rewrite_closed(|spans| vec![Some(Label::Anonymous(1)); spans.len()])
+            .expect("the rewrite succeeds");
+        let join = sink
+            .voiced_segment(spanning(6, 1, Some(&live), "goes on"), None, None)
+            .expect("the write succeeds");
+        drop(sink);
+
+        assert_eq!(join, ParagraphJoin::Continues);
+        let written = fs::read_to_string(&path).expect("the transcript file is readable");
+        assert_eq!(
+            written,
+            "[00:00:00] Speaker 1: Closed before.\n\n[00:00:05] Speaker 5: one voice goes on\n"
+        );
+    }
+
+    #[test]
+    fn a_rewrite_keeps_the_paragraphs_a_pause_or_the_cap_parted() {
+        let (_directory, mut sink, path) = open_in_tempdir();
+        let speaker = Label::Anonymous(1);
+        let full = format!("{}.", "x".repeat(FULL_PARAGRAPH_CHARS));
+
+        for (at, text) in [
+            (0, full.as_str()),
+            (1, "Said at once."),
+            (3, "After a pause."),
+        ] {
+            sink.segment(spanning(at, 1, Some(&speaker), text))
+                .expect("the write succeeds");
+        }
+        sink.rewrite(|spans| vec![Some(Label::Anonymous(1)); spans.len()])
+            .expect("the rewrite succeeds");
+        drop(sink);
+
+        let written = fs::read_to_string(&path).expect("the transcript file is readable");
+        assert_eq!(
+            written,
+            format!(
+                "[00:00:00] Speaker 1: {full}\n\n[00:00:01] Speaker 1: Said at once.\n\n\
+                 [00:00:03] Speaker 1: After a pause.\n"
+            )
+        );
+    }
+
+    #[test]
     fn paragraphs_break_on_pauses_sentence_ends_and_the_size_cap() {
+        let full = "x".repeat(FULL_PARAGRAPH_CHARS);
         let cases = [
             ("", Duration::from_secs(60), false),
             ("mid sentence words", Duration::from_secs(1), false),
@@ -780,17 +992,21 @@ mod tests {
             ("a finished sentence.", SENTENCE_GAP, true),
             ("a finished sentence.", Duration::from_millis(200), false),
             ("shouted!", SENTENCE_GAP, true),
+            // A full paragraph waits for its sentence to end.
+            (full.as_str(), Duration::ZERO, false),
         ];
-        for (paragraph, gap, expected) in cases {
+        for (paragraph, pause, expected) in cases {
             assert_eq!(
-                breaks_before(gap, paragraph),
+                breaks_before(pause, paragraph, None),
                 expected,
-                "{paragraph:?} after {gap:?}"
+                "{paragraph:?} after {pause:?}"
             );
         }
+        assert!(breaks_before(Duration::ZERO, &format!("{full}."), None));
         assert!(breaks_before(
             Duration::ZERO,
-            &"x".repeat(MAX_PARAGRAPH_CHARS)
+            &"x".repeat(MAX_PARAGRAPH_CHARS),
+            None
         ));
     }
 }

@@ -43,8 +43,9 @@ use aria_voice::speech::{SpeechOutcome, SpeechRequest, SpeechStage};
 use aria_voice::stt::LanguageCodeError;
 use aria_voice::system_transcription::unsaved::{UnsavedText, UnsavedTranscriptList};
 use aria_voice::system_transcription::{
-    SpeakerModel, SystemAudioLevel, SystemTranscriptionSnapshot, SystemTranscriptionStage,
-    SystemTranscriptionStarted, SystemTranscriptionStopped, TranscriptSaving,
+    ParagraphJoin, SpeakerModel, SystemAudioLevel, SystemTranscriptionSnapshot,
+    SystemTranscriptionStage, SystemTranscriptionStarted, SystemTranscriptionStopped,
+    TranscriptSaving,
 };
 use prost::Message;
 use std::collections::BTreeMap;
@@ -1615,6 +1616,25 @@ impl From<SystemTranscriptionStage> for wire::Event {
     }
 }
 
+fn paragraph_join_to_wire(join: Option<ParagraphJoin>) -> i32 {
+    let join = match join {
+        None => wire::ParagraphJoin::Unspecified,
+        Some(ParagraphJoin::Starts) => wire::ParagraphJoin::Starts,
+        Some(ParagraphJoin::Continues) => wire::ParagraphJoin::Continues,
+        Some(ParagraphJoin::TakesBackClosingMark) => wire::ParagraphJoin::TakesBackClosingMark,
+    };
+    join as i32
+}
+
+fn paragraph_join(join: i32) -> Option<ParagraphJoin> {
+    match wire::ParagraphJoin::try_from(join) {
+        Ok(wire::ParagraphJoin::Starts) => Some(ParagraphJoin::Starts),
+        Ok(wire::ParagraphJoin::Continues) => Some(ParagraphJoin::Continues),
+        Ok(wire::ParagraphJoin::TakesBackClosingMark) => Some(ParagraphJoin::TakesBackClosingMark),
+        Ok(wire::ParagraphJoin::Unspecified) | Err(_) => None,
+    }
+}
+
 impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
     fn from(stage: SystemTranscriptionStage) -> Self {
         match stage {
@@ -1625,6 +1645,7 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 stage: wire::SystemTranscriptionStage::Started as i32,
                 transcript_path: transcript.display().to_string(),
                 speaker_model_missing: speaker_model_missing(speaker_model),
+                paragraph_join: paragraph_join_to_wire(None),
                 text: String::new(),
                 speaker_label: String::new(),
                 merged_from_label: String::new(),
@@ -1635,6 +1656,7 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 text,
                 label,
                 at_seconds,
+                paragraph_join,
             } => Self {
                 stage: wire::SystemTranscriptionStage::SegmentTranscribed as i32,
                 text: text.to_string(),
@@ -1644,6 +1666,7 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 error_code: 0,
                 transcript_path: String::new(),
                 speaker_model_missing: false,
+                paragraph_join: paragraph_join_to_wire(paragraph_join),
             },
             SystemTranscriptionStage::SpeakerMerged { from, into } => Self {
                 stage: wire::SystemTranscriptionStage::SpeakerMerged as i32,
@@ -1654,6 +1677,7 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 error_code: 0,
                 transcript_path: String::new(),
                 speaker_model_missing: false,
+                paragraph_join: paragraph_join_to_wire(None),
             },
             SystemTranscriptionStage::Stopped => Self {
                 stage: wire::SystemTranscriptionStage::Stopped as i32,
@@ -1664,6 +1688,7 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 error_code: 0,
                 transcript_path: String::new(),
                 speaker_model_missing: false,
+                paragraph_join: paragraph_join_to_wire(None),
             },
             SystemTranscriptionStage::Failed(code) => Self {
                 stage: wire::SystemTranscriptionStage::Failed as i32,
@@ -1674,6 +1699,7 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 error_code: error_code_to_wire(code),
                 transcript_path: String::new(),
                 speaker_model_missing: false,
+                paragraph_join: paragraph_join_to_wire(None),
             },
         }
     }
@@ -1698,6 +1724,7 @@ impl TryFrom<&wire::SystemTranscriptionEvent> for SystemTranscriptionStage {
                         "offset",
                     )?
                     .as_secs(),
+                    paragraph_join: paragraph_join(event.paragraph_join),
                 })
             }
             Ok(wire::SystemTranscriptionStage::SpeakerMerged) => Ok(Self::SpeakerMerged {
@@ -5408,11 +5435,25 @@ mod tests {
                 text: Arc::from("hello"),
                 label: Some(Arc::from("Speaker 1")),
                 at_seconds: 754,
+                paragraph_join: Some(ParagraphJoin::Starts),
             },
             SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from("hello"),
                 label: None,
                 at_seconds: 0,
+                paragraph_join: Some(ParagraphJoin::Continues),
+            },
+            SystemTranscriptionStage::SegmentTranscribed {
+                text: Arc::from("hello"),
+                label: None,
+                at_seconds: 0,
+                paragraph_join: Some(ParagraphJoin::TakesBackClosingMark),
+            },
+            SystemTranscriptionStage::SegmentTranscribed {
+                text: Arc::from("hello"),
+                label: None,
+                at_seconds: 0,
+                paragraph_join: None,
             },
             SystemTranscriptionStage::SpeakerMerged {
                 from: Arc::from("Speaker 3"),

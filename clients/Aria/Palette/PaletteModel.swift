@@ -132,6 +132,7 @@ struct PaletteModel: Equatable {
     private var chatFollowUp = ""
     private var textFollowUp = ""
     var messageSelection = MessageSelection()
+    var lineSelection = LineSelection()
     /// The prompt being written or edited. Closing the palette keeps it, for
     /// New Prompt or Edit Prompt to bring back.
     var draft: PromptDraft?
@@ -665,6 +666,7 @@ struct PaletteModel: Equatable {
         self.page = page
         renaming = nil
         textFollowUp = ""
+        if page == .liveTranscript { lineSelection = LineSelection() }
     }
 
     /// Opens `entry`'s page on its own text, and asks for its thread, which
@@ -721,6 +723,10 @@ struct PaletteModel: Equatable {
             return false
         }
         guard requestClose() else { return false }
+        if page == .liveTranscript, !lineSelection.isResting {
+            lineSelection = LineSelection()
+            return false
+        }
         if page == .prompt {
             if draft?.hasChanges == true {
                 waitingDraft = nil
