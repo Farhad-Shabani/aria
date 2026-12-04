@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package aria.daemon.v1;
+
+service DaemonService {
+  // Facts about the daemon process itself, for the setup that supervises it.
+  // Served on the unix socket only.
+  rpc GetStatus(GetDaemonStatusRequest) returns (GetDaemonStatusResponse);
+}
+
+message GetDaemonStatusRequest {}
+
+message GetDaemonStatusResponse {
+  ExecutableState executable = 1;
+}
+
+// Whether the file the daemon started from still holds the program it runs.
+// A program can't swap its own image, so only a restart runs a replaced one.
+enum ExecutableState {
+  // Not known: the file couldn't be read.
+  EXECUTABLE_STATE_UNSPECIFIED = 0;
+  EXECUTABLE_STATE_CURRENT = 1;
+  // Replaced or removed since the daemon started.
+  EXECUTABLE_STATE_REPLACED = 2;
+}

@@ -5,6 +5,7 @@ use prost::Message;
 
 const PROTOS: &[&str] = &[
     "../../proto/aria/daemon/v1/chat.proto",
+    "../../proto/aria/daemon/v1/daemon.proto",
     "../../proto/aria/daemon/v1/dictation.proto",
     "../../proto/aria/daemon/v1/errors.proto",
     "../../proto/aria/daemon/v1/events.proto",

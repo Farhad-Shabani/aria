@@ -2,7 +2,9 @@
 
 use super::wire;
 use crate::daemon::relay::{Invite, PairedPhone, RelayStage};
-use crate::daemon::{CurrentMicrophone, PhoneCommand, PhoneRecordingId, PhoneRequest};
+use crate::daemon::{
+    CurrentMicrophone, ExecutableState, PhoneCommand, PhoneRecordingId, PhoneRequest,
+};
 use aria_assistant::chat::{
     AskCall, AssistantModel, AssistantStatus, ChatChoice, ChatReply, ChatStage, ChatStageKind,
     ChatTarget, DeliverCall, Instructions, PendingAsk, PromptCall, PromptChoice, PromptInput, Step,
@@ -378,6 +380,30 @@ impl From<Option<HotkeyState>> for wire::GetHotkeyStatusResponse {
         Self {
             state: state.into(),
         }
+    }
+}
+
+impl From<Option<ExecutableState>> for wire::GetDaemonStatusResponse {
+    fn from(state: Option<ExecutableState>) -> Self {
+        let executable = match state {
+            None => wire::ExecutableState::Unspecified,
+            Some(ExecutableState::Current) => wire::ExecutableState::Current,
+            Some(ExecutableState::Replaced) => wire::ExecutableState::Replaced,
+        };
+        Self {
+            executable: executable.into(),
+        }
+    }
+}
+
+/// None while the daemon doesn't know.
+pub(crate) fn executable_state(
+    response: &wire::GetDaemonStatusResponse,
+) -> Option<ExecutableState> {
+    match response.executable() {
+        wire::ExecutableState::Unspecified => None,
+        wire::ExecutableState::Current => Some(ExecutableState::Current),
+        wire::ExecutableState::Replaced => Some(ExecutableState::Replaced),
     }
 }
 
