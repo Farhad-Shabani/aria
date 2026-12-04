@@ -18,7 +18,7 @@ use aria_stt::{EngineConfig, moonshine, nemotron, parakeet, parakeet_mlx, whispe
 use aria_voice::config::{SttConfig, SttDevice};
 use aria_voice::stt::{
     Cadence, ChunkStream, Emitted, Hypothesis, Language, Recognizer, Stream, Streaming,
-    Transcription, TranscriptionError, Whole, WindowOpening, check_model,
+    Transcription, TranscriptionError, Whole, check_model,
 };
 
 use super::Mode;
@@ -98,12 +98,7 @@ impl Selection {
         let timing = Timing::default();
         let step = Step::default();
         let config = EngineConfig::try_from(self.config.clone())?;
-        // A cadence named on the command line still streams the way the
-        // engine ships.
-        let opening = match config.stream() {
-            Some(Stream::Agreement { opening, .. }) => opening,
-            Some(Stream::Native) | None => WindowOpening::Anywhere,
-        };
+        let shipped = config.stream();
         let engine = Timed {
             inner: Stepped::new(load_recognizer(config, self.cadence)?, step.clone()),
             timing: timing.clone(),
@@ -115,8 +110,14 @@ impl Selection {
             }
             Decoding::Agreement { .. } => {
                 let cadence = self.cadence.expect("agreement cadence");
-                let stream = Stream::Agreement { cadence, opening };
-                Composed::Streaming(Transcription::stream(stream, engine))
+                Composed::Streaming(match shipped {
+                    // A cadence named on the command line still opens its
+                    // windows the way the engine ships.
+                    Some(Stream::Agreement { opening, .. }) => {
+                        Transcription::stream(Stream::Agreement { cadence, opening }, engine)
+                    }
+                    Some(Stream::Native) | None => Transcription::agreement(cadence, engine),
+                })
             }
             Decoding::Whole | Decoding::ChunkedFile { .. } => {
                 Composed::Whole(Transcription::complete(engine))

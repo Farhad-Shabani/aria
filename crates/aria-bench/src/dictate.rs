@@ -150,7 +150,7 @@ impl<T: Recognizer> Recognizer for Counted<T> {
         self.count.fetch_add(1, Ordering::Relaxed);
         self.samples
             .fetch_add(samples.len() as u64, Ordering::Relaxed);
-        if hypothesis.as_str().is_empty() {
+        if hypothesis.as_str().trim().is_empty() {
             self.empty.fetch_add(1, Ordering::Relaxed);
         }
         Ok(hypothesis)
