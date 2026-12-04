@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use super::window::{LEAD_IN_SAMPLES, LOOKBACK_MAX_SAMPLES, LOOKBACK_MIN_SAMPLES};
 use super::*;
 use crate::audio::CANONICAL_SAMPLE_RATE;
 use crate::audio::testing::{Pace, paced, recorded};
@@ -46,11 +47,25 @@ impl Run {
     }
 }
 
+/// A horizon no pull reaches, so a bounded stream reads to its end.
+const BOUNDED: Horizon = Horizon::Before(u64::MAX);
+
 /// Drives `state` over `recording` to completion. With a pace, each
 /// decode releases the next batch, so a step's window is exactly one
 /// stride further than the last. `inspect` sees the state after every
 /// step, for invariants that hold between steps.
 fn run(
+    state: AgreementState,
+    recording: &mut RecordingReader,
+    pace: Option<&Pace>,
+    decode: impl FnMut(&[f32]) -> Hypothesis,
+    inspect: impl FnMut(&AgreementState),
+) -> Run {
+    run_within(Horizon::Unbounded, state, recording, pace, decode, inspect)
+}
+
+fn run_within(
+    horizon: Horizon,
     mut state: AgreementState,
     recording: &mut RecordingReader,
     pace: Option<&Pace>,
@@ -73,11 +88,17 @@ fn run(
             }
             Ok(decode(window))
         };
+        let pull = Pull {
+            previews: false,
+            horizon,
+        };
         let step = state
-            .next_finalized_with(recording, &cancel, &mut heard)
+            .next_within(recording, &cancel, pull, &mut heard)
             .expect("every step succeeds");
         inspect(&state);
-        let Some(step) = step else { break };
+        let Some(Pulled::Update(step)) = step else {
+            break;
+        };
         run.steps += 1;
         if let Some(TranscriptUpdate::Finalized(segment)) = step.update {
             if let Some((span, window)) = segment.span().zip(segment.source_window()) {
@@ -101,7 +122,7 @@ fn run(
 #[test]
 fn previews_preserve_the_decode_window_after_a_buffer_cut() {
     let (mut recording, pace) = paced(vec![loud_batch(); 4]);
-    let mut state = AgreementState::new(cadence(200));
+    let mut state = AgreementState::new(cadence(200), WindowOpening::Anywhere);
     let mut decode = scripted(&["guest", "guest", "owner", "owner"]);
     let mut previews = Vec::new();
     while let Some(step) = state
@@ -133,7 +154,7 @@ fn previews_preserve_the_decode_window_after_a_buffer_cut() {
 fn previews_replace_the_accepted_tail_and_drain_after_final_segments() {
     let answers = ["turn lift", "turn left now", "", "turn left now"];
     let (mut recording, pace) = paced(vec![loud_batch(); answers.len()]);
-    let mut state = AgreementState::new(cadence(20_000));
+    let mut state = AgreementState::new(cadence(20_000), WindowOpening::Anywhere);
     let mut decode = scripted(&answers);
     let mut events = Vec::new();
     while let Some(step) = state
@@ -196,7 +217,7 @@ fn consuming_previews_preserves_decodes_segments_and_completion_through_trims() 
     ] {
         let baseline = drive(cap, batches.clone(), &answers);
         let (mut recording, pace) = paced(batches);
-        let mut state = AgreementState::new(cadence(cap));
+        let mut state = AgreementState::new(cadence(cap), WindowOpening::Anywhere);
         let mut decode = scripted(&answers);
         let mut segments = Vec::new();
         let mut windows = Vec::new();
@@ -228,7 +249,7 @@ fn consuming_previews_preserves_decodes_segments_and_completion_through_trims() 
 #[test]
 fn a_repeated_word_tail_is_republished_after_commitment() {
     let (mut recording, pace) = paced(vec![loud_batch(); 3]);
-    let mut state = AgreementState::new(cadence(20_000));
+    let mut state = AgreementState::new(cadence(20_000), WindowOpening::Anywhere);
     let mut decode = scripted(&["go", "go go", "go go home"]);
     let mut updates = Vec::new();
     for _ in 0..3 {
@@ -258,7 +279,7 @@ fn a_repeated_word_tail_is_republished_after_commitment() {
 #[test]
 fn cancellation_does_not_deliver_a_queued_preview() {
     let (mut recording, pace) = paced(vec![loud_batch(); 3]);
-    let mut state = AgreementState::new(cadence(20_000));
+    let mut state = AgreementState::new(cadence(20_000), WindowOpening::Anywhere);
     let cancel = CancelToken::new();
     let mut decode = scripted(&["one two", "one two three", "one two three"]);
     for _ in 0..2 {
@@ -289,7 +310,7 @@ fn scripted(answers: &[&str]) -> impl FnMut(&[f32]) -> Hypothesis {
 fn drive(max_buffer_ms: usize, batches: Vec<Vec<i16>>, answers: &[&str]) -> Run {
     let (mut recording, pace) = paced(batches);
     run(
-        AgreementState::new(cadence(max_buffer_ms)),
+        AgreementState::new(cadence(max_buffer_ms), WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         scripted(answers),
@@ -303,7 +324,7 @@ fn drive(max_buffer_ms: usize, batches: Vec<Vec<i16>>, answers: &[&str]) -> Run 
 fn drive_whole(samples: usize, max_buffer_ms: usize, answers: &[&str]) -> Run {
     let mut recording = recorded(&vec![0; samples]);
     run(
-        AgreementState::new(cadence(max_buffer_ms)),
+        AgreementState::new(cadence(max_buffer_ms), WindowOpening::Anywhere),
         &mut recording,
         None,
         scripted(answers),

@@ -36,7 +36,7 @@ use aria_kit::backend::{ModelDownload, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
     Cadence, Engine, Hypothesis, Language, Recognizer, Stream, StreamingEngine, TranscriptionError,
-    check_cancelled, english_only, validate_model_directory,
+    WindowOpening, check_cancelled, english_only, validate_model_directory,
 };
 
 use graphs::{Graphs, MIN_SAMPLES};
@@ -139,7 +139,12 @@ impl Engine for Moonshine {
 }
 
 impl StreamingEngine for Moonshine {
-    const STREAM: Stream = Stream::Agreement(CADENCE);
+    // Measured on twelve long recordings: opened on lead-ins, it reads 165
+    // wrong words against 168. No clear gain.
+    const STREAM: Stream = Stream::Agreement {
+        cadence: CADENCE,
+        opening: WindowOpening::Anywhere,
+    };
 }
 
 impl Recognizer for Moonshine {

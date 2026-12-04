@@ -43,7 +43,7 @@ impl<T: StreamingEngine> SteppedTranscription<T> {
 /// stride shorter than it stalls the replay.
 fn stride(stream: Stream) -> Option<usize> {
     match stream {
-        Stream::Agreement(cadence) => Some(cadence.stride_samples()),
+        Stream::Agreement { cadence, .. } => Some(cadence.stride_samples()),
         Stream::Native => None,
     }
 }
@@ -162,7 +162,7 @@ impl Kept {
 
 #[cfg(test)]
 mod tests {
-    use aria_voice::stt::Cadence;
+    use aria_voice::stt::{Cadence, WindowOpening};
 
     use super::*;
 
@@ -170,7 +170,10 @@ mod tests {
     fn only_an_agreement_stream_has_a_stride_to_step() {
         let cadence = Cadence::from_millis(500, 20_000);
         assert_eq!(
-            stride(Stream::Agreement(cadence)),
+            stride(Stream::Agreement {
+                cadence,
+                opening: WindowOpening::Anywhere,
+            }),
             Some(cadence.stride_samples())
         );
         assert_eq!(stride(Stream::Native), None);

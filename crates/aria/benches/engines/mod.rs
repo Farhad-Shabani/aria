@@ -8,7 +8,7 @@ use aria_harness::{
 };
 use aria_settings::config::backend;
 use aria_voice::config::{SttConfig, SttDevice};
-use aria_voice::stt::{Cadence, Stream};
+use aria_voice::stt::{Cadence, Stream, StreamingEngine as _, WindowOpening};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MOONSHINE_MODEL_ENV: &str = "ARIA_TEST_MOONSHINE_MODEL";
@@ -731,10 +731,10 @@ pub(crate) fn stream(backend: &str, stride_ms: Option<usize>) -> anyhow::Result<
             "agreement stride must be between 1 and 19999 ms"
         );
     }
-    let cadence = match backend {
-        backend::WHISPER => aria_stt::whisper::CADENCE,
-        backend::MOONSHINE => aria_stt::moonshine::CADENCE,
-        backend::PARAKEET => aria_stt::parakeet::CADENCE,
+    let shipped = match backend {
+        backend::WHISPER => aria_stt::whisper::Whisper::STREAM,
+        backend::MOONSHINE => aria_stt::moonshine::Moonshine::STREAM,
+        backend::PARAKEET => aria_stt::parakeet::Parakeet::STREAM,
         backend::NEMOTRON => {
             ensure!(
                 stride_ms.is_none(),
@@ -744,17 +744,27 @@ pub(crate) fn stream(backend: &str, stride_ms: Option<usize>) -> anyhow::Result<
         }
         _ => anyhow::bail!("{backend} has no shipping first-text streaming mode"),
     };
-    Ok(Stream::Agreement(stride_ms.map_or(cadence, |stride| {
-        Cadence::from_millis(stride, 20000)
-    })))
+    Ok(match (shipped, stride_ms) {
+        (Stream::Agreement { opening, .. }, Some(stride)) => Stream::Agreement {
+            cadence: Cadence::from_millis(stride, 20000),
+            opening,
+        },
+        _ => shipped,
+    })
 }
 
 pub(crate) fn stream_description(stream: Stream) -> String {
     match stream {
-        Stream::Agreement(cadence) => format!(
-            "agreement; stride_samples={}; max_buffer_samples={}",
+        Stream::Agreement { cadence, opening } => format!(
+            "agreement; stride_samples={}; max_buffer_samples={}{}",
             cadence.stride_samples(),
-            cadence.max_buffer_samples()
+            cadence.max_buffer_samples(),
+            // Named only for a lead-in, so the other engines' results
+            // still compare with older runs.
+            match opening {
+                WindowOpening::Anywhere => "",
+                WindowOpening::OnLeadIn => "; opening=lead-in",
+            }
         ),
         Stream::Native => "native".into(),
     }
@@ -1162,7 +1172,7 @@ mod tests {
             (backend::MOONSHINE, aria_stt::moonshine::CADENCE),
             (backend::PARAKEET, aria_stt::parakeet::CADENCE),
         ] {
-            let Stream::Agreement(cadence) = stream(backend, None).unwrap() else {
+            let Stream::Agreement { cadence, .. } = stream(backend, None).unwrap() else {
                 panic!("expected agreement");
             };
             assert_eq!(cadence.stride_samples(), expected.stride_samples());

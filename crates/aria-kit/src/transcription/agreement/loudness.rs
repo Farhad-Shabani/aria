@@ -18,6 +18,9 @@ const PAUSE_BREAK_FRAMES: usize = 3;
 /// No frame this quiet is speech, however quiet the pause it follows:
 /// -60 dBFS, under any distant voice and over a muted stream's dither.
 const QUIETEST_SPEECH: f32 = 1e-6;
+/// A lookback may open after a pause of this many frames without speech:
+/// about 160 ms, longer than a stop closure inside a word.
+const LOOKBACK_PAUSE_FRAMES: usize = 5;
 
 fn room_noise(squares: &[f32]) -> f32 {
     if squares.is_empty() {
@@ -112,6 +115,19 @@ impl Loudness {
         self.squares[frame] > self.speech
     }
 
+    /// Where the buffer's speech begins, as a sample offset into it: the
+    /// first run of speech frames too long to be a click.
+    pub(super) fn speech_start(&self) -> Option<usize> {
+        let mut run = 0;
+        for frame in 0..self.frames() {
+            run = if self.is_speech(frame) { run + 1 } else { 0 };
+            if run == PAUSE_BREAK_FRAMES {
+                return Some((frame + 1 - run) * TRIM_FRAME_SAMPLES);
+            }
+        }
+        None
+    }
+
     /// The first sample of the frame that breaks the opening pause. A run
     /// above the room noise also counts when a distant voice stays below
     /// the ordinary speech floor.
@@ -127,6 +143,34 @@ impl Loudness {
             } else {
                 run = 0;
             }
+        }
+        None
+    }
+
+    /// Where the last pause in `audio` gives way to speech, as a sample
+    /// offset into it. The buffer's speech level judges `audio`, so it must
+    /// come from the same room.
+    pub(super) fn last_pause_end(&self, audio: &[f32]) -> Option<usize> {
+        let speech: Vec<bool> = audio
+            .chunks_exact(TRIM_FRAME_SAMPLES)
+            .map(|frame| {
+                let square =
+                    frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32;
+                square > self.speech
+            })
+            .collect();
+        let mut end = speech.len();
+        while let Some(sound) = speech[..end].iter().rposition(|&speech| speech) {
+            let quiet = speech[..sound]
+                .iter()
+                .rev()
+                .take_while(|&&speech| !speech)
+                .count();
+            let pause = sound - quiet;
+            if quiet >= LOOKBACK_PAUSE_FRAMES {
+                return Some(sound * TRIM_FRAME_SAMPLES);
+            }
+            end = pause;
         }
         None
     }

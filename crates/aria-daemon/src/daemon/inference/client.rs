@@ -828,7 +828,7 @@ mod tests {
     use crate::daemon::inference::host::tests::{Fixture, Observed};
     use aria_kit::audio::Recording;
     use aria_kit::transcription::{Cadence, TimedWord, TranscriptSegment};
-    use aria_voice::stt::{Stream, Streaming};
+    use aria_voice::stt::{Stream, Streaming, WindowOpening};
 
     #[tokio::test]
     async fn live_native_words_arrive_before_stop_and_use_one_server_stream() {
@@ -936,7 +936,10 @@ mod tests {
 
         let server = Fixture::with_model(
             "whisper",
-            Some(Stream::Agreement(Cadence::from_millis(100, 1000))),
+            Some(Stream::Agreement {
+                cadence: Cadence::from_millis(100, 1000),
+                opening: WindowOpening::Anywhere,
+            }),
             Box::new(Agreement),
             Arc::new(Observed::default()),
         )

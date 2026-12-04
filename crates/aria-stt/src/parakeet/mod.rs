@@ -35,7 +35,7 @@ use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
     Cadence, Engine, Hypothesis, Language, Recognizer, Stream, StreamingEngine, TimedWord,
-    TranscriptionError, check_cancelled, validate_model_directory, word_timings,
+    TranscriptionError, WindowOpening, check_cancelled, validate_model_directory, word_timings,
 };
 
 /// Names this engine under `stt.backend` and in its own errors.
@@ -172,7 +172,12 @@ impl Engine for Parakeet {
 }
 
 impl StreamingEngine for Parakeet {
-    const STREAM: Stream = Stream::Agreement(CADENCE);
+    // Measured: TDT returns no words for a third to half of the windows
+    // that open inside speech, and about 2% of those that open on a lead-in.
+    const STREAM: Stream = Stream::Agreement {
+        cadence: CADENCE,
+        opening: WindowOpening::OnLeadIn,
+    };
 }
 
 impl Recognizer for Parakeet {

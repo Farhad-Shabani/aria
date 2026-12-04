@@ -3,14 +3,18 @@
 //! what it typed timed from the start of capture.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use aria_kit::audio::{
     AudioCapture, CaptureError, Inputs, RecordingMode, RecordingReader, ReplayPace,
-    SilenceDuration, Source, StopSignal, WavReplayCapture,
+    SilenceDuration, Source, StopSignal, WavReplayCapture, canonical_duration,
 };
-use aria_kit::transcription::StreamingEngine as _;
+use aria_kit::cancel::CancelToken;
+use aria_kit::transcription::{
+    ChunkStream, Hypothesis, OperationSource, Recognizer, StreamingEngine as _, TranscriptionError,
+};
 use aria_kit::voice_activity::SileroVad;
 use aria_platform::delivery::{
     Application, DeliveryError, DeliveryOutcome, Finished, OutputMode, TargetPolicy, TextDelivery,
@@ -47,7 +51,20 @@ impl From<Pace> for ReplayPace {
 /// What one press typed: each text, timed from the start of capture.
 pub type Typed = Vec<(Duration, String)>;
 
-pub fn press(wav: &Path, model: &Arc<Parakeet>, pace: Pace) -> Result<Typed, DictateError> {
+pub struct Pressed {
+    pub typed: Typed,
+    pub decodes: DecodeTally,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecodeTally {
+    pub count: u64,
+    pub empty: u64,
+    /// The audio every decode was handed, added up.
+    pub audio: Duration,
+}
+
+pub fn press(wav: &Path, model: &Arc<Parakeet>, pace: Pace) -> Result<Pressed, DictateError> {
     let started = Arc::new(OnceLock::new());
     let typed = Arc::new(Mutex::new(Typed::new()));
     let cursor = Cursor::new(TimedDelivery {
@@ -58,7 +75,8 @@ pub fn press(wav: &Path, model: &Arc<Parakeet>, pace: Pace) -> Result<Typed, Dic
         replay: WavReplayCapture::new(LONGEST, wav, pace.into())?,
         started,
     };
-    let transcription = Transcription::stream(Parakeet::STREAM, Arc::clone(model));
+    let counted = Arc::new(Counted::new(Arc::clone(model)));
+    let transcription = Transcription::stream(Parakeet::STREAM, Arc::clone(&counted));
     let pipeline = DictationPipeline::new(capture, transcription, cursor).hearing_speech(Some(
         SileroVad::load().map_err(DictateError::SpeechDetector)?,
     ));
@@ -77,7 +95,80 @@ pub fn press(wav: &Path, model: &Arc<Parakeet>, pace: Pace) -> Result<Typed, Dic
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()),
     );
-    Ok(typed)
+    Ok(Pressed {
+        typed,
+        decodes: counted.decodes(),
+    })
+}
+
+struct Counted<T> {
+    recognizer: T,
+    count: AtomicU64,
+    empty: AtomicU64,
+    samples: AtomicU64,
+}
+
+impl<T> Counted<T> {
+    fn new(recognizer: T) -> Self {
+        Self {
+            recognizer,
+            count: AtomicU64::new(0),
+            empty: AtomicU64::new(0),
+            samples: AtomicU64::new(0),
+        }
+    }
+
+    fn decodes(&self) -> DecodeTally {
+        DecodeTally {
+            count: self.count.load(Ordering::Relaxed),
+            empty: self.empty.load(Ordering::Relaxed),
+            audio: canonical_duration(self.samples.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+impl<T: Recognizer> Recognizer for Counted<T> {
+    fn validate_language(
+        &self,
+        language: &Language,
+        cancel: &CancelToken,
+    ) -> Result<(), TranscriptionError> {
+        self.recognizer.validate_language(language, cancel)
+    }
+
+    fn recognize_with(
+        &self,
+        samples: &[f32],
+        language: &Language,
+        cancel: &CancelToken,
+    ) -> Result<Hypothesis, TranscriptionError> {
+        let hypothesis = self.recognizer.recognize_with(samples, language, cancel)?;
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.samples
+            .fetch_add(samples.len() as u64, Ordering::Relaxed);
+        if hypothesis.as_str().trim().is_empty() {
+            self.empty.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(hypothesis)
+    }
+
+    fn open_stream(
+        &self,
+        language: &Language,
+        cancel: &CancelToken,
+    ) -> Result<Option<Box<dyn ChunkStream>>, TranscriptionError> {
+        self.recognizer.open_stream(language, cancel)
+    }
+
+    fn open_operation(
+        &self,
+        language: &Language,
+        incremental: bool,
+        cancel: &CancelToken,
+    ) -> Result<Option<OperationSource>, TranscriptionError> {
+        self.recognizer
+            .open_operation(language, incremental, cancel)
+    }
 }
 
 /// Whether a press ran to its end. Hearing no speech is one end: its
@@ -208,6 +299,49 @@ pub enum DictateError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Loud;
+
+    impl Recognizer for Loud {
+        fn validate_language(
+            &self,
+            _language: &Language,
+            _cancel: &CancelToken,
+        ) -> Result<(), TranscriptionError> {
+            Ok(())
+        }
+
+        fn recognize_with(
+            &self,
+            samples: &[f32],
+            _language: &Language,
+            _cancel: &CancelToken,
+        ) -> Result<Hypothesis, TranscriptionError> {
+            let loud = samples.iter().any(|&sample| sample != 0.0);
+            Ok(Hypothesis::new(if loud { "word" } else { "" }))
+        }
+    }
+
+    #[test]
+    fn a_decode_that_names_no_word_counts_as_empty() {
+        let counted = Counted::new(Loud);
+        let cancel = CancelToken::never();
+
+        for window in [vec![0.5; 16_000], vec![0.0; 8_000], vec![0.0; 8_000]] {
+            counted
+                .recognize_with(&window, &Language::Automatic, &cancel)
+                .unwrap();
+        }
+
+        assert_eq!(
+            counted.decodes(),
+            DecodeTally {
+                count: 3,
+                empty: 2,
+                audio: Duration::from_secs(2),
+            }
+        );
+    }
 
     #[test]
     fn a_press_that_heard_no_speech_ran_to_its_end() {

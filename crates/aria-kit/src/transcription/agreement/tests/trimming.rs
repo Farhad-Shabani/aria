@@ -44,7 +44,7 @@ fn replay(
     let audio = spoken_audio(spoken, seconds);
     let (mut recording, pace) = paced(strides_of(cadence, &audio));
     run(
-        AgreementState::new(cadence),
+        AgreementState::new(cadence, WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         decode,
@@ -114,7 +114,7 @@ fn a_pause_no_stride_ends_in_is_cut_and_keeps_the_words_heard_past_it() {
     let (mut recording, pace) = paced(strides_of(cadence, &audio));
     let mut delivered = Vec::new();
     let run = run(
-        AgreementState::new(cadence),
+        AgreementState::new(cadence, WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| whole_hypothesis(&SPOKEN, window),
@@ -170,6 +170,73 @@ fn a_buffer_after_a_cut_hears_its_lookback_and_reads_the_boundary() {
     // Only a decode that heard "one" too writes "two" that way.
     assert_eq!(run.segments, ["one.", "two"]);
     assert_eq!(run.ended_before, [None, Some(false)]);
+}
+
+#[test]
+fn a_stream_that_opens_on_a_lead_in_opens_its_lookback_after_the_last_pause() {
+    // "two" outlasts a lookback's least length, so a lookback that short
+    // would open inside the word.
+    const SPOKEN: [Spoken; 3] = [
+        ("one", 8_000, 0.2, 0.6),
+        ("two", 7_000, 1.0, 5.0),
+        ("three", 6_000, 5.8, 6.2),
+    ];
+    let cadence = Cadence::from_millis(500, 20_000);
+    let audio = spoken_audio(&SPOKEN, 7.5);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::OnLeadIn),
+        &mut recording,
+        Some(&pace),
+        |window| whole_hypothesis(&SPOKEN, window),
+        |_| {},
+    );
+
+    // The decode at 6.0 s cuts in the pause after "two". The next two
+    // decodes open on the lead-in to "two", which begins in frame 31 after
+    // the pause that follows "one".
+    let lead_in = 31 * TRIM_FRAME_SAMPLES - LEAD_IN_SAMPLES as usize;
+    assert_eq!(run.windows[12..14], [104_000 - lead_in, 112_000 - lead_in]);
+    assert_eq!(run.segments, ["one", "two", "three"]);
+}
+
+#[test]
+fn a_buffer_decodes_alone_once_its_engine_times_no_words() {
+    const SPOKEN: [Spoken; 1] = [("one", 8_000, 0.2, 0.6)];
+    let audio = spoken_audio(&SPOKEN, 3.0);
+    let (mut recording, pace) = paced(strides(&audio));
+    let mut decodes = 0;
+    let mut cut = None;
+    let run = run(
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        // The engine stops timing its words well past the cut.
+        |window| {
+            decodes += 1;
+            if decodes < 20 {
+                whole_hypothesis(&SPOKEN, window)
+            } else {
+                Hypothesis::new("one")
+            }
+        },
+        |state| {
+            if state.buffer.lookback.is_some() {
+                cut = Some(state.buffer.start() as usize);
+            }
+        },
+    );
+
+    // The first untimed decode still opened on the lookback. No later one
+    // does.
+    let cut = cut.expect("the pause is cut, and its lookback stands");
+    assert_eq!(run.windows[19], 20 * STRIDE);
+    assert_eq!(
+        run.windows[20..],
+        (21..=30)
+            .map(|heard| heard * STRIDE - cut)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -236,7 +303,7 @@ fn a_second_cap_lookback_keeps_its_waiting_word() {
     let (mut recording, pace) = paced(strides(&audio));
     let mut cut = None;
     let run = run(
-        AgreementState::new(cadence(1_000)),
+        AgreementState::new(cadence(1_000), WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| {
@@ -250,8 +317,8 @@ fn a_second_cap_lookback_keeps_its_waiting_word() {
             Hypothesis::with_words(words.join(" "), timings)
         },
         |state| {
-            if state.buffer_start > 0 && cut.is_none() {
-                cut = Some((state.buffer_start, state.pause_level));
+            if state.buffer.start() > 0 && cut.is_none() {
+                cut = Some((state.buffer.start(), state.buffer.pause_level));
             }
         },
     );
@@ -467,7 +534,7 @@ fn speech_the_model_skipped_after_a_cut_holds_the_words_after_it() {
     let mut heard_to = 0;
     let mut cut_at = None;
     let run = run(
-        AgreementState::new(cadence),
+        AgreementState::new(cadence, WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| {
@@ -482,7 +549,7 @@ fn speech_the_model_skipped_after_a_cut_holds_the_words_after_it() {
             Hypothesis::with_words(words.join(" "), timings)
         },
         |state| {
-            if state.buffer_start > 0 {
+            if state.buffer.start() > 0 {
                 cut_at.get_or_insert(state.decoded_end);
             }
         },
@@ -501,7 +568,7 @@ fn a_word_waiting_from_before_the_buffer_keeps_its_audio() {
     let mut batches = strides(&spoken_audio(&SPOKEN, 2.1));
     batches.push(Vec::new());
     let (mut recording, pace) = paced(batches);
-    let mut state = AgreementState::new(cadence(20_000));
+    let mut state = AgreementState::new(cadence(20_000), WindowOpening::Anywhere);
     let mut heard_two = false;
     let mut untimed = false;
     let mut released_to = 0;
@@ -671,7 +738,7 @@ fn a_pause_is_cut_when_the_delivered_words_timing_runs_into_the_next_words() {
     let (mut recording, pace) = paced(strides_of(cadence, &audio));
     let mut cuts = Vec::new();
     let run = run(
-        AgreementState::new(cadence),
+        AgreementState::new(cadence, WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| {
@@ -688,8 +755,8 @@ fn a_pause_is_cut_when_the_delivered_words_timing_runs_into_the_next_words() {
             Hypothesis::with_words(words.join(" "), timings)
         },
         |state| {
-            if cuts.last() != Some(&state.buffer_start) {
-                cuts.push(state.buffer_start);
+            if cuts.last() != Some(&state.buffer.start()) {
+                cuts.push(state.buffer.start());
             }
         },
     );
@@ -712,7 +779,7 @@ fn a_pause_is_found_once_a_later_decode_times_the_delivered_word_where_it_sounds
     let (mut recording, pace) = paced(strides_of(cadence, &audio));
     let mut cuts = Vec::new();
     let run = run(
-        AgreementState::new(cadence),
+        AgreementState::new(cadence, WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| {
@@ -737,8 +804,8 @@ fn a_pause_is_found_once_a_later_decode_times_the_delivered_word_where_it_sounds
             }
         },
         |state| {
-            if cuts.last() != Some(&state.buffer_start) {
-                cuts.push(state.buffer_start);
+            if cuts.last() != Some(&state.buffer.start()) {
+                cuts.push(state.buffer.start());
             }
         },
     );
@@ -759,7 +826,7 @@ fn pauses_cut(spoken: &[Spoken], late: Option<usize>) -> (Vec<usize>, String) {
     let mut step = 0;
     let mut gaps = Vec::new();
     let run = run(
-        AgreementState::new(cadence),
+        AgreementState::new(cadence, WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| {
@@ -772,9 +839,9 @@ fn pauses_cut(spoken: &[Spoken], late: Option<usize>) -> (Vec<usize>, String) {
         |state| {
             let gap = spoken
                 .iter()
-                .take_while(|word| sample_at(word.3) as u64 <= state.buffer_start)
+                .take_while(|word| sample_at(word.3) as u64 <= state.buffer.start())
                 .count();
-            if state.buffer_start > 0 && gaps.last() != Some(&gap) {
+            if state.buffer.start() > 0 && gaps.last() != Some(&gap) {
                 gaps.push(gap);
             }
         },
@@ -856,7 +923,7 @@ fn transcript_after_a_pause(pause: i16, after: Vec<Vec<i16>>, max_ms: usize) -> 
     batches.extend(after);
     let (mut recording, pace) = paced(batches);
     let run = run(
-        AgreementState::new(cadence(max_ms)),
+        AgreementState::new(cadence(max_ms), WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| {
@@ -873,7 +940,7 @@ fn transcript_after_a_pause(pause: i16, after: Vec<Vec<i16>>, max_ms: usize) -> 
 fn transcript_by_peak(batches: Vec<Vec<i16>>, word: impl Fn(f32) -> &'static str) -> String {
     let (mut recording, pace) = paced(batches);
     let run = run(
-        AgreementState::new(cadence(20_000)),
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| {
@@ -885,6 +952,78 @@ fn transcript_by_peak(batches: Vec<Vec<i16>>, word: impl Fn(f32) -> &'static str
         |_| {},
     );
     run.transcript().to_owned()
+}
+
+/// Each decode's window over speech, a pause whose last `breath` strides
+/// are faint sound, then speech again.
+fn windows_across_a_long_pause(
+    opening: WindowOpening,
+    horizon: Horizon,
+    breath: usize,
+) -> Vec<usize> {
+    let mut batches = vec![loud_batch(); 3];
+    batches.extend(vec![quiet_batch(); 20 - breath]);
+    batches.extend(vec![faint_batch(); breath]);
+    batches.extend(vec![loud_batch(); 3]);
+    let (mut recording, pace) = paced(batches);
+    let run = run_within(
+        horizon,
+        AgreementState::new(cadence(20_000), opening),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let loud = window.iter().any(|sample| sample.abs() > 0.01);
+            Hypothesis::new(if loud { "one" } else { "" })
+        },
+        |_| {},
+    );
+    run.windows
+}
+
+fn windows_on_the_lead_in() -> [usize; 3] {
+    // The speech begins in the frame that holds its first sample.
+    let speech = 23 * STRIDE / TRIM_FRAME_SAMPLES * TRIM_FRAME_SAMPLES;
+    let lead_in = speech - LEAD_IN_SAMPLES as usize;
+    [
+        24 * STRIDE - lead_in,
+        25 * STRIDE - lead_in,
+        26 * STRIDE - lead_in,
+    ]
+}
+
+#[test]
+fn a_bounded_stream_that_opens_on_a_lead_in_decodes_a_buffer_from_just_before_its_speech() {
+    let windows = windows_across_a_long_pause(WindowOpening::OnLeadIn, BOUNDED, 0);
+
+    assert_eq!(windows[23..], windows_on_the_lead_in());
+}
+
+#[test]
+fn a_breath_in_the_pause_is_not_the_speech_a_buffer_opens_before() {
+    let windows = windows_across_a_long_pause(WindowOpening::OnLeadIn, BOUNDED, 5);
+
+    assert_eq!(windows[23..], windows_on_the_lead_in());
+}
+
+#[test]
+fn an_unbounded_stream_decodes_a_buffer_from_its_cut_whatever_the_engine_asks() {
+    let anywhere = windows_across_a_long_pause(WindowOpening::Anywhere, BOUNDED, 0);
+
+    for opening in [WindowOpening::Anywhere, WindowOpening::OnLeadIn] {
+        let windows = windows_across_a_long_pause(opening, Horizon::Unbounded, 0);
+        assert_eq!(windows, anywhere, "{opening:?}");
+    }
+}
+
+#[test]
+fn a_stream_that_opens_anywhere_decodes_a_buffer_from_inside_its_pause() {
+    let windows = windows_across_a_long_pause(WindowOpening::Anywhere, BOUNDED, 0);
+
+    // The pause was cut when it was found, more than a second before the
+    // speech.
+    let opens = 24 * STRIDE - windows[23];
+    let second = CANONICAL_SAMPLE_RATE as usize;
+    assert!(opens + second < 23 * STRIDE, "{opens}");
 }
 
 #[test]
@@ -1059,7 +1198,7 @@ fn soft_speech_the_model_hears_late_survives_the_pause() {
         end: 1.4,
     };
     let run = run(
-        AgreementState::new(cadence(20_000)),
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| {
@@ -1087,7 +1226,7 @@ fn a_word_heard_after_soft_background_goes_out_at_once() {
     let (mut recording, pace) = paced(strides(&audio));
     let mut b_delivered_at = None;
     run(
-        AgreementState::new(cadence(20_000)),
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| whole_hypothesis(&SPOKEN, window),
@@ -1122,7 +1261,7 @@ fn a_cap_cut_keeps_a_missed_word_before_skipped_speech() {
     // lookback and are longer.
     let cap = sample_at(2.0);
     let run = run(
-        AgreementState::new(cadence(2_000)),
+        AgreementState::new(cadence(2_000), WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| {
@@ -1149,7 +1288,7 @@ fn a_cap_cut_keeps_words_heard_after_skipped_speech_at_its_opening() {
     audio[sample_at(0.6)..sample_at(1.6)].fill(3_000);
     let (mut recording, pace) = paced(strides(&audio));
     let run = run(
-        AgreementState::new(cadence(4_000)),
+        AgreementState::new(cadence(4_000), WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| whole_hypothesis(&SPOKEN, window),
