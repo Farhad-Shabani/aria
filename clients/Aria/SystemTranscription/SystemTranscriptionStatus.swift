@@ -6,6 +6,7 @@ import Foundation
 final class SystemTranscriptionStatus: ObservableObject {
     static let stopSymbol = "stop.fill"
     static let savingNote = "Saving to transcript file"
+    static let unlabeledNote = "Speakers aren’t labeled"
     static let startFailure = "Aria couldn’t start transcribing your Mac’s audio. Try again."
     static let stopFailure = "Aria couldn’t stop transcribing. Try again."
 
@@ -24,9 +25,12 @@ final class SystemTranscriptionStatus: ObservableObject {
     @Published private(set) var startedAt: Date?
     /// The file the session writes, or the last one wrote.
     @Published private(set) var transcriptFile: URL?
+    /// The running or last session started without the speaker model, so its
+    /// transcript labels no speakers.
+    @Published private(set) var isUnlabeled = false
 
     typealias ReadStatus = @Sendable () async throws -> SystemTranscriptionSnapshot
-    typealias StartSession = @Sendable () async throws -> Void
+    typealias StartSession = @Sendable () async throws -> SystemTranscriptionStarted
     typealias StopSession = @Sendable () async throws -> Void
 
     private let readStatus: ReadStatus
@@ -94,6 +98,7 @@ final class SystemTranscriptionStatus: ObservableObject {
             isRunning = true
             startedAt = now
             transcriptFile = SystemTranscriptionClient.transcriptFile(atPath: event.transcriptPath)
+            isUnlabeled = event.speakerModelMissing
         case .segmentTranscribed, .speakerMerged:
             isRunning = true
             if startedAt == nil {
@@ -127,8 +132,12 @@ final class SystemTranscriptionStatus: ObservableObject {
         guard let snapshot = try? await readStatus(), stagesSeen == stagesAtRead else { return }
         isRunning = snapshot.isRunning
         areLevelsStale = !snapshot.isRunning
-        // A daemon that restarted knows no file, yet the last one is still on disk.
-        if let file = snapshot.transcriptFile { transcriptFile = file }
+        // A daemon that restarted knows no session, yet the last one's file and
+        // notice still stand.
+        if let file = snapshot.transcriptFile {
+            transcriptFile = file
+            isUnlabeled = snapshot.isUnlabeled
+        }
     }
 
     /// Answers once the daemon accepted the session. Capture can still fail
@@ -139,8 +148,9 @@ final class SystemTranscriptionStatus: ObservableObject {
         defer { isStarting = false }
         didFailToStart = false
         do {
-            try await startSession()
+            let started = try await startSession()
             isRunning = true
+            isUnlabeled = started.isUnlabeled
         } catch {
             didFailToStart = true
         }

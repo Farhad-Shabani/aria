@@ -4,13 +4,23 @@ import SwiftUI
 struct PaletteLivePage: View {
     @ObservedObject var controller: PaletteController
     @ObservedObject var systemTranscription: SystemTranscriptionStatus
+    @ObservedObject var setup: SetupStatus
     @ObservedObject var history: HistoryState
 
     var body: some View {
         PaletteBars {
             header
         } content: {
-            SystemTranscriptView(transcript: systemTranscription.transcript, isRunning: systemTranscription.isRunning)
+            VStack(spacing: 0) {
+                if systemTranscription.isUnlabeled {
+                    UnlabeledSpeakersNote(
+                        fix: UnlabeledSpeakersNote.Fix(setup.speakerModel),
+                        showSettings: { controller.showSettings(.recognition) },
+                        openSettingsFile: controller.openSettingsFile)
+                }
+                SystemTranscriptView(
+                    transcript: systemTranscription.transcript, isRunning: systemTranscription.isRunning)
+            }
         } bottom: {
             PaletteFooter {
                 if systemTranscription.didFailToStop {
@@ -64,5 +74,50 @@ private struct TranscriptFileNote: View {
             .help(Self.showInFinder)
             .accessibilityHint(Self.showInFinder)
         }
+    }
+}
+
+struct UnlabeledSpeakersNote: View {
+    enum Fix: Equatable {
+        case download
+        /// A session checks for the model once, as it starts.
+        case nextTranscription
+        case settingsFile
+
+        init(_ speakerModel: SpeakerModelState) {
+            switch speakerModel {
+            // Settings shows what the inspection finds.
+            case .absent, .unknown: self = .download
+            case .onDisk: self = .nextTranscription
+            case .external: self = .settingsFile
+            }
+        }
+    }
+
+    let fix: Fix
+    let showSettings: () -> Void
+    let openSettingsFile: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label(SystemTranscriptionStatus.unlabeledNote, systemImage: "person.2.slash")
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            switch fix {
+            case .download:
+                Button("Download Speaker Recognition…", action: showSettings)
+                    .buttonStyle(.link)
+            case .nextTranscription:
+                Text("Your next transcription labels speakers.")
+                    .foregroundStyle(.secondary)
+            case .settingsFile:
+                Button("Open Settings File", action: openSettingsFile)
+                    .buttonStyle(.link)
+                    .help("The settings file names a speaker recognition model that isn’t there.")
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, PageLayout.textInset)
+        .padding(.top, PageLayout.verticalInset)
     }
 }

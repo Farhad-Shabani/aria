@@ -40,7 +40,7 @@ extension SpeakerFailure {
                 "The sentences didn’t sound like one voice. Try again somewhere quiet."
             case .refused(.speakerNoSpeech): "Aria didn’t hear anything. Try again."
             case .refused(.speakerModelMissing):
-                "The speaker verification model isn’t downloaded. Open Aria Setup to download it."
+                "Speaker recognition isn’t installed. Download it in Settings > Recognition, or fix its path in the settings file."
             case .refused(.busy): "The microphone is in use. Try again when dictation ends."
             default: fallback
             }

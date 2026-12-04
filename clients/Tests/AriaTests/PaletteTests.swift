@@ -1367,4 +1367,11 @@ final class PaletteTests: XCTestCase {
         XCTAssertFalse(model.escape())
         XCTAssertEqual(model.page, .commands, "an entry opened from the list goes back to it")
     }
+
+    func testAnUnlabeledSessionPointsAtWhatAddsLabels() {
+        XCTAssertEqual(UnlabeledSpeakersNote.Fix(.absent(bytes: 26_530_309)), .download, "even while it runs")
+        XCTAssertEqual(UnlabeledSpeakersNote.Fix(.onDisk), .nextTranscription, "downloaded during the session")
+        XCTAssertEqual(UnlabeledSpeakersNote.Fix(.external), .settingsFile)
+        XCTAssertEqual(UnlabeledSpeakersNote.Fix(.unknown), .download, "promises nothing it hasn't checked")
+    }
 }

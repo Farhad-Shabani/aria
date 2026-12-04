@@ -4,10 +4,9 @@ import SwiftUI
 
 struct FinishSetupSettings: View {
     let items: [SetupItem]
-    let setup: SetupStatus
     let download: ModelDownload
+    let downloaded: @MainActor () async -> Void
     let health: SettingsHealth
-    let poller: StatusPoller
     let open: (SettingsPane) -> Void
 
     var body: some View {
@@ -22,10 +21,8 @@ struct FinishSetupSettings: View {
                     case .server:
                         row(item) { Button("Show Recognition") { open(.recognition) } }
                     case .speechModel(let id):
-                        SpeechModelRow(id: id, download: download) {
-                            await setup.refresh()
-                            await poller.ensureRunning()
-                        }
+                        ModelDownloadRow(
+                            id: id, title: item.title, detail: item.detail, download: download, downloaded: downloaded)
                     case .ariaKey(let state):
                         row(item) { Button("Open System Settings") { SetupClient.openPrivacySettings(for: state) } }
                     case .ariaKeyRemapped:
@@ -42,58 +39,6 @@ struct FinishSetupSettings: View {
         } label: {
             Text(item.title)
             Text(markdown: item.detail)
-        }
-    }
-}
-
-/// The speech model downloads in place, so its row shows the download.
-private struct SpeechModelRow: View {
-    let id: String
-    @ObservedObject var download: ModelDownload
-    @EnvironmentObject private var runner: SetupRunner
-    let downloaded: @MainActor () async -> Void
-
-    private var item: SetupItem { .speechModel(id: id) }
-    private var state: ModelDownload.State { download.state(of: id) }
-
-    var body: some View {
-        LabeledContent {
-            button
-        } label: {
-            Text(item.title)
-            status
-        }
-        .onChange(of: state) { _, state in
-            guard case .failed(let message) = state else { return }
-            NSAccessibility.announce(message)
-        }
-    }
-
-    @ViewBuilder
-    private var status: some View {
-        switch state {
-        case .idle: Text(item.detail)
-        case .downloading(let transfer):
-            ProgressView(value: transfer?.fraction)
-                .accessibilityLabel("Downloading speech model")
-            Text("Downloading…")
-        case .finishing:
-            ProgressView()
-                .accessibilityLabel("Finishing setup")
-            Text("Finishing…")
-        case .failed(let message): Text(message)
-        }
-    }
-
-    @ViewBuilder
-    private var button: some View {
-        switch state {
-        case .downloading, .finishing:
-            Button("Cancel") { download.cancel() }
-                .disabled(state == .finishing)
-        case .idle, .failed:
-            Button("Download") { download.start(id, then: downloaded) }
-                .disabled(runner.isRunning)
         }
     }
 }

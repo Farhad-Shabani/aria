@@ -12,17 +12,26 @@ enum SetupClientError: Error, Equatable {
     case cancelled
     /// Another setup run holds the lock, here or in Terminal.
     case busy
+    /// Mac Audio is transcribing, and setup would end it.
+    case transcribing
     case failed(String)
     case invalidOutput(SetupFrames.FrameError)
 
     static let busyMessage = "Aria is finishing another change. Try again when it’s done."
+    static let transcribingMessage =
+        "Aria can’t finish this while transcribing your Mac’s audio. Try again when it stops."
 
     /// The code `aria` exits with while another setup run holds the lock.
     static let busyStatus: Int32 = 75
+    /// The code `aria setup` exits with while Mac Audio runs.
+    static let transcribingStatus: Int32 = 79
 
-    /// What a failed run tells the person: why it's busy, else `fallback`.
     static func message(for error: any Error, otherwise fallback: String) -> String {
-        error as? SetupClientError == .busy ? busyMessage : fallback
+        switch error as? SetupClientError {
+        case .busy: busyMessage
+        case .transcribing: transcribingMessage
+        default: fallback
+        }
     }
 }
 
@@ -90,6 +99,21 @@ enum SetupClient {
     ) async throws -> Aria_Setup_V1_SetSttRunsOnSummary {
         try await run("set-stt-runs-on", request, onEvent: onEvent) { bytes in
             switch try Aria_Setup_V1_SetSttRunsOnResponse(serializedBytes: bytes).body {
+            case .event(let event): .event(event)
+            case .summary(let summary): .summary(summary)
+            case nil: nil
+            }
+        }
+    }
+
+    /// Fetches one model and changes nothing else. Cancelling interrupts the
+    /// run as it interrupts `apply`.
+    static func downloadModel(
+        _ request: Aria_Setup_V1_DownloadModelRequest,
+        onEvent: @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
+    ) async throws -> Aria_Setup_V1_DownloadModelSummary {
+        try await run("download-model", request, onEvent: onEvent) { bytes in
+            switch try Aria_Setup_V1_DownloadModelResponse(serializedBytes: bytes).body {
             case .event(let event): .event(event)
             case .summary(let summary): .summary(summary)
             case nil: nil
@@ -200,12 +224,12 @@ enum SetupClient {
     /// the service needs. It stops first and returns if apply fails.
     @MainActor static func handingOffDaemon<Result>(
         _ inspection: Aria_Setup_V1_Inspection,
-        stop: () async -> Void,
+        stop: () async throws -> Void,
         start: () async -> Void,
         apply: () async throws -> Result
     ) async throws -> Result {
         let stopsDaemon = inspection.service.job == .absent
-        if stopsDaemon { await stop() }
+        if stopsDaemon { try await stop() }
         do {
             return try await apply()
         } catch {
@@ -214,7 +238,13 @@ enum SetupClient {
         }
     }
 
-    static func stopDaemonBeforeApply() async {
+    /// Stopping would end a Mac Audio session in that daemon, which setup's
+    /// own check can't see once the daemon is gone. A daemon that can't
+    /// answer counts as idle.
+    static func stopDaemonBeforeApply() async throws {
+        if (try? await SystemTranscriptionClient.status())?.isRunning == true {
+            throw SetupClientError.transcribing
+        }
         do {
             try await DaemonProcess().stop()
         } catch {
@@ -236,6 +266,7 @@ enum SetupClient {
 
     private static func failure(status: Int32, stderr: Data) -> SetupClientError {
         if status == SetupClientError.busyStatus { return .busy }
+        if status == SetupClientError.transcribingStatus { return .transcribing }
         let message = String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return .failed(message.isEmpty ? "aria setup exited with \(status)" : message)
     }
@@ -246,7 +277,7 @@ extension SetupState.Effects {
         .init(
             inspect: { try await SetupClient.inspect() },
             apply: { request, onEvent in try await SetupClient.apply(request, onEvent: onEvent) },
-            stopDaemon: { await SetupClient.stopDaemonBeforeApply() },
+            stopDaemon: { try await SetupClient.stopDaemonBeforeApply() },
             startDaemon: { await SetupClient.startDaemonAfterFailedApply() },
             ariaKeyState: { await HotkeyClient.state() },
             openPrivacySettings: { SetupClient.openPrivacySettings(for: $0) },

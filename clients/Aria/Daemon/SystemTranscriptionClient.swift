@@ -6,13 +6,20 @@ struct SystemTranscriptionSnapshot: Sendable, Equatable {
     let isRunning: Bool
     /// The running session's file, or the last one's. `nil` before any session.
     let transcriptFile: URL?
+    let isUnlabeled: Bool
+}
+
+struct SystemTranscriptionStarted: Sendable, Equatable {
+    let isUnlabeled: Bool
 }
 
 enum SystemTranscriptionClient {
-    static func start() async throws {
+    static func start() async throws -> SystemTranscriptionStarted {
         try await DaemonTransport.call { client, options in
-            _ = try await Aria_Daemon_V1_SystemTranscriptionService.Client(wrapping: client)
-                .start(request: ClientRequest(message: .init()), options: options) { try $0.message }
+            try await Aria_Daemon_V1_SystemTranscriptionService.Client(wrapping: client)
+                .start(request: ClientRequest(message: .init()), options: options) { response in
+                    SystemTranscriptionStarted(isUnlabeled: try response.message.speakerModelMissing)
+                }
         }
     }
 
@@ -30,7 +37,8 @@ enum SystemTranscriptionClient {
                 .getStatus(request: ClientRequest(message: .init()), options: options) { response in
                     let message = try response.message
                     return SystemTranscriptionSnapshot(
-                        isRunning: message.running, transcriptFile: transcriptFile(atPath: message.transcriptPath))
+                        isRunning: message.running, transcriptFile: transcriptFile(atPath: message.transcriptPath),
+                        isUnlabeled: message.speakerModelMissing)
                 }
         }
     }

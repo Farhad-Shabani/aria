@@ -6,92 +6,67 @@ import XCTest
 final class ModelDownloadTests: XCTestCase {
     @MainActor
     private final class Spy {
-        var request: Aria_Setup_V1_ApplyRequest?
-        var stops = 0
-        var starts = 0
+        var request: Aria_Setup_V1_DownloadModelRequest?
         var downloaded = 0
     }
 
-    /// A Mac whose app runs its own daemon, so a download hands it off.
-    private static func appRunMac() -> Aria_Setup_V1_Inspection {
-        var inspection = SetupStateTests.freshMac()
-        inspection.service.job = .absent
-        return inspection
-    }
-
     private func download(
-        spy: Spy,
-        inspection: Aria_Setup_V1_Inspection = appRunMac(),
-        apply:
-            @escaping (Aria_Setup_V1_ApplyRequest, @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void)
-            async throws -> Aria_Setup_V1_Summary
+        _ fetch:
+            @escaping (
+                Aria_Setup_V1_DownloadModelRequest, @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
+            )
+            async throws -> Aria_Setup_V1_DownloadModelSummary
     ) -> ModelDownload {
-        ModelDownload(
-            effects: .init(
-                inspect: { inspection },
-                apply: apply,
-                stopDaemon: { spy.stops += 1 },
-                startDaemon: { spy.starts += 1 }
-            ), runner: SetupRunner())
+        ModelDownload(effects: .init(download: fetch), runner: SetupRunner())
     }
 
     private func eventually(_ condition: () -> Bool) async {
         for _ in 0..<1000 where !condition() { await Task.yield() }
     }
 
-    func testADownloadSendsTheChoicesReadWhenItStartsAndReportsItsProgress() async {
+    func testADownloadAsksForItsModelAndReportsItsProgress() async {
         let gate = Gate()
         let spy = Spy()
-        let inspection = Self.appRunMac()
-        let download = download(spy: spy, inspection: inspection) { request, onEvent in
+        let download = download { request, onEvent in
             await MainActor.run { spy.request = request }
             onEvent(.download(received: 50, of: 100))
             await gate.wait()
-            onEvent(.started(.service))
-            await gate.wait()
-            return Aria_Setup_V1_Summary()
+            return Aria_Setup_V1_DownloadModelSummary()
         }
 
-        download.start("parakeet") { spy.downloaded += 1 }
+        download.start("speaker") { spy.downloaded += 1 }
         await gate.reached()
         let halfway = ModelDownload.State.downloading(.init(received: 50, total: 100))
         await eventually { download.state == halfway }
+
         XCTAssertEqual(download.state, halfway)
-        XCTAssertEqual(spy.request?.downloads, ["parakeet"])
-        XCTAssertEqual(spy.request?.selections, inspection.defaults)
-
-        gate.open()
-        await gate.reached()
-        await eventually { download.state == .finishing }
-        XCTAssertEqual(download.state, .finishing)
-
+        XCTAssertEqual(spy.request?.modelID, "speaker")
         gate.open()
         await eventually { spy.downloaded == 1 }
         XCTAssertEqual(download.state, .idle)
-        XCTAssertEqual([spy.stops, spy.starts], [1, 0], "the service apply installed runs Aria")
     }
 
-    func testACanceledDownloadGoesBackToItsButtonAndRestartsAria() async {
+    func testACanceledDownloadGoesBackToItsButton() async {
         let gate = Gate()
         let spy = Spy()
-        let download = download(spy: spy) { _, _ in
+        let download = download { _, _ in
             await gate.wait()
             if Task.isCancelled { throw SetupClientError.cancelled }
-            return Aria_Setup_V1_Summary()
+            return Aria_Setup_V1_DownloadModelSummary()
         }
 
         download.start("parakeet") { spy.downloaded += 1 }
         await gate.reached()
         download.cancel()
         gate.open()
-        await eventually { spy.starts == 1 }
+        await eventually { !download.isRunning }
 
         XCTAssertEqual(download.state, .idle)
-        XCTAssertEqual([spy.stops, spy.starts, spy.downloaded], [1, 1, 0])
+        XCTAssertEqual(spy.downloaded, 0)
     }
 
     func testOnlyTheDownloadingModelsRowShowsTheRun() {
-        let download = download(spy: Spy()) { _, _ in Aria_Setup_V1_Summary() }
+        let download = download { _, _ in Aria_Setup_V1_DownloadModelSummary() }
 
         download.start("parakeet") {}
 
@@ -99,29 +74,29 @@ final class ModelDownloadTests: XCTestCase {
         XCTAssertEqual(download.state(of: "segmentation"), .idle)
     }
 
-    func testTheRunStaysBusyUntilItsFollowUpFinishes() async {
+    func testTheRunFinishesUntilItsFollowUpDoes() async {
         let spy = Spy()
-        var busyDuringFollowUp: Bool?
-        let download = download(spy: spy) { _, _ in Aria_Setup_V1_Summary() }
+        var stateDuringFollowUp: ModelDownload.State?
+        let download = download { _, _ in Aria_Setup_V1_DownloadModelSummary() }
 
         download.start("parakeet") {
-            busyDuringFollowUp = download.isRunning
+            stateDuringFollowUp = download.state
             spy.downloaded += 1
         }
         await eventually { spy.downloaded == 1 }
 
-        XCTAssertEqual(busyDuringFollowUp, true)
+        XCTAssertEqual(stateDuringFollowUp, .finishing)
         XCTAssertEqual(download.state, .idle)
     }
 
-    func testAFailedDownloadSaysSoAndRestartsAria() async {
+    func testAFailedDownloadSaysSo() async {
         let spy = Spy()
-        let download = download(spy: spy) { _, _ in throw SetupClientError.failed("disk full") }
+        let download = download { _, _ in throw SetupClientError.failed("disk full") }
 
         download.start("parakeet") { spy.downloaded += 1 }
-        await eventually { download.state == .failed(ModelDownload.failure) }
+        await eventually { download.state == .failed(ModelDownload.failure("parakeet")) }
 
-        XCTAssertEqual(download.state, .failed(ModelDownload.failure))
-        XCTAssertEqual([spy.stops, spy.starts, spy.downloaded], [1, 1, 0])
+        XCTAssertEqual(download.state, .failed(ModelDownload.failure("parakeet")))
+        XCTAssertEqual(spy.downloaded, 0)
     }
 }

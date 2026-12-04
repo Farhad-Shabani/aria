@@ -14,7 +14,7 @@ final class SetupState: ObservableObject {
                 -> Aria_Setup_V1_Summary
         /// Requests a stop before the service takes the socket; waits only
         /// for a bounded time.
-        var stopDaemon: () async -> Void
+        var stopDaemon: () async throws -> Void
         var startDaemon: () async -> Void
         var ariaKeyState: () async -> AriaKeyState
         var openPrivacySettings: (AriaKeyState) -> Void

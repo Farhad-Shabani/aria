@@ -5,6 +5,8 @@ struct RecognitionSettings: View {
     @ObservedObject var voices: VoiceProfiles
     let serverStt: ServerStt
     let setup: SetupStatus
+    let download: ModelDownload
+    let downloaded: @MainActor () async -> Void
 
     var body: some View {
         SettingsForm(settings: settings) { editor in
@@ -12,7 +14,9 @@ struct RecognitionSettings: View {
                 language(editor)
                     .settingsRow(.language)
             }
-            VoiceSection(voices: voices, setup: setup, editor: editor)
+            VoiceSection(
+                voices: voices, setup: setup, download: download,
+                editor: editor, downloaded: downloaded)
             Section("Vocabulary") {
                 Toggle(
                     SettingsRow.useProjectVocabulary.title,

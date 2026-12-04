@@ -18,9 +18,14 @@ struct SystemTranscriptionStatusRow: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Transcribing your Mac’s audio")
-                        Text(SystemTranscriptionStatus.savingNote)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Group {
+                            Text(SystemTranscriptionStatus.savingNote)
+                            if status.isUnlabeled {
+                                Text(SystemTranscriptionStatus.unlabeledNote)
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
                     stopControl.frame(width: Self.stopSide, height: Self.stopSide)

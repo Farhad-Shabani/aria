@@ -55,19 +55,28 @@ final class SetupStatusTests: XCTestCase {
         XCTAssertEqual(status.sttRunsOn, .server)
     }
 
-    func testTheSpeakerModelCountsWhenCompleteOrExternal() {
+    func testTheSpeakerModelIsDownloadableOnlyWhenSetupWouldFetchIt() {
         func inspection(_ change: (inout Aria_Setup_V1_Model) -> Void) -> Aria_Setup_V1_Inspection {
             var inspection = SetupStateTests.freshMac()
             inspection.models = inspection.models.map { model in
                 var model = model
-                if model.id == SetupStatus.speakerModel { change(&model) }
+                if model.id == SetupStatus.speakerModelID { change(&model) }
                 return model
             }
             return inspection
         }
+        let state = { (files: Aria_Setup_V1_ModelFiles) in
+            SpeakerModelState(
+                inspection {
+                    $0.files = files
+                    $0.sizeBytes = 26_530_309
+                })
+        }
 
-        XCTAssertFalse(SetupStatus.hasSpeakerModelOnDisk(in: inspection { $0.files = .partial }))
-        XCTAssertTrue(SetupStatus.hasSpeakerModelOnDisk(in: inspection { $0.files = .complete }))
-        XCTAssertTrue(SetupStatus.hasSpeakerModelOnDisk(in: inspection { $0.files = .external }))
+        XCTAssertEqual(state(.absent), .absent(bytes: 26_530_309))
+        XCTAssertEqual(state(.partial), .absent(bytes: 26_530_309))
+        XCTAssertEqual(state(.complete), .onDisk)
+        XCTAssertEqual(state(.external), .external, "a download can't replace a configured path")
+        XCTAssertEqual(SetupStatus().speakerModel, .unknown)
     }
 }
