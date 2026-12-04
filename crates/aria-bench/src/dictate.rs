@@ -33,7 +33,7 @@ const LONGEST: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Pace {
     /// In lockstep with the pipeline's readers: the same decodes on any
-    /// machine.
+    /// machine. Typing times follow the machine, not the speech.
     Lockstep,
     /// As it was spoken: typing times as a person sees them.
     Realtime,

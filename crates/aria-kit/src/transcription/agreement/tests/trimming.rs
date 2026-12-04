@@ -89,7 +89,7 @@ fn whole_words(spoken: &[Spoken], window: &[f32]) -> (Vec<&'static str>, Vec<Tim
 }
 
 fn unheard_speech(loudness: &Loudness, words: &[Word]) -> Option<u64> {
-    skipped::unheard_speech(loudness, FrameGrid::new(0), words, 0)
+    skipped::unheard_speech(loudness, FrameGrid::new(0), words, 0, None)
 }
 
 fn timed_word(first_frame: usize, frames: usize) -> Word {
@@ -1296,6 +1296,154 @@ fn a_cap_cut_keeps_words_heard_after_skipped_speech_at_its_opening() {
     );
 
     assert_eq!(run.transcript(), "a b");
+}
+
+#[test]
+fn a_word_heard_after_sound_no_decode_names_does_not_wait_for_the_cap() {
+    // A laugh as loud as speech runs between the words. Every decode
+    // hears "b" past it and names no word in it.
+    const SPOKEN: [Spoken; 2] = [("a", 8_000, 0.0, 0.4), ("b", 7_000, 3.2, 3.6)];
+    let mut audio = spoken_audio(&SPOKEN, 8.0);
+    audio[sample_at(0.6)..sample_at(3.0)].fill(3_000);
+    let (mut recording, pace) = paced(strides(&audio));
+    let mut b_delivered_at = None;
+    run(
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| whole_hypothesis(&SPOKEN, window),
+        |state| {
+            if state.transcript.len() == 2 && b_delivered_at.is_none() {
+                b_delivered_at = Some(state.decoded_end);
+            }
+        },
+    );
+
+    let b_delivered_at = b_delivered_at.expect("\"b\" is delivered");
+    assert!(
+        b_delivered_at <= sample_at(4.5) as u64,
+        "\"b\" waited until {b_delivered_at}"
+    );
+}
+
+#[test]
+fn a_word_past_skipped_sound_goes_out_when_the_speech_ends() {
+    // The decode that agrees on "b" is the last before the speech ends,
+    // so the cut to hear the laugh again is all that follows it.
+    const SPOKEN: [Spoken; 2] = [("a", 8_000, 0.0, 0.4), ("b", 7_000, 3.2, 3.6)];
+    let mut audio = spoken_audio(&SPOKEN, 8.0);
+    audio[sample_at(0.6)..sample_at(3.0)].fill(3_000);
+    let (mut recording, pace) = paced(strides(&audio));
+
+    let run = run_within(
+        Horizon::EndsAt(sample_at(3.8) as u64),
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| whole_hypothesis(&SPOKEN, window),
+        |_| {},
+    );
+
+    assert_eq!(run.segments, ["a", "b"]);
+}
+
+#[test]
+fn sound_no_decode_names_is_heard_again_once_however_it_falls() {
+    const B: Spoken = ("b", 7_000, 3.2, 3.6);
+    // Where "a" ends, then the laughs between the words.
+    type Layout = (&'static str, f32, &'static [(f32, f32)]);
+    let layouts: [Layout; 3] = [
+        ("one laugh", 0.4, &[(0.6, 3.0)]),
+        ("two laughs", 0.4, &[(0.6, 1.6), (2.0, 3.0)]),
+        // The cut before it opens frames that straddle the laugh's start.
+        ("a laugh opening off the frames", 0.404, &[(0.608, 3.0)]),
+    ];
+    let delivered: Vec<u64> = layouts
+        .iter()
+        .map(|&(_, a_ends, laughs)| {
+            let spoken = [("a", 8_000, 0.0, a_ends), B];
+            let mut audio = spoken_audio(&spoken, 8.0);
+            for &(from, to) in laughs {
+                audio[sample_at(from)..sample_at(to)].fill(3_000);
+            }
+            let (mut recording, pace) = paced(strides(&audio));
+            let mut b_delivered_at = None;
+            run(
+                AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
+                &mut recording,
+                Some(&pace),
+                |window| whole_hypothesis(&spoken, window),
+                |state| {
+                    if state.transcript.len() == 2 && b_delivered_at.is_none() {
+                        b_delivered_at = Some(state.decoded_end);
+                    }
+                },
+            );
+            b_delivered_at.expect("\"b\" is delivered")
+        })
+        .collect();
+
+    for ((layout, ..), at) in layouts.iter().zip(&delivered) {
+        assert_eq!(*at, delivered[0], "\"b\" waited longer after {layout}");
+    }
+}
+
+#[test]
+fn speech_a_long_window_skipped_is_heard_by_the_buffer_cut_before_it() {
+    // In a long window the model skips "missing" and hears "after". The
+    // cut before "missing" opens shorter windows, which hear it, so
+    // "after" does not go out ahead of it.
+    const SPOKEN: [Spoken; 12] = [
+        ("zero", 8_000, 0.0, 0.4),
+        ("one", 7_800, 0.5, 0.9),
+        ("two", 7_600, 1.0, 1.4),
+        ("three", 7_400, 1.5, 1.9),
+        ("four", 7_200, 2.0, 2.4),
+        ("five", 7_000, 2.5, 2.9),
+        ("six", 6_800, 3.0, 3.4),
+        ("seven", 6_600, 3.5, 3.9),
+        ("eight", 6_400, 4.0, 4.4),
+        ("nine", 6_200, 4.5, 4.9),
+        ("missing", 5_600, 5.0, 5.7),
+        ("after", 5_200, 5.9, 6.3),
+    ];
+    let audio = spoken_audio(&SPOKEN, 9.0);
+    let (mut recording, pace) = paced(strides(&audio));
+    let mut after_delivered_at = None;
+    let run = run(
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (mut words, mut timings) = whole_words(&SPOKEN, window);
+            if window.len() > sample_at(5.5)
+                && let Some(skipped) = words.iter().position(|word| *word == "missing")
+            {
+                words.remove(skipped);
+                timings.remove(skipped);
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |state| {
+            if state
+                .transcript
+                .iter()
+                .any(|segment| segment.contains("after"))
+            {
+                after_delivered_at.get_or_insert(state.decoded_end);
+            }
+        },
+    );
+
+    assert_eq!(
+        run.transcript(),
+        "zero one two three four five six seven eight nine missing after"
+    );
+    let after_delivered_at = after_delivered_at.expect("\"after\" is delivered");
+    assert!(
+        after_delivered_at <= sample_at(7.5) as u64,
+        "\"after\" waited until {after_delivered_at}"
+    );
 }
 
 #[test]

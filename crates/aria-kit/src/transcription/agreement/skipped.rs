@@ -19,29 +19,39 @@ const UNHEARD_SPEECH_FRAMES: usize = 17;
 /// past softer sound there to reach that word, so it is background. Past
 /// the last heard word, soft sound may be words the model has not caught
 /// yet.
+///
+/// No frame counts from the one that holds `reheard` to the next heard
+/// word: a buffer cut to hear that stretch again left it unnamed.
 pub(super) fn unheard_speech(
     loudness: &Loudness,
     frames: FrameGrid,
     words: &[Word],
     from: u64,
+    reheard: Option<u64>,
 ) -> Option<u64> {
     let heard = heard_frames(words, frames, loudness.frames())?;
     let past_last_word = heard
         .iter()
         .rposition(|&heard| heard)
         .map_or(0, |last| last + 1);
-    let unheard = |frame: usize| {
-        let sounds = if frame < past_last_word {
-            loudness.is_loud(frame)
-        } else {
-            loudness.is_speech(frame)
-        };
-        sounds && !heard[frame]
-    };
+    let mut unheard: Vec<bool> = (0..heard.len())
+        .map(|frame| {
+            let sounds = if frame < past_last_word {
+                loudness.is_loud(frame)
+            } else {
+                loudness.is_speech(frame)
+            };
+            sounds && !heard[frame]
+        })
+        .collect();
+    if let Some(at) = reheard.map(|at| frames.index(at).min(heard.len())) {
+        let next_word = heard[at..].iter().position(|&heard| heard);
+        unheard[at..next_word.map_or(heard.len(), |word| at + word)].fill(false);
+    }
     first_run(
-        frames.index(from)..heard.len(),
+        frames.index(from)..unheard.len(),
         UNHEARD_SPEECH_FRAMES,
-        unheard,
+        |frame| unheard[frame],
     )
     .map(|frame| frames.start(frame))
 }
