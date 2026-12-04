@@ -19,9 +19,11 @@ mod opening;
 mod skipped;
 #[cfg(test)]
 mod tests;
+mod window;
 
 use loudness::{FrameGrid, Loudness, Pause};
 use opening::{Opening, unmerge};
+pub use window::WindowOpening;
 
 /// How much new audio each decode waits for, and how far the buffer may grow
 /// before it is cut whether or not the speaker paused.
@@ -55,36 +57,6 @@ impl Cadence {
     }
 }
 
-/// What a model needs of where its windows open.
-///
-/// Agreement decodes a growing buffer again and again. It picks where each
-/// window it hands [`Recognizer::recognize_with`] begins: where it last cut
-/// the buffer, or a few seconds before that cut.
-///
-/// To choose, decode windows of one recording that open inside a word, and
-/// count those that return no words. A model that returns words for nearly
-/// all of them decodes a window anywhere. A lead-in is no safe default: such
-/// a model may lose or repeat words on one.
-///
-/// [`Recognizer::recognize_with`]: super::Recognizer::recognize_with
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowOpening {
-    /// The model decodes a window wherever it opens: inside a word, or deep
-    /// in a pause.
-    Anywhere,
-    /// The model needs a window to open as an utterance does, on a lead-in:
-    /// 100 to 400 ms of quiet, then speech. Handed a window that opens
-    /// inside speech, it often returns no words for that speech. A longer
-    /// quiet costs less, and still more than a lead-in.
-    ///
-    /// Such a stream opens each window on the lead-in after a pause, where
-    /// the audio before the cut holds one. Where it holds none, the window
-    /// opens as any other stream's does. A buffer cut in a pause opens on
-    /// the lead-in to its own speech only where a [`Horizon`] bounds the
-    /// pull.
-    OnLeadIn,
-}
-
 /// One trim-search frame: 512 samples, about 32 ms of speech.
 const TRIM_FRAME_SAMPLES: usize = 512;
 /// Heard words a decode may lose and still count as a revision rather than
@@ -111,16 +83,6 @@ const RESTORE_ANCHOR_WORDS: usize = 4;
 const RESTORE_MIN_MISSING_WORDS: usize = 3;
 const RESTORE_TIMING_TOLERANCE_SAMPLES: u64 = canonical_samples(Duration::from_millis(240));
 const RESTORE_MARGIN_SAMPLES: u64 = canonical_samples(Duration::from_millis(96));
-/// The least audio before a cut that is decoded again with the buffer.
-/// Alone, a buffer always opens a new sentence.
-const LOOKBACK_MIN_SAMPLES: u64 = canonical_samples(Duration::from_secs(3));
-/// The most: how far back a lookback may open to open on a lead-in.
-const LOOKBACK_MAX_SAMPLES: u64 = canonical_samples(Duration::from_secs(6));
-/// How much quiet a lead-in after a cut holds: 200 ms, inside the range
-/// [`WindowOpening::OnLeadIn`] names. Measured against 300 and 400 ms, it
-/// leaves the fewest empty decodes.
-const LEAD_IN_SAMPLES: u64 = canonical_samples(Duration::from_millis(200));
-
 /// A cut the decodes still reach back past.
 struct Lookback {
     /// Where its decodes open. Chosen at the cut and kept: the speech
@@ -255,11 +217,8 @@ impl AgreementState {
         if self.untimed {
             return cut;
         }
-        let longest = match self.opening {
-            WindowOpening::Anywhere => LOOKBACK_MIN_SAMPLES,
-            WindowOpening::OnLeadIn => LOOKBACK_MAX_SAMPLES,
-        };
-        cut.saturating_sub(longest).max(self.read_from)
+        cut.saturating_sub(self.opening.lookback_reach())
+            .max(self.read_from)
     }
 
     /// Where the standing lookback's decodes open. Never before the audio
@@ -271,28 +230,15 @@ impl AgreementState {
         (from < self.buffer_start).then_some(from)
     }
 
-    /// Where the lookback of a buffer cut at `cut` opens: [`LOOKBACK_MIN_SAMPLES`]
-    /// back. A stream that opens on a lead-in reaches further, to the
-    /// lead-in after the last pause in reach, when there is one.
-    ///
-    /// `loudness` is the buffer's, whose speech level judges the audio
-    /// before it too.
+    /// Where the lookback of a buffer cut at `cut` opens, within the audio
+    /// still held.
     fn lookback_before(&self, cut: u64, recording: &RecordingReader, loudness: &Loudness) -> u64 {
         if self.untimed {
             return cut;
         }
         let reach = self.lookback_reach(cut).max(recording.held_from());
-        let least = cut.saturating_sub(LOOKBACK_MIN_SAMPLES).max(reach);
-        match self.opening {
-            WindowOpening::Anywhere => least,
-            WindowOpening::OnLeadIn => loudness
-                .last_pause_end(recording.span(reach..least))
-                .map_or(least, |end| {
-                    (reach + end as u64)
-                        .saturating_sub(LEAD_IN_SAMPLES)
-                        .max(reach)
-                }),
-        }
+        let before = recording.span(reach..cut);
+        reach + self.opening.lookback_in(before, loudness) as u64
     }
 
     #[cfg(test)]
@@ -455,7 +401,7 @@ impl AgreementState {
         // its first words, then on the buffer alone.
         let decode_from = match self.lookback_from() {
             Some(from) => from,
-            None => self.buffer_from(pause, &loudness, horizon),
+            None => self.buffer_start + self.opening.buffer_in(pause, horizon, &loudness) as u64,
         };
         // The width this step handed the model, read before the trim moves
         // the buffer on.
@@ -510,30 +456,6 @@ impl AgreementState {
             Some(offset) => BufferPause::BrokenAt(self.buffer_start + offset as u64),
             None => BufferPause::Unbroken,
         }
-    }
-
-    /// Where a decode of the buffer alone opens: at the cut. A stream that
-    /// opens on a lead-in opens on the one before the buffer's speech, once
-    /// sound has broken the pause the buffer was cut in, however long that
-    /// pause ran. Until the speech can be told from the room, it opens at
-    /// the cut too. The speech is found again each decode, so the opening
-    /// moves on from a breath once words follow it.
-    ///
-    /// Only a pull within a horizon opens on a lead-in: its caller stops
-    /// the decodes where the speech pauses. An unbounded pull decodes on
-    /// through a pause. There two decodes of a window that opens on a
-    /// lead-in agree on a word the model guessed past the last one spoken,
-    /// and it goes out.
-    fn buffer_from(&self, pause: BufferPause, loudness: &Loudness, horizon: Horizon) -> u64 {
-        let leads_in = self.opening == WindowOpening::OnLeadIn
-            && matches!(pause, BufferPause::BrokenAt(_))
-            && horizon != Horizon::Unbounded;
-        let speech = loudness.speech_start().filter(|_| leads_in);
-        speech.map_or(self.buffer_start, |start| {
-            (self.buffer_start + start as u64)
-                .saturating_sub(LEAD_IN_SAMPLES)
-                .max(self.buffer_start)
-        })
     }
 
     /// The decode's words at their stream positions, untimed when timings

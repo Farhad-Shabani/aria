@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use super::window::{LEAD_IN_SAMPLES, LOOKBACK_MAX_SAMPLES, LOOKBACK_MIN_SAMPLES};
 use super::*;
 use crate::audio::CANONICAL_SAMPLE_RATE;
 use crate::audio::testing::{Pace, paced, recorded};
