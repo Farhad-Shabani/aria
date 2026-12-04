@@ -73,8 +73,8 @@ final class SetupStatusTests: XCTestCase {
                 })
         }
 
-        XCTAssertEqual(state(.absent), .absent(bytes: 26_530_309))
-        XCTAssertEqual(state(.partial), .absent(bytes: 26_530_309))
+        XCTAssertEqual(state(.absent), .absent(size: "26.5 MB"))
+        XCTAssertEqual(state(.partial), .absent(size: "up to 26.5 MB"), "only the transfer knows what's left")
         XCTAssertEqual(state(.complete), .onDisk)
         XCTAssertEqual(state(.external), .external, "a download can't replace a configured path")
         XCTAssertEqual(SetupStatus().speakerModel, .unknown)

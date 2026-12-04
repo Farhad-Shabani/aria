@@ -125,7 +125,7 @@ final class SetupState: ObservableObject {
     static func plan(_ inspection: Aria_Setup_V1_Inspection, _ selections: Aria_Setup_V1_Selections)
         -> [Aria_Setup_V1_Model]
     {
-        wanted(inspection, selections).filter { $0.files == .partial || $0.files == .absent }
+        wanted(inspection, selections).filter(\.needsDownload)
     }
 
     static func expressPlan(_ inspection: Aria_Setup_V1_Inspection, _ selections: Aria_Setup_V1_Selections)
@@ -158,7 +158,7 @@ final class SetupState: ObservableObject {
         }
         let models = inspection.models.filter { $0.engineID == engine.id }
         if models.contains(where: { $0.files == .external }) { return .status("Custom model") }
-        let missing = models.filter { $0.files == .partial || $0.files == .absent }
+        let missing = models.filter(\.needsDownload)
         if missing.isEmpty { return .status("Downloaded") }
         return .size(downloadSize(of: missing))
     }
@@ -604,4 +604,8 @@ extension SetupState.Step {
         case .failed: nil
         }
     }
+}
+
+extension Aria_Setup_V1_Model {
+    var needsDownload: Bool { files == .absent || files == .partial }
 }

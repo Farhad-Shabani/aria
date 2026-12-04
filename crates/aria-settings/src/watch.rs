@@ -827,8 +827,6 @@ mod tests {
         );
     }
 
-    /// Setup knows the daemon holds what it wrote once the status shows the
-    /// revision its write returned.
     #[test]
     fn a_write_from_another_process_reaches_the_status_with_its_revision() {
         let dir = tempfile::tempdir().unwrap();

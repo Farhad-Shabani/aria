@@ -22,8 +22,7 @@ pub(super) struct Executable {
     identity: Identity,
 }
 
-/// A build, copy, or package update writes a new file or rewrites this one,
-/// and either changes one of these.
+/// A build, copy, or update changes at least one of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Identity {
     device: u64,

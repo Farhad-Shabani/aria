@@ -791,7 +791,6 @@ pub(in crate::daemon::dictation) mod tests {
         }
     }
 
-    /// Counts the voice preloads it is asked for.
     struct VoicePreloads(Arc<std::sync::atomic::AtomicUsize>);
 
     impl DictationExecutor for VoicePreloads {

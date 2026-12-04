@@ -107,8 +107,7 @@ impl Supervisor {
     pub(crate) fn reinstall(&self) -> Result<Status, SupervisorError> {
         platform::unload()?;
         self.refuse_foreign_owner()?;
-        write_file(&self.unit, &platform::render(&self.spec))?;
-        if let Some((path, contents)) = platform::companion(&self.spec) {
+        for (path, contents) in self.unit_files() {
             write_file(&path, &contents)?;
         }
         platform::load(&self.unit)?;
@@ -121,8 +120,7 @@ impl Supervisor {
         if !platform::app_owns_job(&self.unit)? {
             platform::unload()?;
         }
-        let companion = platform::companion(&self.spec).map(|(path, _)| path);
-        for path in std::iter::once(self.unit.clone()).chain(companion) {
+        for (path, _) in self.unit_files() {
             match fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -172,15 +170,10 @@ impl Supervisor {
     }
 
     /// Whether the unit on disk differs from the one this install would
-    /// write. The supervisor reads a unit only when it loads it, so a changed
-    /// one takes a reinstall. A missing unit counts as changed. `PATH` doesn't
-    /// count: it differs between a terminal and Aria.app, and the unit keeps
-    /// the one it was installed with until `aria service install`.
+    /// write. A missing unit counts as changed. `PATH` doesn't count: it
+    /// differs between a terminal and Aria.app.
     pub(crate) fn unit_changed(&self) -> Result<bool, SupervisorError> {
-        let companion = platform::companion(&self.spec);
-        let units =
-            std::iter::once((self.unit.clone(), platform::render(&self.spec))).chain(companion);
-        for (path, contents) in units {
+        for (path, contents) in self.unit_files() {
             if differs(&path, &contents).map_err(|source| SupervisorError::ReadUnit {
                 path: path.clone(),
                 source,
@@ -189,6 +182,12 @@ impl Supervisor {
             }
         }
         Ok(false)
+    }
+
+    /// The unit, and the companion file a platform keeps beside it.
+    fn unit_files(&self) -> impl Iterator<Item = (PathBuf, String)> {
+        std::iter::once((self.unit.clone(), platform::render(&self.spec)))
+            .chain(platform::companion(&self.spec))
     }
 
     pub fn status(&self) -> Result<Status, SupervisorError> {

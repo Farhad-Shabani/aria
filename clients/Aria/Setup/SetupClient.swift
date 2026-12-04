@@ -106,8 +106,6 @@ enum SetupClient {
         }
     }
 
-    /// Fetches one model and changes nothing else. Cancelling interrupts the
-    /// run as it interrupts `apply`.
     static func downloadModel(
         _ request: Aria_Setup_V1_DownloadModelRequest,
         onEvent: @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void

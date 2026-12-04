@@ -34,8 +34,7 @@ use super::track::VoiceThread;
 /// Loads the engine and transcribes until capture ends, then returns how the session ended. The
 /// transcript file is final by then. The caller announces the end with `Stopped` or `Failed`.
 /// `vocabulary` corrects each segment before it is written. `speaker_model` is
-/// what Start checked and answered with. Started says the same, and the
-/// session labels speakers only when it says installed.
+/// what Start reported, and speakers are labeled only when it is `Installed`.
 #[allow(
     clippy::too_many_arguments,
     reason = "the daemon hands over each part a session owns"

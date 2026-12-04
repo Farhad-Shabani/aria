@@ -82,7 +82,7 @@ enum SpeakerModelState: Equatable {
     /// missing model itself.
     case unknown
     /// Missing or partly downloaded.
-    case absent(bytes: UInt64)
+    case absent(size: String)
     case onDisk
     /// `speaker.model` names a file outside Aria's models folder, so a
     /// download can't supply it.
@@ -96,7 +96,7 @@ enum SpeakerModelState: Equatable {
             return
         }
         switch model.files {
-        case .absent, .partial: self = .absent(bytes: model.sizeBytes)
+        case .absent, .partial: self = .absent(size: SetupState.downloadSize(of: [model]))
         case .external: self = .external
         case .complete, .unspecified, .UNRECOGNIZED: self = .onDisk
         }

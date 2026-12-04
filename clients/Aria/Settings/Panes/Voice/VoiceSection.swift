@@ -49,11 +49,11 @@ struct VoiceSection: View {
 
     @ViewBuilder
     private func profiles(_ speakers: [EnrolledSpeaker]) -> some View {
-        if case .absent(let bytes) = setup.speakerModel {
+        if case .absent(let size) = setup.speakerModel {
             ModelDownloadRow(
                 id: SetupStatus.speakerModelID,
                 title: "Speaker recognition",
-                detail: Self.speakerModelDetail(bytes),
+                detail: Self.speakerModelDetail(size),
                 download: download,
                 downloaded: downloaded
             )
@@ -76,8 +76,8 @@ struct VoiceSection: View {
         }
     }
 
-    private static func speakerModelDetail(_ bytes: UInt64) -> String {
-        "Labels speakers in Mac Audio and lets Aria recognize your voice. \(SetupState.size(bytes))."
+    private static func speakerModelDetail(_ size: String) -> String {
+        "Labels speakers in Mac Audio and lets Aria recognize your voice (\(size))."
     }
 
     private func row(_ speaker: EnrolledSpeaker) -> some View {

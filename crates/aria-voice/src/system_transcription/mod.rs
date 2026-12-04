@@ -53,8 +53,8 @@ pub struct SystemTranscriptionStopped {
 pub struct SystemTranscriptionSnapshot {
     pub running: bool,
     pub transcript: PathBuf,
-    /// The running session's, or the one that ended on its own, so a client
-    /// that missed Started still knows. `Installed` otherwise.
+    /// For the running session, or one that ended on its own, so a client
+    /// that missed Started still sees it. `Installed` otherwise.
     pub speaker_model: SpeakerModel,
     /// How the last session ended, when it failed after Start answered.
     pub error: Option<String>,

@@ -32,7 +32,7 @@ struct ModelDownloadRow: View {
             ProgressView(value: transfer?.fraction)
                 .accessibilityLabel("Downloading \(title)")
             if let transfer {
-                Text("Downloading… \(SetupState.size(transfer.received)) of \(SetupState.size(transfer.total))")
+                Text("Downloading… \(transfer.progress)")
                     .monospacedDigit()
             } else {
                 Text("Downloading…")

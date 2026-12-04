@@ -86,7 +86,7 @@ struct UnlabeledSpeakersNote: View {
 
         init(_ speakerModel: SpeakerModelState) {
             switch speakerModel {
-            // Settings shows what the inspection finds.
+            // Unknown offers the download too: Settings shows the real state.
             case .absent, .unknown: self = .download
             case .onDisk: self = .nextTranscription
             case .external: self = .settingsFile

@@ -26,9 +26,9 @@ const POLL: Duration = Duration::from_millis(100);
 /// What the service step did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceChange {
-    /// The daemon runs what setup left, so it keeps running.
+    /// Nothing needed a restart.
     Kept,
-    /// Nothing ran the daemon, or nothing served from a unit that changed.
+    /// No job ran the daemon, or none served from a changed unit.
     Installed,
     /// The job had no daemon.
     Started,
@@ -115,10 +115,8 @@ pub(super) fn decide(facts: &Facts) -> ServiceChange {
     }
 }
 
-/// Whether the step would end a serving daemon, from the service as setup
-/// last saw it and whether the settings write will change a restart key.
-/// Judged before the downloads, so none is fetched only for the step to
-/// refuse.
+/// Whether the step would end a serving daemon. Judged before the
+/// downloads, so none is fetched only for the step to refuse.
 pub(super) fn would_end_daemon(
     status: &Status,
     planned: RestartKeys,
@@ -158,7 +156,6 @@ pub(super) fn gather(
     })
 }
 
-/// Restarts, installs, or starts the daemon as `change` says.
 pub(super) fn act(
     supervisor: &Supervisor,
     change: &ServiceChange,

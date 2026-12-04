@@ -1369,7 +1369,7 @@ final class PaletteTests: XCTestCase {
     }
 
     func testAnUnlabeledSessionPointsAtWhatAddsLabels() {
-        XCTAssertEqual(UnlabeledSpeakersNote.Fix(.absent(bytes: 26_530_309)), .download, "even while it runs")
+        XCTAssertEqual(UnlabeledSpeakersNote.Fix(.absent(size: "26.5 MB")), .download, "even while it runs")
         XCTAssertEqual(UnlabeledSpeakersNote.Fix(.onDisk), .nextTranscription, "downloaded during the session")
         XCTAssertEqual(UnlabeledSpeakersNote.Fix(.external), .settingsFile)
         XCTAssertEqual(UnlabeledSpeakersNote.Fix(.unknown), .download, "promises nothing it hasn't checked")

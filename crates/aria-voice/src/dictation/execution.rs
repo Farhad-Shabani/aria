@@ -86,9 +86,8 @@ pub trait DictationExecutor: Send + Sync + 'static {
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError>;
 
-    /// Loads the voice models an owner-only press tracks voices with, so
-    /// the first such press doesn't wait on them. Blocks until they load.
-    /// An executor that tracks no voices does nothing.
+    /// Loads the voice models an owner-only press needs, so its first one
+    /// doesn't wait. Blocks until they load. The default does nothing.
     fn preload_voices(&self) {}
 }
 

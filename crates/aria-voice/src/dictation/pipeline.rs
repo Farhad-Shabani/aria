@@ -71,8 +71,7 @@ struct Voices<E, G> {
 
 /// A model that loads when an owner-only press first needs it, so a daemon
 /// that never filters by voice never holds it. A load that finds nothing is
-/// tried again by the next such press, which picks up a model installed
-/// meanwhile.
+/// tried again on the next such press.
 enum OnUse<T> {
     Loaded(T),
     Unloaded(Box<dyn FnMut() -> Option<T> + Send>),
@@ -93,13 +92,8 @@ impl<T> OnUse<T> {
         if let Self::Unloaded(load) = self {
             // A panicking load counts as a missing model, which refuses the
             // press instead of taking the pipeline down.
-            let model = std::panic::catch_unwind(AssertUnwindSafe(load)).unwrap_or_else(|panic| {
-                let message = panic
-                    .downcast_ref::<&str>()
-                    .map(|message| (*message).to_owned())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_default();
-                tracing::error!(%message, "a voice model panicked while loading");
+            let model = std::panic::catch_unwind(AssertUnwindSafe(load)).unwrap_or_else(|_| {
+                tracing::error!("a voice model panicked while loading");
                 None
             });
             *self = Self::Loaded(model?);
@@ -242,20 +236,7 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
         diarizer: Option<Diarizer<F>>,
         segmenter: Option<H>,
     ) -> DictationPipeline<C, V, F, H, T, M, L, S> {
-        let listening = self
-            .listening
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        DictationPipeline {
-            capture: self.capture,
-            listening: Mutex::new(Listening {
-                vad: listening.vad,
-                voices: Voices::given(diarizer, segmenter),
-            }),
-            transcription: self.transcription,
-            rewrites: self.rewrites,
-            sinks: self.sinks,
-        }
+        self.with_voices(Voices::given(diarizer, segmenter))
     }
 
     /// Like `tracking_voices`, but each model loads on the first owner-only
@@ -266,6 +247,14 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
         diarizer: impl FnMut() -> Option<Diarizer<F>> + Send + 'static,
         segmenter: impl FnMut() -> Option<H> + Send + 'static,
     ) -> DictationPipeline<C, V, F, H, T, M, L, S> {
+        self.with_voices(Voices {
+            diarizer: OnUse::Unloaded(Box::new(diarizer)),
+            segmenter: OnUse::Unloaded(Box::new(segmenter)),
+            enrolled: None,
+        })
+    }
+
+    fn with_voices<F, H>(self, voices: Voices<F, H>) -> DictationPipeline<C, V, F, H, T, M, L, S> {
         let listening = self
             .listening
             .into_inner()
@@ -274,11 +263,7 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
             capture: self.capture,
             listening: Mutex::new(Listening {
                 vad: listening.vad,
-                voices: Voices {
-                    diarizer: OnUse::Unloaded(Box::new(diarizer)),
-                    segmenter: OnUse::Unloaded(Box::new(segmenter)),
-                    enrolled: None,
-                },
+                voices,
             }),
             transcription: self.transcription,
             rewrites: self.rewrites,

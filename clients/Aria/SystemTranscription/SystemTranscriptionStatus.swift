@@ -25,8 +25,7 @@ final class SystemTranscriptionStatus: ObservableObject {
     @Published private(set) var startedAt: Date?
     /// The file the session writes, or the last one wrote.
     @Published private(set) var transcriptFile: URL?
-    /// The running or last session started without the speaker model, so its
-    /// transcript labels no speakers.
+    /// The running or last session started without the speaker model.
     @Published private(set) var isUnlabeled = false
 
     typealias ReadStatus = @Sendable () async throws -> SystemTranscriptionSnapshot

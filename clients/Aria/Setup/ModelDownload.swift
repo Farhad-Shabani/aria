@@ -3,9 +3,8 @@ import os
 
 private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "ModelDownload")
 
-/// Fetches one model where Settings lists it, and nothing else: the
-/// settings stay, and the background service keeps running, Mac Audio
-/// included.
+/// Fetches one model for Settings. The settings and the running background
+/// service stay as they are.
 @MainActor
 final class ModelDownload: ObservableObject {
     struct Effects {
@@ -19,7 +18,7 @@ final class ModelDownload: ObservableObject {
     enum State: Equatable {
         case idle
         case downloading(ModelTransfer?)
-        /// The model is in place, and Aria catches up with it.
+        /// The model is in place, and `downloaded` still runs.
         case finishing
         case failed(String)
     }
@@ -62,7 +61,7 @@ final class ModelDownload: ObservableObject {
         self.runner = runner
     }
 
-    /// `downloaded` runs only once the model is in place, never after a failure.
+    /// `downloaded` runs only after a successful download.
     func start(_ modelID: String, then downloaded: @escaping @MainActor () async -> Void) {
         guard task == nil else { return }
         run = Run(model: modelID, state: .downloading(nil))

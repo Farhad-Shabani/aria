@@ -67,7 +67,7 @@ struct SpeechModelPicker: View {
         } else if let target, case .downloading(let transfer) = engineChange.state {
             if let transfer {
                 Text(
-                    "Downloading \(target.label)… \(SetupState.size(transfer.received)) of \(SetupState.size(transfer.total))"
+                    "Downloading \(target.label)… \(transfer.progress)"
                 )
                 .monospacedDigit()
                 ProgressView(value: transfer.fraction)

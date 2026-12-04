@@ -8,7 +8,9 @@ use aria_settings::CheckedSettings;
 use aria_voice::config::{LoadedModel, Section};
 
 use super::assets::{self, Asset};
-use super::{Outcome, SetupError, SetupEvent, Step, fetch, model_states, settings_file};
+use super::{
+    ModelState, Outcome, SetupError, SetupEvent, Step, fetch, model_states, settings_file,
+};
 
 /// One model setup can download.
 pub struct Model {
@@ -81,13 +83,7 @@ fn download_at(
 ) -> Result<(&'static str, Outcome), SetupError> {
     let _lock = super::lock_setup(&aria_settings::default_path(home))?;
     let file = settings_file::read(home)?;
-    let models = model_states(home, &file)?;
-    let model = models
-        .iter()
-        .find(|model| model.name == name)
-        .ok_or_else(|| SetupError::UnknownModel {
-            name: name.to_owned(),
-        })?;
+    let model = named(home, &file, name)?;
     if model.files == ModelFiles::External {
         return Err(SetupError::ModelLoadedElsewhere { name: model.name });
     }
@@ -97,7 +93,7 @@ fn download_at(
     observe(SetupEvent::Started(Step::Models))?;
     let fetched = fetch(
         &aria_settings::config::models_dir(home),
-        std::iter::once(model),
+        std::iter::once(&model),
         |_| true,
         transfer_meter,
         observe,
@@ -134,13 +130,17 @@ fn listed(home: &Path, file: &CheckedSettings) -> Result<Vec<Model>, SetupError>
         .collect())
 }
 
-fn removed(home: &Path, file: &CheckedSettings, name: &str) -> Result<u64, SetupError> {
-    let model = model_states(home, file)?
+fn named(home: &Path, file: &CheckedSettings, name: &str) -> Result<ModelState, SetupError> {
+    model_states(home, file)?
         .into_iter()
         .find(|model| model.name == name)
         .ok_or_else(|| SetupError::UnknownModel {
             name: name.to_owned(),
-        })?;
+        })
+}
+
+fn removed(home: &Path, file: &CheckedSettings, name: &str) -> Result<u64, SetupError> {
+    let model = named(home, file, name)?;
     if !model.used_by.is_empty() {
         return Err(SetupError::ModelInUse {
             name: model.name,
