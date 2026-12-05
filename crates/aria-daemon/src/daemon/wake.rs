@@ -159,7 +159,7 @@ impl WakeTrigger {
                 // Hands-free: always one insert at silence, never live keystrokes.
                 delivery_mode: Some(DeliveryMode::Complete),
             }),
-            project: aria_voice::vocabulary::Context::Default,
+            project: aria_voice::dictation::ProjectChoice::Default,
             // The Mac heard the wake word, and its held stream has the words after it.
             inputs: Inputs::Local,
         };

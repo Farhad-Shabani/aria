@@ -7,7 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use aria_kit::cancel::CancelToken;
-use aria_kit::transcription::layer::vocabulary::{PersonalRules, Vocabulary};
+use aria_kit::transcription::layer::vocabulary::{PersonalRules, VocabularyMatcher};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -218,7 +218,7 @@ fn evaluate_lexicon(cases: &[LexiconCase]) -> Result<Value> {
             learned_pairs(dir.path(), &AtRest::for_tests(), &CancelToken::never())?,
             &CancelToken::never(),
         )?;
-        let output = Vocabulary::compile(&[], rules)?
+        let output = VocabularyMatcher::compile(&[], rules)?
             .correct(&case.input)
             .unwrap_or_else(|| case.input.clone());
         let elapsed_us = started.elapsed().as_secs_f64() * 1_000_000.0;

@@ -174,8 +174,9 @@ impl SettingsCache {
         self.hold_microphone.subscribe()
     }
 
-    /// The project folder to read terms from, `None` while project
-    /// vocabulary is off. Fires only when it changes.
+    /// The folder whose project dictation uses when the app in front gives
+    /// none, `None` while project vocabulary is off. Fires only when it
+    /// changes.
     pub fn project_vocabulary(&self) -> watch::Receiver<Option<Directory>> {
         self.project_vocabulary.subscribe()
     }

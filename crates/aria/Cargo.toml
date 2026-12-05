@@ -22,6 +22,7 @@ aria-platform     = { workspace = true, features = [ "sqlite" ] }
 aria-primitives   = { workspace = true }
 aria-stt          = { workspace = true, features = [ "moonshine", "nemotron", "parakeet", "whisper", "whisper-candle" ] }
 aria-tts          = { workspace = true, features = [ "kokoro", "qwen", "system" ] }
+aria-indexer      = { workspace = true }
 aria-voice        = { workspace = true }
 aria-wake         = { workspace = true, features = [ "livekit", "openwakeword" ] }
 aria-segmentation = { workspace = true }

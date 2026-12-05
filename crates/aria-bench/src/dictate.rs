@@ -23,7 +23,8 @@ use aria_settings::DeliveryMode;
 use aria_stt::parakeet::Parakeet;
 use aria_voice::dictation::{
     Cleanup, Cursor, DictationError, DictationEventEmitter, DictationPipeline, DictationPolicy,
-    DictationSettings, ExecutionControl, PressAudio, StopMode, TranscriptRoute,
+    DictationSettings, ExecutionControl, FixedNames, PressAudio, ProjectLookup, StopMode,
+    TranscriptRoute,
 };
 use aria_voice::history::HistorySource;
 use aria_voice::stt::{Language, Transcription};
@@ -88,7 +89,7 @@ pub fn press(wav: &Path, model: &Arc<Parakeet>, pace: Pace) -> Result<Pressed, D
         PressAudio::Captured,
         &control,
         &DictationEventEmitter::forwarded_by(|_| {}),
-        None,
+        &mut FixedNames(Arc::default()),
     ))?;
     let typed = std::mem::take(
         &mut *typed
@@ -199,7 +200,7 @@ fn settings() -> DictationSettings {
         own_voice_only: false,
         cleanup: Cleanup::default(),
         route: TranscriptRoute::Deliver,
-        project: None,
+        project: ProjectLookup::Off,
         application: None,
         target: TargetPolicy::default(),
         source: HistorySource::Local,

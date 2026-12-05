@@ -8,8 +8,8 @@ use std::time::Instant;
 use aria_harness::artifact::{Provenance, fingerprint, fingerprint_value, write_json};
 use aria_harness::stats::bootstrap;
 use aria_kit::cancel::CancelToken;
+use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term, VocabularyMatcher};
 use aria_kit::transcription::{SegmentCorrector, Writing};
-use aria_voice::vocabulary::{PersonalRules, Term, Vocabulary};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -336,7 +336,7 @@ fn incorrect_vocabulary_spans(
 fn corrected_stream(
     inputs: &[String],
     sentence_ended_before: &[Option<bool>],
-    vocabulary: &Vocabulary,
+    vocabulary: &VocabularyMatcher,
     writing: Writing,
 ) -> (String, Vec<String>) {
     let mut corrector = SegmentCorrector::new(vocabulary).with_writing(writing);
@@ -369,7 +369,7 @@ pub fn evaluate(suite: &Suite, output: &Path) -> Result<()> {
             case.personal_pairs.clone(),
             &CancelToken::never(),
         )?;
-        let personal = Vocabulary::compile(&[], rules.clone())?;
+        let personal = VocabularyMatcher::compile(&[], rules.clone())?;
         let terms: Vec<_> = case
             .project_terms
             .iter()
@@ -378,8 +378,14 @@ pub fn evaluate(suite: &Suite, output: &Path) -> Result<()> {
                 priority: 0,
             })
             .collect();
-        let project = Vocabulary::compile(&terms, rules)?
-            .with_path_names(&case.project_folders, usize::MAX)?;
+        let folders: Vec<&str> = case.project_folders.iter().map(String::as_str).collect();
+        let project = VocabularyMatcher::compile_paths_within(
+            &terms,
+            &folders,
+            rules,
+            usize::MAX,
+            &CancelToken::never(),
+        )?;
         for streaming in [false, true] {
             if !streaming && case.whole_input.is_none() {
                 continue;
@@ -662,7 +668,7 @@ pub fn microbench(output: &Path) -> Result<()> {
             })
             .collect();
         let started = Instant::now();
-        let compiled = Vocabulary::compile(&terms, PersonalRules::default());
+        let compiled = VocabularyMatcher::compile(&terms, PersonalRules::default());
         let build_ns = started.elapsed().as_nanos();
         let matcher = match compiled {
             Ok(matcher) => matcher,
@@ -868,7 +874,7 @@ mod tests {
             if case.category != "personal_regression" {
                 continue;
             }
-            let dictated = Vocabulary::default()
+            let dictated = VocabularyMatcher::default()
                 .correct_spoken(&case.spoken_reference, Writing::Commands)
                 .map_or_else(|| case.spoken_reference.clone(), |corrected| corrected.text);
             assert_eq!(case.written_reference, dictated, "{}", case.id);
@@ -881,7 +887,7 @@ mod tests {
         let (typed, segments) = corrected_stream(
             &inputs,
             &[None, Some(false), Some(true)],
-            &Vocabulary::default(),
+            &VocabularyMatcher::default(),
             Writing::Commands,
         );
         assert_eq!(typed, "open src/main. then stop.");

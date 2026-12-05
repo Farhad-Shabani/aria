@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use super::Vocabulary;
+use super::VocabularyMatcher;
 use super::claim::{Claimed, Word};
 use super::letter_words::is_spelled_by_one_letter_words;
 
@@ -34,7 +34,7 @@ const _: () = {
 /// Two or more letters the text ends on are deferred while they start an
 /// acronym, since more letters may still change them, as "T L D" or
 /// "H T T P" may. A lone letter is typed, so "so do I" doesn't wait.
-pub(super) fn claim(text: &str, vocabulary: &Vocabulary, claimed: &mut Claimed<'_>) {
+pub(super) fn claim(text: &str, vocabulary: &VocabularyMatcher, claimed: &mut Claimed<'_>) {
     // Most text holds no two letters in a row. Moving its words out and
     // back would slow every dictation.
     let opens_a_run = |pair: &[Word<'_>]| {
@@ -98,7 +98,7 @@ pub(super) fn claim(text: &str, vocabulary: &Vocabulary, claimed: &mut Claimed<'
 
 /// Whether `text` ends on letters said one by one whose last may be a
 /// word the next words go on from: "C I" may go on as "C I think".
-pub(super) fn ends_on_a_letter_word(text: &str, vocabulary: &Vocabulary) -> bool {
+pub(super) fn ends_on_a_letter_word(text: &str, vocabulary: &VocabularyMatcher) -> bool {
     // Held text is a few words, and only a pause asks.
     let words: Vec<_> = text
         .split_whitespace()
@@ -126,7 +126,10 @@ pub(super) fn ends_on_a_letter_word(text: &str, vocabulary: &Vocabulary) -> bool
 /// Whether the last of `letters` may be a word, as "A", "I" or "O", with
 /// the letters before it read on their own: one letter, as in "option C I
 /// think", or an acronym, as `MR` in "the M R I sent".
-fn may_end_on_a_word(letters: impl Iterator<Item = char> + Clone, vocabulary: &Vocabulary) -> bool {
+fn may_end_on_a_word(
+    letters: impl Iterator<Item = char> + Clone,
+    vocabulary: &VocabularyMatcher,
+) -> bool {
     let count = letters.clone().count();
     let mut utf8 = [0; 4];
     let ends_on_a_word = letters
@@ -140,7 +143,7 @@ fn may_end_on_a_word(letters: impl Iterator<Item = char> + Clone, vocabulary: &V
             || acronyms(vocabulary).any(|acronym| capitals(acronym).eq(before.clone())))
 }
 
-fn acronyms(vocabulary: &Vocabulary) -> impl Iterator<Item = &str> {
+fn acronyms(vocabulary: &VocabularyMatcher) -> impl Iterator<Item = &str> {
     let dictionary = vocabulary
         .acronyms()
         .filter(|acronym| !is_spelled_by_one_letter_words(acronym));
@@ -180,7 +183,7 @@ impl Run<'_> {
 
     /// The run as one word inside its marks, spelled as the dictionary
     /// lists it: `(T L D R).` → `(TLDR).`, or `(tldr).` with `tldr` listed.
-    fn typed(&self, text: &str, vocabulary: &Vocabulary) -> String {
+    fn typed(&self, text: &str, vocabulary: &VocabularyMatcher) -> String {
         let Marks { lead, trail } = self.marks;
         let mut typed = String::with_capacity(lead.len() + self.word_count + trail.len());
         typed.push_str(lead);
@@ -250,7 +253,7 @@ mod tests {
 
     use super::super::corrector::tests::{listing, streamed};
     use super::super::vocabulary::PersonalRules;
-    use super::super::{SegmentCorrector, Vocabulary, Writing};
+    use super::super::{SegmentCorrector, VocabularyMatcher, Writing};
 
     fn corrected(heard: &str, listed: &[&str]) -> String {
         listing(listed)
@@ -311,7 +314,7 @@ mod tests {
     #[test]
     fn a_spoken_form_the_next_segment_finishes_keeps_its_letters() {
         let rules = PersonalRules::new(vec!["TLD".into()], vec![("r and d".into(), "R&D".into())]);
-        let vocabulary = Vocabulary::compile(&[], rules).unwrap();
+        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
         let pieces = [("say T L D R and", None), ("D team", None)];
 
         assert_eq!(
@@ -322,7 +325,7 @@ mod tests {
 
     #[test]
     fn a_name_the_next_segment_finishes_keeps_its_letters() {
-        let vocabulary = Vocabulary::new(["P.config-dev"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["P.config-dev"]).unwrap();
         let pieces = [("use H T T P dot config", None), ("dash dev", None)];
 
         assert_eq!(

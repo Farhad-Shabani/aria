@@ -174,6 +174,25 @@ pub(super) fn ui_element(value: &cf::Type) -> Option<&ax::UiElement> {
     Some(unsafe { &*std::ptr::from_ref(value).cast::<ax::UiElement>() })
 }
 
+#[allow(
+    unsafe_code,
+    reason = "no public API gives an AX window's WindowServer number"
+)]
+pub(super) fn window_number(window: &ax::UiElement) -> Option<cidre::cg::WindowId> {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn _AXUIElementGetWindow(
+            element: &ax::UiElement,
+            window: *mut cidre::cg::WindowId,
+        ) -> cidre::os::Status;
+    }
+    let mut number = cidre::cg::WINDOW_ID_NULL;
+    // SAFETY: `window` is a live AXUIElement for the call, and `number` is a
+    // writable `CGWindowID`.
+    let status = unsafe { _AXUIElementGetWindow(window, &raw mut number) };
+    (status.is_ok() && number != cidre::cg::WINDOW_ID_NULL).then_some(number)
+}
+
 /// Accessibility lists windows front to back.
 #[allow(
     unsafe_code,

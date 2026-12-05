@@ -3,7 +3,6 @@
 use super::super::context::Context;
 use super::super::history::HistoryStore;
 use super::super::subscriptions::Subscriptions;
-use super::super::vocabulary::Runtime as VocabularyRuntime;
 use super::assembly::{
     BuiltDictation, DictationInitializationError, EngineSlot, ModelLoading, RetryTarget,
     RuntimeExecutor, build_dictation, transcribe_retry,
@@ -12,6 +11,7 @@ use super::follower::EngineFollower;
 use crate::daemon::DaemonLifetime;
 use crate::daemon::config::{WakeConfig, auto_device};
 use crate::daemon::inference::pairing_id;
+use aria_indexer::Runtime as VocabularyRuntime;
 use aria_kit::audio::{PushedFeed, RecordingReader, WakeWordMonitor};
 use aria_kit::cancel::{CancelToken, Deadline};
 use aria_platform::delivery::DeliveryFactory;
@@ -26,7 +26,8 @@ use aria_voice::config::{DictationConfig, SpeakerConfig, SttBackend};
 use aria_voice::dictation::{
     ActiveDictation, DictationCoordinator, DictationError, DictationEvent, DictationEventEmitter,
     DictationOutcome, DictationRequest, DictationSettings, DictationStage, EscapeRule, Executed,
-    RecordingDevice, RecordingId, StopMode, Transcribed, subscribers::DictationSubscribers,
+    ProjectLookup, RecordingDevice, RecordingId, StopMode, Transcribed,
+    subscribers::DictationSubscribers,
 };
 use aria_voice::history::{HistoryEntry, HistoryError, HistorySource, RetryOptions};
 use aria_voice::microphone::Gate;
@@ -633,6 +634,10 @@ fn retry_settings(
     settings.own_voice_only |= entry
         .dictation()
         .is_some_and(|dictation| dictation.own_voice_only);
+    // Off means vocabulary is off now, so the entry's project stays unused.
+    if settings.project == ProjectLookup::Off {
+        return Ok(settings);
+    }
     settings.project = entry
         .project
         .as_ref()
@@ -643,7 +648,8 @@ fn retry_settings(
             aria_settings::Directory::new(path.clone())
                 .map_err(|_| HistoryError::ProjectUnavailable)
         })
-        .transpose()?;
+        .transpose()?
+        .map_or(ProjectLookup::Off, ProjectLookup::Folder);
     Ok(settings)
 }
 
@@ -1417,14 +1423,13 @@ mod history_tests {
             let speaker =
                 SpeakerConfig::load(&aria_settings::SettingsFile::default().speaker, &home_dir);
             let (vocabulary, _worker) = VocabularyRuntime::new(
-                home.join("vocabulary"),
                 false,
-                Arc::new(crate::daemon::storage::StorageKey::for_tests()),
-                crate::daemon::vocabulary::PersonalSources::in_directory(&home.join("vocabulary")),
+                crate::daemon::vocabulary::storage_key(&Arc::new(
+                    crate::daemon::storage::StorageKey::for_tests(),
+                )),
+                crate::daemon::vocabulary::personal_sources_in(&home.join("vocabulary")),
                 Arc::clone(&fixture.runtime.settings),
-                aria_voice::vocabulary::discover::LocalCollector::new(
-                    aria_voice::vocabulary::extract::LocalExtractor,
-                ),
+                home.to_path_buf(),
             );
             let built = build_dictation(
                 DictationSetup {
@@ -1576,7 +1581,7 @@ mod history_tests {
         )
         .unwrap();
         assert!(
-            resolved.project.is_none(),
+            resolved.project == ProjectLookup::Off,
             "explicit original no-project stays disabled"
         );
         assert!(resolved.own_voice_only, "current stronger restriction wins");
@@ -1585,7 +1590,7 @@ mod history_tests {
             retry_settings(
                 &original,
                 DictationSettings::resolve(
-                    current,
+                    current.clone(),
                     DictationRequest::new(StopMode::OnSilence),
                     None,
                 ),
@@ -1593,6 +1598,22 @@ mod history_tests {
             ),
             Err(HistoryError::ProjectUnavailable)
         ));
+        let off = Settings {
+            vocabulary_enabled: false,
+            ..current
+        };
+        original.project = Some(directory.path().to_path_buf());
+        assert!(
+            retry_settings(
+                &original,
+                DictationSettings::resolve(off, DictationRequest::new(StopMode::OnSilence), None),
+                None,
+            )
+            .unwrap()
+            .project
+                == ProjectLookup::Off,
+            "vocabulary turned off since keeps the retry off"
+        );
         assert!(matches!(
             check_retry(&CancelToken::never(), Deadline::after(Duration::ZERO)),
             Err(HistoryError::Timeout)

@@ -22,9 +22,9 @@ pub(super) fn run(
     init_daemon_logging(paths.log_path())?;
     let session = Arc::new(DaemonSession::open_at(&paths)?);
     let project = if no_project || !session.get_settings()?.settings.vocabulary_enabled {
-        aria_voice::vocabulary::Context::Disabled
+        aria_voice::dictation::ProjectChoice::Off
     } else {
-        aria_voice::vocabulary::Context::Directory(aria_settings::Directory::new(
+        aria_voice::dictation::ProjectChoice::Folder(aria_settings::Directory::new(
             std::env::current_dir()?,
         )?)
     };

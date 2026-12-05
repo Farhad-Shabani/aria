@@ -466,6 +466,10 @@ where
         self.delivery.placement(&target.prepared)
     }
 
+    fn destination(&self) -> Option<aria_platform::delivery::Destination> {
+        self.delivery.destination(&self.target.as_ref()?.prepared)
+    }
+
     fn dictation_finished(&mut self, result: Result<(), &DictationError>) {
         // A press that heard no speech still owes the person their Return.
         // A failure keeps it: the text was cut short. Only a field bound as

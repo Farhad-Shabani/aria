@@ -18,7 +18,7 @@ mod tests {
 pub use heard::{Heard, HeardUpdate, next_heard, next_heard_update, next_heard_update_within};
 pub use layer::{
     Backtrack, Corrected, JoinSymbols, Layer, Layered, RemoveHesitations, RemoveRepeats,
-    SegmentCorrector, StreamEnd, Vocabulary, Writing,
+    SegmentCorrector, StreamEnd, VocabularyMatcher, Writing,
 };
 pub use sentences::{Punctuated, SentenceEnds, ends_sentence, without_closing_mark};
 pub use spacing::{Attachment, Caret, Ending, Spacing};
@@ -38,8 +38,8 @@ pub use session::Session;
 pub mod prelude {
     pub use super::{
         Backtrack, Caret, JoinSymbols, Language, Layer, RemoveHesitations, RemoveRepeats, Session,
-        Streaming, Transcript, TranscriptSegment, Transcription, TranscriptionError, Vocabulary,
-        Whole,
+        Streaming, Transcript, TranscriptSegment, Transcription, TranscriptionError,
+        VocabularyMatcher, Whole,
     };
     pub use crate::audio::RecordingReader;
     #[cfg(all(feature = "microphone", not(target_family = "wasm")))]

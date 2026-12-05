@@ -189,7 +189,7 @@ extension Aria_Daemon_V1_VocabularyService {
         /// > Source IDL Documentation:
         /// >
         /// > Adds a word to your dictionary. Dictation uses it once the daemon
-        /// > recompiles, which waits for any dictation in flight to end.
+        /// > recompiles.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_AddWordRequest` message.
@@ -363,7 +363,7 @@ extension Aria_Daemon_V1_VocabularyService {
         /// > Source IDL Documentation:
         /// >
         /// > Adds a word to your dictionary. Dictation uses it once the daemon
-        /// > recompiles, which waits for any dictation in flight to end.
+        /// > recompiles.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_AddWordRequest` message.
@@ -543,7 +543,7 @@ extension Aria_Daemon_V1_VocabularyService.ClientProtocol {
     /// > Source IDL Documentation:
     /// >
     /// > Adds a word to your dictionary. Dictation uses it once the daemon
-    /// > recompiles, which waits for any dictation in flight to end.
+    /// > recompiles.
     ///
     /// - Parameters:
     ///   - request: A request containing a single `Aria_Daemon_V1_AddWordRequest` message.
@@ -719,7 +719,7 @@ extension Aria_Daemon_V1_VocabularyService.ClientProtocol {
     /// > Source IDL Documentation:
     /// >
     /// > Adds a word to your dictionary. Dictation uses it once the daemon
-    /// > recompiles, which waits for any dictation in flight to end.
+    /// > recompiles.
     ///
     /// - Parameters:
     ///   - message: request message to send.

@@ -106,7 +106,7 @@ Keep the model-loading line and replace `let transcription = ...` with:
 # let engine = Whisper::load("/absolute/path/ggml-base.en.bin")?;
 let transcription = Transcription::streaming(engine)
     .with(RemoveHesitations)
-    .with(Vocabulary::new(["aria-stt", "Cargo.toml"])?);
+    .with(VocabularyMatcher::new(["aria-stt", "Cargo.toml"])?);
 # let _ = transcription;
 # Ok(())
 # }
@@ -115,7 +115,7 @@ let transcription = Transcription::streaming(engine)
 Layers run in `.with(...)` order. `RemoveHesitations` removes a fixed set of
 English fillers, `RemoveRepeats` drops a word said twice in a row, and
 `Backtrack` applies English self-corrections such as “at 3, actually 4”.
-`Vocabulary` can turn “aria dash stt” into `aria-stt` and
+`VocabularyMatcher` can turn “aria dash stt” into `aria-stt` and
 “cargo dot toml” into `Cargo.toml`. It corrects text after recognition; it does
 not train or prompt the model, and it is not general fuzzy spelling correction.
 
@@ -124,15 +124,15 @@ A phrase split across segments cannot be matched as one vocabulary term.
 
 ### Test your spellings
 
-`Vocabulary` works without a model, so you can test it directly. Put this in
-`tests/vocabulary.rs`:
+`VocabularyMatcher` works without a model, so you can test it directly. Put
+this in `tests/vocabulary.rs`:
 
 ```rust
-use aria_stt::Vocabulary;
+use aria_stt::VocabularyMatcher;
 
 #[test]
 fn vocabulary_formats_project_terms() {
-    let vocabulary = Vocabulary::new(["aria-stt", "Cargo.toml"]).unwrap();
+    let vocabulary = VocabularyMatcher::new(["aria-stt", "Cargo.toml"]).unwrap();
 
     assert_eq!(
         vocabulary

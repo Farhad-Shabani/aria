@@ -1935,14 +1935,14 @@ impl TryFrom<wire::StartDictationRequest> for DictationRequest {
 }
 
 fn project_to_wire(
-    context: aria_voice::vocabulary::Context,
+    project: aria_voice::dictation::ProjectChoice,
 ) -> Option<wire::start_dictation_request::Project> {
-    use aria_voice::vocabulary::Context;
+    use aria_voice::dictation::ProjectChoice;
     use wire::start_dictation_request::Project;
-    match context {
-        Context::Default => None,
-        Context::Directory(path) => Some(Project::ProjectDirectory(path.as_str().to_owned())),
-        Context::Disabled => Some(Project::ProjectVocabularyDisabled(
+    match project {
+        ProjectChoice::Default => None,
+        ProjectChoice::Folder(path) => Some(Project::ProjectDirectory(path.as_str().to_owned())),
+        ProjectChoice::Off => Some(Project::ProjectVocabularyDisabled(
             wire::ProjectVocabularyDisabled {},
         )),
     }
@@ -1950,45 +1950,50 @@ fn project_to_wire(
 
 fn project_from_wire(
     project: Option<wire::start_dictation_request::Project>,
-) -> Result<aria_voice::vocabulary::Context, ProtocolError> {
-    use aria_voice::vocabulary::Context;
+) -> Result<aria_voice::dictation::ProjectChoice, ProtocolError> {
+    use aria_voice::dictation::ProjectChoice;
     use wire::start_dictation_request::Project;
     Ok(match project {
-        None => Context::Default,
+        None => ProjectChoice::Default,
         Some(Project::ProjectDirectory(path)) => {
-            Context::Directory(aria_settings::Directory::new(path.into())?)
+            ProjectChoice::Folder(aria_settings::Directory::new(path.into())?)
         }
-        Some(Project::ProjectVocabularyDisabled(_)) => Context::Disabled,
+        Some(Project::ProjectVocabularyDisabled(_)) => ProjectChoice::Off,
     })
 }
 
-impl From<aria_voice::vocabulary::Status> for wire::VocabularyStatus {
-    fn from(status: aria_voice::vocabulary::Status) -> Self {
-        use aria_voice::vocabulary::{Activity, Completeness, Failure, Status};
+impl From<aria_indexer::Status> for wire::VocabularyStatus {
+    fn from(status: aria_indexer::Status) -> Self {
+        use aria_indexer::{Activity, Completeness, Failure, Status};
         use wire::vocabulary_status::Status as Body;
         let body = match status {
             Status::Disabled => Body::Disabled(wire::VocabularyDisabled {}),
-            Status::Folder { list, activity } => Body::Folder(wire::VocabularyFolder {
+            Status::Folder {
+                project_root,
+                list,
+                activity,
+            } => Body::Folder(wire::VocabularyFolder {
+                project_root: project_root.map(|root| root.to_string_lossy().into_owned()),
                 list: list.map(|list| wire::VocabularyList {
-                    catalog_revision: list.catalog_revision,
                     term_count: list.terms as u64,
                     found_count: list.found as u64,
                     completeness: match list.completeness {
-                        None => wire::VocabularyCompleteness::Unspecified,
-                        Some(Completeness::Whole) => wire::VocabularyCompleteness::Whole,
-                        Some(Completeness::Partial) => wire::VocabularyCompleteness::Partial,
-                        Some(Completeness::OutOfTime) => wire::VocabularyCompleteness::OutOfTime,
+                        Completeness::Whole => wire::VocabularyCompleteness::Whole,
+                        Completeness::Partial => wire::VocabularyCompleteness::Partial,
+                        Completeness::OutOfTime => wire::VocabularyCompleteness::OutOfTime,
                     } as i32,
                     stale: list.is_stale,
+                    parts: list.parts.map(|parts| wire::VocabularyParts {
+                        ready: parts.ready as u32,
+                        total: parts.total as u32,
+                    }),
                 }),
                 activity: match activity {
                     Activity::Idle => wire::VocabularyActivity::Idle,
                     Activity::Refreshing => wire::VocabularyActivity::Refreshing,
-                    Activity::Removing => wire::VocabularyActivity::Removing,
                     Activity::Failed(Failure::Limit) => wire::VocabularyActivity::LimitReached,
                     Activity::Failed(Failure::Refresh) => wire::VocabularyActivity::RefreshFailed,
                     Activity::Failed(Failure::Evicted) => wire::VocabularyActivity::Evicted,
-                    Activity::Failed(Failure::Removal) => wire::VocabularyActivity::RemovalFailed,
                 } as i32,
             }),
         };
@@ -2566,12 +2571,13 @@ impl TryFrom<wire::VocabularyRequest> for Option<aria_settings::Directory> {
     }
 }
 
-const MAX_VOCABULARY_NAMES: u64 = 100_000;
+const MAX_LISTED: u64 = aria_indexer::MAX_LISTED as u64;
+const MAX_FOUND: u64 = aria_indexer::MAX_FOUND as u64;
 
-impl TryFrom<wire::VocabularyStatus> for aria_voice::vocabulary::Status {
+impl TryFrom<wire::VocabularyStatus> for aria_indexer::Status {
     type Error = ProtocolError;
     fn try_from(status: wire::VocabularyStatus) -> Result<Self, Self::Error> {
-        use aria_voice::vocabulary::{Activity, Completeness, Failure, List};
+        use aria_indexer::{Activity, Completeness, Failure, List, MAX_PARTS, Parts};
         use wire::vocabulary_status::Status as Body;
         let folder = match status.status {
             Some(Body::Disabled(_)) => return Ok(Self::Disabled),
@@ -2581,43 +2587,61 @@ impl TryFrom<wire::VocabularyStatus> for aria_voice::vocabulary::Status {
         let list = folder
             .list
             .map(|list| {
-                for (field, count) in [
-                    ("term count", list.term_count),
-                    ("found count", list.found_count),
+                for (field, count, limit) in [
+                    ("term count", list.term_count, MAX_LISTED),
+                    ("found count", list.found_count, MAX_FOUND),
                 ] {
-                    if count > MAX_VOCABULARY_NAMES {
+                    if count > limit {
                         return Err(ProtocolError::InvalidVocabularyCount(field, count));
                     }
                 }
                 let completeness = match wire::VocabularyCompleteness::try_from(list.completeness) {
-                    Ok(wire::VocabularyCompleteness::Unspecified) => None,
-                    Ok(wire::VocabularyCompleteness::Whole) => Some(Completeness::Whole),
-                    Ok(wire::VocabularyCompleteness::Partial) => Some(Completeness::Partial),
-                    Ok(wire::VocabularyCompleteness::OutOfTime) => Some(Completeness::OutOfTime),
-                    Err(_) => {
+                    Ok(wire::VocabularyCompleteness::Whole) => Completeness::Whole,
+                    Ok(wire::VocabularyCompleteness::Partial) => Completeness::Partial,
+                    Ok(wire::VocabularyCompleteness::OutOfTime) => Completeness::OutOfTime,
+                    Ok(wire::VocabularyCompleteness::Unspecified) | Err(_) => {
                         return Err(ProtocolError::InvalidEnum {
                             field: "vocabulary completeness",
                             value: list.completeness,
                         });
                     }
                 };
+                let parts = match list.parts {
+                    None => None,
+                    Some(wire::VocabularyParts { ready, total }) => {
+                        if u64::from(total) > MAX_PARTS as u64 {
+                            return Err(ProtocolError::InvalidVocabularyCount(
+                                "total parts",
+                                total.into(),
+                            ));
+                        }
+                        if ready > total {
+                            return Err(ProtocolError::InvalidVocabularyCount(
+                                "ready parts",
+                                ready.into(),
+                            ));
+                        }
+                        Some(Parts {
+                            ready: ready as usize,
+                            total: total as usize,
+                        })
+                    }
+                };
                 Ok(List {
-                    catalog_revision: list.catalog_revision,
                     terms: list.term_count as usize,
                     found: list.found_count as usize,
                     completeness,
                     is_stale: list.stale,
+                    parts,
                 })
             })
             .transpose()?;
         let activity = match wire::VocabularyActivity::try_from(folder.activity) {
             Ok(wire::VocabularyActivity::Idle) => Activity::Idle,
             Ok(wire::VocabularyActivity::Refreshing) => Activity::Refreshing,
-            Ok(wire::VocabularyActivity::Removing) => Activity::Removing,
             Ok(wire::VocabularyActivity::LimitReached) => Activity::Failed(Failure::Limit),
             Ok(wire::VocabularyActivity::RefreshFailed) => Activity::Failed(Failure::Refresh),
             Ok(wire::VocabularyActivity::Evicted) => Activity::Failed(Failure::Evicted),
-            Ok(wire::VocabularyActivity::RemovalFailed) => Activity::Failed(Failure::Removal),
             Ok(wire::VocabularyActivity::Unspecified) | Err(_) => {
                 return Err(ProtocolError::InvalidEnum {
                     field: "vocabulary activity",
@@ -2625,13 +2649,17 @@ impl TryFrom<wire::VocabularyStatus> for aria_voice::vocabulary::Status {
                 });
             }
         };
-        Ok(Self::Folder { list, activity })
+        Ok(Self::Folder {
+            project_root: folder.project_root.map(std::path::PathBuf::from),
+            list,
+            activity,
+        })
     }
 }
 
-impl From<aria_voice::vocabulary::dictionary::AddWordOutcome> for wire::AddWordResponse {
-    fn from(added: aria_voice::vocabulary::dictionary::AddWordOutcome) -> Self {
-        use aria_voice::vocabulary::dictionary::AddWordOutcome;
+impl From<aria_indexer::dictionary::AddWordOutcome> for wire::AddWordResponse {
+    fn from(added: aria_indexer::dictionary::AddWordOutcome) -> Self {
+        use aria_indexer::dictionary::AddWordOutcome;
         let outcome = match added {
             AddWordOutcome::Added => wire::AddWordOutcome::Added,
             AddWordOutcome::AlreadyListed => wire::AddWordOutcome::AlreadyListed,
@@ -2642,7 +2670,7 @@ impl From<aria_voice::vocabulary::dictionary::AddWordOutcome> for wire::AddWordR
     }
 }
 
-impl TryFrom<wire::AddWordResponse> for aria_voice::vocabulary::dictionary::AddWordOutcome {
+impl TryFrom<wire::AddWordResponse> for aria_indexer::dictionary::AddWordOutcome {
     type Error = ProtocolError;
     fn try_from(response: wire::AddWordResponse) -> Result<Self, Self::Error> {
         match wire::AddWordOutcome::try_from(response.outcome) {
@@ -2656,9 +2684,9 @@ impl TryFrom<wire::AddWordResponse> for aria_voice::vocabulary::dictionary::AddW
     }
 }
 
-impl From<aria_voice::vocabulary::dictionary::RemoveWordOutcome> for wire::RemoveWordResponse {
-    fn from(removed: aria_voice::vocabulary::dictionary::RemoveWordOutcome) -> Self {
-        use aria_voice::vocabulary::dictionary::RemoveWordOutcome;
+impl From<aria_indexer::dictionary::RemoveWordOutcome> for wire::RemoveWordResponse {
+    fn from(removed: aria_indexer::dictionary::RemoveWordOutcome) -> Self {
+        use aria_indexer::dictionary::RemoveWordOutcome;
         let outcome = match removed {
             RemoveWordOutcome::Removed => wire::RemoveWordOutcome::Removed,
             RemoveWordOutcome::NotListed => wire::RemoveWordOutcome::NotListed,
@@ -2669,7 +2697,7 @@ impl From<aria_voice::vocabulary::dictionary::RemoveWordOutcome> for wire::Remov
     }
 }
 
-impl TryFrom<wire::RemoveWordResponse> for aria_voice::vocabulary::dictionary::RemoveWordOutcome {
+impl TryFrom<wire::RemoveWordResponse> for aria_indexer::dictionary::RemoveWordOutcome {
     type Error = ProtocolError;
     fn try_from(response: wire::RemoveWordResponse) -> Result<Self, Self::Error> {
         match wire::RemoveWordOutcome::try_from(response.outcome) {
@@ -5016,7 +5044,7 @@ mod tests {
             let request = DictationRequest {
                 stop_mode: StopMode::Manual,
                 route,
-                project: aria_voice::vocabulary::Context::Default,
+                project: aria_voice::dictation::ProjectChoice::Default,
                 inputs: aria_kit::audio::Inputs::Any,
             };
 
@@ -5275,33 +5303,61 @@ mod tests {
         ));
     }
 
+    fn wire_list(status: &mut wire::VocabularyStatus) -> &mut wire::VocabularyList {
+        let Some(wire::vocabulary_status::Status::Folder(folder)) = &mut status.status else {
+            panic!("not a folder status");
+        };
+        folder.list.as_mut().unwrap()
+    }
+
     #[test]
     fn vocabulary_status_keeps_its_shape_and_bounds_its_counts() {
-        use aria_voice::vocabulary::{Activity, Completeness, Failure, List, Status};
+        use aria_indexer::{Activity, Completeness, Failure, List, MAX_PARTS, Parts, Status};
         let list = List {
-            catalog_revision: None,
             terms: 2048,
             found: 2665,
-            completeness: Some(Completeness::OutOfTime),
+            completeness: Completeness::OutOfTime,
             is_stale: true,
+            parts: None,
         };
         for status in [
             Status::Disabled,
             Status::Folder {
+                project_root: None,
+                list: None,
+                activity: Activity::Idle,
+            },
+            Status::Folder {
+                project_root: Some("/work/aria".into()),
                 list: None,
                 activity: Activity::Failed(Failure::Evicted),
             },
             Status::Folder {
+                project_root: Some("/work/aria".into()),
                 list: Some(list.clone()),
                 activity: Activity::Refreshing,
             },
             Status::Folder {
+                project_root: Some("/work/aria".into()),
                 list: Some(List {
-                    catalog_revision: Some(3),
-                    completeness: None,
+                    completeness: Completeness::Whole,
                     ..list
                 }),
                 activity: Activity::Failed(Failure::Limit),
+            },
+            Status::Folder {
+                project_root: Some("/work".into()),
+                list: Some(List {
+                    terms: MAX_LISTED as usize,
+                    found: aria_indexer::MAX_FOUND,
+                    completeness: Completeness::Whole,
+                    is_stale: false,
+                    parts: Some(Parts {
+                        ready: MAX_PARTS - 1,
+                        total: MAX_PARTS,
+                    }),
+                }),
+                activity: Activity::Idle,
             },
         ] {
             assert_eq!(
@@ -5310,15 +5366,29 @@ mod tests {
             );
         }
         let mut oversized = wire::VocabularyStatus::from(Status::Folder {
+            project_root: Some("/work/aria".into()),
             list: Some(list),
             activity: Activity::Idle,
         });
-        if let Some(wire::vocabulary_status::Status::Folder(folder)) = &mut oversized.status {
-            folder.list.as_mut().unwrap().found_count = MAX_VOCABULARY_NAMES + 1;
-        }
+        let mut unspecified = oversized.clone();
+        let mut too_many_terms = oversized.clone();
+        wire_list(&mut oversized).found_count = MAX_FOUND + 1;
+        wire_list(&mut too_many_terms).term_count = MAX_LISTED + 1;
+        wire_list(&mut unspecified).completeness = wire::VocabularyCompleteness::Unspecified as i32;
         assert!(matches!(
             Status::try_from(oversized),
             Err(ProtocolError::InvalidVocabularyCount("found count", _))
+        ));
+        assert!(matches!(
+            Status::try_from(too_many_terms),
+            Err(ProtocolError::InvalidVocabularyCount("term count", _))
+        ));
+        assert!(matches!(
+            Status::try_from(unspecified),
+            Err(ProtocolError::InvalidEnum {
+                field: "vocabulary completeness",
+                ..
+            })
         ));
         assert!(matches!(
             Status::try_from(wire::VocabularyStatus { status: None }),
@@ -5326,9 +5396,43 @@ mod tests {
         ));
     }
 
+    /// A group has at most `MAX_PARTS` parts, and no more ready parts than
+    /// parts.
+    #[test]
+    fn a_groups_part_counts_are_checked() {
+        use aria_indexer::{Activity, Completeness, List, MAX_PARTS, Status};
+        let status = |ready: u32, total: u32| {
+            let mut wire = wire::VocabularyStatus::from(Status::Folder {
+                project_root: Some("/work".into()),
+                list: Some(List {
+                    terms: 3,
+                    found: 3,
+                    completeness: Completeness::Whole,
+                    is_stale: false,
+                    parts: None,
+                }),
+                activity: Activity::Idle,
+            });
+            let list = wire_list(&mut wire);
+            list.parts = Some(wire::VocabularyParts { ready, total });
+            Status::try_from(wire)
+        };
+        let most = u32::try_from(MAX_PARTS).unwrap();
+
+        assert!(status(most, most).is_ok());
+        assert!(matches!(
+            status(1, most + 1),
+            Err(ProtocolError::InvalidVocabularyCount("total parts", _))
+        ));
+        assert!(matches!(
+            status(3, 2),
+            Err(ProtocolError::InvalidVocabularyCount("ready parts", _))
+        ));
+    }
+
     #[test]
     fn an_add_word_outcome_round_trips_and_rejects_unspecified() {
-        use aria_voice::vocabulary::dictionary::AddWordOutcome;
+        use aria_indexer::dictionary::AddWordOutcome;
         for added in [AddWordOutcome::Added, AddWordOutcome::AlreadyListed] {
             assert_eq!(
                 AddWordOutcome::try_from(wire::AddWordResponse::from(added)).unwrap(),
@@ -5343,7 +5447,7 @@ mod tests {
 
     #[test]
     fn a_remove_word_outcome_round_trips_and_rejects_unspecified() {
-        use aria_voice::vocabulary::dictionary::RemoveWordOutcome;
+        use aria_indexer::dictionary::RemoveWordOutcome;
         for removed in [RemoveWordOutcome::Removed, RemoveWordOutcome::NotListed] {
             assert_eq!(
                 RemoveWordOutcome::try_from(wire::RemoveWordResponse::from(removed)).unwrap(),
@@ -5357,13 +5461,13 @@ mod tests {
     }
 
     #[test]
-    fn project_context_preserves_presence_and_rejects_invalid_paths() {
+    fn project_choice_preserves_presence_and_rejects_invalid_paths() {
         use aria_settings::Directory;
-        use aria_voice::vocabulary::Context;
+        use aria_voice::dictation::ProjectChoice;
         for project in [
-            Context::Default,
-            Context::Disabled,
-            Context::Directory(Directory::new("/projects/aria".into()).unwrap()),
+            ProjectChoice::Default,
+            ProjectChoice::Off,
+            ProjectChoice::Folder(Directory::new("/projects/aria".into()).unwrap()),
         ] {
             let request = DictationRequest {
                 project,
@@ -5389,7 +5493,7 @@ mod tests {
         };
         assert_eq!(
             DictationRequest::try_from(disabled).unwrap().project,
-            Context::Disabled
+            ProjectChoice::Off
         );
         for path in ["relative", "/projects/../secret", "/project\0"] {
             let request = wire::StartDictationRequest {

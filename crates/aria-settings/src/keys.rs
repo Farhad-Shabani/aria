@@ -170,10 +170,10 @@ keys! {
         "Runs the local model. Off keeps its model.";
     DictationCleanupLlmModel: "dictation.cleanup.llm.model", Restart, Mac, [], Kind::Text, None,
         "The local provider's model that also cleans the text while delivery is complete.";
-    DictationVocabularyEnabled: "dictation.vocabulary.enabled", Live, Phone, [], Kind::Bool, Some("false"),
+    DictationVocabularyEnabled: "dictation.vocabulary.enabled", Live, Phone, [], Kind::Bool, Some("true"),
         "Adds terms from the project you're working in.";
     DictationVocabularyDir: "dictation.vocabulary.dir", Live, Phone, [], Kind::Path, None,
-        "The project folder to read terms from. Absent means the folder the request names.";
+        "The folder whose project dictation uses when the app in front gives none.";
     HistoryEnabled: "history.enabled", Live, Phone, [], Kind::Bool, Some("true"),
         "Saves history. Off, a Mac Audio transcript waits unsaved until you save or discard it.";
     HistoryKeepAudio: "history.keep_audio", Live, Phone, [], Kind::Bool, Some("false"),

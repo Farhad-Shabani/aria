@@ -1,7 +1,7 @@
 use super::super::sentences::{ends_sentence, goes_on, without_closing_mark};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
 use super::correction::{PhraseEdges, Preceding};
-use super::{Vocabulary, Writing, letters, symbols};
+use super::{VocabularyMatcher, Writing, letters, symbols};
 
 /// More held words than this are typed rather than held, which bounds the
 /// delay. A step reads no join across more words than this, so a stream
@@ -17,11 +17,11 @@ pub(super) const MAX_HELD_WORDS: usize = 8;
 ///
 /// Streaming can split "user underscore id", "twenty one" or "aria hyphen
 /// kit" across segments. Correct what [`hold`](Self::hold) releases with
-/// [`Vocabulary::correct_spoken_after`], after the text already typed.
+/// [`VocabularyMatcher::correct_spoken_after`], after the text already typed.
 ///
 /// Who decides what:
 ///
-/// - Each step of [`Vocabulary::correct_spoken`] decides what it claims,
+/// - Each step of [`VocabularyMatcher::correct_spoken`] decides what it claims,
 ///   which of its words more speech may still change, and which spans a cut
 ///   must not split. A step defers its words as it claims them or in
 ///   `Step::defer`, and the hold follows it.
@@ -59,7 +59,7 @@ pub(super) struct Unheld {
 impl DeferredWords {
     /// Releases the held words and `text`, minus the words at its end that
     /// the next segment may still change. The steps of
-    /// [`Vocabulary::correct_spoken`] say which those are: each defers its
+    /// [`VocabularyMatcher::correct_spoken`] say which those are: each defers its
     /// own words. The held words keep their closing mark unless
     /// `sentence_ended_before` says the sentence goes on.
     ///
@@ -72,7 +72,7 @@ impl DeferredWords {
         text: &str,
         sentence_ended_before: Option<bool>,
         before: impl FnOnce(Option<bool>) -> Preceding<'t>,
-        vocabulary: &Vocabulary,
+        vocabulary: &VocabularyMatcher,
         writing: Writing,
     ) -> Unheld {
         // A segment with no words, as when it was all fillers, changes nothing held.
@@ -121,7 +121,7 @@ impl DeferredWords {
     /// Those wait for the next word, as "dot dot forward slash" waits to
     /// type `../src` and "C I" waits to see if "think" follows.
     #[must_use = "held words are owed to the transcript"]
-    pub(super) fn release_paused(&mut self, vocabulary: &Vocabulary) -> Option<Unheld> {
+    pub(super) fn release_paused(&mut self, vocabulary: &VocabularyMatcher) -> Option<Unheld> {
         let waits = self.held.as_ref().is_some_and(|held| {
             let words = without_closing_mark(&held.words);
             symbols::ends_on_named_slash(words) || letters::ends_on_a_letter_word(words, vocabulary)
@@ -149,7 +149,7 @@ impl DeferredWords {
         &mut self,
         text: &str,
         sentence_ended_before: Option<bool>,
-        vocabulary: &Vocabulary,
+        vocabulary: &VocabularyMatcher,
     ) -> Unheld {
         let Some(held) = self.held.take() else {
             return Unheld {
@@ -171,7 +171,7 @@ impl DeferredWords {
     }
 }
 
-fn joined(held: &str, text: &str, vocabulary: &Vocabulary) -> String {
+fn joined(held: &str, text: &str, vocabulary: &VocabularyMatcher) -> String {
     let last_held = held.split_whitespace().next_back();
     let attachment = match symbols::period_opens_a_word(last_held, text, text, vocabulary, || {
         vocabulary.starts_with_phrase(text, true)
@@ -201,7 +201,7 @@ mod tests {
         words: &mut DeferredWords,
         text: &str,
         sentence_ended_before: Option<bool>,
-        vocabulary: &Vocabulary,
+        vocabulary: &VocabularyMatcher,
     ) -> Unheld {
         words.hold(
             text,
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_held_symbol_joins_the_word_typed_before_it() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let writing = Writing::Commands;
         let mut words = DeferredWords::default();
         assert_eq!(
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_whole_held_segment_keeps_its_reading() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
         assert_eq!(hold(&mut words, "Hello.", None, &vocabulary).text, "Hello.");
         assert_eq!(hold(&mut words, "Twenty", Some(true), &vocabulary).text, "");
@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn words_held_after_a_sentence_end_read_it() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
         assert_eq!(
             hold(&mut words, "It is. Twenty", Some(false), &vocabulary).text,
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn words_a_term_keeps_as_heard_are_released() {
-        let vocabulary = Vocabulary::new(["Area Fifty One"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["Area Fifty One"]).unwrap();
         let mut words = DeferredWords::default();
         let heard = "visit area fifty one";
         assert_eq!(hold(&mut words, heard, None, &vocabulary).text, heard);
@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn a_segment_with_no_words_keeps_the_held_mark() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
         assert_eq!(
             hold(&mut words, "I have twenty.", None, &vocabulary).text,
@@ -351,7 +351,7 @@ mod tests {
     #[case::letters_that_spell_an_acronym("say T L D R", "say ")]
     #[case::a_lone_capital("so do I", "so do I")]
     fn each_step_says_which_words_it_defers(#[case] heard: &str, #[case] typed: &str) {
-        let from = Vocabulary::default().spoken_deferred_from(
+        let from = VocabularyMatcher::default().spoken_deferred_from(
             without_closing_mark(heard),
             Preceding::Start,
             MAX_HELD_WORDS,
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn a_pause_releases_held_words_but_a_slash_waits_for_its_word() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
         let typed = hold(&mut words, "open src forward slash", None, &vocabulary);
         assert_eq!(typed.text, "open src");
@@ -405,7 +405,7 @@ mod tests {
         #[case] typed: &str,
         #[case] released: &str,
     ) {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
         let first = hold(&mut words, said, None, &vocabulary);
         assert_eq!(first.text, typed);
@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn a_name_start_past_the_word_bound_is_typed_and_a_shorter_one_held() {
-        let vocabulary = Vocabulary::new(["a-b-c-d-e-f", "b-c", "d-e-g"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["a-b-c-d-e-f", "b-c", "d-e-g"]).unwrap();
         let heard = "x a dash b dash c dash d dash e";
         let from = vocabulary.spoken_deferred_from(
             heard,
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn the_start_of_a_name_typed_as_heard_is_released() {
-        let vocabulary = Vocabulary::new(["New York City"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["New York City"]).unwrap();
         let mut words = DeferredWords::default();
         assert_eq!(
             hold(&mut words, "visit new york", None, &vocabulary).text,
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn a_long_number_is_typed_rather_than_held() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
         let nine = "one two three four five six seven eight nine";
         assert_eq!(hold(&mut words, nine, None, &vocabulary).text, nine);

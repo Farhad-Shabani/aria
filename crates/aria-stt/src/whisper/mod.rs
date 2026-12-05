@@ -8,7 +8,7 @@
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let transcription = Transcription::streaming(Whisper::load("model")?)
-//!     .with(Vocabulary::new(["aria-stt", "Cargo.toml"])?);
+//!     .with(VocabularyMatcher::new(["aria-stt", "Cargo.toml"])?);
 //! let mut session = Session::microphone(&transcription, &Language::Automatic)?;
 //!
 //! // Committed words arrive as you speak and are never revised.

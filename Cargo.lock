@@ -152,6 +152,7 @@ dependencies = [
  "aria-assistant",
  "aria-daemon",
  "aria-harness",
+ "aria-indexer",
  "aria-kit",
  "aria-platform",
  "aria-primitives",
@@ -255,6 +256,7 @@ name = "aria-daemon"
 version = "0.12.0"
 dependencies = [
  "aria-assistant",
+ "aria-indexer",
  "aria-kit",
  "aria-platform",
  "aria-primitives",
@@ -313,6 +315,26 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "aria-indexer"
+version = "0.12.0"
+dependencies = [
+ "aria-kit",
+ "aria-platform",
+ "aria-primitives",
+ "aria-settings",
+ "cidre",
+ "ignore",
+ "rusqlite",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -485,7 +507,6 @@ dependencies = [
  "aria-tts",
  "cidre",
  "getrandom 0.4.3",
- "ignore",
  "rtrb",
  "rusqlite",
  "rustix",

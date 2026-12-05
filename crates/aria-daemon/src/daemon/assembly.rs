@@ -1,6 +1,9 @@
 //! Concrete assembly and execution of the Aria daemon.
 
 use crate::daemon::config::{DaemonConfig, HotkeyConfig, RelayConfig, WakeWordOverride};
+use aria_indexer::Runtime;
+use aria_indexer::catalog;
+use aria_indexer::dictionary::{self, Dictionary};
 use aria_kit::audio::WakeWordMonitor;
 use aria_platform::runtime::PreparedRuntimePaths;
 use aria_primitives::error_chain;
@@ -16,7 +19,6 @@ use aria_voice::system_transcription::{
     EVENT_THREAD, SystemTranscriptionEvent, SystemTranscriptionEventEmitter,
     SystemTranscriptionStage,
 };
-use aria_voice::vocabulary::dictionary::{self, Dictionary};
 
 use std::sync::Arc;
 
@@ -147,6 +149,13 @@ fn compose(
     let settings = Arc::new(SettingsStore::new(Arc::clone(&cache)));
     let subscriptions = Arc::new(Subscriptions::new());
     let memory = memory_directory(&startup.memory, &context.home);
+    let vocabulary_directory = context.home.join(aria_indexer::dictionary::DIRECTORY);
+    if let Err(error) = catalog::remove(&context.home) {
+        tracing::warn!(
+            error = %error_chain(&error),
+            "the old vocabulary catalog was not removed; the next start tries again"
+        );
+    }
     let key = Arc::new(StorageKey::new(context.home.clone(), memory.clone()));
     let history_store = Arc::new(HistoryStore::open(
         &context.home.join(aria_voice::history::DIRECTORY),
@@ -155,26 +164,22 @@ fn compose(
     let microphone = Gate::new();
     let relay_microphone = Arc::clone(&microphone);
     let tasks = RuntimeTasks::new();
-    let vocabulary_directory = context.home.join(aria_voice::vocabulary::DIRECTORY);
     let dictionary = Arc::new(Dictionary::new(vocabulary_directory.join(dictionary::FILE)));
-    let (vocabulary, mut vocabulary_worker) = super::vocabulary::Runtime::new(
-        vocabulary_directory,
+    let (vocabulary, mut vocabulary_worker) = Runtime::new(
         matches!(context.lifetime, DaemonLifetime::Persistent),
-        Arc::clone(&key),
-        super::vocabulary::PersonalSources::new(dictionary, memory, Arc::clone(&key)),
+        super::vocabulary::storage_key(&key),
+        super::vocabulary::personal_sources(dictionary, memory),
         Arc::clone(&settings),
-        aria_voice::vocabulary::discover::LocalCollector::new(
-            aria_voice::vocabulary::extract::LocalExtractor,
-        ),
+        context.home.clone(),
     );
     if let Err(error) = vocabulary_worker.initialize_personal() {
         tracing::warn!(%error, "personal vocabulary is unavailable at startup");
     }
-    vocabulary_worker.follow(cache.project_vocabulary());
-    let initial = settings.snapshot().map_err(DaemonError::Store)?;
-    if initial.settings.vocabulary_enabled {
-        vocabulary.prepare(initial.settings.vocabulary_dir);
-    }
+    let vocabulary_worker = super::vocabulary::Worker::new(
+        Arc::clone(&vocabulary),
+        vocabulary_worker,
+        cache.project_vocabulary(),
+    );
     let (memory_wake, memory_woken) = memory::wake_channel();
     let mut workers = build_workers(
         &context,
@@ -415,7 +420,7 @@ fn build_workers(
     wake_word: WakeWordOverride,
     microphone: Arc<Gate>,
     memory_wake: mpsc::Sender<()>,
-    vocabulary: Arc<super::vocabulary::Runtime>,
+    vocabulary: Arc<Runtime>,
 ) -> Result<Workers, DaemonError> {
     match context.lifetime {
         DaemonLifetime::Persistent => eager_workers(
@@ -443,7 +448,7 @@ fn eager_workers(
     wake_word: WakeWordOverride,
     microphone: Arc<Gate>,
     memory_wake: mpsc::Sender<()>,
-    vocabulary: Arc<super::vocabulary::Runtime>,
+    vocabulary: Arc<Runtime>,
 ) -> Result<Workers, DaemonError> {
     let Dependencies {
         subscriptions,
@@ -539,7 +544,7 @@ fn deferred_workers(
     context: &Context<'_>,
     dependencies: &Dependencies<'_>,
     microphone: Arc<Gate>,
-    vocabulary: Arc<super::vocabulary::Runtime>,
+    vocabulary: Arc<Runtime>,
 ) -> Workers {
     let Dependencies {
         subscriptions,

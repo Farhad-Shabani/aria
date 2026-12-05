@@ -1,9 +1,11 @@
 //! The vocabulary service: wire translation over the vocabulary runtime.
 
-use super::super::vocabulary::Runtime;
 use crate::ipc::wire;
+use aria_indexer::Runtime;
+use aria_kit::cancel::CancelToken;
 use aria_settings::Directory;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
 
 pub(in crate::daemon) struct VocabularyRpc {
@@ -31,10 +33,13 @@ impl wire::vocabulary_service_server::VocabularyService for VocabularyRpc {
     ) -> Result<Response<wire::VocabularyStatus>, Status> {
         const METHOD: &str = "VocabularyService/Refresh";
         let requested = requested(METHOD, request.into_inner())?;
-        let status = self
-            .runtime
-            .refresh(requested)
-            .await
+        let runtime = Arc::clone(&self.runtime);
+        let cancellation = CancellationToken::new();
+        // A client that leaves stops the wait.
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let cancel = CancelToken::from_fn(move || cancellation.is_cancelled());
+        let status = super::blocking(METHOD, move || runtime.refresh(requested, &cancel))
+            .await?
             .map_err(|error| super::failed(METHOD, &error))?;
         super::served(METHOD);
         Ok(Response::new(status.into()))
@@ -46,9 +51,13 @@ impl wire::vocabulary_service_server::VocabularyService for VocabularyRpc {
     ) -> Result<Response<wire::VocabularyStatus>, Status> {
         const METHOD: &str = "VocabularyService/GetStatus";
         let requested = requested(METHOD, request.into_inner())?;
-        let status = self
-            .runtime
-            .status(requested)
+        let runtime = Arc::clone(&self.runtime);
+        let cancellation = CancellationToken::new();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let cancel = CancelToken::from_fn(move || cancellation.is_cancelled());
+        // Resolving the folder's project reads the disk.
+        let status = super::blocking(METHOD, move || runtime.status(requested, &cancel))
+            .await?
             .map_err(|error| super::failed(METHOD, &error))?;
         // The app polls this, so info would fill the log.
         tracing::debug!(method = METHOD, status = "ok", "request served");
@@ -61,10 +70,12 @@ impl wire::vocabulary_service_server::VocabularyService for VocabularyRpc {
     ) -> Result<Response<wire::VocabularyStatus>, Status> {
         const METHOD: &str = "VocabularyService/Forget";
         let requested = requested(METHOD, request.into_inner())?;
-        let status = self
-            .runtime
-            .forget(requested)
-            .await
+        let runtime = Arc::clone(&self.runtime);
+        let cancellation = CancellationToken::new();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let cancel = CancelToken::from_fn(move || cancellation.is_cancelled());
+        let status = super::blocking(METHOD, move || runtime.forget(requested, &cancel))
+            .await?
             .map_err(|error| super::failed(METHOD, &error))?;
         super::served(METHOD);
         Ok(Response::new(status.into()))

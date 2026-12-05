@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
+/// The dictionary's folder, under the home directory.
+pub const DIRECTORY: &str = ".aria/vocabulary";
 pub const FILE: &str = "dictionary.txt";
 
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -52,6 +54,13 @@ pub struct Stamp {
 }
 
 impl Stamp {
+    /// A missing file, or one whose metadata can't be read, has none.
+    pub(crate) fn read(path: &Path) -> Option<Self> {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|metadata| Self::of(&metadata))
+    }
+
     fn of(metadata: &std::fs::Metadata) -> Self {
         Self {
             len: metadata.len(),
@@ -89,7 +98,7 @@ impl Dictionary {
     }
 
     pub fn from_home(home: &Path) -> Self {
-        Self::new(home.join(super::DIRECTORY).join(FILE))
+        Self::new(home.join(DIRECTORY).join(FILE))
     }
 
     pub fn path(&self) -> &Path {
@@ -98,9 +107,7 @@ impl Dictionary {
 
     /// `None` when there is no file.
     pub fn stamp(&self) -> Option<Stamp> {
-        std::fs::symlink_metadata(&self.path)
-            .ok()
-            .map(|metadata| Stamp::of(&metadata))
+        Stamp::read(&self.path)
     }
 
     /// The words, or `None` when there is no file.

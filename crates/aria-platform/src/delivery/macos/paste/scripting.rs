@@ -9,7 +9,7 @@ use objc2_core_services::AEDeterminePermissionToAutomateTarget;
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventSendOptions};
 
 use super::super::{NO_ERR, Undelivered};
-use super::focus::{LOOKUP_TIMEOUT, Lookup};
+use super::focus::Lookup;
 use crate::delivery::DeliveryError;
 
 pub(super) const fn code(name: &[u8; 4]) -> u32 {
@@ -112,10 +112,11 @@ fn permission(target: &NSAppleEventDescriptor, (class, id): (u32, u32), ask: boo
 pub(super) fn get_text(
     target: &NSAppleEventDescriptor,
     specifier: &NSAppleEventDescriptor,
+    timeout: Duration,
 ) -> Result<String, Lookup> {
     let event = event(CORE_SUITE, GET_DATA, target);
     event.setParamDescriptor_forKeyword(specifier, DIRECT_OBJECT);
-    let reply = send(&event, LOOKUP_TIMEOUT).map_err(|status| {
+    let reply = send(&event, timeout).map_err(|status| {
         tracing::debug!(status, "the terminal did not answer");
         // No such window, tab, or terminal: focus is on none of its
         // terminals.

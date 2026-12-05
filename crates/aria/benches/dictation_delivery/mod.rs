@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use aria_harness::{Sandbox, artifact, inputs};
-use aria_voice::vocabulary::dictionary::Dictionary;
+use aria_indexer::dictionary::Dictionary;
 use serde_json::{Value, json};
 use tonic::transport::{Channel, Endpoint};
 
@@ -133,7 +133,6 @@ impl Preparation {
                     wire::VocabularyActivity::LimitReached
                         | wire::VocabularyActivity::RefreshFailed
                         | wire::VocabularyActivity::Evicted
-                        | wire::VocabularyActivity::RemovalFailed
                 ),
                 "vocabulary preparation failed: {activity:?}"
             );
@@ -148,9 +147,7 @@ impl Preparation {
             list.term_count > 0,
             "vocabulary did not prepare a nonempty list"
         );
-        Ok(Some(
-            json!({"catalog_revision": list.catalog_revision, "terms": list.term_count}),
-        ))
+        Ok(Some(json!({"terms": list.term_count})))
     }
 }
 

@@ -7,7 +7,6 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use aria_kit::cancel::CancelToken;
@@ -27,14 +26,14 @@ const MAX_PACKED_BYTES: u64 = 1024 * 1024;
 const MAX_POINTER_BYTES: u64 = 4096;
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error("reading branch names was cancelled")]
     Cancelled,
 }
 
 /// `origin/main` and `team/fix/typo` → `fix`, `origin`, `team`, sorted.
-/// Empty when `root` isn't a readable repository.
-pub fn path_names(root: &Path, cancel: &CancelToken) -> Result<Vec<String>, Error> {
+/// Empty when the folder `root` holds open isn't a readable repository.
+pub(crate) fn path_names(root: &File, cancel: &CancelToken) -> Result<Vec<String>, Error> {
     let Some(git) = common_git_dir(root) else {
         return Ok(Vec::new());
     };
@@ -52,28 +51,21 @@ pub fn path_names(root: &Path, cancel: &CancelToken) -> Result<Vec<String>, Erro
 }
 
 /// The git folder holding `root`'s refs. A linked worktree's `.git` file
-/// and `commondir` lead there, followed as git follows them.
-fn common_git_dir(root: &Path) -> Option<File> {
-    let dot_git = root.join(".git");
-    if let Some(folder) = open_dir(&dot_git, OFlags::NOFOLLOW) {
+/// and `commondir` lead there, as git follows them, from `root` and the
+/// worktree's own folder. The last step of each path never follows a symlink.
+fn common_git_dir(root: &File) -> Option<File> {
+    if let Some(folder) = open_child_dir(root, ".git") {
         return Some(folder);
     }
-    let pointer = String::from_utf8(read_file(&dot_git, MAX_POINTER_BYTES)?).ok()?;
-    let own = root.join(pointer.strip_prefix("gitdir:")?.trim());
-    let common = match read_file(&own.join("commondir"), MAX_POINTER_BYTES) {
-        Some(common) => own.join(String::from_utf8(common).ok()?.trim()),
-        None => own,
-    };
-    open_dir(&common, OFlags::empty())
+    let pointer = String::from_utf8(read_child_file(root, ".git", MAX_POINTER_BYTES)?).ok()?;
+    let own = open_child_dir(root, Path::new(pointer.strip_prefix("gitdir:")?.trim()))?;
+    match read_child_file(&own, "commondir", MAX_POINTER_BYTES) {
+        Some(common) => open_child_dir(&own, Path::new(String::from_utf8(common).ok()?.trim())),
+        None => Some(own),
+    }
 }
 
-fn open_dir(path: &Path, flags: OFlags) -> Option<File> {
-    let flags = flags | OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    rustix::fs::open(path, flags, Mode::empty())
-        .ok()
-        .map(File::from)
-}
-
+/// Opens `name` under `parent`, or the absolute path it names.
 fn open_child_dir(parent: &File, name: impl AsRef<OsStr>) -> Option<File> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     rustix::fs::openat(parent, name.as_ref(), flags, Mode::empty())
@@ -81,18 +73,8 @@ fn open_child_dir(parent: &File, name: impl AsRef<OsStr>) -> Option<File> {
         .map(File::from)
 }
 
-/// The bytes of the regular file at `path`, when it holds at most `limit`.
-/// Opening never follows a symlink or waits on a pipe.
-fn read_file(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-        .open(path)
-        .ok()?;
-    read_bounded(file, limit)
-}
-
-/// Like [`read_file`], for the file `name` in `folder`.
+/// The bytes of the regular file `name` in `folder`, when it holds at most
+/// `limit`. Opening never follows a symlink or waits on a pipe.
 fn read_child_file(folder: &File, name: &str, limit: u64) -> Option<Vec<u8>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = rustix::fs::openat(folder, name, flags, Mode::empty()).ok()?;
@@ -232,7 +214,7 @@ mod tests {
     }
 
     fn names(root: &Path) -> Vec<String> {
-        path_names(root, &CancelToken::never()).unwrap()
+        path_names(&File::open(root).unwrap(), &CancelToken::never()).unwrap()
     }
 
     #[test]
@@ -270,6 +252,25 @@ mod tests {
             &format!("gitdir: {}\n", common.join("worktrees/tree").display()),
         );
         assert_eq!(names(&tree), ["fix"]);
+    }
+
+    #[test]
+    fn a_common_folder_is_not_followed_through_a_symlink() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = temp.path().join("repo/.git");
+        write(&common.join("refs/heads/fix/typo"), "0\n");
+        let link = temp.path().join("link");
+        symlink(&common, &link).unwrap();
+        write(
+            &common.join("worktrees/tree/commondir"),
+            &format!("{}\n", link.display()),
+        );
+        let tree = temp.path().join("tree");
+        write(
+            &tree.join(".git"),
+            &format!("gitdir: {}\n", common.join("worktrees/tree").display()),
+        );
+        assert!(names(&tree).is_empty());
     }
 
     #[test]
@@ -355,7 +356,7 @@ mod tests {
         let cancel = CancelToken::new();
         cancel.cancel();
         assert!(matches!(
-            path_names(temp.path(), &cancel),
+            path_names(&File::open(temp.path()).unwrap(), &cancel),
             Err(Error::Cancelled)
         ));
     }

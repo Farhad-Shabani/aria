@@ -17,6 +17,12 @@ existing entries until you delete them or they expire. With history off, a
 transcript waits unsaved until you save it with **Save…** or discard it, as
 [Transcript files](./transcribe-system-audio.md#transcript-files) describes.
 
+A saved dictation also keeps the path of the project folder that
+[Project vocabulary](./project-spellings.md) found for it. While project
+vocabulary is on, a retry corrects with that project's names again. If Aria no
+longer holds those names, as after a restart, that retry uses only your
+dictionary while Aria scans the project again.
+
 Aria deletes old dictations and chats on its own, so personal text doesn't
 pile up on your Mac. It deletes them after 30 days. Transcripts stay until you
 delete them. A transcript's entry keeps the first 1 KiB of its text, and the

@@ -23,7 +23,7 @@ const QUIET: Duration = Duration::from_secs(120);
 enum Skipped {
     /// A run marks its chats done, so one without the words would never
     /// learn their pairs. The chats wait for a readable file.
-    UnreadDictionary(super::vocabulary::Error),
+    UnreadDictionary(aria_indexer::Error),
     NoKey(AtRestError),
     Failed(StoreError),
 }
@@ -37,7 +37,7 @@ pub(super) struct MemoryBacklog {
     home: PathBuf,
     cache: std::sync::Arc<SettingsCache>,
     key: std::sync::Arc<StorageKey>,
-    vocabulary: std::sync::Arc<super::vocabulary::Runtime>,
+    vocabulary: std::sync::Arc<aria_indexer::Runtime>,
     wake: mpsc::Receiver<()>,
 }
 
@@ -46,7 +46,7 @@ impl MemoryBacklog {
         home: PathBuf,
         cache: std::sync::Arc<SettingsCache>,
         key: std::sync::Arc<StorageKey>,
-        vocabulary: std::sync::Arc<super::vocabulary::Runtime>,
+        vocabulary: std::sync::Arc<aria_indexer::Runtime>,
         wake: mpsc::Receiver<()>,
     ) -> Self {
         Self {
@@ -73,7 +73,7 @@ impl MemoryBacklog {
             run_backlog(config, &terms, &home, &at_rest, &cancel).map_err(Skipped::Failed)
         };
         match tokio::task::spawn_blocking(backlog).await {
-            Ok(Ok(_)) => self.vocabulary.prepare(None),
+            Ok(Ok(_)) => self.vocabulary.rebuild_personal(),
             Ok(Err(Skipped::UnreadDictionary(error))) => {
                 tracing::warn!(error = %error_chain(&error), "the dictionary could not be read");
             }

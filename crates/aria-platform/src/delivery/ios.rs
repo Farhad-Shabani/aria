@@ -1,5 +1,6 @@
 //! Delivery of completed text to the iOS system pasteboard.
 
+use std::convert::Infallible;
 use std::time::Duration;
 
 use objc2::runtime::ProtocolObject;
@@ -12,6 +13,9 @@ use super::{
 };
 
 pub struct IosTextDelivery;
+
+#[derive(Clone)]
+pub struct Destination(Infallible);
 
 impl IosTextDelivery {
     // The pasteboard write returns immediately, so nothing here waits on a

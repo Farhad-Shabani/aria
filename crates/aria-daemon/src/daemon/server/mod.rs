@@ -86,9 +86,7 @@ pub(super) struct Actors {
     pub(super) speaker: SpeakerActor,
     pub(super) memory: Option<MemoryBacklog>,
     pub(super) vocabulary: super::vocabulary::Worker<
-        aria_voice::vocabulary::discover::LocalCollector<
-            aria_voice::vocabulary::extract::LocalExtractor,
-        >,
+        aria_indexer::discover::LocalCollector<aria_indexer::extract::LocalExtractor>,
     >,
     pub(super) settings_poll: aria_settings::SettingsPoll,
     pub(super) engine: Option<super::dictation::EngineFollower>,

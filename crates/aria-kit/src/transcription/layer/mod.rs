@@ -24,7 +24,7 @@ pub(super) use spoken_parts::SpokenParts;
 mod symbol_words;
 mod symbols;
 pub mod vocabulary;
-pub use vocabulary::Vocabulary;
+pub use vocabulary::VocabularyMatcher;
 
 #[cfg(test)]
 mod tests;
@@ -122,7 +122,7 @@ impl<L: Layer> Layer for &L {
     }
 }
 
-impl Layer for Vocabulary {
+impl Layer for VocabularyMatcher {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
         if let Some(corrected) = self.correct_checked(text, &|bytes| {
             check_cancelled(cancel)?;

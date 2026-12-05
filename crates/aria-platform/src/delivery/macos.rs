@@ -3,8 +3,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_ulong;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use aria_primitives::cancel::CancelToken;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSPasteboard, NSRunningApplication};
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
@@ -21,9 +23,11 @@ mod caret;
 mod element;
 mod paste;
 mod placement;
+mod terminal;
+mod window;
 
 use anchor::{Anchoring, LastLook, Post};
-use paste::Paste;
+use paste::{Front, Paste, Tab};
 
 /// Typing waits on the text field read. An app's first answer took over
 /// 400 ms.
@@ -92,9 +96,11 @@ impl MacOsDeliveryTarget {
     }
 }
 
+#[derive(Clone)]
 pub struct Destination {
     process: u32,
     route: Route,
+    captured: Instant,
 }
 
 impl Destination {
@@ -102,45 +108,95 @@ impl Destination {
         // Woken as the press starts, so its fields are readable by the time
         // text arrives.
         caret::wake(process);
+        let route = Route::choose(process);
         Self {
             process,
-            route: Route::choose(process),
+            route,
+            captured: Instant::now(),
         }
+    }
+
+    pub fn captured_at(&self) -> Instant {
+        self.captured
+    }
+
+    pub fn working_folder(&self, deadline: Instant, cancel: &CancelToken) -> Option<PathBuf> {
+        in_time(deadline, cancel, || {
+            autoreleasepool(|_| match &self.route {
+                Route::Keys(Some(Focused::Tab(tty))) => tty.working_folder(),
+                Route::Keys(Some(Focused::Window(pinned))) => {
+                    window::working_folder(self.process, *pinned, deadline, cancel)
+                }
+                Route::Keys(None) => Err("the press pinned no tab"),
+                Route::Paste(paste) => paste.working_folder(self.process, deadline, cancel),
+            })
+        })
     }
 }
 
+fn in_time(
+    deadline: Instant,
+    cancel: &CancelToken,
+    lookup: impl FnOnce() -> Result<PathBuf, &'static str>,
+) -> Option<PathBuf> {
+    let wanted = || {
+        if cancel.is_cancelled() {
+            return Err("cancelled");
+        }
+        time_left(deadline).map(drop)
+    };
+    wanted()
+        .and_then(|()| lookup())
+        .and_then(|folder| wanted().map(|()| folder))
+        .inspect_err(|reason| tracing::debug!(reason, "no working folder"))
+        .ok()
+}
+
 /// How text travels to its app, chosen as the press starts.
+#[derive(Clone)]
 enum Route {
-    Keys,
+    Keys(Option<Focused>),
     /// A modal editor reads a paste as text in any mode, where keys would
     /// run as its commands.
     Paste(Paste),
 }
 
+#[derive(Clone)]
+enum Focused {
+    Tab(terminal::Tty),
+    /// The app's front window as the press started, by its WindowServer
+    /// number. Its document is read as the folder is asked for, so no press
+    /// waits on the app.
+    Window(cidre::cg::WindowId),
+}
+
 impl Route {
     fn choose(process: u32) -> Self {
-        let Some(bundle_id) = application(process).and_then(|application| application.bundle_id)
-        else {
-            return Self::Keys;
+        let tab = match application(process).and_then(|application| application.bundle_id) {
+            Some(bundle_id) => match Front::of(process, &bundle_id) {
+                Front::Paste(paste) => return Self::Paste(paste),
+                Front::Keys(tab) => tab,
+            },
+            None => Tab::Unnamed,
         };
-        match Paste::focused(process, &bundle_id) {
-            Ok(Some(paste)) => Self::Paste(paste),
-            Ok(None) => Self::Keys,
-            Err(reason) => {
-                tracing::warn!(
-                    reason,
-                    "the terminal takes typed keys, which Vim modes may run as commands"
-                );
-                Self::Keys
-            }
-        }
+        let focused = match tab {
+            Tab::Shell(tty) => terminal::Tty::pin(tty)
+                .inspect_err(|reason| tracing::debug!(reason, "no pinned tab"))
+                .ok()
+                .map(Focused::Tab),
+            // tmux runs in the tab, so its window's document shows only
+            // where tmux started.
+            Tab::UnpinnedPane => None,
+            Tab::Unnamed => window::front_window(process).map(Focused::Window),
+        };
+        Self::Keys(focused)
     }
 
     /// Whether text may wait for a press that knows no field. Keys post
     /// only into a text field, and a tmux paste finds its pane again.
     fn lets_text_wait(&self) -> bool {
         match self {
-            Self::Keys => true,
+            Self::Keys(_) => true,
             Self::Paste(paste) => paste.pins_target(),
         }
     }
@@ -149,7 +205,7 @@ impl Route {
     /// route pins nothing. Its text field is checked as it posts.
     fn check_pin(&self, process: u32) -> Result<(), DeliveryError> {
         match self {
-            Self::Keys => Ok(()),
+            Self::Keys(_) => Ok(()),
             Self::Paste(paste) => paste.check_pin(process),
         }
     }
@@ -162,7 +218,7 @@ impl Route {
         press: Option<(&Anchoring, Post)>,
     ) -> Result<Option<LastLook>, DeliveryError> {
         match self {
-            Self::Keys => check_text_field(process, press),
+            Self::Keys(_) => check_text_field(process, press),
             Self::Paste(paste) => paste.check_pin(process).map(|()| None),
         }
     }
@@ -171,7 +227,7 @@ impl Route {
         match self {
             // Posted events can't be recalled, so a failure partway through
             // may have typed some of the text.
-            Self::Keys => post(text).map_err(Undelivered::Uncertain),
+            Self::Keys(_) => post(text).map_err(Undelivered::Uncertain),
             Self::Paste(paste) => paste.send(process, text, timeout),
         }
     }
@@ -419,6 +475,15 @@ impl TextDelivery for MacOsTextDelivery {
         }
     }
 
+    fn destination(&self, prepared: &Self::Prepared) -> Option<Destination> {
+        match prepared {
+            MacOsDeliveryTarget::Application { destination, .. }
+            | MacOsDeliveryTarget::ApplicationAndSubmit { destination, .. }
+            | MacOsDeliveryTarget::ApplicationOrClipboard(destination) => Some(destination.clone()),
+            MacOsDeliveryTarget::Clipboard => None,
+        }
+    }
+
     fn caret(&self, prepared: &Self::Prepared) -> Caret {
         match prepared {
             MacOsDeliveryTarget::Application {
@@ -523,6 +588,13 @@ fn read_in_pin(destination: &Destination) -> (Caret, Result<caret::Focus, caret:
     let before = pinned();
     let (caret, focus) = caret::read(destination.process);
     (caret, focus, before && pinned())
+}
+
+fn time_left(deadline: Instant) -> Result<Duration, &'static str> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or("the deadline passed")
 }
 
 /// Text may wait only when the press knows where it goes: its starting field,
@@ -874,8 +946,35 @@ mod tests {
     fn keys() -> Destination {
         Destination {
             process: PREPARED_TARGET,
-            route: Route::Keys,
+            route: Route::Keys(None),
+            captured: Instant::now(),
         }
+    }
+
+    #[test]
+    fn a_folder_found_past_the_deadline_is_dropped() {
+        let cancel = CancelToken::new();
+        let project = PathBuf::from("/Users/a/project");
+        let found = || Ok(project.clone());
+
+        let soon = Instant::now() + Duration::from_secs(5);
+        assert_eq!(in_time(soon, &cancel, found), Some(project.clone()));
+
+        let ran = Cell::new(false);
+        let passed = Instant::now();
+        let lookup = || {
+            ran.set(true);
+            found()
+        };
+        assert_eq!(in_time(passed, &cancel, lookup), None);
+        assert!(!ran.get(), "a lookup past the deadline ran");
+
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let slow = || {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            found()
+        };
+        assert_eq!(in_time(deadline, &cancel, slow), None);
     }
 
     #[test]
@@ -1066,7 +1165,7 @@ mod tests {
 
     #[test]
     fn typed_keys_wait_for_a_text_field_though_none_was_bound() {
-        assert!(Route::Keys.lets_text_wait());
+        assert!(Route::Keys(None).lets_text_wait());
     }
 
     #[test]
@@ -1218,7 +1317,7 @@ mod tests {
     fn an_app_that_never_answers_accessibility_takes_no_keys() {
         // The test process runs no accessibility server, so reads can't
         // complete.
-        let result = Route::Keys.check_focus(std::process::id(), None);
+        let result = Route::Keys(None).check_focus(std::process::id(), None);
 
         assert!(matches!(result, Err(DeliveryError::FocusUnreadable)));
     }

@@ -287,10 +287,7 @@ impl History {
                 .delivers()
                 .then(|| settings.application.clone())
                 .flatten(),
-            project: settings
-                .project
-                .as_ref()
-                .map(|path| Path::new(path.as_str()).to_path_buf()),
+            project: None,
             text: String::new(),
             complete: false,
             result_count: 0,
@@ -326,6 +323,12 @@ impl TranscriptSink for History {
     fn served_by(&mut self, engine: &'static str) {
         if let Some(dictation) = self.live.as_mut().and_then(HistoryEntry::dictation_mut) {
             dictation.engine = engine.to_owned();
+        }
+    }
+
+    fn set_project(&mut self, project: Option<&Path>) {
+        if let Some(entry) = &mut self.live {
+            entry.project = project.map(Path::to_path_buf);
         }
     }
 
@@ -401,7 +404,7 @@ mod tests {
     use super::*;
     use aria_kit::audio::RecordingReader;
     use aria_settings::Settings;
-    use aria_voice::dictation::{DictationRequest, StopMode, TranscriptRoute};
+    use aria_voice::dictation::{DictationRequest, ProjectLookup, StopMode, TranscriptRoute};
     use aria_voice::history::HistorySource;
     use aria_voice::stt::TranscriptionError;
 
@@ -639,6 +642,45 @@ mod tests {
         let entry = &entries(&saved)[0];
         assert_eq!(entry.text, "kept words");
         assert_eq!(entry.application, None);
+    }
+
+    /// A press that found no project records none, even with a fallback
+    /// folder set.
+    #[test]
+    fn each_press_records_the_project_it_found() {
+        let directory = tempfile::tempdir().unwrap();
+        let (saved, mut sink, _) = sink(directory.path(), "test", 0);
+        let settings = DictationSettings {
+            project: ProjectLookup::InFront {
+                fallback: Some(
+                    aria_settings::Directory::new(directory.path().join("fallback")).unwrap(),
+                ),
+            },
+            ..settings()
+        };
+        let failure = DictationError::Transcription(TranscriptionError::NoNativeStream);
+        let presses = [
+            (Some(Path::new("/work/a")), Ok(())),
+            (Some(Path::new("/work/b")), Ok(())),
+            (None, Err(&failure)),
+        ];
+        for (project, result) in presses {
+            let mut recording = RecordingReader::from_samples(&[0.25; 1_600]);
+            sink.dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+                .unwrap();
+            sink.segment(Utterance::anonymous("words")).unwrap();
+            sink.set_project(project);
+            sink.recording_finished(&mut recording, result);
+            sink.dictation_finished(Ok(()));
+        }
+
+        let mut found = entries(&saved);
+        found.sort_by_key(|entry| entry.id);
+        let projects: Vec<_> = found.into_iter().map(|entry| entry.project).collect();
+        assert_eq!(
+            projects,
+            [Some("/work/a".into()), Some("/work/b".into()), None]
+        );
     }
 
     #[test]

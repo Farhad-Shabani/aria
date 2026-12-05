@@ -12,7 +12,6 @@ pub struct TextInput<'a> {
 pub trait Extractor: Send + 'static {
     type Error: std::error::Error + Send + Sync + 'static;
 
-    fn cache_key(&self) -> &str;
     fn extract(
         &mut self,
         input: TextInput<'_>,
@@ -32,10 +31,6 @@ pub enum Error {
 
 impl Extractor for LocalExtractor {
     type Error = Error;
-
-    fn cache_key(&self) -> &str {
-        "local-names-1"
-    }
 
     fn extract(
         &mut self,

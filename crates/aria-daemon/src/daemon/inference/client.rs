@@ -977,7 +977,7 @@ mod tests {
                     aria_voice::dictation::PressAudio::Captured,
                     &running,
                     &events,
-                    None,
+                    &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
                 )
                 .unwrap()
         });
@@ -1062,7 +1062,7 @@ mod tests {
                 aria_voice::dictation::PressAudio::Captured,
                 &ExecutionControl::for_test(StopMode::Manual),
                 &DictationEventEmitter::unsubscribed(),
-                None,
+                &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
             )
         })
         .await
@@ -1192,7 +1192,7 @@ mod tests {
                         aria_voice::dictation::PressAudio::Captured,
                         &ExecutionControl::for_test(StopMode::Manual),
                         &DictationEventEmitter::unsubscribed(),
-                        None,
+                        &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
                     )
                     .unwrap()
             });
@@ -1487,9 +1487,9 @@ mod tests {
     #[tokio::test]
     async fn own_voice_rejection_precedes_upload_and_corrections_stay_on_device() {
         use aria_kit::speaker::{Diarizer, Embedder, LevelSegmenter, SpeakerError};
+        use aria_kit::transcription::layer::vocabulary::{PersonalRules, VocabularyMatcher};
         use aria_voice::dictation::{DictationPipeline, testing::Loud};
         use aria_voice::stt::Transcription;
-        use aria_voice::vocabulary::{PersonalRules, Vocabulary};
 
         struct Voice([f32; 2]);
         impl Embedder for Voice {
@@ -1506,7 +1506,7 @@ mod tests {
         let observed = std::sync::Arc::clone(&server.observed);
         tokio::task::spawn_blocking(move || {
             let samples = vec![0.25; 64_000];
-            let matcher = Vocabulary::compile(
+            let matcher = VocabularyMatcher::compile(
                 &[],
                 PersonalRules::new(
                     vec![],

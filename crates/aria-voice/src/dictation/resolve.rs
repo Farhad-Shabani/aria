@@ -1,6 +1,6 @@
 use super::{Cleanup, DictationRequest, DictationRoute, DictationSettings, TranscriptRoute};
+use super::{ProjectChoice, ProjectLookup};
 use crate::history::HistorySource;
-use crate::vocabulary::Context;
 use aria_platform::delivery::{Application, TargetPolicy};
 use aria_settings::{ApplicationOverride, DeliveryMode, DictationOverrides, Settings};
 
@@ -75,12 +75,14 @@ impl DictationSettings {
             route,
             project: if settings.vocabulary_enabled {
                 match request.project {
-                    Context::Default => settings.vocabulary_dir,
-                    Context::Directory(directory) => Some(directory),
-                    Context::Disabled => None,
+                    ProjectChoice::Default => ProjectLookup::InFront {
+                        fallback: settings.vocabulary_dir,
+                    },
+                    ProjectChoice::Folder(directory) => ProjectLookup::Folder(directory),
+                    ProjectChoice::Off => ProjectLookup::Off,
                 }
             } else {
-                None
+                ProjectLookup::Off
             },
             application,
             source: HistorySource::Local,
@@ -329,16 +331,24 @@ mod tests {
             .project
         };
 
-        assert_eq!(project(&settings, Context::Default), Some(selected));
         assert_eq!(
-            project(&settings, Context::Directory(explicit.clone())),
-            Some(explicit.clone())
+            project(&settings, ProjectChoice::Default),
+            ProjectLookup::InFront {
+                fallback: Some(selected)
+            }
         );
-        assert_eq!(project(&settings, Context::Disabled), None);
+        assert_eq!(
+            project(&settings, ProjectChoice::Folder(explicit.clone())),
+            ProjectLookup::Folder(explicit.clone())
+        );
+        assert_eq!(project(&settings, ProjectChoice::Off), ProjectLookup::Off);
         let disabled = Settings {
             vocabulary_enabled: false,
             ..settings
         };
-        assert_eq!(project(&disabled, Context::Directory(explicit)), None);
+        assert_eq!(
+            project(&disabled, ProjectChoice::Folder(explicit)),
+            ProjectLookup::Off
+        );
     }
 }

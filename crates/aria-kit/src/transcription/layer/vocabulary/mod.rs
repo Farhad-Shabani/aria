@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::ops::Range;
 
@@ -7,16 +7,22 @@ use crate::cancel::CancelToken;
 
 mod fuzzy;
 mod personal;
+mod table;
 pub(super) use fuzzy::is_english;
 pub use personal::PersonalRules;
-use personal::Respellings;
+use table::{Bucket, Settled};
+pub use table::{Holders, NameTable, SLOTS, Slot, TableWatch};
 
 use super::claim::{Claimed, Place, Word};
 use super::symbol_words;
 
 const MAX_TERMS: usize = 100_000;
+/// The most one compiled [`VocabularyMatcher`] may hold, as its
+/// [`VocabularyMatcher::estimated_bytes`] counts, whatever build budget it is given.
 const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_NAME_BYTES: usize = 256;
+/// The slot a one-source table holds its names in.
+const ONLY: Slot = Slot::FIRST;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Term {
@@ -42,128 +48,27 @@ enum Origin {
     Written,
 }
 
-struct Candidate {
-    name: Name,
-    priority: u32,
-    origin: Origin,
-}
-
-impl Candidate {
-    fn new(term: &Term, origin: Origin) -> Self {
-        Self {
-            name: Name::new(&term.canonical, origin),
-            priority: term.priority,
-            origin,
-        }
-    }
-
-    fn settle(&mut self, incoming: Self) -> usize {
-        if incoming.origin != self.origin {
-            return if incoming.origin > self.origin {
-                self.replace(incoming)
-            } else {
-                0
-            };
-        }
-        // Two written names never outrank each other.
-        let tied = self.origin == Origin::Written || incoming.priority == self.priority;
-        if tied {
-            if self.name.canonical() != incoming.name.canonical() {
-                self.name = Name::Shared;
-            }
-            return 0;
-        }
-        if incoming.priority > self.priority {
-            self.replace(incoming)
-        } else {
-            0
-        }
-    }
-
-    fn replace(&mut self, incoming: Self) -> usize {
-        let bytes = incoming.name.canonical().map_or(0, str::len);
-        *self = incoming;
-        bytes
-    }
-}
-
-enum Name {
-    Spelled(String),
-    // Only a symbol shows that words are a name, so a name without one
-    // keeps the speaker's casing.
-    Heard(String),
-    // No name wins a form two names share.
-    Shared,
-}
-
-impl Name {
-    fn new(canonical: &str, origin: Origin) -> Self {
-        if origin == Origin::Written && !has_symbol(canonical) {
-            Self::Heard(canonical.to_owned())
-        } else {
-            Self::Spelled(canonical.to_owned())
-        }
-    }
-
-    fn canonical(&self) -> Option<&str> {
-        match self {
-            Self::Spelled(canonical) | Self::Heard(canonical) => Some(canonical),
-            Self::Shared => None,
-        }
-    }
-
-    fn typed(&self) -> Option<&str> {
-        match self {
-            Self::Spelled(canonical) => Some(canonical),
-            Self::Heard(_) | Self::Shared => None,
-        }
-    }
-}
-
-#[derive(Default)]
-struct Bucket {
-    aliases: HashMap<String, Candidate>,
-    max_chars: usize,
-}
-
-impl Bucket {
-    fn insert(&mut self, alias: String, candidate: Candidate) -> usize {
-        self.max_chars = self.max_chars.max(alias.chars().count());
-        let mut bytes = alias.capacity() + candidate.name.canonical().map_or(0, str::len);
-        let capacity = self.aliases.capacity();
-        self.aliases.insert(alias, candidate);
-        bytes += (self.aliases.capacity() - capacity)
-            * 2
-            * (std::mem::size_of::<(String, Candidate)>() + 1);
-        bytes
-    }
-
-    // A form typed as heard types the same split or whole, so it never waits.
-    fn begins_a_spelled_form(&self, said: &str) -> bool {
-        if said.chars().count() >= self.max_chars {
-            return false;
-        }
-        self.aliases.iter().any(|(alias, candidate)| {
-            candidate.name.typed().is_some()
-                && alias
-                    .strip_prefix(said)
-                    .is_some_and(|rest| rest.starts_with(' '))
-        })
-    }
-}
-
-#[derive(Default)]
-pub struct Vocabulary {
-    index: HashMap<String, Bucket>,
-    /// Lowercased folder names and branch prefixes, as `origin` in
-    /// `origin/main`.
-    path_names: HashSet<String>,
-    personal: PersonalRules,
+/// The names one table holds for one served set of its sources.
+#[derive(Clone, Default)]
+pub struct VocabularyMatcher {
+    table: NameTable,
+    served: Holders,
     term_count: usize,
-    estimated_bytes: usize,
 }
 
-impl Vocabulary {
+impl NameTable {
+    /// The names `served` holds, as one matcher.
+    pub fn matcher(&self, served: Holders) -> VocabularyMatcher {
+        let served = served.intersection(self.live());
+        VocabularyMatcher {
+            term_count: self.term_count(served),
+            table: self.clone(),
+            served,
+        }
+    }
+}
+
+impl VocabularyMatcher {
     pub fn new(terms: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Self, MatchError> {
         let mut ranked = Vec::new();
         for term in terms {
@@ -200,72 +105,90 @@ impl Vocabulary {
         build_budget: usize,
         cancel: &CancelToken,
     ) -> Result<Self, MatchError> {
+        Self::compile_paths_within(terms, &[], personal, build_budget, cancel)
+    }
+
+    /// As [`Self::compile_within`], with a project's path names, which
+    /// count toward the snapshot size limit as terms do.
+    pub fn compile_paths_within(
+        terms: &[Term],
+        path_names: &[&str],
+        personal: PersonalRules,
+        build_budget: usize,
+        cancel: &CancelToken,
+    ) -> Result<Self, MatchError> {
         if cancel.is_cancelled() {
             return Err(MatchError::Cancelled);
         }
-        let snapshot_limit = build_budget.min(MAX_SNAPSHOT_BYTES);
-        let base = size_of::<Self>() + personal.estimated_bytes();
-        if terms.len() > MAX_TERMS || base > snapshot_limit {
+        if terms.len() > MAX_TERMS {
             return Err(MatchError::TooLarge);
         }
-        let respellings = if terms.iter().any(|term| has_symbol(&term.canonical)) {
-            match personal.respellings(build_budget - base, cancel) {
-                Ok(index) => index,
-                Err(MatchError::TooLarge) => Respellings::default(),
-                Err(error) => return Err(error),
-            }
-        } else {
-            Respellings::default()
-        };
-        let limit_with_index = snapshot_limit.min(build_budget - respellings.estimated_bytes());
-        let built = match Self::build(terms, &personal, &respellings, limit_with_index, cancel) {
-            // Free the optional index before giving the canonical names the full budget.
-            Err(MatchError::TooLarge) if !respellings.is_empty() => {
-                drop(respellings);
-                Self::build(
-                    terms,
-                    &personal,
-                    &Respellings::default(),
-                    snapshot_limit,
-                    cancel,
-                )
-            }
-            built => built,
-        };
-        let mut matcher = built?;
-        matcher.personal = personal;
-        Ok(matcher)
+        let limit = build_budget.min(MAX_SNAPSHOT_BYTES);
+        let table = NameTable::compile(terms, path_names, personal, limit, cancel)?;
+        Ok(Self {
+            term_count: terms.len(),
+            ..table.matcher(Holders::of(ONLY))
+        })
     }
 
     /// Adds the project's path names: "crates forward slash aria" →
     /// `crates/aria`. They count toward `limit` and the snapshot size, as
     /// terms do.
     pub fn with_path_names(
-        mut self,
+        self,
         names: impl IntoIterator<Item = impl AsRef<str>>,
         limit: usize,
     ) -> Result<Self, MatchError> {
         let limit = limit.min(MAX_SNAPSHOT_BYTES);
+        let (terms, paths) = self.table.terms_of(self.served);
+        let mut paths: HashSet<String> = paths.into_iter().collect();
+        // Each new name costs at least its text, so reading stops once
+        // those alone pass `limit`.
+        let mut added = 0;
         for name in names {
             let name = name.as_ref().to_lowercase();
             let bytes = size_of::<String>() + name.len();
-            if !self.path_names.contains(&name) {
-                self.grow(bytes, limit)?;
-                self.path_names.insert(name);
+            if paths.insert(name) {
+                added += bytes;
+                if added > limit {
+                    return Err(MatchError::TooLarge);
+                }
             }
         }
-        Ok(self)
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        // A one-source table grows in place. A view of a shared one starts
+        // a table of its own, so other sources' names stay out.
+        let grows = self.served == Holders::of(ONLY)
+            && Slot::all().all(|slot| slot == ONLY || !self.table.holds(slot));
+        let base = if grows {
+            self.table
+        } else {
+            NameTable::new(self.table.personal().clone())
+        };
+        let term_count = self.term_count;
+        let table = base.with_part(ONLY, &terms, &paths, limit, &CancelToken::never())?;
+        if table.estimated_bytes() > limit {
+            return Err(MatchError::TooLarge);
+        }
+        Ok(Self {
+            term_count,
+            ..table.matcher(Holders::of(ONLY))
+        })
     }
 
     pub(super) fn names_a_path(&self, word: &str) -> bool {
-        self.path_names.contains(&word.to_lowercase())
+        self.table.names_a_path(word, self.served)
     }
 
     pub fn term_count(&self) -> usize {
         self.term_count
     }
     pub fn estimated_bytes(&self) -> usize {
-        self.estimated_bytes
+        self.table.estimated_bytes()
+    }
+
+    fn personal(&self) -> &PersonalRules {
+        self.table.personal()
     }
 
     pub fn correct(&self, text: &str) -> Option<String> {
@@ -278,10 +201,10 @@ impl Vocabulary {
         text: &str,
         check: &impl Fn(usize) -> Result<(), E>,
     ) -> Result<Option<String>, E> {
-        if self.index.is_empty() {
+        if self.term_count == 0 {
             check(text.len())?;
             if QuotedValues::opener(text).is_none() {
-                let (corrected, _) = self.personal.apply_checked(text, check)?;
+                let (corrected, _) = self.personal().apply_checked(text, check)?;
                 return Ok((corrected != text).then_some(corrected));
             }
         }
@@ -355,17 +278,17 @@ impl Vocabulary {
     }
 
     pub(super) fn claim_forms<'a>(&'a self, text: &str, place: Place, claimed: &mut Claimed<'a>) {
-        self.personal.claim(text, place, claimed);
+        self.personal().claim(text, place, claimed);
     }
 
     pub(super) fn defer_waiting_forms(&self, text: &str, claimed: &mut Claimed<'_>) {
-        self.personal.defer_waiting_forms(text, claimed);
+        self.personal().defer_waiting_forms(text, claimed);
     }
 
     /// Whether `said`, the words a text ends on, stop partway through a
     /// spoken form or a name, as "R and" does in "R and D".
     pub(super) fn ends_inside_a_term(&self, said: &str) -> bool {
-        self.personal.ends_inside_a_form(said) || self.begins_a_name(said)
+        self.personal().ends_inside_a_form(said) || self.begins_a_name(said)
     }
 
     /// Whether `said` begins a longer spelling of a name, as "aria" does
@@ -373,8 +296,11 @@ impl Vocabulary {
     fn begins_a_name(&self, said: &str) -> bool {
         let said = said.trim_start_matches(OPENING_MARKS);
         let indexed = first_word(said)
-            .and_then(|first| self.index.get(first.as_ref()))
-            .is_some_and(|bucket| bucket.begins_a_spelled_form(&normalize(said)));
+            .and_then(|first| self.table.bucket(first.as_ref()))
+            .is_some_and(|bucket| {
+                self.table
+                    .begins_a_spelled_form(bucket, &normalize(said), self.served)
+            });
         indexed || self.begins_a_dictionary_name(said)
     }
 
@@ -384,7 +310,7 @@ impl Vocabulary {
     fn begins_a_dictionary_name(&self, said: &str) -> bool {
         let written = joined(said);
         let ends_on_a_symbol = written.ends_with(symbol_words::is_symbol);
-        self.personal
+        self.personal()
             .chars_after(&written)
             .any(|next| ends_on_a_symbol || symbol_words::is_symbol(next))
     }
@@ -394,10 +320,10 @@ impl Vocabulary {
     pub(super) fn spelling_of_name(&self, written: &str) -> Option<&str> {
         let form = normalize(written);
         let indexed = first_word(&form)
-            .and_then(|first| self.index.get(first.as_ref()))
-            .and_then(|bucket| bucket.aliases.get(&form))
-            .and_then(|candidate| candidate.name.typed());
-        indexed.or_else(|| self.personal.listed_spelling(written))
+            .and_then(|first| self.table.bucket(first.as_ref()))
+            .and_then(|bucket| self.table.settle(bucket, &form, self.served))
+            .and_then(|settled| settled.typed());
+        indexed.or_else(|| self.personal().listed_spelling(written))
     }
 
     /// Whether `written`, in any case, begins a longer listed name:
@@ -405,39 +331,33 @@ impl Vocabulary {
     pub(super) fn begins_a_written_name(&self, written: &str) -> bool {
         let form = normalize(written);
         let indexed = first_word(&form)
-            .and_then(|first| self.index.get(first.as_ref()))
-            .is_some_and(|bucket| {
-                bucket.aliases.iter().any(|(alias, candidate)| {
-                    candidate.name.typed().is_some()
-                        && alias.len() > form.len()
-                        && alias.starts_with(&form)
-                })
-            });
-        indexed || self.personal.chars_after(&form).next().is_some()
+            .and_then(|first| self.table.bucket(first.as_ref()))
+            .is_some_and(|bucket| self.table.begins_a_written_form(bucket, &form, self.served));
+        indexed || self.personal().chars_after(&form).next().is_some()
     }
 
     pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
-        self.personal.listed_spelling(letters)
+        self.personal().listed_spelling(letters)
     }
 
     /// Whether the dictionary lists `words` as written, in any case, as
     /// "T L D R" or "t l d r".
     pub(super) fn lists_as_written(&self, words: &str) -> bool {
-        self.personal.lists_as_written(words)
+        self.personal().lists_as_written(words)
     }
 
     /// The bytes of `text` that say a whole dictionary phrase with a
     /// symbol's name among its words. The name is a word there.
     pub(super) fn phrases_said(&self, text: &str) -> Vec<Range<usize>> {
-        self.personal.phrases_said(text)
+        self.personal().phrases_said(text)
     }
 
     pub(super) fn starts_with_phrase(&self, text: &str, allow_unfinished: bool) -> bool {
-        self.personal.starts_with_phrase(text, allow_unfinished)
+        self.personal().starts_with_phrase(text, allow_unfinished)
     }
 
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
-        self.personal.acronyms()
+        self.personal().acronyms()
     }
 
     // A name matches only within one text, so a text ending on a name's start
@@ -465,113 +385,6 @@ impl Vocabulary {
         }
     }
 
-    fn build(
-        terms: &[Term],
-        personal: &PersonalRules,
-        respellings: &Respellings,
-        limit: usize,
-        cancel: &CancelToken,
-    ) -> Result<Self, MatchError> {
-        let mut matcher = Self {
-            index: HashMap::new(),
-            path_names: HashSet::new(),
-            personal: PersonalRules::default(),
-            term_count: terms.len(),
-            estimated_bytes: 0,
-        };
-        matcher.grow(
-            std::mem::size_of::<Self>() + personal.estimated_bytes(),
-            limit,
-        )?;
-        for term in terms {
-            if cancel.is_cancelled() {
-                return Err(MatchError::Cancelled);
-            }
-            validate_name(&term.canonical)?;
-            let symbolic = has_symbol(&term.canonical);
-            for (index, form) in matching_forms(&term.canonical).enumerate() {
-                if cancel.is_cancelled() {
-                    return Err(MatchError::Cancelled);
-                }
-                // A pair already corrects a name without a symbol, and such a
-                // name types as heard.
-                if symbolic {
-                    for respelling in respellings.of(&form) {
-                        matcher.add(respelling, Candidate::new(term, Origin::Respelled), limit)?;
-                    }
-                }
-                let origin = if index == 0 {
-                    Origin::Written
-                } else {
-                    Origin::Spoken
-                };
-                matcher.add(form, Candidate::new(term, origin), limit)?;
-            }
-        }
-        matcher.share_with_pairs(personal, cancel)?;
-        if cancel.is_cancelled() {
-            return Err(MatchError::Cancelled);
-        }
-        Ok(matcher)
-    }
-
-    fn add(&mut self, form: String, candidate: Candidate, limit: usize) -> Result<(), MatchError> {
-        let Some(bucket) = self.add_bucket(&form, limit)? else {
-            return Ok(());
-        };
-        let bytes = match bucket.aliases.get_mut(&form) {
-            Some(existing) => existing.settle(candidate),
-            None => bucket.insert(form, candidate),
-        };
-        self.grow(bytes, limit)
-    }
-
-    fn share_with_pairs(
-        &mut self,
-        personal: &PersonalRules,
-        cancel: &CancelToken,
-    ) -> Result<(), MatchError> {
-        for (alias, canonical) in personal.pairs() {
-            if cancel.is_cancelled() {
-                return Err(MatchError::Cancelled);
-            }
-            let alias = normalize(&alias);
-            if let Some(candidate) = first_word(&alias)
-                .and_then(|first| self.index.get_mut(first.as_ref()))
-                .and_then(|bucket| bucket.aliases.get_mut(&alias))
-                && candidate.origin != Origin::Written
-                && candidate.name.canonical() != Some(canonical)
-            {
-                candidate.name = Name::Shared;
-            }
-        }
-        Ok(())
-    }
-
-    fn add_bucket(&mut self, alias: &str, limit: usize) -> Result<Option<&mut Bucket>, MatchError> {
-        let Some(first) = first_word(alias).map(Cow::into_owned) else {
-            return Ok(None);
-        };
-        let capacity = self.index.capacity();
-        let mut bytes = 0;
-        if !self.index.contains_key(&first) {
-            bytes += first.capacity();
-            self.index.insert(first.clone(), Bucket::default());
-        }
-        bytes +=
-            (self.index.capacity() - capacity) * 2 * (std::mem::size_of::<(String, Bucket)>() + 1);
-        self.grow(bytes, limit)?;
-        Ok(self.index.get_mut(&first))
-    }
-
-    fn grow(&mut self, bytes: usize, limit: usize) -> Result<(), MatchError> {
-        self.estimated_bytes += bytes;
-        if self.estimated_bytes > limit {
-            return Err(MatchError::TooLarge);
-        }
-        Ok(())
-    }
-
     /// `text` with each claim typed, and personal rules applied to the
     /// spans nothing claimed.
     fn typed<E>(
@@ -587,7 +400,7 @@ impl Vocabulary {
                 continue;
             };
             let (personal, _) = self
-                .personal
+                .personal()
                 .apply_checked(&text[unclaimed..word.span.start], &|bytes| {
                     check(output.len().saturating_add(bytes))
                 })?;
@@ -596,9 +409,11 @@ impl Vocabulary {
             output.push_str(typed);
             unclaimed = word.span.end;
         }
-        let (personal, _) = self.personal.apply_checked(&text[unclaimed..], &|bytes| {
-            check(output.len().saturating_add(bytes))
-        })?;
+        let (personal, _) = self
+            .personal()
+            .apply_checked(&text[unclaimed..], &|bytes| {
+                check(output.len().saturating_add(bytes))
+            })?;
         output.push_str(&personal);
         Ok((output != text).then_some(output))
     }
@@ -634,14 +449,14 @@ impl Vocabulary {
                 continue;
             }
             let matched = if !continues_word(text[..position].chars().rev()) {
-                match first_word(rest).and_then(|first| self.index.get(first.as_ref())) {
+                match first_word(rest).and_then(|first| self.table.bucket(first.as_ref())) {
                     Some(bucket) => self.find(unquoted, position, bucket, check)?,
                     None => None,
                 }
             } else {
                 None
             };
-            let Some((end, candidate)) = matched else {
+            let Some((end, settled)) = matched else {
                 word_start.get_or_insert(position);
                 position += character.len_utf8();
                 continue;
@@ -649,7 +464,7 @@ impl Vocabulary {
             if let Some(start) = word_start.take() {
                 words.push(plain(start..position));
             }
-            let term = candidate.name.typed().unwrap_or(&text[position..end]);
+            let term = settled.typed().unwrap_or(&text[position..end]);
             words.push(Word::claimed(position..end, Cow::Borrowed(term)));
             position = end;
         }
@@ -660,12 +475,12 @@ impl Vocabulary {
     }
 
     fn find<'a, E>(
-        &self,
+        &'a self,
         text: &str,
         start: usize,
         bucket: &'a Bucket,
         check: &impl Fn(usize) -> Result<(), E>,
-    ) -> Result<Option<(usize, &'a Candidate)>, E> {
+    ) -> Result<Option<(usize, Settled<'a>)>, E> {
         let mut normalized = String::new();
         let mut count = 0;
         let mut whitespace = false;
@@ -685,14 +500,14 @@ impl Vocabulary {
                 }
             }
             whitespace = character.is_whitespace();
-            if count > bucket.max_chars {
+            if count > bucket.max_chars() {
                 break;
             }
             let end = start + offset + character.len_utf8();
             if !continues_word(text[end..].chars())
-                && let Some(candidate) = bucket.aliases.get(&normalized)
+                && let Some(settled) = self.table.settle(bucket, &normalized, self.served)
             {
-                longest = Some((end, candidate));
+                longest = Some((end, settled));
             }
         }
         Ok(longest)
@@ -982,7 +797,7 @@ mod tests {
     #[test]
     fn checked_correction_bounds_personal_fuzzy_and_accumulated_output() {
         let check = |bytes| if bytes > 16 { Err("too large") } else { Ok(()) };
-        let personal = Vocabulary::compile(
+        let personal = VocabularyMatcher::compile(
             &[],
             PersonalRules::new(vec![], vec![("x".into(), "y".repeat(32))]),
         )
@@ -990,14 +805,15 @@ mod tests {
         assert_eq!(personal.correct_checked("x", &check), Err("too large"));
         assert_eq!(personal.correct("x"), Some("y".repeat(32)));
 
-        let fuzzy = Vocabulary::compile(&[], PersonalRules::new(vec!["kubernetes".into()], vec![]))
-            .unwrap();
+        let fuzzy =
+            VocabularyMatcher::compile(&[], PersonalRules::new(vec!["kubernetes".into()], vec![]))
+                .unwrap();
         assert_eq!(
             fuzzy.correct_checked("kubernets rocks!!", &check),
             Err("too large")
         );
 
-        let combined = Vocabulary::compile(
+        let combined = VocabularyMatcher::compile(
             &[Term {
                 canonical: "aria-stt".into(),
                 priority: 1,
@@ -1017,7 +833,7 @@ mod tests {
 
     #[test]
     fn canonical_lists_correct_structural_forms_without_fuzzy_matching() {
-        let vocabulary = Vocabulary::new(["aria-stt", "Cargo.toml", "kubernetes"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["aria-stt", "Cargo.toml", "kubernetes"]).unwrap();
         assert_eq!(vocabulary.term_count(), 3);
         assert_eq!(
             vocabulary.correct("aria dash stt and cargo dot toml"),
@@ -1032,7 +848,7 @@ mod tests {
     #[case::acronym_part_as_words("html parser dot swift", "HTMLParser.swift")]
     fn spoken_forms_type_the_stored_name(#[case] heard: &str, #[case] typed: &str) {
         let vocabulary =
-            Vocabulary::new(["aria-stt", "AppDelegate.swift", "HTMLParser.swift"]).unwrap();
+            VocabularyMatcher::new(["aria-stt", "AppDelegate.swift", "HTMLParser.swift"]).unwrap();
         assert_eq!(vocabulary.correct(heard).as_deref(), Some(typed));
     }
 
@@ -1040,7 +856,7 @@ mod tests {
     #[case::spelled_letters("aria s t t")]
     #[case::words_alone("app delegate swift")]
     fn a_form_with_no_symbol_word_stays_as_heard(#[case] heard: &str) {
-        let vocabulary = Vocabulary::new(["aria-stt", "AppDelegate.swift"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["aria-stt", "AppDelegate.swift"]).unwrap();
         assert_eq!(vocabulary.correct(heard), None);
     }
 
@@ -1048,7 +864,7 @@ mod tests {
     #[case::hyphen_after_a_capital("Aria hyphen kit", "aria-kit")]
     #[case::extension_in_capitals("main dot RS", "main.rs")]
     fn dictated_names_keep_the_stored_casing(#[case] heard: &str, #[case] typed: &str) {
-        let vocabulary = Vocabulary::new(["aria-kit", "main.rs"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["aria-kit", "main.rs"]).unwrap();
         let corrected = vocabulary
             .correct_spoken(heard, Writing::Commands)
             .map(|c| c.text);
@@ -1059,7 +875,7 @@ mod tests {
     #[case::joined_by_the_recognizer("open appdelegate.swift", "open AppDelegate.swift")]
     #[case::other_casing("ARIA-kit.", "aria-kit.")]
     fn a_written_name_takes_the_stored_casing(#[case] heard: &str, #[case] typed: &str) {
-        let vocabulary = Vocabulary::new(["AppDelegate.swift", "aria-kit"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["AppDelegate.swift", "aria-kit"]).unwrap();
         assert_eq!(vocabulary.correct(heard).as_deref(), Some(typed));
     }
 
@@ -1068,30 +884,30 @@ mod tests {
     #[case::after_a_slash("src/Main.rs")]
     #[case::before_a_dot_join("Main.rs.bak")]
     fn a_name_inside_a_longer_written_name_stays_as_heard(#[case] heard: &str) {
-        let vocabulary = Vocabulary::new(["aria-kit", "main.rs"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["aria-kit", "main.rs"]).unwrap();
         assert_eq!(vocabulary.correct(heard), None);
     }
 
     #[test]
     fn names_that_differ_only_by_case_keep_the_heard_casing() {
-        let vocabulary = Vocabulary::new(["aria-kit", "Aria-Kit"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["aria-kit", "Aria-Kit"]).unwrap();
         assert_eq!(vocabulary.correct("ARIA-kit"), None);
         assert_eq!(vocabulary.correct("aria dash kit"), None);
     }
 
     #[test]
     fn canonical_lists_accept_empty_input_and_reject_invalid_names() {
-        let vocabulary = Vocabulary::new(std::iter::empty::<&str>()).unwrap();
+        let vocabulary = VocabularyMatcher::new(std::iter::empty::<&str>()).unwrap();
         assert_eq!(vocabulary.term_count(), 0);
         assert_eq!(vocabulary.correct("unchanged"), None);
         for invalid in ["", " padded", "padded ", "bad\nname", "bad\0name"] {
             assert!(matches!(
-                Vocabulary::new([invalid]),
+                VocabularyMatcher::new([invalid]),
                 Err(MatchError::InvalidName)
             ));
         }
         assert!(matches!(
-            Vocabulary::new(["é".repeat(MAX_NAME_BYTES / 2 + 1)]),
+            VocabularyMatcher::new(["é".repeat(MAX_NAME_BYTES / 2 + 1)]),
             Err(MatchError::InvalidName)
         ));
     }
@@ -1104,17 +920,63 @@ mod tests {
             "aria-stt"
         });
 
-        assert!(matches!(Vocabulary::new(terms), Err(MatchError::TooLarge)));
+        assert!(matches!(
+            VocabularyMatcher::new(terms),
+            Err(MatchError::TooLarge)
+        ));
         assert_eq!(consumed.get(), MAX_TERMS + 1);
     }
 
     #[test]
+    fn path_names_keep_the_sources_a_view_serves() {
+        let part = |name: &str| {
+            [Term {
+                canonical: name.to_owned(),
+                priority: 1,
+            }]
+        };
+        let (alpha, beta) = (Slot::FIRST, Slot::new(1).unwrap());
+        let table = NameTable::default()
+            .with_part(
+                alpha,
+                &part("alpha-kit"),
+                &[],
+                usize::MAX,
+                &CancelToken::never(),
+            )
+            .and_then(|table| {
+                table.with_part(
+                    beta,
+                    &part("beta-kit"),
+                    &[],
+                    usize::MAX,
+                    &CancelToken::never(),
+                )
+            })
+            .unwrap();
+
+        let view = table
+            .matcher(Holders::of(beta))
+            .with_path_names([""; 0], usize::MAX)
+            .unwrap();
+
+        assert_eq!(
+            view.correct("open beta dash kit").as_deref(),
+            Some("open beta-kit")
+        );
+        assert_eq!(view.correct("open alpha dash kit"), None);
+    }
+
+    #[test]
     fn path_names_count_toward_the_limit() {
-        let room = Vocabulary::default().estimated_bytes() + size_of::<String>() + "crates".len();
-        let fits = Vocabulary::default().with_path_names(["crates", "Crates"], room);
+        let room = VocabularyMatcher::default()
+            .with_path_names(["crates"], usize::MAX)
+            .unwrap()
+            .estimated_bytes();
+        let fits = VocabularyMatcher::default().with_path_names(["crates", "Crates"], room);
         assert!(fits.is_ok());
         assert!(matches!(
-            Vocabulary::default().with_path_names(["crates", "src"], room),
+            VocabularyMatcher::default().with_path_names(["crates", "src"], room),
             Err(MatchError::TooLarge)
         ));
     }
@@ -1123,7 +985,10 @@ mod tests {
     fn a_vocabulary_past_the_snapshot_bound_is_refused() {
         let terms = (0..20_000).map(|index| format!("project{index:05}-{}-stt", "x".repeat(230)));
 
-        assert!(matches!(Vocabulary::new(terms), Err(MatchError::TooLarge)));
+        assert!(matches!(
+            VocabularyMatcher::new(terms),
+            Err(MatchError::TooLarge)
+        ));
     }
 
     fn pairs(learned: &[(&str, &str)]) -> PersonalRules {
@@ -1134,7 +999,7 @@ mod tests {
         PersonalRules::new(vec![], learned)
     }
 
-    fn compile(names: &[&str], personal: PersonalRules) -> Vocabulary {
+    fn compile(names: &[&str], personal: PersonalRules) -> VocabularyMatcher {
         let terms: Vec<_> = names
             .iter()
             .map(|name| Term {
@@ -1142,7 +1007,7 @@ mod tests {
                 priority: 1,
             })
             .collect();
-        Vocabulary::compile(&terms, personal).expect("valid vocabulary")
+        VocabularyMatcher::compile(&terms, personal).expect("valid vocabulary")
     }
 
     #[test]
@@ -1226,7 +1091,7 @@ mod tests {
             },
         ];
         let personal = pairs(&[("arya", "aria"), ("kit", "kid")]);
-        let matcher = Vocabulary::compile(&terms, personal).unwrap();
+        let matcher = VocabularyMatcher::compile(&terms, personal).unwrap();
         assert_eq!(matcher.correct("arya dash kit").as_deref(), typed);
     }
 
@@ -1288,7 +1153,7 @@ mod tests {
         let names = ["AppDelegate.swift", "app delegate.swift"];
         let matcher = compile(&names, PersonalRules::default());
         assert_eq!(matcher.correct("app delegate dot swift"), None);
-        let matcher = Vocabulary::compile(
+        let matcher = VocabularyMatcher::compile(
             &[
                 Term {
                     canonical: names[0].into(),
@@ -1360,13 +1225,13 @@ mod tests {
             canonical: "word0-kit".into(),
             priority: 1,
         }];
-        let full = Vocabulary::compile(&terms, rules()).unwrap();
+        let full = VocabularyMatcher::compile(&terms, rules()).unwrap();
         assert_eq!(
             full.correct("heard 0 dash kit").as_deref(),
             Some("word0-kit")
         );
         // Room for the result alone cannot also hold the respelling index.
-        let tight = Vocabulary::compile_within(
+        let tight = VocabularyMatcher::compile_within(
             &terms,
             rules(),
             full.estimated_bytes(),
@@ -1383,6 +1248,62 @@ mod tests {
         );
     }
 
+    /// A build never fails where one without respellings fits.
+    #[test]
+    fn path_names_too_large_beside_respellings_drop_the_respellings() {
+        let never = CancelToken::never();
+        let rules = || {
+            let pairs = (0..64)
+                .map(|n| (format!("heard {n}"), format!("word{n}")))
+                .collect();
+            PersonalRules::new(vec![], pairs)
+        };
+        let terms: Vec<Term> = (0..64)
+            .map(|n| Term {
+                canonical: format!("word{n}-kit"),
+                priority: 1,
+            })
+            .collect();
+        let respelled = VocabularyMatcher::compile(&terms, rules()).unwrap();
+        let index = rules().respellings(usize::MAX, &never).unwrap();
+        let room = respelled.estimated_bytes() + index.estimated_bytes();
+        let plain = VocabularyMatcher::compile_within(&terms, rules(), room - 1, &never)
+            .unwrap()
+            .estimated_bytes();
+        let folders: Vec<String> = (0..)
+            .map(|n| format!("folder{n:04}"))
+            .scan(0, |bytes, name| {
+                let fits = *bytes <= index.estimated_bytes();
+                *bytes += size_of::<String>() + name.len();
+                fits.then_some(name)
+            })
+            .collect();
+        let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
+        let paths = VocabularyMatcher::default()
+            .with_path_names(&folders, usize::MAX)
+            .unwrap()
+            .estimated_bytes();
+        assert!(respelled.estimated_bytes() + paths > room);
+        assert!(plain + paths <= room);
+
+        let matcher =
+            VocabularyMatcher::compile_paths_within(&terms, &folders, rules(), room, &never)
+                .unwrap();
+        assert_eq!(
+            matcher.correct("word0 dash kit").as_deref(),
+            Some("word0-kit")
+        );
+        assert!(matcher.names_a_path("folder0000"));
+        assert_eq!(
+            respelled.correct("heard 0 dash kit").as_deref(),
+            Some("word0-kit")
+        );
+        assert_ne!(
+            matcher.correct("heard 0 dash kit").as_deref(),
+            Some("word0-kit")
+        );
+    }
+
     #[test]
     fn a_matcher_compiles_only_within_its_byte_limit() {
         let terms = [Term {
@@ -1391,15 +1312,68 @@ mod tests {
         }];
         let personal = || PersonalRules::new(vec!["db2".into()], vec![]);
         let never = CancelToken::never();
-        let bytes = Vocabulary::compile(&terms, personal())
+        let bytes = VocabularyMatcher::compile(&terms, personal())
             .unwrap()
             .estimated_bytes();
         assert!(matches!(
-            Vocabulary::compile_within(&terms, personal(), bytes - 1, &never),
+            VocabularyMatcher::compile_within(&terms, personal(), bytes - 1, &never),
             Err(MatchError::TooLarge)
         ));
-        let fitted = Vocabulary::compile_within(&terms, personal(), bytes, &never).unwrap();
+        let fitted = VocabularyMatcher::compile_within(&terms, personal(), bytes, &never).unwrap();
         assert_eq!(fitted.estimated_bytes(), bytes);
+    }
+
+    #[test]
+    fn path_names_past_the_limit_stop_at_the_first() {
+        let read = std::cell::Cell::new(0);
+        let names = (0..10_000).map(|index| {
+            read.set(read.get() + 1);
+            format!("folder{index}")
+        });
+
+        let grown = VocabularyMatcher::compile(&[], PersonalRules::default())
+            .unwrap()
+            .with_path_names(names, 1);
+
+        assert!(matches!(grown, Err(MatchError::TooLarge)));
+        assert_eq!(read.get(), 1);
+    }
+
+    #[test]
+    fn a_term_given_twice_counts_twice() {
+        let terms = [
+            Term {
+                canonical: "main.rs".to_owned(),
+                priority: 1,
+            },
+            Term {
+                canonical: "main.rs".to_owned(),
+                priority: 1,
+            },
+        ];
+
+        let matcher = VocabularyMatcher::compile(&terms, PersonalRules::default()).unwrap();
+
+        assert_eq!(matcher.term_count(), 2);
+        assert_eq!(
+            matcher
+                .with_path_names(["src"], usize::MAX)
+                .unwrap()
+                .term_count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_budget_too_small_for_an_empty_matcher_is_too_large() {
+        let built = VocabularyMatcher::compile_within(
+            &[],
+            PersonalRules::default(),
+            0,
+            &CancelToken::never(),
+        );
+
+        assert!(matches!(built, Err(MatchError::TooLarge)));
     }
 
     #[test]
@@ -1407,8 +1381,9 @@ mod tests {
         let plain = PersonalRules::new(vec!["cargotoml".into()], vec![]);
         let named = PersonalRules::new(vec!["Cargo.toml".into()], vec![]);
         let room = |rules: PersonalRules| {
-            let rules_bytes = rules.estimated_bytes();
-            Vocabulary::compile(&[], rules).unwrap().estimated_bytes() - rules_bytes
+            VocabularyMatcher::compile(&[], rules)
+                .unwrap()
+                .estimated_bytes()
         };
         assert_eq!(room(named), room(plain));
     }
@@ -1420,7 +1395,7 @@ mod tests {
         let checks = AtomicUsize::new(0);
         let cancel = CancelToken::from_fn(move || checks.fetch_add(1, Ordering::Relaxed) >= 3);
         assert!(matches!(
-            Vocabulary::compile_with(
+            VocabularyMatcher::compile_with(
                 &[Term {
                     canonical: "aria-stt".into(),
                     priority: 1
@@ -1435,7 +1410,7 @@ mod tests {
     #[test]
     fn invalid_and_oversized_vocabularies_fail_instead_of_truncating() {
         assert!(matches!(
-            Vocabulary::compile(
+            VocabularyMatcher::compile(
                 &[Term {
                     canonical: "bad\nname".into(),
                     priority: 0
@@ -1445,7 +1420,7 @@ mod tests {
             Err(MatchError::InvalidName)
         ));
         assert!(matches!(
-            Vocabulary::compile(
+            VocabularyMatcher::compile(
                 &vec![
                     Term {
                         canonical: "name".into(),

@@ -10,7 +10,7 @@ use aria_kit::transcription::{Attachment, Writing, check_cancelled};
 use super::{LlmCleanup, LlmCleanupError, llm};
 use crate::config::DictationConfig;
 use crate::stt::{Transcript, TranscriptionError};
-use crate::vocabulary::Vocabulary;
+use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 
 /// The layers the settings can add after the deterministic passes.
 pub type ConfiguredLayers = Layered<Option<LlmCleanup>, ()>;
@@ -173,14 +173,14 @@ pub(crate) struct CorrectedTranscript {
 #[derive(Clone, Copy)]
 pub(crate) struct CorrectionSettings<'a> {
     pub(crate) cleanup: Cleanup,
-    pub(crate) vocabulary: Option<&'a Vocabulary>,
+    pub(crate) vocabulary: Option<&'a VocabularyMatcher>,
     pub(crate) writing: Writing,
 }
 
 /// The vocabulary a press corrects with. A press with none still writes
 /// numbers and joins spoken symbols.
-pub(crate) fn spoken(vocabulary: Option<&Vocabulary>) -> &Vocabulary {
-    static NO_TERMS: LazyLock<Vocabulary> = LazyLock::new(Vocabulary::default);
+pub(crate) fn spoken(vocabulary: Option<&VocabularyMatcher>) -> &VocabularyMatcher {
+    static NO_TERMS: LazyLock<VocabularyMatcher> = LazyLock::new(VocabularyMatcher::default);
     vocabulary.unwrap_or(&NO_TERMS)
 }
 
@@ -196,7 +196,7 @@ mod tests {
         llm: true,
     };
 
-    fn finished(heard: &str, vocabulary: Option<&Vocabulary>) -> String {
+    fn finished(heard: &str, vocabulary: Option<&VocabularyMatcher>) -> String {
         Rewrites::new()
             .finish(
                 Transcript::new(heard).unwrap(),
@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn a_transcript_joins_a_hyphen_after_its_vocabulary() {
-        let vocabulary = Vocabulary::new(["aria-stt"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["aria-stt"]).unwrap();
         assert_eq!(
             finished("aria dash stt hyphen test", Some(&vocabulary)),
             "aria-stt-test"

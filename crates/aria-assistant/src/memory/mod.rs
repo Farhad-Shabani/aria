@@ -19,9 +19,9 @@ mod eval_stats;
 #[cfg(test)]
 mod testing;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use aria_platform::sqlite::AtRest;
+use aria_platform::sqlite::{self, AtRest};
 
 pub use consolidate::ConsolidationReport;
 pub use consolidate::run_backlog;
@@ -35,6 +35,11 @@ pub const DB_FILE: &str = "memory.db";
 /// The extraction and lexicon cases the memory eval and the bench score.
 pub const EVAL_CASES: &str = include_str!("eval_cases.json");
 pub(crate) const PROFILE_FILE: &str = "profile.md";
+
+/// The files a commit to the store in `dir` lands in.
+pub fn stored_files(dir: &Path) -> [PathBuf; 2] {
+    sqlite::stored_files(&dir.join(DB_FILE))
+}
 
 /// The store in the memory directory.
 pub fn open(dir: &Path, at_rest: &AtRest) -> Result<Store, StoreError> {

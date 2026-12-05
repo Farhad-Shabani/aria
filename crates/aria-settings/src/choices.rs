@@ -134,7 +134,7 @@ impl Default for Settings {
             cleanup_fillers: true,
             cleanup_backtrack: true,
             cleanup_llm_enabled: true,
-            vocabulary_enabled: false,
+            vocabulary_enabled: true,
             vocabulary_dir: None,
             history_enabled: true,
             history_keep_audio: false,

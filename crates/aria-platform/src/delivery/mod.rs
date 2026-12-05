@@ -11,11 +11,17 @@ mod linux;
 mod macos;
 
 #[cfg(target_os = "ios")]
+pub use ios::Destination;
+#[cfg(target_os = "ios")]
 pub use ios::IosTextDelivery as PlatformTextDelivery;
 #[cfg(target_os = "linux")]
 pub use linux::APP_ID;
 #[cfg(target_os = "linux")]
+pub use linux::Destination;
+#[cfg(target_os = "linux")]
 pub use linux::LinuxTextDelivery as PlatformTextDelivery;
+#[cfg(target_os = "macos")]
+pub use macos::Destination;
 #[cfg(target_os = "macos")]
 pub use macos::MacOsTextDelivery as PlatformTextDelivery;
 
@@ -169,6 +175,10 @@ pub trait TextDelivery: Send + Sync + 'static {
     /// Where `deliver` would type, on screen, or `None` without a visible
     /// caret.
     fn placement(&self, _prepared: &Self::Prepared) -> Option<Placement> {
+        None
+    }
+
+    fn destination(&self, _prepared: &Self::Prepared) -> Option<Destination> {
         None
     }
 }
