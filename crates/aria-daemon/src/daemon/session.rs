@@ -178,13 +178,17 @@ impl DaemonSession {
         stop_mode: StopMode,
         observe: impl FnMut(&DictationStage),
     ) -> Result<Option<DictationResult>, ClientError> {
-        self.transcribe_in(stop_mode, aria_voice::vocabulary::Context::Default, observe)
+        self.transcribe_in(
+            stop_mode,
+            aria_voice::dictation::ProjectChoice::Default,
+            observe,
+        )
     }
 
     pub fn transcribe_in(
         &self,
         stop_mode: StopMode,
-        project: aria_voice::vocabulary::Context,
+        project: aria_voice::dictation::ProjectChoice,
         observe: impl FnMut(&DictationStage),
     ) -> Result<Option<DictationResult>, ClientError> {
         let outcome = self.request_dictation(
@@ -342,28 +346,28 @@ impl DaemonSession {
     pub fn vocabulary_status(
         &self,
         directory: Option<&aria_settings::Directory>,
-    ) -> Result<aria_voice::vocabulary::Status, ClientError> {
+    ) -> Result<aria_indexer::Status, ClientError> {
         self.client.vocabulary_status(directory)
     }
 
     pub fn vocabulary_refresh(
         &self,
         directory: Option<&aria_settings::Directory>,
-    ) -> Result<aria_voice::vocabulary::Status, ClientError> {
+    ) -> Result<aria_indexer::Status, ClientError> {
         self.client.vocabulary_refresh(directory)
     }
 
     pub fn add_word(
         &self,
         word: &str,
-    ) -> Result<aria_voice::vocabulary::dictionary::AddWordOutcome, ClientError> {
+    ) -> Result<aria_indexer::dictionary::AddWordOutcome, ClientError> {
         self.client.add_word(word)
     }
 
     pub fn remove_word(
         &self,
         word: &str,
-    ) -> Result<aria_voice::vocabulary::dictionary::RemoveWordOutcome, ClientError> {
+    ) -> Result<aria_indexer::dictionary::RemoveWordOutcome, ClientError> {
         self.client.remove_word(word)
     }
 
@@ -374,7 +378,7 @@ impl DaemonSession {
     pub fn vocabulary_forget(
         &self,
         directory: Option<&aria_settings::Directory>,
-    ) -> Result<aria_voice::vocabulary::Status, ClientError> {
+    ) -> Result<aria_indexer::Status, ClientError> {
         self.client.vocabulary_forget(directory)
     }
 

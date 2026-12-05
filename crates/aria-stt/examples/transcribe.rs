@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|_| "vocabulary terms must be UTF-8")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let vocabulary = Vocabulary::new(terms)?;
+    let vocabulary = VocabularyMatcher::new(terms)?;
     let engine = Whisper::load(model)?;
     let transcription = Transcription::streaming(engine)
         .with(english_hesitations.then_some(RemoveHesitations))

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use aria_daemon::DaemonSession;
-use aria_voice::vocabulary::dictionary::{AddWordOutcome, RemoveWordOutcome};
-use aria_voice::vocabulary::{Activity, Completeness, Failure, Status};
+use aria_indexer::dictionary::{AddWordOutcome, RemoveWordOutcome};
+use aria_indexer::{Activity, Failure, Status};
 use clap::Subcommand;
 
 use super::runtime_paths;
@@ -63,13 +63,21 @@ pub(super) fn run(command: VocabularyCommand) -> anyhow::Result<()> {
             session.vocabulary_forget(directory.map(vocabulary_dir).transpose()?.as_ref())?
         }
     };
-    let Status::Folder { list, activity } = status else {
+    let Status::Folder {
+        project_root,
+        list,
+        activity,
+    } = status
+    else {
         println!("Disabled");
         return Ok(());
     };
+    match &project_root {
+        Some(root) => println!("Project: {}", root.display()),
+        None => println!("Project: none"),
+    }
     let state = match (activity, &list) {
         (Activity::Refreshing, _) => "Refreshing",
-        (Activity::Removing, _) => "Removing",
         (Activity::Failed(Failure::Limit), _) => "TooLarge",
         (Activity::Idle, Some(list)) if !list.is_stale => "Ready",
         (_, Some(_)) => "Stale",
@@ -77,17 +85,14 @@ pub(super) fn run(command: VocabularyCommand) -> anyhow::Result<()> {
     };
     match &list {
         Some(list) => println!(
-            "{state}: {} of {} names{}{}",
+            "{state}: {} of {} names{}",
             list.terms,
             list.found,
-            if list.completeness.is_some_and(Completeness::is_partial) {
+            if list.completeness.is_partial() {
                 ", partial"
             } else {
                 ""
             },
-            list.catalog_revision
-                .map(|revision| format!(", catalog revision {revision}"))
-                .unwrap_or_default(),
         ),
         None => println!("{state}"),
     }
@@ -96,7 +101,6 @@ pub(super) fn run(command: VocabularyCommand) -> anyhow::Result<()> {
             Failure::Limit => "vocabulary refresh exceeded a resource limit",
             Failure::Refresh => "vocabulary refresh failed",
             Failure::Evicted => "vocabulary list was dropped to free memory",
-            Failure::Removal => "vocabulary removal failed",
         };
         anyhow::bail!("{cause}; the previous list stays in use when available");
     }

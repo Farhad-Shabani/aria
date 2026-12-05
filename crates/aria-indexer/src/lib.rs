@@ -1,0 +1,20 @@
+mod status;
+pub use status::{Activity, Failure, List, Status};
+pub(crate) mod branches;
+pub mod catalog;
+pub mod collection;
+pub mod dictionary;
+pub mod discover;
+#[cfg(test)]
+mod evaluation;
+pub mod extract;
+mod names;
+pub mod project;
+pub mod registry;
+mod scan;
+pub(crate) mod select;
+
+pub use aria_kit::transcription::layer::vocabulary::{
+    MatchError, PersonalRules, Term, VocabularyMatcher,
+};
+pub use scan::{Candidate, Completeness, Coverage, Discovery, MAX_FOUND, Source, SourceKind};

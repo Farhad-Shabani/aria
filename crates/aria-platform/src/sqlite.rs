@@ -7,7 +7,7 @@ use std::fs::{File, TryLockError};
 use std::io;
 use std::ops::{Deref, DerefMut};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use aria_primitives::cancel::CancelToken;
@@ -30,7 +30,8 @@ pub use macos::{AtRest, AtRestError};
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("no at-rest protection exists for this target");
 
-const SIDECAR_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
+const WAL_SUFFIX: &str = "-wal";
+const SIDECAR_SUFFIXES: [&str; 3] = ["-journal", WAL_SUFFIX, "-shm"];
 // A rollback journal holds original pages plus headers, so it can briefly
 // outgrow the database it protects.
 const SIDECAR_ALLOWANCE: u64 = 1024 * 1024;
@@ -192,6 +193,14 @@ impl Database {
             _ownership: ownership,
         })
     }
+}
+
+/// The files a commit to `database` lands in: the database itself, or its
+/// write-ahead log first in WAL mode.
+pub fn stored_files(database: &Path) -> [PathBuf; 2] {
+    let mut wal = database.as_os_str().to_owned();
+    wal.push(WAL_SUFFIX);
+    [database.to_path_buf(), PathBuf::from(wal)]
 }
 
 /// A keyed SQLCipher connection reports its page size as text.

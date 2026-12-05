@@ -4,15 +4,15 @@ use super::super::sentences::{Punctuated, SentenceEnds};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
 use super::correction::Preceding;
 use super::deferred::{DeferredWords, Unheld};
-use super::{Corrected, Vocabulary, Writing};
+use super::{Corrected, VocabularyMatcher, Writing};
 
 /// Corrects each segment of a dictation after the text typed before it,
 /// holding back what the next segment may still change.
 ///
 /// ```
-/// use aria_kit::transcription::{SegmentCorrector, Vocabulary};
+/// use aria_kit::transcription::{SegmentCorrector, VocabularyMatcher};
 ///
-/// let vocabulary = Vocabulary::default();
+/// let vocabulary = VocabularyMatcher::default();
 /// let mut corrector = SegmentCorrector::new(&vocabulary);
 /// let typed = corrector.push("open user underscore", None).unwrap();
 /// assert_eq!(typed.text, "open user");
@@ -23,7 +23,7 @@ use super::{Corrected, Vocabulary, Writing};
 /// assert_eq!(end.text, "open user_id.");
 /// ```
 pub struct SegmentCorrector<'a> {
-    vocabulary: &'a Vocabulary,
+    vocabulary: &'a VocabularyMatcher,
     writing: Writing,
     closing_mark: ClosingMark,
     words: DeferredWords,
@@ -36,17 +36,17 @@ pub struct SegmentCorrector<'a> {
 impl<'a> SegmentCorrector<'a> {
     /// For segments decoded as they stream, whose closing marks wait for
     /// the next segment to show whether the sentence ended.
-    pub fn new(vocabulary: &'a Vocabulary) -> Self {
+    pub fn new(vocabulary: &'a VocabularyMatcher) -> Self {
         Self::new_with(vocabulary, ClosingMark::Deferred)
     }
 
     /// For segments of one decode of the whole recording, whose closing
     /// marks type as decoded.
-    pub fn keeping_marks(vocabulary: &'a Vocabulary) -> Self {
+    pub fn keeping_marks(vocabulary: &'a VocabularyMatcher) -> Self {
         Self::new_with(vocabulary, ClosingMark::AsDecoded)
     }
 
-    fn new_with(vocabulary: &'a Vocabulary, closing_mark: ClosingMark) -> Self {
+    fn new_with(vocabulary: &'a VocabularyMatcher, closing_mark: ClosingMark) -> Self {
         Self {
             vocabulary,
             writing: Writing::default(),
@@ -271,7 +271,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_segment_with_nothing_to_type_leaves_the_owed_mark_owed() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut corrector = SegmentCorrector::new(&vocabulary);
         assert_eq!(typed(&mut corrector, "We should.", None), "We should");
 
@@ -286,7 +286,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_streamed_segment_leaves_its_end_open() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut corrector = SegmentCorrector::new(&vocabulary);
         let open_src = corrector.push("open src", None).unwrap();
         assert_eq!(open_src.spacing.ending, Ending::Open);
@@ -296,7 +296,7 @@ pub(super) mod tests {
 
     #[test]
     fn segments_as_decoded_keep_their_marks() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut corrector = SegmentCorrector::keeping_marks(&vocabulary);
         let should = corrector.push("We should.", Some(false)).unwrap();
         assert_eq!(should.text, "We should.");
@@ -309,7 +309,7 @@ pub(super) mod tests {
 
     #[test]
     fn held_words_type_after_a_pause_after_the_text_before_them() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut corrector = SegmentCorrector::new(&vocabulary);
         assert_eq!(typed(&mut corrector, "it is twenty", None), "it is");
         assert!(corrector.is_holding());
@@ -324,7 +324,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_writing_decides_a_slash_after_a_plain_word() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut prose = SegmentCorrector::new(&vocabulary).with_writing(Writing::Prose);
         let mut commands = SegmentCorrector::new(&vocabulary);
         for corrector in [&mut prose, &mut commands] {
@@ -362,7 +362,7 @@ pub(super) mod tests {
             ("m r i mode".into(), "LongCode".into()),
         ];
         let rules = PersonalRules::new(vec!["MR".into()], learned);
-        let vocabulary = Vocabulary::compile(&[], rules).unwrap();
+        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
         let pieces = [
             ("enable M R I", None),
             ("Mode failed", sentence_ended_before),
@@ -374,7 +374,7 @@ pub(super) mod tests {
     /// Each piece is one segment, corrected after what the stream typed.
     pub(in super::super) fn streamed(
         pieces: &[(&str, Option<bool>)],
-        vocabulary: &Vocabulary,
+        vocabulary: &VocabularyMatcher,
         writing: Writing,
     ) -> String {
         let mut corrector = SegmentCorrector::new(vocabulary).with_writing(writing);
@@ -385,7 +385,7 @@ pub(super) mod tests {
     }
 
     /// What the whole text types in one go.
-    fn whole(heard: &str, vocabulary: &Vocabulary, writing: Writing) -> String {
+    fn whole(heard: &str, vocabulary: &VocabularyMatcher, writing: Writing) -> String {
         vocabulary
             .correct_spoken(heard, writing)
             .map_or_else(|| heard.to_owned(), |corrected| corrected.text)
@@ -411,7 +411,7 @@ pub(super) mod tests {
     #[case::long_join_holds_only_its_deferred_end(&[("a underscore b underscore c underscore d underscore e underscore twenty", None), ("one", None)], "a_b_c_d_e_21")]
     fn joins_across_segments(#[case] pieces: &[(&str, Option<bool>)], #[case] typed: &str) {
         assert_eq!(
-            streamed(pieces, &Vocabulary::default(), Writing::Commands),
+            streamed(pieces, &VocabularyMatcher::default(), Writing::Commands),
             typed
         );
     }
@@ -444,7 +444,7 @@ pub(super) mod tests {
         #[case] typed: &str,
     ) {
         assert_eq!(
-            streamed(pieces, &Vocabulary::default(), Writing::Commands),
+            streamed(pieces, &VocabularyMatcher::default(), Writing::Commands),
             typed
         );
     }
@@ -469,7 +469,7 @@ pub(super) mod tests {
         #[case] typed: &str,
     ) {
         assert_eq!(
-            streamed(pieces, &Vocabulary::default(), Writing::Commands),
+            streamed(pieces, &VocabularyMatcher::default(), Writing::Commands),
             typed
         );
     }
@@ -487,7 +487,7 @@ pub(super) mod tests {
             priority: 0,
         };
         let personal = PersonalRules::new(vec!["s3".into(), "db2".into()], vec![]);
-        let vocabulary = Vocabulary::compile(&[term], personal).unwrap();
+        let vocabulary = VocabularyMatcher::compile(&[term], personal).unwrap();
         let pieces: Vec<_> = pieces.iter().map(|piece| (*piece, None)).collect();
         assert_eq!(streamed(&pieces, &vocabulary, Writing::Commands), typed);
     }
@@ -556,7 +556,7 @@ pub(super) mod tests {
     #[case("open v2 dot five now")]
     #[case("the red dot a I mean the blue one")]
     fn any_split_types_what_the_whole_text_would(#[case] heard: &str) {
-        assert_any_split_types_the_whole(heard, &Vocabulary::default(), Writing::Commands);
+        assert_any_split_types_the_whole(heard, &VocabularyMatcher::default(), Writing::Commands);
     }
 
     /// Listed words whose spoken forms span words, hold a number word, or
@@ -591,7 +591,7 @@ pub(super) mod tests {
             "Main.go",
             "About.html",
         ];
-        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+        for vocabulary in [VocabularyMatcher::new(names).unwrap(), listing(&names)] {
             assert_eq!(whole(heard, &vocabulary, Writing::Commands), typed);
             assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
         }
@@ -601,7 +601,7 @@ pub(super) mod tests {
     fn any_split_types_a_listed_name_beside_a_shorter_listed_name() {
         let names = ["cargo", "Cargo.toml"];
         let heard = "open cargo dot t o m l now";
-        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+        for vocabulary in [VocabularyMatcher::new(names).unwrap(), listing(&names)] {
             assert_eq!(
                 whole(heard, &vocabulary, Writing::Commands),
                 "open Cargo.toml now"
@@ -652,7 +652,7 @@ pub(super) mod tests {
     fn any_split_leaves_the_dot_of_a_name_longer_than_the_hold() {
         let names = ["my_app_config.sqlite"];
         let heard = "open my underscore app underscore config dot s q l i t e";
-        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+        for vocabulary in [VocabularyMatcher::new(names).unwrap(), listing(&names)] {
             assert_eq!(
                 whole(heard, &vocabulary, Writing::Commands),
                 "open my_app_config dot s q l i t e"
@@ -665,7 +665,7 @@ pub(super) mod tests {
     fn a_period_opening_a_segment_joins_the_word_it_makes_a_listed_name_with() {
         let names = ["about.html"];
         let pieces = [("open about", None), (".html now", None)];
-        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+        for vocabulary in [VocabularyMatcher::new(names).unwrap(), listing(&names)] {
             assert_eq!(
                 streamed(&pieces, &vocabulary, Writing::Commands),
                 "open about.html now"
@@ -679,7 +679,7 @@ pub(super) mod tests {
     #[case::letter_after_one_dot("open app dot t s x")]
     fn any_split_types_a_dotted_name_whole_beside_a_listed_name(#[case] heard: &str) {
         let names = ["ts-node", "X.B.C.tsx"];
-        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+        for vocabulary in [VocabularyMatcher::new(names).unwrap(), listing(&names)] {
             assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
         }
     }
@@ -705,7 +705,7 @@ pub(super) mod tests {
             vec!["Aria".into(), "Clair".into(), "Alias".into()],
             vec![("my aria".into(), "Alias".into())],
         );
-        let vocabulary = Vocabulary::compile(&[project], personal).unwrap();
+        let vocabulary = VocabularyMatcher::compile(&[project], personal).unwrap();
         assert_eq!(
             streamed(&[(heard, None)], &vocabulary, Writing::Commands),
             expected
@@ -769,7 +769,7 @@ pub(super) mod tests {
             priority: 1,
         }];
         let personal = PersonalRules::new(vec!["ID".into()], vec![("aye dee".into(), "ID".into())]);
-        let vocabulary = Vocabulary::compile(&terms, personal).unwrap();
+        let vocabulary = VocabularyMatcher::compile(&terms, personal).unwrap();
         let heard = "x='file dot aria aye dee' then file dot aria aye dee";
         let expected = "x='file dot aria aye dee' then file.aria ID";
         assert_eq!(vocabulary.correct(heard).as_deref(), Some(expected));
@@ -780,7 +780,7 @@ pub(super) mod tests {
     #[test]
     fn any_split_beside_a_personal_rule_types_a_suffix_whole() {
         let personal = PersonalRules::new(vec![], vec![("teh".into(), "the".into())]);
-        let vocabulary = Vocabulary::compile(&[], personal).unwrap();
+        let vocabulary = VocabularyMatcher::compile(&[], personal).unwrap();
         let heard = "open teh press dot r s now";
         assert_eq!(
             whole(heard, &vocabulary, Writing::Commands),
@@ -795,7 +795,7 @@ pub(super) mod tests {
     #[case::suffix(&["open press dot", "rs now"], "open press.rs now")]
     #[case::suffix_letter_by_letter(&["open press dot", "r", "s now"], "open press.rs now")]
     fn a_dot_ending_a_segment_waits_for_the_next(#[case] pieces: &[&str], #[case] typed: &str) {
-        let vocabulary = Vocabulary::new(["press.rs"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["press.rs"]).unwrap();
         let mut corrector = SegmentCorrector::new(&vocabulary);
         let first = corrector.push(pieces[0], None).unwrap();
         assert!(!first.text.contains("dot") && !first.text.contains('.'));
@@ -818,7 +818,7 @@ pub(super) mod tests {
     ) {
         let pieces: Vec<_> = pieces.iter().map(|piece| (*piece, None)).collect();
         assert_eq!(
-            streamed(&pieces, &Vocabulary::default(), Writing::Commands),
+            streamed(&pieces, &VocabularyMatcher::default(), Writing::Commands),
             typed
         );
     }
@@ -831,7 +831,7 @@ pub(super) mod tests {
         #[case] typed: &str,
         #[case] held: &str,
     ) {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let mut corrector = SegmentCorrector::new(&vocabulary);
         assert_eq!(corrector.push(heard, None).unwrap().text, typed);
 
@@ -841,13 +841,17 @@ pub(super) mod tests {
         assert_eq!(corrector.finish().text, heard);
     }
 
-    pub(in super::super) fn listing(words: &[&str]) -> Vocabulary {
+    pub(in super::super) fn listing(words: &[&str]) -> VocabularyMatcher {
         let listed = words.iter().map(|word| (*word).to_owned()).collect();
-        Vocabulary::compile(&[], PersonalRules::new(listed, vec![])).unwrap()
+        VocabularyMatcher::compile(&[], PersonalRules::new(listed, vec![])).unwrap()
     }
 
     /// Cuts `heard` before any of its words, in every combination.
-    fn assert_any_split_types_the_whole(heard: &str, vocabulary: &Vocabulary, writing: Writing) {
+    fn assert_any_split_types_the_whole(
+        heard: &str,
+        vocabulary: &VocabularyMatcher,
+        writing: Writing,
+    ) {
         let whole = whole(heard, vocabulary, writing);
         let words: Vec<&str> = heard.split(' ').collect();
         for cuts in 1u32..1 << (words.len() - 1) {
@@ -900,7 +904,7 @@ pub(super) mod tests {
     #[case::slash_after_digits_said_one_by_one("open two five oh forward slash report now")]
     #[case::slash_after_a_run_ending_a_sentence("type dot forward slash? run forward slash help")]
     fn any_split_around_a_name_of_several_words_types_the_whole(#[case] heard: &str) {
-        assert_any_split_types_the_whole(heard, &Vocabulary::default(), Writing::Commands);
+        assert_any_split_types_the_whole(heard, &VocabularyMatcher::default(), Writing::Commands);
     }
 
     #[rstest]
@@ -908,7 +912,7 @@ pub(super) mod tests {
     #[case::branch("push origin forward slash main now")]
     #[case::after_a_comma("done, forward slash review now")]
     fn any_split_in_prose_types_the_whole(#[case] heard: &str) {
-        assert_any_split_types_the_whole(heard, &Vocabulary::default(), Writing::Prose);
+        assert_any_split_types_the_whole(heard, &VocabularyMatcher::default(), Writing::Prose);
     }
 
     #[test]
@@ -935,14 +939,16 @@ pub(super) mod tests {
         #[case] learned: (&str, &str),
     ) {
         let learned = vec![(learned.0.to_owned(), learned.1.to_owned())];
-        let vocabulary = Vocabulary::compile(&[], PersonalRules::new(vec![], learned)).unwrap();
+        let vocabulary =
+            VocabularyMatcher::compile(&[], PersonalRules::new(vec![], learned)).unwrap();
         assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
     }
 
     #[test]
     fn a_form_waiting_on_its_symbol_is_held_whole() {
         let learned = vec![("tilde dot".to_owned(), "~.".to_owned())];
-        let vocabulary = Vocabulary::compile(&[], PersonalRules::new(vec![], learned)).unwrap();
+        let vocabulary =
+            VocabularyMatcher::compile(&[], PersonalRules::new(vec![], learned)).unwrap();
         assert_eq!(
             streamed(&[("cd tilde dot", None)], &vocabulary, Writing::Commands),
             "cd ~."
@@ -959,7 +965,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_symbol_after_a_term_that_cannot_join_is_not_held() {
-        let vocabulary = Vocabulary::new(["New York"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["New York"]).unwrap();
         let heard = "visit new york dot five six";
         assert_eq!(
             streamed(
@@ -988,7 +994,7 @@ pub(super) mod tests {
 
     /// A vocabulary whose term, spoken form and learned forms sit beside
     /// numbers and symbols.
-    pub(in super::super) fn crowded() -> Vocabulary {
+    pub(in super::super) fn crowded() -> VocabularyMatcher {
         let learned = [
             ("tilde dot", "~."),
             ("dot com", ".com"),
@@ -1002,7 +1008,7 @@ pub(super) mod tests {
             canonical: "New York".to_owned(),
             priority: 0,
         };
-        Vocabulary::compile(&[term], personal).unwrap()
+        VocabularyMatcher::compile(&[term], personal).unwrap()
     }
 
     #[rstest]
@@ -1075,13 +1081,13 @@ pub(super) mod tests {
         );
     }
 
-    pub(in super::super) fn names() -> Vocabulary {
+    pub(in super::super) fn names() -> VocabularyMatcher {
         let terms = ["aria-kit", "AppDelegate.swift"].map(|canonical| Term {
             canonical: canonical.to_owned(),
             priority: 1,
         });
         let pair = vec![("arya".to_owned(), "aria".to_owned())];
-        Vocabulary::compile(&terms, PersonalRules::new(vec![], pair)).unwrap()
+        VocabularyMatcher::compile(&terms, PersonalRules::new(vec![], pair)).unwrap()
     }
 
     #[rstest]

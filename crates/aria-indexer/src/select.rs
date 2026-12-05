@@ -4,13 +4,14 @@ use std::path::Component;
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::layer::vocabulary::matching_forms;
 
-use super::{MAX_SOURCE_BYTES, MAX_TERMS, SELECTED_TERMS, Source, SourceKind, Term};
+use super::scan::{MAX_SOURCE_BYTES, MAX_TERMS, SELECTED_TERMS};
+use super::{Source, Term};
 
 const MAX_WORDS: usize = 6;
 const MAX_NUMBER_DIGITS: usize = 2;
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error("vocabulary selection was cancelled")]
     Cancelled,
     #[error("vocabulary selection exceeds the evidence or scratch limit")]
@@ -18,13 +19,13 @@ pub enum Error {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Selection {
-    pub terms: Vec<Term>,
+pub(crate) struct Selection {
+    pub(crate) terms: Vec<Term>,
     /// Folder names a named slash glues to, shallowest first, up to the cap.
     /// "crates forward slash aria" → `crates/aria`.
-    pub folder_names: Vec<String>,
+    pub(crate) folder_names: Vec<String>,
     /// Names that pass the keep rules, before the cap.
-    pub found: usize,
+    pub(crate) found: usize,
 }
 
 /// A name has a spoken form only through a symbol, and is sayable only when
@@ -79,8 +80,13 @@ fn spoken_words(part: &str) -> Vec<&str> {
 }
 
 /// Keeps the names that pass `eligible` and share no spoken form, shallow
-/// names first, up to the cap.
-pub fn terms(sources: &[Source], cancel: &CancelToken) -> Result<Selection, Error> {
+/// names first, up to the cap. Folder names come from `folders` alone, each
+/// at its shallowest depth, so a folder counts whatever its files are named.
+pub(crate) fn terms(
+    sources: &[Source],
+    folders: &HashMap<String, usize>,
+    cancel: &CancelToken,
+) -> Result<Selection, Error> {
     let check = || {
         if cancel.is_cancelled() {
             Err(Error::Cancelled)
@@ -92,7 +98,12 @@ pub fn terms(sources: &[Source], cancel: &CancelToken) -> Result<Selection, Erro
     let mut count = 0usize;
     let mut scratch = 64 * 1024;
     let mut depths: HashMap<&str, usize> = HashMap::new();
-    let mut folders: HashMap<&str, usize> = HashMap::new();
+    let mut names: Vec<(usize, &str)> = Vec::new();
+    for (name, &depth) in folders {
+        check()?;
+        charge(&mut scratch, 256)?;
+        names.push((depth, name));
+    }
     for source in sources {
         check()?;
         count = count
@@ -106,16 +117,6 @@ pub fn terms(sources: &[Source], cancel: &CancelToken) -> Result<Selection, Erro
             .components()
             .filter(|component| matches!(component, Component::Normal(_)))
             .count();
-        for (depth, folder) in folders_of(source) {
-            check()?;
-            match folders.get_mut(folder) {
-                Some(shallowest) => *shallowest = (*shallowest).min(depth),
-                None => {
-                    charge(&mut scratch, 256)?;
-                    folders.insert(folder, depth);
-                }
-            }
-        }
         for candidate in &source.candidates {
             check()?;
             let canonical = candidate.canonical.as_str();
@@ -165,13 +166,9 @@ pub fn terms(sources: &[Source], cancel: &CancelToken) -> Result<Selection, Erro
             priority: 1,
         })
         .collect();
-    let mut folders: Vec<(usize, &str)> = folders
-        .into_iter()
-        .map(|(folder, depth)| (depth, folder))
-        .collect();
     check()?;
-    folders.sort_unstable();
-    let folders = folders
+    names.sort_unstable();
+    let folders = names
         .into_iter()
         .take(SELECTED_TERMS)
         .map(|(_, folder)| folder.to_owned())
@@ -183,30 +180,11 @@ pub fn terms(sources: &[Source], cancel: &CancelToken) -> Result<Selection, Erro
     })
 }
 
-/// `crates/aria-kit/src/lib.rs` → `crates`, `aria-kit`, `src`, with depths
-/// from 1. A folder source keeps its own name. Names with no letter, or
-/// with a symbol other than `-`, are skipped: the latter are terms already.
-fn folders_of(source: &Source) -> impl Iterator<Item = (usize, &str)> {
-    let mut names: Vec<&str> = source
-        .relative_path
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => name.to_str(),
-            _ => None,
-        })
-        .collect();
-    if source.kind == SourceKind::FileName {
-        names.pop();
-    }
-    names
-        .into_iter()
-        .enumerate()
-        .map(|(index, name)| (index + 1, name))
-        // A hyphenated name stays, so `aria-kit` glues in `aria-kit/src`.
-        .filter(|(_, name)| {
-            name.chars().all(|c| c.is_alphanumeric() || c == '-')
-                && name.chars().any(char::is_alphabetic)
-        })
+/// Names with no letter, or with a symbol other than `-`, are skipped: the
+/// latter are terms already. A hyphenated name stays, so `aria-kit` glues in
+/// `aria-kit/src`.
+pub(crate) fn is_folder_name(name: &str) -> bool {
+    name.chars().all(|c| c.is_alphanumeric() || c == '-') && name.chars().any(char::is_alphabetic)
 }
 
 fn charge(scratch: &mut usize, bytes: usize) -> Result<(), Error> {
@@ -220,14 +198,12 @@ fn charge(scratch: &mut usize, bytes: usize) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vocabulary::{Candidate, PersonalRules, SourceKind, Vocabulary};
+    use crate::{Candidate, PersonalRules, SourceKind, VocabularyMatcher};
 
     fn source(path: &str, names: &[&str]) -> Source {
         Source {
             relative_path: path.into(),
             kind: SourceKind::FileName,
-            fingerprint: [0; 32],
-            input_bytes: 256,
             candidates: names
                 .iter()
                 .map(|name| Candidate {
@@ -292,22 +268,26 @@ mod tests {
             .collect();
         sources.push(source("zeta-top.rs", &["zeta-top.rs"]));
         sources.push(source("a/b/zeta-top.rs", &["zeta-top.rs"]));
-        let selected = terms(&sources, &CancelToken::never()).unwrap();
+        let selected = terms(&sources, &HashMap::new(), &CancelToken::never()).unwrap();
         assert_eq!(selected.found, SELECTED_TERMS + 1);
         assert_eq!(selected.terms.len(), SELECTED_TERMS);
         assert_eq!(canonicals(&selected)[0], "zeta-top.rs");
     }
 
     #[test]
-    fn folders_are_the_word_names_a_path_runs_through() {
-        let mut folder = source("tools/aria-cli", &["aria-cli"]);
-        folder.kind = SourceKind::DirectoryName;
-        let sources = [
-            source("crates/aria-kit/src/lib.rs", &["lib.rs"]),
-            source("docs/2024/notes.md", &["notes.md"]),
-            folder,
-        ];
-        let selected = terms(&sources, &CancelToken::never()).unwrap();
+    fn folder_names_come_shallowest_first() {
+        let folders = HashMap::from(
+            [
+                ("crates", 1),
+                ("aria-kit", 2),
+                ("src", 3),
+                ("docs", 1),
+                ("tools", 1),
+                ("aria-cli", 2),
+            ]
+            .map(|(name, depth)| (name.to_owned(), depth)),
+        );
+        let selected = terms(&[], &folders, &CancelToken::never()).unwrap();
         assert_eq!(
             selected.folder_names,
             ["crates", "docs", "tools", "aria-cli", "aria-kit", "src"]
@@ -321,11 +301,14 @@ mod tests {
             source("one", &["beta.rs", "README"]),
             source("three", &["alpha.rs"]),
         ];
-        let expected = terms(&sources, &CancelToken::never()).unwrap();
+        let expected = terms(&sources, &HashMap::new(), &CancelToken::never()).unwrap();
         assert_eq!(canonicals(&expected), ["alpha.rs", "beta.rs", "zeta9.rs"]);
         assert_eq!(expected.found, 3);
         sources.reverse();
-        assert_eq!(terms(&sources, &CancelToken::never()).unwrap(), expected);
+        assert_eq!(
+            terms(&sources, &HashMap::new(), &CancelToken::never()).unwrap(),
+            expected
+        );
     }
 
     #[test]
@@ -334,7 +317,12 @@ mod tests {
         names.push("aria-stt".to_owned());
         names.push("Aria-STT".to_owned());
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let selected = terms(&[source("one", &names)], &CancelToken::never()).unwrap();
+        let selected = terms(
+            &[source("one", &names)],
+            &HashMap::new(),
+            &CancelToken::never(),
+        )
+        .unwrap();
         assert_eq!(selected.found, SELECTED_TERMS);
         assert!(
             !selected
@@ -348,10 +336,12 @@ mod tests {
     fn a_selected_non_ascii_name_is_typed() {
         let selected = terms(
             &[source("one", &["écho-stt", "Cargo.toml"])],
+            &HashMap::new(),
             &CancelToken::never(),
         )
         .unwrap();
-        let matcher = Vocabulary::compile(&selected.terms, PersonalRules::default()).unwrap();
+        let matcher =
+            VocabularyMatcher::compile(&selected.terms, PersonalRules::default()).unwrap();
         assert_eq!(
             matcher.correct("écho dash stt cargo dot toml"),
             Some("écho-stt Cargo.toml".into())
@@ -362,7 +352,12 @@ mod tests {
     fn a_full_entry_budget_of_names_fits_the_scratch_limit() {
         let names = generated(20_000);
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let selected = terms(&[source("one", &names)], &CancelToken::never()).unwrap();
+        let selected = terms(
+            &[source("one", &names)],
+            &HashMap::new(),
+            &CancelToken::never(),
+        )
+        .unwrap();
         assert_eq!(selected.found, 20_000);
     }
 
@@ -370,7 +365,10 @@ mod tests {
     fn a_cancelled_selection_fails() {
         let cancel = CancelToken::new();
         cancel.cancel();
-        assert!(matches!(terms(&[], &cancel), Err(Error::Cancelled)));
+        assert!(matches!(
+            terms(&[], &HashMap::new(), &cancel),
+            Err(Error::Cancelled)
+        ));
         let names = generated(64);
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let checks = std::sync::atomic::AtomicUsize::new(0);
@@ -378,7 +376,7 @@ mod tests {
             checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 100
         });
         assert!(matches!(
-            terms(&[source("one", &names)], &cancel),
+            terms(&[source("one", &names)], &HashMap::new(), &cancel),
             Err(Error::Cancelled)
         ));
     }
@@ -390,13 +388,17 @@ mod tests {
             .candidates
             .resize(MAX_TERMS + 1, input.candidates[0].clone());
         assert!(matches!(
-            terms(&[input], &CancelToken::never()),
+            terms(&[input], &HashMap::new(), &CancelToken::never()),
             Err(Error::TooLarge)
         ));
         let names = generated(MAX_TERMS);
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         assert!(matches!(
-            terms(&[source("one", &names)], &CancelToken::never()),
+            terms(
+                &[source("one", &names)],
+                &HashMap::new(),
+                &CancelToken::never()
+            ),
             Err(Error::TooLarge)
         ));
     }

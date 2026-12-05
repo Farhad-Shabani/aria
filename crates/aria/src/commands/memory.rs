@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use aria_assistant::memory::Store;
-use aria_voice::vocabulary::dictionary::Dictionary;
+use aria_indexer::dictionary::Dictionary;
 use clap::Subcommand;
 use tracing_subscriber::EnvFilter;
 

@@ -16,8 +16,8 @@ use aria_stt::EngineConfig;
 use crate::config::{SpeakerConfig, SystemTranscriptionConfig, SystemTranscriptionEngine};
 use crate::hearing::{Board, Decoding, Event, Hearing, HearingError};
 use crate::stt::{Language, Recognizer, Stream, Streaming, Transcription, TranscriptionError};
-use crate::vocabulary::Vocabulary;
 use aria_kit::audio::RecordingReader;
+use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 
 use super::event::{
     SpeakerModel, SystemAudioLevel, SystemTranscriptionEventEmitter, SystemTranscriptionStage,
@@ -43,7 +43,7 @@ pub fn run_session(
     config: &SystemTranscriptionConfig,
     speaker_config: &SpeakerConfig,
     speaker_model: SpeakerModel,
-    vocabulary: &Vocabulary,
+    vocabulary: &VocabularyMatcher,
     events: &SystemTranscriptionEventEmitter,
     capture: SystemAudioCapture,
     recording: RecordingReader,
@@ -70,7 +70,7 @@ pub fn run_session(
 }
 
 struct Session<'a> {
-    vocabulary: &'a Vocabulary,
+    vocabulary: &'a VocabularyMatcher,
     events: &'a SystemTranscriptionEventEmitter,
     speaker_model: SpeakerModel,
 }
@@ -418,7 +418,7 @@ mod tests {
     use crate::config::{SttConfig, SttDevice};
     use crate::dictation::testing::{Hypotheses, Loud};
     use crate::stt::{Cadence, Hypothesis};
-    use crate::vocabulary::{PersonalRules, Term};
+    use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term};
 
     use super::*;
 
@@ -441,7 +441,7 @@ mod tests {
             segmentation_model: directory.path().join("segmentation"),
             profiles_dir: directory.path().join("profiles"),
         };
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let events = SystemTranscriptionEventEmitter::unsubscribed();
         let session = Session {
             vocabulary: &vocabulary,
@@ -511,7 +511,7 @@ mod tests {
         audio: &[f32],
         text: &'static str,
         vad: Option<Loud>,
-        vocabulary: &Vocabulary,
+        vocabulary: &VocabularyMatcher,
     ) -> String {
         let directory = tempfile::tempdir().expect("test directory is created");
         let (mut sink, path) =
@@ -556,14 +556,14 @@ mod tests {
 
     #[test]
     fn words_with_no_speech_under_them_are_not_written() {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         assert!(!transcribed(&[0.0; 32_000], "hello", Some(Loud), &vocabulary).contains("hello"));
         assert!(transcribed(&[0.5; 32_000], "hello", Some(Loud), &vocabulary).contains("hello"));
     }
 
     #[test]
     fn a_session_spells_terms_as_the_vocabulary_does() {
-        let vocabulary = Vocabulary::compile(
+        let vocabulary = VocabularyMatcher::compile(
             &[Term {
                 canonical: "aria-stt".into(),
                 priority: 1,

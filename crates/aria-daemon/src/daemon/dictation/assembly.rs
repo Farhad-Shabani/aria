@@ -11,8 +11,10 @@ use aria_kit::voice_activity::SileroVad;
 
 use super::super::capture::{CaptureBackend, PreparedCapture};
 use super::super::inference::client::RemoteRecognizer;
-use super::super::vocabulary::Runtime as VocabularyRuntime;
+use super::super::vocabulary::folder_project;
 use super::DictationSetup;
+use aria_indexer::VocabularyMatcher;
+use aria_indexer::registry::Runtime as VocabularyRuntime;
 use aria_kit::audio::{CaptureError, RecordingReader, WakeWordControl, WakeWordMonitor};
 use aria_platform::delivery::{DeliveryError, DeliveryFactory, PlatformTextDelivery};
 use aria_settings::Directory;
@@ -27,7 +29,6 @@ use aria_voice::dictation::{
 use aria_voice::stt::{
     Language, Mode, Recognizer, Streaming, Transcription, TranscriptionError, Whole,
 };
-use aria_voice::vocabulary::Vocabulary;
 
 use super::super::history::{History, HistoryStore};
 use super::model_load::{ModelLoad, Preload};
@@ -74,9 +75,11 @@ where
     fn prepared<R>(
         &self,
         project: Option<&Directory>,
-        work: impl FnOnce(&Vocabulary) -> Result<R, DictationError>,
+        cancel: &CancelToken,
+        work: impl FnOnce(&VocabularyMatcher) -> Result<R, DictationError>,
     ) -> Result<R, DictationError> {
-        let snapshot = self.vocabulary.snapshot(project);
+        let project = project.and_then(|folder| folder_project(&self.vocabulary, folder, cancel));
+        let names = self.vocabulary.names(project.as_ref());
         let _wake_suspension = self
             .wake
             .as_ref()
@@ -85,7 +88,7 @@ where
             .map_err(DictationError::Capture)?;
         self.pipeline
             .refresh_enrolled(speaker::enrolled(&self.speaker));
-        work(&snapshot.matcher)
+        work(&names)
     }
 }
 
@@ -102,7 +105,7 @@ where
         events: &DictationEventEmitter,
     ) -> Result<Executed, DictationError> {
         let project = settings.project.clone();
-        self.prepared(project.as_ref(), |vocabulary| {
+        self.prepared(project.as_ref(), control.caller(), |vocabulary| {
             self.pipeline
                 .execute(settings, audio, control, events, Some(vocabulary))
         })
@@ -117,7 +120,7 @@ where
         cleanup: Cleanup,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
-        self.prepared(project, |vocabulary| {
+        self.prepared(project, cancel, |vocabulary| {
             self.pipeline.transcribe(
                 recording,
                 language,
@@ -684,7 +687,11 @@ pub(super) fn transcribe_retry(
     let rewrites = Rewrites::load(config, &setup.home)
         .map_err(|error| DictationError::Transcription(error.into()))?;
     let (transcription, engine) = retry_transcription(&setup.home, target, cancel)?;
-    let snapshot = setup.vocabulary.snapshot(settings.project.as_ref());
+    let project = settings
+        .project
+        .as_ref()
+        .and_then(|folder| folder_project(&setup.vocabulary, folder, cancel));
+    let names = setup.vocabulary.names(project.as_ref());
     let (diarizer, segmenter) = if settings.own_voice_only {
         speaker::tracking_models(&setup.speaker)
     } else {
@@ -698,7 +705,7 @@ pub(super) fn transcribe_retry(
         recording,
         &settings.stt_language,
         settings.own_voice_only,
-        Some(snapshot.matcher.as_ref()),
+        Some(names.as_ref()),
         settings.cleanup,
         engine,
         cancel,
@@ -918,13 +925,16 @@ pub(in crate::daemon::dictation) mod tests {
             )
             .unwrap();
             let vocabulary = VocabularyRuntime::new(
-                root.join("vocabulary"),
                 false,
-                Arc::new(crate::daemon::storage::StorageKey::for_tests()),
-                crate::daemon::vocabulary::PersonalSources::in_directory(&root.join("vocabulary")),
+                crate::daemon::vocabulary::storage_key(&Arc::new(
+                    crate::daemon::storage::StorageKey::for_tests(),
+                )),
+                crate::daemon::vocabulary::personal_sources_in(&root.join("vocabulary")),
                 settings_store(&root),
-                aria_voice::vocabulary::discover::LocalCollector::new(
-                    aria_voice::vocabulary::extract::LocalExtractor,
+                aria_indexer::project::ProjectResolver::new(root.to_path_buf()),
+                aria_indexer::discover::LocalCollector::new(
+                    aria_indexer::extract::LocalExtractor,
+                    root.to_path_buf(),
                 ),
             );
             let mut dictation = DictationConfig::load(
@@ -1026,15 +1036,16 @@ pub(in crate::daemon::dictation) mod tests {
             pace: ReplayPace::Immediate,
         };
         let (vocabulary, _worker) = VocabularyRuntime::new(
-            home.path().join("vocabulary"),
             false,
-            Arc::new(crate::daemon::storage::StorageKey::for_tests()),
-            crate::daemon::vocabulary::PersonalSources::in_directory(
-                &home.path().join("vocabulary"),
-            ),
+            crate::daemon::vocabulary::storage_key(&Arc::new(
+                crate::daemon::storage::StorageKey::for_tests(),
+            )),
+            crate::daemon::vocabulary::personal_sources_in(&home.path().join("vocabulary")),
             settings_store(home.path()),
-            aria_voice::vocabulary::discover::LocalCollector::new(
-                aria_voice::vocabulary::extract::LocalExtractor,
+            aria_indexer::project::ProjectResolver::new(home.path().to_path_buf()),
+            aria_indexer::discover::LocalCollector::new(
+                aria_indexer::extract::LocalExtractor,
+                home.path().to_path_buf(),
             ),
         );
         let setup = DictationSetup {
@@ -1067,6 +1078,91 @@ pub(in crate::daemon::dictation) mod tests {
     }
 
     #[test]
+    fn a_cancelled_press_looks_up_no_project() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("settings.toml"),
+            "[dictation.vocabulary]\nenabled = true\n",
+        )
+        .unwrap();
+        let folder = home.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let folder = Directory::new(folder).unwrap();
+        let home_dir = home.path().to_owned();
+        let mut config = DictationConfig::load(
+            &aria_settings::testing::file(""),
+            &home_dir,
+            None,
+            SttDevice::Cpu,
+        );
+        config.capture = CaptureConfig::WavFile {
+            path: aria_kit::audio::canonical_fixture(home.path()),
+            pace: ReplayPace::Immediate,
+        };
+        let (vocabulary, _worker) = VocabularyRuntime::new(
+            false,
+            crate::daemon::vocabulary::storage_key(&Arc::new(
+                crate::daemon::storage::StorageKey::for_tests(),
+            )),
+            crate::daemon::vocabulary::personal_sources_in(&home.path().join("vocabulary")),
+            settings_store(home.path()),
+            aria_indexer::project::ProjectResolver::new(home_dir.clone()),
+            aria_indexer::discover::LocalCollector::new(
+                aria_indexer::extract::LocalExtractor,
+                home_dir.clone(),
+            ),
+        );
+        let built = build_dictation(
+            DictationSetup {
+                dictation: config,
+                wake: WakeConfig::Disabled,
+                speaker: SpeakerConfig::load(
+                    &aria_settings::SettingsFile::default().speaker,
+                    &home_dir,
+                ),
+                vocabulary: Arc::clone(&vocabulary),
+                delivery: aria_platform::delivery::DeliveryFactory::detect(home.path()),
+                preference: tokio::sync::watch::channel(aria_settings::Microphone::Automatic).1,
+                hold_microphone: tokio::sync::watch::channel(true).1,
+                phones: None,
+            },
+            home.path(),
+            Arc::new(HistoryStore::new()),
+            ModelLoading::OnFirstUse,
+            Gate::new(),
+            SoundMuting::Never,
+        )
+        .unwrap();
+        let mut pressed = settings();
+        pressed.project = Some(folder.clone());
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let control = ExecutionControl::for_test_with_cancellation(StopMode::OnSilence, cancelled);
+
+        let executed = built.slot.execute(
+            pressed,
+            PressAudio::Captured,
+            &control,
+            &DictationEventEmitter::unsubscribed(),
+        );
+
+        assert!(executed.is_err());
+        assert!(matches!(
+            vocabulary.project(&folder, control.caller()),
+            Err(aria_indexer::registry::Error::Resolve(
+                aria_indexer::project::Error::Cancelled
+            ))
+        ));
+        assert!(matches!(
+            vocabulary.status(Some(folder), &CancelToken::never()),
+            Ok(aria_indexer::Status::Folder {
+                activity: aria_indexer::Activity::Idle,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn capture_free_retry_validates_cleanup_before_model_loading() {
         let home = tempfile::tempdir().unwrap();
         let prompts = home.path().join(".aria/prompts");
@@ -1090,15 +1186,16 @@ pub(in crate::daemon::dictation) mod tests {
         let speaker =
             SpeakerConfig::load(&aria_settings::SettingsFile::default().speaker, &home_dir);
         let (vocabulary, _worker) = VocabularyRuntime::new(
-            home.path().join("vocabulary"),
             false,
-            Arc::new(crate::daemon::storage::StorageKey::for_tests()),
-            crate::daemon::vocabulary::PersonalSources::in_directory(
-                &home.path().join("vocabulary"),
-            ),
+            crate::daemon::vocabulary::storage_key(&Arc::new(
+                crate::daemon::storage::StorageKey::for_tests(),
+            )),
+            crate::daemon::vocabulary::personal_sources_in(&home.path().join("vocabulary")),
             settings_store(home.path()),
-            aria_voice::vocabulary::discover::LocalCollector::new(
-                aria_voice::vocabulary::extract::LocalExtractor,
+            aria_indexer::project::ProjectResolver::new(home.path().to_path_buf()),
+            aria_indexer::discover::LocalCollector::new(
+                aria_indexer::extract::LocalExtractor,
+                home.path().to_path_buf(),
             ),
         );
         let audio = aria_kit::audio::canonical_fixture(home.path());

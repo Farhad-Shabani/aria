@@ -1,6 +1,6 @@
+use super::ProjectChoice;
 use super::{Cleanup, DictationRequest, DictationRoute, DictationSettings, TranscriptRoute};
 use crate::history::HistorySource;
-use crate::vocabulary::Context;
 use aria_platform::delivery::{Application, TargetPolicy};
 use aria_settings::{ApplicationOverride, DeliveryMode, DictationOverrides, Settings};
 
@@ -75,9 +75,9 @@ impl DictationSettings {
             route,
             project: if settings.vocabulary_enabled {
                 match request.project {
-                    Context::Default => settings.vocabulary_dir,
-                    Context::Directory(directory) => Some(directory),
-                    Context::Disabled => None,
+                    ProjectChoice::Default => settings.vocabulary_dir,
+                    ProjectChoice::Directory(directory) => Some(directory),
+                    ProjectChoice::Disabled => None,
                 }
             } else {
                 None
@@ -329,16 +329,16 @@ mod tests {
             .project
         };
 
-        assert_eq!(project(&settings, Context::Default), Some(selected));
+        assert_eq!(project(&settings, ProjectChoice::Default), Some(selected));
         assert_eq!(
-            project(&settings, Context::Directory(explicit.clone())),
+            project(&settings, ProjectChoice::Directory(explicit.clone())),
             Some(explicit.clone())
         );
-        assert_eq!(project(&settings, Context::Disabled), None);
+        assert_eq!(project(&settings, ProjectChoice::Disabled), None);
         let disabled = Settings {
             vocabulary_enabled: false,
             ..settings
         };
-        assert_eq!(project(&disabled, Context::Directory(explicit)), None);
+        assert_eq!(project(&disabled, ProjectChoice::Directory(explicit)), None);
     }
 }

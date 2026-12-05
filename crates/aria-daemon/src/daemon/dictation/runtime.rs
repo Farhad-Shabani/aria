@@ -3,7 +3,6 @@
 use super::super::context::Context;
 use super::super::history::HistoryStore;
 use super::super::subscriptions::Subscriptions;
-use super::super::vocabulary::Runtime as VocabularyRuntime;
 use super::assembly::{
     BuiltDictation, DictationInitializationError, EngineSlot, ModelLoading, RetryTarget,
     RuntimeExecutor, build_dictation, transcribe_retry,
@@ -12,6 +11,7 @@ use super::follower::EngineFollower;
 use crate::daemon::DaemonLifetime;
 use crate::daemon::config::{WakeConfig, auto_device};
 use crate::daemon::inference::pairing_id;
+use aria_indexer::registry::Runtime as VocabularyRuntime;
 use aria_kit::audio::{PushedFeed, RecordingReader, WakeWordMonitor};
 use aria_kit::cancel::{CancelToken, Deadline};
 use aria_platform::delivery::DeliveryFactory;
@@ -1417,13 +1417,16 @@ mod history_tests {
             let speaker =
                 SpeakerConfig::load(&aria_settings::SettingsFile::default().speaker, &home_dir);
             let (vocabulary, _worker) = VocabularyRuntime::new(
-                home.join("vocabulary"),
                 false,
-                Arc::new(crate::daemon::storage::StorageKey::for_tests()),
-                crate::daemon::vocabulary::PersonalSources::in_directory(&home.join("vocabulary")),
+                crate::daemon::vocabulary::storage_key(&Arc::new(
+                    crate::daemon::storage::StorageKey::for_tests(),
+                )),
+                crate::daemon::vocabulary::personal_sources_in(&home.join("vocabulary")),
                 Arc::clone(&fixture.runtime.settings),
-                aria_voice::vocabulary::discover::LocalCollector::new(
-                    aria_voice::vocabulary::extract::LocalExtractor,
+                aria_indexer::project::ProjectResolver::new(home.to_path_buf()),
+                aria_indexer::discover::LocalCollector::new(
+                    aria_indexer::extract::LocalExtractor,
+                    home.to_path_buf(),
                 ),
             );
             let built = build_dictation(

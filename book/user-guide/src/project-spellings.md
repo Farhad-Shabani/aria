@@ -11,8 +11,8 @@ Aria reads file and folder names in that folder, never file contents. It
 skips hidden files and folders, and anything a `.gitignore` inside the folder
 excludes. It keeps a name only when it contains `.`, `-` or `_` and is short
 to say. So Aria keeps `Cargo.toml` and `vex16.rs`, and skips `README` and
-`icon-1024-dark.png`. It stores the names it keeps, and their paths, in
-`~/.aria/vocabulary` on your computer.
+`icon-1024-dark.png`. Aria keeps these names and their paths in memory only,
+and never saves them to a file.
 
 When the folder holds a git repository, Aria also reads its branch names, such
 as `origin/main`, from git's own files. Then “origin forward slash main” types
@@ -58,7 +58,13 @@ Refresh runs in the background. Aria doesn't watch the folder for changes.
 
 `aria dictate` uses the directory you run it from. Dictation with the Aria key
 uses the folder in `dictation.vocabulary.dir`. A folder includes the folders
-inside it. Aria doesn't search upward for a project root.
+inside it.
+
+Aria reads names from the folder's project. That's the nearest folder at or
+above it that holds a git repository. When none does, the project is the folder
+itself, plus up to 8 repositories one level inside it. Inside a repository,
+Aria skips any nested repository, which is a project of its own. Aria never
+uses your home folder or the top folder of a disk as a project.
 
 For a spoken request, `aria ask --project "$PWD"` looks up names in that
 folder. It also gives the assistant that folder to work in. The assistant may
@@ -71,29 +77,29 @@ may stay unchanged.
 
 ## Read the status
 
-`aria vocabulary status` prints how many names Aria uses, out of the names it
-found.
+`aria vocabulary status` prints the folder's project, then how many names Aria
+uses, out of the names it found.
 
 | Status shows | Meaning | What to do |
 |---|---|---|
-| `Ready` | Aria corrects names from the folder. It uses at most 2,048, nearest the top of the folder first. | Nothing. |
+| `Ready` | Aria corrects names from the folder. It uses at most 2,048 from each repository, nearest the top first. | Nothing. |
 | `Refreshing` | Aria is reading the folder. | Run `aria vocabulary status` again. |
 | `partial` | Aria stopped at a limit, or skipped a folder it couldn't read. It kept the names nearest the top. | To include deeper names, choose a smaller folder. |
 | `TooLarge` | The folder's names don't fit Aria's limits. | Choose a smaller folder. |
 
 ## Turn off or forget
 
-To stop corrections but keep the stored names, run
+To stop corrections, run
 `aria settings set dictation.vocabulary.enabled off`. To skip corrections for
 one dictation, run `aria dictate --no-project`.
 
-To remove the names stored for a folder:
+To drop the names Aria keeps for a folder's project:
 
 ```sh
 aria vocabulary forget "$PWD"
 ```
 
-This also removes names stored for folders inside it and for folders that
-contain it. A later refresh stores them again, so turn off project vocabulary
-first if you don't want that. Removing names isn't secure erasure. For how Aria
-stores other content, read [Privacy](./privacy.md).
+Aria keeps names only in memory, so stopping Aria's background service drops
+them too. The next dictation in that project reads its names again, so turn off
+project vocabulary first if you don't want that. For how Aria stores other
+content, read [Privacy](./privacy.md).

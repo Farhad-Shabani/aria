@@ -21,11 +21,11 @@ use crate::stt::{
     Language, Mode, Operation, Recognizer, Transcript, TranscriptSegment, Transcription,
     TranscriptionError,
 };
-use crate::vocabulary::Vocabulary;
 use aria_kit::audio::{
     AudioCapture, CaptureError, RecordingMode, RecordingReader, RecordingSource, StopSignal,
     canonical_duration,
 };
+use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 use aria_platform::delivery::{Caret, Placement};
 use aria_primitives::error_chain;
 use aria_segmentation::pyannote::Pyannote;
@@ -331,7 +331,7 @@ where
         recording: &mut RecordingReader,
         language: &Language,
         own_voice_only: bool,
-        vocabulary: Option<&Vocabulary>,
+        vocabulary: Option<&VocabularyMatcher>,
         cleanup: Cleanup,
         engine: &'static str,
         cancel: &CancelToken,
@@ -539,7 +539,7 @@ where
         audio: PressAudio,
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
-        vocabulary: Option<&Vocabulary>,
+        vocabulary: Option<&VocabularyMatcher>,
     ) -> Result<Executed, DictationError> {
         let captions = settings.route.delivers();
         let remote = control.origin() != RecordingOrigin::Local;
@@ -586,7 +586,7 @@ where
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
         sinks: &mut S,
-        vocabulary: Option<&Vocabulary>,
+        vocabulary: Option<&VocabularyMatcher>,
     ) -> Result<DictationResult, DictationError> {
         check_execution(control)?;
 
@@ -738,7 +738,7 @@ where
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
         sinks: &mut S,
-        vocabulary: Option<&Vocabulary>,
+        vocabulary: Option<&VocabularyMatcher>,
     ) -> Result<Dictated, DictationError> {
         let started_at = Instant::now();
         let started = |error| log_transcription_error(error, control, started_at);
@@ -887,7 +887,7 @@ where
         operation: Operation<'_, T>,
         mut published: Published<'_>,
         sinks: &mut S,
-        vocabulary: Option<&Vocabulary>,
+        vocabulary: Option<&VocabularyMatcher>,
         cancel: &CancelToken,
         heard: impl FnMut(&Timeline),
     ) -> Result<Dictated, DictationError> {
@@ -1033,7 +1033,7 @@ struct Delivery<'a> {
 impl<'a> Published<'a> {
     fn new(
         settings: &DictationSettings,
-        vocabulary: &'a Vocabulary,
+        vocabulary: &'a VocabularyMatcher,
         control: &'a ExecutionControl,
         events: &'a DictationEventEmitter,
         started_at: Instant,
@@ -3067,7 +3067,7 @@ mod tests {
                 Transcription::stream(stream, Answering("run d b two")),
                 (log.history(), log.cursor()),
             );
-            let matcher = crate::vocabulary::Vocabulary::compile(
+            let matcher = aria_kit::transcription::layer::vocabulary::VocabularyMatcher::compile(
                 &[],
                 aria_kit::transcription::layer::vocabulary::PersonalRules::new(
                     vec!["db2".to_owned()],
@@ -3094,7 +3094,7 @@ mod tests {
     #[test]
     #[ignore = "collects repeated production-pipeline timings into an explicit output artifact"]
     fn vocabulary_streaming_delivery_benchmark() {
-        use crate::vocabulary::{PersonalRules, Term, Vocabulary};
+        use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term, VocabularyMatcher};
         use serde_json::json;
 
         struct TimedSink {
@@ -3117,7 +3117,7 @@ mod tests {
 
         let output = std::env::var_os("ARIA_VOCABULARY_PIPELINE_RESULTS")
             .expect("set ARIA_VOCABULARY_PIPELINE_RESULTS to a fresh artifact path");
-        let matcher = Vocabulary::compile(
+        let matcher = VocabularyMatcher::compile(
             &[Term {
                 canonical: "aria-stt".into(),
                 priority: 1,
@@ -3222,7 +3222,7 @@ mod tests {
         }
     }
 
-    fn no_terms() -> &'static Vocabulary {
+    fn no_terms() -> &'static VocabularyMatcher {
         rewrites::spoken(None)
     }
 
@@ -3371,9 +3371,9 @@ mod tests {
 
     #[test]
     fn correction_belongs_to_each_operation_and_never_leaks_to_the_next() {
-        use crate::vocabulary::{PersonalRules, Term, Vocabulary};
+        use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term, VocabularyMatcher};
 
-        let hyphen = Vocabulary::compile(
+        let hyphen = VocabularyMatcher::compile(
             &[Term {
                 canonical: "aria-stt".into(),
                 priority: 1,
@@ -3381,7 +3381,7 @@ mod tests {
             PersonalRules::default(),
         )
         .unwrap();
-        let capitals = Vocabulary::compile(
+        let capitals = VocabularyMatcher::compile(
             &[Term {
                 canonical: "Aria-STT".into(),
                 priority: 1,
@@ -3400,7 +3400,7 @@ mod tests {
                 ),
                 log.history(),
             );
-            let cases: [(Option<&Vocabulary>, &str); 4] = [
+            let cases: [(Option<&VocabularyMatcher>, &str); 4] = [
                 (Some(&hyphen), "aria-stt"),
                 (Some(&capitals), "Aria-STT"),
                 (None, "aria dash s t t"),
@@ -3744,12 +3744,12 @@ mod tests {
                 ),
                 (log.history(), log.cursor()),
             );
-            let matcher = crate::vocabulary::Vocabulary::compile(
-                &[crate::vocabulary::Term {
+            let matcher = aria_kit::transcription::layer::vocabulary::VocabularyMatcher::compile(
+                &[aria_kit::transcription::layer::vocabulary::Term {
                     canonical: "aria-kit".into(),
                     priority: 1,
                 }],
-                crate::vocabulary::PersonalRules::new(
+                aria_kit::transcription::layer::vocabulary::PersonalRules::new(
                     vec![],
                     vec![("aria dash tts".into(), "aria-tts".into())],
                 ),

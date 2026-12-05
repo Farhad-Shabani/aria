@@ -111,11 +111,19 @@ impl TranscriptRoute {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ProjectChoice {
+    #[default]
+    Default,
+    Directory(aria_settings::Directory),
+    Disabled,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DictationRequest {
     pub stop_mode: StopMode,
     pub route: DictationRoute,
-    pub project: crate::vocabulary::Context,
+    pub project: ProjectChoice,
     /// A dictation the Mac's own microphone started, such as a wake word,
     /// stays on the Mac.
     pub inputs: Inputs,
@@ -126,7 +134,7 @@ impl DictationRequest {
         Self {
             stop_mode,
             route: DictationRoute::Deliver(aria_settings::DictationOverrides::default()),
-            project: crate::vocabulary::Context::Default,
+            project: ProjectChoice::Default,
             inputs: Inputs::Any,
         }
     }
@@ -172,7 +180,7 @@ impl DictationSettings {
 
     pub(crate) fn correction<'a>(
         &self,
-        vocabulary: Option<&'a crate::vocabulary::Vocabulary>,
+        vocabulary: Option<&'a aria_kit::transcription::layer::vocabulary::VocabularyMatcher>,
     ) -> rewrites::CorrectionSettings<'a> {
         rewrites::CorrectionSettings {
             cleanup: self.cleanup,

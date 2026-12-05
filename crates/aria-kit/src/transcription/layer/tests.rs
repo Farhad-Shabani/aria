@@ -98,7 +98,7 @@ fn an_absent_layer_leaves_the_text_raw() {
 
 #[test]
 fn complete_and_streaming_sessions_apply_real_layers() {
-    let vocabulary = Vocabulary::new(["Cargo.toml"]).unwrap();
+    let vocabulary = VocabularyMatcher::new(["Cargo.toml"]).unwrap();
     let mut recording = recorded(&[1, 2]);
     let transcription = Transcription::complete(Scripted::new([
         "Um, open cargo dot toml. They had had enough.",
@@ -185,7 +185,7 @@ fn native_layers_process_joined_words_and_flush_with_independent_opt_outs() {
             let mut recording = recorded(&[1; 3200]);
             let transcription = Transcription::stream(Stream::Native, NativeScripted)
                 .with(hesitations.then_some(RemoveHesitations))
-                .with(vocabulary.then(|| Vocabulary::new(["Cargo.toml"]).unwrap()));
+                .with(vocabulary.then(|| VocabularyMatcher::new(["Cargo.toml"]).unwrap()));
             let mut operation = transcription.start(&Language::Automatic).unwrap();
             for text in expected
                 .iter()
@@ -214,7 +214,7 @@ fn vocabulary_does_not_rewrite_across_finalized_segments() {
         Cadence::from_millis(100, 20_000),
         Scripted::new(["cargo", "cargo dot toml"]),
     )
-    .with(Vocabulary::new(["Cargo.toml"]).unwrap());
+    .with(VocabularyMatcher::new(["Cargo.toml"]).unwrap());
     let mut operation = transcription.start(&Language::Automatic).unwrap();
     first_stride(&mut operation, &mut recording, &mut capture);
     last_stride(&mut recording, capture);
@@ -451,7 +451,7 @@ fn vocabulary_layer_rejects_personal_expansion_before_replacing_text() {
         Vec::new(),
         vec![("x".to_owned(), "y".repeat(MAX_TEXT_BYTES + 1))],
     );
-    let vocabulary = Vocabulary::compile(&[], rules).unwrap();
+    let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
     let mut text = "x".to_owned();
     assert!(matches!(
         vocabulary.apply(&mut text, &CancelToken::never()),

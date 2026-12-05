@@ -535,7 +535,7 @@ mod tests {
     use rstest::rstest;
 
     use super::super::corrector::tests::streamed;
-    use super::super::{Vocabulary, Writing};
+    use super::super::{VocabularyMatcher, Writing};
 
     #[rstest]
     #[case(&[("dot", None), ("underscore o dot o", None)], "dot underscore 0.0")]
@@ -547,12 +547,12 @@ mod tests {
         #[case] segments: &[(&str, Option<bool>)],
         #[case] expected: &str,
     ) {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         assert_eq!(streamed(segments, &vocabulary, Writing::Commands), expected);
     }
 
     fn written(heard: &str) -> String {
-        Vocabulary::default()
+        VocabularyMatcher::default()
             .correct_spoken(heard, Writing::Commands)
             .map_or_else(|| heard.to_owned(), |corrected| corrected.text)
     }

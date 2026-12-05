@@ -4,20 +4,20 @@ use crate::cancel::CancelToken;
 
 use super::super::Attachment;
 use super::claim::{Claimed, Place};
-use super::{Layer, TranscriptionError, Vocabulary, check_cancelled, check_size, numbers};
+use super::{Layer, TranscriptionError, VocabularyMatcher, check_cancelled, check_size, numbers};
 use super::{letters, symbols};
 
 /// Joins the words around a spoken symbol, as in "user underscore id" →
 /// `user_id`.
 ///
 /// It never sees what came before, so "dot env" stays `dot env`.
-/// [`Vocabulary::correct_spoken`] types `.env` at a dictation's start.
+/// [`VocabularyMatcher::correct_spoken`] types `.env` at a dictation's start.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JoinSymbols;
 
 impl Layer for JoinSymbols {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
-        let vocabulary = Vocabulary::default();
+        let vocabulary = VocabularyMatcher::default();
         let corrected = vocabulary.correct_with(
             text,
             |claimed| {
@@ -83,7 +83,7 @@ pub(super) enum Step {
 /// `and/or` in prose, `and /or` in commands.
 #[derive(Clone, Copy)]
 pub(super) struct JoinContext<'a> {
-    pub(super) vocabulary: &'a Vocabulary,
+    pub(super) vocabulary: &'a VocabularyMatcher,
     pub(super) writing: Writing,
     pub(super) place: Place,
     /// How many bytes at the start of the text are a word typed earlier,
@@ -110,7 +110,12 @@ impl PhraseEdges {
         }
     }
 
-    fn spans(self, text: &str, typed_len: usize, vocabulary: &Vocabulary) -> Vec<Range<usize>> {
+    fn spans(
+        self,
+        text: &str,
+        typed_len: usize,
+        vocabulary: &VocabularyMatcher,
+    ) -> Vec<Range<usize>> {
         let mut spans = vocabulary.phrases_said(text);
         let offset = if typed_len == 0 { 0 } else { typed_len + 1 };
         if self.prefix_end > 0 {
@@ -122,7 +127,12 @@ impl PhraseEdges {
         spans
     }
 
-    pub(super) fn split(self, text: &str, at: usize, vocabulary: &Vocabulary) -> (Self, usize) {
+    pub(super) fn split(
+        self,
+        text: &str,
+        at: usize,
+        vocabulary: &VocabularyMatcher,
+    ) -> (Self, usize) {
         if at == 0 {
             return (Self::default(), self.prefix_end);
         }
@@ -139,7 +149,7 @@ impl PhraseEdges {
     }
 }
 
-/// The steps of [`Vocabulary::correct_spoken`], in order.
+/// The steps of [`VocabularyMatcher::correct_spoken`], in order.
 const SPOKEN: [Step; 4] = [Step::Forms, Step::Letters, Step::Numbers, Step::Symbols];
 
 // Only the steps before the first join claim when the deferred words are
@@ -243,7 +253,7 @@ impl<'a> Preceding<'a> {
     }
 }
 
-impl Vocabulary {
+impl VocabularyMatcher {
     /// Corrects a dictation's whole `text` in one pass: terms, spoken forms,
     /// spelled acronyms, numbers, symbols, then personal rules on what
     /// nothing claimed.
@@ -448,50 +458,50 @@ mod tests {
 
     use super::super::corrector::tests::{listing, streamed};
     use super::super::vocabulary::PersonalRules;
-    use super::super::{Vocabulary, Writing};
+    use super::super::{VocabularyMatcher, Writing};
 
     #[rstest]
     #[case::relative_path(
-        Vocabulary::default(),
+        VocabularyMatcher::default(),
         "open dot forward slash one dot service dot test dot",
         "js",
         "open ./one.service.test.js"
     )]
-    #[case::xyz_domain(Vocabulary::default(), "example", "dot xyz", "example.xyz")]
-    #[case::xyz_domain_spelled(Vocabulary::default(), "example dot x", "y z", "example.xyz")]
+    #[case::xyz_domain(VocabularyMatcher::default(), "example", "dot xyz", "example.xyz")]
+    #[case::xyz_domain_spelled(VocabularyMatcher::default(), "example dot x", "y z", "example.xyz")]
     #[case::absolute_path(
-        Vocabulary::default(),
+        VocabularyMatcher::default(),
         "open forward slash two dot g r a p h q",
         "l",
         "open /two.graphql"
     )]
     #[case::count_before_a_listed_stem(
-        Vocabulary::new(["test.js"]).unwrap(), "I have two dot test dot s q l i t", "e files",
+        VocabularyMatcher::new(["test.js"]).unwrap(), "I have two dot test dot s q l i t", "e files",
         "I have two dot test.sqlite files"
     )]
     #[case::option_before_a_listed_stem(
         listing(&["help.md"]), "dot", "hyphen hyphen help", "dot --help"
     )]
     #[case::number_run_after_a_link(
-        Vocabulary::default(),
+        VocabularyMatcher::default(),
         "report hyphen one one",
         "two",
         "report-112"
     )]
     #[case::number_run_after_an_opener(
-        Vocabulary::default(),
+        VocabularyMatcher::default(),
         "hyphen one one",
         "one open",
         "-111 open"
     )]
     #[case::path_opener_before_number_words_that_stay_words(
-        Vocabulary::default(),
+        VocabularyMatcher::default(),
         "dot forward slash",
         "five five",
         "dot forward slash five five"
     )]
     fn a_stream_releases_only_settled_symbol_joins(
-        #[case] vocabulary: Vocabulary,
+        #[case] vocabulary: VocabularyMatcher,
         #[case] first: &str,
         #[case] second: &str,
         #[case] expected: &str,
@@ -518,7 +528,8 @@ mod tests {
             .iter()
             .map(|(spoken, typed)| ((*spoken).to_owned(), (*typed).to_owned()))
             .collect();
-        let vocabulary = Vocabulary::compile(&[], PersonalRules::new(terms, learned)).unwrap();
+        let vocabulary =
+            VocabularyMatcher::compile(&[], PersonalRules::new(terms, learned)).unwrap();
         vocabulary
             .correct_spoken(heard, Writing::Commands)
             .map_or_else(|| heard.to_owned(), |corrected| corrected.text)
@@ -553,13 +564,13 @@ mod tests {
 
     #[test]
     fn a_term_keeps_its_number_words() {
-        let vocabulary = Vocabulary::new(["Area Fifty One"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["Area Fifty One"]).unwrap();
         assert_eq!(
             vocabulary.correct_spoken("area fifty one", Writing::Commands),
             None
         );
         assert_eq!(
-            Vocabulary::default()
+            VocabularyMatcher::default()
                 .correct_spoken("area fifty one", Writing::Commands)
                 .map(|corrected| corrected.text)
                 .as_deref(),

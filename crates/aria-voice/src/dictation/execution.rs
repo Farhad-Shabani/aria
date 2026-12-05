@@ -434,10 +434,7 @@ impl ExecutionControl {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn for_test_with_cancellation(
-        stop_mode: StopMode,
-        cancellation: CancelToken,
-    ) -> Arc<Self> {
+    pub fn for_test_with_cancellation(stop_mode: StopMode, cancellation: CancelToken) -> Arc<Self> {
         Self::for_test_lasting(
             stop_mode,
             EscapeRule::Passes,
@@ -488,6 +485,10 @@ impl ExecutionControl {
 
     pub(crate) fn stop_mode(&self) -> StopMode {
         self.stop_mode
+    }
+
+    pub fn caller(&self) -> &CancelToken {
+        &self.caller
     }
 
     #[cfg(any(test, feature = "test-support"))]

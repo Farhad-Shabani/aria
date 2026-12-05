@@ -97,18 +97,18 @@ pub(super) fn run(args: AskArgs) -> anyhow::Result<()> {
             let heard = {
                 let mut recording = interrupt.recording();
                 let context = if let Some(project) = &project {
-                    aria_voice::vocabulary::Context::Directory(project.clone())
+                    aria_voice::dictation::ProjectChoice::Directory(project.clone())
                 } else if session.get_settings()?.settings.vocabulary_enabled {
                     match session.route(String::new(), Clarify::Refuse, assistant_id)? {
                         Routing::Ready { request, .. } => {
-                            aria_voice::vocabulary::Context::Directory(vocabulary_dir(
+                            aria_voice::dictation::ProjectChoice::Directory(vocabulary_dir(
                                 request.workdir,
                             )?)
                         }
                         Routing::Stopped => return Ok(()),
                     }
                 } else {
-                    aria_voice::vocabulary::Context::Disabled
+                    aria_voice::dictation::ProjectChoice::Disabled
                 };
                 let heard =
                     session.transcribe_in(stop_mode, context, |stage| recording.follow(stage));

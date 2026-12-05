@@ -10,15 +10,14 @@ use std::rc::Rc;
 use aria_kit::cancel::{CancelToken, Deadline};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
-use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use super::collection::{Collector, Error};
 use super::extract::{Extractor, TextInput};
-use super::{
-    Candidate, Completeness, Coverage, Discovery, MAX_CANDIDATES, MAX_SOURCE_BYTES, MAX_TERMS,
-    Source, SourceKind, cache_key, source_bytes,
-};
+use super::project::{Forbidden, Identity, is_repo};
+use super::scan::{MAX_CANDIDATES, MAX_SOURCE_BYTES, MAX_TERMS};
+use super::select;
+use super::{Candidate, Completeness, Coverage, Discovery, Source, SourceKind};
 
 const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IGNORE_BYTES: usize = 64 * 1024;
@@ -29,32 +28,29 @@ const WORK_BYTES: usize = 4096;
 
 pub struct LocalCollector<E> {
     extractor: E,
+    /// The walk never enters it.
+    home: PathBuf,
 }
 
 impl<E: Extractor> LocalCollector<E> {
-    pub fn new(extractor: E) -> Self {
-        Self { extractor }
+    pub fn new(extractor: E, home: PathBuf) -> Self {
+        Self { extractor, home }
     }
 }
 
 impl<E: Extractor> Collector for LocalCollector<E> {
     type Error = E::Error;
 
-    fn cache_key(&self) -> Option<String> {
-        cache_key(self.extractor.cache_key())
-    }
-
     fn collect(
         &mut self,
         selected: &aria_settings::Directory,
-        previous: &[Source],
         deadline: Deadline,
         cancel: &CancelToken,
     ) -> Result<Discovery, Error<Self::Error>> {
-        scan_cached(
+        scan(
             selected.as_path(),
-            previous,
             &mut self.extractor,
+            &self.home,
             deadline,
             cancel,
         )
@@ -72,12 +68,13 @@ pub fn resolve(selected: &Path) -> io::Result<PathBuf> {
 
 /// Lists file and folder names breadth-first until `deadline`. A limit, the
 /// deadline, or an unreadable folder shortens the result and marks it
-/// partial. Cancellation, a failing extractor, or a missing or replaced
-/// selected folder fails it.
-pub fn scan_cached<E: Extractor>(
+/// partial. Cancellation, a failing extractor, a `home` it can't identify,
+/// or a missing or replaced selected folder fails it. It never reads `home`
+/// or a volume root, so selecting one fails it too.
+pub fn scan<E: Extractor>(
     selected: &Path,
-    previous: &[Source],
     extractor: &mut E,
+    home: &Path,
     deadline: Deadline,
     cancel: &CancelToken,
 ) -> Result<Discovery, Error<E::Error>> {
@@ -86,25 +83,26 @@ pub fn scan_cached<E: Extractor>(
         return Err(Error::InvalidDirectory);
     }
     let root = resolve(selected)?;
+    let forbidden = Forbidden::load(home)?;
     check_cancelled(cancel)?;
     let directory = open_directory(&root)?;
+    let identity = Identity::from(&directory.metadata()?);
+    if forbidden.holds(&root, identity)? {
+        return Err(Error::Forbidden);
+    }
     let mut scanner = Scanner {
         cancel,
         extractor,
-        previous: HashMap::new(),
+        root: &root,
+        forbidden,
         deadline,
         coverage: Coverage::default(),
         term_count: 0,
         sources: Vec::new(),
+        folders: HashMap::new(),
         retained_bytes: 0,
         stopped: false,
     };
-    for source in previous {
-        check_cancelled(cancel)?;
-        scanner
-            .previous
-            .insert((source.relative_path.as_path(), source.kind), source);
-    }
     if let Some(name) = root.file_name().and_then(OsStr::to_str) {
         scanner.input(Path::new("."), SourceKind::DirectoryName, &composed(name))?;
     }
@@ -113,27 +111,38 @@ pub fn scan_cached<E: Extractor>(
     let root_now = open_directory(&root)
         .map_err(|_| Error::Unstable)?
         .metadata()?;
-    let root_opened = directory.metadata()?;
-    if root_now.dev() != root_opened.dev() || root_now.ino() != root_opened.ino() {
+    if Identity::from(&root_now) != identity {
         return Err(Error::Unstable);
     }
     check_cancelled(cancel)?;
+    let Scanner {
+        sources,
+        folders,
+        coverage,
+        ..
+    } = scanner;
     Ok(Discovery {
         selected: selected.to_path_buf(),
         root,
-        sources: scanner.sources,
-        coverage: scanner.coverage,
+        identity,
+        sources,
+        folders,
+        coverage,
     })
 }
 
 struct Scanner<'a, E: Extractor> {
     cancel: &'a CancelToken,
     extractor: &'a mut E,
-    previous: HashMap<(&'a Path, SourceKind), &'a Source>,
+    /// Canonical, so a folder's path below it is canonical too: the walk
+    /// follows no symlink.
+    root: &'a Path,
+    forbidden: Forbidden,
     deadline: Deadline,
     coverage: Coverage,
     term_count: usize,
     sources: Vec<Source>,
+    folders: HashMap<String, usize>,
     retained_bytes: usize,
     /// A walk-wide limit was reached; what was found so far stays.
     stopped: bool,
@@ -179,6 +188,14 @@ impl<E: Extractor> Scanner<'_, E> {
                 self.skip_unreadable();
                 continue;
             };
+            // The folder may have become a checkout or a mount since it was
+            // queued.
+            if pending.depth > 0
+                && (!self.is_own_folder(&directory, Path::new("."))
+                    || self.is_forbidden_opened(&directory, &pending.path))
+            {
+                continue;
+            }
             self.list(&directory, pending, &mut queue)?;
         }
         check_cancelled(self.cancel)
@@ -238,12 +255,16 @@ impl<E: Extractor> Scanner<'_, E> {
             }
             match kind {
                 FileType::Directory => {
-                    if is_linked(directory, name) {
-                        self.coverage.linked += 1;
+                    if !self.is_own_folder(directory, Path::new(name))
+                        || self.is_forbidden(&path, device(&metadata), metadata.st_ino)
+                    {
                         continue;
                     }
                     if let Some(text) = name.to_str() {
                         self.input(&path, SourceKind::DirectoryName, &composed(text))?;
+                        if !self.name_folder(text, &path) {
+                            return Ok(());
+                        }
                     }
                     if pending.depth == MAX_DEPTH {
                         self.mark(Completeness::Partial);
@@ -385,52 +406,6 @@ impl<E: Extractor> Scanner<'_, E> {
 
     fn input(&mut self, path: &Path, kind: SourceKind, text: &str) -> Result<(), Error<E::Error>> {
         check_cancelled(self.cancel)?;
-        let mut hasher = Sha256::new();
-        for chunk in text.as_bytes().chunks(WORK_BYTES) {
-            check_cancelled(self.cancel)?;
-            hasher.update(chunk);
-        }
-        let fingerprint: [u8; 32] = hasher.finalize().into();
-        if let Some(previous) = self.previous.get(&(path, kind))
-            && previous.fingerprint == fingerprint
-            && previous.input_bytes == text.len()
-        {
-            let previous = *previous;
-            let mut valid =
-                !previous.candidates.is_empty() && previous.candidates.len() <= MAX_CANDIDATES;
-            let mut seen = HashSet::new();
-            if valid {
-                for candidate in &previous.candidates {
-                    check_cancelled(self.cancel)?;
-                    if !super::select::eligible(&candidate.canonical)
-                        || text.get(candidate.span.clone()) != Some(candidate.canonical.as_str())
-                        || !seen.insert(candidate.canonical.as_str())
-                    {
-                        valid = false;
-                        break;
-                    }
-                }
-            }
-            if valid {
-                if !self.retain(source_bytes(previous), previous.candidates.len()) {
-                    return Ok(());
-                }
-                let mut source = Source {
-                    relative_path: path.to_path_buf(),
-                    kind,
-                    fingerprint,
-                    input_bytes: text.len(),
-                    candidates: Vec::new(),
-                };
-                for candidate in &previous.candidates {
-                    check_cancelled(self.cancel)?;
-                    source.candidates.push(candidate.clone());
-                }
-                self.sources.push(source);
-                return Ok(());
-            }
-            tracing::warn!("invalid cached vocabulary evidence; extracting input again");
-        }
         let result = self
             .extractor
             .extract(TextInput { kind, text }, MAX_CANDIDATES, self.cancel);
@@ -450,7 +425,7 @@ impl<E: Extractor> Scanner<'_, E> {
                 return Err(Error::InvalidOutput);
             }
         }
-        // The catalog keeps only names it can type, not every path walked.
+        // Only names it can type are kept, not every path walked.
         if spans.is_empty() {
             return Ok(());
         }
@@ -471,8 +446,6 @@ impl<E: Extractor> Scanner<'_, E> {
         self.sources.push(Source {
             relative_path: path.to_path_buf(),
             kind,
-            fingerprint,
-            input_bytes: text.len(),
             candidates,
         });
         Ok(())
@@ -485,6 +458,24 @@ impl<E: Extractor> Scanner<'_, E> {
             return false;
         }
         self.term_count += terms;
+        true
+    }
+
+    /// Keeps `name` at its shallowest depth. Only a new name spends budget,
+    /// so a deep shared prefix or an ineligible name costs nothing.
+    fn name_folder(&mut self, name: &str, path: &Path) -> bool {
+        if !select::is_folder_name(name) {
+            return true;
+        }
+        let depth = path.components().count();
+        if let Some(shallowest) = self.folders.get_mut(name) {
+            *shallowest = (*shallowest).min(depth);
+            return true;
+        }
+        if !self.reserve(64 + 2 * name.len()) {
+            return false;
+        }
+        self.folders.insert(name.to_owned(), depth);
         true
     }
 
@@ -513,27 +504,66 @@ impl<E: Extractor> Scanner<'_, E> {
         self.coverage.completeness = self.coverage.completeness.max(completeness);
     }
 
+    /// Whether `folder` belongs to this project. A nested repo doesn't, and
+    /// nor does a folder whose `.git` can't be looked up, as a repo's might.
+    fn is_own_folder(&mut self, parent: &File, folder: &Path) -> bool {
+        match is_repo(parent, folder) {
+            Ok(false) => true,
+            Ok(true) => {
+                self.coverage.repos += 1;
+                false
+            }
+            Err(_) => {
+                self.skip_unreadable();
+                false
+            }
+        }
+    }
+
+    /// Whether the folder at `path`, below the root, is one no project
+    /// takes in. One it can't check is left out, as an unreadable one is.
+    fn is_forbidden(&mut self, path: &Path, dev: u64, ino: u64) -> bool {
+        match self.forbidden.contains(&self.root.join(path), dev, ino) {
+            Ok(false) => false,
+            Ok(true) => {
+                self.coverage.forbidden += 1;
+                true
+            }
+            Err(_) => {
+                self.skip_unreadable();
+                true
+            }
+        }
+    }
+
+    fn is_forbidden_opened(&mut self, directory: &File, path: &Path) -> bool {
+        match directory.metadata() {
+            Ok(metadata) => self.is_forbidden(path, metadata.dev(), metadata.ino()),
+            Err(_) => {
+                self.skip_unreadable();
+                true
+            }
+        }
+    }
+
     fn skip_unreadable(&mut self) {
         self.coverage.unreadable += 1;
         self.mark(Completeness::Partial);
     }
 }
 
+#[allow(
+    clippy::unnecessary_cast,
+    reason = "`st_dev` is an `i32` on macOS and a `u64` on Linux. `MetadataExt::dev` casts it the same way"
+)]
+fn device(metadata: &rustix::fs::Stat) -> u64 {
+    metadata.st_dev as u64
+}
+
 /// A name in NFC, the form dictation writes. A file system may store it
 /// decomposed, as `e` followed by a combining accent.
 fn composed(name: &str) -> String {
     name.nfc().collect()
-}
-
-/// A folder whose `.git` is a file is a linked worktree or a submodule: a
-/// copy of a repository, or another project's files.
-fn is_linked(parent: &File, name: &OsStr) -> bool {
-    rustix::fs::statat(
-        parent,
-        Path::new(name).join(".git"),
-        AtFlags::SYMLINK_NOFOLLOW,
-    )
-    .is_ok_and(|metadata| FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile)
 }
 
 /// The folders open along the last path listed. The walk visits siblings
@@ -581,7 +611,7 @@ fn check_cancelled<E: std::error::Error + 'static>(cancel: &CancelToken) -> Resu
     }
 }
 
-fn open_directory(path: &Path) -> Result<File, io::Error> {
+pub(crate) fn open_directory(path: &Path) -> Result<File, io::Error> {
     if !path.is_absolute() {
         return Err(io::Error::other("expected an absolute directory"));
     }
@@ -631,6 +661,12 @@ mod tests {
     use std::fs;
     use std::ops::Range;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::time::Duration;
+
+    /// A home folder above every test root, so no walk reaches it.
+    fn outside() -> &'static Path {
+        Path::new("/")
+    }
 
     fn write(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
         let path = root.join(path);
@@ -640,20 +676,19 @@ mod tests {
 
     fn scan_with<E: Extractor>(
         root: &Path,
-        previous: &[Source],
         extractor: &mut E,
     ) -> Result<Discovery, Error<E::Error>> {
-        scan_cached(
+        super::scan(
             root,
-            previous,
             extractor,
+            outside(),
             Deadline::never(),
             &CancelToken::never(),
         )
     }
 
     fn scan(root: &Path) -> Discovery {
-        scan_with(root, &[], &mut LocalExtractor).unwrap()
+        scan_with(root, &mut LocalExtractor).unwrap()
     }
 
     fn paths(discovery: &Discovery) -> HashSet<&Path> {
@@ -690,9 +725,6 @@ mod tests {
 
     impl Extractor for RecordingExtractor {
         type Error = io::Error;
-        fn cache_key(&self) -> &str {
-            "recording-test"
-        }
         fn extract(
             &mut self,
             input: TextInput<'_>,
@@ -781,22 +813,6 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_gitignore_drops_cached_sources() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        write(root, "src/inside.txt", "");
-        write(root, ".gitignore", "*.txt\n");
-        write(root, "src/.gitignore", "!inside.txt\n");
-        let first = scan(root);
-        assert!(paths(&first).contains(Path::new("src/inside.txt")));
-
-        write(root, "src/.gitignore", "inside.txt\n");
-        let changed = scan_with(root, &first.sources, &mut LocalExtractor).unwrap();
-
-        assert!(!paths(&changed).contains(Path::new("src/inside.txt")));
-    }
-
-    #[test]
     fn unreadable_folders_and_ignore_files_skip_only_their_folder() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -809,7 +825,7 @@ mod tests {
         );
         write(root, "oversized/oversized-name.rs", "");
         fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
-        let result = scan_with(root, &[], &mut LocalExtractor);
+        let result = scan_with(root, &mut LocalExtractor);
         fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
         let result = result.unwrap();
         let found = names(&result);
@@ -818,6 +834,23 @@ mod tests {
         assert!(!found.contains("oversized-name.rs"));
         assert_eq!(result.coverage.unreadable, 2);
         assert_eq!(result.coverage.completeness, Completeness::Partial);
+    }
+
+    #[test]
+    fn a_folder_whose_git_cannot_be_checked_is_left_out() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write(root, "open-name.rs", "");
+        write(root, "locked-repo/.git/HEAD", "");
+        fs::set_permissions(root.join("locked-repo"), fs::Permissions::from_mode(0o000)).unwrap();
+        let result = scan_with(root, &mut LocalExtractor);
+        fs::set_permissions(root.join("locked-repo"), fs::Permissions::from_mode(0o700)).unwrap();
+        let result = result.unwrap();
+        let found = names(&result);
+        assert!(found.contains("open-name.rs"));
+        assert!(!found.contains("locked-repo"));
+        assert_eq!(result.coverage.unreadable, 1);
+        assert_eq!(result.coverage.repos, 0);
     }
 
     #[test]
@@ -857,6 +890,25 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_is_a_path_name_whatever_its_files_are_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write(root, "tools/run", "");
+        let folder_names = |discovery: &Discovery| {
+            super::super::select::terms(
+                &discovery.sources,
+                &discovery.folders,
+                &CancelToken::never(),
+            )
+            .unwrap()
+            .folder_names
+        };
+        assert_eq!(folder_names(&scan(root)), ["tools"]);
+        write(root, "tools/stub.rs", "");
+        assert_eq!(folder_names(&scan(root)), ["tools"]);
+    }
+
+    #[test]
     fn nested_folders_with_a_git_file_are_skipped() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -866,15 +918,110 @@ mod tests {
             "gitdir: /elsewhere/.git/worktrees/copy\n",
         );
         write(root, "linked-copy/copied-name.rs", "");
-        write(root, "nested-repo/.git/HEAD", "ref: refs/heads/main\n");
-        write(root, "nested-repo/own-name.rs", "");
         let result = scan(root);
         let found = names(&result);
         assert!(!found.contains("linked-copy"));
         assert!(!found.contains("copied-name.rs"));
-        assert!(found.contains("nested-repo"));
+        assert_eq!(result.coverage.repos, 1);
+        assert_eq!(result.coverage.completeness, Completeness::Whole);
+    }
+
+    /// A selected home folder is refused before its name or files are read.
+    #[test]
+    fn a_scan_of_home_reads_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        write(&home, "private-home.rs", "");
+
+        let result = super::scan(
+            &home,
+            &mut LocalExtractor,
+            &home,
+            Deadline::never(),
+            &CancelToken::never(),
+        );
+
+        assert!(matches!(result, Err(Error::Forbidden)));
+    }
+
+    /// A group above the home folder never lists it (S3, P5b).
+    #[test]
+    fn a_walk_never_enters_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        write(&root, "own-name.rs", "");
+        write(&root, "home/private-name.rs", "");
+        write(&root, "shared/tools/run", "");
+
+        let result = super::scan(
+            &root,
+            &mut LocalExtractor,
+            &root.join("home"),
+            Deadline::never(),
+            &CancelToken::never(),
+        )
+        .unwrap();
+
+        let found = names(&result);
         assert!(found.contains("own-name.rs"));
-        assert_eq!(result.coverage.linked, 1);
+        assert!(!found.contains("home"));
+        assert!(!found.contains("private-name.rs"));
+        assert!(result.folders.contains_key("shared"));
+        assert!(!result.folders.contains_key("home"));
+        assert_eq!(result.coverage.forbidden, 1);
+    }
+
+    /// A walk never lists a volume mounted inside it (S3, P5b). In a
+    /// container, `/dev` is a mount itself, which no walk takes.
+    #[test]
+    fn a_walk_never_enters_a_volume_root() {
+        let is_root = |path: &Path| aria_platform::volume::is_volume_root(path).unwrap_or(false);
+        let pair = [
+            ("/System/Volumes", "Data"),
+            ("/dev", "pts"),
+            ("/sys/fs", "cgroup"),
+        ]
+        .into_iter()
+        .map(|(parent, mount)| (Path::new(parent), mount))
+        .find(|(parent, mount)| is_root(&parent.join(mount)) && !is_root(parent));
+        let Some((parent, mount)) = pair else {
+            return;
+        };
+
+        let result = super::scan(
+            parent,
+            &mut LocalExtractor,
+            outside(),
+            Deadline::after(Duration::from_secs(2)),
+            &CancelToken::never(),
+        )
+        .unwrap();
+
+        assert!(result.coverage.forbidden >= 1);
+        assert!(
+            !result
+                .sources
+                .iter()
+                .any(|source| source.relative_path.starts_with(mount))
+        );
+        assert!(!result.folders.contains_key(mount));
+    }
+
+    #[test]
+    fn nested_folders_with_a_git_folder_are_skipped() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write(root, "own-name.rs", "");
+        write(root, "nested-repo/.git/HEAD", "ref: refs/heads/main\n");
+        write(root, "nested-repo/nested-name.rs", "");
+        write(root, "nested-repo/tools/run", "");
+        let result = scan(root);
+        let found = names(&result);
+        assert!(found.contains("own-name.rs"));
+        assert!(!found.contains("nested-repo"));
+        assert!(!found.contains("nested-name.rs"));
+        assert!(result.folders.is_empty());
+        assert_eq!(result.coverage.repos, 1);
         assert_eq!(result.coverage.completeness, Completeness::Whole);
     }
 
@@ -905,7 +1052,7 @@ mod tests {
         write(&root, ".hidden/secret-name.txt", "");
         write(&root, "binary.dat", b"\0\xff");
         let mut extractor = RecordingExtractor::default();
-        let result = scan_with(&root, &[], &mut extractor).unwrap();
+        let result = scan_with(&root, &mut extractor).unwrap();
         assert_eq!(result.coverage.hidden, 1);
         assert_eq!(
             extractor.inputs,
@@ -921,11 +1068,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("my-project");
         write(&root, "later-name.rs", "");
-        let result = scan_cached(
+        let result = super::scan(
             &root,
-            &[],
             &mut LocalExtractor,
-            Deadline::after(std::time::Duration::ZERO),
+            outside(),
+            Deadline::after(Duration::ZERO),
             &CancelToken::never(),
         )
         .unwrap();
@@ -997,6 +1144,45 @@ mod tests {
     }
 
     #[test]
+    fn folders_spend_budget_only_on_new_eligible_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let prefix: PathBuf = ["a", "b", "c", "d"]
+            .iter()
+            .map(|letter| letter.repeat(220))
+            .collect();
+        let groups = 5;
+        for group in 0..groups {
+            for index in 0..3900 {
+                let folder = root
+                    .join(&prefix)
+                    .join(format!("g{group}"))
+                    .join(index.to_string());
+                fs::create_dir_all(folder).unwrap();
+            }
+        }
+        let last = prefix.join(format!("g{}", groups - 1)).join("zz-top.rs");
+        write(root, last.to_str().unwrap(), "");
+
+        let result = scan(root);
+
+        assert!(names(&result).contains("zz-top.rs"));
+        let mut folders: Vec<(&str, usize)> = result
+            .folders
+            .iter()
+            .map(|(name, &depth)| (name.as_str(), depth))
+            .collect();
+        folders.sort_unstable_by_key(|&(_, depth)| depth);
+        assert_eq!(folders.len(), 4 + 5);
+        assert_eq!(folders[0], ("a".repeat(220).as_str(), 1));
+        assert!(
+            folders[4..]
+                .iter()
+                .all(|&(name, depth)| name.starts_with('g') && depth == 5)
+        );
+    }
+
+    #[test]
     fn generic_folders_have_independent_inputs_and_exact_selected_scope() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -1005,9 +1191,9 @@ mod tests {
         write(root, "Documents/notes.txt", "");
         fs::create_dir(root.join("JavaTree/.git")).unwrap();
         let mut extractor = RecordingExtractor::default();
-        let all = scan_with(root, &[], &mut extractor).unwrap();
+        let all = scan_with(root, &mut extractor).unwrap();
         assert_eq!(all.root, root.canonicalize().unwrap());
-        for expected in ["Widget.java", "View.swift", "notes.txt"] {
+        for expected in ["View.swift", "notes.txt"] {
             assert!(
                 extractor
                     .inputs
@@ -1016,7 +1202,7 @@ mod tests {
         }
         extractor.inputs.clear();
         let selected = root.join("JavaTree");
-        let child = scan_with(&selected, &[], &mut extractor).unwrap();
+        let child = scan_with(&selected, &mut extractor).unwrap();
         assert_eq!(child.root, selected.canonicalize().unwrap());
         assert!(
             !extractor
@@ -1032,68 +1218,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cached_names_are_reused_and_renames_and_deletions_are_observed() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("my-project");
-        write(&root, "first-name.rs", "");
-        write(&root, "gone-name.rs", "");
-        let mut extractor = RecordingExtractor::default();
-        let first = scan_with(&root, &[], &mut extractor).unwrap();
-        extractor.inputs.clear();
-        let same = scan_with(&root, &first.sources, &mut extractor).unwrap();
-        assert!(extractor.inputs.is_empty());
-        assert_eq!(same.sources, first.sources);
-        fs::rename(root.join("first-name.rs"), root.join("other-name.rs")).unwrap();
-        fs::remove_file(root.join("gone-name.rs")).unwrap();
-        let changed = scan_with(&root, &first.sources, &mut extractor).unwrap();
-        assert_eq!(
-            extractor.inputs,
-            [(SourceKind::FileName, "other-name.rs".into())]
-        );
-        assert!(!paths(&changed).contains(Path::new("gone-name.rs")));
-    }
-
-    #[test]
-    fn invalid_cached_candidates_are_replaced_with_exact_input_spans() {
-        let temp = tempfile::tempdir().unwrap();
-        write(temp.path(), "aria-kit.rs", "");
-        let first = scan(temp.path());
-        let source_index = first
-            .sources
-            .iter()
-            .position(|source| source.relative_path == Path::new("aria-kit.rs"))
-            .unwrap();
-        let valid = first.sources[source_index].candidates[0].clone();
-        for candidates in [
-            vec![Candidate {
-                canonical: "aria-xyz.rs".into(),
-                span: 0..11,
-            }],
-            vec![Candidate {
-                canonical: "aria-kit.rs".into(),
-                span: 100..111,
-            }],
-            vec![Candidate {
-                canonical: "kit".into(),
-                span: 5..8,
-            }],
-            vec![valid.clone(), valid.clone()],
-            vec![valid; MAX_CANDIDATES + 1],
-        ] {
-            let mut previous = first.sources.clone();
-            previous[source_index].candidates = candidates;
-            let repaired = scan_with(temp.path(), &previous, &mut LocalExtractor).unwrap();
-            assert_eq!(repaired.sources, first.sources);
-        }
-    }
-
     struct InvalidExtractor(Vec<Range<usize>>);
     impl Extractor for InvalidExtractor {
         type Error = io::Error;
-        fn cache_key(&self) -> &str {
-            "invalid-test"
-        }
         fn extract(
             &mut self,
             _: TextInput<'_>,
@@ -1117,7 +1244,7 @@ mod tests {
             vec![0..8, 0..8],
             vec![0..8; MAX_CANDIDATES + 1],
         ] {
-            let result = scan_with(&root, &[], &mut InvalidExtractor(spans));
+            let result = scan_with(&root, &mut InvalidExtractor(spans));
             assert!(matches!(result, Err(Error::InvalidOutput)));
         }
     }
@@ -1125,9 +1252,6 @@ mod tests {
     struct MutatingExtractor(PathBuf);
     impl Extractor for MutatingExtractor {
         type Error = io::Error;
-        fn cache_key(&self) -> &str {
-            "mutating-test"
-        }
         fn extract(
             &mut self,
             input: TextInput<'_>,
@@ -1148,13 +1272,43 @@ mod tests {
         write(temp.path(), "z-gone.rs", "");
         let result = scan_with(
             temp.path(),
-            &[],
             &mut MutatingExtractor(temp.path().join("z-gone.rs")),
         )
         .unwrap();
         let paths = paths(&result);
         assert!(paths.contains(Path::new("a-first.rs")));
         assert!(!paths.contains(Path::new("z-gone.rs")));
+    }
+
+    /// Turns `folder` into a checkout as the walk reads its name, after the
+    /// walk checked it for a repo and before it lists it.
+    struct CheckoutExtractor(PathBuf);
+    impl Extractor for CheckoutExtractor {
+        type Error = io::Error;
+        fn extract(
+            &mut self,
+            input: TextInput<'_>,
+            limit: usize,
+            cancel: &CancelToken,
+        ) -> Result<Vec<Range<usize>>, Self::Error> {
+            if self.0.file_name().and_then(OsStr::to_str) == Some(input.text) {
+                fs::create_dir(self.0.join(".git"))?;
+            }
+            Ok(LocalExtractor.extract(input, limit, cancel).unwrap())
+        }
+    }
+
+    #[test]
+    fn a_folder_that_becomes_a_repo_after_queueing_is_not_listed() {
+        let temp = tempfile::tempdir().unwrap();
+        write(temp.path(), "the-project/clone-only.rs", "");
+        let result = scan_with(
+            temp.path(),
+            &mut CheckoutExtractor(temp.path().join("the-project")),
+        )
+        .unwrap();
+        assert!(!names(&result).contains("clone-only.rs"));
+        assert_eq!(result.coverage.repos, 1);
     }
 
     #[test]
@@ -1164,10 +1318,10 @@ mod tests {
         cancel.cancel();
 
         assert!(matches!(
-            scan_cached(
+            super::scan(
                 temp.path(),
-                &[],
                 &mut RecordingExtractor::default(),
+                outside(),
                 Deadline::never(),
                 &cancel
             ),

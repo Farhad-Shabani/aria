@@ -25,12 +25,10 @@ aria-speaker          = { workspace = true }
 aria-stt              = { workspace = true, features = [ "moonshine", "nemotron", "parakeet", "whisper", "whisper-candle" ] }
 aria-tts              = { workspace = true, features = [ "kokoro", "qwen", "system" ] }
 getrandom             = { workspace = true, features = [ "std" ] }
-ignore                = "0.4"
 rusqlite              = { workspace = true, features = [ "blob", "functions" ] }
 rustix                = { workspace = true, features = [ "fs", "process", "system", "termios" ] }
 serde                 = { workspace = true }
 serde_json            = { workspace = true }
-sha2                  = { workspace = true }
 tempfile              = { workspace = true }
 thiserror             = { workspace = true }
 time                  = { workspace = true, features = [ "parsing" ] }
@@ -51,5 +49,6 @@ rtrb     = "0.4"
 aria-platform      = { workspace = true, features = [ "sqlite", "test-support" ] }
 tracing-subscriber = { workspace = true }
 aria-harness       = { workspace = true }
+sha2               = { workspace = true }
 aria-kit           = { workspace = true, features = [ "test-support" ] }
 aria-settings      = { workspace = true, features = [ "test-support" ] }

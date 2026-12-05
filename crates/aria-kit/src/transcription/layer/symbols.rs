@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use super::Vocabulary;
+use super::VocabularyMatcher;
 use super::claim::{Claimed, Place, Word};
 use super::correction::{JoinContext, Writing};
 use super::deferred::MAX_HELD_WORDS;
@@ -95,7 +95,11 @@ pub(super) fn claim<'a>(
 /// the longest name it opens with, which a stream types before the rest
 /// is said: `About.html` in "about dot html dot html". `name_ends` is
 /// where each such name may end.
-fn spelled_as_listed(typed_run: String, name_ends: &[usize], vocabulary: &Vocabulary) -> String {
+fn spelled_as_listed(
+    typed_run: String,
+    name_ends: &[usize],
+    vocabulary: &VocabularyMatcher,
+) -> String {
     if let Some(listed) = listed_spelling(&typed_run, vocabulary) {
         return listed;
     }
@@ -113,7 +117,7 @@ fn spelled_as_listed(typed_run: String, name_ends: &[usize], vocabulary: &Vocabu
 /// `typed` as the vocabulary lists it, when the joined words spell a
 /// listed name: "cargo dot t o m l" → `Cargo.toml`. The vocabulary's own
 /// forms miss a suffix said letter by letter.
-fn listed_spelling(typed: &str, vocabulary: &Vocabulary) -> Option<String> {
+fn listed_spelling(typed: &str, vocabulary: &VocabularyMatcher) -> Option<String> {
     let (word, marks) = split_marks(typed);
     let name = word.trim_start_matches(OPENING_MARKS);
     let opening = &word[..word.len() - name.len()];
@@ -134,7 +138,7 @@ pub(super) fn period_opens_a_word(
     typed_before: Option<&str>,
     corrected: &str,
     heard: &str,
-    vocabulary: &Vocabulary,
+    vocabulary: &VocabularyMatcher,
     starts_phrase: impl FnOnce() -> bool,
 ) -> bool {
     let Some(word) = corrected.trim_start().strip_prefix('.') else {
@@ -603,7 +607,7 @@ fn after_a_dot(
     names: &[Option<SymbolName>],
     index: usize,
     typed_before: &str,
-    vocabulary: &Vocabulary,
+    vocabulary: &VocabularyMatcher,
     wait: Wait,
 ) -> AfterADot {
     let read = |said: Option<SaidAfterADot>, waits, waited_through| AfterADot {
@@ -718,7 +722,7 @@ fn said_in_a_word(
     text: &str,
     next: &Word<'_>,
     typed_before: &str,
-    vocabulary: &Vocabulary,
+    vocabulary: &VocabularyMatcher,
 ) -> Option<SaidAfterADot> {
     let (word, marks) = split_marks(next.typed(text));
     let lowered = word.to_lowercase();
@@ -1171,7 +1175,7 @@ mod tests {
     use super::super::correction::Preceding;
     use super::super::corrector::tests::{listing, streamed};
     use super::super::vocabulary::PersonalRules;
-    use super::super::{JoinSymbols, Layer, Vocabulary, Writing};
+    use super::super::{JoinSymbols, Layer, VocabularyMatcher, Writing};
     use crate::cancel::CancelToken;
 
     fn applied(heard: &str) -> String {
@@ -1193,7 +1197,7 @@ mod tests {
         #[case] after: &str,
         #[case] expected: &str,
     ) {
-        let vocabulary = Vocabulary::new(["about.html"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["about.html"]).unwrap();
         assert_eq!(
             streamed(
                 &[(before, None), (after, None)],
@@ -1369,7 +1373,7 @@ mod tests {
     #[case::after_a_line_break("done\nforward slash review", "done\n/review")]
     #[case::opening_the_dictation("forward slash review", "/review")]
     fn a_named_slash_joins_a_plain_word_in_prose(#[case] heard: &str, #[case] typed: &str) {
-        let corrected = Vocabulary::default().correct_spoken(heard, Writing::Prose);
+        let corrected = VocabularyMatcher::default().correct_spoken(heard, Writing::Prose);
         assert_eq!(
             corrected.map(|corrected| corrected.text).as_deref(),
             Some(typed)
@@ -1378,7 +1382,7 @@ mod tests {
 
     #[test]
     fn a_named_slash_glues_to_a_hyphenated_project_folder() {
-        let vocabulary = Vocabulary::new(["aria-kit"])
+        let vocabulary = VocabularyMatcher::new(["aria-kit"])
             .unwrap()
             .with_path_names(["aria-kit"], usize::MAX)
             .unwrap();
@@ -1402,7 +1406,7 @@ mod tests {
         #[case] heard: &str,
         #[case] typed: &str,
     ) {
-        let vocabulary = Vocabulary::default()
+        let vocabulary = VocabularyMatcher::default()
             .with_path_names(folders, usize::MAX)
             .unwrap();
         let corrected = vocabulary.correct_spoken(heard, Writing::Commands).unwrap();
@@ -1417,7 +1421,7 @@ mod tests {
         #[case] heard: &str,
         #[case] typed: &str,
     ) {
-        let corrected = Vocabulary::default().correct_spoken(heard, Writing::Commands);
+        let corrected = VocabularyMatcher::default().correct_spoken(heard, Writing::Commands);
         assert_eq!(
             corrected.map(|corrected| corrected.text).as_deref(),
             Some(typed)
@@ -1435,7 +1439,7 @@ mod tests {
         #[case] heard: &str,
         #[case] typed: &str,
     ) {
-        let corrected = Vocabulary::default().correct_spoken(heard, Writing::Commands);
+        let corrected = VocabularyMatcher::default().correct_spoken(heard, Writing::Commands);
         assert_eq!(
             corrected.map(|corrected| corrected.text).as_deref(),
             Some(typed)
@@ -1450,7 +1454,7 @@ mod tests {
     #[case::after_a_word_before_a_number("page dot five")]
     fn a_dot_stays_a_word_beside_other_words(#[case] heard: &str) {
         assert_eq!(
-            Vocabulary::default().correct_spoken(heard, Writing::Commands),
+            VocabularyMatcher::default().correct_spoken(heard, Writing::Commands),
             None
         );
     }
@@ -1460,7 +1464,10 @@ mod tests {
     #[case::everyday_suffix_in_prose("watch the red dot go dark", "watch the red dot go dark")]
     #[case::everyday_suffix_after_another_name("open lib dot go", "open lib dot go")]
     fn an_everyday_word_joins_only_inside_a_listed_name(#[case] heard: &str, #[case] typed: &str) {
-        for vocabulary in [Vocabulary::new(["main.go"]).unwrap(), listing(&["main.go"])] {
+        for vocabulary in [
+            VocabularyMatcher::new(["main.go"]).unwrap(),
+            listing(&["main.go"]),
+        ] {
             let corrected = vocabulary
                 .correct_spoken(heard, Writing::Commands)
                 .map(|corrected| corrected.text);
@@ -1478,7 +1485,7 @@ mod tests {
         #[case] heard: &str,
         #[case] names: &[&str],
     ) {
-        for vocabulary in [Vocabulary::new(names).unwrap(), listing(names)] {
+        for vocabulary in [VocabularyMatcher::new(names).unwrap(), listing(names)] {
             assert_eq!(vocabulary.correct_spoken(heard, Writing::Commands), None);
         }
     }
@@ -1500,7 +1507,7 @@ mod tests {
             "About.config.ts",
             "Main.go",
         ];
-        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+        for vocabulary in [VocabularyMatcher::new(names).unwrap(), listing(&names)] {
             let corrected = vocabulary
                 .correct_spoken(heard, Writing::Commands)
                 .map(|corrected| corrected.text);
@@ -1515,7 +1522,7 @@ mod tests {
     #[case::letters_short_of_the_longer_name("open main dot c p now", "open main.c p now")]
     fn letters_after_a_dot_spell_the_longest_listed_name(#[case] heard: &str, #[case] typed: &str) {
         let names = ["main.c", "main.cpp"];
-        for vocabulary in [Vocabulary::new(names).unwrap(), listing(&names)] {
+        for vocabulary in [VocabularyMatcher::new(names).unwrap(), listing(&names)] {
             let corrected = vocabulary
                 .correct_spoken(heard, Writing::Commands)
                 .map(|corrected| corrected.text);
@@ -1543,7 +1550,7 @@ mod tests {
         );
         let words = vec!["docker-compose".into(), "docker compose".into()];
         let pair = vec![("docker-compose".into(), "docker compose".into())];
-        let paired = Vocabulary::compile(&[], PersonalRules::new(words, pair)).unwrap();
+        let paired = VocabularyMatcher::compile(&[], PersonalRules::new(words, pair)).unwrap();
         assert_eq!(
             paired
                 .correct_spoken("docker-compose up", Writing::Commands)
@@ -1563,7 +1570,7 @@ mod tests {
         #[case] before: Preceding<'_>,
         #[case] typed: &str,
     ) {
-        let corrected = Vocabulary::default()
+        let corrected = VocabularyMatcher::default()
             .correct_spoken_after(heard, before, Writing::Commands)
             .unwrap();
         assert_eq!(
@@ -1574,7 +1581,7 @@ mod tests {
 
     #[test]
     fn empty_typed_text_is_nothing_typed() {
-        let corrected = Vocabulary::default().correct_spoken_after(
+        let corrected = VocabularyMatcher::default().correct_spoken_after(
             "dot env",
             Preceding::Text(""),
             Writing::Commands,
@@ -1587,7 +1594,7 @@ mod tests {
 
     #[test]
     fn a_symbol_after_a_sentence_end_stays_a_word() {
-        let corrected = Vocabulary::default().correct_spoken_after(
+        let corrected = VocabularyMatcher::default().correct_spoken_after(
             "dot env",
             Preceding::SentenceEnd,
             Writing::Commands,
@@ -1597,7 +1604,7 @@ mod tests {
 
     #[test]
     fn a_named_slash_after_a_sentence_end_types_apart() {
-        let corrected = Vocabulary::default()
+        let corrected = VocabularyMatcher::default()
             .correct_spoken_after(
                 "forward slash conf",
                 Preceding::SentenceEnd,
@@ -1620,7 +1627,8 @@ mod tests {
     #[case::match_spoken_with_a_name_said_apart("open tools back slash kit", "open Tools\\Kit")]
     fn joins_through_vocabulary(#[case] heard: &str, #[case] typed: &str) {
         let vocabulary =
-            Vocabulary::new(["aria-stt", "Cargo.toml", "Kit-Pro", "CI/CD", "Tools\\Kit"]).unwrap();
+            VocabularyMatcher::new(["aria-stt", "Cargo.toml", "Kit-Pro", "CI/CD", "Tools\\Kit"])
+                .unwrap();
         let corrected = vocabulary
             .correct_spoken(heard, Writing::Commands)
             .map(|corrected| corrected.text);
@@ -1662,7 +1670,7 @@ mod tests {
         #[case] heard: &str,
         #[case] typed: Option<(&str, bool)>,
     ) {
-        let corrected = Vocabulary::default().correct_spoken_after(
+        let corrected = VocabularyMatcher::default().correct_spoken_after(
             heard,
             if before.is_empty() {
                 Preceding::Start
@@ -1682,7 +1690,7 @@ mod tests {
 
     #[test]
     fn a_term_never_reads_across_the_word_typed_before() {
-        let vocabulary = Vocabulary::new(["New York"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["New York"]).unwrap();
         assert_eq!(
             vocabulary.correct_spoken_after("york", Preceding::Text("new"), Writing::Commands),
             None
@@ -1692,7 +1700,7 @@ mod tests {
     #[test]
     fn personal_rules_get_what_no_join_claimed() {
         let personal = PersonalRules::new(vec![], vec![("teh".into(), "the".into())]);
-        let vocabulary = Vocabulary::compile(&[], personal).unwrap();
+        let vocabulary = VocabularyMatcher::compile(&[], personal).unwrap();
         assert_eq!(
             vocabulary
                 .correct_spoken("teh user underscore id", Writing::Commands)
@@ -1705,7 +1713,7 @@ mod tests {
     #[test]
     fn a_suffix_a_personal_rule_typed_keeps_its_spelling() {
         let personal = PersonalRules::new(vec![], vec![("myformat".into(), "PDF".into())]);
-        let vocabulary = Vocabulary::compile(&[], personal).unwrap();
+        let vocabulary = VocabularyMatcher::compile(&[], personal).unwrap();
         assert_eq!(
             vocabulary
                 .correct_spoken("open input dot myformat", Writing::Commands)
@@ -1717,7 +1725,7 @@ mod tests {
 
     #[test]
     fn term_correction_never_joins() {
-        let vocabulary = Vocabulary::new(["aria-stt"]).unwrap();
+        let vocabulary = VocabularyMatcher::new(["aria-stt"]).unwrap();
         assert_eq!(vocabulary.correct("user underscore id"), None);
     }
 

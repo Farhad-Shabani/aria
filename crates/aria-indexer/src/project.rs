@@ -1,0 +1,546 @@
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::io;
+use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use aria_kit::cancel::{CancelToken, Deadline};
+use aria_platform::volume::is_volume_root;
+use rustix::fs::{AtFlags, CWD, FileType};
+
+pub(crate) const MAX_MEMBERS: usize = 8;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("the project lookup was cancelled")]
+    Cancelled,
+    #[error("the project lookup ran out of time")]
+    OutOfTime,
+    #[error("the found path is not a folder")]
+    NotAFolder,
+    #[error("the project folder could not be read")]
+    Unreadable(#[source] io::Error),
+}
+
+/// Which folder a path names, whatever its spelling. APFS gives a folder
+/// two canonical paths, as `/Users/me` and `/System/Volumes/Data/Users/me`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Identity {
+    dev: u64,
+    ino: u64,
+}
+
+impl Identity {
+    pub(crate) fn of(path: &Path) -> io::Result<Self> {
+        fs::metadata(path).map(|metadata| Self::from(&metadata))
+    }
+}
+
+impl From<&fs::Metadata> for Identity {
+    fn from(metadata: &fs::Metadata) -> Self {
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+        }
+    }
+}
+
+/// A project's canonical root path. Only [`ProjectResolver::resolve`] builds
+/// one. Two spellings of one folder are equal. Its `Debug` hides the path,
+/// and it has no `Display`, so it never reaches a log.
+#[derive(Clone)]
+pub struct ProjectRoot {
+    path: PathBuf,
+    identity: Identity,
+}
+
+impl ProjectRoot {
+    pub fn as_path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn identity(&self) -> Identity {
+        self.identity
+    }
+
+    /// Whether the folder this root named is no longer at its path: removed,
+    /// or replaced by another folder. An error means it can't tell.
+    pub(crate) fn is_gone(&self) -> io::Result<bool> {
+        match Identity::of(&self.path) {
+            Ok(identity) => Ok(identity != self.identity),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl PartialEq for ProjectRoot {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity == other.identity
+    }
+}
+
+impl Eq for ProjectRoot {}
+
+impl Hash for ProjectRoot {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.identity.hash(state);
+    }
+}
+
+impl fmt::Debug for ProjectRoot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ProjectRoot(..)")
+    }
+}
+
+/// A repo, or a group with the repos one level below it.
+#[derive(Clone, Debug)]
+pub struct Project {
+    root: ProjectRoot,
+    members: Vec<ProjectRoot>,
+}
+
+impl Project {
+    pub fn root(&self) -> &ProjectRoot {
+        &self.root
+    }
+
+    /// A group's member repos in name order. Empty for a repo.
+    pub fn members(&self) -> &[ProjectRoot] {
+        &self.members
+    }
+}
+
+impl PartialEq for Project {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root
+    }
+}
+
+impl Eq for Project {}
+
+impl Hash for Project {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.root.hash(state);
+    }
+}
+
+/// Turns a found folder into its project. It refuses the home folder, `/`
+/// and volume roots, which hold too much to scan as one project.
+pub struct ProjectResolver {
+    home: PathBuf,
+}
+
+impl ProjectResolver {
+    pub fn new(home: PathBuf) -> Self {
+        Self { home }
+    }
+
+    /// The nearest repo at or above `found`, short of a forbidden one, else a
+    /// group at `found`. `Ok(None)` when `found` is forbidden.
+    pub fn resolve(
+        &self,
+        found: &Path,
+        deadline: Deadline,
+        cancel: &CancelToken,
+    ) -> Result<Option<Project>, Error> {
+        let check = || {
+            if cancel.is_cancelled() {
+                Err(Error::Cancelled)
+            } else if deadline.expired() {
+                Err(Error::OutOfTime)
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        let found = found.canonicalize().map_err(Error::Unreadable)?;
+        let metadata = fs::metadata(&found).map_err(Error::Unreadable)?;
+        if !metadata.is_dir() {
+            return Err(Error::NotAFolder);
+        }
+        let forbidden = Forbidden::load(&self.home).map_err(Error::Unreadable)?;
+        let identity = Identity::from(&metadata);
+        if forbidden
+            .holds(&found, identity)
+            .map_err(Error::Unreadable)?
+        {
+            return Ok(None);
+        }
+        for folder in found.ancestors() {
+            check()?;
+            if is_repo(CWD, folder).map_err(Error::Unreadable)? {
+                let identity = Identity::of(folder).map_err(Error::Unreadable)?;
+                if forbidden
+                    .holds(folder, identity)
+                    .map_err(Error::Unreadable)?
+                {
+                    break;
+                }
+                let root = ProjectRoot {
+                    path: folder.to_path_buf(),
+                    identity,
+                };
+                return Ok(Some(Project {
+                    root,
+                    members: Vec::new(),
+                }));
+            }
+        }
+        let mut members = Vec::new();
+        for child in allowed_children(&found, &forbidden, check)? {
+            let child = child?;
+            if members.len() == MAX_MEMBERS {
+                break;
+            }
+            // A child whose `.git` can't be looked up is left out, as the
+            // walk leaves it out.
+            if is_repo(CWD, &child.path).unwrap_or(false) {
+                members.push(child);
+            }
+        }
+        Ok(Some(Project {
+            root: ProjectRoot {
+                path: found,
+                identity,
+            },
+            members,
+        }))
+    }
+}
+
+/// `found`'s child folders in name order, without hidden, forbidden or
+/// unreadable ones. Each is checked only when taken, so nothing looks inside
+/// a forbidden folder and a group stops reading once it has its members.
+fn allowed_children(
+    found: &Path,
+    forbidden: &Forbidden,
+    check: impl Fn() -> Result<(), Error>,
+) -> Result<impl Iterator<Item = Result<ProjectRoot, Error>>, Error> {
+    let mut names: Vec<OsString> = Vec::new();
+    for entry in fs::read_dir(found).map_err(Error::Unreadable)? {
+        check()?;
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name();
+        if !name.as_bytes().starts_with(b".") && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            names.push(name);
+        }
+    }
+    names.sort_unstable();
+    Ok(names.into_iter().filter_map(move |name| {
+        if let Err(error) = check() {
+            return Some(Err(error));
+        }
+        let path = found.join(name);
+        let identity = Identity::of(&path).ok()?;
+        match forbidden.holds(&path, identity) {
+            Ok(false) => Some(Ok(ProjectRoot { path, identity })),
+            _ => None,
+        }
+    }))
+}
+
+/// The folders no project takes in: the home folder and volume roots.
+pub(crate) struct Forbidden {
+    home: Identity,
+}
+
+impl Forbidden {
+    /// A home it can't identify could be any folder, so this fails.
+    pub(crate) fn load(home: &Path) -> io::Result<Self> {
+        Ok(Self {
+            home: Identity::of(home)?,
+        })
+    }
+
+    /// `path` is canonical, and `dev` and `ino` identify the folder there.
+    pub(crate) fn contains(&self, path: &Path, dev: u64, ino: u64) -> io::Result<bool> {
+        self.holds(path, Identity { dev, ino })
+    }
+
+    pub(crate) fn holds(&self, path: &Path, identity: Identity) -> io::Result<bool> {
+        Ok(identity == self.home || is_volume_root(path)?)
+    }
+}
+
+/// A folder holding a `.git` folder or file is a repo of its own: another
+/// project's files, or a copy of this one. `folder` is relative to `parent`,
+/// or absolute. A lookup that fails for another reason than a missing marker
+/// is an error, so an unreadable marker never reads as absent.
+pub(super) fn is_repo(parent: impl AsFd, folder: &Path) -> io::Result<bool> {
+    match rustix::fs::statat(parent, folder.join(".git"), AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(metadata) => Ok(matches!(
+            FileType::from_raw_mode(metadata.st_mode),
+            FileType::RegularFile | FileType::Directory
+        )),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    fn repo(path: &Path) {
+        fs::create_dir_all(path.join(".git")).unwrap();
+    }
+
+    fn home_folder(base: &Path) -> PathBuf {
+        let home = base.join("home");
+        fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    fn canonical(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap()
+    }
+
+    fn resolve(home: &Path, found: &Path) -> Option<Project> {
+        ProjectResolver::new(home.to_path_buf())
+            .resolve(found, Deadline::never(), &CancelToken::never())
+            .unwrap()
+    }
+
+    fn paths(roots: &[ProjectRoot]) -> Vec<PathBuf> {
+        roots
+            .iter()
+            .map(|root| root.as_path().to_path_buf())
+            .collect()
+    }
+
+    /// Restores a folder's mode on drop, so the tempdir can be removed.
+    struct Mode<'a>(&'a Path);
+
+    impl<'a> Mode<'a> {
+        fn set(path: &'a Path, mode: u32) -> Self {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Mode<'_> {
+        fn drop(&mut self) {
+            fs::set_permissions(self.0, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_folder_under_a_repo_resolves_to_the_repo() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("aria");
+        repo(&root);
+        fs::create_dir_all(root.join("crates/aria-kit")).unwrap();
+
+        let project = resolve(&home_folder(temp.path()), &root.join("crates/aria-kit")).unwrap();
+
+        assert_eq!(project.root().as_path(), canonical(&root));
+        assert!(project.members().is_empty());
+    }
+
+    #[test]
+    fn a_worktree_git_file_makes_its_folder_the_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join("outer");
+        repo(&outer);
+        let worktree = outer.join("worktree");
+        fs::create_dir_all(worktree.join("src")).unwrap();
+        fs::write(worktree.join(".git"), "gitdir: /elsewhere\n").unwrap();
+
+        let project = resolve(&home_folder(temp.path()), &worktree.join("src")).unwrap();
+
+        assert_eq!(project.root().as_path(), canonical(&worktree));
+    }
+
+    #[test]
+    fn a_repo_it_may_search_but_not_list_is_still_the_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join("outer");
+        repo(&outer);
+        let nested = outer.join("nested");
+        repo(&nested);
+        fs::create_dir(nested.join("src")).unwrap();
+        let _mode = Mode::set(&nested, 0o111);
+
+        let project = resolve(&home_folder(temp.path()), &nested.join("src")).unwrap();
+
+        assert_eq!(project.root().as_path(), canonical(&nested));
+    }
+
+    #[test]
+    fn a_group_takes_its_first_eight_child_repos_in_name_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let group = temp.path().join("workspace");
+        for index in (0..12).rev() {
+            repo(&group.join(format!("repo-{index:02}")));
+        }
+        repo(&group.join("plain/deeper-repo"));
+        repo(&group.join(".hidden-repo"));
+
+        let project = resolve(&home_folder(temp.path()), &group).unwrap();
+
+        assert_eq!(project.root().as_path(), canonical(&group));
+        let expected: Vec<PathBuf> = (0..8)
+            .map(|index| canonical(&group).join(format!("repo-{index:02}")))
+            .collect();
+        assert_eq!(paths(project.members()), expected);
+    }
+
+    #[test]
+    fn a_folder_under_a_home_that_is_a_repo_is_a_group() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        repo(&home);
+        let notes = home.join("Documents/notes");
+        fs::create_dir_all(&notes).unwrap();
+
+        let project = resolve(&home, &notes).unwrap();
+
+        assert_eq!(project.root().as_path(), canonical(&notes));
+        assert!(project.members().is_empty());
+    }
+
+    #[test]
+    fn a_symlink_to_home_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+
+        assert_eq!(resolve(&home, &link), None);
+    }
+
+    #[test]
+    fn a_group_above_home_skips_it_without_looking_inside() {
+        let temp = tempfile::tempdir().unwrap();
+        let users = temp.path().join("Users");
+        let home = users.join("me");
+        repo(&home);
+        repo(&users.join("shared"));
+        let forbidden = Forbidden::load(&home).unwrap();
+
+        let project = resolve(&home, &users).unwrap();
+        let children: Vec<PathBuf> = allowed_children(&canonical(&users), &forbidden, || Ok(()))
+            .unwrap()
+            .map(|child| child.unwrap().path)
+            .collect();
+
+        assert_eq!(paths(project.members()), [canonical(&users).join("shared")]);
+        assert_eq!(children, [canonical(&users).join("shared")]);
+    }
+
+    #[test]
+    fn a_home_it_cannot_identify_resolves_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        repo(&root);
+        let resolver = ProjectResolver::new(temp.path().join("missing-home"));
+
+        assert!(matches!(
+            resolver.resolve(&root, Deadline::never(), &CancelToken::never()),
+            Err(Error::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn a_file_is_not_a_found_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("notes.txt");
+        fs::write(&file, "").unwrap();
+        let resolver = ProjectResolver::new(home_folder(temp.path()));
+
+        assert!(matches!(
+            resolver.resolve(&file, Deadline::never(), &CancelToken::never()),
+            Err(Error::NotAFolder)
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_child_is_not_a_member() {
+        let temp = tempfile::tempdir().unwrap();
+        let users = temp.path().join("Users");
+        let other = users.join("other");
+        repo(&other);
+        repo(&users.join("shared"));
+        let _mode = Mode::set(&other, 0o000);
+
+        let project = resolve(&home_folder(temp.path()), &users).unwrap();
+
+        assert_eq!(paths(project.members()), [canonical(&users).join("shared")]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn another_spelling_of_a_folder_is_the_same_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let root = temp.path().join("repo");
+        fs::create_dir(&home).unwrap();
+        repo(&root);
+        let data = Path::new("/System/Volumes/Data");
+        let alias = |path: &Path| data.join(canonical(path).strip_prefix("/").unwrap());
+        if !alias(&home).exists() {
+            return;
+        }
+
+        assert_eq!(resolve(&home, &alias(&home)), None);
+        let direct = resolve(&home, &root).unwrap();
+        let aliased = resolve(&home, &alias(&root)).unwrap();
+        assert_ne!(direct.root().as_path(), aliased.root().as_path());
+        assert_eq!(direct.root(), aliased.root());
+    }
+
+    #[test]
+    fn the_root_and_volume_roots_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut refused = vec!["/", "/dev"];
+        if cfg!(target_os = "macos") {
+            refused.push("/System/Volumes/Data");
+        }
+        for folder in refused {
+            assert_eq!(resolve(temp.path(), Path::new(folder)), None, "{folder}");
+        }
+    }
+
+    #[test]
+    fn a_spent_deadline_or_a_cancel_ends_the_lookup() {
+        let temp = tempfile::tempdir().unwrap();
+        let resolver = ProjectResolver::new(home_folder(temp.path()));
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+
+        assert!(matches!(
+            resolver.resolve(
+                temp.path(),
+                Deadline::after(Duration::ZERO),
+                &CancelToken::never()
+            ),
+            Err(Error::OutOfTime)
+        ));
+        assert!(matches!(
+            resolver.resolve(temp.path(), Deadline::never(), &cancelled),
+            Err(Error::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn a_project_root_debug_shows_no_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("private-repo");
+        repo(&root);
+
+        let project = resolve(&home_folder(temp.path()), &root).unwrap();
+
+        assert_eq!(format!("{:?}", project.root()), "ProjectRoot(..)");
+    }
+}

@@ -35,7 +35,7 @@ pub(super) struct SystemTranscriptionState {
     cache: Arc<aria_settings::SettingsCache>,
     settings: Arc<aria_settings::SettingsStore>,
     events: SystemTranscriptionEventEmitter,
-    vocabulary: Arc<super::vocabulary::Runtime>,
+    vocabulary: Arc<aria_indexer::registry::Runtime>,
     history: Arc<HistoryStore>,
     active: Mutex<Slot>,
     /// Taken before `active` and held while the unsaved folder removes files,
@@ -74,7 +74,7 @@ impl SystemTranscriptionState {
         cache: Arc<aria_settings::SettingsCache>,
         settings: Arc<aria_settings::SettingsStore>,
         events: SystemTranscriptionEventEmitter,
-        vocabulary: Arc<super::vocabulary::Runtime>,
+        vocabulary: Arc<aria_indexer::registry::Runtime>,
         history: Arc<HistoryStore>,
     ) -> Self {
         // No session runs yet, so any staging file is a crash's.
@@ -146,10 +146,8 @@ impl SystemTranscriptionState {
         let (sink, kept) = open_transcript(&self.home, &self.history, output, save)?;
         let (transcript, saving) = (kept.path.clone(), kept.saving);
         let cancel = CancelToken::new();
-        // System transcription has no focused project: the user's own word list only. The
-        // snapshot is let go at once, so background vocabulary work does
-        // not wait on a session that runs for hours.
-        let vocabulary = Arc::clone(&self.vocabulary.snapshot(None).matcher);
+        // System transcription has no focused project: the user's own word list only.
+        let vocabulary = self.vocabulary.names(None);
         // The worker runs only a session Start sends it. A spawn that fails
         // drops the kept transcript, which ends it as interrupted.
         let (send, received) = mpsc::sync_channel::<Session>(1);

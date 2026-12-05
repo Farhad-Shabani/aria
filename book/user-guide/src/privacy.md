@@ -159,13 +159,12 @@ version. Turn it off in **Settings → About** with
 
 ## Files and folders
 
-On a Mac, Aria encrypts history, including its saved audio, memory, and the
-project vocabulary cache. Transcript files aren't encrypted. On Linux, Aria doesn't
-encrypt these files.
+On a Mac, Aria encrypts history, including its saved audio, and memory.
+Transcript files aren't encrypted. On Linux, Aria doesn't encrypt these files.
 
 The key is **Aria Safe Storage** in your default Keychain, usually **login**.
 Without it, Aria can't read or save that data. To start over, delete
-`history.db`, `memory.db`, and `catalog.db`.
+`history.db` and `memory.db`.
 
 The private keys that pair your phone and your server are in the same
 Keychain, as **Aria Phone Pairing Identity** and **Aria Server Pairing
@@ -188,9 +187,10 @@ with no automatic expiry. History lists each transcript in
 off, or with history full, a transcript waits in `~/.aria/unsaved` until you
 save or discard it. Delete the files when you no longer need them.
 
-[Project vocabulary](./project-spellings.md) scans the folder you choose. Its cache
-contains collected names and source locations. Disabling corrections keeps
-the cache; forgetting a folder removes its cached names.
+[Project vocabulary](./project-spellings.md) scans the folder you choose. Aria
+keeps the names it finds in memory and never saves them to a file. Stopping
+Aria's background service or forgetting the folder drops them. Each time the
+service starts, it deletes `~/.aria/vocabulary/catalog.db` if one is there.
 
 Voice profiles store a numeric representation of enrolled speech locally.
 They are recognition aids, not a way to authenticate a user or guarantee that

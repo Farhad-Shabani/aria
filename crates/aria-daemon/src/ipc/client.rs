@@ -38,7 +38,7 @@ const SPEECH_TIMEOUT_BYTES_PER_SECOND: u64 = 10;
 /// For everything that answers immediately: settings, subscriptions.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(40);
-/// A refresh walks the project folder and rebuilds the catalog.
+/// A refresh walks the project folder and compiles its names.
 const VOCABULARY_REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 /// Stop waits for the system transcription's final decode to drain.
 const SYSTEM_TRANSCRIPTION_STOP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -602,7 +602,7 @@ impl DaemonClient {
     pub(crate) fn vocabulary_status(
         &self,
         directory: Option<&aria_settings::Directory>,
-    ) -> Result<aria_voice::vocabulary::Status, ClientError> {
+    ) -> Result<aria_indexer::Status, ClientError> {
         let mut vocabulary =
             wire::vocabulary_service_client::VocabularyServiceClient::new(self.channel.clone());
         let request = wire::VocabularyRequest {
@@ -617,7 +617,7 @@ impl DaemonClient {
     pub(crate) fn vocabulary_refresh(
         &self,
         directory: Option<&aria_settings::Directory>,
-    ) -> Result<aria_voice::vocabulary::Status, ClientError> {
+    ) -> Result<aria_indexer::Status, ClientError> {
         let mut vocabulary =
             wire::vocabulary_service_client::VocabularyServiceClient::new(self.channel.clone());
         let request = wire::VocabularyRequest {
@@ -632,7 +632,7 @@ impl DaemonClient {
     pub(crate) fn add_word(
         &self,
         word: &str,
-    ) -> Result<aria_voice::vocabulary::dictionary::AddWordOutcome, ClientError> {
+    ) -> Result<aria_indexer::dictionary::AddWordOutcome, ClientError> {
         let mut vocabulary =
             wire::vocabulary_service_client::VocabularyServiceClient::new(self.channel.clone());
         let request = wire::AddWordRequest {
@@ -647,7 +647,7 @@ impl DaemonClient {
     pub(crate) fn remove_word(
         &self,
         word: &str,
-    ) -> Result<aria_voice::vocabulary::dictionary::RemoveWordOutcome, ClientError> {
+    ) -> Result<aria_indexer::dictionary::RemoveWordOutcome, ClientError> {
         let mut vocabulary =
             wire::vocabulary_service_client::VocabularyServiceClient::new(self.channel.clone());
         let request = wire::RemoveWordRequest {
@@ -671,7 +671,7 @@ impl DaemonClient {
     pub(crate) fn vocabulary_forget(
         &self,
         directory: Option<&aria_settings::Directory>,
-    ) -> Result<aria_voice::vocabulary::Status, ClientError> {
+    ) -> Result<aria_indexer::Status, ClientError> {
         let mut vocabulary =
             wire::vocabulary_service_client::VocabularyServiceClient::new(self.channel.clone());
         let request = wire::VocabularyRequest {
