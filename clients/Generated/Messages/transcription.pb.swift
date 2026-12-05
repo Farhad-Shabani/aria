@@ -471,9 +471,10 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   /// labels no speakers.
   public var speakerModelMissing: Bool = false
 
-  /// Only for SEGMENT_TRANSCRIBED: how the segment joins the live
-  /// transcript's lines. Unspecified from a daemon that does not say. A
-  /// follower then splits on a speaker change or a 3 s wait.
+  /// Only for SEGMENT_TRANSCRIBED: how the segment joins the one before it,
+  /// under the labels they were first shown with. A follower that holds
+  /// `line` goes by that instead. Unspecified from a daemon that does not
+  /// say. A follower then splits on a speaker change or a 3 s wait.
   public var paragraphJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
 
   /// Only for SEGMENT_TRANSCRIBED: the number of the line the segment is

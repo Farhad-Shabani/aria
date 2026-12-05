@@ -39,6 +39,9 @@ pub(super) struct Live<'a> {
     /// The label each filed segment went into the file under.
     filed: Vec<Option<Label>>,
     view: View,
+    /// Every segment as it arrived, under the label it was first shown
+    /// with. A follower that can't revise lines breaks them here.
+    heard: Paragraphs,
 }
 
 /// Who names each segment's speaker.
@@ -73,6 +76,7 @@ impl<'a> Live<'a> {
             numbers: Numbers::default(),
             filed: Vec::new(),
             view: View::default(),
+            heard: Paragraphs::default(),
         }
     }
 
@@ -107,10 +111,11 @@ impl<'a> Live<'a> {
         }
         let guess = self.guess();
         self.view.guessed.push_back(guess.clone());
-        let (waiting, join) = self.view.waiting(&self.segments);
+        let waiting = self.view.waiting(&self.segments);
         let lines = self.view.paragraphs.all().count() + waiting.all().count();
+        let segment = &self.segments[self.segments.len() - 1];
         Ok(Shown {
-            join: join.unwrap_or(ParagraphJoin::Starts),
+            join: self.heard.add(segment, guess.as_ref()),
             line: line_number(lines - 1),
             label: guess,
             tentative_speaker: true,
@@ -297,19 +302,18 @@ impl View {
     }
 
     /// The waiting segments as lines of their own, each under the guess it
-    /// was first shown with, and how the newest joined them.
-    fn waiting(&self, segments: &[Segment]) -> (Paragraphs, Option<ParagraphJoin>) {
+    /// was first shown with.
+    fn waiting(&self, segments: &[Segment]) -> Paragraphs {
         let mut waiting = Paragraphs::default();
-        let mut join = None;
         for (segment, guess) in segments[self.set..].iter().zip(&self.guessed) {
-            join = Some(waiting.add(segment, guess.as_ref()));
+            waiting.add(segment, guess.as_ref());
         }
-        (waiting, join)
+        waiting
     }
 
     /// The lines from `from` on: the set ones, then the waiting.
     fn lines_from(&self, from: usize, segments: &[Segment]) -> Vec<TranscriptLine> {
-        let (waiting, _) = self.waiting(segments);
+        let waiting = self.waiting(segments);
         let set = self.paragraphs.all().skip(from);
         set.map(|paragraph| line(paragraph, false))
             .chain(waiting.all().map(|paragraph| line(paragraph, true)))
@@ -986,6 +990,24 @@ mod tests {
                 (Some("Speaker 2"), "One.", false),
                 (Some("Speaker 1"), "Two.", false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_waiting_segment_joins_the_paragraph_heard_before_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let mut live = Live::new(&mut file, Naming::ByTrack);
+        push(&mut live, 0, "Hello", 1);
+        live.name(answer(0, &[1])).unwrap().expect("the line set");
+
+        let shown = push(&mut live, 1, "there.", 1);
+
+        assert_eq!(shown.line, 1, "waiting text has a line of its own");
+        assert_eq!(
+            shown.join,
+            ParagraphJoin::Continues,
+            "a follower that can't revise lines keeps one going"
         );
     }
 

@@ -25,7 +25,8 @@ pub enum SystemTranscriptionStage {
         /// Seconds into the recording, so a follower's clock reads the same
         /// as the transcript file's whenever it attached.
         at_seconds: u64,
-        /// `None` from a daemon that does not say.
+        /// How the segment joins the one before it, under the labels they
+        /// were first shown with. `None` from a daemon that does not say.
         paragraph_join: Option<ParagraphJoin>,
         /// The number of the line the segment is shown in now, counted from
         /// the session's first. `None` from a daemon that does not say.
