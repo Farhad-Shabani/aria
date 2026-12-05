@@ -60,7 +60,7 @@ enabled = true
 [dictation.vocabulary]
 # Adds terms from the project you're working in.
 enabled = false
-# The project folder to read terms from. Absent means the folder the request names.
+# The folder whose project dictation uses when the app in front gives none.
 # dir = "~/src/writ"
 
 [history]
