@@ -1,8 +1,10 @@
+use std::io;
 use std::path::PathBuf;
 
 use aria_daemon::DaemonSession;
 use aria_indexer::dictionary::{AddWordOutcome, RemoveWordOutcome};
 use aria_indexer::{Activity, Failure, Status};
+use aria_platform::volume::{self, Mounts};
 use clap::Subcommand;
 
 use super::runtime_paths;
@@ -117,10 +119,43 @@ pub(super) fn vocabulary_dir(path: PathBuf) -> anyhow::Result<aria_settings::Dir
     } else {
         std::env::current_dir()?.join(path)
     };
-    let path = match path.canonicalize() {
-        Ok(path) => path,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => path,
-        Err(error) => return Err(error.into()),
-    };
+    let path = canonical_or_given(path, &Mounts::load()?)?;
     Ok(aria_settings::Directory::new(path)?)
+}
+
+/// The folder's canonical path. A missing folder, or one on a network volume
+/// this never reads, goes as given for the daemon to report.
+fn canonical_or_given(path: PathBuf, mounts: &Mounts) -> io::Result<PathBuf> {
+    match mounts.canonicalize(&path) {
+        Ok(canonical) => Ok(canonical),
+        Err(volume::Error::Network) => Ok(path),
+        Err(volume::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(path),
+        Err(volume::Error::Io(error)) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn a_folder_on_a_network_volume_goes_unread_as_given() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let share = root.join("share");
+        std::fs::create_dir_all(share.join("project")).unwrap();
+        symlink(&share, root.join("link")).unwrap();
+        let given = root.join("link/project");
+
+        assert_eq!(
+            canonical_or_given(given.clone(), &Mounts::load().unwrap()).unwrap(),
+            share.join("project")
+        );
+        assert_eq!(
+            canonical_or_given(given.clone(), &Mounts::from_network([share])).unwrap(),
+            given
+        );
+    }
 }

@@ -28,6 +28,10 @@ pub enum Error<E> {
     Unstable,
     #[error("vocabulary discovery never reads the home folder or a volume root")]
     Forbidden,
+    #[error("vocabulary discovery never reads a network volume")]
+    Network,
+    #[error(transparent)]
+    MountTable(#[from] aria_platform::volume::LoadError),
     #[error("vocabulary extractor returned invalid output")]
     InvalidOutput,
     #[error("vocabulary extraction failed")]

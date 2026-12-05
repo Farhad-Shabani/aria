@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use aria_kit::cancel::{CancelToken, Deadline};
+use aria_platform::volume::{self, Mounts};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use unicode_normalization::UnicodeNormalization;
@@ -51,6 +52,7 @@ impl<E: Extractor> Collector for LocalCollector<E> {
             selected.as_path(),
             &mut self.extractor,
             &self.home,
+            Mounts::load()?,
             deadline,
             cancel,
         )
@@ -60,12 +62,13 @@ impl<E: Extractor> Collector for LocalCollector<E> {
 /// Lists file and folder names breadth-first until `deadline`. A limit, the
 /// deadline, or an unreadable folder shortens the result and marks it
 /// partial. Cancellation, a failing extractor, a `home` it can't identify,
-/// or a missing or replaced selected folder fails it. It never reads `home`
-/// or a volume root, so selecting one fails it too.
+/// or a missing or replaced selected folder fails it. It never reads `home`,
+/// a volume root or a network volume, so selecting one fails it too.
 pub fn scan<E: Extractor>(
     selected: &Path,
     extractor: &mut E,
     home: &Path,
+    mounts: Mounts,
     deadline: Deadline,
     cancel: &CancelToken,
 ) -> Result<Discovery, Error<E::Error>> {
@@ -73,12 +76,16 @@ pub fn scan<E: Extractor>(
     if !selected.is_absolute() || selected.as_os_str().len() > 4096 {
         return Err(Error::InvalidDirectory);
     }
-    let root = selected.canonicalize()?;
-    let forbidden = Forbidden::load(home)?;
+    let root = match mounts.canonicalize(selected) {
+        Ok(root) => root,
+        Err(volume::Error::Network) => return Err(Error::Network),
+        Err(volume::Error::Io(error)) => return Err(error.into()),
+    };
+    let forbidden = Forbidden::load(home, mounts)?;
     check_cancelled(cancel)?;
     let directory = open_directory(&root)?;
     let identity = Identity::from(&directory.metadata()?);
-    if forbidden.holds(&root, identity)? {
+    if forbidden.holds(&root, identity) {
         return Err(Error::Forbidden);
     }
     let mut scanner = Scanner {
@@ -224,6 +231,13 @@ impl<E: Extractor> Scanner<'_, E> {
                 self.coverage.hidden += 1;
                 continue;
             }
+            let path = join_relative(&pending.path, name);
+            // Reading a mount point would already reach its volume, which
+            // may hang.
+            if self.forbidden.holds_path(&self.root.join(&path)) {
+                self.coverage.forbidden += 1;
+                continue;
+            }
             // An entry removed since the listing is skipped; the next refresh drops it.
             let Ok(metadata) = rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
             else {
@@ -231,7 +245,6 @@ impl<E: Extractor> Scanner<'_, E> {
             };
             check_cancelled(self.cancel)?;
             let kind = FileType::from_raw_mode(metadata.st_mode);
-            let path = join_relative(&pending.path, name);
             if ignores
                 .iter()
                 .rev()
@@ -509,19 +522,13 @@ impl<E: Extractor> Scanner<'_, E> {
     }
 
     /// Whether the folder at `path`, below the root, is one no project
-    /// takes in. A folder it can't check counts as unreadable and is left out.
+    /// takes in.
     fn is_forbidden(&mut self, path: &Path, dev: u64, ino: u64) -> bool {
-        match self.forbidden.contains(&self.root.join(path), dev, ino) {
-            Ok(false) => false,
-            Ok(true) => {
-                self.coverage.forbidden += 1;
-                true
-            }
-            Err(_) => {
-                self.skip_unreadable();
-                true
-            }
+        let forbidden = self.forbidden.contains(&self.root.join(path), dev, ino);
+        if forbidden {
+            self.coverage.forbidden += 1;
         }
+        forbidden
     }
 
     fn is_forbidden_opened(&mut self, directory: &File, path: &Path) -> bool {
@@ -670,6 +677,7 @@ mod tests {
             root,
             extractor,
             outside(),
+            Mounts::load().unwrap(),
             Deadline::never(),
             &CancelToken::never(),
         )
@@ -680,6 +688,7 @@ mod tests {
             root,
             &mut LocalExtractor,
             outside(),
+            Mounts::load().unwrap(),
             Deadline::never(),
             &CancelToken::never(),
         )
@@ -694,6 +703,7 @@ mod tests {
             root,
             &mut LocalExtractor,
             home,
+            Mounts::load().unwrap(),
             Deadline::never(),
             &CancelToken::never(),
         )
@@ -964,7 +974,8 @@ mod tests {
     /// so the test picks a parent that isn't.
     #[test]
     fn a_walk_never_enters_a_volume_root() {
-        let is_root = |path: &Path| aria_platform::volume::is_volume_root(path).unwrap_or(false);
+        let mounts = aria_platform::volume::Mounts::load().unwrap();
+        let is_root = |path: &Path| mounts.is_mount_point(path);
         let pair = [
             ("/System/Volumes", "Data"),
             ("/dev", "pts"),
@@ -981,6 +992,7 @@ mod tests {
             parent,
             &mut LocalExtractor,
             outside(),
+            Mounts::load().unwrap(),
             Deadline::after(Duration::from_secs(2)),
             &CancelToken::never(),
         )
@@ -994,6 +1006,31 @@ mod tests {
                 .any(|source| source.relative_path.starts_with(mount))
         );
         assert!(!result.folders.contains_key(mount));
+    }
+
+    /// A symlink sits where the volume is mounted. Reading the entry would
+    /// show the symlink, so only a check made before reading skips it.
+    #[test]
+    fn a_walk_skips_a_mount_point_before_reading_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        write(&root, "own-name.rs", "");
+        std::os::unix::fs::symlink("elsewhere", root.join("share")).unwrap();
+
+        let result = super::scan(
+            &root,
+            &mut LocalExtractor,
+            outside(),
+            Mounts::from_network([root.join("share")]),
+            Deadline::never(),
+            &CancelToken::never(),
+        )
+        .unwrap();
+
+        assert!(names(&result).contains("own-name.rs"));
+        assert!(!names(&result).contains("share"));
+        assert_eq!(result.coverage.forbidden, 1);
+        assert_eq!(result.coverage.symlinks, 0);
     }
 
     #[test]
@@ -1069,6 +1106,7 @@ mod tests {
             &root,
             &mut LocalExtractor,
             outside(),
+            Mounts::load().unwrap(),
             Deadline::after(Duration::ZERO),
             &CancelToken::never(),
         )
@@ -1283,6 +1321,7 @@ mod tests {
                 temp.path(),
                 &mut RecordingExtractor::default(),
                 outside(),
+                Mounts::load().unwrap(),
                 Deadline::never(),
                 &cancel
             ),

@@ -107,7 +107,8 @@ impl From<&Error> for RpcErrorCode {
                 project::Error::Cancelled => Self::Cancelled,
                 project::Error::OutOfTime => Self::Busy,
                 project::Error::NotAFolder => Self::InvalidRequest,
-                project::Error::Unreadable(_) => Self::Internal,
+                project::Error::Network => Self::Unsupported,
+                project::Error::MountTable(_) | project::Error::Unreadable(_) => Self::Internal,
             },
         }
     }
@@ -1991,6 +1992,7 @@ pub(crate) mod tests {
         for (error, code) in [
             (project::Error::OutOfTime, RpcErrorCode::Busy),
             (project::Error::NotAFolder, RpcErrorCode::InvalidRequest),
+            (project::Error::Network, RpcErrorCode::Unsupported),
             (
                 project::Error::Unreadable(unreadable),
                 RpcErrorCode::Internal,
@@ -2519,6 +2521,8 @@ pub(crate) mod tests {
             .collect();
         ProjectNames::select::<std::convert::Infallible>(
             &std::fs::File::open("/").unwrap(),
+            Path::new("/"),
+            &aria_platform::volume::Mounts::load().unwrap(),
             &sources,
             &HashMap::new(),
             Completeness::Whole,

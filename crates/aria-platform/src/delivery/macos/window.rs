@@ -5,6 +5,7 @@ use aria_primitives::cancel::CancelToken;
 use cidre::{arc, ax, cf, cg};
 
 use super::element;
+use crate::volume::{self, Mounts};
 
 /// The folder of `process`'s focused window, only while that window is
 /// `pinned`, the one the press started in.
@@ -67,7 +68,8 @@ fn window_folder(
     if cancel.is_cancelled() {
         return Err("cancelled");
     }
-    document_folder(&url)
+    let mounts = Mounts::load().map_err(|_| "the mount table can't be read")?;
+    document_folder(&url, &mounts)
 }
 
 fn focused_window(process: u32, deadline: Instant) -> Result<arc::R<ax::UiElement>, &'static str> {
@@ -83,21 +85,35 @@ fn focused_window(process: u32, deadline: Instant) -> Result<arc::R<ax::UiElemen
 }
 
 // A URL with a host names a file on another machine.
-fn document_folder(url: &str) -> Result<PathBuf, &'static str> {
+fn document_folder(url: &str, mounts: &Mounts) -> Result<PathBuf, &'static str> {
     if !(url.starts_with("file:///") || url.starts_with("file://localhost/")) {
         return Err("the document is not a file on this Mac");
     }
     let path = cf::Url::from_str(url)
         .and_then(|url| url.fs_path_posix())
         .ok_or("the document URL is malformed")?;
-    let path = PathBuf::from(path.to_string());
-    let metadata = std::fs::metadata(&path).map_err(|_| "the document doesn't exist")?;
+    let path = mounts
+        .canonicalize(Path::new(&path.to_string()))
+        .map_err(|error| match error {
+            volume::Error::Network => "the document is on a network volume",
+            volume::Error::Io(error) => unreadable(&error),
+        })?;
+    let metadata = std::fs::metadata(&path).map_err(|error| unreadable(&error))?;
     if metadata.is_dir() {
         return Ok(path);
     }
     path.parent()
         .map(Path::to_path_buf)
         .ok_or("the document has no folder")
+}
+
+fn unreadable(error: &std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+            "the document doesn't exist"
+        }
+        _ => "the document can't be read",
+    }
 }
 
 #[cfg(test)]
@@ -125,16 +141,19 @@ mod tests {
     #[test]
     fn a_document_gives_its_folder_only_as_a_file_on_this_mac() {
         let root = tempfile::tempdir().expect("a temporary directory");
-        let folder = root.path().join("two words");
+        let root = root.path().canonicalize().expect("a canonical folder");
+        let folder = root.join("two words");
         std::fs::create_dir(&folder).expect("a folder");
         let file = folder.join("notes.md");
         std::fs::write(&file, "").expect("a file");
         let url = |path: &Path| format!("file://{}", path.display()).replace(' ', "%20");
+        let mounts = Mounts::load().expect("the mount table");
+        let folder_of = |url: &str| document_folder(url, &mounts);
 
-        assert_eq!(document_folder(&url(&folder)), Ok(folder.clone()));
-        assert_eq!(document_folder(&url(&file)), Ok(folder.clone()));
+        assert_eq!(folder_of(&url(&folder)), Ok(folder.clone()));
+        assert_eq!(folder_of(&url(&file)), Ok(folder.clone()));
         assert_eq!(
-            document_folder(&url(&folder.join("gone.md"))),
+            folder_of(&url(&folder.join("gone.md"))),
             Err("the document doesn't exist")
         );
         let elsewhere = [
@@ -143,10 +162,40 @@ mod tests {
         ];
         for url in elsewhere {
             assert_eq!(
-                document_folder(&url),
+                folder_of(&url),
                 Err("the document is not a file on this Mac"),
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn a_document_behind_a_locked_folder_is_unreadable_not_gone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let locked = root.path().join("locked");
+        std::fs::create_dir(&locked).expect("a folder");
+        std::fs::write(locked.join("notes.md"), "").expect("a file");
+        let mode = |mode| std::fs::set_permissions(&locked, PermissionsExt::from_mode(mode));
+        mode(0o000).expect("a locked folder");
+        let url = format!("file://{}/notes.md", locked.display());
+
+        let folder = document_folder(&url, &Mounts::load().expect("the mount table"));
+
+        mode(0o755).expect("an unlocked folder");
+        assert_eq!(folder, Err("the document can't be read"));
+    }
+
+    #[test]
+    fn a_document_on_a_network_volume_is_refused_unread() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let share = root.path().canonicalize().expect("a folder").join("share");
+        let url = format!("file://{}/notes.md", share.display());
+
+        assert_eq!(
+            document_folder(&url, &Mounts::from_network([share])),
+            Err("the document is on a network volume")
+        );
     }
 }
