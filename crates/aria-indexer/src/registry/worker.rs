@@ -8,6 +8,7 @@ use aria_kit::cancel::{CancelToken, Deadline};
 use aria_kit::transcription::layer::vocabulary::{
     NameTable, PersonalRules, Slot, VocabularyMatcher,
 };
+use aria_platform::volume::Mounts;
 use aria_primitives::error_chain;
 use aria_primitives::thread::lower_scheduling_class;
 
@@ -491,25 +492,27 @@ impl<C: Collector> Worker<C> {
         token: &CancelToken,
     ) -> Result<(), Error> {
         self.runtime.halted(cancel)?;
-        if root.is_gone().map_err(Error::unavailable)? {
+        let mounts = Mounts::load().map_err(Error::unavailable)?;
+        if root.is_gone(&mounts).map_err(Error::unavailable)? {
             self.runtime.drop_gone(root);
             return Ok(());
         }
         if !self.runtime.persistent {
             return Ok(());
         }
-        let (names, coverage) = match ProjectNames::scan(root, &mut self.collector, scan, token) {
-            Ok(scanned) => scanned,
-            // Only the root itself says whether it's gone. One that can't be
-            // read for now keeps its names, and the failure is reported.
-            Err(error) => {
-                if root.is_gone().map_err(Error::unavailable)? {
-                    self.runtime.drop_gone(root);
-                    return Ok(());
+        let (names, coverage) =
+            match ProjectNames::scan(root, &mounts, &mut self.collector, scan, token) {
+                Ok(scanned) => scanned,
+                // Only the root itself says whether it's gone. One that can't be
+                // read for now keeps its names, and the failure is reported.
+                Err(error) => {
+                    if root.is_gone(&mounts).map_err(Error::unavailable)? {
+                        self.runtime.drop_gone(root);
+                        return Ok(());
+                    }
+                    return Err(error.into());
                 }
-                return Err(error.into());
-            }
-        };
+            };
         tracing::debug!(
             entries = coverage.entries,
             hidden = coverage.hidden,

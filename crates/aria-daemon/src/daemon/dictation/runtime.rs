@@ -15,6 +15,7 @@ use aria_indexer::Runtime as VocabularyRuntime;
 use aria_kit::audio::{PushedFeed, RecordingReader, WakeWordMonitor};
 use aria_kit::cancel::{CancelToken, Deadline};
 use aria_platform::delivery::DeliveryFactory;
+use aria_platform::volume::Mounts;
 use aria_primitives::lazy::Lazy;
 use aria_settings::config::{ConfigError, backend};
 use aria_settings::event::EventEmitter;
@@ -32,6 +33,7 @@ use aria_voice::dictation::{
 use aria_voice::history::{HistoryEntry, HistoryError, HistorySource, RetryOptions};
 use aria_voice::microphone::Gate;
 use aria_voice::stt::Language;
+use std::path::Path;
 use std::sync::Arc;
 
 const CALL_EVENT_THREAD: &str = "aria-dictation-call";
@@ -642,15 +644,22 @@ fn retry_settings(
         .project
         .as_ref()
         .map(|path| {
-            if !path.is_dir() {
-                return Err(HistoryError::ProjectUnavailable);
-            }
-            aria_settings::Directory::new(path.clone())
-                .map_err(|_| HistoryError::ProjectUnavailable)
+            let mounts = Mounts::load().map_err(|_| HistoryError::ProjectUnavailable)?;
+            retry_project(path, &mounts)
         })
         .transpose()?
         .map_or(ProjectLookup::Off, ProjectLookup::Folder);
     Ok(settings)
+}
+
+/// The saved project folder, while it is still a local folder. One on a
+/// network volume is never read, since a hung one would stall the retry
+/// past its deadline.
+fn retry_project(path: &Path, mounts: &Mounts) -> Result<aria_settings::Directory, HistoryError> {
+    if !mounts.canonicalize(path).is_ok_and(|local| local.is_dir()) {
+        return Err(HistoryError::ProjectUnavailable);
+    }
+    aria_settings::Directory::new(path.to_path_buf()).map_err(|_| HistoryError::ProjectUnavailable)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1555,6 +1564,20 @@ mod history_tests {
                 .retrying
         );
         assert!(fixture.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_retry_never_reads_a_project_on_a_network_volume() {
+        let temp = tempfile::tempdir().unwrap();
+        let share = temp.path().canonicalize().unwrap().join("share");
+        std::fs::create_dir(&share).unwrap();
+        let local = Mounts::load().unwrap();
+
+        assert!(retry_project(&share, &local).is_ok());
+        assert!(matches!(
+            retry_project(&share, &Mounts::from_network([share.clone()])),
+            Err(HistoryError::ProjectUnavailable)
+        ));
     }
 
     #[test]

@@ -75,6 +75,10 @@ itself, plus up to 40 repositories one level inside it. Inside a repository,
 Aria skips any nested repository, which is a project of its own. Aria never
 uses your home folder or the top folder of a disk as a project.
 
+Aria also skips folders on a network volume, such as an SMB or NFS share, and
+never looks inside one. A share that stops answering would otherwise stall
+dictation.
+
 Aria uses only folders and repositories your account owns. As git does, it
 stops looking upward at a folder another account owns.
 

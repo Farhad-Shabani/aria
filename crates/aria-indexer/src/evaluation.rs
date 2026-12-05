@@ -95,6 +95,7 @@ fn measure(root: &Path, repetitions: usize, fixed_cases: bool) -> Result<Value, 
             root,
             &mut LocalExtractor,
             outside(),
+            aria_platform::volume::Mounts::load().unwrap(),
             Deadline::never(),
             &cancel,
         )
@@ -153,6 +154,8 @@ fn scan_category(error: &collection::Error<super::extract::Error>) -> &'static s
         collection::Error::InvalidDirectory => "invalid_directory",
         collection::Error::Unstable => "unstable",
         collection::Error::Forbidden => "forbidden",
+        collection::Error::Network => "network",
+        collection::Error::MountTable(_) => "mount_table",
         collection::Error::InvalidOutput => "invalid_output",
         collection::Error::Extractor(_) => "extractor_error",
         collection::Error::Io(_) => "io_error",
@@ -190,6 +193,7 @@ fn cooperative_cancellation(parent: &Path) -> Value {
                 &root,
                 &mut LocalExtractor,
                 outside(),
+                aria_platform::volume::Mounts::load().unwrap(),
                 Deadline::never(),
                 &cancel
             )

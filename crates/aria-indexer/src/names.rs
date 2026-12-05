@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 use aria_kit::cancel::{CancelToken, Deadline};
 use aria_kit::transcription::layer::vocabulary::{NameTable, Slot};
+use aria_platform::volume::Mounts;
 use aria_settings::Directory;
 
 use super::collection::{self, Collector};
@@ -63,6 +65,7 @@ impl ProjectNames {
     /// and branch names from the folder the walk read.
     pub(crate) fn scan<C: Collector>(
         root: &ProjectRoot,
+        mounts: &Mounts,
         collector: &mut C,
         deadline: Deadline,
         cancel: &CancelToken,
@@ -82,6 +85,8 @@ impl ProjectNames {
         }
         let names = Self::select(
             &folder,
+            root.as_path(),
+            mounts,
             &discovery.sources,
             &discovery.folders,
             discovery.coverage.completeness,
@@ -92,6 +97,8 @@ impl ProjectNames {
 
     pub(crate) fn select<E>(
         root: &File,
+        path: &Path,
+        mounts: &Mounts,
         sources: &[Source],
         folders: &HashMap<String, usize>,
         completeness: Completeness,
@@ -99,7 +106,7 @@ impl ProjectNames {
     ) -> Result<Self, ScanError<E>> {
         let selection = select::terms(sources, folders, cancel)?;
         let mut path_names = selection.folder_names;
-        path_names.extend(branches::path_names(root, cancel)?);
+        path_names.extend(branches::path_names(root, path, mounts, cancel)?);
         Ok(Self {
             lists: Arc::new(Lists {
                 terms: selection.terms.into(),
@@ -170,6 +177,7 @@ mod tests {
         fs::create_dir_all(path.join(".git")).unwrap();
         let result = ProjectNames::scan(
             &root,
+            &Mounts::load().unwrap(),
             &mut LocalCollector::new(LocalExtractor, home.path().to_path_buf()),
             Deadline::never(),
             &CancelToken::never(),

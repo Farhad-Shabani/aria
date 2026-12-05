@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use aria_kit::cancel::{CancelToken, Deadline};
-use aria_platform::volume::is_volume_root;
+use aria_platform::volume::{self, Mounts};
 use rustix::fs::{AtFlags, CWD, FileType};
 
 pub(crate) const MAX_MEMBERS: usize = 40;
@@ -24,8 +24,21 @@ pub enum Error {
     OutOfTime,
     #[error("the found path is not a folder")]
     NotAFolder,
+    #[error("the folder is on a network volume")]
+    Network,
+    #[error(transparent)]
+    MountTable(#[from] volume::LoadError),
     #[error("the project folder could not be read")]
     Unreadable(#[source] io::Error),
+}
+
+impl From<volume::Error> for Error {
+    fn from(error: volume::Error) -> Self {
+        match error {
+            volume::Error::Network => Self::Network,
+            volume::Error::Io(error) => Self::Unreadable(error),
+        }
+    }
 }
 
 /// Which folder a path names, whatever its spelling. APFS gives a folder
@@ -70,9 +83,12 @@ impl ProjectRoot {
     }
 
     /// Whether the folder this root named is no longer at its path: removed,
-    /// replaced by another folder, or cut off by a file on its path. An error
-    /// means it can't tell.
-    pub(crate) fn is_gone(&self) -> io::Result<bool> {
+    /// replaced by another folder, cut off by a file on its path, or now
+    /// behind a network volume. An error means it can't tell.
+    pub(crate) fn is_gone(&self, mounts: &Mounts) -> io::Result<bool> {
+        if matches!(mounts.canonicalize(&self.path), Err(volume::Error::Network)) {
+            return Ok(true);
+        }
         match Identity::of(&self.path) {
             Ok(identity) => Ok(identity != self.identity),
             Err(error)
@@ -166,6 +182,16 @@ impl ProjectResolver {
         deadline: Deadline,
         cancel: &CancelToken,
     ) -> Result<Option<Project>, Error> {
+        self.resolve_with(found, Mounts::load()?, deadline, cancel)
+    }
+
+    fn resolve_with(
+        &self,
+        found: &Path,
+        mounts: Mounts,
+        deadline: Deadline,
+        cancel: &CancelToken,
+    ) -> Result<Option<Project>, Error> {
         let check = || {
             if cancel.is_cancelled() {
                 Err(Error::Cancelled)
@@ -176,17 +202,14 @@ impl ProjectResolver {
             }
         };
         check()?;
-        let found = found.canonicalize().map_err(Error::Unreadable)?;
+        let found = mounts.canonicalize(found)?;
+        let forbidden = Forbidden::load(&self.home, mounts).map_err(Error::Unreadable)?;
         let metadata = fs::metadata(&found).map_err(Error::Unreadable)?;
         if !metadata.is_dir() {
             return Err(Error::NotAFolder);
         }
-        let forbidden = Forbidden::load(&self.home).map_err(Error::Unreadable)?;
         let identity = Identity::from(&metadata);
-        if forbidden
-            .holds(&found, identity)
-            .map_err(Error::Unreadable)?
-        {
+        if forbidden.holds(&found, identity) {
             return Ok(None);
         }
         // As git does, the search stops where ownership changes.
@@ -201,10 +224,7 @@ impl ProjectResolver {
                 Marker::Foreign => return Ok(None),
                 Marker::Owned => {
                     let identity = Identity::from(&metadata);
-                    if forbidden
-                        .holds(folder, identity)
-                        .map_err(Error::Unreadable)?
-                    {
+                    if forbidden.holds(folder, identity) {
                         return Ok(None);
                     }
                     let root = ProjectRoot {
@@ -258,7 +278,15 @@ fn allowed_children(
             continue;
         };
         let name = entry.file_name();
-        if !name.as_bytes().starts_with(b".") && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        if name.as_bytes().starts_with(b".") {
+            continue;
+        }
+        // Where the listing gives no entry type, finding it reads the
+        // entry, and for a mount point that reaches its volume.
+        if forbidden.holds_path(&found.join(&name)) {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             names.push(name);
         }
     }
@@ -269,33 +297,39 @@ fn allowed_children(
         }
         let path = found.join(name);
         let identity = Identity::of(&path).ok()?;
-        match forbidden.holds(&path, identity) {
-            Ok(false) => Some(Ok(ProjectRoot { path, identity })),
-            _ => None,
-        }
+        (!forbidden.holds(&path, identity)).then_some(Ok(ProjectRoot { path, identity }))
     }))
 }
 
 /// The folders no project takes in: the home folder and volume roots.
 pub(crate) struct Forbidden {
     home: Identity,
+    mounts: Mounts,
 }
 
 impl Forbidden {
     /// A home it can't identify could be any folder, so this fails.
-    pub(crate) fn load(home: &Path) -> io::Result<Self> {
+    pub(crate) fn load(home: &Path, mounts: Mounts) -> io::Result<Self> {
         Ok(Self {
             home: Identity::of(home)?,
+            mounts,
         })
     }
 
+    /// Whether canonical `path` is forbidden by its place alone, as every
+    /// mount point is. It reads nothing, so it can run before an entry is
+    /// read.
+    pub(crate) fn holds_path(&self, path: &Path) -> bool {
+        self.mounts.is_mount_point(path)
+    }
+
     /// `path` is canonical, and `dev` and `ino` identify the folder there.
-    pub(crate) fn contains(&self, path: &Path, dev: u64, ino: u64) -> io::Result<bool> {
+    pub(crate) fn contains(&self, path: &Path, dev: u64, ino: u64) -> bool {
         self.holds(path, Identity { dev, ino })
     }
 
-    pub(crate) fn holds(&self, path: &Path, identity: Identity) -> io::Result<bool> {
-        Ok(identity == self.home || is_volume_root(path)?)
+    pub(crate) fn holds(&self, path: &Path, identity: Identity) -> bool {
+        identity == self.home || self.holds_path(path)
     }
 }
 
@@ -531,6 +565,37 @@ mod tests {
             resolver.resolve(&root, Deadline::never(), &CancelToken::never()),
             Err(Error::Unreadable(_))
         ));
+    }
+
+    #[test]
+    fn a_folder_on_a_network_volume_is_refused_unread() {
+        let temp = tempfile::tempdir().unwrap();
+        let share = canonical(temp.path()).join("share");
+        repo(&share.join("repo"));
+        let resolver = ProjectResolver::new(home_folder(temp.path()));
+
+        let resolved = resolver.resolve_with(
+            &share.join("repo"),
+            Mounts::from_network([share.clone()]),
+            Deadline::never(),
+            &CancelToken::never(),
+        );
+
+        assert!(matches!(resolved, Err(Error::Network)), "{resolved:?}");
+    }
+
+    #[test]
+    fn a_root_now_behind_a_network_volume_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let share = canonical(temp.path()).join("share");
+        repo(&share.join("repo"));
+        let root = resolve(&home_folder(temp.path()), &share.join("repo"))
+            .unwrap()
+            .root()
+            .clone();
+
+        assert!(!root.is_gone(&Mounts::load().unwrap()).unwrap());
+        assert!(root.is_gone(&Mounts::from_network([share])).unwrap());
     }
 
     #[test]

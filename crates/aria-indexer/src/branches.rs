@@ -10,6 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use aria_kit::cancel::CancelToken;
+use aria_platform::volume::Mounts;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 
 /// The most path names kept, the first in name order.
@@ -32,9 +33,15 @@ pub(crate) enum Error {
 }
 
 /// `origin/main` and `team/fix/typo` → `fix`, `origin`, `team`, sorted.
-/// Empty when the folder `root` holds open isn't a readable repository.
-pub(crate) fn path_names(root: &File, cancel: &CancelToken) -> Result<Vec<String>, Error> {
-    let Some(git) = common_git_dir(root) else {
+/// Empty when the folder `root` holds open, at `path`, isn't a readable
+/// repository.
+pub(crate) fn path_names(
+    root: &File,
+    path: &Path,
+    mounts: &Mounts,
+    cancel: &CancelToken,
+) -> Result<Vec<String>, Error> {
+    let Some(git) = common_git_dir(root, path, mounts) else {
         return Ok(Vec::new());
     };
     let mut names = BTreeSet::new();
@@ -52,15 +59,24 @@ pub(crate) fn path_names(root: &File, cancel: &CancelToken) -> Result<Vec<String
 
 /// The git folder holding `root`'s refs. A linked worktree's `.git` file
 /// and `commondir` lead there, as git follows them, from `root` and the
-/// worktree's own folder. The last step of each path never follows a symlink.
-fn common_git_dir(root: &File) -> Option<File> {
+/// worktree's own folder. The last step of each path never follows a symlink,
+/// and a path that reaches a network volume is not followed.
+fn common_git_dir(root: &File, path: &Path, mounts: &Mounts) -> Option<File> {
     if let Some(folder) = open_child_dir(root, ".git") {
         return Some(folder);
     }
     let pointer = String::from_utf8(read_child_file(root, ".git", MAX_POINTER_BYTES)?).ok()?;
-    let own = open_child_dir(root, Path::new(pointer.strip_prefix("gitdir:")?.trim()))?;
+    let own_pointer = Path::new(pointer.strip_prefix("gitdir:")?.trim());
+    let own_path = path.join(own_pointer);
+    mounts.canonicalize(&own_path).ok()?;
+    let own = open_child_dir(root, own_pointer)?;
     match read_child_file(&own, "commondir", MAX_POINTER_BYTES) {
-        Some(common) => open_child_dir(&own, Path::new(String::from_utf8(common).ok()?.trim())),
+        Some(common) => {
+            let common = String::from_utf8(common).ok()?;
+            let common = Path::new(common.trim());
+            mounts.canonicalize(&own_path.join(common)).ok()?;
+            open_child_dir(&own, common)
+        }
         None => Some(own),
     }
 }
@@ -214,7 +230,13 @@ mod tests {
     }
 
     fn names(root: &Path) -> Vec<String> {
-        path_names(&File::open(root).unwrap(), &CancelToken::never()).unwrap()
+        path_names(
+            &File::open(root).unwrap(),
+            root,
+            &Mounts::load().unwrap(),
+            &CancelToken::never(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -252,6 +274,44 @@ mod tests {
             &format!("gitdir: {}\n", common.join("worktrees/tree").display()),
         );
         assert_eq!(names(&tree), ["fix"]);
+    }
+
+    #[test]
+    fn a_pointer_into_a_network_volume_is_not_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let share = temp.path().canonicalize().unwrap().join("share");
+        let common = share.join("repo/.git");
+        write(&common.join("refs/heads/fix/typo"), "0\n");
+        write(&common.join("worktrees/tree/commondir"), "../..\n");
+        let tree = temp.path().join("tree");
+        write(
+            &tree.join(".git"),
+            &format!("gitdir: {}\n", common.join("worktrees/tree").display()),
+        );
+        let own = temp.path().join("local/.git/worktrees/other");
+        write(&own.join("commondir"), &format!("{}\n", common.display()));
+        let other = temp.path().join("other");
+        write(&other.join(".git"), &format!("gitdir: {}\n", own.display()));
+        let direct = temp.path().join("direct");
+        write(
+            &direct.join(".git"),
+            &format!("gitdir: {}\n", common.display()),
+        );
+        let read = |root: &Path, mounts: &Mounts| {
+            path_names(
+                &File::open(root).unwrap(),
+                root,
+                mounts,
+                &CancelToken::never(),
+            )
+            .unwrap()
+        };
+
+        for root in [&tree, &other, &direct] {
+            assert_eq!(read(root, &Mounts::load().unwrap()), ["fix"], "{root:?}");
+            let refused = read(root, &Mounts::from_network([share.clone()]));
+            assert!(refused.is_empty(), "{root:?}");
+        }
     }
 
     #[test]
@@ -356,7 +416,12 @@ mod tests {
         let cancel = CancelToken::new();
         cancel.cancel();
         assert!(matches!(
-            path_names(&File::open(temp.path()).unwrap(), &cancel),
+            path_names(
+                &File::open(temp.path()).unwrap(),
+                temp.path(),
+                &Mounts::load().unwrap(),
+                &cancel
+            ),
             Err(Error::Cancelled)
         ));
     }
