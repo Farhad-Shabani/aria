@@ -1,14 +1,13 @@
-//! What a session's followers see, and what its file holds.
+//! One transcript of a session, which followers and the file share.
 //!
-//! Followers see each segment at once, under the speaker tracker's guess. It
-//! sets under the voice track's answer once the track names its voice. After
-//! that, only the open line's end can change: text that moves under a reader
-//! loses them their place.
+//! Each segment shows at once as tentative text, then sets under the voice
+//! track's answer. A line goes to the file as it sets, and neither changes
+//! after that: text that moves under a reader loses them their place. Only
+//! the open line's end can still grow.
 //!
-//! The file takes each segment once the track has walked past it. A file Aria
-//! owns is written again when the track changes an answer.
+//! A follower that prints segments as they arrive can't take a line back, so
+//! it gets the speaker tracker's guess with each one.
 
-use std::collections::VecDeque;
 use std::io;
 use std::ops::Range;
 use std::sync::Arc;
@@ -24,9 +23,9 @@ use super::track::Answer;
 use crate::dictation::Utterance;
 use crate::speaker::{Label, Merged};
 
-/// How much later audio a segment waits through for the track to name its
-/// voice. The track names a voice it keeps hearing within this. Every label on
-/// screen can be this late, so the hold is no longer.
+/// How much later audio a segment waits through for the track to name a voice
+/// it has not named yet. A voice that keeps speaking is named within it. The
+/// text of one heard too briefly ever to be named takes a neighbour's voice.
 const NAMING_HOLD: Duration = Duration::from_secs(12);
 
 pub(super) struct Live<'a> {
@@ -35,11 +34,9 @@ pub(super) struct Live<'a> {
     segments: Vec<Segment>,
     speakers: Speakers,
     view: View,
-    /// Every segment as it arrived, under the label it was first shown
-    /// with. A follower that can't revise lines breaks them here.
+    /// Every segment as it arrived, under the guess it was shown with. A
+    /// follower that prints segments as they arrive breaks lines here.
     heard: Paragraphs,
-    /// Prototype: per answered segment, whether it waits for a voice not yet named.
-    awaits: Vec<bool>,
 }
 
 /// Who names each segment's speaker.
@@ -47,7 +44,7 @@ pub(super) struct Live<'a> {
 pub(super) enum Naming {
     /// The speaker tracker, as each segment arrives.
     AsHeard,
-    /// The voice track, once it walks past the segment.
+    /// The voice track, once it answers for the segment.
     ByTrack,
 }
 
@@ -73,7 +70,6 @@ impl<'a> Live<'a> {
             speakers: Speakers::default(),
             view: View::default(),
             heard: Paragraphs::default(),
-            awaits: Vec::new(),
         }
     }
 
@@ -89,15 +85,11 @@ impl<'a> Live<'a> {
             .arrive(utterance, sentence_ended_before, embedding);
         self.segments.push(segment);
         self.speakers.push(heard);
+        let index = self.segments.len() - 1;
         if self.naming == Naming::AsHeard {
-            let index = self.segments.len() - 1;
             let label = self.speakers.reader().label(index);
-            let (join, label) = self.view.add(&self.segments[index], label.as_ref());
-            self.file.push(&self.segments[index], label.as_ref())?;
-            #[cfg(test)]
-            super::probe::note(super::probe::Probe::Shown { index, end: self.segments[index].span.as_ref().map(|s| s.end), label: super::probe::label(label.as_ref()) });
-            #[cfg(test)]
-            super::probe::note(super::probe::Probe::Set { index, label: super::probe::label(label.as_ref()) });
+            let (join, label) = self.set(index, label.as_ref())?;
+            self.view.sent();
             return Ok(Shown {
                 join,
                 line: line_number(self.view.paragraphs.all().count() - 1),
@@ -106,14 +98,10 @@ impl<'a> Live<'a> {
             });
         }
         let guess = self.guess();
-        self.view.guessed.push_back(guess.clone());
         let waiting = self.view.waiting(&self.segments);
         let lines = self.view.paragraphs.all().count() + waiting.all().count();
-        let segment = &self.segments[self.segments.len() - 1];
-        #[cfg(test)]
-        super::probe::note(super::probe::Probe::Shown { index: self.segments.len() - 1, end: segment.span.as_ref().map(|s| s.end), label: super::probe::label(guess.as_ref()) });
         Ok(Shown {
-            join: self.heard.add(segment, guess.as_ref()),
+            join: self.heard.add(&self.segments[index], guess.as_ref()),
             line: line_number(lines - 1),
             label: guess,
             tentative_speaker: true,
@@ -121,9 +109,7 @@ impl<'a> Live<'a> {
     }
 
     /// The newest segment's guess: the tracker's label, in the numbers
-    /// followers see. A voice no set line shows takes the next number. The
-    /// guess stays as first shown, so a waiting line changes once, when it
-    /// sets.
+    /// followers see. A voice no set line shows takes the next number.
     fn guess(&self) -> Option<Label> {
         let reader = self.speakers.reader();
         let mut numbers = self.view.numbers.clone();
@@ -134,51 +120,40 @@ impl<'a> Live<'a> {
         guess
     }
 
-    /// Takes the track's answer after a chunk. Files the segments it
-    /// settles, and returns the lines that set.
+    /// Takes the track's answer after a chunk, and returns the lines that set.
     pub(super) fn name(&mut self, answer: Answer) -> io::Result<Option<Revised>> {
         let Answer {
             mut from,
-            mut labels,
+            mut attributions,
             numbers_issued,
-            awaited,
             ..
         } = answer;
-        let mut awaited = awaited;
-        // An answer lost to a failed write leaves a gap these labels would
+        // An answer lost to a failed write leaves a gap these answers would
         // land past. The track's next full answer, or its last, fills it.
-        if from > self.speakers.named() {
-            from = self.speakers.named();
-            labels.clear();
-            awaited.clear();
+        if from > self.speakers.answered() {
+            from = self.speakers.answered();
+            attributions.clear();
         }
-        self.awaits.truncate(from);
-        awaited.resize(labels.len(), false);
-        self.awaits.extend(awaited);
         let segments = &self.segments;
-        self.speakers.name(from, labels, numbers_issued, |index| {
-            opens_utterance(segments, index)
-        });
+        self.speakers
+            .name(from, attributions, numbers_issued, |index| {
+                opens_utterance(segments, index)
+            });
         self.set_through(self.settable(), Naming::ByTrack)
     }
 
-    /// How many segments, from the first, may set. A walked-past segment sets
-    /// once the track itself names its voice, or [`NAMING_HOLD`] later. A new
-    /// voice goes unnamed at first, and setting it then would show a
-    /// neighbour's name.
+    /// How many segments, from the first, may set: in order, each answered
+    /// one the track may not name later, or [`NAMING_HOLD`] after it was
+    /// heard. Setting a new voice's text before the track names it would show
+    /// a neighbour's voice.
     fn settable(&self) -> usize {
         let Some(newest) = self.segments.last() else {
             return self.view.set;
         };
-        let walked = &self.segments[..self.speakers.named().min(self.segments.len())];
-        let waiting = walked.iter().enumerate().skip(self.view.set);
+        let answered = &self.segments[..self.speakers.answered()];
+        let waiting = answered.iter().enumerate().skip(self.view.set);
         let set = waiting.take_while(|(index, segment)| {
-            let ready = if super::knob("ARIA_P_AWAIT", 1.0) > 0.0 {
-                !self.awaits.get(*index).copied().unwrap_or(true)
-            } else {
-                self.speakers.names(*index)
-            };
-            ready || segment.at + super::knob("ARIA_P_HOLD", NAMING_HOLD.as_secs_f64()) as u64 <= newest.at
+            !self.speakers.is_pending(*index) || segment.at + NAMING_HOLD.as_secs() <= newest.at
         });
         self.view.set + set.count()
     }
@@ -197,7 +172,7 @@ impl<'a> Live<'a> {
     /// Where the track has not answered yet: the first segment, and the
     /// spans from there on.
     pub(super) fn unanswered(&self) -> (usize, Vec<Option<Range<u64>>>) {
-        let from = self.speakers.named();
+        let from = self.speakers.answered();
         let spans = self.segments[from..]
             .iter()
             .map(|segment| segment.span.clone())
@@ -206,7 +181,7 @@ impl<'a> Live<'a> {
     }
 
     /// The track stopped answering while the session goes on. Every segment
-    /// waiting, and every one after, settles as heard.
+    /// waiting, and every one after, sets as heard.
     pub(super) fn stop_waiting(&mut self) -> io::Result<Option<Revised>> {
         self.naming = Naming::AsHeard;
         self.set_through(self.segments.len(), Naming::AsHeard)
@@ -219,13 +194,9 @@ impl<'a> Live<'a> {
     }
 
     /// Sets the waiting segments before `through`, under the track's answer or
-    /// as heard. Returns the last set line, if still open, and every line after
-    /// it.
+    /// as heard. Returns every line followers have not seen set.
     fn set_through(&mut self, through: usize, naming: Naming) -> io::Result<Option<Revised>> {
         let waiting = self.view.set..through;
-        if waiting.is_empty() {
-            return Ok(None);
-        }
         let labels: Vec<Option<Label>> = match naming {
             Naming::ByTrack => waiting.map(|index| self.speakers.answer(index)).collect(),
             Naming::AsHeard => {
@@ -233,20 +204,22 @@ impl<'a> Live<'a> {
                 waiting.map(|index| reader.label(index)).collect()
             }
         };
-        let from = self.view.paragraphs.closed().len();
         for label in labels {
-            #[cfg(test)]
-            let index = self.view.set;
-            let segment = &self.segments[self.view.set];
-            let (_, _shown) = self.view.add(segment, label.as_ref());
-            self.file.push(segment, _shown.as_ref())?;
-            #[cfg(test)]
-            super::probe::note(super::probe::Probe::Set { index, label: super::probe::label(_shown.as_ref()) });
+            self.set(self.view.set, label.as_ref())?;
         }
-        Ok(Some(Revised {
-            from: line_number(from),
-            lines: self.view.lines_from(from, &self.segments),
-        }))
+        Ok(self.view.revised(&self.segments))
+    }
+
+    /// Sets the next segment in the view and the file alike.
+    fn set(
+        &mut self,
+        index: usize,
+        label: Option<&Label>,
+    ) -> io::Result<(ParagraphJoin, Option<Label>)> {
+        let segment = &self.segments[index];
+        let (join, label) = self.view.add(segment, label);
+        self.file.push(segment, label.as_ref())?;
+        Ok((join, label))
     }
 }
 
@@ -256,25 +229,47 @@ struct View {
     /// The lines that have set. Only the open one can still change: it
     /// grows, and may lose the mark that closed it.
     paragraphs: Paragraphs,
-    /// The numbers set lines show voices under. They stay with their
-    /// voices, whatever the file renumbers.
+    /// The numbers set lines show voices under. A number stays with its voice.
     numbers: Numbers,
     /// How many segments have set, from the first.
     set: usize,
-    /// The guess each waiting segment was first shown under.
-    guessed: VecDeque<Option<Label>>,
+    /// The first line followers may not hold as set. A failed write ends a
+    /// call before its lines reach them, so the next call sends them too.
+    sent: usize,
+    /// Whether a line set since `sent`.
+    unsent: bool,
 }
 
 impl View {
     fn add(&mut self, segment: &Segment, label: Option<&Label>) -> (ParagraphJoin, Option<Label>) {
         let label = label.map(|label| self.numbers.keep(label));
         self.set += 1;
-        self.guessed.pop_front();
+        self.unsent = true;
         (self.paragraphs.add(segment, label.as_ref()), label)
     }
 
-    /// The waiting segments as lines of their own, each under the guess it
-    /// was first shown with.
+    /// Marks every set line as sent to followers.
+    fn sent(&mut self) {
+        self.sent = self.paragraphs.closed().len();
+        self.unsent = false;
+    }
+
+    /// The lines followers have not seen set, and the waiting text after
+    /// them, once any line has set since the last time.
+    fn revised(&mut self, segments: &[Segment]) -> Option<Revised> {
+        if !self.unsent {
+            return None;
+        }
+        let from = self.sent;
+        let lines = self.lines_from(from, segments);
+        self.sent();
+        Some(Revised {
+            from: line_number(from),
+            lines,
+        })
+    }
+
+    /// The waiting segments as lines of their own, cut by pause and size only.
     fn waiting(&self, segments: &[Segment]) -> Paragraphs {
         let mut waiting = Paragraphs::default();
         for segment in &segments[self.set..] {
@@ -330,7 +325,7 @@ mod tests {
     use aria_kit::audio::CANONICAL_SAMPLE_RATE;
 
     use super::*;
-    use crate::speaker::Revision;
+    use crate::speaker::{Attribution, Revision};
 
     fn push(live: &mut Live<'_>, at: u64, text: &str, speaker: u32) -> Shown {
         let rate = u64::from(CANONICAL_SAMPLE_RATE);
@@ -349,13 +344,21 @@ mod tests {
         .unwrap()
     }
 
+    fn named(number: u32) -> Attribution {
+        Attribution::Named(Label::Anonymous(number))
+    }
+
     fn answer(from: usize, labels: &[u32]) -> Answer {
         Answer {
             from,
-            labels: labels
-                .iter()
-                .map(|&number| Some(Label::Anonymous(number)))
-                .collect(),
+            attributions: labels.iter().map(|&number| named(number)).collect(),
+            ..Answer::default()
+        }
+    }
+
+    fn attributed(attributions: Vec<Attribution>) -> Answer {
+        Answer {
+            attributions,
             ..Answer::default()
         }
     }
@@ -401,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_the_track_has_not_reached_waits_off_disk_under_a_guess() {
+    fn a_segment_the_track_has_not_reached_waits_off_disk_with_no_speaker() {
         let directory = tempfile::tempdir().unwrap();
         let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
         let mut live = Live::new(&mut file, Naming::ByTrack);
@@ -409,7 +412,8 @@ mod tests {
         let waiting = push(&mut live, 5, "Hi back.", 2);
         assert_eq!(
             (waiting.line, waiting.label),
-            (1, Some(Label::Anonymous(2)))
+            (1, Some(Label::Anonymous(2))),
+            "a follower printing as it hears gets the guess"
         );
 
         let revised = live
@@ -422,9 +426,8 @@ mod tests {
             texts(&revised),
             [
                 (Some("Speaker 1"), "Hello.", false),
-                (Some("Speaker 2"), "Hi back.", true),
-            ],
-            "the tracker's other voice waits as a voice of its own"
+                (None, "Hi back.", true),
+            ]
         );
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -433,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn a_revision_writes_the_file_again_and_leaves_the_lines_that_set() {
+    fn a_revision_leaves_what_set_in_the_lines_and_the_file() {
         let directory = tempfile::tempdir().unwrap();
         let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
         let mut live = Live::new(&mut file, Naming::ByTrack);
@@ -455,6 +458,7 @@ mod tests {
             })
             .unwrap()
             .expect("the last line set");
+        live.finish().unwrap();
 
         assert_eq!(revised.from, 1, "the line that was still open");
         assert_eq!(
@@ -467,7 +471,36 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "[00:00:00] Speaker 1: One.\n\n[00:00:05] Speaker 1: Two.\n"
+            "[00:00:00] Speaker 1: One.\n\n[00:00:05] Speaker 2: Two.\n\n\
+             [00:00:10] Speaker 1: Three.\n",
+            "the file holds what followers saw"
+        );
+    }
+
+    #[test]
+    fn no_answer_writes_the_file_again() {
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let mut live = Live::new(&mut file, Naming::ByTrack);
+        push(&mut live, 0, "One.", 1);
+        push(&mut live, 5, "Two.", 2);
+        live.name(answer(0, &[1, 2])).unwrap();
+        let written = fs::metadata(&path).unwrap().ino();
+
+        let mut revision = Revision::default();
+        revision.named.push(Label::Anonymous(2));
+        live.name(Answer {
+            revision,
+            ..answer(0, &[2, 2])
+        })
+        .unwrap();
+
+        assert_eq!(
+            fs::metadata(&path).unwrap().ino(),
+            written,
+            "a rewrite replaces the file"
         );
     }
 
@@ -523,79 +556,33 @@ mod tests {
     }
 
     #[test]
-    fn a_rewritten_file_numbers_its_voices_from_the_first_again() {
+    fn a_voice_keeps_its_number_when_the_track_hears_it_earlier_too() {
         let directory = tempfile::tempdir().unwrap();
         let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "One.", 1);
         push(&mut live, 5, "Two.", 2);
+        push(&mut live, 10, "Three.", 2);
         live.name(answer(0, &[3, 4])).unwrap();
 
-        // The track's voice 3 turned out to be its voice 5.
-        let mut revision = Revision::default();
-        revision.named.push(Label::Anonymous(5));
-        live.name(Answer {
-            revision,
-            ..answer(0, &[5, 4])
-        })
-        .unwrap();
+        // The track now hears its voice 4 in "One." too.
+        let revised = live
+            .name(answer(0, &[4, 4, 4]))
+            .unwrap()
+            .expect("the last line set");
         live.finish().unwrap();
 
         assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "[00:00:00] Speaker 1: One.\n\n[00:00:05] Speaker 2: Two.\n"
+            texts(&revised),
+            [
+                (Some("Speaker 2"), "Two.", false),
+                (Some("Speaker 2"), "Three.", false),
+            ]
         );
-    }
-
-    #[test]
-    fn an_answer_that_moves_a_filed_label_writes_the_file_again() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
-        let mut live = Live::new(&mut file, Naming::ByTrack);
-        push(&mut live, 0, "Zero.", 1);
-        push(&mut live, 10, "One.", 1);
-        push(&mut live, 11, "Two.", 1);
-        // The track cannot name "One." yet, so it takes the voice before it.
-        live.name(Answer {
-            labels: Vec::from([Some(Label::Anonymous(1)), None]),
-            ..Answer::default()
-        })
-        .unwrap();
-
-        // "Two." follows it closely, so its voice is the one "One." opened.
-        live.name(answer(2, &[2])).unwrap();
-        live.finish().unwrap();
-
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "[00:00:00] Speaker 1: Zero.\n\n[00:00:10] Speaker 2: One. Two.\n"
-        );
-    }
-
-    #[test]
-    fn a_revision_that_moves_no_filed_label_leaves_the_file_alone() {
-        use std::os::unix::fs::MetadataExt;
-
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
-        let mut live = Live::new(&mut file, Naming::ByTrack);
-        push(&mut live, 0, "One.", 1);
-        push(&mut live, 5, "Two.", 2);
-        live.name(answer(0, &[1, 2])).unwrap();
-        let written = fs::metadata(&path).unwrap().ino();
-
-        let mut revision = Revision::default();
-        revision.named.push(Label::Anonymous(9));
-        live.name(Answer {
-            revision,
-            ..answer(0, &[1, 2])
-        })
-        .unwrap();
-
-        assert_eq!(
-            fs::metadata(&path).unwrap().ino(),
-            written,
-            "a rewrite replaces the file"
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .ends_with("Speaker 2: Three.\n")
         );
     }
 
@@ -628,35 +615,6 @@ mod tests {
     }
 
     #[test]
-    fn a_voice_only_in_lines_a_callers_file_keeps_takes_no_number() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("meeting.txt");
-        let (mut file, _) = TranscriptFile::append_to(path.clone()).unwrap();
-        let mut live = Live::new(&mut file, Naming::ByTrack);
-        push(&mut live, 0, "One.", 1);
-        push(&mut live, 5, "Two.", 1);
-        push(&mut live, 10, "Three.", 2);
-        live.name(answer(0, &[1, 1])).unwrap();
-
-        // The track now hears a voice 2 in "Two.", which the file keeps as
-        // it was given.
-        let mut revision = Revision::default();
-        revision.named.push(Label::Anonymous(2));
-        live.name(Answer {
-            revision,
-            ..answer(0, &[1, 2, 3])
-        })
-        .unwrap();
-        live.finish().unwrap();
-
-        assert!(
-            fs::read_to_string(&path)
-                .unwrap()
-                .ends_with("Speaker 2: Three.\n")
-        );
-    }
-
-    #[test]
     fn an_answer_past_a_lost_one_names_nothing_until_the_track_answers_again() {
         let directory = tempfile::tempdir().unwrap();
         let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
@@ -669,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn without_a_track_a_segment_settles_as_heard() {
+    fn without_a_track_a_segment_sets_as_heard() {
         let directory = tempfile::tempdir().unwrap();
         let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
         let mut live = Live::new(&mut file, Naming::AsHeard);
@@ -687,39 +645,44 @@ mod tests {
     }
 
     #[test]
-    fn an_untimed_segment_is_filed_at_once_when_nothing_waits_before_it() {
+    fn an_untimed_segment_sets_under_the_voice_beside_it() {
         let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
         let mut live = Live::new(&mut file, Naming::ByTrack);
+        push(&mut live, 0, "Timed.", 1);
         let heard = Label::Anonymous(1);
-        let untimed = |text| Utterance {
-            text,
-            speaker: Some(&heard),
-            at: 0,
-            span: None,
-            spacing: Default::default(),
-        };
+        live.push(
+            Utterance {
+                text: "Untimed.",
+                speaker: Some(&heard),
+                at: 0,
+                span: None,
+                spacing: Default::default(),
+            },
+            None,
+            None,
+        )
+        .unwrap();
 
-        let shown = live
-            .push(untimed("Nothing timed this."), None, None)
-            .unwrap();
-        live.file.flush_paragraph().unwrap();
+        let revised = live
+            .name(attributed(Vec::from([named(4), Attribution::Unnamed])))
+            .unwrap()
+            .expect("both set");
 
-        assert!(shown.tentative_speaker, "followers wait on the track");
         assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "[00:00:00] Speaker 1: Nothing timed this.\n"
+            texts(&revised),
+            [(Some("Speaker 1"), "Timed. Untimed.", false)]
         );
     }
 
     #[test]
-    fn a_track_that_stops_answering_leaves_every_segment_to_settle_as_heard() {
+    fn a_track_that_stops_answering_leaves_every_segment_to_set_as_heard() {
         let directory = tempfile::tempdir().unwrap();
         let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "Waiting.", 1);
 
-        let revised = live.stop_waiting().unwrap().expect("the line settled");
+        let revised = live.stop_waiting().unwrap().expect("the line set");
         let after = push(&mut live, 5, "Later.", 2);
         assert!(
             live.stop_waiting().unwrap().is_none(),
@@ -735,39 +698,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_voice_keeps_the_number_followers_saw_when_the_file_counts_again() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
-        let mut live = Live::new(&mut file, Naming::ByTrack);
-        push(&mut live, 0, "One.", 1);
-        push(&mut live, 5, "Two.", 2);
-        push(&mut live, 10, "Three.", 2);
-        live.name(answer(0, &[3, 4])).unwrap();
-
-        // The track now hears its voice 4 in "One." too, so the file's
-        // first voice is the one followers know as Speaker 2.
-        let revised = live
-            .name(answer(0, &[4, 4, 4]))
-            .unwrap()
-            .expect("the last line set");
-        live.finish().unwrap();
-
-        assert_eq!(
-            texts(&revised),
-            [
-                (Some("Speaker 2"), "Two.", false),
-                (Some("Speaker 2"), "Three.", false),
-            ]
-        );
-        assert!(
-            fs::read_to_string(&path)
-                .unwrap()
-                .ends_with("Speaker 1: Three.\n")
-        );
-    }
-
-    /// Holds lines the way a follower does, from the events alone.
+    /// Holds lines the way the palette does, from the events alone: by line
+    /// number, with no speaker on a tentative line.
     #[derive(Default)]
     struct ScriptedFollower {
         lines: Vec<(Option<String>, String, bool)>,
@@ -775,18 +707,20 @@ mod tests {
 
     impl ScriptedFollower {
         fn hear(&mut self, text: &str, shown: &Shown) {
-            let label = shown.label.as_ref().map(ToString::to_string);
-            match shown.join {
-                ParagraphJoin::Starts => {
-                    self.lines
-                        .push((label, text.to_owned(), shown.tentative_speaker));
-                }
-                ParagraphJoin::Continues | ParagraphJoin::TakesBackClosingMark => {
-                    let line = &mut self.lines[shown.line as usize];
-                    line.1 = format!("{} {text}", line.1);
-                }
+            let label = shown
+                .label
+                .as_ref()
+                .filter(|_| !shown.tentative_speaker)
+                .map(ToString::to_string);
+            let line = shown.line as usize;
+            if line == self.lines.len() {
+                self.lines
+                    .push((label, text.to_owned(), shown.tentative_speaker));
+            } else {
+                assert_eq!(line + 1, self.lines.len(), "only the last line grows");
+                let held = &mut self.lines[line];
+                held.1 = format!("{} {text}", held.1);
             }
-            assert_eq!(shown.line as usize, self.lines.len() - 1);
         }
 
         /// Fails if the revision starts before the last set line.
@@ -846,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_that_sets_nothing_changes_no_line_a_follower_holds() {
+    fn a_follower_holds_the_lines_live_would_send_it() {
         let directory = tempfile::tempdir().unwrap();
         let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
         let mut live = Live::new(&mut file, Naming::ByTrack);
@@ -854,13 +788,10 @@ mod tests {
         follower.hear("One.", &push(&mut live, 0, "One.", 1));
         follower.hear("Two.", &push(&mut live, 5, "Two.", 2));
 
-        // The track names only "Two.", so the tracker's two voices now
-        // read as one. "One." still waits for its own.
+        // The track names "Two." but not yet the voice of "One.", so nothing
+        // sets.
         let revised = live
-            .name(Answer {
-                labels: Vec::from([None, Some(Label::Anonymous(4))]),
-                ..Answer::default()
-            })
+            .name(attributed(Vec::from([Attribution::Pending, named(4)])))
             .unwrap();
         assert!(revised.is_none());
         follower.hear("Three.", &push(&mut live, 6, "Three.", 2));
@@ -874,15 +805,11 @@ mod tests {
             .iter()
             .map(|line| (line.0.as_deref(), line.1.as_str(), line.2))
             .collect();
-        assert_eq!(
-            held,
-            texts(&shown),
-            "each waiting line keeps its first guess"
-        );
+        assert_eq!(held, texts(&shown));
     }
 
     #[test]
-    fn text_the_track_walked_past_waits_while_it_names_nobody() {
+    fn text_waits_while_the_track_may_still_name_it() {
         let directory = tempfile::tempdir().unwrap();
         let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
         let mut live = Live::new(&mut file, Naming::ByTrack);
@@ -891,7 +818,7 @@ mod tests {
 
         let revised = live
             .name(Answer {
-                labels: Vec::from([None, None]),
+                attributions: Vec::from([Attribution::Pending, Attribution::Pending]),
                 numbers_issued: 2,
                 ..Answer::default()
             })
@@ -902,7 +829,23 @@ mod tests {
     }
 
     #[test]
-    fn text_the_track_leaves_unnamed_sets_once_the_hold_is_over() {
+    fn text_the_track_names_nobody_in_sets_under_the_voice_beside_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let mut live = Live::new(&mut file, Naming::ByTrack);
+        push(&mut live, 0, "Hello.", 1);
+        push(&mut live, 1, "Mm.", 1);
+
+        let revised = live
+            .name(attributed(Vec::from([named(1), Attribution::Unnamed])))
+            .unwrap()
+            .expect("nothing more is coming for it");
+
+        assert_eq!(texts(&revised), [(Some("Speaker 1"), "Hello. Mm.", false)]);
+    }
+
+    #[test]
+    fn text_still_pending_sets_once_the_hold_is_over() {
         let directory = tempfile::tempdir().unwrap();
         let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
         let mut live = Live::new(&mut file, Naming::ByTrack);
@@ -911,7 +854,7 @@ mod tests {
 
         let revised = live
             .name(Answer {
-                labels: Vec::from([None, None]),
+                attributions: Vec::from([Attribution::Pending, Attribution::Pending]),
                 numbers_issued: 1,
                 ..Answer::default()
             })
@@ -920,13 +863,13 @@ mod tests {
 
         assert_eq!(
             texts(&revised),
-            [(None, "Early.", false), (Some("Speaker 1"), "Late.", true)],
+            [(None, "Early.", false), (None, "Late.", true)],
             "it set with no speaker, never the tracker's"
         );
     }
 
     #[test]
-    fn a_segment_the_track_has_not_named_holds_back_the_ones_after_it() {
+    fn a_segment_the_track_may_still_name_holds_back_the_ones_after_it() {
         let directory = tempfile::tempdir().unwrap();
         let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
         let mut live = Live::new(&mut file, Naming::ByTrack);
@@ -935,10 +878,11 @@ mod tests {
         push(&mut live, 11, "Two.", 1);
 
         let first = live
-            .name(Answer {
-                labels: Vec::from([Some(Label::Anonymous(1)), None, Some(Label::Anonymous(1))]),
-                ..Answer::default()
-            })
+            .name(attributed(Vec::from([
+                named(1),
+                Attribution::Pending,
+                named(1),
+            ])))
             .unwrap()
             .expect("the first line set");
         // The track has now heard enough of the new voice to name it.
@@ -951,7 +895,7 @@ mod tests {
             texts(&first),
             [
                 (Some("Speaker 1"), "Zero.", false),
-                (Some("Speaker 1"), "One. Two.", true),
+                (None, "One. Two.", true),
             ],
             "\"One.\" waits rather than set under a voice beside it"
         );

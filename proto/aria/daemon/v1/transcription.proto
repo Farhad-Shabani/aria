@@ -137,7 +137,9 @@ message SystemTranscriptionEvent {
   // The segment just transcribed; only for SEGMENT_TRANSCRIBED.
   string text = 2;
   // The speaker the segment is shown under; empty when unknown. While
-  // `tentative_speaker`, the speaker tracker's guess.
+  // `tentative_speaker`, the speaker tracker's guess, for a follower that
+  // prints segments as they arrive. A follower that holds `line` shows a
+  // tentative segment with no speaker, as LINES_REVISED does.
   string speaker_label = 3;
   // Meaningful only when stage is SYSTEM_TRANSCRIPTION_STAGE_FAILED.
   ErrorCode error_code = 4;
@@ -176,11 +178,11 @@ message SystemTranscriptionEvent {
 message TranscriptLine {
   // How far into the recording the line starts, in whole seconds.
   google.protobuf.Duration offset = 1;
-  // Empty when unknown.
+  // Empty when unknown, and on a tentative line.
   string speaker_label = 2;
   string text = 3;
-  // Its text waits for the voice track, under the speaker tracker's guess.
-  // A later LINES_REVISED sets it, once.
+  // Its text waits for the voice track to name its speaker. A later
+  // LINES_REVISED sets it, once.
   bool tentative_speaker = 4;
 }
 

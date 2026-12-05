@@ -7,7 +7,7 @@
 //! The track's numbers tell its voices apart and are never shown as they
 //! are. [`Numbers`] gives each voice the number a reader sees.
 
-use crate::speaker::{self, Label, Merged};
+use crate::speaker::{self, Attribution, Label, Merged};
 
 /// Each segment's speaker, by its place in the session.
 #[derive(Debug, Default)]
@@ -15,9 +15,9 @@ pub(super) struct Speakers {
     /// The speaker tracker's label for each segment.
     heard: Vec<Option<Label>>,
     /// The track's answer for each segment it reached, from the first.
-    named: Vec<Option<Label>>,
-    /// `named`, with each segment the track could not name given a
-    /// neighbour's voice.
+    answered: Vec<Attribution>,
+    /// The voices `answered` names, with each segment it names nobody for
+    /// given a neighbour's voice.
     settled: Vec<Option<Label>>,
     /// The highest "Speaker N" the track has issued, named or not.
     numbers_issued: u32,
@@ -29,32 +29,36 @@ impl Speakers {
     }
 
     /// How many segments, from the first, the track has answered for.
-    pub(super) fn named(&self) -> usize {
-        self.named.len()
+    pub(super) fn answered(&self) -> usize {
+        self.answered.len()
     }
 
     /// The track's answers for the segments from `from` on, replacing any
     /// it gave before. `opens_utterance(i)` says whether segment `i + 1`
-    /// follows segment `i` closely: a segment the track could not name then
-    /// takes the voice after it.
+    /// follows segment `i` closely: a segment the track names nobody for
+    /// then takes the voice after it.
     pub(super) fn name(
         &mut self,
         from: usize,
-        answers: Vec<Option<Label>>,
+        answers: Vec<Attribution>,
         numbers_issued: u32,
         opens_utterance: impl Fn(usize) -> bool,
     ) {
-        self.named.truncate(from);
-        self.named.extend(answers);
+        self.answered.truncate(from);
+        self.answered.extend(answers);
         self.numbers_issued = self.numbers_issued.max(numbers_issued);
-        self.settled = self.named.clone();
+        self.settled = self
+            .answered
+            .iter()
+            .map(|answer| answer.clone().into_label())
+            .collect();
         speaker::settle(&mut self.settled, opens_utterance);
     }
 
-    /// Whether the track named the segment's voice itself, not from a
-    /// neighbour.
-    pub(super) fn names(&self, index: usize) -> bool {
-        self.named.get(index).is_some_and(Option::is_some)
+    /// Whether the track may still name the segment's voice: its voice is not
+    /// named yet, or audio still to come may show who spoke.
+    pub(super) fn is_pending(&self, index: usize) -> bool {
+        self.answered.get(index) == Some(&Attribution::Pending)
     }
 
     /// The track's answer for a segment it reached, a neighbour's voice
@@ -78,8 +82,9 @@ impl Speakers {
     /// order the tracker numbers were first heard.
     fn translation(&self) -> Vec<(u32, Label)> {
         let mut tally: Vec<((u32, &Label), usize)> = Vec::new();
-        for (heard, named) in self.heard.iter().zip(&self.named) {
-            let (Some(Label::Anonymous(number)), Some(named)) = (heard, named) else {
+        for (heard, answer) in self.heard.iter().zip(&self.answered) {
+            let (Some(Label::Anonymous(number)), Attribution::Named(named)) = (heard, answer)
+            else {
                 continue;
             };
             match tally.iter_mut().find(|(pair, _)| *pair == (*number, named)) {
@@ -99,12 +104,13 @@ impl Speakers {
             }
         }
         let mut next = self
-            .named
+            .answered
             .iter()
-            .flatten()
-            .filter_map(|label| match label {
-                Label::Anonymous(number) => Some(*number),
-                Label::Enrolled(_) => None,
+            .filter_map(|answer| match answer {
+                Attribution::Named(Label::Anonymous(number)) => Some(*number),
+                Attribution::Named(Label::Enrolled(_))
+                | Attribution::Pending
+                | Attribution::Unnamed => None,
             })
             .fold(self.numbers_issued, u32::max);
         for heard in self.heard.iter().flatten() {
@@ -218,7 +224,10 @@ mod tests {
             0,
             named
                 .iter()
-                .map(|named| named.map(Label::Anonymous))
+                .map(|named| match named {
+                    Some(number) => Attribution::Named(Label::Anonymous(*number)),
+                    None => Attribution::Unnamed,
+                })
                 .collect(),
             0,
             |_| false,
@@ -274,7 +283,12 @@ mod tests {
         speakers.push(Some(Label::Anonymous(1)));
         speakers.push(Some(Label::Anonymous(2)));
         // The track opened voices 2 and 3, too rarely heard to name yet.
-        speakers.name(0, Vec::from([Some(Label::Anonymous(1))]), 3, |_| false);
+        speakers.name(
+            0,
+            Vec::from([Attribution::Named(Label::Anonymous(1))]),
+            3,
+            |_| false,
+        );
 
         assert_eq!(speakers.reader().label(1), Some(Label::Anonymous(4)));
     }

@@ -11,11 +11,12 @@ use aria_kit::audio::read_wav;
 use aria_kit::cancel::CancelToken;
 use aria_settings::event::EventEmitter;
 
-use super::probe::{PROBE, Probe};
 use super::sink::TranscriptFile;
 use super::tap::SystemAudioCapture;
 use super::*;
-use crate::config::{SpeakerConfig, SttConfig, SttDevice, SystemTranscriptionConfig, SystemTranscriptionEngine};
+use crate::config::{
+    SpeakerConfig, SttConfig, SttDevice, SystemTranscriptionConfig, SystemTranscriptionEngine,
+};
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 
 const BLOCK: usize = 1_600;
@@ -67,7 +68,6 @@ fn replay() {
         sink_log.lock().unwrap().push((Instant::now(), event));
     });
     let (sink, path) = TranscriptFile::create(&out).unwrap();
-    PROBE.lock().unwrap().clear();
     run_session(
         &config,
         &speaker,
@@ -87,15 +87,5 @@ fn replay() {
         writeln!(text, "{}\t{event:?}", ms(*at)).unwrap();
     }
     std::fs::write(out.join("events.txt"), text).unwrap();
-    let mut text = String::new();
-    for (at, probe) in PROBE.lock().unwrap().iter() {
-        let line = match probe {
-            Probe::Shown { index, end, label } => format!("shown\t{index}\t{}\t{}", end.map_or(-1, |end| end as i64), label.as_deref().unwrap_or("-")),
-            Probe::Set { index, label } => format!("set\t{index}\t\t{}", label.as_deref().unwrap_or("-")),
-            Probe::Rebuild { micros } => format!("rebuild\t{micros}"),
-        };
-        writeln!(text, "{}\t{line}", ms(*at)).unwrap();
-    }
-    std::fs::write(out.join("probe.tsv"), text).unwrap();
     std::fs::copy(&path, out.join("transcript.txt")).unwrap();
 }

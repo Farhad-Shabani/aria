@@ -17,8 +17,6 @@ struct SystemTranscript: Equatable {
         let offsetSeconds: UInt64
         var speakerLabel: String
         var text: String
-        /// The label is a guess until a revision sets the line.
-        var hasTentativeSpeaker = false
     }
 
     private(set) var lines: [Line] = []
@@ -113,7 +111,6 @@ struct SystemTranscript: Equatable {
                 lines[last].text.removeLast()
             }
             lines[last].text += " " + text
-            lines[last].hasTentativeSpeaker = lines[last].hasTentativeSpeaker || event.tentativeSpeaker
             return
         }
         append(
@@ -121,7 +118,7 @@ struct SystemTranscript: Equatable {
                 id: nextID, number: number, offsetSeconds: event.offsetSeconds,
                 // A tentative label is the tracker's guess, for followers that can't revise. Shown plain.
                 speakerLabel: event.tentativeSpeaker ? "" : event.speakerLabel,
-                text: text, hasTentativeSpeaker: event.tentativeSpeaker))
+                text: text))
     }
 
     private mutating func append(_ line: Line) {
@@ -148,7 +145,7 @@ struct SystemTranscript: Equatable {
             append(
                 Line(
                     id: id, number: number, offsetSeconds: UInt64(max(0, line.offset.seconds)),
-                    speakerLabel: line.speakerLabel, text: line.text, hasTentativeSpeaker: line.tentativeSpeaker))
+                    speakerLabel: line.speakerLabel, text: line.text))
             id += 1
         }
         nextID = id

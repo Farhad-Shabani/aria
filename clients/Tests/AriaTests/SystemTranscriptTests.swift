@@ -46,7 +46,7 @@ final class SystemTranscriptTests: XCTestCase {
         for text in ["I think so", "Do you?", "of course"] {
             transcript.apply(segment(text, line: 1, speakerLabel: "Speaker 2"), at: start)
         }
-        XCTAssertEqual(transcript.lines.map(\.hasTentativeSpeaker), [false, true])
+        XCTAssertEqual(transcript.lines.map(\.speakerLabel), ["Speaker 1", ""], "waiting text shows no speaker")
         let held = transcript.lines
 
         transcript.apply(
@@ -55,7 +55,6 @@ final class SystemTranscriptTests: XCTestCase {
 
         XCTAssertEqual(transcript.lines.map(\.text), ["Hello.", "I think so", "Do you?", "of course"])
         XCTAssertEqual(transcript.lines.map(\.speakerLabel), ["Speaker 1", "Speaker 2", "Speaker 3", "Speaker 2"])
-        XCTAssertEqual(transcript.lines.map(\.hasTentativeSpeaker), [false, false, false, false])
         XCTAssertEqual(transcript.lines.first, held.first, "the line before the revision stays as it set")
         XCTAssertEqual(Array(transcript.lineIDs.prefix(2)), held.map(\.id), "a replaced line keeps its id")
     }

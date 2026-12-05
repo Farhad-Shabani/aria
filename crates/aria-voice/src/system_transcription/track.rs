@@ -15,7 +15,7 @@ use aria_kit::audio::{canonical_duration, canonical_samples};
 use aria_kit::segmentation::Segmenter;
 use aria_kit::speaker::Embedder;
 
-use crate::speaker::{self, Label, PyannoteVoices, Revision, VoiceTrack};
+use crate::speaker::{self, Attribution, PyannoteVoices, Revision, VoiceTrack};
 use aria_kit::audio::RecordingReader;
 
 /// Maximum audio backlog retained between chunks. Excess audio is skipped
@@ -56,16 +56,15 @@ pub(crate) enum Walk {
 pub(crate) struct Answer {
     /// What the chunk changed about audio already heard.
     pub(crate) revision: Revision,
-    /// The first segment `labels` is for. After a revision, the first of the
-    /// session: the track may have changed any answer it gave.
+    /// The first segment `attributions` is for: the first whose answer could
+    /// still change. After a revision, the first of the session, since the
+    /// track may have changed any answer it gave.
     pub(crate) from: usize,
-    /// Who spoke each segment from `from` on, as far as the track has
-    /// walked. `None` where it cannot say.
-    pub(crate) labels: Vec<Option<Label>>,
+    /// Who spoke each segment from `from` on, as far as the track's answers
+    /// reach.
+    pub(crate) attributions: Vec<Attribution>,
     /// The highest "Speaker N" the track has issued, named or not.
     pub(crate) numbers_issued: u32,
-    /// Prototype: per label, whether its span waits for a voice not yet named.
-    pub(crate) awaited: Vec<bool>,
 }
 
 impl<'scope> VoiceThread<'scope> {
@@ -131,9 +130,8 @@ impl<'scope> VoiceThread<'scope> {
         Answer {
             revision: Revision::default(),
             from,
-            labels: speaker::attribute_spans(&*voices, &spans[..reached]),
+            attributions: speaker::attribute_spans(&*voices, &spans[..reached]),
             numbers_issued: voices.numbers_issued(),
-            awaited: vec![false; reached],
         }
     }
 }
@@ -178,7 +176,8 @@ fn walk<S: Segmenter, E: Embedder>(
     // readable; starting at zero would warn its way up to here.
     lock(track).skip_to(audio.held_from());
     let mut spans: Vec<Option<Range<u64>>> = Vec::new();
-    let mut named = 0;
+    // Segments whose answers no chunk still to come can change.
+    let mut settled = 0;
     let mut numbers_issued = 0;
     let mut draining: Option<Instant> = None;
     loop {
@@ -221,34 +220,23 @@ fn walk<S: Segmenter, E: Embedder>(
         // Answered here, with the chunk grouped and the track still held, so
         // no answer reads a chunk half heard.
         spans.extend(asked.try_iter());
-        let retained = voices.retained_from();
-        let read_through = (voices.retained_from() + chunk_samples)
-            .saturating_sub(super::knob("ARIA_P_LOOKAHEAD", 2.0).mul_add(16_000.0, 0.0) as u64 + super::track_hop())
-            .max(voices.retained_from().saturating_sub(super::track_hop()))
-            .min(audio.written());
-        let from = if revision.revised() { 0 } else { named };
-        let reached_to = from + reached(&spans[from..], read_through);
+        let from = if revision.revised() { 0 } else { settled };
+        let reached_to = from + reached(&spans[from..], voices.answers_to());
         let issued = voices.numbers_issued();
-        if revision.revised() || reached_to > named || issued != numbers_issued {
-            let labels = speaker::attribute_spans(&*voices, &spans[from..reached_to]);
-            let timed: Vec<Range<u64>> = spans[from..reached_to].iter().flatten().cloned().collect();
-            let mut waits = voices.awaited(&timed).into_iter();
-            let awaited = spans[from..reached_to]
-                .iter()
-                .map(|span| span.is_some() && waits.next().unwrap_or(false))
-                .collect();
-            named = reached_to;
+        if revision.revised() || reached_to > from || issued != numbers_issued {
+            let attributions = speaker::attribute_spans(&*voices, &spans[from..reached_to]);
+            settled = from + reached(&spans[from..reached_to], voices.retained_from());
             numbers_issued = issued;
             // A closed channel means the recognizer is gone, and the walk
             // is about to run out of audio anyway.
             let _ = answers.send(Said::Answer(Answer {
                 revision,
                 from,
-                labels,
+                attributions,
                 numbers_issued,
-                awaited,
             }));
         }
+        let retained = voices.retained_from();
         drop(voices);
         audio.release_before(retained);
 
@@ -421,6 +409,67 @@ mod tests {
                 shape.samples / shape.frame_shift
             ])
         }
+    }
+
+    /// Hears one voice through chunks as wide as the shipped net's, five hops.
+    struct SpeakingWide;
+
+    impl Segmenter for SpeakingWide {
+        fn shape(&self) -> ChunkShape {
+            ChunkShape {
+                samples: HOP_SAMPLES * 5,
+                ..Crawling.shape()
+            }
+        }
+
+        fn segment(&mut self, _chunk: &[f32]) -> Result<Vec<Activity>, SegmentationError> {
+            let shape = self.shape();
+            Ok(vec![
+                Activity::SILENT.speaking(0);
+                shape.samples / shape.frame_shift
+            ])
+        }
+    }
+
+    #[test]
+    fn a_segment_is_answered_again_until_no_chunk_to_come_can_change_it() {
+        let (recording, mut capture) = Recording::open();
+        let audio = recording.fork();
+        let voices = Arc::new(Mutex::new(PyannoteVoices::new(
+            SpeakingWide,
+            Voice(OWN),
+            Vec::new(),
+            Grouping::default(),
+        )));
+        let (asking, asked) = channel();
+        let (sender, answers) = channel();
+        // Late enough that the voice is named before the segment is reached,
+        // and all of it within the backlog the walk keeps.
+        let at = (HOP_SAMPLES * 10) as u64;
+        asking.send(Some(at..at + HOP_SAMPLES as u64)).unwrap();
+        capture.push(&vec![0.1; HOP_SAMPLES * 15]);
+        capture.finish();
+
+        walk(&voices, audio, &asked, &sender);
+        drop(sender);
+
+        let asked_about: Vec<Attribution> = answers
+            .iter()
+            .filter_map(|said| match said {
+                Said::Answer(answer) if answer.from == 0 => answer.attributions.first().cloned(),
+                Said::Answer(_) | Said::Done => None,
+            })
+            .collect();
+        assert!(
+            asked_about.len() > 1,
+            "answered once a chunk reached past it, then until its frames were final"
+        );
+        assert!(
+            asked_about
+                .iter()
+                .all(|answer| matches!(answer, Attribution::Named(_))),
+            "{asked_about:?}"
+        );
     }
 
     fn one_voice() -> PyannoteVoices<Speaking, Voice> {

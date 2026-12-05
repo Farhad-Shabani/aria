@@ -109,10 +109,7 @@ impl Listening<aria_kit::voice_activity::SileroVad> {
                 &config.segmentation_model,
                 embedder,
                 enrolled,
-                speaker::Grouping {
-                    threshold: super::knob("ARIA_P_THRESHOLD", 0.30) as f32,
-                    least_voiceprints: super::knob("ARIA_P_BAR", 4.0) as usize,
-                },
+                speaker::Grouping::default(),
             )
         });
         Self {

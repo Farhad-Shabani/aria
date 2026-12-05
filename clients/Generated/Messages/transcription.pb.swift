@@ -442,7 +442,9 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   public var text: String = String()
 
   /// The speaker the segment is shown under; empty when unknown. While
-  /// `tentative_speaker`, the speaker tracker's guess.
+  /// `tentative_speaker`, the speaker tracker's guess, for a follower that
+  /// prints segments as they arrive. A follower that holds `line` shows a
+  /// tentative segment with no speaker, as LINES_REVISED does.
   public var speakerLabel: String = String()
 
   /// Meaningful only when stage is SYSTEM_TRANSCRIPTION_STAGE_FAILED.
@@ -524,13 +526,13 @@ public nonisolated struct Aria_Daemon_V1_TranscriptLine: Sendable {
   /// Clears the value of `offset`. Subsequent reads from it will return its default value.
   public mutating func clearOffset() {self._offset = nil}
 
-  /// Empty when unknown.
+  /// Empty when unknown, and on a tentative line.
   public var speakerLabel: String = String()
 
   public var text: String = String()
 
-  /// Its text waits for the voice track, under the speaker tracker's guess.
-  /// A later LINES_REVISED sets it, once.
+  /// Its text waits for the voice track to name its speaker. A later
+  /// LINES_REVISED sets it, once.
   public var tentativeSpeaker: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

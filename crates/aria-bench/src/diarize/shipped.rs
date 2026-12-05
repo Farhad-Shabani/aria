@@ -12,7 +12,7 @@ use std::path::Path;
 
 use aria_kit::audio::RecordingReader;
 use aria_speaker::wespeaker::Config as SpeakerConfig;
-use aria_voice::speaker::{Grouping, VoiceTrack, Voices, voice_track};
+use aria_voice::speaker::{Attribution, Grouping, Label, VoiceTrack, Voices, voice_track};
 
 use crate::diarize::journal::Journal;
 use crate::diarize::{BenchError, ChunkCache, Embedded, Labeled, SAMPLE_RATE, Turn};
@@ -64,7 +64,11 @@ pub fn label_as_attributed(run: Run<'_>) -> Result<Labeled, BenchError> {
         .into_iter()
         .map(|region| region.start as u64..region.end as u64)
         .collect();
-    let named = voices.attribute(&spans);
+    let named: Vec<Option<Label>> = voices
+        .attribute(&spans)
+        .into_iter()
+        .map(Attribution::into_label)
+        .collect();
     // Speech the detector found and the track could not name. It costs a
     // miss exactly as a wrong name costs a confusion, and an RTTM shows only
     // the rows that made it — so a coverage hole is invisible without this.

@@ -149,7 +149,10 @@ fn settled(
         .iter()
         .map(|segment| Some(segment.span.clone()))
         .collect();
-    let mut labels = aria_voice::speaker::attribute_spans(&voices, &spans);
+    let mut labels: Vec<Option<Label>> = aria_voice::speaker::attribute_spans(&voices, &spans)
+        .into_iter()
+        .map(aria_voice::speaker::Attribution::into_label)
+        .collect();
     settle_gaps(&mut labels, segments);
     Ok(labels)
 }

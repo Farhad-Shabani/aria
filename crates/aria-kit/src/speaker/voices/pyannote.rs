@@ -6,6 +6,7 @@
 //! as they arrive so labels are available during recording.
 
 use std::ops::Range;
+use std::time::Duration;
 
 use crate::segmentation::{Activity, ChunkShape, Segmenter};
 use crate::speaker::diarizer::name_at_enrolled_threshold;
@@ -13,12 +14,18 @@ use crate::speaker::{AnonymousNumbering, Embedder, Label, Profile};
 
 use super::grid::FrameGrid;
 use super::timeline::Timeline;
-use super::{Merged, Revision, Spoken, Voices};
-use crate::audio::RecordingReader;
+use super::{Attribution, Merged, Revision, Spoken, Voices};
+use crate::audio::{RecordingReader, canonical_samples};
 
 /// How far the track advances between chunks. Every frame is then judged by
 /// `chunk / hop` chunks, so halving the hop doubles the cost of the run.
 const HOP_SAMPLES: u64 = 32_000;
+
+/// How far short of the newest chunk's end the track answers. Frames there
+/// have fewer chunks' votes than the `chunk / hop` they end with, but an
+/// answer waiting for all of them comes about 8 s after the speech. Measured
+/// on replayed conversations, 2 s kept accuracy and cut that to about 3 s.
+const LOOKAHEAD: Duration = Duration::from_secs(2);
 
 /// Drop shorter speech runs and join gaps shorter than MIN_GAP.
 const MIN_TURN: f64 = 0.3;
@@ -41,8 +48,8 @@ pub struct Grouping {
 impl Default for Grouping {
     fn default() -> Self {
         Self {
-            threshold: 0.25,
-            least_voiceprints: 12,
+            threshold: 0.30,
+            least_voiceprints: 4,
         }
     }
 }
@@ -401,6 +408,15 @@ impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
         self.next_chunk
     }
 
+    /// Where the track's answers reach: a span ending before it may be
+    /// asked about. [`LOOKAHEAD`] short of the newest chunk's end.
+    pub fn answers_to(&self) -> u64 {
+        let heard_to = self.grid.start(self.timeline.len());
+        heard_to
+            .saturating_sub(canonical_samples(LOOKAHEAD))
+            .max(self.next_chunk)
+    }
+
     /// Gives up on the audio before `position` and starts the next chunk
     /// there.
     ///
@@ -437,51 +453,38 @@ impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
     }
 }
 
-impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
-    /// Prototype: whether the voice holding the most frames of each span is
-    /// one the track has not named yet.
-    pub fn awaited(&self, spans: &[Range<u64>]) -> Vec<bool> {
+impl<S: Segmenter, E: Embedder> Voices for PyannoteVoices<S, E> {
+    fn attribute(&self, spans: &[Range<u64>]) -> Vec<Attribution> {
         let eligible = self.eligible();
         let everyone = vec![true; self.voices.len()];
+        // No chunk still to come covers a frame before this one.
+        let heard_for_good = self.grid.at(self.next_chunk);
         spans
             .iter()
             .map(|span| {
+                // A span belongs to the voice holding the most of its frames,
+                // named or not: a voice not yet named may be a new speaker.
                 let opens = self.grid.at(span.start);
-                let mut owed = vec![0_usize; self.voices.len()];
-                for frame in opens..self.grid.at(span.end).max(opens + 1) {
+                let closes = self.grid.at(span.end).max(opens + 1);
+                let mut held = vec![0_usize; self.voices.len()];
+                for frame in opens..closes {
                     for voice in self.timeline.speakers_in(frame, &everyone) {
-                        owed[voice] += 1;
+                        held[voice] += 1;
                     }
                 }
-                owed.into_iter()
+                let holder = held
+                    .into_iter()
                     .enumerate()
-                    .filter(|(_, held)| *held > 0)
-                    .max_by_key(|(_, held)| *held)
-                    .is_some_and(|(voice, _)| !eligible[voice])
-            })
-            .collect()
-    }
-}
-
-impl<S: Segmenter, E: Embedder> Voices for PyannoteVoices<S, E> {
-    fn attribute(&self, spans: &[Range<u64>]) -> Vec<Option<Label>> {
-        let eligible = self.eligible();
-        spans
-            .iter()
-            .map(|span| {
-                // A paragraph gets the voice assigned to the most frames in its span.
-                let opens = self.grid.at(span.start);
-                let mut owed = vec![0_usize; self.voices.len()];
-                for frame in opens..self.grid.at(span.end).max(opens + 1) {
-                    for voice in self.timeline.speakers_in(frame, &eligible) {
-                        owed[voice] += 1;
+                    .filter(|(_, frames)| *frames > 0)
+                    .max_by_key(|(_, frames)| *frames);
+                match holder {
+                    Some((voice, _)) if eligible[voice] => {
+                        Attribution::Named(self.voices[voice].label.clone())
                     }
+                    Some(_) => Attribution::Pending,
+                    None if closes > heard_for_good => Attribution::Pending,
+                    None => Attribution::Unnamed,
                 }
-                owed.into_iter()
-                    .enumerate()
-                    .filter(|(_, held)| *held > 0)
-                    .max_by_key(|(_, held)| *held)
-                    .map(|(voice, _)| self.voices[voice].label.clone())
             })
             .collect()
     }
@@ -802,7 +805,10 @@ mod tests {
         let named = voices.attribute(&Vec::from([0..turn, turn..turn * 2]));
         assert_eq!(
             named,
-            Vec::from([Some(Label::Anonymous(1)), Some(Label::Anonymous(2))])
+            Vec::from([
+                Attribution::Named(Label::Anonymous(1)),
+                Attribution::Named(Label::Anonymous(2))
+            ])
         );
     }
 
@@ -835,7 +841,7 @@ mod tests {
         assert_eq!(voices.voices.len(), 1);
         let whole = 0..HOP_SAMPLES * brief as u64;
         let named = voices.attribute(&[whole]);
-        assert_eq!(named, Vec::from([None]));
+        assert_eq!(named, Vec::from([Attribution::Pending]));
         assert!(voices.turns().is_empty());
     }
 
@@ -857,7 +863,7 @@ mod tests {
 
         let whole = 0..HOP_SAMPLES * brief as u64;
         let named = voices.attribute(&[whole]);
-        assert_eq!(named, Vec::from([Some(Label::Anonymous(1))]));
+        assert_eq!(named, Vec::from([Attribution::Named(Label::Anonymous(1))]));
     }
 
     #[test]
@@ -905,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn a_span_past_the_tracks_reach_stays_unnamed() {
+    fn a_span_past_the_tracks_reach_waits_for_it() {
         let heard = min_voiceprints();
         let recording = recording_of(heard);
         let mut voices = track(vec![alone(0); heard], vec![[1.0, 0.0]; heard]);
@@ -913,7 +919,57 @@ mod tests {
         // The track heard nothing there, so it says nothing rather than guess.
         let past = HOP_SAMPLES * 100..HOP_SAMPLES * 101;
         let named = voices.attribute(std::slice::from_ref(&past));
-        assert_eq!(named, Vec::from([None]));
+        assert_eq!(named, Vec::from([Attribution::Pending]));
+    }
+
+    #[test]
+    fn a_span_a_voice_not_yet_named_holds_waits_for_it() {
+        // A named voice, then a newcomer still short of the bar. The span
+        // reaches back into the named voice, but the newcomer holds most of it.
+        let named = min_voiceprints();
+        let chunks = named + 2;
+        let recording = recording_of(chunks);
+        let mut voiceprints = vec![[1.0, 0.0]; named];
+        voiceprints.extend([[0.0, 1.0]; 2]);
+        let mut voices = track(vec![alone(0); chunks], voiceprints);
+        hear_all(&mut voices, &recording);
+
+        let span = HOP_SAMPLES * (named as u64 - 1)..HOP_SAMPLES * chunks as u64;
+        assert_eq!(voices.attribute(&[span]), [Attribution::Pending]);
+    }
+
+    #[test]
+    fn heard_audio_nobody_speaks_in_is_left_unnamed() {
+        let named = min_voiceprints();
+        let recording = recording_of(named + 1);
+        let mut chunks = vec![alone(0); named];
+        chunks.push(vec![Activity::SILENT; MIN_ACTIVE_FRAMES * 2]);
+        let mut voices = track(chunks, vec![[1.0, 0.0]; named]);
+        hear_all(&mut voices, &recording);
+
+        let quiet = HOP_SAMPLES * named as u64..HOP_SAMPLES * (named as u64 + 1);
+        assert_eq!(voices.attribute(&[quiet]), [Attribution::Unnamed]);
+    }
+
+    #[test]
+    fn answers_reach_short_of_the_newest_chunks_end() {
+        let chunk = 5 * HOP_SAMPLES as usize;
+        let frames = chunk / SCRIPTED_SHIFT;
+        let recording = recording_of(5);
+        let mut voices = track_of(
+            chunk,
+            vec![vec![Activity::SILENT.speaking(0); frames]],
+            vec![[1.0, 0.0]],
+        );
+        let heard = voices.hear(&recording).expect("one whole chunk");
+        voices.group(&heard);
+
+        assert_eq!(
+            voices.answers_to(),
+            chunk as u64 - canonical_samples(LOOKAHEAD),
+            "past the next chunk's start, which only bounds what can't change"
+        );
+        assert!(voices.answers_to() > voices.retained_from());
     }
 
     #[test]

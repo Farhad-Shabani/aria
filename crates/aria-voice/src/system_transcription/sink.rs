@@ -17,11 +17,9 @@ use crate::transcript_file::{self, Creation};
 
 /// One transcript file per session: timestamped paragraphs, broken on pauses
 /// and speaker changes. A paragraph is flushed whole when it closes. With a
-/// voice track, a timed segment reaches it once the track has walked past it,
-/// so a crash also loses those still waiting, up to the track's lag.
-/// [`TranscriptFile::rebuild`] writes a file Aria owns again when the track
-/// changes its answer for a segment in it, and [`TranscriptFile::relabel`]
-/// once at the end without a track.
+/// voice track, a segment reaches it as it sets for followers, so a crash
+/// also loses the text still waiting. Without a track,
+/// [`TranscriptFile::relabel`] writes a file Aria owns again at the end.
 pub struct TranscriptFile {
     file: File,
     path: PathBuf,
@@ -248,41 +246,6 @@ impl TranscriptFile {
         let joined = self.paragraphs.add(segment, label);
         self.write_closed()?;
         Ok(joined)
-    }
-
-    /// Whether the file may be written again, rather than only appended to.
-    #[allow(dead_code, reason = "prototype")]
-    pub(super) fn rewrites(&self) -> bool {
-        self.owner == Owner::Aria
-    }
-
-    /// Writes the paragraphs of the settled segments again, each segment
-    /// under its label. The last paragraph stays open. Rename-atomic, as
-    /// [`Self::rewrite`] is. Only for a file that [`Self::rewrites`].
-    #[allow(dead_code, reason = "prototype")]
-    pub(super) fn rebuild(
-        &mut self,
-        settled: &[Segment],
-        labels: &[Option<Label>],
-    ) -> io::Result<()> {
-        let mut paragraphs = Paragraphs::default();
-        for (segment, label) in settled.iter().zip(labels) {
-            paragraphs.add(segment, label.as_ref());
-        }
-        let mut contents = Vec::new();
-        for (index, paragraph) in paragraphs.closed().iter().enumerate() {
-            if index > 0 {
-                contents.push(b'\n');
-            }
-            contents.extend_from_slice(
-                render(paragraph.at, paragraph.label.as_ref(), &paragraph.text).as_bytes(),
-            );
-        }
-        self.file = transcript_file::rewrite(&self.path, &self.file, &contents)?;
-        self.written = paragraphs.closed().len();
-        self.separate = self.written > 0;
-        self.paragraphs = paragraphs;
-        Ok(())
     }
 }
 
@@ -593,35 +556,6 @@ mod tests {
         assert_eq!(
             written,
             "[00:00:00] Speaker 1: hello\n\n[01:01:11] Speaker 2: much later\n"
-        );
-    }
-
-    #[test]
-    fn a_rewrite_mid_session_leaves_later_paragraphs_writable() {
-        // The rewrite replaces the file by rename, which unlinks the inode
-        // the sink was holding. A session that corrects itself while it runs
-        // keeps writing afterwards, so the handle has to follow the path.
-        let (_directory, mut sink, path) = open_in_tempdir();
-
-        let (first, second) = (Label::Anonymous(1), Label::Anonymous(2));
-        let hello = sink.arrive(heard(Some(&first), "hello"), None, None);
-        let reply = sink.arrive(heard(Some(&second), "hi"), None, None);
-        sink.push(&hello, Some(&first)).expect("the write succeeds");
-        sink.push(&reply, Some(&second))
-            .expect("the write succeeds");
-        sink.rebuild(
-            &[hello, reply],
-            &[Some(second.clone()), Some(second.clone())],
-        )
-        .expect("the rebuild succeeds");
-        let later = sink.arrive(heard(Some(&first), "still here"), None, None);
-        sink.push(&later, Some(&first)).expect("the write succeeds");
-        drop(sink);
-
-        let written = fs::read_to_string(&path).expect("the transcript file is readable");
-        assert_eq!(
-            written,
-            "[00:00:00] Speaker 2: hello hi\n\n[00:00:00] Speaker 1: still here\n"
         );
     }
 
