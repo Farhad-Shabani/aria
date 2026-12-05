@@ -812,15 +812,8 @@ mod tests {
 
     #[test]
     fn the_status_command_decides_readiness() {
-        use std::os::unix::fs::PermissionsExt;
-
         let directory = tempfile::tempdir().unwrap();
-        let script = |name: &str, body: &str| {
-            let path = directory.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
+        let script = |name: &str, body: &str| fake_executable(directory.path(), name, body);
         let claude = script("claude", r#"[ "$*" = "auth status" ]"#);
         let codex = script("codex", r#"[ "$*" = "login status" ]"#);
         let signed_out = script("signed-out", "exit 1");
@@ -939,15 +932,12 @@ mod tests {
     /// logs its `CODEX_HOME`, what that home holds, and its arguments to
     /// `exec.log`, then replies as a completed turn.
     fn fake_codex(directory: &Path, servers: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-
         let log = directory.join("exec.log");
-        let path = directory.join("codex");
-        std::fs::write(
-            &path,
-            format!(
-                r#"#!/bin/sh
-case " $* " in
+        fake_executable(
+            directory,
+            "codex",
+            &format!(
+                r#"case " $* " in
   *" mcp list "*) printf '%s' '{servers}'; exit ;;
 esac
 printf 'home=%s\n' "$CODEX_HOME" > '{log}'
@@ -961,8 +951,28 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
                 log = log.display()
             ),
         )
+    }
+
+    fn fake_executable(directory: &Path, name: &str, body: &str) -> PathBuf {
+        // On Linux, running a file fails with "Text file busy" while any
+        // process holds it open for writing. A child another test forks
+        // keeps this process's open files until it execs. So a shell
+        // writes the script, and this process never opens it.
+        let path = directory.join(name);
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(&path);
+        let script = format!("#!/bin/sh\n{body}\n");
+        let written = run_cli(
+            &mut command,
+            &script,
+            |_| {},
+            &CancelToken::never(),
+            Duration::from_secs(10),
+        )
         .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(written.status.success(), "{}", written.stderr);
         path
     }
 
