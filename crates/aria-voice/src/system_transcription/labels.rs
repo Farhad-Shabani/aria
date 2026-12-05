@@ -61,8 +61,8 @@ impl Speakers {
         self.answered.get(index) == Some(&Attribution::Pending)
     }
 
-    /// The track's answer for a segment it reached, a neighbour's voice
-    /// where it could not name one. `None` while it names nobody.
+    /// The voice the track names for a segment it answered, or a
+    /// neighbour's where it names nobody. `None` while it names no one near.
     pub(super) fn answer(&self, index: usize) -> Option<Label> {
         self.settled.get(index).cloned().flatten()
     }
@@ -130,8 +130,7 @@ impl Speakers {
 /// kept. The track cannot count them, since it numbers every voice it
 /// opens, and only a transcript knows which of them reach a line.
 ///
-/// A number once kept stays with its voice. A transcript that can be
-/// written again starts a fresh count instead.
+/// A number once kept stays with its voice.
 #[derive(Debug, Default, Clone)]
 pub(super) struct Numbers {
     /// Each track number kept, and the number it is shown as, in order.

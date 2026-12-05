@@ -20,7 +20,9 @@ pub enum SystemTranscriptionStage {
     SegmentTranscribed {
         text: Arc<str>,
         /// The speaker the segment is shown under. While
-        /// `tentative_speaker`, the speaker tracker's guess.
+        /// `tentative_speaker`, the speaker tracker's guess, for a follower
+        /// that prints segments as they arrive. One that holds `line` shows
+        /// no speaker until the line sets.
         label: Option<Arc<str>>,
         /// Seconds into the recording, so a follower's clock reads the same
         /// as the transcript file's whenever it attached.
@@ -58,8 +60,8 @@ pub struct TranscriptLine {
     pub at_seconds: u64,
     pub label: Option<Arc<str>>,
     pub text: Arc<str>,
-    /// Its text waits for the voice track, and `label` is the speaker
-    /// tracker's guess.
+    /// Its text waits for the voice track to name its speaker, and it has
+    /// no `label` yet.
     pub tentative_speaker: bool,
 }
 
