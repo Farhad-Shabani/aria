@@ -2,7 +2,6 @@
 //! transcription into the transcript file. Hearing decodes it and judges its
 //! speech and voices; the voice track settles who spoke afterwards.
 
-use std::ops::Range;
 use std::sync::Arc;
 use std::thread;
 
@@ -26,10 +25,11 @@ use super::{SystemAudioCapture, SystemTranscriptionError, TranscriptFile};
 use crate::level::{Meter, Scale};
 
 use crate::dictation::Utterance;
-use crate::speaker::{self, Diarizer, Label, VoiceTrack, VoiceprintTracker};
+use crate::speaker::{self, Diarizer, VoiceTrack, VoiceprintTracker};
 use aria_speaker::wespeaker::WeSpeaker;
 
-use super::track::VoiceThread;
+use super::live::{Live, Naming, Revised};
+use super::track::{Answer, VoiceThread, Walk};
 
 /// Loads the engine and transcribes until capture ends, then returns how the session ended. The
 /// transcript file is final by then. The caller announces the end with `Stopped` or `Failed`.
@@ -216,7 +216,7 @@ impl Session<'_> {
             .as_mut()
             .map(|diarizer| VoiceprintTracker::numbering(diarizer, from));
         let feed = speech.map(|speech| TurnFeed::start(&mut recording, speech, tracker));
-        let (heard_all, settled) = thread::scope(|scope| {
+        let (heard_all, settled, tracked) = thread::scope(|scope| {
             // The scope joins the voice track, which reads until capture
             // ends. Ending it here also frees that join when a panic unwinds.
             let _ends_capture = EndsCapture(&end_capture);
@@ -227,39 +227,46 @@ impl Session<'_> {
                     })
                     .ok()
             });
+            let naming = match track {
+                Some(_) => Naming::ByTrack,
+                None => Naming::AsHeard,
+            };
+            let mut live = Live::new(sink, naming);
             let decoding = Decoding {
                 operation,
                 recording: &mut recording,
                 previews: false,
             };
-            // Whatever ends hearing, the paragraphs already on disk carry
-            // live labels. Settling them is the last thing this session owes
-            // the reader, so a failure must not skip it.
             let hearing = Hearing::start(scope, decoding, feed, Admission::Spoken, &board, &cancel);
             let heard_all = match hearing {
-                Ok(hearing) => self.hear(hearing, sink, track.as_ref(), &end_capture),
+                Ok(hearing) => self.hear(hearing, &mut live, track.as_mut(), &end_capture),
                 Err(error) => {
                     end_capture();
                     Err(system_transcription_error(error))
                 }
             };
-            let settled = track.as_mut().map(|track| {
+            // Whatever ends hearing, segments the track has not named yet
+            // wait outside the file. Filing them is the last thing this
+            // session owes the reader, so no failure may skip it.
+            let named = track.as_mut().map_or(Ok(()), |track| {
                 // Hearing ends on the last segment; the track may still be
                 // short of it. The track's drain limit bounds this wait.
-                let merged = track.finish();
-                emit_merges(self.events, &merged);
-                // The track read the audio itself, on its own clock, so
-                // its labels replace the live ones. Paragraphs past its
-                // reach lose their live label.
-                sink.rewrite(|spans| attribute_reached(track, spans))
+                // After a panic, what waits settles as heard.
+                let Some(answers) = track.finish() else {
+                    return Ok(());
+                };
+                self.take_answers(&mut live, answers)?;
+                let (from, spans) = live.unanswered();
+                self.take_answers(&mut live, [track.answer_rest(from, &spans)])
             });
-            (heard_all, settled)
+            let filed = live.finish().map(|revised| self.emit_revised(revised));
+            (heard_all, named.and(filed), track.is_some())
         });
         // Without the voice track, the live labels were given in the order
         // voices spoke. Grouping the whole session at once mends them.
-        let settled = settled.unwrap_or_else(|| match &listening.diarizer {
-            Some(diarizer) => sink.relabel(|embeddings| diarizer.relabel(embeddings)),
-            None => Ok(()),
+        let settled = settled.and_then(|()| match &listening.diarizer {
+            Some(diarizer) if !tracked => sink.relabel(|embeddings| diarizer.relabel(embeddings)),
+            _ => Ok(()),
         });
         heard_all?;
         settled.map_err(SystemTranscriptionError::Transcript)
@@ -271,15 +278,15 @@ impl Session<'_> {
     fn hear(
         &self,
         mut hearing: Hearing<'_>,
-        sink: &mut TranscriptFile,
-        track: Option<&VoiceThread<'_>>,
+        live: &mut Live<'_>,
+        mut track: Option<&mut VoiceThread<'_>>,
         end_capture: &impl Fn(),
     ) -> Result<(), SystemTranscriptionError> {
-        let mut heard = self.follow(&mut hearing, sink, track);
+        let mut heard = self.follow(&mut hearing, live, track.as_deref_mut());
         if heard.is_ok() {
             heard = match hearing.finish() {
                 Ok(ended) => ended.events.into_iter().try_for_each(|event| match event {
-                    Event::Released(released) => self.write(released, sink),
+                    Event::Released(released) => self.write(released, live, track.as_deref()),
                     Event::Timeline(_) | Event::Preview(_) | Event::Idle => Ok(()),
                 }),
                 Err(error) => system_transcription_ended(error),
@@ -295,48 +302,57 @@ impl Session<'_> {
     fn follow(
         &self,
         hearing: &mut Hearing<'_>,
-        sink: &mut TranscriptFile,
-        track: Option<&VoiceThread<'_>>,
+        live: &mut Live<'_>,
+        mut track: Option<&mut VoiceThread<'_>>,
     ) -> Result<(), SystemTranscriptionError> {
         loop {
             match hearing.next() {
-                Ok(Some(Event::Released(released))) => self.write(released, sink)?,
+                Ok(Some(Event::Released(released))) => {
+                    self.write(released, live, track.as_deref())?;
+                }
                 Ok(Some(Event::Timeline(_) | Event::Preview(_) | Event::Idle)) => {}
                 Ok(None) => return Ok(()),
                 Err(error) => return Err(system_transcription_error(error)),
             }
-            // The track walks on its own thread. Only what it decided has to
-            // come back here, where the file and the emitter live.
-            if let Some(track) = track {
-                let merged = track.merged();
-                emit_merges(self.events, &merged);
-                // Only a merge changes a label already written.
-                if !merged.is_empty() {
-                    sink.rewrite_closed(|spans| attribute_reached(track, spans))
+            if let Some(track) = track.as_deref_mut() {
+                // The track answers on its own thread; only its answers come
+                // back here, where the file and the emitter live.
+                let (answers, walk) = track.answers();
+                self.take_answers(live, answers)
+                    .map_err(SystemTranscriptionError::Transcript)?;
+                // A walk done with the audio leaves the rest to the finish,
+                // which asks the track about it once more.
+                if walk == Walk::Stopped {
+                    let revised = live
+                        .stop_waiting()
                         .map_err(SystemTranscriptionError::Transcript)?;
+                    self.emit_revised(revised);
                 }
             }
         }
     }
 
-    /// Corrects a released segment and writes it under its live label.
+    /// Corrects a released segment and shows it to followers, under a
+    /// tentative speaker while it waits for the voice track.
     fn write(
         &self,
         released: Released,
-        sink: &mut TranscriptFile,
+        live: &mut Live<'_>,
+        track: Option<&VoiceThread<'_>>,
     ) -> Result<(), SystemTranscriptionError> {
         let heard = released.heard;
         let mut text = heard.segment.as_str().to_owned();
         if let Some(corrected) = self.vocabulary.correct(&text) {
             text = corrected;
         }
-        let label = released.speaker;
-        // Written first, so the event can say how the file took it.
-        let joined = sink
-            .voiced_segment(
+        if let Some(track) = track {
+            track.push_span(heard.span.clone());
+        }
+        let shown = live
+            .push(
                 Utterance {
                     text: &text,
-                    speaker: label.as_ref(),
+                    speaker: released.speaker.as_ref(),
                     at: heard.window.start,
                     span: heard.span,
                     spacing: Spacing::default(),
@@ -348,11 +364,33 @@ impl Session<'_> {
         self.events
             .emit(SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from(text.as_str()),
-                label: label.as_ref().map(|label| Arc::from(label.to_string())),
+                label: shown.label.map(|label| Arc::from(label.to_string())),
                 at_seconds: canonical_duration(heard.window.start).as_secs(),
-                paragraph_join: Some(joined),
+                paragraph_join: Some(shown.join),
+                line: Some(shown.line),
+                tentative_speaker: shown.tentative_speaker,
             });
         Ok(())
+    }
+
+    fn take_answers(
+        &self,
+        live: &mut Live<'_>,
+        answers: impl IntoIterator<Item = Answer>,
+    ) -> std::io::Result<()> {
+        for answer in answers {
+            emit_merges(self.events, &live.merge(&answer.revision.merges));
+            let revised = live.name(answer)?;
+            self.emit_revised(revised);
+        }
+        Ok(())
+    }
+
+    fn emit_revised(&self, revised: Option<Revised>) {
+        if let Some(Revised { from, lines }) = revised {
+            self.events
+                .emit(SystemTranscriptionStage::LinesRevised { from, lines });
+        }
     }
 }
 
@@ -386,21 +424,6 @@ fn system_transcription_error(error: HearingError) -> SystemTranscriptionError {
             })
         }
     }
-}
-
-fn attribute_reached(track: &VoiceThread<'_>, spans: &[Option<Range<u64>>]) -> Vec<Option<Label>> {
-    let voices = track.attribution();
-    let reached = reached(spans, voices.retained_from());
-    crate::speaker::attribute_spans(&*voices, &spans[..reached])
-}
-
-/// How many paragraphs the track has walked past. Untimed paragraphs count
-/// only when a timed one after them was reached.
-fn reached(spans: &[Option<Range<u64>>], reach: u64) -> usize {
-    spans
-        .iter()
-        .rposition(|span| span.as_ref().is_some_and(|span| span.end <= reach))
-        .map_or(0, |last| last + 1)
 }
 
 /// Tells whoever is watching which voices turned out to be one.
@@ -545,13 +568,6 @@ mod tests {
             .expect("the session should complete");
         drop(sink);
         std::fs::read_to_string(path).expect("the transcript file is readable")
-    }
-
-    #[test]
-    fn only_paragraphs_inside_the_reach_are_offered_to_the_track() {
-        let spans = [Some(0..10), None, Some(10..20), Some(15..30), None];
-        assert_eq!(reached(&spans, 20), 3);
-        assert_eq!(reached(&spans, 5), 0);
     }
 
     #[test]

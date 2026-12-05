@@ -100,9 +100,10 @@ struct SystemTranscriptView: View {
                 .frame(width: Metrics.stampWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 if startsSpeaker {
+                    // Lighter while the label is a guess.
                     Text(line.speakerLabel)
                         .font(.callout.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(line.hasTentativeSpeaker ? .tertiary : .secondary)
                 }
                 Text(line.text)
                     .font(Metrics.text)

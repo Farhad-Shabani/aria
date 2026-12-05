@@ -21,8 +21,8 @@ You need two terminals: one shows the transcript, the other stops it.
    ```
 
 2. Allow **System Audio Recording** if macOS asks. The terminal prints
-   `transcribing ->` and the file's path. You should see text appear as the
-   audio plays.
+   `transcribing ->` and the file's path. You should see each line appear once
+   Aria has named its speaker, which takes a while for each new voice.
 3. When you're done, stop it in a second terminal:
 
    ```sh

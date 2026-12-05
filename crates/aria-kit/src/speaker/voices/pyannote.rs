@@ -222,6 +222,7 @@ impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
     /// Places every voiceprint one chunk held, then folds any voices they
     /// proved to be one.
     pub fn group(&mut self, chunk: &Chunk) -> Revision {
+        let named_before = self.named_voices();
         let at = self.grid.at(chunk.at);
         self.timeline.judge(at, &chunk.frames);
 
@@ -235,7 +236,22 @@ impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
         }
         // After the chunk, not inside it: merging between placements would
         // fuse two voices this chunk is about to prove distinct.
-        self.merge(&concurrent)
+        let mut revision = self.merge(&concurrent);
+        revision.named = self
+            .named_voices()
+            .into_iter()
+            .filter(|label| !named_before.contains(label))
+            .collect();
+        revision
+    }
+
+    fn named_voices(&self) -> Vec<Label> {
+        self.voices
+            .iter()
+            .zip(self.eligible())
+            .filter(|(_, eligible)| *eligible)
+            .map(|(voice, _)| voice.label.clone())
+            .collect()
     }
 
     /// The voice this voiceprint belongs to: an enrolled person, the voice
@@ -373,6 +389,12 @@ impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
 }
 
 impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
+    /// The highest "Speaker N" this track has issued, named or not, and 0
+    /// before the first. Merges never reuse a number.
+    pub fn numbers_issued(&self) -> u32 {
+        self.numbering.issued()
+    }
+
     /// The earliest stream position this track still needs. Its reader may
     /// release everything before it, and nothing before it can be re-read.
     pub fn retained_from(&self) -> u64 {
@@ -569,7 +591,9 @@ mod testing {
     ) -> Revision {
         let mut revision = Revision::default();
         while let Some(chunk) = voices.hear(recording) {
-            revision.merges.append(&mut voices.group(&chunk).merges);
+            let heard = voices.group(&chunk);
+            revision.merges.extend(heard.merges);
+            revision.named.extend(heard.named);
         }
         revision
     }
@@ -754,6 +778,23 @@ mod tests {
             named,
             Vec::from([Some(Label::Anonymous(1)), Some(Label::Anonymous(2))])
         );
+    }
+
+    #[test]
+    fn the_chunk_that_lets_a_voice_name_audio_reports_it_once() {
+        let heard = min_voiceprints() + 1;
+        let recording = recording_of(heard);
+        let mut voices = track(vec![alone(0); heard], vec![[1.0, 0.0]; heard]);
+
+        let named: Vec<Vec<Label>> = std::iter::from_fn(|| voices.hear(&recording))
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|chunk| voices.group(chunk).named)
+            .collect();
+
+        let mut expected = vec![Vec::new(); heard];
+        expected[min_voiceprints() - 1] = Vec::from([Label::Anonymous(1)]);
+        assert_eq!(named, expected);
     }
 
     #[test]

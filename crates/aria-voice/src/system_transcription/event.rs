@@ -19,17 +19,30 @@ pub enum SystemTranscriptionStage {
     },
     SegmentTranscribed {
         text: Arc<str>,
-        /// The tentative live speaker label; the transcript's final rewrite
-        /// may settle on another.
+        /// The speaker the segment is shown under. While
+        /// `tentative_speaker`, the speaker tracker's guess.
         label: Option<Arc<str>>,
         /// Seconds into the recording, so a follower's clock reads the same
         /// as the transcript file's whenever it attached.
         at_seconds: u64,
         /// `None` from a daemon that does not say.
         paragraph_join: Option<ParagraphJoin>,
+        /// The number of the line the segment is shown in now, counted from
+        /// the session's first. `None` from a daemon that does not say.
+        line: Option<u32>,
+        /// The text waits for the voice track to name its speaker, after every
+        /// set line. A later `LinesRevised` sets it, once.
+        tentative_speaker: bool,
     },
-    /// A voice turned out to be one already heard. Everything `from` was
-    /// named is now `into`, in the file and from here on.
+    /// Waiting text set under its speakers. `lines` replace every line a
+    /// follower holds from `from` on: the last set line, if still open, and the
+    /// lines after. Earlier lines never change.
+    LinesRevised {
+        from: u32,
+        lines: Vec<TranscriptLine>,
+    },
+    /// A voice turned out to be one already heard. Lines from here on show
+    /// it as `into`. Lines already shown keep `from`.
     SpeakerMerged { from: Arc<str>, into: Arc<str> },
     /// The session ended as asked.
     Stopped,
@@ -37,12 +50,24 @@ pub enum SystemTranscriptionStage {
     Failed(RpcErrorCode),
 }
 
-/// How a segment joined the transcript file's text.
+/// One line as a follower shows it: a paragraph of the transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptLine {
+    /// Seconds into the recording.
+    pub at_seconds: u64,
+    pub label: Option<Arc<str>>,
+    pub text: Arc<str>,
+    /// Its text waits for the voice track, and `label` is the speaker
+    /// tracker's guess.
+    pub tentative_speaker: bool,
+}
+
+/// How a segment joined the live transcript's lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParagraphJoin {
     Starts,
     Continues,
-    /// The file removed the closing mark the open paragraph ended on.
+    /// The line it joined lost the closing mark it ended on.
     TakesBackClosingMark,
 }
 

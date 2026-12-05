@@ -3,6 +3,9 @@
 
 mod event;
 mod folders;
+mod labels;
+mod live;
+mod paragraphs;
 mod session;
 mod sink;
 mod tap;
@@ -12,12 +15,12 @@ pub mod unsaved;
 pub use event::{EVENT_THREAD, SystemTranscriptionEventEmitter};
 pub use event::{
     ParagraphJoin, SpeakerModel, SystemAudioLevel, SystemTranscriptionEvent,
-    SystemTranscriptionStage,
+    SystemTranscriptionStage, TranscriptLine,
 };
 pub use folders::{FolderError, Kept, OutputError, SaveHistory, StartError, TranscriptFolders};
+pub use paragraphs::GAP_BREAK;
 pub use session::run_session;
-pub use sink::TranscriptFile;
-pub use sink::{GAP_BREAK, stamp};
+pub use sink::{TranscriptFile, stamp};
 pub use tap::SystemAudioCapture;
 
 use aria_primitives::Cause;

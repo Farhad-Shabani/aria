@@ -48,20 +48,23 @@ pub struct Spoken {
     pub speaker: Label,
 }
 
-/// What an observation changed about names already written.
+/// What an observation changed about audio the track already heard.
 ///
-/// A voice opening for the first time changes nothing: audio nobody had
-/// attributed is now attributed. Two voices turning out to be one changes
-/// every paragraph the loser owned, and that is the only reason to rewrite a
-/// transcript mid-session — or to tell a reader watching it.
+/// A voice opening changes nothing yet: it names no audio until it is heard
+/// often enough. Crossing that bar names audio from its first voiceprint on,
+/// which a reader saw under another name. Two voices turning out to be one
+/// renames everything the loser owned.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Revision {
     pub merges: Vec<Merged>,
+    /// Voices this chunk made heard often enough to name audio.
+    pub named: Vec<Label>,
 }
 
 impl Revision {
     pub fn revised(&self) -> bool {
-        !self.merges.is_empty()
+        !self.merges.is_empty() || !self.named.is_empty()
     }
 }
 

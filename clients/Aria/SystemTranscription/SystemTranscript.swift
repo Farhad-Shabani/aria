@@ -11,9 +11,14 @@ struct SystemTranscript: Equatable {
 
     struct Line: Equatable, Identifiable {
         let id: Int
+        /// The daemon's number for the line, counted from the session's first. `nil` from a
+        /// daemon that doesn't number lines.
+        var number: UInt32?
         let offsetSeconds: UInt64
         var speakerLabel: String
         var text: String
+        /// The label is a guess until a revision sets the line.
+        var hasTentativeSpeaker = false
     }
 
     private(set) var lines: [Line] = []
@@ -30,8 +35,13 @@ struct SystemTranscript: Equatable {
             self = SystemTranscript()
         case .segmentTranscribed:
             append(event, at: now)
-        case .speakerMerged:
+        // A daemon that numbers lines leaves set lines as they are.
+        case .speakerMerged where lines.last?.number == nil:
             relabel(event.mergedFromLabel, as: event.speakerLabel)
+        case .speakerMerged:
+            break
+        case .linesRevised:
+            revise(from: event.revisedFrom, with: event.revisedLines)
         case .stopped, .failed, .unspecified, .UNRECOGNIZED:
             break
         }
@@ -83,13 +93,18 @@ struct SystemTranscript: Equatable {
             lastSegmentAt = now
             hasMissedEvents = false
         }
+        let number = event.hasLine ? event.line : nil
         let opensLine =
-            switch event.paragraphJoin {
-            case .starts: true
-            case .continues, .takesBackClosingMark: hasMissedEvents
-            case .unspecified, .UNRECOGNIZED:
-                lines.last?.speakerLabel != event.speakerLabel
-                    || lastSegmentAt.map { now.timeIntervalSince($0) >= Self.paragraphGap } ?? true
+            if let number {
+                hasMissedEvents || lines.last?.number != number
+            } else {
+                switch event.paragraphJoin {
+                case .starts: true
+                case .continues, .takesBackClosingMark: hasMissedEvents
+                case .unspecified, .UNRECOGNIZED:
+                    lines.last?.speakerLabel != event.speakerLabel
+                        || lastSegmentAt.map { now.timeIntervalSince($0) >= Self.paragraphGap } ?? true
+                }
             }
         if let last = lines.indices.last, !opensLine {
             if event.paragraphJoin == .takesBackClosingMark, let mark = lines[last].text.last,
@@ -98,13 +113,43 @@ struct SystemTranscript: Equatable {
                 lines[last].text.removeLast()
             }
             lines[last].text += " " + text
+            lines[last].hasTentativeSpeaker = lines[last].hasTentativeSpeaker || event.tentativeSpeaker
             return
         }
-        lines.append(Line(id: nextID, offsetSeconds: event.offsetSeconds, speakerLabel: event.speakerLabel, text: text))
-        nextID += 1
+        append(
+            Line(
+                id: nextID, number: number, offsetSeconds: event.offsetSeconds, speakerLabel: event.speakerLabel,
+                text: text, hasTentativeSpeaker: event.tentativeSpeaker))
+    }
+
+    private mutating func append(_ line: Line) {
+        lines.append(line)
+        nextID = line.id + 1
         if lines.count > Self.lineLimit {
             lines.removeFirst(lines.count - Self.lineLimit)
         }
+    }
+
+    /// Replaces every held line from `from` on. Revised lines before the first held one are
+    /// dropped: the line limit trimmed them, or this follower attached later. A replaced line keeps
+    /// its id, so a selection on it stays.
+    private mutating func revise(from: UInt32, with revised: [Aria_Daemon_V1_TranscriptLine]) {
+        // A revision carries the newest lines whole, so none are missing now.
+        hasMissedEvents = false
+        let firstKept = max(from, lines.first?.number ?? from)
+        let start = lines.firstIndex { ($0.number ?? .max) >= from } ?? lines.endIndex
+        var id = start < lines.endIndex ? lines[start].id : nextID
+        lines.removeSubrange(start...)
+        for (offset, line) in revised.enumerated() {
+            let number = from + UInt32(offset)
+            guard number >= firstKept else { continue }
+            append(
+                Line(
+                    id: id, number: number, offsetSeconds: UInt64(max(0, line.offset.seconds)),
+                    speakerLabel: line.speakerLabel, text: line.text, hasTentativeSpeaker: line.tentativeSpeaker))
+            id += 1
+        }
+        nextID = id
     }
 
     private mutating func relabel(_ old: String, as new: String) {
