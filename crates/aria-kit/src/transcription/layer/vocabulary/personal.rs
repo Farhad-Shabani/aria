@@ -10,7 +10,7 @@ use super::super::deferred::MAX_HELD_WORDS;
 use super::super::number_words::{is_up_to_twenty, word_for};
 use super::super::symbol_words::leading_name;
 use super::fuzzy::{AfterCut, apply_fuzzy, capitals, listed_spelling, waiting_from};
-use super::{MatchError, is_word, normalize};
+use super::{MatchError, is_word};
 
 /// What stored rules may cost in memory.
 const MAX_PERSONAL_BYTES: usize = 8 * 1024 * 1024;
@@ -30,6 +30,9 @@ struct Rules {
     terms: Vec<String>,
     known: Vec<Vec<char>>,
     forms: Forms,
+    /// Where each pair sits in `forms`, ordered by its spoken side with
+    /// whitespace collapsed, so a lookup by spoken side is a search.
+    spoken: Vec<(char, u32)>,
     /// Where `terms` holds a word written as an acronym, as `GCP` or `GcP`.
     acronyms: Vec<usize>,
 }
@@ -60,7 +63,7 @@ impl PersonalRules {
             .map(|(spoken, correct)| (spoken, as_listed(&listed, correct)));
         let forms = Self::forms(variant_pairs(&terms).chain(learned), Some(cancel))?;
         let rules = Self::from_parts(terms, forms);
-        if rules.estimated_bytes() > MAX_PERSONAL_BYTES {
+        if rules.stored_bytes() > MAX_PERSONAL_BYTES {
             return Err(MatchError::TooLarge);
         }
         Ok(rules)
@@ -76,6 +79,7 @@ impl PersonalRules {
             rules: Arc::new(Rules {
                 known: known(&terms),
                 acronyms: acronyms(&terms),
+                spoken: spoken(&forms),
                 terms,
                 forms,
             }),
@@ -118,6 +122,11 @@ impl PersonalRules {
     }
 
     pub fn estimated_bytes(&self) -> usize {
+        self.stored_bytes() + self.rules.spoken.capacity() * std::mem::size_of::<(char, u32)>()
+    }
+
+    /// What the rules cost without the lookup built from them.
+    fn stored_bytes(&self) -> usize {
         std::mem::size_of::<Rules>()
             + self.rules.terms.capacity() * std::mem::size_of::<String>()
             + self.rules.terms.iter().map(String::capacity).sum::<usize>()
@@ -147,19 +156,14 @@ impl PersonalRules {
     /// Whether a pair whose spoken side, normalized, is `form` types
     /// something other than `canonical`.
     pub(super) fn types_otherwise(&self, form: &str, canonical: &str) -> bool {
-        let Some(first) = form.chars().next() else {
-            return false;
-        };
-        // Normalizing only collapses whitespace and lowercases, so a pair
-        // saying `form` starts with its first letter or with whitespace.
-        self.rules
-            .forms
+        let pair = |&(key, at): &(char, u32)| &self.rules.forms[&key][at as usize];
+        let spoken = &self.rules.spoken;
+        let from = spoken.partition_point(|place| collapsed(&pair(place).0).lt(form.chars()));
+        spoken[from..]
             .iter()
-            .filter(|(key, _)| **key == first || key.is_whitespace())
-            .flat_map(|(_, bucket)| bucket)
-            .any(|(spoken, target)| {
-                target != canonical && normalize(&spoken.iter().collect::<String>()) == form
-            })
+            .map(pair)
+            .take_while(|(said, _)| collapsed(said).eq(form.chars()))
+            .any(|(_, target)| target != canonical)
     }
 
     pub(super) fn respellings(
@@ -916,16 +920,27 @@ impl Respellings {
             .partition_point(|s| self.chars[s.target.start] < first);
         let entries = &self.entries[start..];
         let end = entries.partition_point(|s| self.chars[s.target.start] == first);
-        entries[..end]
-            .chunk_by(|a, b| self.chars[a.target.clone()] == self.chars[b.target.clone()])
-            .find(|group| {
-                let target = &self.chars[group[0].target.clone()];
-                let after = chars.get(position + target.len()).copied();
-                chars[position..].starts_with(target)
-                    && group
-                        .iter()
-                        .any(|s| fits(before, &self.chars[s.spoken.clone()], after))
-            })
+        let entries = &entries[..end];
+        let longest = entries.first()?.target.len();
+        let rest = &chars[position..];
+        // Targets sort longest first, then by text, so each length holds at
+        // most one group that `rest` starts with, found by its text.
+        (1..=longest.min(rest.len())).rev().find_map(|length| {
+            let wanted = &rest[..length];
+            // Where a target sorts against `wanted`.
+            let place = |s: &Spelling| {
+                let target = &self.chars[s.target.clone()];
+                length.cmp(&target.len()).then_with(|| target.cmp(wanted))
+            };
+            let from = entries.partition_point(|s| place(s).is_lt());
+            let to = entries.partition_point(|s| place(s).is_le());
+            let group = &entries[from..to];
+            let after = chars.get(position + length).copied();
+            group
+                .iter()
+                .any(|s| fits(before, &self.chars[s.spoken.clone()], after))
+                .then_some(group)
+        })
     }
 }
 
@@ -1194,6 +1209,32 @@ fn acronyms(terms: &[String]) -> Vec<usize> {
 }
 
 /// Each term lowercased, as the fuzzy pass compares it.
+/// Where each pair sits in `forms`, ordered by its collapsed spoken side.
+fn spoken(forms: &Forms) -> Vec<(char, u32)> {
+    let mut spoken: Vec<(char, u32)> = forms
+        .iter()
+        .flat_map(|(&key, bucket)| (0..bucket.len() as u32).map(move |at| (key, at)))
+        .collect();
+    let said = |&(key, at): &(char, u32)| collapsed(&forms[&key][at as usize].0);
+    spoken.sort_unstable_by(|a, b| said(a).cmp(said(b)));
+    spoken
+}
+
+/// `chars` with each run of whitespace as one space and none at either
+/// end, as `super::normalize` writes a form already in lowercase.
+fn collapsed(chars: &[char]) -> impl Iterator<Item = char> + '_ {
+    chars
+        .split(|c| c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .enumerate()
+        .flat_map(|(index, word)| {
+            (index > 0)
+                .then_some(' ')
+                .into_iter()
+                .chain(word.iter().copied())
+        })
+}
+
 fn known(terms: &[String]) -> Vec<Vec<char>> {
     terms
         .iter()
@@ -1228,6 +1269,47 @@ mod tests {
         let rules = PersonalRules::new(vec![], vec![("word".into(), "İΟΣ".into())]);
         let index = rules.respellings(128, &CancelToken::never()).unwrap();
         assert_eq!(index.of("i\u{307}ος dash kit"), ["word dash kit"]);
+    }
+
+    /// The lookup built from stored rules doesn't count toward the limit on
+    /// them, so a dictionary that loaded before it still loads.
+    #[test]
+    fn a_dictionary_near_the_limit_loads() {
+        let word = |mut index: usize| {
+            let mut word = String::from("word");
+            for _ in 0..4 {
+                word.push(char::from(b'a' + (index % 26) as u8));
+                index /= 26;
+            }
+            word
+        };
+        let terms: Vec<String> = (0..65_000).map(word).collect();
+        let learned = (0..12_000)
+            .map(|index| {
+                (
+                    format!("spoken {}", word(index + 500_000)),
+                    terms[index].clone(),
+                )
+            })
+            .collect();
+
+        let rules = PersonalRules::from_stored(terms, learned, &CancelToken::never());
+
+        assert!(rules.is_ok());
+    }
+
+    /// Where two targets start at one place, the longer one is respelled.
+    #[test]
+    fn the_longest_target_at_a_place_is_respelled() {
+        let rules = PersonalRules::new(
+            vec![],
+            vec![("see".into(), "c".into()), ("cee pp".into(), "c++".into())],
+        );
+        let index = rules
+            .respellings(usize::MAX, &CancelToken::never())
+            .unwrap();
+
+        assert_eq!(index.of("c++ lib"), ["cee pp lib"]);
     }
 
     #[test]

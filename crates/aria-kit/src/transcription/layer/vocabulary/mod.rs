@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::ops::Range;
 
@@ -124,7 +125,10 @@ impl VocabularyMatcher {
         }
         let limit = build_budget.min(MAX_SNAPSHOT_BYTES);
         let table = NameTable::compile(terms, path_names, personal, limit, cancel)?;
-        Ok(table.matcher(Holders::of(ONLY)))
+        Ok(Self {
+            term_count: terms.len(),
+            ..table.matcher(Holders::of(ONLY))
+        })
     }
 
     /// Adds the project's path names: "crates forward slash aria" →
@@ -136,8 +140,21 @@ impl VocabularyMatcher {
         limit: usize,
     ) -> Result<Self, MatchError> {
         let limit = limit.min(MAX_SNAPSHOT_BYTES);
-        let (terms, mut paths) = self.table.terms_of(self.served);
-        paths.extend(names.into_iter().map(|name| name.as_ref().to_lowercase()));
+        let (terms, paths) = self.table.terms_of(self.served);
+        let mut paths: HashSet<String> = paths.into_iter().collect();
+        // Each new name costs at least its text, so reading stops once
+        // those alone pass `limit`.
+        let mut added = 0;
+        for name in names {
+            let name = name.as_ref().to_lowercase();
+            let bytes = size_of::<String>() + name.len();
+            if paths.insert(name) {
+                added += bytes;
+                if added > limit {
+                    return Err(MatchError::TooLarge);
+                }
+            }
+        }
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         // A one-source table grows in place. A view of a shared one starts
         // a table of its own, so other sources' names stay out.
@@ -148,11 +165,15 @@ impl VocabularyMatcher {
         } else {
             NameTable::new(self.table.personal().clone())
         };
-        let table = base.with_part(ONLY, &terms, &paths, usize::MAX, &CancelToken::never())?;
+        let term_count = self.term_count;
+        let table = base.with_part(ONLY, &terms, &paths, limit, &CancelToken::never())?;
         if table.estimated_bytes() > limit {
             return Err(MatchError::TooLarge);
         }
-        Ok(table.matcher(Holders::of(ONLY)))
+        Ok(Self {
+            term_count,
+            ..table.matcher(Holders::of(ONLY))
+        })
     }
 
     pub(super) fn names_a_path(&self, word: &str) -> bool {
@@ -1302,6 +1323,59 @@ mod tests {
         ));
         let fitted = VocabularyMatcher::compile_within(&terms, personal(), bytes, &never).unwrap();
         assert_eq!(fitted.estimated_bytes(), bytes);
+    }
+
+    #[test]
+    fn path_names_past_the_limit_stop_at_the_first() {
+        let read = std::cell::Cell::new(0);
+        let names = (0..10_000).map(|index| {
+            read.set(read.get() + 1);
+            format!("folder{index}")
+        });
+
+        let grown = VocabularyMatcher::compile(&[], PersonalRules::default())
+            .unwrap()
+            .with_path_names(names, 1);
+
+        assert!(matches!(grown, Err(MatchError::TooLarge)));
+        assert_eq!(read.get(), 1);
+    }
+
+    #[test]
+    fn a_term_given_twice_counts_twice() {
+        let terms = [
+            Term {
+                canonical: "main.rs".to_owned(),
+                priority: 1,
+            },
+            Term {
+                canonical: "main.rs".to_owned(),
+                priority: 1,
+            },
+        ];
+
+        let matcher = VocabularyMatcher::compile(&terms, PersonalRules::default()).unwrap();
+
+        assert_eq!(matcher.term_count(), 2);
+        assert_eq!(
+            matcher
+                .with_path_names(["src"], usize::MAX)
+                .unwrap()
+                .term_count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_budget_too_small_for_an_empty_matcher_is_too_large() {
+        let built = VocabularyMatcher::compile_within(
+            &[],
+            PersonalRules::default(),
+            0,
+            &CancelToken::never(),
+        );
+
+        assert!(matches!(built, Err(MatchError::TooLarge)));
     }
 
     #[test]

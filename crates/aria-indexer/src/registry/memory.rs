@@ -110,15 +110,53 @@ impl Memory {
                 || older.iter().any(|(_, of)| of == built)
         });
         self.rules
-            + table.estimated_bytes()
+            + self.tables(table)
             + self
                 .matchers
                 .iter()
                 .map(|(_, bytes, _)| bytes)
                 .sum::<usize>()
-            + table.older_bytes(self.older_tables.iter().map(|(table, _)| table))
             + self.older_rules.values().sum::<usize>()
             + self.lists.iter().map(|(_, bytes)| bytes).sum::<usize>()
+    }
+
+    /// What `used()` counts for the tables with `table` current: it, and
+    /// what the older ones still alive keep beyond it.
+    pub(super) fn tables(&self, table: &NameTable) -> usize {
+        table.estimated_bytes() + table.older_bytes(self.older())
+    }
+
+    /// What `used()` would count for the tables once `next` replaces
+    /// `table`. Only a press keeps the replaced table, so it counts only
+    /// while `kept`. With no `next`, what the older tables alone keep.
+    pub(super) fn tables_after(
+        &self,
+        table: &NameTable,
+        next: Option<&NameTable>,
+        kept: bool,
+    ) -> usize {
+        let replaced = table.watch();
+        let older = kept.then_some(&replaced).into_iter().chain(self.older());
+        match next {
+            Some(next) => next.estimated_bytes() + next.older_bytes(older),
+            None => NameTable::default().older_bytes(older),
+        }
+    }
+
+    /// Whether anything built under the rules of `revision` lives, besides
+    /// `personal` and the current table.
+    pub(super) fn holds_rules(&self, revision: u64, personal: &Arc<VocabularyMatcher>) -> bool {
+        let personal = Arc::downgrade(personal);
+        self.matchers.iter().any(|(matcher, _, built)| {
+            *built == revision && matcher.strong_count() != 0 && !matcher.ptr_eq(&personal)
+        }) || self
+            .older_tables
+            .iter()
+            .any(|(table, built)| *built == revision && table.is_alive())
+    }
+
+    fn older(&self) -> impl Iterator<Item = &TableWatch> {
+        self.older_tables.iter().map(|(table, _)| table)
     }
 
     /// The bytes `matcher` adds once published: none when it is counted

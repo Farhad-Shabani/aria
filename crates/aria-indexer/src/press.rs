@@ -83,7 +83,10 @@ impl PressVocabulary {
     }
 
     fn asking(runtime: Arc<Runtime>, request: Option<(Wanted, Duration)>) -> Self {
-        let state = runtime.press_start();
+        let state = match request {
+            Some(_) => runtime.press_start(),
+            None => runtime.press_without_project(),
+        };
         Self {
             runtime,
             request,

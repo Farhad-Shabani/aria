@@ -440,9 +440,9 @@ impl NameTable {
 
     /// This table's names rebuilt under `personal` as one update, each live
     /// slot in `order` holding what it held. When they don't all fit in
-    /// `limit`, it leaves out the slots from the first that doesn't fit and
-    /// returns them. It also drops retired slots and slots `order` leaves
-    /// out, without returning them.
+    /// `limit`, it keeps, in `order`, each slot that fits beside those
+    /// before it, and returns the rest. It also drops retired slots and
+    /// slots `order` leaves out, without returning them.
     pub fn rebuilt(
         &self,
         personal: PersonalRules,
@@ -476,37 +476,52 @@ impl NameTable {
         for (slot, terms, paths) in &parts {
             changes.extend(empty.diff(*slot, terms, paths)?);
         }
-        let symbolic = changes
-            .iter()
-            .flat_map(|change| &change.added)
-            .any(|(canonical, _)| has_symbol(canonical));
+        let adds_a_symbol = |change: &Change<'_>| {
+            change
+                .added
+                .iter()
+                .any(|(canonical, _)| has_symbol(canonical))
+        };
         let room = limit.saturating_sub(empty.estimated_bytes());
-        let respellings = if symbolic {
+        let mut left = Vec::new();
+        let respellings = if changes.iter().any(adds_a_symbol) {
             match empty.core.personal.respellings(room, cancel) {
                 // A name with a symbol needs every respelling, so with no
-                // room for them the rebuild keeps no slot.
+                // room for them only slots without one stay.
                 Err(MatchError::TooLarge) => {
-                    let left = changes.iter().map(|change| change.slot).collect();
-                    return Ok((empty, left));
+                    let (symbolic, plain) = changes.into_iter().partition(adds_a_symbol);
+                    changes = plain;
+                    left.extend(symbolic.iter().map(|change: &Change<'_>| change.slot));
+                    Respellings::default()
                 }
                 respellings => respellings?,
             }
         } else {
             Respellings::default()
         };
-        let (mut table, left) = match empty.apply_all(&changes, &respellings, room, cancel) {
-            Ok(table) => (table, Vec::new()),
-            Err((at, MatchError::TooLarge)) => {
-                let table = empty
-                    .apply_all(&changes[..at], &respellings, room, cancel)
-                    .map_err(|(_, error)| error)?;
-                (
-                    table,
-                    changes[at..].iter().map(|change| change.slot).collect(),
-                )
+        // A slot that doesn't fit is left out, and the rest go on top of the
+        // slots kept before it, since a smaller slot after it may still fit.
+        let mut table = empty;
+        let mut rest = changes.as_slice();
+        while !rest.is_empty() {
+            let room = limit.saturating_sub(table.estimated_bytes());
+            match table.apply_all(rest, &respellings, room, cancel) {
+                Ok(built) => {
+                    table = built;
+                    break;
+                }
+                Err((at, MatchError::TooLarge)) => {
+                    if at > 0 {
+                        table = table
+                            .apply_all(&rest[..at], &respellings, room, cancel)
+                            .map_err(|(_, error)| error)?;
+                    }
+                    left.push(rest[at].slot);
+                    rest = &rest[at + 1..];
+                }
+                Err((_, error)) => return Err(error),
             }
-            Err((_, error)) => return Err(error),
-        };
+        }
         Arc::make_mut(&mut table.core).fresh = table.core.bytes;
         Ok((table, left))
     }
@@ -522,7 +537,10 @@ impl NameTable {
     ) -> Result<Self, MatchError> {
         let slot = super::ONLY;
         let empty = Self::new(personal);
-        let room = limit.saturating_sub(empty.estimated_bytes());
+        if empty.estimated_bytes() > limit {
+            return Err(MatchError::TooLarge);
+        }
+        let room = limit - empty.estimated_bytes();
         match empty.updated(slot, terms, path_names, Respell::IfRoom, room, cancel) {
             Err(MatchError::TooLarge) if terms.iter().any(|t| has_symbol(&t.canonical)) => {
                 empty.updated(slot, terms, path_names, Respell::Never, room, cancel)
@@ -807,13 +825,15 @@ impl NameTable {
             fresh: 0,
             delta: 0,
         };
+        let at_start = |error| (0, error);
+        budget
+            .copy(self.core.names.copy_bytes())
+            .map_err(at_start)?;
+        budget
+            .copy(self.core.index.len() * BUCKET_BYTES)
+            .map_err(at_start)?;
         let mut core = Core::clone(&self.core);
         let mut live = self.live;
-        let at_start = |error| (0, error);
-        budget.copy(core.names.copy_bytes()).map_err(at_start)?;
-        budget
-            .copy(core.index.len() * BUCKET_BYTES)
-            .map_err(at_start)?;
         let mut changed: HashMap<Arc<str>, Bucket> = HashMap::new();
         let mut paths_copied = false;
         for (at, change) in changes.iter().enumerate() {
@@ -1254,7 +1274,13 @@ mod tests {
                 .filter(move |(index, _)| served.contains(slot(*index)))
                 .map(|(_, part)| part)
         };
-        let terms: Vec<Term> = chosen().flat_map(|part| part.terms.clone()).collect();
+        // The table holds a name two parts list once, so the compile counts
+        // it once too.
+        let mut listed = HashSet::new();
+        let terms: Vec<Term> = chosen()
+            .flat_map(|part| part.terms.clone())
+            .filter(|term| listed.insert((term.canonical.clone(), term.priority)))
+            .collect();
         let paths: Vec<&str> = chosen().flat_map(|part| part.paths.clone()).collect();
         VocabularyMatcher::compile_paths_within(
             &terms,
@@ -1550,8 +1576,8 @@ mod tests {
         assert_eq!(rebuilt.live(), whole.live());
     }
 
-    /// A rebuild without room for every slot keeps the slots in `order` up
-    /// to the first that doesn't fit, and leaves out the rest.
+    /// A rebuild without room for every slot keeps the slots in `order`
+    /// that fit, and leaves out the rest.
     #[test]
     fn a_rebuild_without_room_leaves_out_the_last_slots() {
         let table = sharing_parts(4, 40);
@@ -1577,6 +1603,72 @@ mod tests {
         assert_eq!(left, [slot(3), slot(1)]);
         assert_eq!(rebuilt.live(), Holders::of(slot(2)).with(slot(0)));
         assert_eq!(rebuilt.term_count(Holders::of(slot(2))), 40);
+    }
+
+    /// A recent slot too large for the room doesn't take the smaller ones
+    /// after it out with it.
+    #[test]
+    fn a_rebuild_keeps_a_later_slot_that_fits_after_one_that_does_not() {
+        let big: Vec<Term> = (0..2_000)
+            .map(|index| term(&format!("aria-big{index}")))
+            .collect();
+        let table = holding(
+            &holding(&NameTable::default(), 0, &big, &[]),
+            1,
+            &[term("tiny.rs")],
+            &[],
+        );
+        let (tiny_only, _) = table
+            .rebuilt(
+                PersonalRules::default(),
+                &[slot(1)],
+                usize::MAX,
+                &CancelToken::never(),
+            )
+            .unwrap();
+
+        let (rebuilt, left) = table
+            .rebuilt(
+                PersonalRules::default(),
+                &[slot(0), slot(1)],
+                tiny_only.estimated_bytes(),
+                &CancelToken::never(),
+            )
+            .unwrap();
+
+        assert_eq!(left, [slot(0)]);
+        assert_eq!(rebuilt.live(), Holders::of(slot(1)));
+    }
+
+    /// Without room for the respellings, a rebuild leaves out only the slots
+    /// whose names hold a symbol.
+    #[test]
+    fn a_rebuild_without_room_for_respellings_keeps_the_slots_without_symbols() {
+        let pairs: Vec<(String, String)> = (0..2_000)
+            .map(|index| (format!("spoken{index}"), format!("written{index}")))
+            .collect();
+        let rules = PersonalRules::new(Vec::new(), pairs);
+        let table = holding(
+            &holding(&NameTable::default(), 0, &[term("aria-kit")], &[]),
+            1,
+            &[term("Adzviser")],
+            &[],
+        );
+        let (plain_only, _) = table
+            .rebuilt(rules.clone(), &[slot(1)], usize::MAX, &CancelToken::never())
+            .unwrap();
+
+        let (rebuilt, left) = table
+            .rebuilt(
+                rules,
+                &[slot(0), slot(1)],
+                plain_only.estimated_bytes(),
+                &CancelToken::never(),
+            )
+            .unwrap();
+
+        assert_eq!(left, [slot(0)]);
+        assert_eq!(rebuilt.live(), Holders::of(slot(1)));
     }
 
     #[test]
