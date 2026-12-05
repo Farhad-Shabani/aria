@@ -52,7 +52,7 @@ pub(crate) fn path_names(root: &File, cancel: &CancelToken) -> Result<Vec<String
 
 /// The git folder holding `root`'s refs. A linked worktree's `.git` file
 /// and `commondir` lead there, as git follows them, from `root` and the
-/// worktree's own folder. None of them is opened through a symlink.
+/// worktree's own folder. The last step of each path never follows a symlink.
 fn common_git_dir(root: &File) -> Option<File> {
     if let Some(folder) = open_child_dir(root, ".git") {
         return Some(folder);

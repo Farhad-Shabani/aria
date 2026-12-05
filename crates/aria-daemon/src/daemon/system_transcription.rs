@@ -146,8 +146,8 @@ impl SystemTranscriptionState {
         let (sink, kept) = open_transcript(&self.home, &self.history, output, save)?;
         let (transcript, saving) = (kept.path.clone(), kept.saving);
         let cancel = CancelToken::new();
-        // System transcription has no focused project: the user's own word list only.
-        let vocabulary = self.vocabulary.names(None);
+        // System transcription has no focused project, so it uses personal words only.
+        let vocabulary = self.vocabulary.personal();
         // The worker runs only a session Start sends it. A spawn that fails
         // drops the kept transcript, which ends it as interrupted.
         let (send, received) = mpsc::sync_channel::<Session>(1);

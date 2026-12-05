@@ -85,9 +85,13 @@ pub(super) fn run(command: VocabularyCommand) -> anyhow::Result<()> {
     };
     match &list {
         Some(list) => println!(
-            "{state}: {} of {} names{}",
+            "{state}: {} of {} names{}{}",
             list.terms,
             list.found,
+            list.parts.map_or_else(String::new, |parts| format!(
+                ", {} of {} parts",
+                parts.ready, parts.total
+            )),
             if list.completeness.is_partial() {
                 ", partial"
             } else {

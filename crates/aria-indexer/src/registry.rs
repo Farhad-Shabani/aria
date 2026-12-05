@@ -1,9 +1,8 @@
 use super::finder::{FinderThread, LOOKUP_BUDGET, ProjectFinder};
-use super::names::{Lists, ProjectNames, ScanError};
+use super::names::{ProjectNames, ScanError};
 use super::project::{self, Identity, Project, ProjectResolver, ProjectRoot};
 use super::{
-    Activity, Completeness, Failure, List, MatchError, PersonalRules, Status, VocabularyMatcher,
-    branches,
+    Activity, Failure, List, MatchError, Parts, PersonalRules, Status, VocabularyMatcher, branches,
     collection::{self, Collector},
     dictionary::{AddWordOutcome, Dictionary, DictionaryError, RemoveWordOutcome, Stamp},
     discover::LocalCollector,
@@ -11,6 +10,7 @@ use super::{
     select,
 };
 use aria_kit::cancel::{CancelToken, Deadline};
+use aria_kit::transcription::layer::vocabulary::{Holders, NameTable, SLOTS, Slot};
 use aria_platform::sqlite::{AtRest, AtRestError};
 use aria_primitives::Cause;
 use aria_primitives::error_chain;
@@ -20,31 +20,34 @@ use aria_settings::{Directory, SettingsStore};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Projects the registry holds (K2).
-const MAX_PROJECTS: usize = 64;
-/// Folders whose first build the registry remembers past a forget: every
-/// list and group it can hold, twice over.
+mod memory;
+
+use memory::Memory;
+
+/// Projects the registry holds, each in its own slot of the table.
+const MAX_PROJECTS: usize = SLOTS;
+/// Folders whose first-build generation the registry remembers past a
+/// forget.
 const MAX_FIRST_BUILDS: usize = 4 * MAX_PROJECTS;
-/// Scans waiting or running (K2). A full queue drops the one queued first.
+/// Scans waiting or running. A full queue drops the one queued first.
 const MAX_QUEUED_SCANS: usize = 64;
 // A group's press holds and queues the group and every member at once, so
-// a smaller bound would drop the group's own parts (P4a, S6).
+// a smaller bound would drop the group's own parts.
 const _: () = assert!(MAX_PROJECTS > project::MAX_MEMBERS);
 const _: () = assert!(MAX_QUEUED_SCANS > project::MAX_MEMBERS);
-// Each held list and group keeps its record, so some record is always free
-// to drop.
+// Each project the registry holds keeps its first-build record, so some
+// record is always free to drop.
 const _: () = assert!(MAX_FIRST_BUILDS > 2 * MAX_PROJECTS);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const WORKER_POLL: Duration = Duration::from_millis(20);
-/// How often an idle worker checks the personal sources for a save, as the
-/// settings file is checked.
+/// How often the worker checks the personal sources for a save.
 const SOURCES_POLL: Duration = Duration::from_secs(1);
-/// How long a read of memory's pairs that failed waits to be tried again,
-/// doubling each time it fails, up to the most.
+/// How long a failed read of memory's pairs waits before the next try.
+/// The wait doubles after each failure, up to `MAX_PAIRS_RETRY`.
 const PAIRS_RETRY: Duration = Duration::from_secs(1);
 const MAX_PAIRS_RETRY: Duration = Duration::from_secs(60);
 const LIVE_BYTES: usize = 128 * 1024 * 1024;
@@ -124,7 +127,7 @@ impl From<DictionaryError> for Error {
 impl<E: std::error::Error + Send + Sync + 'static> From<collection::Error<E>> for Error {
     fn from(error: collection::Error<E>) -> Self {
         match error {
-            collection::Error::Cancelled => Self::Busy,
+            collection::Error::Cancelled => Self::Cancelled,
             error => Self::unavailable(error),
         }
     }
@@ -133,7 +136,7 @@ impl<E: std::error::Error + Send + Sync + 'static> From<collection::Error<E>> fo
 impl From<branches::Error> for Error {
     fn from(error: branches::Error) -> Self {
         match error {
-            branches::Error::Cancelled => Self::Busy,
+            branches::Error::Cancelled => Self::Cancelled,
         }
     }
 }
@@ -142,7 +145,7 @@ impl From<select::Error> for Error {
     fn from(error: select::Error) -> Self {
         tracing::debug!(%error, "vocabulary selection stopped");
         match error {
-            select::Error::Cancelled => Self::Busy,
+            select::Error::Cancelled => Self::Cancelled,
             _ => Self::TooLarge,
         }
     }
@@ -164,37 +167,26 @@ impl From<MatchError> for Error {
     fn from(error: MatchError) -> Self {
         match error {
             MatchError::TooLarge => Self::TooLarge,
-            MatchError::Cancelled => Self::Busy,
+            MatchError::Cancelled => Self::Cancelled,
             MatchError::InvalidName => Self::Unavailable(None),
         }
     }
 }
 
-/// A compiled list and what status reports about it.
-#[derive(Clone)]
-struct Prepared {
-    names: ProjectNames,
-    matcher: Arc<VocabularyMatcher>,
-}
-
-/// The list dictation uses for a project.
+/// A project's names, as the registry holds them.
 struct Live {
-    prepared: Prepared,
-    /// The personal rules revision it was compiled with.
-    personal_revision: u64,
-    /// Moves on only when a scan gives other names, so an unchanged rescan
-    /// leaves every group matcher holding them current.
-    revision: u64,
-    /// The generation it was built at, and the one its project's first
-    /// names were built at.
+    names: ProjectNames,
+    slot: Slot,
+    /// The generation its names reached the table at.
     built: u64,
+    /// The generation of its project's first build.
     born: u64,
 }
 
-/// The registry as a press found it when it started. Names built later
-/// reach it only as its project's first names (U1a).
+/// The registry as a press found it when it started. A press takes names
+/// built later only when they are its project's first build.
 #[derive(Clone, Copy)]
-pub(crate) struct Since {
+struct Since {
     generation: u64,
     personal_revision: u64,
 }
@@ -203,204 +195,105 @@ impl Since {
     /// `dropped` is the generation the registry last dropped a first-build
     /// record at. A press older than it can't tell a first build from a
     /// rebuild, so it takes neither.
-    fn admits(self, personal_revision: u64, built: u64, born: u64, dropped: u64) -> bool {
-        personal_revision == self.personal_revision
-            && (built <= self.generation || (built == born && self.generation >= dropped))
-    }
-
-    fn admits_live(self, live: &Live, dropped: u64) -> bool {
-        self.admits(live.personal_revision, live.built, live.born, dropped)
+    fn admits(self, live: &Live, dropped: u64) -> bool {
+        live.built <= self.generation || (live.built == live.born && self.generation >= dropped)
     }
 }
 
-impl Live {
-    fn list(&self, personal_revision: u64) -> List {
-        List {
-            terms: self.prepared.matcher.term_count(),
-            found: self.prepared.names.found(),
-            completeness: self.prepared.names.completeness(),
-            is_stale: self.personal_revision != personal_revision,
-        }
+/// The table as a press found it when it started, and the project each
+/// slot held then. A press with no names yet takes a part rescanned since
+/// its start from here.
+struct Start {
+    table: NameTable,
+    owners: [Option<Identity>; SLOTS],
+}
+
+impl Start {
+    /// The slots that held `parts` in this table.
+    fn served(&self, parts: &[Identity]) -> Holders {
+        Slot::all()
+            .filter(|slot| self.owners[slot.index()].is_some_and(|owner| parts.contains(&owner)))
+            .collect::<Holders>()
+            .intersection(self.table.live())
     }
 }
 
 struct Entry {
+    /// The generation it was made at. A forget drops it, so a part made
+    /// again after a press started was forgotten or dropped since.
+    added: u64,
     live: Option<Live>,
-    /// How its last refresh or recompile failed, if it did. Whether one runs
-    /// now is `pending`'s to say.
+    /// How its last refresh failed, if it did. `Registry::pending` says
+    /// whether one runs now.
     failure: Option<Failure>,
     used: Instant,
 }
 
-/// A group a press used: its members then, its matcher, and its last
-/// failed build. Its own names are an entry like any project's.
-struct Group {
-    members: Vec<ProjectRoot>,
-    /// The last press in it. Its matcher counts as used then (K2, K3).
-    used: Instant,
-    matcher: Option<GroupMatcher>,
-    failed: Option<BuildFailure>,
-    /// The generation its first matcher was built at.
-    born: Option<u64>,
+/// Who a slot of the name table belongs to.
+#[derive(Clone, PartialEq, Eq)]
+enum SlotUse {
+    Free,
+    Owned(ProjectRoot),
+    /// Out of the table's live slots, with its names still in the table
+    /// until the worker clears them.
+    Retired,
 }
 
-impl Group {
-    fn has_part(&self, group: &ProjectRoot, root: &ProjectRoot) -> bool {
-        root == group || self.members.contains(root)
+/// One press's view of the registry: where it started, the table it
+/// started with until it has project names, and the names it has. Once
+/// it has names, it keeps them while a part it serves is rebuilt.
+pub(crate) struct PressState {
+    since: Since,
+    start: Option<Start>,
+    personal: Arc<VocabularyMatcher>,
+    names: Option<Arc<VocabularyMatcher>>,
+}
+
+impl PressState {
+    /// The personal words the press corrects with until its project's
+    /// names are ready.
+    pub(crate) fn personal(&self) -> &Arc<VocabularyMatcher> {
+        &self.personal
     }
 }
 
-/// The parts a build took, each at its names revision, and the personal
-/// rules it ran under.
-struct Parts {
-    /// In the order the group admits them.
-    parts: Vec<(ProjectRoot, u64)>,
-    personal_revision: u64,
-}
-
-impl Parts {
-    /// Whether these are exactly `ready`, under `personal_revision`.
-    fn are(&self, ready: &[(ProjectRoot, u64)], personal_revision: u64) -> bool {
-        self.personal_revision == personal_revision
-            && self.parts.len() == ready.len()
-            && ready.iter().all(|part| self.parts.contains(part))
-    }
-}
-
-/// One matcher for a group's ready parts (U2a).
-struct GroupMatcher {
-    /// Each part ready when it was built.
-    from: Parts,
-    held: Held,
-    /// When its budget cut the build short, if it did. It builds again
-    /// `REFRESH_INTERVAL` later, since a quieter machine may fit more.
-    cut: Option<Instant>,
-    built: u64,
-    born: u64,
-}
-
-/// A group build that failed. The group builds again only once its ready
-/// parts or the personal rules differ from these, or, for one short of
-/// room, after `REFRESH_INTERVAL`: room depends on what other presses hold
-/// (K3).
-struct BuildFailure {
-    from: Parts,
-    failure: Failure,
-    at: Instant,
-}
-
-impl BuildFailure {
-    fn holds_off(&self) -> bool {
-        self.failure != Failure::Limit || self.at.elapsed() < REFRESH_INTERVAL
-    }
-}
-
-/// Which of a group matcher's parts it holds: the first ones, as many as fit
-/// one matcher (U2c).
-enum Held {
-    /// Only the first part fits, so the group serves that part's own matcher.
-    First,
-    Parts {
-        count: usize,
-        matcher: Arc<VocabularyMatcher>,
-    },
-}
-
-impl GroupMatcher {
-    fn held(&self) -> &[(ProjectRoot, u64)] {
-        let count = match &self.held {
-            Held::First => 1,
-            Held::Parts { count, .. } => *count,
-        };
-        &self.from.parts[..count]
-    }
-
-    fn holds(&self, root: &ProjectRoot) -> bool {
-        self.held().iter().any(|(part, _)| part == root)
-    }
-
-    fn is_partial(&self) -> bool {
-        self.held().len() < self.from.parts.len()
-    }
-
-    fn builds_again(&self) -> bool {
-        self.cut.is_some_and(|at| at.elapsed() >= REFRESH_INTERVAL)
-    }
-}
-
-/// What one group build made, and when its budget cut it short, if it did.
-struct Fitted {
-    held: Held,
-    cut: Option<Instant>,
+/// What a press may use of the names ready now.
+enum Served {
+    Names(Arc<VocabularyMatcher>),
+    /// None of the project's parts is ready.
+    Miss,
+    /// A part it would serve was rebuilt since the press started, or the
+    /// rules changed, so the press keeps what it has.
+    Held,
 }
 
 /// What dropping names takes with it. It drops once the lock is let go.
 #[derive(Default)]
 struct Removed {
-    _entry: Option<Entry>,
-    lists: Vec<Live>,
-    matchers: Vec<GroupMatcher>,
+    _entries: Vec<Entry>,
+    _lives: Vec<Live>,
+    _tables: Vec<NameTable>,
+    _views: Vec<Arc<VocabularyMatcher>>,
 }
 
-impl Removed {
-    fn is_empty(&self) -> bool {
-        self._entry.is_none() && self.lists.is_empty() && self.matchers.is_empty()
-    }
+/// A part's names, and the table update that adds them, planned under the
+/// lock and built outside it.
+struct Plan {
+    slot: Slot,
+    /// The table to build from, or none when it holds these names already.
+    base: Option<NameTable>,
+    /// Slots the build clears first, to take one of them.
+    clear: Vec<Slot>,
+    /// The project whose slot the build takes, dropped only on publish.
+    victim: Option<ProjectRoot>,
+    /// What the build may allocate.
+    room: usize,
 }
 
-/// What a press uses: a matcher, and the parts whose names it holds.
-struct Serving {
-    matcher: Arc<VocabularyMatcher>,
-    parts: Vec<ProjectRoot>,
-    /// Whether the group has ready parts the matcher leaves out (U2c).
-    is_partial: bool,
-}
-
-/// A group's ready parts, read under the lock for a build outside it.
-struct Offer {
-    personal_revision: u64,
-    /// In the order the group admits them.
-    parts: Vec<OfferedPart>,
-    /// How many parts the group's matcher from these parts holds, so a
-    /// retry starts past them.
-    held: usize,
-}
-
-impl Offer {
-    fn tried(&self) -> Parts {
-        Parts {
-            parts: self
-                .parts
-                .iter()
-                .map(|part| (part.root.clone(), part.revision))
-                .collect(),
-            personal_revision: self.personal_revision,
-        }
-    }
-}
-
-struct OfferedPart {
-    root: ProjectRoot,
-    revision: u64,
-    names: ProjectNames,
-}
-
-/// How a group's build ended.
-#[derive(Debug, PartialEq, Eq)]
-enum Combined {
-    Published,
-    /// A part or the personal rules moved on during the build, so it was
-    /// dropped.
-    Stale,
-    /// Its matcher is already built from the parts ready now, or fewer than
-    /// two are ready.
-    Unchanged,
-}
-
-/// A scan in the queue. `None` is personal words only.
 struct Queued {
     cancel: Arc<AtomicBool>,
-    /// The worker takes the oldest first, and a full queue drops it.
+    /// The worker takes the oldest first, and a full queue drops the oldest
+    /// waiting one.
     order: u64,
     turn: Turn,
 }
@@ -414,341 +307,230 @@ enum Turn {
     Taken,
 }
 
-/// What a folder's first build made.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Built {
-    List,
-    Group,
-}
-
 struct Registry {
     entries: HashMap<ProjectRoot, Entry>,
+    /// The `None` key queues the personal rules' rebuild.
     pending: HashMap<Option<ProjectRoot>, Queued>,
     next_order: u64,
     last_attempt: HashMap<Option<ProjectRoot>, Instant>,
-    groups: HashMap<ProjectRoot, Group>,
-    /// Groups whose matcher waits for a build, or is being built. The worker
-    /// builds them once no scan waits.
-    marked: HashMap<ProjectRoot, Queued>,
-    next_revision: u64,
-    /// Moves on with every list or group matcher built.
+    /// Moves on with every table that changes a project's names.
     generation: u64,
-    /// The generation of each folder's first list or group matcher. It
-    /// outlives a forget or a drop, so names rebuilt during a press never
-    /// count as its project's first (U1a). Keyed by identity, so no path
-    /// outlives a forget.
-    first_builds: HashMap<(Identity, Built), u64>,
+    /// The generation of each folder's first build. It outlives a forget or
+    /// a drop, so names rebuilt during a press never count as a first build.
+    /// Keyed by identity, so no path outlives a forget.
+    first_builds: HashMap<Identity, u64>,
     /// The generation it last dropped one of `first_builds` at.
     dropped_first_build: u64,
     personal: Arc<VocabularyMatcher>,
     personal_revision: u64,
-    /// The worker's own copy of the personal rules, which no matcher in
-    /// `live` counts.
-    personal_bytes: usize,
-    live: Vec<(Weak<VocabularyMatcher>, usize)>,
-    /// Counted apart from `live`: a recompiled list keeps its names while
-    /// recordings may still hold the matcher it replaced.
-    live_lists: Vec<(Weak<Lists>, usize)>,
-    retired: Vec<Removed>,
+    /// Every project's names, built under the rules of `table_revision`.
+    table: NameTable,
+    table_revision: u64,
+    /// When rebuilding the table under new rules, or clearing a retired
+    /// slot, last failed. Each waits `REFRESH_INTERVAL` to try again.
+    rebuild_failed: Option<Instant>,
+    clear_failed: Option<Instant>,
+    slots: [SlotUse; SLOTS],
+    /// One matcher per served set of the current table, so a press reading
+    /// the same names twice gets the same matcher.
+    views: HashMap<Holders, Arc<VocabularyMatcher>>,
+    memory: Memory,
 }
 
 impl Registry {
-    /// Counts `matcher` once, however many lists hold it.
-    fn track(&mut self, matcher: &Arc<VocabularyMatcher>) {
-        self.live
-            .retain(|(snapshot, _)| snapshot.strong_count() != 0);
-        let snapshot = Arc::downgrade(matcher);
-        if !self.live.iter().any(|(live, _)| live.ptr_eq(&snapshot)) {
-            self.live.push((snapshot, matcher.estimated_bytes()));
-        }
-    }
-
-    /// The project's matcher, when its live list gives the same names under
-    /// the current personal rules, so a rescan needs no build.
-    fn matcher_for(
-        &self,
-        root: &ProjectRoot,
-        names: &ProjectNames,
-    ) -> Option<Arc<VocabularyMatcher>> {
-        let live = self.entries.get(root)?.live.as_ref()?;
-        (live.personal_revision == self.personal_revision
-            && live.prepared.names.gives_same_names(names))
-        .then(|| Arc::clone(&live.prepared.matcher))
-    }
-
-    /// Counts `lists` once, however many entries hold them.
-    fn track_lists(&mut self, lists: &Arc<Lists>) {
-        self.live_lists
-            .retain(|(lists, _)| lists.strong_count() != 0);
-        if self.added_by_lists(lists) != 0 {
-            self.live_lists
-                .push((Arc::downgrade(lists), lists.estimated_bytes()));
-        }
-    }
-
-    /// The bytes `lists` add once published: none when an entry already
-    /// holds them.
-    fn added_by_lists(&self, lists: &Arc<Lists>) -> usize {
-        let held = Arc::downgrade(lists);
-        if self.live_lists.iter().any(|(live, _)| live.ptr_eq(&held)) {
-            0
-        } else {
-            lists.estimated_bytes()
-        }
-    }
-
-    /// The project's entry while `from` is still its list and no refresh or
-    /// removal has taken the project over.
-    fn untouched(
-        &mut self,
-        root: &ProjectRoot,
-        from: &Arc<VocabularyMatcher>,
-    ) -> Option<&mut Entry> {
-        if self.pending.contains_key(&Some(root.clone())) {
-            return None;
-        }
-        self.entries.get_mut(root).filter(|entry| {
-            entry
-                .live
-                .as_ref()
-                .is_some_and(|live| Arc::ptr_eq(&live.prepared.matcher, from))
-        })
-    }
-
-    fn live_bytes(&mut self) -> usize {
-        self.live
-            .retain(|(snapshot, _)| snapshot.strong_count() != 0);
-        self.live_lists
-            .retain(|(lists, _)| lists.strong_count() != 0);
-        self.live.iter().map(|(_, bytes)| bytes).sum::<usize>()
-            + self
-                .live_lists
-                .iter()
-                .map(|(_, bytes)| bytes)
-                .sum::<usize>()
-    }
-
-    /// What K3 counts: every live matcher and list, and the worker's rules.
+    /// What `LIVE_BYTES` counts: the table and any older one a press holds,
+    /// every list, and the personal rules and matchers.
     fn used(&mut self) -> usize {
-        self.personal_bytes + self.live_bytes()
+        self.memory.used(&self.table, self.table_revision)
     }
 
-    /// The bytes `matcher` adds once published: none when a list or group
-    /// already holds it.
-    fn added_by(&self, matcher: &Arc<VocabularyMatcher>) -> usize {
-        let held = Arc::downgrade(matcher);
-        if self.live.iter().any(|(live, _)| live.ptr_eq(&held)) {
-            0
-        } else {
-            matcher.estimated_bytes()
-        }
+    /// The slots whose names a press holds: those of every matcher a press
+    /// still has from the current table.
+    fn held(&self) -> Holders {
+        self.views
+            .iter()
+            .filter(|(_, view)| Arc::strong_count(view) > 1)
+            .fold(Holders::NONE, |held, (served, _)| held.union(*served))
     }
 
-    /// The bytes freeing `matcher` would give back: none while a press, or
-    /// anything else, holds it besides the registry.
-    fn freed_by(matcher: &Arc<VocabularyMatcher>) -> usize {
-        if Arc::strong_count(matcher) == 1 {
-            matcher.estimated_bytes()
-        } else {
-            0
-        }
-    }
-
-    /// The bytes freeing `lists` would give back: none while a group build
-    /// holds them too.
-    fn freed_lists(lists: &Arc<Lists>) -> usize {
-        if Arc::strong_count(lists) == 1 {
-            lists.estimated_bytes()
-        } else {
-            0
-        }
-    }
-
-    /// The bytes taking out `live` would give back: its matcher and its
-    /// names. None while a press holds its matcher, since a list a press
-    /// uses never goes (K3).
-    fn reclaimable(live: &Live) -> usize {
-        match Self::freed_by(&live.prepared.matcher) {
-            0 => 0,
-            matcher => matcher + Self::freed_lists(live.prepared.names.lists()),
-        }
-    }
-
-    /// The matcher a group serves on its own, while only the registry holds
-    /// it.
-    fn evictable_group(group: &Group) -> Option<&Arc<VocabularyMatcher>> {
-        match group.matcher.as_ref().map(|matcher| &matcher.held) {
-            Some(Held::Parts { matcher, .. }) if Arc::strong_count(matcher) == 1 => Some(matcher),
-            _ => None,
-        }
-    }
-
-    /// The bytes making room could free: every group matcher and list no
-    /// press holds, but those `protected` names.
-    fn evictable(&self, protected: &[ProjectRoot]) -> usize {
-        let groups = self
-            .groups
+    /// Each project that may go to make room, with when it was used and what
+    /// taking it out gives back: the names no other project holds, and its
+    /// lists. None that a press holds, or that `protected` names.
+    fn reclaimable(&self, protected: &[ProjectRoot]) -> Vec<(Instant, ProjectRoot, usize)> {
+        // A press on an older table may share a slot's names with the
+        // current one, so taking them out may free nothing.
+        let held = self.held().union(self.memory.held_before());
+        let exclusive = self.table.exclusive_bytes();
+        self.entries
             .iter()
             .filter(|(root, _)| !protected.contains(root))
-            .filter_map(|(_, group)| Self::evictable_group(group))
-            .map(|matcher| matcher.estimated_bytes());
-        let lists = self
-            .entries
-            .iter()
-            .filter(|(root, _)| !protected.contains(root))
-            .filter_map(|(_, entry)| entry.live.as_ref())
-            .map(Self::reclaimable);
-        groups.chain(lists).sum()
+            .filter_map(|(root, entry)| {
+                let live = entry.live.as_ref()?;
+                (!held.contains(live.slot)).then(|| {
+                    let freed =
+                        exclusive[live.slot.index()] + Memory::freed_lists(live.names.lists());
+                    (entry.used, root.clone(), freed)
+                })
+            })
+            .collect()
     }
 
-    /// The most one more matcher may take, once room is made: what K3 leaves
-    /// beside everything that stays, counting `releasing` as gone.
-    fn room(&mut self, releasing: usize, protected: &[ProjectRoot]) -> usize {
-        let staying = self
-            .used()
-            .saturating_sub(releasing)
-            .saturating_sub(self.evictable(protected));
+    /// The most an update may allocate, once room is made: what `LIVE_BYTES`
+    /// leaves beside everything that stays.
+    fn room(&mut self, protected: &[ProjectRoot]) -> usize {
+        let evictable: usize = self
+            .reclaimable(protected)
+            .iter()
+            .map(|(_, _, bytes)| bytes)
+            .sum();
+        let staying = self.used().saturating_sub(evictable);
         LIVE_BYTES.saturating_sub(staying)
     }
 
     /// Makes room for `bytes` more, counting `releasing` as gone, by taking
-    /// out what was used longest ago: a group's matcher or a project's list,
-    /// never one a press holds or one `protected` names (K3). It takes
-    /// nothing when even all of that would leave too little, and is
-    /// `TooLarge` unless `bytes` fits once it is done. What it takes comes
-    /// back, to drop once the lock is let go.
+    /// out the projects used longest ago, never one a press holds or one
+    /// `protected` names. It takes nothing when even all of that would
+    /// leave too little. The slots it retires come back for the caller to
+    /// clear, with what to drop once the lock is let go.
     fn make_room_for(
         &mut self,
         bytes: usize,
         releasing: usize,
         protected: &[ProjectRoot],
-    ) -> Result<Removed, Error> {
-        if bytes > self.room(releasing, protected) {
+    ) -> Result<(Vec<Slot>, Removed), Error> {
+        let mut candidates = self.reclaimable(protected);
+        let mut used = self.used().saturating_sub(releasing);
+        let evictable: usize = candidates.iter().map(|(_, _, bytes)| bytes).sum();
+        if !fits(used.saturating_sub(evictable), bytes) {
             return Err(Error::TooLarge);
         }
+        candidates.sort_by_key(|(used, _, _)| *used);
+        let mut retired = Vec::new();
         let mut removed = Removed::default();
-        let mut used = self.used().saturating_sub(releasing);
-        while !fits(used, bytes) {
-            let oldest_group = self
-                .groups
-                .iter()
-                .filter(|(root, group)| {
-                    !protected.contains(root) && Self::evictable_group(group).is_some()
-                })
-                .min_by_key(|(_, group)| group.used)
-                .map(|(root, group)| (group.used, root.clone()));
-            let oldest_entry = self
-                .entries
-                .iter()
-                .filter(|(root, entry)| {
-                    !protected.contains(root)
-                        && entry
-                            .live
-                            .as_ref()
-                            .is_some_and(|live| Self::reclaimable(live) > 0)
-                })
-                .min_by_key(|(_, entry)| entry.used)
-                .map(|(root, entry)| (entry.used, root.clone()));
-            // On a tie the group's matcher goes, since it costs a build to
-            // replace and a list costs a scan.
-            let oldest_group = oldest_group.filter(|(group_used, _)| {
-                oldest_entry
-                    .as_ref()
-                    .is_none_or(|(entry_used, _)| group_used <= entry_used)
-            });
-            let freed = if let Some((_, root)) = oldest_group {
-                self.take_group_matcher(&root, &mut removed)
-            } else if let Some((_, root)) = oldest_entry {
-                self.evict_list(&root, &mut removed)
-            } else {
+        for (_, root, freed) in candidates {
+            if fits(used, bytes) {
                 break;
-            };
+            }
+            retired.extend(self.evict(&root, &mut removed));
             used = used.saturating_sub(freed);
         }
-        if !fits(used, bytes) {
-            self.retired.push(removed);
-            return Err(Error::TooLarge);
+        Ok((retired, removed))
+    }
+
+    /// Takes `slot` out of the table's live slots at once, copying nothing.
+    /// Its names stay until it is cleared.
+    fn retire(&mut self, slot: Slot, removed: &mut Removed) {
+        self.table = self.table.retire(slot);
+        self.slots[slot.index()] = SlotUse::Retired;
+        self.retire_views(removed);
+    }
+
+    /// Moves the current table's matchers out, still watched while a press
+    /// holds one.
+    fn retire_views(&mut self, removed: &mut Removed) {
+        for (served, view) in self.views.drain() {
+            self.memory.watch_view(&view, served);
+            removed._views.push(view);
         }
-        Ok(removed)
     }
 
-    /// What replacing the group's matcher gives back.
-    fn releasing_group(&self, root: &ProjectRoot) -> usize {
-        self.groups
-            .get(root)
-            .and_then(Self::evictable_group)
-            .map_or(0, |matcher| matcher.estimated_bytes())
-    }
-
-    fn take_group_matcher(&mut self, root: &ProjectRoot, removed: &mut Removed) -> usize {
-        let Some(matcher) = self
-            .groups
-            .get_mut(root)
-            .and_then(|group| group.matcher.take())
-        else {
-            return 0;
-        };
-        let freed = match &matcher.held {
-            Held::Parts { matcher, .. } => Self::freed_by(matcher),
-            Held::First => 0,
-        };
-        removed.matchers.push(matcher);
-        freed
-    }
-
-    /// Takes out `root`'s list, and every group matcher holding it. Its
-    /// entry stays, to report the eviction.
-    fn evict_list(&mut self, root: &ProjectRoot, removed: &mut Removed) -> usize {
-        let Some(live) = self.entries.get_mut(root).and_then(|entry| {
+    /// Takes out `root`'s names. Its entry stays, to report the eviction.
+    fn evict(&mut self, root: &ProjectRoot, removed: &mut Removed) -> Option<Slot> {
+        let live = self.entries.get_mut(root).and_then(|entry| {
             entry.failure = Some(Failure::Evicted);
             entry.live.take()
-        }) else {
-            return 0;
-        };
-        let mut freed = Self::reclaimable(&live);
-        removed.lists.push(live);
-        for matcher in self.retire_matchers_holding(root) {
-            if let Held::Parts { matcher, .. } = &matcher.held {
-                freed += Self::freed_by(matcher);
-            }
-            removed.matchers.push(matcher);
-        }
+        })?;
+        let slot = live.slot;
+        self.retire(slot, removed);
+        removed._lives.push(live);
         self.last_attempt.remove(&Some(root.clone()));
-        freed
+        Some(slot)
     }
 
-    /// A group refreshes while any part's scan waits or runs, or while its
-    /// matcher waits for a build.
+    /// Drops `root`'s entry, and retires its slot.
+    fn remove_names(&mut self, root: &ProjectRoot, removed: &mut Removed) -> Option<Slot> {
+        let entry = self.entries.remove(root)?;
+        let slot = entry.live.as_ref().map(|live| live.slot);
+        if let Some(slot) = slot {
+            self.retire(slot, removed);
+        }
+        removed._entries.push(entry);
+        slot
+    }
+
+    /// Clears retired `slots` from the table now, so what only they held is
+    /// freed before anything else is counted.
+    fn clear_now(&mut self, slots: &[Slot], removed: &mut Removed) {
+        for &slot in slots {
+            match self.table.cleared(slot, usize::MAX, &CancelToken::never()) {
+                Ok(table) => self.install(table, removed),
+                Err(error) => tracing::warn!(
+                    error = %error_chain(&error),
+                    "vocabulary names not cleared; the worker clears them later"
+                ),
+            }
+        }
+    }
+
+    /// Puts `table` in place of the current one. A press holding the old
+    /// one keeps it, and it stays counted while it lives. Each retired
+    /// slot the new table no longer holds is free again.
+    fn install(&mut self, table: NameTable, removed: &mut Removed) {
+        let old = std::mem::replace(&mut self.table, table);
+        self.memory.replaced(&old, &self.table, self.table_revision);
+        removed._tables.push(old);
+        self.retire_views(removed);
+        for slot in Slot::all() {
+            if self.slots[slot.index()] == SlotUse::Retired && !self.table.holds(slot) {
+                self.slots[slot.index()] = SlotUse::Free;
+            }
+        }
+    }
+
+    /// `table`, built from an older one, with every slot retired since then
+    /// retired in it too, except `own`, which the build gave names.
+    fn rebased(&self, mut table: NameTable, own: Option<Slot>) -> NameTable {
+        for slot in Slot::all() {
+            if Some(slot) != own && table.live().contains(slot) && !self.table.live().contains(slot)
+            {
+                table = table.retire(slot);
+            }
+        }
+        table
+    }
+
+    /// A group refreshes while any part's scan waits or runs.
     fn status(&self, project: &Project) -> Status {
         let root = project.root();
         let entry = self.entries.get(root);
-        let scanning = std::iter::once(root)
-            .chain(project.members())
-            .any(|part| self.pending.contains_key(&Some(part.clone())));
-        let activity = if scanning || self.marked.contains_key(root) {
+        let parts = || std::iter::once(root).chain(project.members());
+        let activity = if parts().any(|part| self.pending.contains_key(&Some(part.clone()))) {
             Activity::Refreshing
         } else {
             entry
                 .and_then(|entry| entry.failure)
                 .map_or(Activity::Idle, Activity::Failed)
         };
-        // A group reports the matcher its presses use, and its build's
-        // failure on the parts ready now (U2c).
-        let activity = match (activity, self.group_failure(root)) {
-            (Activity::Idle, Some(failure)) => Activity::Failed(failure),
-            (activity, _) => activity,
-        };
-        let matcher = self
-            .groups
-            .get(root)
-            .and_then(|group| group.matcher.as_ref());
-        // With nothing ready, a list stale under new rules still reports.
-        let list = match self.serving(root, project.members(), matcher, self.since()) {
-            Some(serving) => Some(self.list(&serving)),
-            None => entry
-                .and_then(|entry| entry.live.as_ref())
-                .map(|live| live.list(self.personal_revision)),
-        };
+        let lives: Vec<&Live> = parts()
+            .filter_map(|part| self.entries.get(part)?.live.as_ref())
+            .collect();
+        let list = (!lives.is_empty()).then(|| {
+            let served = lives.iter().map(|live| live.slot).collect();
+            List {
+                terms: self.table.term_count(served),
+                found: lives.iter().map(|live| live.names.found()).sum(),
+                completeness: lives
+                    .iter()
+                    .map(|live| live.names.completeness())
+                    .max()
+                    .unwrap_or_default(),
+                is_stale: self.table_revision != self.personal_revision,
+                parts: (!project.members().is_empty()).then(|| Parts {
+                    ready: lives.len(),
+                    total: 1 + project.members().len(),
+                }),
+            }
+        });
         Status::Folder {
             project_root: Some(root.as_path().to_path_buf()),
             list,
@@ -756,46 +538,22 @@ impl Registry {
         }
     }
 
-    fn group_failure(&self, root: &ProjectRoot) -> Option<Failure> {
-        let group = self.groups.get(root)?;
-        let failed = group.failed.as_ref()?;
-        let ready = self.ready_parts(root, group);
-        failed
-            .from
-            .are(&ready, self.personal_revision)
-            .then_some(failed.failure)
-    }
-
-    fn new_revision(&mut self) -> u64 {
-        self.next_revision += 1;
-        self.next_revision
-    }
-
     fn new_generation(&mut self) -> u64 {
         self.generation += 1;
         self.generation
     }
 
-    /// The generation `root`'s first `kind` was built at, remembering
-    /// `built` when this is it.
-    fn born(&mut self, root: &ProjectRoot, kind: Built, built: u64) -> u64 {
-        let key = (root.identity(), kind);
+    /// The generation of `root`'s first build. With no record yet, it
+    /// records `built` as that generation.
+    fn born(&mut self, root: &ProjectRoot, built: u64) -> u64 {
+        let key = root.identity();
         if let Some(&born) = self.first_builds.get(&key) {
             return born;
         }
         if self.first_builds.len() >= MAX_FIRST_BUILDS {
             // A folder it still holds keeps its record, so a forget and
-            // rebuild during a press still reads as a rebuild (U1a).
-            let held: HashSet<(Identity, Built)> = self
-                .entries
-                .keys()
-                .map(|root| (root.identity(), Built::List))
-                .chain(
-                    self.groups
-                        .keys()
-                        .map(|root| (root.identity(), Built::Group)),
-                )
-                .collect();
+            // rebuild during a press still reads as a rebuild.
+            let held: HashSet<Identity> = self.entries.keys().map(ProjectRoot::identity).collect();
             if let Some(oldest) = self
                 .first_builds
                 .iter()
@@ -811,6 +569,18 @@ impl Registry {
         built
     }
 
+    /// The table a press starts with, when it was built under the current
+    /// rules.
+    fn start(&self) -> Option<Start> {
+        (self.table_revision == self.personal_revision).then(|| Start {
+            table: self.table.clone(),
+            owners: std::array::from_fn(|index| match &self.slots[index] {
+                SlotUse::Owned(root) => Some(root.identity()),
+                SlotUse::Free | SlotUse::Retired => None,
+            }),
+        })
+    }
+
     fn since(&self) -> Since {
         Since {
             generation: self.generation,
@@ -818,409 +588,228 @@ impl Registry {
         }
     }
 
-    /// Whether a press that started at `since` may use `matcher`: it, and
-    /// every part it holds, built as `since` admits.
-    fn admits_group(&self, matcher: &GroupMatcher, since: Since) -> bool {
-        since.admits(
-            matcher.from.personal_revision,
-            matcher.built,
-            matcher.born,
-            self.dropped_first_build,
-        ) && matcher.held().iter().all(|(part, _)| {
-            self.ready(part)
-                .is_some_and(|live| since.admits_live(live, self.dropped_first_build))
-        })
-    }
-
-    /// A part's names revision, while the registry holds its names.
-    fn revision(&self, root: &ProjectRoot) -> Option<u64> {
-        self.entries
-            .get(root)?
-            .live
-            .as_ref()
-            .map(|live| live.revision)
-    }
-
-    /// A part's list, while its own matcher is built under the current
-    /// personal rules.
-    fn ready(&self, root: &ProjectRoot) -> Option<&Live> {
-        self.entries
-            .get(root)?
-            .live
-            .as_ref()
-            .filter(|live| live.personal_revision == self.personal_revision)
-    }
-
-    /// The group's parts ready now, its own names first.
-    fn ready_parts(&self, root: &ProjectRoot, group: &Group) -> Vec<(ProjectRoot, u64)> {
-        std::iter::once(root)
-            .chain(&group.members)
-            .filter_map(|part| self.ready(part).map(|live| (part.clone(), live.revision)))
-            .collect()
-    }
-
-    /// Whether every part `matcher` holds is still one of the group's
-    /// `members` or its own, at the revision it was built from, under the
-    /// same personal rules (U2b).
-    fn is_current(
-        &self,
-        root: &ProjectRoot,
-        members: &[ProjectRoot],
-        matcher: &GroupMatcher,
-    ) -> bool {
-        matcher.from.personal_revision == self.personal_revision
-            && matcher.held().iter().all(|(part, revision)| {
-                (part == root || members.contains(part)) && self.revision(part) == Some(*revision)
-            })
-    }
-
-    /// What a group matcher serves while it is current. `None` once the
-    /// part it reuses has no matcher under the current rules.
-    fn served(
-        &self,
-        root: &ProjectRoot,
-        members: &[ProjectRoot],
-        matcher: &GroupMatcher,
-    ) -> Option<Arc<VocabularyMatcher>> {
-        if !self.is_current(root, members, matcher) {
-            return None;
-        }
-        match &matcher.held {
-            Held::First => self
-                .ready(&matcher.from.parts.first()?.0)
-                .map(|live| Arc::clone(&live.prepared.matcher)),
-            Held::Parts { matcher, .. } => Some(Arc::clone(matcher)),
-        }
-    }
-
-    /// What a press in the project at `root` uses: the group's `matcher`
-    /// while it serves, else its largest ready part's own (U2a, U2b). A
-    /// repo is its own one part.
-    fn serving(
-        &self,
-        root: &ProjectRoot,
-        members: &[ProjectRoot],
-        matcher: Option<&GroupMatcher>,
-        since: Since,
-    ) -> Option<Serving> {
-        let admitted = matcher.filter(|matcher| self.admits_group(matcher, since));
-        let current = admitted.and_then(|matcher| {
-            Some(Serving {
-                matcher: self.served(root, members, matcher)?,
-                parts: matcher
-                    .held()
-                    .iter()
-                    .map(|(part, _)| part.clone())
-                    .collect(),
-                is_partial: matcher.is_partial(),
-            })
-        });
-        // `max_by_key` keeps the last of equals, so reversed, ties go to
-        // the group's own names, then members in name order.
-        current.or_else(|| {
-            std::iter::once(root)
-                .chain(members)
-                .filter_map(|part| {
-                    self.ready(part)
-                        .filter(|live| since.admits_live(live, self.dropped_first_build))
-                        .map(|live| (part, live))
-                })
-                .rev()
-                .max_by_key(|(_, live)| live.prepared.matcher.term_count())
-                .map(|(part, live)| Serving {
-                    matcher: Arc::clone(&live.prepared.matcher),
-                    parts: vec![part.clone()],
-                    is_partial: false,
-                })
-        })
-    }
-
-    /// What status reports for what a press uses: the names of the parts
-    /// it holds.
-    fn list(&self, serving: &Serving) -> List {
-        let lives = || {
-            serving
-                .parts
-                .iter()
-                .filter_map(|part| self.entries.get(part)?.live.as_ref())
-        };
-        let completeness = if serving.is_partial {
-            Completeness::Partial
-        } else {
-            lives()
-                .map(|live| live.prepared.names.completeness())
-                .max()
-                .unwrap_or_default()
-        };
-        List {
-            terms: serving.matcher.term_count(),
-            found: lives().map(|live| live.prepared.names.found()).sum(),
-            completeness,
-            is_stale: false,
-        }
-    }
-
-    /// The matcher a press uses, else none: a miss. A group takes its
-    /// current matcher, else its largest ready part's (U2a, U2b). Each part
-    /// it serves counts as used (K2). What it no longer serves comes back to
-    /// drop after the lock.
-    fn serve(
-        &mut self,
-        project: &Project,
-        now: Instant,
-        since: Since,
-    ) -> (Option<Arc<VocabularyMatcher>>, Removed) {
+    /// What a press that started at `since` may use of the project's names:
+    /// every ready part, as long as each is one the press may take. Each part
+    /// it serves counts as used.
+    fn serve(&mut self, project: &Project, since: Since, start: Option<&Start>) -> Served {
+        let now = Instant::now();
         let root = project.root();
         if let Some(entry) = self.entries.get_mut(root) {
             entry.used = now;
         }
-        if project.members().is_empty() {
-            let own = self.serving(root, &[], None, since);
-            return (own.map(|own| own.matcher), Removed::default());
-        }
-        let (mut group, mut removed) = self.take_group(project, now);
-        if group
-            .matcher
-            .as_ref()
-            .is_some_and(|matcher| self.served(root, &group.members, matcher).is_none())
+        // A press never takes names from a table built under rules other
+        // than its own.
+        if since.personal_revision != self.personal_revision
+            || self.table_revision != self.personal_revision
         {
-            removed.matchers.extend(group.matcher.take());
+            return self.serve_from_start(project, since, start);
         }
-        let serving = self.serving(root, &group.members, group.matcher.as_ref(), since);
-        self.groups.insert(root.clone(), group);
-        let (matcher, parts) = serving
-            .map(|serving| (serving.matcher, serving.parts))
-            .unzip();
-        for part in parts.iter().flatten() {
+        let ready: Vec<(ProjectRoot, Slot, bool)> = std::iter::once(root)
+            .chain(project.members())
+            .filter_map(|part| {
+                let live = self.entries.get(part)?.live.as_ref()?;
+                let admitted = since.admits(live, self.dropped_first_build);
+                Some((part.clone(), live.slot, admitted))
+            })
+            .collect();
+        if ready.is_empty() {
+            return Served::Miss;
+        }
+        if ready.iter().any(|(_, _, admitted)| !admitted) {
+            return self.serve_from_start(project, since, start);
+        }
+        let mut served = Holders::NONE;
+        for (part, slot, _) in &ready {
+            served = served.with(*slot);
             if let Some(entry) = self.entries.get_mut(part) {
                 entry.used = now;
             }
         }
-        self.mark(root);
-        (matcher, removed)
+        let table = &self.table;
+        Served::Names(Arc::clone(
+            self.views
+                .entry(served)
+                .or_insert_with(|| Arc::new(table.matcher(served))),
+        ))
     }
 
-    /// Holds a project with members as a group, so each part that
-    /// publishes marks the group's build, as a press does.
-    fn hold_group(&mut self, project: &Project) {
-        if project.members().is_empty() {
-            return;
-        }
-        let retired = self.keep_group(project, Instant::now());
-        if !retired.is_empty() {
-            self.retired.push(retired);
-        }
-    }
-
-    fn keep_group(&mut self, project: &Project, now: Instant) -> Removed {
-        let (group, removed) = self.take_group(project, now);
-        self.groups.insert(project.root().clone(), group);
-        self.mark(project.root());
-        removed
-    }
-
-    /// The group a press used, out of the map until the press puts it back,
-    /// with the members the press resolved. A new group past `MAX_PROJECTS`
-    /// makes the one used longest ago go.
-    fn take_group(&mut self, project: &Project, now: Instant) -> (Group, Removed) {
-        let mut removed = Removed::default();
-        let mut group = match self.groups.remove(project.root()) {
-            Some(group) => group,
-            None => {
-                if self.groups.len() >= MAX_PROJECTS {
-                    let oldest = self
-                        .groups
-                        .iter()
-                        .min_by_key(|(_, group)| group.used)
-                        .map(|(key, _)| key.clone());
-                    if let Some(oldest) = oldest {
-                        if let Some(queued) = self.marked.remove(&oldest) {
-                            queued.cancel.store(true, Ordering::Release);
-                        }
-                        removed
-                            .matchers
-                            .extend(self.groups.remove(&oldest).and_then(|group| group.matcher));
-                    }
-                }
-                Group {
-                    members: Vec::new(),
-                    used: now,
-                    matcher: None,
-                    failed: None,
-                    born: None,
-                }
-            }
+    /// What a press kept off newer names gets: from `start`, the table it
+    /// started with, when it has no names yet. Only parts whose entries
+    /// predate the press and are still ready count, so a forgotten part
+    /// stays out.
+    fn serve_from_start(
+        &mut self,
+        project: &Project,
+        since: Since,
+        start: Option<&Start>,
+    ) -> Served {
+        let Some(start) = start else {
+            return Served::Held;
         };
-        if group.members.as_slice() != project.members() {
-            group.members = project.members().to_vec();
-        }
-        group.used = now;
-        (group, removed)
-    }
-
-    /// Queues the group's build, unless one is queued or none is needed.
-    fn mark(&mut self, root: &ProjectRoot) {
-        if self.marked.contains_key(root) {
-            return;
-        }
-        if self.needs_build(root).is_none() {
-            return;
-        }
-        let order = self.next_order;
-        self.next_order += 1;
-        self.marked.insert(
-            root.clone(),
-            Queued {
-                cancel: Arc::new(AtomicBool::new(false)),
-                order,
-                turn: Turn::Waiting,
-            },
-        );
-    }
-
-    /// The group's ready parts, while two or more are and no build, done or
-    /// failed, took them. One part needs no build: it serves its own matcher.
-    fn needs_build(&self, root: &ProjectRoot) -> Option<Vec<(ProjectRoot, u64)>> {
-        let group = self.groups.get(root)?;
-        let ready = self.ready_parts(root, group);
-        let tried = |from: &Parts| from.are(&ready, self.personal_revision);
-        let built = group
-            .matcher
-            .as_ref()
-            .is_some_and(|matcher| tried(&matcher.from) && !matcher.builds_again());
-        let failed = group
-            .failed
-            .as_ref()
-            .is_some_and(|failed| tried(&failed.from) && failed.holds_off());
-        (ready.len() >= 2 && !built && !failed).then_some(ready)
-    }
-
-    /// Marks each group used in the last `REFRESH_INTERVAL` that `root` is
-    /// a part of, once its names or its own matcher changed.
-    fn mark_groups_holding(&mut self, root: &ProjectRoot) {
-        let groups: Vec<ProjectRoot> = self
-            .groups
-            .iter()
-            .filter(|(group, record)| {
-                record.has_part(group, root) && record.used.elapsed() < REFRESH_INTERVAL
-            })
-            .map(|(group, _)| group.clone())
-            .collect();
-        for group in groups {
-            self.mark(&group);
-        }
-    }
-
-    /// Drops `root`'s names, with every group matcher holding them.
-    fn remove_names(&mut self, root: &ProjectRoot) -> Removed {
-        Removed {
-            _entry: self.entries.remove(root),
-            lists: Vec::new(),
-            matchers: self.retire_matchers_holding(root),
-        }
-    }
-
-    fn forget(&mut self, project: &Project) -> Vec<Removed> {
-        let mut removed: Vec<Removed> = std::iter::once(project.root())
+        let parts: Vec<Identity> = std::iter::once(project.root())
             .chain(project.members())
-            .map(|part| {
-                let key = Some(part.clone());
-                if let Some(queued) = self.pending.remove(&key) {
-                    queued.cancel.store(true, Ordering::Release);
-                }
-                self.last_attempt.remove(&key);
-                let holding: Vec<ProjectRoot> = self
-                    .groups
-                    .iter()
-                    .filter(|(group, record)| record.has_part(group, part))
-                    .map(|(group, _)| group.clone())
-                    .collect();
-                for group in holding {
-                    if let Some(queued) = self.marked.remove(&group) {
-                        queued.cancel.store(true, Ordering::Release);
-                    }
-                }
-                self.remove_names(part)
+            .filter(|part| {
+                self.entries
+                    .get(*part)
+                    .is_some_and(|entry| entry.added <= since.generation && entry.live.is_some())
             })
+            .map(ProjectRoot::identity)
             .collect();
-        if let Some(group) = self.groups.remove(project.root()) {
-            removed.push(Removed {
-                matchers: group.matcher.into_iter().collect(),
-                ..Removed::default()
-            });
+        let served = start.served(&parts);
+        if served.is_empty() {
+            return Served::Held;
+        }
+        let names = Arc::new(start.table.matcher(served));
+        self.memory.watch_view(&names, served);
+        Served::Names(names)
+    }
+
+    fn forget(&mut self, project: &Project) -> Removed {
+        let mut removed = Removed::default();
+        for part in std::iter::once(project.root()).chain(project.members()) {
+            let key = Some(part.clone());
+            if let Some(queued) = self.pending.remove(&key) {
+                queued.cancel.store(true, Ordering::Release);
+            }
+            self.last_attempt.remove(&key);
+            self.remove_names(part, &mut removed);
         }
         removed
-    }
-
-    fn retire_matchers_holding(&mut self, root: &ProjectRoot) -> Vec<GroupMatcher> {
-        self.groups
-            .values_mut()
-            .filter(|group| {
-                group
-                    .matcher
-                    .as_ref()
-                    .is_some_and(|matcher| matcher.holds(root))
-            })
-            .filter_map(|group| group.matcher.take())
-            .collect()
     }
 
     /// Makes room for `root`'s entry: past `MAX_PROJECTS`, the project used
-    /// longest ago goes, whether a repo, a group or a member (K2).
-    fn make_room(&mut self, root: &ProjectRoot) -> Removed {
+    /// longest ago goes, whether a repo, a group or a member. Its slot
+    /// comes back retired, for the caller to clear.
+    fn make_room(&mut self, root: &ProjectRoot, removed: &mut Removed) -> Option<Slot> {
+        let oldest = self.over_cap(root)?;
+        self.drop_project(&oldest, removed)
+    }
+
+    /// The project used longest ago, when `root`'s entry would pass
+    /// `MAX_PROJECTS`.
+    fn over_cap(&self, root: &ProjectRoot) -> Option<ProjectRoot> {
         if self.entries.len() < MAX_PROJECTS || self.entries.contains_key(root) {
-            return Removed::default();
+            return None;
         }
-        let oldest = self
-            .entries
+        self.entries
             .iter()
             .min_by_key(|(_, entry)| entry.used)
-            .map(|(key, _)| key.clone());
-        oldest.map_or_else(Removed::default, |oldest| {
-            // Its next press misses, and S6 has that miss scan it again.
-            self.last_attempt.remove(&Some(oldest.clone()));
-            self.remove_names(&oldest)
+            .map(|(key, _)| key.clone())
+    }
+
+    /// Drops `root`'s entry to make room, and retires its slot.
+    fn drop_project(&mut self, root: &ProjectRoot, removed: &mut Removed) -> Option<Slot> {
+        // Its next press misses, and that miss scans it again.
+        self.last_attempt.remove(&Some(root.clone()));
+        self.remove_names(root, removed)
+    }
+
+    /// Where `names` go and what builds them. The plan has no `base` when
+    /// the table holds them already.
+    fn plan(&mut self, root: &ProjectRoot, names: &ProjectNames) -> Result<Plan, Error> {
+        // Names added under rules the table wasn't rebuilt with would mix
+        // two revisions.
+        if self.table_revision != self.personal_revision {
+            return Err(Error::TooLarge);
+        }
+        let live = self.entries.get(root).and_then(|entry| entry.live.as_ref());
+        if let Some(live) = live.filter(|live| live.names.gives_same_names(names)) {
+            return Ok(Plan {
+                slot: live.slot,
+                base: None,
+                clear: Vec::new(),
+                victim: None,
+                room: 0,
+            });
+        }
+        let (slot, clear, victim) = match live {
+            Some(live) => (live.slot, Vec::new(), None),
+            None => self.free_slot(root)?,
+        };
+        let protected: Vec<ProjectRoot> = std::iter::once(root.clone())
+            .chain(victim.clone())
+            .collect();
+        Ok(Plan {
+            slot,
+            base: Some(self.table.clone()),
+            clear,
+            room: self.room(&protected),
+            victim,
         })
     }
 
-    /// The parts a marked group's build takes, unless its matcher is built
-    /// from them already. Its own names come first, then members by most
-    /// recent use, then by name (U2c).
-    fn offer(&self, root: &ProjectRoot) -> Option<Offer> {
-        let ready = self.needs_build(root)?;
-        let held = self
-            .groups
-            .get(root)
-            .and_then(|group| group.matcher.as_ref())
-            .filter(|matcher| matcher.from.are(&ready, self.personal_revision))
-            .map_or(1, |matcher| matcher.held().len());
-        let (own, mut members): (Vec<_>, Vec<_>) = ready
-            .into_iter()
-            .filter_map(|(part, revision)| {
-                let entry = self.entries.get(&part)?;
-                let live = entry.live.as_ref()?;
-                let offered = OfferedPart {
-                    names: live.prepared.names.clone(),
-                    root: part,
-                    revision,
-                };
-                Some((entry.used, offered))
-            })
-            .partition(|(_, part)| &part.root == root);
-        members.sort_by(|(used, part), (other_used, other)| {
-            other_used
-                .cmp(used)
-                .then_with(|| part.root.as_path().cmp(other.root.as_path()))
-        });
-        Some(Offer {
-            personal_revision: self.personal_revision,
-            parts: own
-                .into_iter()
-                .chain(members)
-                .map(|(_, part)| part)
-                .collect(),
-            held,
-        })
+    /// What a rebuild may allocate: what `LIVE_BYTES` leaves once it adds
+    /// `adding` and frees `releasing`. It replaces the table, which goes
+    /// unless a press holds it. Projects it leaves out go, so it takes no
+    /// room from them.
+    fn rebuild_room(&mut self, adding: usize, releasing: usize) -> usize {
+        let table = if self.held().is_empty() {
+            self.table.estimated_bytes()
+        } else {
+            0
+        };
+        LIVE_BYTES.saturating_sub((self.used() + adding).saturating_sub(table + releasing))
+    }
+
+    /// The live slots, the project used most recently first, the order a
+    /// rebuild keeps them in.
+    fn by_recent_use(&self) -> Vec<Slot> {
+        let mut lives: Vec<(Instant, Slot)> = self
+            .entries
+            .values()
+            .filter_map(|entry| Some((entry.used, entry.live.as_ref()?.slot)))
+            .collect();
+        lives.sort_by_key(|(used, _)| std::cmp::Reverse(*used));
+        lives.into_iter().map(|(_, slot)| slot).collect()
+    }
+
+    /// Puts in `table`, rebuilt under the current personal rules, and
+    /// evicts the projects whose slots it `left_out`. Every part's names
+    /// were built again, so no press that started before takes them.
+    fn publish_rebuilt(&mut self, table: NameTable, left_out: &[Slot], removed: &mut Removed) {
+        for slot in left_out {
+            if let SlotUse::Owned(root) = &self.slots[slot.index()] {
+                let root = root.clone();
+                self.evict(&root, removed);
+            }
+        }
+        let table = self.rebased(table, None);
+        self.install(table, removed);
+        self.table_revision = self.personal_revision;
+        self.rebuild_failed = None;
+        let built = self.new_generation();
+        for live in self
+            .entries
+            .values_mut()
+            .filter_map(|entry| entry.live.as_mut())
+        {
+            live.built = built;
+        }
+    }
+
+    /// A slot for a project the table doesn't hold: a free one, else a
+    /// retired one its build clears first. With every slot owned, it is the
+    /// slot of the project used longest ago, which goes once the build
+    /// publishes.
+    fn free_slot(
+        &self,
+        root: &ProjectRoot,
+    ) -> Result<(Slot, Vec<Slot>, Option<ProjectRoot>), Error> {
+        let find = |wanted: &SlotUse| Slot::all().find(|slot| self.slots[slot.index()] == *wanted);
+        if let Some(slot) = find(&SlotUse::Free) {
+            return Ok((slot, Vec::new(), None));
+        }
+        if let Some(slot) = find(&SlotUse::Retired) {
+            return Ok((slot, vec![slot], None));
+        }
+        let victim = self.over_cap(root).ok_or(Error::TooLarge)?;
+        let slot = self
+            .entries
+            .get(&victim)
+            .and_then(|entry| entry.live.as_ref())
+            .map(|live| live.slot)
+            .ok_or(Error::TooLarge)?;
+        Ok((slot, vec![slot], Some(victim)))
     }
 }
 
@@ -1275,7 +864,8 @@ struct Retry {
 }
 
 impl Retry {
-    /// The next try after `last`, waiting twice as long.
+    /// The next try after `last`, waiting twice as long, up to
+    /// `MAX_PAIRS_RETRY`.
     fn after(last: Option<Self>) -> Self {
         let wait = last.map_or(PAIRS_RETRY, |last| (last.wait * 2).min(MAX_PAIRS_RETRY));
         Self {
@@ -1292,7 +882,7 @@ enum Pairs {
     LeftOut,
 }
 
-/// Where personal rules come from: your dictionary, and the pairs memory
+/// Where personal rules come from: the dictionary, and the pairs memory
 /// learned.
 pub struct PersonalSources {
     dictionary: Arc<Dictionary>,
@@ -1332,8 +922,8 @@ impl PersonalSources {
     }
 
     /// No dictionary file means no rules, whatever memory learned. Without
-    /// the storage key, or when memory's pairs can't be read, your words
-    /// still apply without those pairs.
+    /// the storage key, or when memory's pairs can't be read, the
+    /// dictionary's words still apply without those pairs.
     fn rules(
         &self,
         key: &Key,
@@ -1408,18 +998,18 @@ impl Runtime {
                 pending: HashMap::new(),
                 next_order: 0,
                 last_attempt: HashMap::new(),
-                groups: HashMap::new(),
-                marked: HashMap::new(),
-                next_revision: 0,
                 generation: 0,
                 first_builds: HashMap::new(),
                 dropped_first_build: 0,
                 personal: Arc::clone(&empty),
                 personal_revision: 0,
-                personal_bytes: personal.estimated_bytes(),
-                live: Vec::new(),
-                live_lists: Vec::new(),
-                retired: Vec::new(),
+                table: NameTable::new(personal.clone()),
+                table_revision: 0,
+                rebuild_failed: None,
+                clear_failed: None,
+                slots: std::array::from_fn(|_| SlotUse::Free),
+                views: HashMap::new(),
+                memory: Memory::new(personal.estimated_bytes()),
             }),
             requests,
             wake,
@@ -1476,49 +1066,72 @@ impl Runtime {
     /// queues the scans that are due: the project's, and a group's members'.
     pub fn names(&self, project: Option<&Project>) -> Arc<VocabularyMatcher> {
         let since = self.registry().since();
-        let (served, personal) = self.serve(project, since);
-        served.unwrap_or(personal)
+        match self.read(project, since, None) {
+            (Served::Names(names), _) => names,
+            (Served::Miss | Served::Held, personal) => personal,
+        }
     }
 
-    /// Where a press starts: the registry as it is now, and the personal
-    /// words it corrects with until its project's names are ready.
-    pub(crate) fn press_start(&self) -> (Since, Arc<VocabularyMatcher>) {
+    /// A press starting now: the registry as it is, its table, and the
+    /// personal words it corrects with until its project's names are ready.
+    pub(crate) fn press_start(&self) -> PressState {
         let registry = self.registry();
-        (registry.since(), Arc::clone(&registry.personal))
+        PressState {
+            since: registry.since(),
+            start: registry.start(),
+            personal: Arc::clone(&registry.personal),
+            names: None,
+        }
     }
 
-    /// The project's names a press that started at `since` may use, beside
-    /// personal words now, as `names` gives them.
+    /// The project's names `press` may use now, which it keeps. `None`
+    /// while none of the project's parts is ready for it.
     pub(crate) fn serve(
+        &self,
+        project: &Project,
+        press: &mut PressState,
+    ) -> Option<Arc<VocabularyMatcher>> {
+        // Until it has names, a press held off newer ones takes those it
+        // started with.
+        let start = press.start.as_ref().filter(|_| press.names.is_none());
+        match self.read(Some(project), press.since, start).0 {
+            Served::Names(names) => {
+                press.names = Some(names);
+                press.start = None;
+            }
+            Served::Miss => press.names = None,
+            Served::Held => {}
+        }
+        press.names.clone()
+    }
+
+    /// What a reader that started at `since` may use of the project's
+    /// names, beside personal words now.
+    fn read(
         &self,
         project: Option<&Project>,
         since: Since,
-    ) -> (Option<Arc<VocabularyMatcher>>, Arc<VocabularyMatcher>) {
+        start: Option<&Start>,
+    ) -> (Served, Arc<VocabularyMatcher>) {
         let mut registry = self.registry();
-        let (matcher, retired) = match project {
-            Some(project) => registry.serve(project, Instant::now(), since),
-            None => (None, Removed::default()),
+        let served = match project {
+            Some(project) => registry.serve(project, since, start),
+            None => Served::Miss,
         };
         let personal = Arc::clone(&registry.personal);
         let queued = project.map_or(Ok(()), |project| {
             self.enqueue_project(&mut registry, project, None, Refresh::IfDue, Refresh::IfDue)
         });
-        // Freeing a matcher can take a while, so the worker does it, not
-        // the press. The wake below reaches it.
-        if !retired.is_empty() {
-            registry.retired.push(retired);
-        }
         drop(registry);
         if let Err(error) = queued {
             tracing::debug!(%error, "vocabulary recording refresh not queued");
         }
-        // The press may have marked its group's build without queueing a scan.
         if project.is_some()
             && let Err(error) = self.wake()
         {
             tracing::debug!(%error, "vocabulary worker not woken");
         }
-        (matcher, personal)
+        (served, personal)
     }
 
     /// `folder`'s project, found by walking the disk until `deadline`, or
@@ -1534,8 +1147,37 @@ impl Runtime {
             .map_err(Error::Resolve)
     }
 
-    /// Adds `word` to your dictionary, then queues the personal rules'
-    /// recompile.
+    /// `folder`'s project, found within `LOOKUP_BUDGET`. A lookup that fails
+    /// costs only the project's names, so it gives none.
+    pub fn project_in(&self, folder: &Directory, cancel: &CancelToken) -> Option<Project> {
+        self.resolve(folder, Deadline::after(LOOKUP_BUDGET), cancel)
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    error = %error_chain(&error),
+                    "vocabulary project lookup failed; its names are left out"
+                );
+                None
+            })
+    }
+
+    /// The names of `folder`'s project, else personal words only, as
+    /// [`Self::names`] gives them.
+    pub fn folder_names(
+        &self,
+        folder: Option<&Directory>,
+        cancel: &CancelToken,
+    ) -> Arc<VocabularyMatcher> {
+        let project = folder.and_then(|folder| self.project_in(folder, cancel));
+        self.names(project.as_ref())
+    }
+
+    /// Personal words only, with no project.
+    pub fn personal(&self) -> Arc<VocabularyMatcher> {
+        Arc::clone(&self.registry().personal)
+    }
+
+    /// Adds `word` to the dictionary. A word it adds queues the personal
+    /// rules' recompile.
     pub fn add_word(&self, word: &str) -> Result<AddWordOutcome, Error> {
         let added = self.dictionary.add(word)?;
         if added == AddWordOutcome::Added {
@@ -1544,8 +1186,8 @@ impl Runtime {
         Ok(added)
     }
 
-    /// Removes `word` from your dictionary, then queues the personal rules'
-    /// recompile.
+    /// Removes `word` from the dictionary. A word it removes queues the
+    /// personal rules' recompile.
     pub fn remove_word(&self, word: &str) -> Result<RemoveWordOutcome, Error> {
         let removed = self.dictionary.remove(word)?;
         if removed == RemoveWordOutcome::Removed {
@@ -1563,9 +1205,6 @@ impl Runtime {
         let mut registry = self.registry();
         let queued =
             self.enqueue_project(&mut registry, project, None, Refresh::Now, Refresh::IfDue);
-        if queued.is_ok() {
-            registry.hold_group(project);
-        }
         drop(registry);
         if let Err(error) = queued.and_then(|()| self.wake()) {
             tracing::debug!(%error, "vocabulary preparation not queued");
@@ -1581,8 +1220,8 @@ impl Runtime {
     }
 
     /// Queues the project's scan as `kind` says, and each member's as
-    /// `members` says (S6). A project that can't queue queues no member. A
-    /// member that can't queue leaves the rest to.
+    /// `members` says. A project that can't queue queues no member. A
+    /// member that can't queue doesn't stop the rest.
     fn enqueue_project(
         &self,
         registry: &mut Registry,
@@ -1688,16 +1327,14 @@ impl Runtime {
                 Refresh::Now,
                 Refresh::Now,
             )?;
-            registry.hold_group(&project);
         }
         self.wake()?;
         await_reply(response, cancel)
     }
 
-    /// Removes the project's names, a group's members' too, and every group
-    /// matcher holding them. Other projects keep theirs. Their scans and the
-    /// builds of groups holding them, queued or running, end and publish
-    /// nothing.
+    /// Removes the project's names and a group's members'. Other projects
+    /// keep theirs. The removed parts' scans, queued or running, end and
+    /// publish nothing.
     pub fn forget(
         &self,
         requested: Option<Directory>,
@@ -1709,6 +1346,7 @@ impl Runtime {
         let project = self.selected(requested, cancel)?;
         let retired = self.registry().forget(&project);
         drop(retired);
+        self.wake()?;
         Ok(Status::Folder {
             project_root: Some(project.root().as_path().to_path_buf()),
             list: None,
@@ -1716,13 +1354,114 @@ impl Runtime {
         })
     }
 
+    /// Publishes a part's names, and `built`, the table that adds them, when
+    /// the table didn't hold them already.
     fn publish(
         &self,
         root: &ProjectRoot,
-        prepared: Prepared,
+        names: ProjectNames,
+        built: Option<NameTable>,
+        plan: &Plan,
         cancel: &AtomicBool,
     ) -> Result<(), Error> {
-        let mut registry = self.registry();
+        let mut removed = Removed::default();
+        let mut registry = self.registry_for(cancel, root)?;
+        // Only the worker changes the table's names, so the build's base is
+        // still current, but forget may have retired slots since.
+        if let Some(base) = &plan.base
+            && !base.watch().watches(&registry.table)
+        {
+            return Err(Error::Busy);
+        }
+        let releasing = registry
+            .entries
+            .get(root)
+            .and_then(|entry| entry.live.as_ref())
+            .filter(|live| !Arc::ptr_eq(live.names.lists(), names.lists()))
+            .map_or(0, |live| Memory::freed_lists(live.names.lists()));
+        let mut bytes = registry.memory.added_by_lists(names.lists());
+        if let Some(table) = &built {
+            bytes += table
+                .estimated_bytes()
+                .saturating_sub(registry.table.estimated_bytes());
+            // A press holding the current table keeps what the new one
+            // replaced.
+            if !registry.held().is_empty() {
+                bytes += table.fresh_bytes();
+            }
+        }
+        let protected: Vec<ProjectRoot> = std::iter::once(root.clone())
+            .chain(plan.victim.clone())
+            .collect();
+        let (mut evicted, made_room) = registry.make_room_for(bytes, releasing, &protected)?;
+        // The build already cleared the victim's names from its slot.
+        if let Some(victim) = &plan.victim {
+            registry.drop_project(victim, &mut removed);
+        }
+        let mut built = built.map(|table| registry.rebased(table, Some(plan.slot)));
+        evicted.extend(registry.make_room(root, &mut removed));
+        let previous = registry
+            .entries
+            .get(root)
+            .and_then(|entry| entry.live.as_ref())
+            .map(|live| (live.names.gives_same_names(&names), live.built, live.born));
+        // Names the table holds already build nothing, so a press that
+        // started before still takes them.
+        let (built_at, born) = match previous {
+            Some((true, built, born)) => (built, born),
+            previous => {
+                let generation = registry.new_generation();
+                let born = match previous {
+                    Some((_, _, born)) => born,
+                    None => registry.born(root, generation),
+                };
+                (generation, born)
+            }
+        };
+        if let Some(table) = built.take() {
+            registry.install(table, &mut removed);
+        }
+        registry.clear_now(&evicted, &mut removed);
+        registry.memory.track_lists(names.lists());
+        registry.slots[plan.slot.index()] = SlotUse::Owned(root.clone());
+        // Only a press uses a project, so a rescan keeps its last use.
+        let used = registry
+            .entries
+            .get(root)
+            .map_or_else(Instant::now, |entry| entry.used);
+        let added = registry
+            .entries
+            .get(root)
+            .map_or(built_at, |entry| entry.added);
+        let replaced = registry.entries.insert(
+            root.clone(),
+            Entry {
+                added,
+                live: Some(Live {
+                    names,
+                    slot: plan.slot,
+                    built: built_at,
+                    born,
+                }),
+                failure: None,
+                used,
+            },
+        );
+        drop(registry);
+        drop(replaced);
+        drop(removed);
+        drop(made_room);
+        Ok(())
+    }
+
+    /// The registry, while `cancel` is still `root`'s queued scan and the
+    /// worker runs.
+    fn registry_for(
+        &self,
+        cancel: &AtomicBool,
+        root: &ProjectRoot,
+    ) -> Result<MutexGuard<'_, Registry>, Error> {
+        let registry = self.registry();
         self.halted(cancel)?;
         if !registry
             .pending
@@ -1731,131 +1470,15 @@ impl Runtime {
         {
             return Err(Error::Unavailable(None));
         }
-        let bytes =
-            registry.added_by(&prepared.matcher) + registry.added_by_lists(prepared.names.lists());
-        let releasing = registry
-            .entries
-            .get(root)
-            .and_then(|entry| entry.live.as_ref())
-            .map_or(0, |live| {
-                let matcher = if Arc::ptr_eq(&live.prepared.matcher, &prepared.matcher) {
-                    0
-                } else {
-                    Registry::freed_by(&live.prepared.matcher)
-                };
-                let lists = if Arc::ptr_eq(live.prepared.names.lists(), prepared.names.lists()) {
-                    0
-                } else {
-                    Registry::freed_lists(live.prepared.names.lists())
-                };
-                matcher + lists
-            });
-        let made_room = registry.make_room_for(bytes, releasing, std::slice::from_ref(root))?;
-        let personal_revision = registry.personal_revision;
-        registry.track(&prepared.matcher);
-        registry.track_lists(prepared.names.lists());
-        let revision = match registry
-            .entries
-            .get(root)
-            .and_then(|entry| entry.live.as_ref())
-        {
-            Some(live) if live.prepared.names.gives_same_names(&prepared.names) => live.revision,
-            _ => registry.new_revision(),
-        };
-        // Only a press uses a project, so a rescan keeps its last use (K2,
-        // U2c).
-        let used = registry
-            .entries
-            .get(root)
-            .map_or_else(Instant::now, |entry| entry.used);
-        let live = registry
-            .entries
-            .get(root)
-            .and_then(|entry| entry.live.as_ref());
-        // A rescan that reuses the matcher builds nothing, so a press that
-        // started before it still takes it (U1a).
-        let reused = live
-            .filter(|live| {
-                Arc::ptr_eq(&live.prepared.matcher, &prepared.matcher)
-                    && live.personal_revision == personal_revision
-            })
-            .map(|live| live.built);
-        let previous_born = live.map(|live| live.born);
-        let built = match reused {
-            Some(built) => built,
-            None => registry.new_generation(),
-        };
-        let born = match previous_born {
-            Some(born) => born,
-            None => registry.born(root, Built::List, built),
-        };
-        let evicted = registry.make_room(root);
-        let retired = registry.entries.insert(
-            root.clone(),
-            Entry {
-                live: Some(Live {
-                    prepared,
-                    personal_revision,
-                    revision,
-                    built,
-                    born,
-                }),
-                failure: None,
-                used,
-            },
-        );
-        registry.mark_groups_holding(root);
-        drop(registry);
-        drop(retired);
-        drop(evicted);
-        drop(made_room);
-        Ok(())
+        Ok(registry)
     }
 
-    /// Drops a project whose root is gone or moved, with its names and every
-    /// matcher holding them (K6).
+    /// Drops a project whose root is gone or moved, with its names.
     fn drop_gone(&self, root: &ProjectRoot) {
-        let retired = self.registry().remove_names(root);
-        drop(retired);
+        let mut removed = Removed::default();
+        self.registry().remove_names(root, &mut removed);
+        drop(removed);
         tracing::debug!("vocabulary project is gone; its names are dropped");
-    }
-
-    /// Swaps in `matcher`, compiled from the project's own terms, unless the
-    /// project changed since `from` was its list or a refresh for it waits.
-    /// Its use and activity stay as they were.
-    fn republish(
-        &self,
-        root: &ProjectRoot,
-        from: &Arc<VocabularyMatcher>,
-        matcher: Arc<VocabularyMatcher>,
-        token: &CancelToken,
-    ) -> Result<(), Error> {
-        let mut registry = self.registry();
-        if token.is_cancelled() {
-            return Err(Error::Busy);
-        }
-        if registry.untouched(root, from).is_none() {
-            return Ok(());
-        }
-        // `from` is still the caller's, so it frees nothing here.
-        let bytes = registry.added_by(&matcher);
-        let made_room = registry.make_room_for(bytes, 0, std::slice::from_ref(root))?;
-        let personal_revision = registry.personal_revision;
-        let built = registry.new_generation();
-        let retired = registry
-            .untouched(root, from)
-            .and_then(|entry| entry.live.as_mut())
-            .map(|live| {
-                live.personal_revision = personal_revision;
-                live.built = built;
-                std::mem::replace(&mut live.prepared.matcher, Arc::clone(&matcher))
-            });
-        registry.track(&matcher);
-        registry.mark_groups_holding(root);
-        drop(registry);
-        drop(retired);
-        drop(made_room);
-        Ok(())
     }
 
     /// A job that was cancelled, or whose worker is stopping, publishes
@@ -1936,155 +1559,6 @@ impl Runtime {
         Ok(())
     }
 
-    /// The group marked first, now the worker's to build.
-    fn take_marked(&self) -> Option<(ProjectRoot, Arc<AtomicBool>)> {
-        let mut registry = self.registry();
-        let (root, queued) = registry
-            .marked
-            .iter_mut()
-            .filter(|(_, queued)| queued.turn == Turn::Waiting)
-            .min_by_key(|(_, queued)| queued.order)?;
-        queued.turn = Turn::Taken;
-        Some((root.clone(), Arc::clone(&queued.cancel)))
-    }
-
-    /// Publishes a group's matcher if every part it holds is still current
-    /// (U2b). One that a forget or a stop ended never publishes.
-    fn publish_group(
-        &self,
-        root: &ProjectRoot,
-        offer: Offer,
-        fitted: Fitted,
-        cancel: &AtomicBool,
-    ) -> Result<Combined, Error> {
-        // Declared before the lock, so they drop after it on every path: the
-        // names may be a forgotten part's last handle (Gap 4).
-        let (parts, names): (Vec<_>, Vec<_>) = offer
-            .parts
-            .into_iter()
-            .map(|part| ((part.root, part.revision), part.names))
-            .unzip();
-        let mut built = GroupMatcher {
-            from: Parts {
-                parts,
-                personal_revision: offer.personal_revision,
-            },
-            held: fitted.held,
-            cut: fitted.cut,
-            built: 0,
-            born: 0,
-        };
-        let mut registry = self.registry();
-        self.halted(cancel)?;
-        if !registry
-            .marked
-            .get(root)
-            .is_some_and(|queued| std::ptr::eq(queued.cancel.as_ref(), cancel))
-        {
-            return Err(Error::Unavailable(None));
-        }
-        let current = registry
-            .groups
-            .get(root)
-            .is_some_and(|group| registry.is_current(root, &group.members, &built));
-        if !current {
-            return Ok(Combined::Stale);
-        }
-        // A retry that holds fewer parts than the matcher it would replace
-        // keeps that one, and waits out another interval.
-        if let Some(held) = registry
-            .groups
-            .get_mut(root)
-            .and_then(|group| group.matcher.as_mut())
-            .filter(|held| {
-                held.from
-                    .are(&built.from.parts, built.from.personal_revision)
-                    && held.held().len() > built.held().len()
-            })
-        {
-            held.cut = built.cut;
-            return Ok(Combined::Unchanged);
-        }
-        let bytes = match &built.held {
-            Held::Parts { matcher, .. } => registry.added_by(matcher),
-            Held::First => 0,
-        };
-        let releasing = registry.releasing_group(root);
-        // Its own matcher counts as releasing, so it can't also be evicted.
-        let protected: Vec<ProjectRoot> = std::iter::once(root)
-            .chain(built.from.parts.iter().map(|(part, _)| part))
-            .cloned()
-            .collect();
-        let made_room = registry.make_room_for(bytes, releasing, &protected)?;
-        if let Held::Parts { matcher, .. } = &built.held {
-            registry.track(matcher);
-        }
-        built.built = registry.new_generation();
-        built.born = match registry.groups.get(root).and_then(|group| group.born) {
-            Some(born) => born,
-            None => registry.born(root, Built::Group, built.built),
-        };
-        let retired = registry.groups.get_mut(root).and_then(|group| {
-            group.failed = None;
-            group.born = Some(built.born);
-            group.matcher.replace(built)
-        });
-        drop(registry);
-        drop(retired);
-        drop(made_room);
-        drop(names);
-        Ok(Combined::Published)
-    }
-
-    /// Ends the group's build. One that found its parts moved on marks the
-    /// group again, as their publish would have. One that failed records
-    /// the parts it `tried`, so it doesn't run again until they change.
-    fn finish_group(
-        &self,
-        root: &ProjectRoot,
-        cancel: &AtomicBool,
-        result: Result<Combined, Error>,
-        tried: Option<Parts>,
-    ) {
-        let mut registry = self.registry();
-        if !registry
-            .marked
-            .get(root)
-            .is_some_and(|queued| std::ptr::eq(queued.cancel.as_ref(), cancel))
-        {
-            return;
-        }
-        registry.marked.remove(root);
-        if cancel.load(Ordering::Acquire) {
-            return;
-        }
-        match result {
-            Ok(Combined::Stale) => registry.mark_groups_holding(root),
-            Ok(Combined::Published | Combined::Unchanged) => {}
-            Err(error) => {
-                let failure = if matches!(error, Error::TooLarge) {
-                    Failure::Limit
-                } else {
-                    Failure::Refresh
-                };
-                if let Some(from) = tried
-                    && let Some(group) = registry.groups.get_mut(root)
-                {
-                    group.failed = Some(BuildFailure {
-                        from,
-                        failure,
-                        at: Instant::now(),
-                    });
-                }
-                drop(registry);
-                tracing::warn!(
-                    error = %error_chain(&error),
-                    "vocabulary group matcher not built; its presses use one part"
-                );
-            }
-        }
-    }
-
     /// The oldest queued scan, now the worker's.
     fn take_queued(&self) -> Option<Command> {
         let mut registry = self.registry();
@@ -2113,7 +1587,7 @@ impl Runtime {
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::Release);
         let registry = self.registry();
-        for queued in registry.pending.values().chain(registry.marked.values()) {
+        for queued in registry.pending.values() {
             queued.cancel.store(true, Ordering::Release);
         }
         drop(registry);
@@ -2123,8 +1597,8 @@ impl Runtime {
     }
 }
 
-/// The scan queued first that the worker hasn't taken, which a full queue
-/// drops to make room.
+/// The scan queued first that the worker hasn't taken and that isn't one
+/// of `kept`'s parts, which a full queue drops to make room.
 fn oldest_queued(
     registry: &Registry,
     kept: Option<&Project>,
@@ -2212,7 +1686,7 @@ fn send_error<T>(error: mpsc::TrySendError<T>) -> Error {
 /// keeps its result, however late, so its work is not thrown away.
 fn within_budget<T>(result: Result<T, Error>, deadline: Deadline) -> Result<T, Error> {
     match result {
-        Err(Error::Busy) if deadline.expired() => Err(Error::TooLarge),
+        Err(Error::Cancelled) if deadline.expired() => Err(Error::TooLarge),
         result => result,
     }
 }
@@ -2249,7 +1723,7 @@ impl<C: Collector> Worker<C> {
     fn run(mut self) {
         let mut deferred: VecDeque<Command> = VecDeque::new();
         // Nothing was left to do, so the worker sleeps until a request, a
-        // queued scan or the next dictionary check wakes it.
+        // queued scan or the next sources check wakes it.
         let mut caught_up = false;
         while !self.runtime.stopping.load(Ordering::Acquire) {
             if caught_up {
@@ -2274,15 +1748,15 @@ impl<C: Collector> Worker<C> {
                 self.follow_sources();
                 Ok(())
             });
-            let retired = std::mem::take(&mut self.runtime.registry().retired);
-            drop(retired);
             if let Some(command) = self.runtime.take_queued() {
                 deferred.push_back(command);
             }
-            // Every scan, then every stale list, runs before a group's build,
-            // so parts that change together cost the group one build.
+            if self.rebuild_stale_table() {
+                caught_up = false;
+                continue;
+            }
             let Some(command) = deferred.pop_front() else {
-                caught_up = !self.recompile_stale() && !self.combine_marked();
+                caught_up = !self.clear_retired();
                 continue;
             };
             caught_up = false;
@@ -2304,13 +1778,16 @@ impl<C: Collector> Worker<C> {
                 Some(root) => self.refresh_project(root, scan, &cancel, &token),
                 None => self.refresh_personal(),
             });
-            let result = within_budget(result, deadline);
+            let result = within_budget(result, deadline).or_else(|error| match error {
+                Error::Cancelled => self.runtime.halted(&cancel).and(Err(Error::Cancelled)),
+                error => Err(error),
+            });
             self.conclude(root.as_ref(), &cancel, result, requester);
         }
     }
 
-    /// Ends a job on a forget or an eviction (`cancel`), the worker
-    /// stopping, or `deadline`. Nothing else stops one.
+    /// Ends a job on a forget (`cancel`), the worker stopping, or
+    /// `deadline`. Nothing else stops one.
     fn control(&self, cancel: Arc<AtomicBool>, deadline: Deadline) -> CancelToken {
         let runtime = Arc::clone(&self.runtime);
         CancelToken::from_fn(move || {
@@ -2320,98 +1797,8 @@ impl<C: Collector> Worker<C> {
         })
     }
 
-    /// Builds the group marked first. `false` when none was.
-    fn combine_marked(&self) -> bool {
-        let Some((root, cancel)) = self.runtime.take_marked() else {
-            return false;
-        };
-        let mut tried = None;
-        let result = contained(|| self.combine(&root, &cancel, &mut tried));
-        self.runtime.finish_group(&root, &cancel, result, tried);
-        true
-    }
-
-    /// Builds one matcher from a group's ready parts, and says which parts
-    /// it `tried`.
-    fn combine(
-        &self,
-        root: &ProjectRoot,
-        cancel: &Arc<AtomicBool>,
-        tried: &mut Option<Parts>,
-    ) -> Result<Combined, Error> {
-        let deadline = Deadline::after(REFRESH_BUDGET);
-        let token = self.control(Arc::clone(cancel), deadline);
-        let Some(offer) = self.runtime.registry().offer(root) else {
-            return Ok(Combined::Unchanged);
-        };
-        *tried = Some(offer.tried());
-        let room = {
-            // Its own matcher counts as releasing, so it can't also be evicted.
-            let protected: Vec<ProjectRoot> = std::iter::once(root)
-                .chain(offer.parts.iter().map(|part| &part.root))
-                .cloned()
-                .collect();
-            let mut registry = self.runtime.registry();
-            let releasing = registry.releasing_group(root);
-            registry.room(releasing, &protected)
-        };
-        let fitted = within_budget(self.build(&offer, room, &token), deadline)?;
-        self.runtime.publish_group(root, offer, fitted, cancel)
-    }
-
-    /// Compiles the most parts, from the first, that fit one matcher in
-    /// `room` and build before `token` ends the job. Only the compile can
-    /// tell, since parts that share names merge. With none past the first,
-    /// the first serves its own matcher, which is ready already (U2c).
-    fn build(&self, offer: &Offer, room: usize, token: &CancelToken) -> Result<Fitted, Error> {
-        let compile = |count: usize| {
-            let parts: Vec<&ProjectNames> = offer.parts[..count]
-                .iter()
-                .map(|part| &part.names)
-                .collect();
-            self.compile_within(&parts, room, token)
-        };
-        // Doubling from the smallest group keeps a build its budget cuts
-        // short to the most parts built by then. More parts never fit where
-        // fewer didn't, so halving the range between the most that fit and
-        // the fewest too large then finds the count.
-        let all = offer.parts.len();
-        let mut fits = 1;
-        let mut too_large = all + 1;
-        let mut built = None;
-        let mut cut = None;
-        let mut count = all.min(2 * offer.held.max(1));
-        while count > fits {
-            match compile(count) {
-                Ok(matcher) => {
-                    fits = count;
-                    built = Some(matcher);
-                }
-                Err(Error::TooLarge) => too_large = count,
-                Err(Error::Busy) if token.is_cancelled() => {
-                    cut = Some(Instant::now());
-                    break;
-                }
-                Err(error) => return Err(error),
-            }
-            count = if too_large > all {
-                all.min(fits * 2)
-            } else {
-                fits + (too_large - fits) / 2
-            };
-        }
-        let held = match built {
-            Some(matcher) => Held::Parts {
-                count: fits,
-                matcher,
-            },
-            None => Held::First,
-        };
-        Ok(Fitted { held, cut })
-    }
-
     /// Picks up a save to a personal source, from an editor, the CLI or
-    /// anything else, once a `SOURCES_POLL`.
+    /// anything else, at most once per `SOURCES_POLL`.
     fn follow_sources(&mut self) {
         if Instant::now() < self.next_poll {
             return;
@@ -2421,7 +1808,8 @@ impl<C: Collector> Worker<C> {
     }
 
     /// Queues the personal rebuild once a source changed since the last
-    /// one read them. It reads no file, only their stamps.
+    /// one read them, or once memory's pairs are due another read. It reads
+    /// no file, only their stamps.
     fn check_sources(&self) {
         let retry_due = self
             .pairs_retry
@@ -2431,9 +1819,9 @@ impl<C: Collector> Worker<C> {
         }
     }
 
-    /// A failed rebuild keeps the stamp, so the poll waits for the next save
-    /// rather than failing every second. Pairs left out are read again on
-    /// their own, since no save may come to bring them back.
+    /// A failed rebuild still records the sources' stamp, so the poll waits
+    /// for the next save rather than failing every second. Pairs left out are
+    /// read again on their own, since no save may come to bring them back.
     fn refresh_personal(&mut self) -> Result<(), Error> {
         let stamp = self.sources.stamp();
         let result = self.compile_personal();
@@ -2445,6 +1833,9 @@ impl<C: Collector> Worker<C> {
         result.map(drop)
     }
 
+    /// New personal rules, and the table rebuilt under them, published
+    /// together. A rebuild that fails leaves the table to the next
+    /// turn, and presses use personal words until it is rebuilt.
     fn compile_personal(&mut self) -> Result<Pairs, Error> {
         let cancel = self.control(Arc::new(AtomicBool::new(false)), Deadline::never());
         let (rules, pairs) = self
@@ -2459,74 +1850,179 @@ impl<C: Collector> Worker<C> {
             rules.clone(),
             &cancel,
         )?);
+        let (base, order, room) = {
+            let mut registry = self.runtime.registry();
+            let adding = registry.memory.added_by(&matcher) + rules.estimated_bytes();
+            // The old rules go with the old table, unless a press holds it.
+            let rules_go = if registry.held().is_empty() {
+                registry.memory.rules
+            } else {
+                0
+            };
+            let releasing = Memory::freed_by(&registry.personal) + rules_go;
+            let room = registry.rebuild_room(adding, releasing);
+            (registry.table.clone(), registry.by_recent_use(), room)
+        };
+        let rebuilt = self.rebuild(&base, &rules, &order, room);
+        let mut removed = Removed::default();
         let mut registry = self.runtime.registry();
-        let bytes = registry.added_by(&matcher) + rules.estimated_bytes();
-        let releasing = Registry::freed_by(&registry.personal) + registry.personal_bytes;
-        let made_room = registry.make_room_for(bytes, releasing, &[])?;
-        registry.track(&matcher);
-        registry.personal_bytes = rules.estimated_bytes();
+        let rebuilt = match rebuilt {
+            Ok(rebuilt) if base.watch().watches(&registry.table) => Some(rebuilt),
+            Ok(_) | Err(Error::Cancelled) => None,
+            Err(error) => {
+                registry.rebuild_failed = Some(Instant::now());
+                tracing::warn!(
+                    error = %error_chain(&error),
+                    "vocabulary names not rebuilt under new rules; presses use personal words"
+                );
+                None
+            }
+        };
+        let mut bytes = registry.memory.added_by(&matcher) + rules.estimated_bytes();
+        let mut releasing = Memory::freed_by(&registry.personal);
+        if let Some((table, _)) = &rebuilt {
+            bytes += table.estimated_bytes();
+            // The old rules go with the old table, unless a press holds it.
+            if registry.held().is_empty() {
+                releasing += registry.table.estimated_bytes() + registry.memory.rules;
+            }
+        }
+        let (evicted, made_room) = registry.make_room_for(bytes, releasing, &[])?;
+        let revision = registry.personal_revision;
+        registry
+            .memory
+            .replace_rules(revision, rules.estimated_bytes());
+        registry.personal_revision = revision.wrapping_add(1);
+        let revision = registry.personal_revision;
+        registry.memory.track(&matcher, revision);
         let retired = std::mem::replace(&mut registry.personal, matcher);
-        registry.personal_revision = registry.personal_revision.wrapping_add(1);
+        if let Some((table, left_out)) = rebuilt {
+            registry.publish_rebuilt(table, &left_out, &mut removed);
+        }
+        registry.clear_now(&evicted, &mut removed);
         drop(registry);
         drop(retired);
+        drop(removed);
         drop(made_room);
         self.personal = rules;
         Ok(pairs)
     }
 
-    /// Recompiles one project whose list predates the personal rules, from the
-    /// terms it already has. It runs only while no request waits and holds no
-    /// queue slot, so a refresh asked for meanwhile replaces it. `false` when
-    /// no project was stale.
-    fn recompile_stale(&self) -> bool {
-        let stale = {
+    /// The current table's names rebuilt under `rules`, within `room` and
+    /// the job's budget, with the slots that didn't fit.
+    fn rebuild(
+        &self,
+        base: &NameTable,
+        rules: &PersonalRules,
+        order: &[Slot],
+        room: usize,
+    ) -> Result<(NameTable, Vec<Slot>), Error> {
+        let deadline = Deadline::after(REFRESH_BUDGET);
+        let token = self.control(Arc::new(AtomicBool::new(false)), deadline);
+        contained(|| {
+            within_budget(
+                base.rebuilt(rules.clone(), order, room, &token)
+                    .map_err(Error::from),
+                deadline,
+            )
+        })
+    }
+
+    /// Rebuilds the table under the personal rules when it was built under
+    /// older ones, from the names it already has. It runs before any scan,
+    /// since names added meanwhile would mix two revisions. `false` when it
+    /// had nothing to do.
+    fn rebuild_stale_table(&self) -> bool {
+        let (base, revision, order, room) = {
             let mut registry = self.runtime.registry();
-            let used = registry.used();
-            // It evicts no other project's list. One that can't fit stays
-            // stale until its own refresh.
-            registry.entries.iter().find_map(|(root, entry)| {
-                let live = entry.live.as_ref()?;
-                (entry.failure.is_none()
-                    && live.personal_revision != registry.personal_revision
-                    && !registry.pending.contains_key(&Some(root.clone()))
-                    && fits(used, live.prepared.matcher.estimated_bytes()))
-                .then(|| (root.clone(), live.prepared.clone()))
-            })
+            if registry.table_revision == registry.personal_revision
+                || registry
+                    .rebuild_failed
+                    .is_some_and(|at| at.elapsed() < REFRESH_INTERVAL)
+            {
+                return false;
+            }
+            let room = registry.rebuild_room(0, 0);
+            let order = registry.by_recent_use();
+            (
+                registry.table.clone(),
+                registry.personal_revision,
+                order,
+                room,
+            )
         };
-        let Some((root, prepared)) = stale else {
-            return false;
+        let result = self.rebuild(&base, &self.personal, &order, room);
+        let mut removed = Removed::default();
+        let mut registry = self.runtime.registry();
+        match result {
+            Ok((table, left_out))
+                if base.watch().watches(&registry.table)
+                    && registry.personal_revision == revision =>
+            {
+                registry.publish_rebuilt(table, &left_out, &mut removed);
+            }
+            // A forget or new rules came meanwhile, so the next turn rebuilds.
+            Ok(_) | Err(Error::Cancelled) => {}
+            Err(error) => {
+                registry.rebuild_failed = Some(Instant::now());
+                drop(registry);
+                tracing::warn!(
+                    error = %error_chain(&error),
+                    "vocabulary names not rebuilt under new rules; presses use personal words"
+                );
+            }
+        }
+        drop(removed);
+        true
+    }
+
+    /// Clears one retired slot's names from the table, so the slot can go
+    /// to another project. `false` when it didn't try.
+    fn clear_retired(&self) -> bool {
+        let (base, slot, room) = {
+            let mut registry = self.runtime.registry();
+            // A rebuild under new rules leaves retired slots out anyway.
+            if registry.table_revision != registry.personal_revision
+                || registry
+                    .clear_failed
+                    .is_some_and(|at| at.elapsed() < REFRESH_INTERVAL)
+            {
+                return false;
+            }
+            let Some(slot) =
+                Slot::all().find(|slot| registry.slots[slot.index()] == SlotUse::Retired)
+            else {
+                return false;
+            };
+            let room = registry.room(&[]);
+            (registry.table.clone(), slot, room)
         };
         let deadline = Deadline::after(REFRESH_BUDGET);
         let token = self.control(Arc::new(AtomicBool::new(false)), deadline);
-        // New rules can grow a list past the size it was admitted at, so
-        // the build itself stops at the room left beside the live lists.
-        let used = self.runtime.registry().used();
         let result = contained(|| {
-            let compiled =
-                self.compile_within(&[&prepared.names], LIVE_BYTES.saturating_sub(used), &token);
-            if deadline.expired() {
-                return Err(Error::TooLarge);
-            }
-            self.runtime
-                .republish(&root, &prepared.matcher, compiled?, &token)
+            within_budget(
+                base.cleared(slot, room, &token).map_err(Error::from),
+                deadline,
+            )
         });
-        // Only the worker's stop cuts it short. That is no failure of the
-        // list, which stays stale.
-        let Err(error) = result else { return true };
-        if matches!(error, Error::Busy) {
-            return true;
+        let mut removed = Removed::default();
+        let mut registry = self.runtime.registry();
+        match result {
+            Ok(table) if base.watch().watches(&registry.table) => {
+                let table = registry.rebased(table, None);
+                registry.install(table, &mut removed);
+            }
+            Ok(_) | Err(Error::Cancelled) => {}
+            Err(error) => {
+                registry.clear_failed = Some(Instant::now());
+                drop(registry);
+                tracing::warn!(
+                    error = %error_chain(&error),
+                    "vocabulary names not cleared; they stay counted"
+                );
+            }
         }
-        tracing::warn!(
-            error = %error_chain(&error),
-            "vocabulary recompile failed; retaining available snapshot"
-        );
-        if let Some(entry) = self.runtime.registry().untouched(&root, &prepared.matcher) {
-            entry.failure = Some(if matches!(error, Error::TooLarge) {
-                Failure::Limit
-            } else {
-                Failure::Refresh
-            });
-        }
+        drop(removed);
         true
     }
 
@@ -2559,11 +2055,6 @@ impl<C: Collector> Worker<C> {
                 return Err(error.into());
             }
         };
-        let unchanged = self.runtime.registry().matcher_for(root, &names);
-        let matcher = match unchanged {
-            Some(matcher) => matcher,
-            None => self.compile(&names, token)?,
-        };
         tracing::debug!(
             entries = coverage.entries,
             hidden = coverage.hidden,
@@ -2577,39 +2068,20 @@ impl<C: Collector> Worker<C> {
             found = names.found(),
             "vocabulary collection completed"
         );
-        self.runtime
-            .publish(root, Prepared { names, matcher }, cancel)?;
-        Ok(())
-    }
-
-    fn compile(
-        &self,
-        names: &ProjectNames,
-        token: &CancelToken,
-    ) -> Result<Arc<VocabularyMatcher>, Error> {
-        self.compile_within(&[names], usize::MAX, token)
-    }
-
-    fn compile_within(
-        &self,
-        parts: &[&ProjectNames],
-        limit: usize,
-        token: &CancelToken,
-    ) -> Result<Arc<VocabularyMatcher>, Error> {
-        if token.is_cancelled() {
-            return Err(Error::Busy);
-        }
-        // The matcher keeps its own copy of the rules, so a copy that
-        // cannot fit is never made.
-        if self.personal.estimated_bytes() > limit {
-            return Err(Error::TooLarge);
-        }
-        let matcher = ProjectNames::compile(parts, self.personal.clone(), limit, token)?;
-        let matcher = Arc::new(matcher);
-        if token.is_cancelled() {
-            return Err(Error::Busy);
-        }
-        Ok(matcher)
+        // Names go in only under the rules the table was built with.
+        self.rebuild_stale_table();
+        let plan = self.runtime.registry().plan(root, &names)?;
+        let built = match &plan.base {
+            None => None,
+            Some(base) => {
+                let mut table = base.clone();
+                for &slot in &plan.clear {
+                    table = table.cleared(slot, plan.room, token)?;
+                }
+                Some(names.added_to(&table, plan.slot, plan.room, token)?)
+            }
+        };
+        self.runtime.publish(root, names, built, &plan, cancel)
     }
 
     /// A handler that asked logs its own failure, so only a background
@@ -2661,7 +2133,7 @@ impl<C: Collector> Worker<C> {
             }
             registry.pending.remove(&key);
             // A root dropped as gone keeps no mark, so a press at its new
-            // path scans it at once (S6).
+            // path scans it at once.
             let dropped = result.is_ok()
                 && root.is_some_and(|root| !registry.entries.contains_key(root))
                 && self.runtime.persistent;
@@ -2691,10 +2163,13 @@ impl<C: Collector> Worker<C> {
                 if let Some(entry) = registry.entries.get_mut(root) {
                     entry.failure = Some(failure);
                 } else {
-                    evicted = registry.make_room(root);
+                    let slot = registry.make_room(root, &mut evicted);
+                    registry.clear_now(slot.as_slice(), &mut evicted);
+                    let added = registry.new_generation();
                     registry.entries.insert(
                         root.clone(),
                         Entry {
+                            added,
                             live: None,
                             failure: Some(failure),
                             used: Instant::now(),
@@ -2711,11 +2186,10 @@ impl<C: Collector> Worker<C> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::Completeness;
     use crate::extract::LocalExtractor;
-    use crate::project::Identity;
-    use crate::{
-        Candidate, Coverage, Discovery, Source, SourceKind, Term, discover::LocalCollector,
-    };
+    use crate::names::Lists;
+    use crate::{Candidate, Coverage, Discovery, Source, SourceKind, discover::LocalCollector};
     use aria_kit::transcription::Writing;
     use std::path::Path;
     use std::sync::atomic::AtomicUsize;
@@ -2724,7 +2198,7 @@ pub(crate) mod tests {
         || Ok(Arc::new(AtRest::for_tests()))
     }
 
-    /// Your dictionary in `directory`, with no pairs learned.
+    /// A dictionary in `directory`, with no pairs learned.
     fn personal(directory: &Path) -> PersonalSources {
         PersonalSources::new(
             Arc::new(Dictionary::new(directory.join("dictionary.txt"))),
@@ -2738,7 +2212,8 @@ pub(crate) mod tests {
         bytes: Arc<Mutex<Vec<u8>>>,
         _subscriber: tracing::subscriber::DefaultGuard,
         // With one dispatcher, the first thread at a callsite caches its
-        // interest for every thread. A second keeps tracing asking each thread.
+        // interest for every thread. A second dispatcher makes tracing ask
+        // each thread.
         _second: tracing::Dispatch,
     }
 
@@ -2803,7 +2278,6 @@ pub(crate) mod tests {
         found(runtime, folder).root().clone()
     }
 
-    /// A press's names, taken as dictation takes them.
     fn press(runtime: &Runtime, folder: Option<&Directory>) -> Arc<VocabularyMatcher> {
         let project = folder.map(|folder| found(runtime, folder));
         runtime.names(project.as_ref())
@@ -2821,41 +2295,62 @@ pub(crate) mod tests {
         settings_with(home, "enabled = true")
     }
 
-    pub(crate) fn local_runtime(
-        root: &Path,
+    fn runtime_with<C: Collector>(base: &Path, collector: C) -> (Arc<Runtime>, Worker<C>) {
+        Runtime::new_with(
+            true,
+            key(),
+            personal(base),
+            settings(base),
+            resolver(base),
+            collector,
+        )
+    }
+
+    fn runtime_with_personal(
+        base: &Path,
+        sources: PersonalSources,
     ) -> (Arc<Runtime>, Worker<LocalCollector<LocalExtractor>>) {
         Runtime::new_with(
             true,
             key(),
-            personal(root),
-            settings(root),
-            resolver(root),
-            LocalCollector::new(LocalExtractor, home(root)),
+            sources,
+            settings(base),
+            resolver(base),
+            LocalCollector::new(LocalExtractor, home(base)),
         )
     }
 
-    /// Names no entry holds, to stand for bytes something else keeps live.
-    fn filler() -> Arc<Lists> {
-        let matcher = Arc::new(VocabularyMatcher::default());
-        Arc::clone(prepared(&matcher).names.lists())
+    pub(crate) fn local_runtime(
+        root: &Path,
+    ) -> (Arc<Runtime>, Worker<LocalCollector<LocalExtractor>>) {
+        runtime_with(root, LocalCollector::new(LocalExtractor, home(root)))
     }
 
-    fn prepared(matcher: &Arc<VocabularyMatcher>) -> Prepared {
-        let names = ProjectNames::select::<std::convert::Infallible>(
-            &std::fs::File::open("/").unwrap(),
-            &[],
-            &HashMap::new(),
-            Completeness::Whole,
-            &CancelToken::never(),
-        )
-        .unwrap();
-        Prepared {
-            names,
-            matcher: Arc::clone(matcher),
-        }
+    fn queued(runtime: &Runtime, project: &Project) -> Arc<AtomicBool> {
+        runtime.prepare(project);
+        let Command { cancel, .. } = runtime.take_queued().unwrap();
+        cancel
     }
 
-    /// A folder whose current list dictation uses.
+    fn request(runtime: &Runtime, folder: &Directory) -> mpsc::Receiver<Result<Status, Error>> {
+        let (reply, response) = mpsc::channel();
+        let requester = Requester {
+            project: found(runtime, folder),
+            reply,
+        };
+        let root = root_of(runtime, folder);
+        runtime
+            .enqueue(
+                &mut runtime.registry(),
+                Some(root),
+                Some(requester),
+                Refresh::Now,
+                None,
+            )
+            .unwrap();
+        response
+    }
+
     fn is_ready(status: &Status) -> bool {
         matches!(
             status,
@@ -2887,6 +2382,12 @@ pub(crate) mod tests {
         directory(&path)
     }
 
+    fn projects(base: &Path, prefix: &str, count: usize) -> Vec<Directory> {
+        (0..count)
+            .map(|index| project(base, &format!("{prefix}-{index:02}")))
+            .collect()
+    }
+
     pub(crate) fn edit_dictionary(root: &Path, worker: &mut Worker<impl Collector>, words: &str) {
         std::fs::write(root.join("dictionary.txt"), words).unwrap();
         worker.refresh_personal().unwrap();
@@ -2897,80 +2398,38 @@ pub(crate) mod tests {
         worker.wake.try_recv().is_ok()
     }
 
-    /// Recompiles one list left stale by new personal rules, as the idle
-    /// worker does.
-    pub(crate) fn recompile_stale(worker: &Worker<impl Collector>) -> bool {
-        worker.recompile_stale()
-    }
-
-    /// What a press in `folder` types for "tools forward slash run". A path
-    /// name glues the slash to it: `tools/run`.
-    fn typed_after_tools(runtime: &Runtime, folder: &Directory) -> Option<String> {
-        press(runtime, Some(folder))
-            .correct_spoken("tools forward slash run", Writing::Commands)
-            .map(|result| result.text)
-    }
-
-    /// A rescan that finds the same names keeps the matcher it has, and
-    /// counts its memory once.
+    /// A rescan that finds the same names builds no table, and counts its
+    /// memory once.
     #[test]
-    fn a_rescan_with_the_same_names_reuses_its_matcher() {
+    fn a_rescan_with_the_same_names_keeps_the_table() {
         let temporary = tempfile::tempdir().unwrap();
         let selected = project(temporary.path(), "project");
         let (runtime, mut worker) = local_runtime(temporary.path());
         refresh_once(&runtime, &mut worker, &selected).unwrap();
-        let root = root_of(&runtime, &selected);
         let (before, bytes) = {
             let mut registry = runtime.registry();
-            (live_matcher(&registry, &root), registry.live_bytes())
+            (registry.table.watch(), registry.used())
         };
 
         refresh_once(&runtime, &mut worker, &selected).unwrap();
 
         let mut registry = runtime.registry();
-        assert!(Arc::ptr_eq(&before, &live_matcher(&registry, &root)));
-        assert_eq!(registry.live_bytes(), bytes);
-    }
-
-    /// A list built under older personal rules is never reused, though its
-    /// names are the same.
-    #[test]
-    fn a_list_built_under_older_rules_is_not_reused() {
-        let temporary = tempfile::tempdir().unwrap();
-        let selected = project(temporary.path(), "project");
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        refresh_once(&runtime, &mut worker, &selected).unwrap();
-        let root = root_of(&runtime, &selected);
-        let mut registry = runtime.registry();
-        let names = registry.entries[&root]
-            .live
-            .as_ref()
-            .unwrap()
-            .prepared
-            .names
-            .clone();
-        assert!(registry.matcher_for(&root, &names).is_some());
-
-        // What a personal rules change does.
-        registry.personal_revision += 1;
-
-        assert!(registry.matcher_for(&root, &names).is_none());
-    }
-
-    fn live_matcher(registry: &Registry, root: &ProjectRoot) -> Arc<VocabularyMatcher> {
-        Arc::clone(
-            &registry.entries[root]
-                .live
-                .as_ref()
-                .unwrap()
-                .prepared
-                .matcher,
-        )
+        assert!(before.watches(&registry.table));
+        assert_eq!(registry.used(), bytes);
     }
 
     struct StaticCollector {
         root: PathBuf,
         fails: bool,
+    }
+
+    impl StaticCollector {
+        fn serving(selected: &Directory) -> Self {
+            Self {
+                root: selected.as_path().canonicalize().unwrap(),
+                fails: false,
+            }
+        }
     }
 
     impl Collector for StaticCollector {
@@ -2986,7 +2445,6 @@ pub(crate) mod tests {
                 return Err(collection::Error::InvalidOutput);
             }
             Ok(Discovery {
-                selected: selected.as_path().to_path_buf(),
                 root: self.root.clone(),
                 identity: Identity::of(selected.as_path())?,
                 sources: vec![Source {
@@ -3012,57 +2470,11 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn injected_collection_publishes_corrections() {
-        let temporary = tempfile::tempdir().unwrap();
-        let selected = project(temporary.path(), "project");
-        let root = selected.as_path().canonicalize().unwrap();
-        let collector = StaticCollector { root, fails: false };
-        let (runtime, mut worker) = Runtime::new_with(
-            true,
-            key(),
-            personal(temporary.path()),
-            settings(temporary.path()),
-            resolver(temporary.path()),
-            collector,
-        );
-        runtime.prepare(&found(&runtime, &selected));
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let result = worker.refresh_project(
-            &root_of(&runtime, &selected),
-            Deadline::never(),
-            &cancel,
-            &CancelToken::never(),
-        );
-        worker.finished(Some(&root_of(&runtime, &selected)), &cancel, &result);
-        result.unwrap();
-        assert!(is_ready(
-            &runtime.registry().status(&found(&runtime, &selected))
-        ));
-
-        let snapshot = press(&runtime, Some(&selected));
-        assert_eq!(
-            snapshot.correct("Use ARIA dash kit.").as_deref(),
-            Some("Use aria-kit.")
-        );
-    }
-
     fn static_runtime(
         base: &Path,
         selected: &Directory,
     ) -> (Arc<Runtime>, Worker<StaticCollector>) {
-        let collector = StaticCollector {
-            root: selected.as_path().canonicalize().unwrap(),
-            fails: false,
-        };
-        Runtime::new_with(
-            true,
-            key(),
-            personal(base),
-            settings(base),
-            resolver(base),
-            collector,
-        )
+        runtime_with(base, StaticCollector::serving(selected))
     }
 
     /// Panics on its first scan, then scans as `StaticCollector` does.
@@ -3093,20 +2505,10 @@ pub(crate) mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let selected = project(temporary.path(), "project");
         let collector = PanicOnceCollector {
-            inner: StaticCollector {
-                root: selected.as_path().canonicalize().unwrap(),
-                fails: false,
-            },
+            inner: StaticCollector::serving(&selected),
             panicked: false,
         };
-        let (runtime, worker) = Runtime::new_with(
-            true,
-            key(),
-            personal(temporary.path()),
-            settings(temporary.path()),
-            resolver(temporary.path()),
-            collector,
-        );
+        let (runtime, worker) = runtime_with(temporary.path(), collector);
         let thread = worker.spawn().unwrap();
 
         let failed = runtime.refresh(Some(selected.clone()), &CancelToken::never());
@@ -3154,17 +2556,10 @@ pub(crate) mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let selected = project(temporary.path(), "project");
         let (class_tx, class) = mpsc::channel();
-        let (runtime, worker) = Runtime::new_with(
-            true,
-            key(),
-            personal(temporary.path()),
-            settings(temporary.path()),
-            resolver(temporary.path()),
+        let (runtime, worker) = runtime_with(
+            temporary.path(),
             ClassReportingCollector {
-                inner: StaticCollector {
-                    root: selected.as_path().canonicalize().unwrap(),
-                    fails: false,
-                },
+                inner: StaticCollector::serving(&selected),
                 class: class_tx,
             },
         );
@@ -3183,27 +2578,25 @@ pub(crate) mod tests {
         worker: &mut Worker<C>,
         selected: &Directory,
     ) -> Result<Status, Error> {
-        refresh_within(runtime, worker, selected, Deadline::never())
+        rescan(
+            runtime,
+            worker,
+            &found(runtime, selected),
+            Deadline::never(),
+        )
+        .map(|()| runtime.registry().status(&found(runtime, selected)))
     }
 
-    /// A refresh whose walk stops at `scan`.
-    fn refresh_within<C: Collector>(
+    fn rescan<C: Collector>(
         runtime: &Runtime,
         worker: &mut Worker<C>,
-        selected: &Directory,
+        held: &Project,
         scan: Deadline,
-    ) -> Result<Status, Error> {
-        runtime.prepare(&found(runtime, selected));
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let result = worker.refresh_project(
-            &root_of(runtime, selected),
-            scan,
-            &cancel,
-            &CancelToken::never(),
-        );
-        let root = root_of(runtime, selected);
-        worker.finished(Some(&root), &cancel, &result);
-        result.map(|()| runtime.registry().status(&found(runtime, selected)))
+    ) -> Result<(), Error> {
+        let cancel = queued(runtime, held);
+        let result = worker.refresh_project(held.root(), scan, &cancel, &CancelToken::never());
+        worker.finished(Some(held.root()), &cancel, &result);
+        result
     }
 
     /// A scan past its deadline keeps the names it found, marked partial,
@@ -3215,13 +2608,15 @@ pub(crate) mod tests {
         let (runtime, mut worker) = static_runtime(temporary.path(), &selected);
         refresh_once(&runtime, &mut worker, &selected).unwrap();
 
-        let status = refresh_within(
+        let held = found(&runtime, &selected);
+        rescan(
             &runtime,
             &mut worker,
-            &selected,
+            &held,
             Deadline::after(Duration::ZERO),
         )
         .unwrap();
+        let status = runtime.registry().status(&held);
 
         assert!(is_ready(&status));
         assert_eq!(list(&status).completeness, Completeness::OutOfTime);
@@ -3234,8 +2629,7 @@ pub(crate) mod tests {
     }
 
     /// Names live only in memory, so a runtime started after one that
-    /// scanned a project has none of its names (case 12). A one-off runtime
-    /// never scans, so it never has any.
+    /// scanned a project has none of its names.
     #[test]
     fn a_restart_starts_empty() {
         let temporary = tempfile::tempdir().unwrap();
@@ -3244,8 +2638,29 @@ pub(crate) mod tests {
         assert!(is_ready(
             &refresh_once(&runtime, &mut worker, &selected).unwrap()
         ));
+        assert_eq!(
+            press(&runtime, Some(&selected))
+                .correct("notes dot txt")
+                .as_deref(),
+            Some("notes.txt")
+        );
         drop((runtime, worker));
-        let (restarted, mut worker) = Runtime::new_with(
+
+        let (restarted, _worker) = local_runtime(temporary.path());
+
+        assert_eq!(
+            restarted
+                .status(Some(selected.clone()), &CancelToken::never())
+                .unwrap(),
+            unlisted(&selected, Activity::Idle)
+        );
+    }
+
+    #[test]
+    fn a_one_off_runtime_never_scans() {
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), "project");
+        let (runtime, mut worker) = Runtime::new_with(
             false,
             key(),
             personal(temporary.path()),
@@ -3254,11 +2669,11 @@ pub(crate) mod tests {
             LocalCollector::new(LocalExtractor, home(temporary.path())),
         );
 
-        let status = refresh_once(&restarted, &mut worker, &selected).unwrap();
+        let status = refresh_once(&runtime, &mut worker, &selected).unwrap();
 
         assert_eq!(status, unlisted(&selected, Activity::Idle));
         assert_eq!(
-            press(&restarted, Some(&selected)).correct("notes dot txt"),
+            press(&runtime, Some(&selected)).correct("notes dot txt"),
             None
         );
     }
@@ -3273,10 +2688,11 @@ pub(crate) mod tests {
 
         refresh_once(&runtime, &mut worker, &selected).unwrap_err();
 
-        assert_eq!(
-            typed_after_tools(&runtime, &selected).as_deref(),
-            Some("tools/run")
-        );
+        // A path name glues the slash to it.
+        let typed = press(&runtime, Some(&selected))
+            .correct_spoken("tools forward slash run", Writing::Commands)
+            .map(|result| result.text);
+        assert_eq!(typed.as_deref(), Some("tools/run"));
     }
 
     #[test]
@@ -3377,24 +2793,8 @@ pub(crate) mod tests {
             root: temporary.path().join("other-project"),
             fails: false,
         };
-        let (runtime, mut worker) = Runtime::new_with(
-            true,
-            key(),
-            personal(temporary.path()),
-            settings(temporary.path()),
-            resolver(temporary.path()),
-            collector,
-        );
-        runtime.prepare(&found(&runtime, &selected));
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let result = worker.refresh_project(
-            &root_of(&runtime, &selected),
-            Deadline::never(),
-            &cancel,
-            &CancelToken::never(),
-        );
-        worker.finished(Some(&root_of(&runtime, &selected)), &cancel, &result);
-        assert!(result.is_err());
+        let (runtime, mut worker) = runtime_with(temporary.path(), collector);
+        assert!(refresh_once(&runtime, &mut worker, &selected).is_err());
         assert!(matches!(
             runtime.registry().status(&found(&runtime, &selected)),
             Status::Folder { list: None, .. }
@@ -3420,15 +2820,7 @@ pub(crate) mod tests {
             resolver(root.path()),
             LocalCollector::new(LocalExtractor, home(root.path())),
         );
-        runtime.prepare(&found(&runtime, &configured));
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let result = worker.refresh_project(
-            &root_of(&runtime, &configured),
-            Deadline::never(),
-            &cancel,
-            &CancelToken::never(),
-        );
-        worker.finished(Some(&root_of(&runtime, &configured)), &cancel, &result);
+        refresh_once(&runtime, &mut worker, &configured).unwrap();
 
         let status = runtime.status(None, &CancelToken::never()).unwrap();
 
@@ -3450,16 +2842,9 @@ pub(crate) mod tests {
         }
         std::fs::create_dir_all(&deep).unwrap();
         let (runtime, mut worker) = local_runtime(root.path());
-        runtime.prepare(&found(&runtime, &selected));
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
 
-        let root = root_of(&runtime, &selected);
-        let result =
-            worker.refresh_project(&root, Deadline::never(), &cancel, &CancelToken::never());
-        worker.finished(Some(&root), &cancel, &result);
+        let status = refresh_once(&runtime, &mut worker, &selected).unwrap();
 
-        result.unwrap();
-        let status = runtime.registry().status(&found(&runtime, &selected));
         assert!(is_ready(&status));
         assert_eq!(list(&status).completeness, Completeness::Partial);
         assert_eq!((list(&status).terms, list(&status).found), (3, 3));
@@ -3530,14 +2915,12 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A project K2 dropped is scanned again on its next press, even
-    /// within 30 s of its last scan (S6).
+    /// A project `MAX_PROJECTS` dropped is scanned again on its next press,
+    /// even within `REFRESH_INTERVAL` of its last scan.
     #[test]
-    fn a_press_rescans_a_project_k2_dropped() {
+    fn a_press_rescans_a_project_the_cap_dropped() {
         let temporary = tempfile::tempdir().unwrap();
-        let others: Vec<Directory> = (0..MAX_PROJECTS)
-            .map(|index| project(temporary.path(), &format!("other-{index}")))
-            .collect();
+        let others = projects(temporary.path(), "other", MAX_PROJECTS);
         let dropped = project(temporary.path(), "dropped");
         let (runtime, mut worker) = local_runtime(temporary.path());
         for other in &others[..MAX_PROJECTS - 1] {
@@ -3558,7 +2941,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cold_admission_coalesces_and_bounds_work_without_filesystem_access() {
+    fn a_hundred_cold_presses_keep_the_queue_and_attempts_bounded() {
         let root = tempfile::tempdir().unwrap();
         let (runtime, _worker) = local_runtime(root.path());
         for index in 0..100 {
@@ -3568,7 +2951,6 @@ pub(crate) mod tests {
         }
         let registry = runtime.registry.lock().unwrap();
         assert_eq!(registry.pending.len(), MAX_QUEUED_SCANS);
-        assert!(registry.entries.len() <= MAX_PROJECTS);
         assert!(registry.last_attempt.len() <= MAX_PROJECTS);
     }
 
@@ -3607,14 +2989,7 @@ pub(crate) mod tests {
                 },
             )
         };
-        let (runtime, mut worker) = Runtime::new_with(
-            true,
-            key(),
-            sources,
-            settings(temporary.path()),
-            resolver(temporary.path()),
-            LocalCollector::new(LocalExtractor, home(temporary.path())),
-        );
+        let (runtime, mut worker) = runtime_with_personal(temporary.path(), sources);
         worker.initialize_personal().unwrap();
         let without = worker.personal.clone();
 
@@ -3689,14 +3064,7 @@ pub(crate) mod tests {
                 }
             },
         );
-        let (runtime, mut worker) = Runtime::new_with(
-            true,
-            key(),
-            sources,
-            settings(root.path()),
-            resolver(root.path()),
-            LocalCollector::new(LocalExtractor, home(root.path())),
-        );
+        let (runtime, mut worker) = runtime_with_personal(root.path(), sources);
         worker.initialize_personal().unwrap();
         assert_eq!(
             press(&runtime, None).correct("vexy").as_deref(),
@@ -3712,8 +3080,7 @@ pub(crate) mod tests {
         assert_eq!(matcher.correct("vexy"), None);
     }
 
-    /// Memory's pairs as the CLI and the backlog keep them: a SQLite
-    /// database holding one pair, for `db2`.
+    /// A SQLite database of memory's pairs, holding one pair, for `db2`.
     fn memory_with_pair(directory: &Path) -> PathBuf {
         let database = directory.join("memory.db");
         rusqlite::Connection::open(&database)
@@ -3726,7 +3093,7 @@ pub(crate) mod tests {
         database
     }
 
-    /// Your dictionary in `directory`, and the pairs in `database`, read as
+    /// A dictionary in `directory`, and the pairs in `database`, read as
     /// memory reads them. `reads` counts each read of the pairs.
     fn personal_with_memory(
         directory: &Path,
@@ -3752,9 +3119,9 @@ pub(crate) mod tests {
     }
 
     /// Every commit to memory's database changes the personal sources'
-    /// stamp: in place in rollback mode, in the write-ahead log in WAL
-    /// mode, and after a checkpoint resets that log, when the next commit
-    /// writes it again from its start at the same length.
+    /// stamp. In rollback mode a commit writes in place, and in WAL mode it
+    /// writes the write-ahead log. After a checkpoint resets that log, the
+    /// next commit writes it again from its start at the same length.
     #[test]
     fn each_commit_to_memory_changes_the_sources_stamp() {
         for (journal, checkpoint) in [
@@ -3797,7 +3164,7 @@ pub(crate) mod tests {
 
     /// The personal rules rebuild once per change to a source: a dictionary
     /// edit, an editor's rename-save, and a pair the CLI forgot. A check
-    /// with no change queues nothing, and reads no source (section 4).
+    /// with no change queues nothing, and reads no source.
     #[test]
     fn the_personal_rules_rebuild_once_per_source_change() {
         let temporary = tempfile::tempdir().unwrap();
@@ -3805,13 +3172,9 @@ pub(crate) mod tests {
         std::fs::write(&dictionary, "db2\n").unwrap();
         let database = memory_with_pair(temporary.path());
         let reads = Arc::new(AtomicUsize::new(0));
-        let (runtime, mut worker) = Runtime::new_with(
-            true,
-            key(),
+        let (runtime, mut worker) = runtime_with_personal(
+            temporary.path(),
             personal_with_memory(temporary.path(), &database, &reads),
-            settings(temporary.path()),
-            resolver(temporary.path()),
-            LocalCollector::new(LocalExtractor, home(temporary.path())),
         );
         worker.initialize_personal().unwrap();
         assert_eq!(
@@ -3876,13 +3239,9 @@ pub(crate) mod tests {
         std::fs::write(temporary.path().join("dictionary.txt"), "db2\n").unwrap();
         let database = memory_with_pair(temporary.path());
         let reads = Arc::new(AtomicUsize::new(0));
-        let (runtime, mut worker) = Runtime::new_with(
-            true,
-            key(),
+        let (runtime, mut worker) = runtime_with_personal(
+            temporary.path(),
             personal_with_memory(temporary.path(), &database, &reads),
-            settings(temporary.path()),
-            resolver(temporary.path()),
-            LocalCollector::new(LocalExtractor, home(temporary.path())),
         );
         worker.initialize_personal().unwrap();
         drop(press(&runtime, None));
@@ -3918,14 +3277,7 @@ pub(crate) mod tests {
             {
                 let registry = runtime.registry();
                 let revision = registry.personal_revision;
-                if revision > 0
-                    && registry.entries.values().all(|entry| {
-                        entry
-                            .live
-                            .as_ref()
-                            .is_some_and(|live| live.personal_revision == revision)
-                    })
-                {
+                if revision > 0 && registry.table_revision == revision {
                     break;
                 }
             }
@@ -3978,165 +3330,103 @@ pub(crate) mod tests {
                 ..
             }
         ));
-        let (reply, _response) = mpsc::channel();
-        let requester = Requester {
-            project: found(&runtime, &first),
-            reply,
-        };
-        runtime
-            .enqueue(
-                &mut runtime.registry(),
-                Some(root_of(&runtime, &first)),
-                Some(requester),
-                Refresh::Now,
-                None,
-            )
-            .unwrap();
-        worker.recompile_stale();
-        worker.recompile_stale();
+        let _response = request(&runtime, &first);
+        worker.rebuild_stale_table();
+        worker.rebuild_stale_table();
         assert_eq!(
             runtime.registry().status(&found(&runtime, &second)),
             second_ready
         );
         assert_eq!(used(&second), second_used);
-        assert!(list(&runtime.registry().status(&found(&runtime, &first))).is_stale);
-    }
-
-    #[test]
-    fn a_recompiled_list_counts_its_shared_terms_once() {
-        let root = tempfile::tempdir().unwrap();
-        let selected = project(root.path(), "Aria-Kit");
-        let (runtime, mut worker) = local_runtime(root.path());
-        refresh_once(&runtime, &mut worker, &selected).unwrap();
-        let project_root = root_of(&runtime, &selected);
-        // A recording still holds the list being replaced.
-        let held = live_matcher(&runtime.registry(), &project_root);
-        let before = runtime.registry().live_bytes();
-        edit_dictionary(root.path(), &mut worker, "db2\n");
-        let personal = runtime.registry().personal.estimated_bytes();
-
-        worker.recompile_stale();
-
-        let mut registry = runtime.registry();
-        let matcher = live_matcher(&registry, &project_root);
-        assert!(!Arc::ptr_eq(&matcher, &held));
-        assert_eq!(
-            registry.live_bytes(),
-            before + personal + matcher.estimated_bytes()
+        assert!(
+            runtime
+                .registry()
+                .pending
+                .contains_key(&Some(root_of(&runtime, &first)))
         );
     }
 
+    /// Every matcher shares the rules it was built under, so `LIVE_BYTES`
+    /// counts them once, however many lists hold them.
     #[test]
-    fn a_background_recompile_evicts_no_other_list() {
+    fn lists_built_under_one_set_of_rules_count_it_once() {
         let root = tempfile::tempdir().unwrap();
         let folders = ["Aria-Kit", "Other-Kit"].map(|name| project(root.path(), name));
         let (runtime, mut worker) = local_runtime(root.path());
+        let words: String = (0..2000).map(|n| format!("vex{n}\n")).collect();
+        edit_dictionary(root.path(), &mut worker, &words);
         for folder in &folders {
             refresh_once(&runtime, &mut worker, folder).unwrap();
         }
-        edit_dictionary(root.path(), &mut worker, "db2\n");
-        // Leave the budget one byte short of any recompile.
-        let filler = filler();
-        {
-            let mut registry = runtime.registry();
-            let used = worker.personal.estimated_bytes() + registry.live_bytes();
-            let smallest = registry
-                .entries
-                .values()
-                .map(|entry| {
-                    entry
-                        .live
-                        .as_ref()
-                        .unwrap()
-                        .prepared
-                        .matcher
-                        .estimated_bytes()
-                })
-                .min()
-                .unwrap();
-            registry
-                .live_lists
-                .push((Arc::downgrade(&filler), LIVE_BYTES - used - smallest + 1));
-        }
 
-        worker.recompile_stale();
-        worker.recompile_stale();
-
-        for folder in &folders {
-            let status = runtime.registry().status(&found(&runtime, folder));
-            assert!(
-                matches!(&status, Status::Folder { list: Some(list), activity: Activity::Idle, .. } if list.is_stale),
-                "{status:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_recompile_grown_past_the_budget_is_not_published() {
-        let root = tempfile::tempdir().unwrap();
-        let selected = project(root.path(), "Aria-Kit");
-        let (runtime, mut worker) = local_runtime(root.path());
-        refresh_once(&runtime, &mut worker, &selected).unwrap();
-        let words: String = (100..300).map(|n| format!("vex{n}\n")).collect();
-        edit_dictionary(root.path(), &mut worker, &words);
-        let project_root = root_of(&runtime, &selected);
-        // Leave exactly the room the list took before the rules grew it.
-        let filler = filler();
-        {
-            let mut registry = runtime.registry();
-            let used = worker.personal.estimated_bytes() + registry.live_bytes();
-            let admitted = live_matcher(&registry, &project_root).estimated_bytes();
-            registry
-                .live_lists
-                .push((Arc::downgrade(&filler), LIVE_BYTES - used - admitted));
-        }
-
-        worker.recompile_stale();
-
-        let used = worker.personal.estimated_bytes() + runtime.registry().live_bytes();
-        assert!(used <= LIVE_BYTES, "{used} bytes live");
-        let status = runtime.registry().status(&found(&runtime, &selected));
+        let mut registry = runtime.registry();
+        let rules = registry.memory.rules;
         assert!(
-            matches!(&status, Status::Folder { list: Some(list), activity: Activity::Failed(Failure::Limit), .. } if list.is_stale),
-            "{status:?}"
+            registry.used() < 2 * rules,
+            "{} of {rules}",
+            registry.used()
         );
     }
 
-    #[test]
-    fn a_recompile_gives_way_to_a_refresh_that_waits() {
-        let root = tempfile::tempdir().unwrap();
-        let selected = project(root.path(), "Aria-Kit");
-        let (runtime, mut worker) = local_runtime(root.path());
-        refresh_once(&runtime, &mut worker, &selected).unwrap();
-        let root = root_of(&runtime, &selected);
-        let mut registry = runtime.registry();
-        let from = live_matcher(&registry, &root);
-        assert!(registry.untouched(&root, &from).is_some());
-
-        runtime
-            .enqueue(&mut registry, Some(root.clone()), None, Refresh::Now, None)
-            .unwrap();
-
-        assert!(registry.untouched(&root, &from).is_none());
-    }
-
-    /// Makes room as a publish does, and drops what it took once the lock
-    /// is let go.
+    /// Makes room as a publish does.
     fn make_room(runtime: &Runtime, bytes: usize, protected: &[ProjectRoot]) -> Result<(), Error> {
-        let made = runtime.registry().make_room_for(bytes, 0, protected);
-        made.map(drop)
+        let mut registry = runtime.registry();
+        let (slots, mut removed) = registry.make_room_for(bytes, 0, protected)?;
+        registry.clear_now(&slots, &mut removed);
+        drop(registry);
+        Ok(())
     }
 
-    /// A scan makes room for its matcher's real size, so another project's
-    /// list stays while that fits beside it (K3).
+    /// A project's names listing `terms`, as a scan keeps them.
+    fn names_of(terms: &[&str]) -> ProjectNames {
+        let sources: Vec<Source> = terms
+            .iter()
+            .map(|term| Source {
+                relative_path: (*term).into(),
+                kind: SourceKind::DirectoryName,
+                candidates: vec![Candidate {
+                    canonical: (*term).into(),
+                    span: 0..term.len(),
+                }],
+            })
+            .collect();
+        ProjectNames::select::<std::convert::Infallible>(
+            &std::fs::File::open("/").unwrap(),
+            &sources,
+            &HashMap::new(),
+            Completeness::Whole,
+            &CancelToken::never(),
+        )
+        .unwrap()
+    }
+
+    /// Publishes `names` planned, built, then published, without clearing
+    /// the plan's `clear` slots as the worker does.
+    fn publish_names(
+        runtime: &Runtime,
+        root: &ProjectRoot,
+        names: ProjectNames,
+        cancel: &AtomicBool,
+    ) -> Result<(), Error> {
+        let plan = runtime.registry().plan(root, &names)?;
+        let built = plan
+            .base
+            .as_ref()
+            .map(|base| names.added_to(base, plan.slot, plan.room, &CancelToken::never()))
+            .transpose()?;
+        runtime.publish(root, names, built, &plan, cancel)
+    }
+
+    /// A scan makes room for what its names really add to the table, so
+    /// another project's list stays while that fits beside it.
     #[test]
-    fn a_scan_takes_no_list_while_its_matcher_fits() {
+    fn a_scan_takes_no_list_while_its_names_fit() {
         let temporary = tempfile::tempdir().unwrap();
         let [first, second] =
             ["first-kit", "other-kit"].map(|name| project(temporary.path(), name));
         let (runtime, mut worker) = local_runtime(temporary.path());
         refresh_once(&runtime, &mut worker, &first).unwrap();
-        let _filler = leave_room(&runtime, &worker, 1024 * 1024);
+        let _filler = leave_room(&runtime, 1024 * 1024);
 
         let status = refresh_once(&runtime, &mut worker, &second).unwrap();
 
@@ -4147,7 +3437,7 @@ pub(crate) mod tests {
     }
 
     /// A scan whose matcher doesn't fit makes its room by the list used
-    /// longest ago (K3).
+    /// longest ago.
     #[test]
     fn a_scan_makes_room_for_its_matcher_from_the_list_used_longest_ago() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4159,7 +3449,7 @@ pub(crate) mod tests {
         }
         let (runtime, mut worker) = local_runtime(temporary.path());
         refresh_once(&runtime, &mut worker, &first).unwrap();
-        let _filler = leave_room(&runtime, &worker, 0);
+        let _filler = leave_room(&runtime, 0);
 
         let status = refresh_once(&runtime, &mut worker, &second).unwrap();
 
@@ -4168,6 +3458,58 @@ pub(crate) mod tests {
             runtime.registry().status(&found(&runtime, &first)),
             unlisted(&first, Activity::Failed(Failure::Evicted))
         );
+    }
+
+    /// Publishes `terms` as the names of a new project `name` under `base`.
+    fn publish_project(runtime: &Runtime, base: &Path, name: &str, terms: &[&str]) -> Directory {
+        let folder = project(base, name);
+        let root = root_of(runtime, &folder);
+        let cancel = queued(runtime, &found(runtime, &folder));
+        publish_names(runtime, &root, names_of(terms), &cancel).unwrap();
+        folder
+    }
+
+    /// An older table a press holds stays counted for what no newer table
+    /// shares. That includes parts the next table shared until a later update
+    /// replaced them.
+    #[test]
+    fn an_older_table_a_press_holds_stays_counted_for_what_it_holds_alone() {
+        let temporary = tempfile::tempdir().unwrap();
+        let (runtime, _worker) = local_runtime(temporary.path());
+        let many: Vec<String> = ('a'..='z')
+            .flat_map(|first| ('a'..='h').map(move |second| format!("beta-kit{first}{second}")))
+            .collect();
+        let terms: Vec<&str> = std::iter::once("aria-zero")
+            .chain(many.iter().map(String::as_str))
+            .collect();
+        publish_project(&runtime, temporary.path(), "first", &terms);
+        let held = runtime.registry().table.clone();
+
+        publish_project(&runtime, temporary.path(), "second", &["aria-one"]);
+        publish_project(&runtime, temporary.path(), "third", &["beta-one"]);
+
+        let mut registry = runtime.registry();
+        let alone = registry.table.older_bytes([&held.watch()]);
+        let holding = registry.used();
+        drop(held);
+        assert!(holding - registry.used() >= alone);
+    }
+
+    /// A press keeps an older table's names, so a project it serves stays
+    /// out of reach of eviction when an unrelated one publishes.
+    #[test]
+    fn a_project_a_press_holds_stays_after_another_publishes() {
+        let temporary = tempfile::tempdir().unwrap();
+        let (runtime, _worker) = local_runtime(temporary.path());
+        let first = publish_project(&runtime, temporary.path(), "first", &["aria-one"]);
+        let held = press(&runtime, Some(&first));
+
+        publish_project(&runtime, temporary.path(), "second", &["beta-one"]);
+
+        let first = root_of(&runtime, &first);
+        let reclaimable = runtime.registry().reclaimable(&[]);
+        assert!(reclaimable.iter().all(|(_, root, _)| *root != first));
+        drop(held);
     }
 
     #[test]
@@ -4180,25 +3522,26 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A scan makes room for its list's terms as well as its matcher, so
-    /// its publish never leaves the registry past K3.
+    /// A scan makes room for its list's terms as well as its table entries,
+    /// so its publish never leaves the registry past `LIVE_BYTES`.
     #[test]
     fn a_scan_makes_room_for_its_terms_too() {
         let files = ["vex-tool.rs", "aria-stt.rs", "URLSession.swift"];
         let measured = tempfile::tempdir().unwrap();
-        let twin = project(measured.path(), "twin-kit");
+        let [beside, twin] = ["first-kit", "twin-kit"].map(|name| project(measured.path(), name));
         for name in files {
             std::fs::write(twin.as_path().join(name), "").unwrap();
         }
         let (runtime, mut worker) = local_runtime(measured.path());
+        refresh_once(&runtime, &mut worker, &beside).unwrap();
         refresh_once(&runtime, &mut worker, &twin).unwrap();
         let root = root_of(&runtime, &twin);
         let (matcher, terms) = {
             let registry = runtime.registry();
             let live = registry.entries[&root].live.as_ref().unwrap();
             (
-                live.prepared.matcher.estimated_bytes(),
-                live.prepared.names.lists().estimated_bytes(),
+                registry.table.exclusive_bytes()[live.slot.index()],
+                live.names.lists().estimated_bytes(),
             )
         };
         let temporary = tempfile::tempdir().unwrap();
@@ -4209,7 +3552,7 @@ pub(crate) mod tests {
         let (runtime, mut worker) = local_runtime(temporary.path());
         refresh_once(&runtime, &mut worker, &first).unwrap();
         // Room for the matcher, but not for its terms beside it.
-        let _filler = leave_room(&runtime, &worker, matcher + terms / 2);
+        let _filler = leave_room(&runtime, matcher + terms / 2);
 
         let status = refresh_once(&runtime, &mut worker, &second).unwrap();
 
@@ -4222,7 +3565,7 @@ pub(crate) mod tests {
     }
 
     /// A personal rebuild makes room for its larger rules, so it never
-    /// leaves the registry past K3.
+    /// leaves the registry past `LIVE_BYTES`.
     #[test]
     fn a_personal_rebuild_makes_room_for_its_rules() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4232,7 +3575,7 @@ pub(crate) mod tests {
         let (runtime, mut worker) = local_runtime(temporary.path());
         worker.initialize_personal().unwrap();
         refresh_once(&runtime, &mut worker, &first).unwrap();
-        let _filler = leave_room(&runtime, &worker, 0);
+        let _filler = leave_room(&runtime, 0);
         std::fs::write(&dictionary, "db2\nvex16\nkubectl\n").unwrap();
 
         worker.refresh_personal().unwrap();
@@ -4244,29 +3587,38 @@ pub(crate) mod tests {
         );
     }
 
-    /// A press that finds its group's matcher stale leaves freeing it to
-    /// the worker, so the press pays nothing for it.
+    /// A rebuild under new rules without room for every project keeps the
+    /// one a press used last and evicts the other, rather than none.
     #[test]
-    fn a_press_leaves_a_stale_group_matcher_to_the_worker() {
+    fn a_rebuild_without_room_keeps_the_project_used_last() {
         let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
+        let dictionary = temporary.path().join("dictionary.txt");
+        std::fs::write(&dictionary, "db2\n").unwrap();
+        let [first, second] = ["first-kit", "second-kit"].map(|name| {
+            let folder = project(temporary.path(), name);
+            for index in 0..60 {
+                let file = format!("{name}-module{index}.rs");
+                std::fs::write(folder.as_path().join(file), "").unwrap();
+            }
+            folder
+        });
         let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        worker.initialize_personal().unwrap();
+        refresh_once(&runtime, &mut worker, &first).unwrap();
+        refresh_once(&runtime, &mut worker, &second).unwrap();
+        drop(press(&runtime, Some(&second)));
+        let _filler = leave_room(&runtime, 0);
+        std::fs::write(&dictionary, "db2\nvex16\n").unwrap();
+
+        worker.refresh_personal().unwrap();
+
+        let registry = runtime.registry();
+        assert_eq!(registry.table_revision, registry.personal_revision);
+        assert_eq!(
+            registry.status(&found(&runtime, &first)),
+            unlisted(&first, Activity::Failed(Failure::Evicted))
         );
-        drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
-        let built = Arc::downgrade(&press(&runtime, Some(&fixture.group)));
-        std::fs::write(fixture.alpha.as_path().join("vex-tool.rs"), "").unwrap();
-        refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
-
-        drop(press(&runtime, Some(&fixture.group)));
-
-        assert!(built.upgrade().is_some());
-        drop(std::mem::take(&mut runtime.registry().retired));
-        assert!(built.upgrade().is_none());
+        assert!(is_ready(&registry.status(&found(&runtime, &second))));
     }
 
     /// A job that finished past its deadline keeps its result. Only one
@@ -4277,11 +3629,15 @@ pub(crate) mod tests {
 
         assert!(matches!(within_budget(Ok(()), late), Ok(())));
         assert!(matches!(
-            within_budget::<()>(Err(Error::Busy), late),
+            within_budget::<()>(Err(Error::Cancelled), late),
             Err(Error::TooLarge)
         ));
         assert!(matches!(
-            within_budget::<()>(Err(Error::Busy), Deadline::never()),
+            within_budget::<()>(Err(Error::Cancelled), Deadline::never()),
+            Err(Error::Cancelled)
+        ));
+        assert!(matches!(
+            within_budget::<()>(Err(Error::Busy), late),
             Err(Error::Busy)
         ));
     }
@@ -4313,12 +3669,8 @@ pub(crate) mod tests {
         let root = tempfile::tempdir().unwrap();
         let a = project(root.path(), "aria-stt");
         let fails = Arc::new(AtomicBool::new(false));
-        let (runtime, worker) = Runtime::new_with(
-            true,
-            key(),
-            personal(root.path()),
-            settings(root.path()),
-            resolver(root.path()),
+        let (runtime, worker) = runtime_with(
+            root.path(),
             FailingCollector {
                 inner: LocalCollector::new(LocalExtractor, home(root.path())),
                 fails: Arc::clone(&fails),
@@ -4350,7 +3702,7 @@ pub(crate) mod tests {
     }
 
     /// A forget finishes while a press still holds the names it removes,
-    /// and that press keeps them (U1a).
+    /// and that press keeps them.
     #[test]
     fn a_forget_during_a_press_finishes_without_waiting_for_it() {
         let root = tempfile::tempdir().unwrap();
@@ -4367,9 +3719,9 @@ pub(crate) mod tests {
         drop(thread);
     }
 
-    /// A held project keeps its first-build record however many other
-    /// builds follow, so its rebuild after a forget skips a running press
-    /// (U1a).
+    /// A project the registry holds keeps its first-build record however
+    /// many other builds follow. So its rebuild after a forget never reaches
+    /// a press that started before.
     #[test]
     fn a_held_projects_first_build_outlasts_other_builds() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4377,7 +3729,7 @@ pub(crate) mod tests {
         let (runtime, mut worker) = static_runtime(temporary.path(), &selected);
         refresh_once(&runtime, &mut worker, &selected).unwrap();
         let held = found(&runtime, &selected);
-        let since = runtime.registry().since();
+        let mut press = runtime.press_start();
         for index in 0..MAX_FIRST_BUILDS {
             let other = root_of(
                 &runtime,
@@ -4385,7 +3737,7 @@ pub(crate) mod tests {
             );
             let mut registry = runtime.registry();
             let built = registry.new_generation();
-            registry.born(&other, Built::List, built);
+            registry.born(&other, built);
         }
         runtime
             .forget(Some(selected.clone()), &CancelToken::never())
@@ -4393,13 +3745,11 @@ pub(crate) mod tests {
 
         refresh_once(&runtime, &mut worker, &selected).unwrap();
 
-        let (served, _) = runtime.serve(Some(&held), since);
-        assert!(served.is_none());
+        assert!(runtime.serve(&held, &mut press).is_none());
     }
 
     /// A press that started before a first-build record was dropped takes
-    /// no first build, since the one dropped may have been its project's
-    /// (U1a).
+    /// no first build, since the one dropped may have been its project's.
     #[test]
     fn a_press_older_than_a_dropped_first_build_takes_no_first_names() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4411,12 +3761,12 @@ pub(crate) mod tests {
             let other = root_of(&runtime, &project(temporary.path(), &name));
             let mut registry = runtime.registry();
             let built = registry.new_generation();
-            registry.born(&other, Built::List, built);
+            registry.born(&other, built);
         };
         for index in 1..MAX_FIRST_BUILDS {
             born(format!("other-{index:03}"));
         }
-        let since = runtime.registry().since();
+        let mut press = runtime.press_start();
         runtime
             .forget(Some(selected.clone()), &CancelToken::never())
             .unwrap();
@@ -4424,8 +3774,7 @@ pub(crate) mod tests {
 
         refresh_once(&runtime, &mut worker, &selected).unwrap();
 
-        let (served, _) = runtime.serve(Some(&held), since);
-        assert!(served.is_none());
+        assert!(runtime.serve(&held, &mut press).is_none());
     }
 
     #[test]
@@ -4453,34 +3802,8 @@ pub(crate) mod tests {
         assert!(!is_ready(&status));
     }
 
-    #[test]
-    fn an_evicted_list_reports_no_names() {
-        let root = tempfile::tempdir().unwrap();
-        let selected = project(root.path(), "project");
-        let (runtime, worker) = local_runtime(root.path());
-        let root = root_of(&runtime, &selected);
-        runtime.prepare(&found(&runtime, &selected));
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let matcher = Arc::new(VocabularyMatcher::compile(&[], PersonalRules::default()).unwrap());
-        let prepared = prepared(&matcher);
-        drop(matcher);
-        runtime.publish(&root, prepared, &cancel).unwrap();
-        worker.finished(Some(&root), &cancel, &Ok(()));
-
-        let room = runtime.registry().room(0, &[]);
-        make_room(&runtime, room, &[]).unwrap();
-
-        let status = runtime
-            .status(Some(selected.clone()), &CancelToken::never())
-            .unwrap();
-        assert_eq!(
-            status,
-            unlisted(&selected, Activity::Failed(Failure::Evicted))
-        );
-    }
-
     /// A list whose matcher a press holds gives nothing back, so room only
-    /// it could make is too large, and the list stays (K3).
+    /// it could make is too large, and the list stays.
     #[test]
     fn room_only_a_held_list_could_make_is_too_large() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4488,7 +3811,7 @@ pub(crate) mod tests {
         let (runtime, mut worker) = local_runtime(temporary.path());
         refresh_once(&runtime, &mut worker, &selected).unwrap();
         let held = press(&runtime, Some(&selected));
-        let _filler = leave_room(&runtime, &worker, 0);
+        let _filler = leave_room(&runtime, 0);
 
         assert!(matches!(make_room(&runtime, 1, &[]), Err(Error::TooLarge)));
 
@@ -4498,8 +3821,8 @@ pub(crate) mod tests {
         drop(held);
     }
 
-    /// A publish counts its path names beside its terms, so they count
-    /// toward K3.
+    /// A publish counts its path names toward `LIVE_BYTES`, beside its
+    /// terms.
     #[test]
     fn a_publish_counts_its_path_names() {
         let counted = |branch: Option<&str>| {
@@ -4515,10 +3838,12 @@ pub(crate) mod tests {
             refresh_once(&runtime, &mut worker, &selected).unwrap();
             let mut registry = runtime.registry();
             registry
-                .live_lists
+                .memory
+                .lists
                 .retain(|(lists, _)| lists.strong_count() != 0);
             registry
-                .live_lists
+                .memory
+                .lists
                 .iter()
                 .map(|(_, bytes)| bytes)
                 .sum::<usize>()
@@ -4536,19 +3861,8 @@ pub(crate) mod tests {
         let selected = project(root.path(), "project");
         let (runtime, _worker) = local_runtime(root.path());
         let root = root_of(&runtime, &selected);
-        runtime.prepare(&found(&runtime, &selected));
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let matcher = Arc::new(
-            VocabularyMatcher::compile(
-                &[Term {
-                    canonical: "aria-stt".into(),
-                    priority: 1,
-                }],
-                PersonalRules::default(),
-            )
-            .unwrap(),
-        );
-        runtime.publish(&root, prepared(&matcher), &cancel).unwrap();
+        let cancel = queued(&runtime, &found(&runtime, &selected));
+        publish_names(&runtime, &root, names_of(&["aria-stt"]), &cancel).unwrap();
 
         assert!(matches!(
             make_room(&runtime, LIVE_BYTES, std::slice::from_ref(&root)),
@@ -4569,28 +3883,17 @@ pub(crate) mod tests {
         let selected = project(root.path(), "project");
         let (runtime, _worker) = local_runtime(root.path());
         let root = root_of(&runtime, &selected);
-        runtime.prepare(&found(&runtime, &selected));
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let matcher = Arc::new(
-            VocabularyMatcher::compile(
-                &[Term {
-                    canonical: "aria-stt".into(),
-                    priority: 1,
-                }],
-                PersonalRules::default(),
-            )
-            .unwrap(),
-        );
-        runtime.publish(&root, prepared(&matcher), &cancel).unwrap();
+        let cancel = queued(&runtime, &found(&runtime, &selected));
+        publish_names(&runtime, &root, names_of(&["aria-stt"]), &cancel).unwrap();
         runtime.registry.lock().unwrap().pending.clear();
 
         assert!(matches!(
-            runtime.publish(&root, prepared(&matcher), &cancel),
+            publish_names(&runtime, &root, names_of(&["aria-stt"]), &cancel),
             Err(Error::Unavailable(None))
         ));
     }
 
-    /// A folder inside a repo uses the repo's names (P1, case 17).
+    /// A folder inside a repo uses the repo's names.
     #[test]
     fn a_folder_inside_a_repo_uses_the_repo_names() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4642,7 +3945,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// A scan that finds its project's root gone drops its names (K6).
+    /// A scan that finds its project's root gone drops its names.
     #[test]
     fn a_scan_that_finds_its_root_gone_drops_its_names() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4659,17 +3962,8 @@ pub(crate) mod tests {
         );
         std::fs::remove_dir_all(selected.as_path()).unwrap();
 
-        runtime.prepare(&held);
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let result = worker.refresh_project(
-            held.root(),
-            Deadline::never(),
-            &cancel,
-            &CancelToken::never(),
-        );
-        worker.finished(Some(held.root()), &cancel, &result);
+        rescan(&runtime, &mut worker, &held, Deadline::never()).unwrap();
 
-        result.unwrap();
         assert!(!runtime.registry().entries.contains_key(held.root()));
         assert_eq!(runtime.names(Some(&held)).correct("aria dash kit"), None);
     }
@@ -4742,12 +4036,8 @@ pub(crate) mod tests {
         reopen: Reopen,
     ) -> (Arc<Runtime>, Project, Result<(), Error>) {
         let state = Arc::new(Mutex::new(Reopen::Opens));
-        let (runtime, mut worker) = Runtime::new_with(
-            true,
-            key(),
-            personal(base),
-            settings(base),
-            resolver(base),
+        let (runtime, mut worker) = runtime_with(
+            base,
             ReopeningCollector {
                 inner: LocalCollector::new(LocalExtractor, home(base)),
                 reopen: Arc::clone(&state),
@@ -4756,15 +4046,7 @@ pub(crate) mod tests {
         refresh_once(&runtime, &mut worker, selected).unwrap();
         let held = found(&runtime, selected);
         *state.lock().unwrap() = reopen;
-        runtime.prepare(&held);
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let result = worker.refresh_project(
-            held.root(),
-            Deadline::never(),
-            &cancel,
-            &CancelToken::never(),
-        );
-        worker.finished(Some(held.root()), &cancel, &result);
+        let result = rescan(&runtime, &mut worker, &held, Deadline::never());
         (runtime, held, result)
     }
 
@@ -4779,17 +4061,8 @@ pub(crate) mod tests {
 
         std::fs::rename(&parent, temporary.path().join("moved")).unwrap();
         std::fs::write(&parent, "").unwrap();
-        runtime.prepare(&held);
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let result = worker.refresh_project(
-            held.root(),
-            Deadline::never(),
-            &cancel,
-            &CancelToken::never(),
-        );
-        worker.finished(Some(held.root()), &cancel, &result);
+        rescan(&runtime, &mut worker, &held, Deadline::never()).unwrap();
 
-        result.unwrap();
         assert!(!runtime.registry().entries.contains_key(held.root()));
     }
 
@@ -4835,12 +4108,8 @@ pub(crate) mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let selected = project(temporary.path(), "aria-kit");
         let moves = Arc::new(AtomicBool::new(false));
-        let (runtime, mut worker) = Runtime::new_with(
-            true,
-            key(),
-            personal(temporary.path()),
-            settings(temporary.path()),
-            resolver(temporary.path()),
+        let (runtime, mut worker) = runtime_with(
+            temporary.path(),
             MovingCollector {
                 inner: LocalCollector::new(LocalExtractor, home(temporary.path())),
                 moves: Arc::clone(&moves),
@@ -4857,17 +4126,8 @@ pub(crate) mod tests {
         );
         moves.store(true, Ordering::Release);
 
-        runtime.prepare(&held);
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
-        let result = worker.refresh_project(
-            held.root(),
-            Deadline::never(),
-            &cancel,
-            &CancelToken::never(),
-        );
-        worker.finished(Some(held.root()), &cancel, &result);
+        rescan(&runtime, &mut worker, &held, Deadline::never()).unwrap();
 
-        result.unwrap();
         assert!(!runtime.registry().entries.contains_key(held.root()));
         assert_eq!(runtime.names(Some(&held)).correct("aria dash kit"), None);
     }
@@ -4920,7 +4180,7 @@ pub(crate) mod tests {
         drop(thread);
     }
 
-    /// Scans, presses, lookups and failures log no project path (H2).
+    /// Scans, presses, lookups and failures log no project path.
     #[test]
     fn no_log_line_carries_a_project_path() {
         const NAME: &str = "Hidden-Project-Name";
@@ -4933,8 +4193,7 @@ pub(crate) mod tests {
         drop(press(&runtime, Some(&selected)));
         let (other, mut failing) = static_runtime(temporary.path(), &selected);
         failing.collector.fails = true;
-        other.prepare(&held);
-        let Command { cancel, .. } = other.take_queued().unwrap();
+        let cancel = queued(&other, &held);
         let result = failing.refresh_project(
             held.root(),
             Deadline::never(),
@@ -4946,8 +4205,7 @@ pub(crate) mod tests {
         failing.collector.root = temporary.path().join("elsewhere");
         assert!(refresh_once(&other, &mut failing, &selected).is_err());
         std::fs::remove_dir_all(selected.as_path()).unwrap();
-        runtime.prepare(&held);
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
+        let cancel = queued(&runtime, &held);
         let result = worker.refresh_project(
             held.root(),
             Deadline::never(),
@@ -5018,14 +4276,7 @@ pub(crate) mod tests {
             go: go_rx,
             calls: Arc::clone(&calls),
         };
-        let (runtime, worker) = Runtime::new_with(
-            true,
-            key(),
-            personal(base),
-            settings(base),
-            resolver(base),
-            collector,
-        );
+        let (runtime, worker) = runtime_with(base, collector);
         let script = Script { entered, go, calls };
         (runtime, worker, script)
     }
@@ -5042,8 +4293,8 @@ pub(crate) mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     /// A scan runs on through a press and publishes, with no restart. The
-    /// press takes its names without waiting on the scan, and keeps them
-    /// once the scan publishes (case 35, Gap 4, U1a).
+    /// press doesn't wait on the scan. It takes personal words only, and
+    /// keeps them once the scan publishes.
     #[test]
     fn a_scan_runs_on_through_a_press_and_publishes_once() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5118,20 +4369,7 @@ pub(crate) mod tests {
         let thread = worker.spawn().unwrap();
         let scan = refreshing(&runtime, &scanned);
         script.entered.recv_timeout(WAIT).unwrap();
-        let (reply, response) = mpsc::channel();
-        let requester = Requester {
-            project: found(&runtime, &waiting),
-            reply,
-        };
-        runtime
-            .enqueue(
-                &mut runtime.registry(),
-                Some(root_of(&runtime, &waiting)),
-                Some(requester),
-                Refresh::Now,
-                None,
-            )
-            .unwrap();
+        let response = request(&runtime, &waiting);
         runtime.wake().unwrap();
         runtime
             .forget(Some(waiting), &CancelToken::never())
@@ -5174,12 +4412,8 @@ pub(crate) mod tests {
         mpsc::Receiver<PathBuf>,
     ) {
         let (scanned_tx, scanned) = mpsc::channel();
-        let (runtime, worker) = Runtime::new_with(
-            true,
-            key(),
-            personal(base),
-            settings(base),
-            resolver(base),
+        let (runtime, worker) = runtime_with(
+            base,
             RecordingCollector {
                 inner: LocalCollector::new(LocalExtractor, home(base)),
                 scanned: scanned_tx,
@@ -5192,10 +4426,9 @@ pub(crate) mod tests {
         folder.as_path().canonicalize().unwrap()
     }
 
-    /// Scans queued while the worker sleeps wake it, though the channel held
-    /// one signal for both (S6). The worker's only other wake is the
-    /// sources check, about `SOURCES_POLL` after the refresh before
-    /// them, so a lost wake shows as that wait.
+    /// Scans queued while the worker sleeps wake it, though the wake channel
+    /// held one signal for both. Without that wake, the worker would wait for
+    /// its next sources check, about `SOURCES_POLL` later.
     #[test]
     fn scans_queued_while_the_worker_sleeps_run_at_once() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5223,14 +4456,11 @@ pub(crate) mod tests {
         drop(thread);
     }
 
-    /// A scan queued into a full queue still runs, with no press after it
-    /// (S6, case 36).
+    /// A scan queued into a full queue still runs, with no press after it.
     #[test]
     fn a_scan_queued_into_a_full_queue_runs_without_another_press() {
         let temporary = tempfile::tempdir().unwrap();
-        let folders: Vec<Directory> = (0..=MAX_QUEUED_SCANS)
-            .map(|index| project(temporary.path(), &format!("project-{index:02}")))
-            .collect();
+        let folders = projects(temporary.path(), "project", MAX_QUEUED_SCANS + 1);
         let (runtime, mut worker, scanned) = recording_runtime(temporary.path());
         worker.initialize_personal().unwrap();
         for folder in &folders {
@@ -5249,16 +4479,14 @@ pub(crate) mod tests {
     /// Many quick presses across as many projects as the registry holds:
     /// each project scans at most once in a `REFRESH_INTERVAL`, no scan
     /// starts over, every queued scan runs, and the worker is left with
-    /// nothing to do (S5 to S7). One project more would let K2 drop one,
+    /// nothing to do. One project more would let `MAX_PROJECTS` drop one,
     /// and its next press would rightly scan it again.
     #[test]
     fn many_quick_presses_scan_each_project_at_most_once() {
         const FOLDERS: usize = MAX_PROJECTS;
         const PRESSES: usize = 200;
         let temporary = tempfile::tempdir().unwrap();
-        let folders: Vec<Directory> = (0..FOLDERS)
-            .map(|index| project(temporary.path(), &format!("project-{index:02}")))
-            .collect();
+        let folders = projects(temporary.path(), "project", FOLDERS);
         let sentinel = project(temporary.path(), "sentinel");
         let (runtime, mut worker, scanned) = recording_runtime(temporary.path());
         worker.initialize_personal().unwrap();
@@ -5286,17 +4514,14 @@ pub(crate) mod tests {
         // The worker runs one job at a time, so a request's reply means the
         // scans before it have ended.
         let status = runtime.refresh(Some(sentinel.clone()), &CancelToken::never());
-        let left = {
-            let registry = runtime.registry();
-            (registry.pending.len(), registry.marked.len())
-        };
+        let left = runtime.registry().pending.len();
         drop(thread);
         while let Ok(root) = scanned.try_recv() {
             *scans.entry(root).or_default() += 1;
         }
 
         assert!(is_ready(&status.unwrap()));
-        assert_eq!(left, (0, 0));
+        assert_eq!(left, 0);
         assert_eq!(scans.remove(&canonical(&sentinel)), Some(1));
         let repeated: Vec<_> = scans.values().filter(|&&count| count > 1).collect();
         assert!(
@@ -5307,9 +4532,9 @@ pub(crate) mod tests {
     }
 
     /// A press takes its names while the worker rebuilds the personal
-    /// rules, and keeps the rules it took once the rebuild publishes (Gap 4,
-    /// U1a). The rebuild waits inside its read of memory's pairs until the
-    /// test lets it go.
+    /// rules, and keeps the rules it took once the rebuild publishes. The
+    /// rebuild waits inside its read of memory's pairs until the test lets it
+    /// go.
     #[test]
     fn a_press_takes_its_names_while_the_personal_rules_rebuild() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5323,7 +4548,8 @@ pub(crate) mod tests {
             Arc::new(Dictionary::new(temporary.path().join("dictionary.txt"))),
             Vec::new(),
             move |_, _| {
-                // The first read is the start's, which runs before the test.
+                // The first read is `initialize_personal`'s, which runs before
+                // the test.
                 if reads.fetch_add(1, Ordering::AcqRel) == 1
                     && let Some((entered, go)) = parked.lock().unwrap().take()
                 {
@@ -5333,14 +4559,7 @@ pub(crate) mod tests {
                 Ok(vec![("vexy".into(), "db2".into())])
             },
         );
-        let (runtime, mut worker) = Runtime::new_with(
-            true,
-            key(),
-            sources,
-            settings(temporary.path()),
-            resolver(temporary.path()),
-            LocalCollector::new(LocalExtractor, home(temporary.path())),
-        );
+        let (runtime, mut worker) = runtime_with_personal(temporary.path(), sources);
         worker.initialize_personal().unwrap();
         refresh_once(&runtime, &mut worker, &selected).unwrap();
         let thread = worker.spawn().unwrap();
@@ -5368,7 +4587,7 @@ pub(crate) mod tests {
     }
 
     /// A scan a full queue dropped never ran, so its project's next press
-    /// queues it again, however soon (S6). Requests the worker already holds
+    /// queues it again, however soon. Requests the worker already holds
     /// fill the rest of the queue, so the scan dropped is that press's.
     #[test]
     fn a_dropped_scan_queues_again_on_its_next_press() {
@@ -5377,21 +4596,7 @@ pub(crate) mod tests {
         let mut replies = Vec::new();
         for index in 1..MAX_QUEUED_SCANS {
             let folder = project(temporary.path(), &format!("requested-{index:02}"));
-            let (reply, response) = mpsc::channel();
-            let requester = Requester {
-                project: found(&runtime, &folder),
-                reply,
-            };
-            runtime
-                .enqueue(
-                    &mut runtime.registry(),
-                    Some(root_of(&runtime, &folder)),
-                    Some(requester),
-                    Refresh::Now,
-                    None,
-                )
-                .unwrap();
-            replies.push(response);
+            replies.push(request(&runtime, &folder));
         }
         let [dropped, newer] = ["dropped", "newer"].map(|name| project(temporary.path(), name));
         drop(press(&runtime, Some(&dropped)));
@@ -5431,27 +4636,12 @@ pub(crate) mod tests {
         let (runtime, _worker) = local_runtime(temporary.path());
         let forgotten = project(temporary.path(), "forgotten");
         for _ in 0..MAX_QUEUED_SCANS {
-            let (reply, _response) = mpsc::channel();
-            let requester = Requester {
-                project: found(&runtime, &forgotten),
-                reply,
-            };
-            runtime
-                .enqueue(
-                    &mut runtime.registry(),
-                    Some(root_of(&runtime, &forgotten)),
-                    Some(requester),
-                    Refresh::Now,
-                    None,
-                )
-                .unwrap();
+            let _response = request(&runtime, &forgotten);
             runtime
                 .forget(Some(forgotten.clone()), &CancelToken::never())
                 .unwrap();
         }
-        let waiting: Vec<Directory> = (0..MAX_QUEUED_SCANS)
-            .map(|index| project(temporary.path(), &format!("waiting-{index:02}")))
-            .collect();
+        let waiting = projects(temporary.path(), "waiting", MAX_QUEUED_SCANS);
         for folder in &waiting {
             drop(press(&runtime, Some(folder)));
         }
@@ -5523,15 +4713,12 @@ pub(crate) mod tests {
         assert_eq!(runtime.registry().status(&project), failed);
     }
 
-    /// A full queue drops the scan queued first, so the newest still runs
-    /// (S6, K2).
+    /// A full queue drops the scan queued first, so the newest still runs.
     #[test]
     fn a_full_queue_drops_the_scan_queued_first() {
         let temporary = tempfile::tempdir().unwrap();
         let (runtime, _worker) = local_runtime(temporary.path());
-        let folders: Vec<Directory> = (0..=MAX_QUEUED_SCANS)
-            .map(|index| project(temporary.path(), &format!("project-{index:02}")))
-            .collect();
+        let folders = projects(temporary.path(), "project", MAX_QUEUED_SCANS + 1);
 
         for folder in &folders {
             drop(press(&runtime, Some(folder)));
@@ -5545,8 +4732,8 @@ pub(crate) mod tests {
         assert!(registry.pending.contains_key(&Some(last)));
     }
 
-    /// The spec's `fixture`: a group folder holding two member repos. Each
-    /// part's folder name is a term only that part gives.
+    /// A group folder holding two member repos. Each part's folder name is
+    /// a term only that part gives.
     struct Fixture {
         group: Directory,
         alpha: Directory,
@@ -5572,7 +4759,32 @@ pub(crate) mod tests {
         SAID.map(|said| matcher.correct(said).is_some())
     }
 
-    /// Scans each part, members first, so each scan takes its own job.
+    /// A press that hasn't read names yet, held off a part rescanned since
+    /// it started, takes every part as the table held them at its start.
+    #[test]
+    fn a_press_held_off_a_rescan_before_it_reads_takes_its_start_names() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        let group = found(&runtime, &fixture.group);
+        let mut press = runtime.press_start();
+
+        std::fs::write(fixture.alpha.as_path().join("fresh-name.rs"), "").unwrap();
+        refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
+
+        let names = runtime
+            .serve(&group, &mut press)
+            .expect("the press gets names");
+        assert_eq!(SAID.map(|said| names.correct(said).is_some()), [true; 3]);
+        assert_eq!(names.correct("fresh dash name"), None);
+    }
+
+    /// Scans each of `parts` in the order given, each in its own job.
     fn ready_fixture<C: Collector>(
         runtime: &Runtime,
         worker: &mut Worker<C>,
@@ -5583,93 +4795,308 @@ pub(crate) mod tests {
         }
     }
 
-    /// A part's own matcher's size, without the personal rules.
-    fn part_bytes(runtime: &Runtime, folder: &Directory) -> usize {
-        let registry = runtime.registry();
-        live_matcher(&registry, &root_of(runtime, folder)).estimated_bytes()
-            - registry.personal.estimated_bytes()
-    }
-
-    /// What one matcher of `parts` would take, by their own sizes.
-    fn room_for_parts(runtime: &Runtime, parts: &[&Directory]) -> usize {
-        let base = runtime.registry().personal.estimated_bytes();
-        base + parts
-            .iter()
-            .map(|part| part_bytes(runtime, part))
-            .sum::<usize>()
-    }
-
-    /// What one matcher of `parts` takes once their shared names merge.
-    fn merged_bytes<C: Collector>(
-        runtime: &Runtime,
-        worker: &Worker<C>,
-        parts: &[&Directory],
-    ) -> usize {
-        let roots: Vec<ProjectRoot> = parts.iter().map(|part| root_of(runtime, part)).collect();
-        let names: Vec<ProjectNames> = {
-            let registry = runtime.registry();
-            roots
-                .iter()
-                .map(|root| {
-                    let live = registry.entries[root].live.as_ref().unwrap();
-                    live.prepared.names.clone()
-                })
-                .collect()
-        };
-        let names: Vec<&ProjectNames> = names.iter().collect();
-        worker
-            .compile_within(&names, LIVE_BYTES, &CancelToken::never())
-            .unwrap()
-            .estimated_bytes()
-    }
-
-    /// Leaves K3 `room` bytes, held by a list no eviction can drop, while
-    /// the returned handle lives.
-    fn leave_room<C: Collector>(runtime: &Runtime, worker: &Worker<C>, room: usize) -> Arc<Lists> {
-        let filler = filler();
+    /// Leaves `room` bytes of `LIVE_BYTES`, held by a list no eviction can
+    /// drop, while the returned handle lives.
+    fn leave_room(runtime: &Runtime, room: usize) -> Arc<Lists> {
+        let filler = Arc::clone(names_of(&[]).lists());
         let mut registry = runtime.registry();
-        let used = worker.personal.estimated_bytes() + registry.live_bytes();
+        let used = registry.used();
         registry
-            .live_lists
+            .memory
+            .lists
             .push((Arc::downgrade(&filler), LIVE_BYTES - used - room));
         filler
     }
 
-    /// The fixture's group build, offered as the worker would take it.
-    fn offered(runtime: &Runtime, fixture: &Fixture) -> (ProjectRoot, Offer) {
-        drop(press(runtime, Some(&fixture.group)));
-        let (root, _) = runtime.take_marked().unwrap();
-        let offer = runtime.registry().offer(&root).unwrap();
-        (root, offer)
+    fn slot_of(runtime: &Runtime, folder: &Directory) -> Slot {
+        runtime.registry().entries[&root_of(runtime, folder)]
+            .live
+            .as_ref()
+            .unwrap()
+            .slot
     }
 
-    /// Scans as `LocalCollector` does, but parks the scan of `blocked` until
-    /// the test lets it go.
-    struct BlockingCollector {
-        inner: LocalCollector<LocalExtractor>,
-        blocked: PathBuf,
-        entered: mpsc::Sender<()>,
-        go: mpsc::Receiver<()>,
+    /// A member's press matches its own names only, though the table holds
+    /// its group's and the other members'.
+    #[test]
+    fn a_members_press_serves_only_its_own_names() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+
+        assert_eq!(
+            corrected_parts(&runtime, &fixture.alpha),
+            [false, true, false]
+        );
     }
 
-    impl Collector for BlockingCollector {
-        type Error = crate::extract::Error;
+    /// A group's status counts its ready parts among all its parts, and
+    /// none ready means no list.
+    #[test]
+    fn a_groups_status_counts_its_ready_parts() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        let status = || runtime.registry().status(&found(&runtime, &fixture.group));
+        assert!(matches!(status(), Status::Folder { list: None, .. }));
 
-        fn collect(
-            &mut self,
-            selected: &Directory,
-            deadline: Deadline,
-            cancel: &CancelToken,
-        ) -> Result<Discovery, collection::Error<Self::Error>> {
-            if selected.as_path() == self.blocked {
-                self.entered.send(()).unwrap();
-                self.go.recv().unwrap();
-            }
-            self.inner.collect(selected, deadline, cancel)
+        refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
+
+        assert_eq!(list(&status()).parts, Some(Parts { ready: 1, total: 3 }));
+        assert_eq!(
+            list(&runtime.registry().status(&found(&runtime, &fixture.alpha))).parts,
+            None
+        );
+    }
+
+    /// A name every part lists is one entry, so a group counts it once.
+    #[test]
+    fn a_name_every_part_lists_counts_once() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        for part in [&fixture.group, &fixture.alpha, &fixture.beta] {
+            assert!(part.as_path().join("notes.txt").is_file());
         }
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        let own = |folder: &Directory| {
+            let slot = slot_of(&runtime, folder);
+            runtime.registry().table.term_count(Holders::of(slot))
+        };
+        let each = own(&fixture.group) + own(&fixture.alpha) + own(&fixture.beta);
+
+        let group = list(&runtime.registry().status(&found(&runtime, &fixture.group))).terms;
+
+        // Every part lists `notes.txt`, so the group counts it once.
+        assert_eq!(group, each - 2);
     }
 
-    /// A group's press uses its own names and each member's (U2a, case 7).
+    /// A press that has the group's names keeps them while a part it serves
+    /// is rebuilt, rather than lose that part.
+    #[test]
+    fn a_press_keeps_its_names_while_a_part_it_serves_is_rebuilt() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        let group = found(&runtime, &fixture.group);
+        let mut press = runtime.press_start();
+        let names = runtime
+            .serve(&group, &mut press)
+            .expect("the group's names");
+        std::fs::write(fixture.alpha.as_path().join("fresh-tool.rs"), "").unwrap();
+
+        refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
+
+        let kept = runtime.serve(&group, &mut press).expect("the names it had");
+        assert!(Arc::ptr_eq(&kept, &names));
+        let mut later = runtime.press_start();
+        let rebuilt = runtime
+            .serve(&group, &mut later)
+            .expect("the rebuilt names");
+        assert!(!Arc::ptr_eq(&rebuilt, &names));
+    }
+
+    /// A part forgotten while another part's table builds stays forgotten
+    /// once that table publishes.
+    #[test]
+    fn a_forget_during_an_update_stays_forgotten() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        let alpha = root_of(&runtime, &fixture.alpha);
+        let beta = slot_of(&runtime, &fixture.beta);
+        let cancel = queued(&runtime, &found(&runtime, &fixture.alpha));
+        let names = names_of(&["fresh-name"]);
+        let plan = runtime.registry().plan(&alpha, &names).unwrap();
+        let built = names
+            .added_to(
+                plan.base.as_ref().unwrap(),
+                plan.slot,
+                plan.room,
+                &CancelToken::never(),
+            )
+            .unwrap();
+
+        runtime
+            .forget(Some(fixture.beta.clone()), &CancelToken::never())
+            .unwrap();
+        runtime
+            .publish(&alpha, names, Some(built), &plan, &cancel)
+            .unwrap();
+
+        assert!(!runtime.registry().table.live().contains(beta));
+        assert_eq!(
+            corrected_parts(&runtime, &fixture.group),
+            [true, false, false]
+        );
+        assert_eq!(
+            press(&runtime, Some(&fixture.group))
+                .correct("fresh dash name")
+                .as_deref(),
+            Some("fresh-name")
+        );
+    }
+
+    /// A project's build that takes the oldest project's slot, then is
+    /// cancelled, leaves the oldest project ready.
+    #[test]
+    fn a_cancelled_build_past_the_cap_drops_no_project() {
+        let temporary = tempfile::tempdir().unwrap();
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        let folders = projects(temporary.path(), "other", MAX_PROJECTS + 1);
+        for folder in &folders[..MAX_PROJECTS] {
+            refresh_once(&runtime, &mut worker, folder).unwrap();
+        }
+        let oldest = root_of(&runtime, &folders[0]);
+        let newest = root_of(&runtime, &folders[MAX_PROJECTS]);
+        let cancel = queued(&runtime, &found(&runtime, &folders[MAX_PROJECTS]));
+        let names = names_of(&["fresh-name"]);
+        let plan = runtime.registry().plan(&newest, &names).unwrap();
+        let built = names
+            .added_to(
+                plan.base.as_ref().unwrap(),
+                plan.slot,
+                plan.room,
+                &CancelToken::never(),
+            )
+            .unwrap();
+
+        cancel.store(true, Ordering::Release);
+        let published = runtime.publish(&newest, names, Some(built), &plan, &cancel);
+
+        assert!(matches!(published, Err(Error::Cancelled)), "{published:?}");
+        let registry = runtime.registry();
+        assert_eq!(registry.entries.len(), MAX_PROJECTS);
+        let live = registry.entries[&oldest]
+            .live
+            .as_ref()
+            .expect("still ready");
+        assert!(registry.table.live().contains(live.slot));
+    }
+
+    /// A build that takes the oldest project's slot but has no room to
+    /// publish leaves the oldest project ready.
+    #[test]
+    fn a_build_past_the_cap_without_room_drops_no_project() {
+        let temporary = tempfile::tempdir().unwrap();
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        let folders = projects(temporary.path(), "other", MAX_PROJECTS + 1);
+        for folder in &folders[..MAX_PROJECTS] {
+            refresh_once(&runtime, &mut worker, folder).unwrap();
+        }
+        let _presses: Vec<_> = folders[..MAX_PROJECTS]
+            .iter()
+            .map(|folder| press(&runtime, Some(folder)))
+            .collect();
+        let oldest = root_of(&runtime, &folders[0]);
+        let newest = found(&runtime, &folders[MAX_PROJECTS]);
+        let cancel = queued(&runtime, &newest);
+        let names = names_of(&["fresh-name"]);
+        let plan = runtime.registry().plan(newest.root(), &names).unwrap();
+        let built = names
+            .added_to(
+                plan.base.as_ref().unwrap(),
+                plan.slot,
+                plan.room,
+                &CancelToken::never(),
+            )
+            .unwrap();
+        let _filler = leave_room(&runtime, 0);
+
+        let published = runtime.publish(newest.root(), names, Some(built), &plan, &cancel);
+
+        assert!(matches!(published, Err(Error::TooLarge)), "{published:?}");
+        let registry = runtime.registry();
+        assert_eq!(registry.entries.len(), MAX_PROJECTS);
+        let live = registry.entries[&oldest]
+            .live
+            .as_ref()
+            .expect("still ready");
+        assert!(registry.table.live().contains(live.slot));
+    }
+
+    /// A forgotten part leaves every new press at once, though a press
+    /// holds the table, and its slot waits for the worker to clear it.
+    #[test]
+    fn a_forgotten_part_leaves_new_presses_at_once_and_its_slot_waits_for_cleanup() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        let held = press(&runtime, Some(&fixture.alpha));
+        let beta = slot_of(&runtime, &fixture.beta);
+
+        runtime
+            .forget(Some(fixture.beta.clone()), &CancelToken::never())
+            .unwrap();
+
+        assert_eq!(
+            corrected_parts(&runtime, &fixture.group),
+            [true, true, false]
+        );
+        assert!(runtime.registry().slots[beta.index()] == SlotUse::Retired);
+        assert!(runtime.registry().table.holds(beta));
+
+        assert!(worker.clear_retired());
+
+        assert!(runtime.registry().slots[beta.index()] == SlotUse::Free);
+        assert!(!runtime.registry().table.holds(beta));
+        assert_eq!(held.correct("aria dash kit").as_deref(), Some("aria-kit"));
+    }
+
+    /// A ready part whose rescan can't fit keeps the names it has, and stays
+    /// ready.
+    #[test]
+    fn a_ready_part_whose_rescan_cannot_fit_keeps_its_names() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
+        let _filler = leave_room(&runtime, 0);
+        std::fs::write(fixture.alpha.as_path().join("fresh-tool.rs"), "").unwrap();
+
+        let refreshed = refresh_once(&runtime, &mut worker, &fixture.alpha);
+
+        assert!(matches!(refreshed, Err(Error::TooLarge)), "{refreshed:?}");
+        assert_eq!(
+            corrected_parts(&runtime, &fixture.alpha),
+            [false, true, false]
+        );
+        let status = runtime.registry().status(&found(&runtime, &fixture.alpha));
+        assert!(matches!(
+            status,
+            Status::Folder {
+                list: Some(_),
+                activity: Activity::Failed(Failure::Limit),
+                ..
+            }
+        ));
+    }
+
+    /// A group's press uses its own names and each member's.
     #[test]
     fn a_group_press_uses_its_own_and_each_members_names() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5682,8 +5109,6 @@ pub(crate) mod tests {
         );
         drop(press(&runtime, Some(&fixture.group)));
 
-        assert!(worker.combine_marked());
-
         assert_eq!(
             corrected_parts(&runtime, &fixture.group),
             [true, true, true]
@@ -5691,9 +5116,9 @@ pub(crate) mod tests {
     }
 
     /// A group of 40 members, cold, scans every part and builds one matcher
-    /// of them all, with no part dropped to make room (P4a, K2).
+    /// of them all, with no part dropped to make room.
     #[test]
-    fn a_cold_group_of_forty_members_holds_every_part() {
+    fn a_cold_group_of_forty_members_serves_every_part() {
         let temporary = tempfile::tempdir().unwrap();
         let group = project(temporary.path(), "workspace");
         for index in 0..40 {
@@ -5711,19 +5136,18 @@ pub(crate) mod tests {
         }
         drop(press(&runtime, Some(&group)));
 
-        assert!(worker.combine_marked());
-
         let registry = runtime.registry();
         assert_eq!(registry.entries.len(), 41);
-        let matcher = registry.groups[&root_of(&runtime, &group)]
-            .matcher
-            .as_ref()
-            .unwrap();
-        assert_eq!(matcher.held().len(), 41);
+        let widest = registry
+            .views
+            .keys()
+            .map(|served| Slot::all().filter(|slot| served.contains(*slot)).count())
+            .max();
+        assert_eq!(widest, Some(41));
     }
 
     /// Members that fill the queue never drop their group's own scan, on
-    /// any press. The member that finds no room waits for a later one (S6).
+    /// any press. The member that finds no room waits for a later one.
     #[test]
     fn a_groups_members_never_drop_its_own_scan() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5736,22 +5160,7 @@ pub(crate) mod tests {
         let mut replies = Vec::new();
         for index in 0..24 {
             let folder = project(temporary.path(), &format!("asked-{index:02}"));
-            let (reply, response) = mpsc::channel();
-            replies.push(response);
-            let requester = Requester {
-                project: found(&runtime, &folder),
-                reply,
-            };
-            let root = root_of(&runtime, &folder);
-            runtime
-                .enqueue(
-                    &mut runtime.registry(),
-                    Some(root),
-                    Some(requester),
-                    Refresh::Now,
-                    None,
-                )
-                .unwrap();
+            replies.push(request(&runtime, &folder));
         }
         let root = root_of(&runtime, &group);
         drop(press(&runtime, Some(&group)));
@@ -5763,7 +5172,7 @@ pub(crate) mod tests {
         assert!(registry.pending.contains_key(&Some(root)));
     }
 
-    /// A member still scanning is left out, and the rest serve (U2a, case 20).
+    /// A member still scanning is left out, and the rest serve.
     #[test]
     fn a_group_press_leaves_out_a_member_still_scanning() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5773,8 +5182,6 @@ pub(crate) mod tests {
         let beta = root_of(&runtime, &fixture.beta);
         drop(press(&runtime, Some(&fixture.group)));
 
-        assert!(worker.combine_marked());
-
         assert!(runtime.registry().pending.contains_key(&Some(beta)));
         assert_eq!(
             corrected_parts(&runtime, &fixture.group),
@@ -5782,8 +5189,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A member a press inside it warmed serves the group's first press,
-    /// before the group's own scan (U2a, U2b, case 26).
+    /// A member already scanned serves the group's first press, before
+    /// the group's own scan.
     #[test]
     fn a_warm_member_serves_the_groups_first_press() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5796,27 +5203,8 @@ pub(crate) mod tests {
         assert_eq!(parts, [false, true, false]);
     }
 
-    /// A press neither builds nor queues a build for a group whose matcher
-    /// is built from the parts ready now.
-    #[test]
-    fn a_second_group_press_reuses_its_matcher() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(&runtime, &mut worker, &[&fixture.alpha, &fixture.group]);
-        drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
-        let first = press(&runtime, Some(&fixture.group));
-
-        let second = press(&runtime, Some(&fixture.group));
-
-        assert!(Arc::ptr_eq(&first, &second));
-        assert!(!worker.combine_marked());
-    }
-
-    /// A member's rescan with new names stops its group's matcher serving,
-    /// and the group's next build holds them. One with the same names
-    /// leaves the matcher current (U2b).
+    /// A member's rescan with new names reaches its group's next press, and
+    /// one with the same names leaves the table as it was.
     #[test]
     fn a_members_rescan_reaches_the_groups_next_press() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5828,11 +5216,9 @@ pub(crate) mod tests {
             &[&fixture.alpha, &fixture.beta, &fixture.group],
         );
         drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
         let built = press(&runtime, Some(&fixture.group));
         refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
         assert!(Arc::ptr_eq(&built, &press(&runtime, Some(&fixture.group))));
-        assert!(!worker.combine_marked());
         std::fs::write(fixture.alpha.as_path().join("vex-tool.rs"), "").unwrap();
 
         refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
@@ -5842,7 +5228,6 @@ pub(crate) mod tests {
             fallback.correct("vex dash tool dot rs").as_deref(),
             Some("vex-tool.rs")
         );
-        assert!(worker.combine_marked());
         let rebuilt = press(&runtime, Some(&fixture.group));
         assert_eq!(
             rebuilt.correct("vex dash tool dot rs").as_deref(),
@@ -5852,7 +5237,7 @@ pub(crate) mod tests {
     }
 
     /// A removed personal word never reaches a group press after the
-    /// change (U2b at serve).
+    /// change.
     #[test]
     fn a_removed_word_leaves_the_groups_matcher() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5862,7 +5247,6 @@ pub(crate) mod tests {
         worker.initialize_personal().unwrap();
         ready_fixture(&runtime, &mut worker, &[&fixture.alpha, &fixture.group]);
         drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
         let built = press(&runtime, Some(&fixture.group));
         assert_eq!(built.correct("d b two").as_deref(), Some("db2"));
 
@@ -5874,68 +5258,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A build whose rules moved on while it ran is dropped, not published
-    /// (U2b at publish).
-    #[test]
-    fn a_build_that_outlived_its_rules_is_not_published() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(&runtime, &mut worker, &[&fixture.alpha, &fixture.group]);
-        drop(press(&runtime, Some(&fixture.group)));
-        let (root, cancel) = runtime.take_marked().unwrap();
-        let offer = runtime.registry().offer(&root).unwrap();
-        let held = worker
-            .build(&offer, LIVE_BYTES, &CancelToken::never())
-            .unwrap();
-        edit_dictionary(temporary.path(), &mut worker, "db2\n");
-
-        let published = runtime.publish_group(&root, offer, held, &cancel);
-
-        assert_eq!(published.unwrap(), Combined::Stale);
-        assert!(runtime.registry().groups[&root].matcher.is_none());
-    }
-
-    /// A group too large for one matcher holds its own names, then members
-    /// by most recent use, and status reports it partial (U2c, case 34).
-    /// What K3 leaves stands in for the matcher limit, which no test-sized
-    /// part reaches.
-    #[test]
-    fn a_group_too_large_for_one_matcher_holds_a_subset() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        drop(press(&runtime, Some(&fixture.group)));
-        drop(press(&runtime, Some(&fixture.beta)));
-        let room = usize::midpoint(
-            merged_bytes(&runtime, &worker, &[&fixture.group, &fixture.beta]),
-            merged_bytes(
-                &runtime,
-                &worker,
-                &[&fixture.group, &fixture.beta, &fixture.alpha],
-            ),
-        );
-        let _filler = leave_room(&runtime, &worker, room);
-
-        assert!(worker.combine_marked());
-
-        assert_eq!(
-            corrected_parts(&runtime, &fixture.group),
-            [true, false, true]
-        );
-        let status = runtime
-            .status(Some(fixture.group.clone()), &CancelToken::never())
-            .unwrap();
-        assert_eq!(list(&status).completeness, Completeness::Partial);
-    }
-
     /// A group's press queues its own scan and each member's that is
-    /// missing or stale, not one scanned just now (S6).
+    /// missing or due, not one scanned just now.
     #[test]
     fn a_group_press_queues_each_missing_member() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5956,29 +5280,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Parts that publish one after another mark their group once, so it
-    /// builds once, from the latest names.
-    #[test]
-    fn parts_that_publish_together_mark_their_group_once() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        drop(press(&runtime, Some(&fixture.group)));
-        assert!(runtime.registry().marked.is_empty());
-
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.group, &fixture.alpha, &fixture.beta],
-        );
-
-        assert_eq!(runtime.registry().marked.len(), 1);
-        assert!(worker.combine_marked());
-        assert!(!worker.combine_marked());
-    }
-
-    /// Forgetting a member removes its names from its group's next press
-    /// (U2b, case 33). The group then builds without it.
+    /// Forgetting a member removes its names from its group's next press.
+    /// The group then builds without it.
     #[test]
     fn a_forgotten_member_leaves_its_groups_presses() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5990,24 +5293,10 @@ pub(crate) mod tests {
             &[&fixture.alpha, &fixture.beta, &fixture.group],
         );
         drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
-        let root = root_of(&runtime, &fixture.group);
-        let beta = root_of(&runtime, &fixture.beta);
-
         runtime
             .forget(Some(fixture.beta.clone()), &CancelToken::never())
             .unwrap();
 
-        assert!(runtime.registry().groups[&root].matcher.is_none());
-        assert!(!corrected_parts(&runtime, &fixture.group)[2]);
-        assert!(worker.combine_marked());
-        assert!(
-            !runtime.registry().groups[&root]
-                .matcher
-                .as_ref()
-                .unwrap()
-                .holds(&beta)
-        );
         assert_eq!(
             corrected_parts(&runtime, &fixture.group),
             [true, true, false]
@@ -6025,7 +5314,6 @@ pub(crate) mod tests {
             &[&fixture.alpha, &fixture.beta, &fixture.group],
         );
         drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
 
         runtime
             .forget(Some(fixture.group.clone()), &CancelToken::never())
@@ -6043,66 +5331,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A forget drops the queued builds of groups holding it, and leaves
-    /// another group's build queued.
-    #[test]
-    fn a_forget_drops_only_the_builds_holding_it() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let other = project(temporary.path(), "Other-Hub");
-        let member = project(other.as_path(), "vex-cli");
-        std::fs::create_dir(member.as_path().join(".git")).unwrap();
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[
-                &fixture.alpha,
-                &fixture.beta,
-                &fixture.group,
-                &member,
-                &other,
-            ],
-        );
-        drop(press(&runtime, Some(&fixture.group)));
-        drop(press(&runtime, Some(&other)));
-
-        runtime
-            .forget(Some(fixture.beta.clone()), &CancelToken::never())
-            .unwrap();
-
-        let (marked, _) = runtime.take_marked().unwrap();
-        assert!(marked == root_of(&runtime, &other));
-        assert!(runtime.take_marked().is_none());
-    }
-
-    /// A forget ends a running build of a group holding it.
-    #[test]
-    fn a_forget_cancels_a_running_build_holding_it() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        drop(press(&runtime, Some(&fixture.group)));
-        let (root, cancel) = runtime.take_marked().unwrap();
-
-        runtime
-            .forget(Some(fixture.beta.clone()), &CancelToken::never())
-            .unwrap();
-
-        assert!(cancel.load(Ordering::Acquire));
-        let result = worker.combine(&root, &cancel, &mut None);
-        assert!(result.is_err());
-        runtime.finish_group(&root, &cancel, result, None);
-        assert!(runtime.registry().groups[&root].matcher.is_none());
-    }
-
     /// Each part a group press serves counts as used, so eviction takes the
-    /// project used longest ago, not a member a group just used (K2).
+    /// project used longest ago, not a member a group just used.
     #[test]
     fn the_members_a_group_press_uses_stay_in_memory() {
         let temporary = tempfile::tempdir().unwrap();
@@ -6113,14 +5343,11 @@ pub(crate) mod tests {
             &mut worker,
             &[&fixture.alpha, &fixture.beta, &fixture.group],
         );
-        let others: Vec<Directory> = (0..=MAX_PROJECTS - 3)
-            .map(|index| project(temporary.path(), &format!("other-{index:02}")))
-            .collect();
+        let others = projects(temporary.path(), "other", MAX_PROJECTS - 2);
         for other in &others[..MAX_PROJECTS - 3] {
             refresh_once(&runtime, &mut worker, other).unwrap();
         }
         drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
         drop(press(&runtime, Some(&fixture.group)));
 
         refresh_once(&runtime, &mut worker, &others[MAX_PROJECTS - 3]).unwrap();
@@ -6137,10 +5364,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// Of a group's matcher and the lists its last press used with it, the
-    /// matcher goes first, since a build costs less than a scan (K3).
+    /// A group's refresh reports what its status does: the names its
+    /// presses use.
     #[test]
-    fn making_room_drops_a_group_matcher_before_the_lists_used_with_it() {
+    fn a_groups_refresh_reports_the_names_its_presses_use() {
         let temporary = tempfile::tempdir().unwrap();
         let fixture = fixture(temporary.path());
         let (runtime, mut worker) = local_runtime(temporary.path());
@@ -6150,679 +5377,9 @@ pub(crate) mod tests {
             &[&fixture.alpha, &fixture.beta, &fixture.group],
         );
         drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
-        drop(press(&runtime, Some(&fixture.group)));
-        let root = root_of(&runtime, &fixture.group);
-        let bytes = {
-            let mut registry = runtime.registry();
-            let Some(Held::Parts { matcher, .. }) = registry.groups[&root]
-                .matcher
-                .as_ref()
-                .map(|matcher| &matcher.held)
-            else {
-                panic!("a built group matcher")
-            };
-            let group = matcher.estimated_bytes();
-            LIVE_BYTES - worker.personal.estimated_bytes() - registry.live_bytes() + group
-        };
-
-        make_room(&runtime, bytes, &[]).unwrap();
-
-        let registry = runtime.registry();
-        assert!(registry.groups[&root].matcher.is_none());
-        for part in [&fixture.group, &fixture.alpha, &fixture.beta] {
-            assert!(registry.entries[&root_of(&runtime, part)].live.is_some());
-        }
-    }
-
-    /// One LRU orders group matchers and lists, so a list older than a group
-    /// matcher's last press goes before it (K3).
-    #[test]
-    fn making_room_keeps_a_group_matcher_used_since_an_older_list() {
-        let temporary = tempfile::tempdir().unwrap();
-        let older = project(temporary.path(), "Older-Kit");
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&older, &fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
-        drop(press(&runtime, Some(&fixture.group)));
-        let root = root_of(&runtime, &fixture.group);
-        let older_root = root_of(&runtime, &older);
-        let bytes = {
-            let mut registry = runtime.registry();
-            let freed = live_matcher(&registry, &older_root).estimated_bytes();
-            LIVE_BYTES - worker.personal.estimated_bytes() - registry.live_bytes() + freed
-        };
-
-        make_room(&runtime, bytes, &[]).unwrap();
-
-        let registry = runtime.registry();
-        assert!(registry.groups[&root].matcher.is_some());
-        assert!(registry.entries[&older_root].live.is_none());
-    }
-
-    /// A failed build isn't repeated by the next press, only once a part
-    /// changes, and status reports it (U2c).
-    #[test]
-    fn a_failed_group_build_waits_for_its_parts_to_change() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        let (root, offer) = offered(&runtime, &fixture);
-        let cancel = Arc::clone(&runtime.registry().marked[&root].cancel);
-
-        runtime.finish_group(&root, &cancel, Err(Error::TooLarge), Some(offer.tried()));
-
-        drop(press(&runtime, Some(&fixture.group)));
-        assert!(runtime.registry().marked.is_empty());
-        let status = runtime
-            .status(Some(fixture.group.clone()), &CancelToken::never())
-            .unwrap();
-        assert!(matches!(
-            status,
-            Status::Folder {
-                activity: Activity::Failed(Failure::Limit),
-                ..
-            }
-        ));
-        std::fs::write(fixture.alpha.as_path().join("vex-tool.rs"), "").unwrap();
-        refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
-        assert!(runtime.registry().marked.contains_key(&root));
-    }
-
-    /// A build short of room tries again once `REFRESH_INTERVAL` passed,
-    /// though its parts are the same: the room may be free by then (K3).
-    #[test]
-    fn a_group_build_short_of_room_tries_again_later() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        let (root, offer) = offered(&runtime, &fixture);
-        let cancel = Arc::clone(&runtime.registry().marked[&root].cancel);
-        runtime.finish_group(&root, &cancel, Err(Error::TooLarge), Some(offer.tried()));
-        let mut registry = runtime.registry();
-        let group = registry.groups.get_mut(&root).unwrap();
-        group.failed.as_mut().unwrap().at -= REFRESH_INTERVAL;
-        drop(registry);
-
-        drop(press(&runtime, Some(&fixture.group)));
-
-        assert!(runtime.registry().marked.contains_key(&root));
-    }
-
-    /// A rescan leaves a member's last use as its last press set it, so
-    /// U2c admits members by use, not by scan.
-    #[test]
-    fn a_rescan_leaves_a_members_last_use_to_presses() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        drop(press(&runtime, Some(&fixture.group)));
-        drop(press(&runtime, Some(&fixture.beta)));
-
-        refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
-
-        let room = usize::midpoint(
-            merged_bytes(&runtime, &worker, &[&fixture.group, &fixture.beta]),
-            merged_bytes(
-                &runtime,
-                &worker,
-                &[&fixture.group, &fixture.beta, &fixture.alpha],
-            ),
-        );
-        let _filler = leave_room(&runtime, &worker, room);
-        assert!(worker.combine_marked());
-        assert_eq!(
-            corrected_parts(&runtime, &fixture.group),
-            [true, false, true]
-        );
-    }
-
-    /// A build too large for every part holds the most parts that fit
-    /// (U2c).
-    #[test]
-    fn a_build_too_large_for_every_part_holds_the_most_that_fit() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        let (_, offer) = offered(&runtime, &fixture);
-        let compiled = |count: usize| {
-            let parts: Vec<&ProjectNames> = offer.parts[..count]
-                .iter()
-                .map(|part| &part.names)
-                .collect();
-            let matcher = worker.compile_within(&parts, LIVE_BYTES, &CancelToken::never());
-            matcher.unwrap().estimated_bytes()
-        };
-        let room = usize::midpoint(compiled(2), compiled(3));
-
-        let held = worker
-            .build(&offer, room, &CancelToken::never())
-            .unwrap()
-            .held;
-
-        assert!(matches!(held, Held::Parts { count: 2, .. }));
-    }
-
-    /// Members that give the same names merge in one matcher, so they all
-    /// fit a room their own matchers' sizes add up past (U2c).
-    #[test]
-    fn members_that_share_names_fit_by_what_they_merge_to() {
-        let temporary = tempfile::tempdir().unwrap();
-        let group = project(temporary.path(), "workspace");
-        let members: Vec<Directory> = ["first-tree", "second-tree", "third-tree"]
-            .map(|name| {
-                let member = project(group.as_path(), name);
-                std::fs::create_dir(member.as_path().join(".git")).unwrap();
-                for index in 0..100 {
-                    std::fs::write(member.as_path().join(format!("shared_part_{index}.rs")), "")
-                        .unwrap();
-                }
-                member
-            })
-            .into();
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        let parts: Vec<&Directory> = members.iter().chain([&group]).collect();
-        ready_fixture(&runtime, &mut worker, &parts);
-        drop(press(&runtime, Some(&group)));
-        let (root, _) = runtime.take_marked().unwrap();
-        let offer = runtime.registry().offer(&root).unwrap();
-        let every: Vec<&ProjectNames> = offer.parts.iter().map(|part| &part.names).collect();
-        let merged = worker
-            .compile_within(&every, LIVE_BYTES, &CancelToken::never())
-            .unwrap()
-            .estimated_bytes();
-        let room = merged + merged / 10;
-        assert!(room_for_parts(&runtime, &parts) > room);
-
-        let held = worker
-            .build(&offer, room, &CancelToken::never())
-            .unwrap()
-            .held;
-
-        assert!(matches!(held, Held::Parts { count: 4, .. }));
-    }
-
-    /// A build cut short before any compile still serves the first part,
-    /// which is ready, so the group reads partial rather than failed (U2c).
-    #[test]
-    fn a_group_build_cut_before_any_compile_serves_its_first_part() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        drop(press(&runtime, Some(&fixture.group)));
-        let root = root_of(&runtime, &fixture.group);
-        let offer = runtime.registry().offer(&root).unwrap();
-
-        let held = worker
-            .build(&offer, LIVE_BYTES, &CancelToken::from_fn(|| true))
-            .unwrap()
-            .held;
-
-        assert!(matches!(held, Held::First));
-    }
-
-    /// A build its budget cuts short holds the most parts it built by then,
-    /// so the group reads partial rather than one part (U2c, case 34).
-    #[test]
-    fn a_group_build_cut_short_holds_the_most_parts_built_in_time() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        drop(press(&runtime, Some(&fixture.group)));
-        let root = root_of(&runtime, &fixture.group);
-        let offer = runtime.registry().offer(&root).unwrap();
-        assert_eq!(offer.parts.len(), 3);
-
-        let held = worker
-            .build(&offer, LIVE_BYTES, &cut_after_two(&worker, &offer))
-            .unwrap()
-            .held;
-
-        assert!(matches!(held, Held::Parts { count: 2, .. }));
-    }
-
-    /// A budget that ends a build once it compiled the offer's first two
-    /// parts.
-    fn cut_after_two<C: Collector>(worker: &Worker<C>, offer: &Offer) -> CancelToken {
-        let two: Vec<&ProjectNames> = offer.parts[..2].iter().map(|part| &part.names).collect();
-        let checks = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&checks);
-        let counting = CancelToken::from_fn(move || {
-            counted.fetch_add(1, Ordering::Relaxed);
-            false
-        });
-        worker.compile_within(&two, LIVE_BYTES, &counting).unwrap();
-        let budget = checks.load(Ordering::Relaxed);
-        let calls = AtomicUsize::new(0);
-        CancelToken::from_fn(move || calls.fetch_add(1, Ordering::Relaxed) >= budget)
-    }
-
-    /// The fixture's group, published as a build its budget cut short at
-    /// two of its three parts.
-    fn cut_group<C: Collector>(
-        runtime: &Runtime,
-        worker: &Worker<C>,
-        fixture: &Fixture,
-    ) -> ProjectRoot {
-        let (root, offer) = offered(runtime, fixture);
-        let cancel = Arc::clone(&runtime.registry().marked[&root].cancel);
-        let fitted = worker
-            .build(&offer, LIVE_BYTES, &cut_after_two(worker, &offer))
-            .unwrap();
-        let published = runtime.publish_group(&root, offer, fitted, &cancel);
-        runtime.finish_group(&root, &cancel, published, None);
-        root
-    }
-
-    fn backdate_cut(runtime: &Runtime, root: &ProjectRoot) {
-        let mut registry = runtime.registry();
-        let matcher = registry.groups.get_mut(root).unwrap().matcher.as_mut();
-        *matcher.unwrap().cut.as_mut().unwrap() -= REFRESH_INTERVAL;
-    }
-
-    /// A group its budget cut short builds again once `REFRESH_INTERVAL`
-    /// passed, though its parts are the same (U2c).
-    #[test]
-    fn a_group_cut_short_builds_again_later() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        let root = cut_group(&runtime, &worker, &fixture);
-        drop(press(&runtime, Some(&fixture.group)));
-        assert!(!runtime.registry().marked.contains_key(&root));
-        backdate_cut(&runtime, &root);
-
-        drop(press(&runtime, Some(&fixture.group)));
-
-        assert!(runtime.registry().marked.contains_key(&root));
-    }
-
-    /// A retry cut shorter than the build before it keeps that build's
-    /// parts (U2c).
-    #[test]
-    fn a_shorter_retry_keeps_the_parts_held() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        let root = cut_group(&runtime, &worker, &fixture);
-        backdate_cut(&runtime, &root);
-        let (_, offer) = offered(&runtime, &fixture);
-        let cancel = Arc::clone(&runtime.registry().marked[&root].cancel);
-        let fitted = worker
-            .build(&offer, LIVE_BYTES, &CancelToken::from_fn(|| true))
-            .unwrap();
-
-        let published = runtime.publish_group(&root, offer, fitted, &cancel);
-
-        assert!(matches!(published, Ok(Combined::Unchanged)));
-        let registry = runtime.registry();
-        let matcher = registry.groups[&root].matcher.as_ref().unwrap();
-        assert_eq!(matcher.held().len(), 2);
-        assert!(!matcher.builds_again());
-    }
-
-    #[test]
-    fn a_group_build_past_the_budget_without_its_own_names_is_too_large() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        drop(press(&runtime, Some(&fixture.group)));
-        let root = root_of(&runtime, &fixture.group);
-        let mut evicted = Removed::default();
-        runtime.registry().evict_list(&root, &mut evicted);
-        drop(evicted);
-        assert!(worker.combine_marked());
-        std::fs::write(fixture.alpha.as_path().join("vex-tool.rs"), "").unwrap();
-        refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
-        let (marked, cancel) = runtime.take_marked().unwrap();
-        assert!(marked == root);
-        let offer = runtime.registry().offer(&root).unwrap();
-        let fitted = worker
-            .build(&offer, LIVE_BYTES, &CancelToken::never())
-            .unwrap();
-        let Held::Parts { matcher, .. } = &fitted.held else {
-            panic!("one matcher of both members")
-        };
-        let releasing = runtime.registry().releasing_group(&root);
-        let _filler = leave_room(&runtime, &worker, matcher.estimated_bytes() - 1 - releasing);
-
-        let published = runtime.publish_group(&root, offer, fitted, &cancel);
-
-        assert!(matches!(published, Err(Error::TooLarge)));
-        assert!(runtime.registry().used() <= LIVE_BYTES);
-    }
-
-    #[test]
-    fn a_group_build_without_its_own_names_keeps_to_the_real_room() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        drop(press(&runtime, Some(&fixture.group)));
-        let root = root_of(&runtime, &fixture.group);
-        let mut evicted = Removed::default();
-        runtime.registry().evict_list(&root, &mut evicted);
-        drop(evicted);
-        assert!(worker.combine_marked());
-        std::fs::write(fixture.alpha.as_path().join("vex-tool.rs"), "").unwrap();
-        refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
-        let (marked, cancel) = runtime.take_marked().unwrap();
-        assert!(marked == root);
-        let offer = runtime.registry().offer(&root).unwrap();
-        let whole = match worker.build(&offer, LIVE_BYTES, &CancelToken::never()) {
-            Ok(Fitted {
-                held: Held::Parts { count: 2, matcher },
-                ..
-            }) => matcher.estimated_bytes(),
-            _ => panic!("one matcher of both members"),
-        };
-        drop(offer);
-        let releasing = runtime.registry().releasing_group(&root);
-        let _filler = leave_room(&runtime, &worker, whole - 1 - releasing);
-
-        let result = worker.combine(&root, &cancel, &mut None);
-
-        assert!(matches!(result, Ok(Combined::Published)));
-        let registry = runtime.registry();
-        let held = registry.groups[&root]
-            .matcher
-            .as_ref()
-            .map(|built| &built.held);
-        assert!(matches!(held, Some(Held::First)));
-    }
-
-    /// The fixture's parts and an older list, each scanned, and the group's
-    /// build taken. Returns the group's root and the real size of one
-    /// matcher holding every part.
-    fn group_beside_older<C: Collector>(
-        runtime: &Runtime,
-        worker: &mut Worker<C>,
-        older: &Directory,
-        fixture: &Fixture,
-    ) -> (ProjectRoot, usize) {
-        ready_fixture(
-            runtime,
-            worker,
-            &[older, &fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        let (root, offer) = offered(runtime, fixture);
-        let parts: Vec<&ProjectNames> = offer.parts.iter().map(|part| &part.names).collect();
-        let whole = worker.compile_within(&parts, LIVE_BYTES, &CancelToken::never());
-        (root, whole.unwrap().estimated_bytes())
-    }
-
-    /// Builds the group `offered` took, as the worker does. `true` once it
-    /// published.
-    fn combine_offered<C: Collector>(
-        runtime: &Runtime,
-        worker: &Worker<C>,
-        root: &ProjectRoot,
-    ) -> bool {
-        let cancel = Arc::clone(&runtime.registry().marked[root].cancel);
-        let result = worker.combine(root, &cancel, &mut None);
-        let published = matches!(result, Ok(Combined::Published));
-        runtime.finish_group(root, &cancel, result, None);
-        published
-    }
-
-    /// A group build makes room for its matcher's real size, not for its
-    /// parts' own sizes, so an older list stays while the real matcher fits
-    /// beside it (K3).
-    #[test]
-    fn a_group_build_takes_no_list_its_matcher_fits_beside() {
-        let temporary = tempfile::tempdir().unwrap();
-        let older = project(temporary.path(), "Older-Kit");
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        let (root, whole) = group_beside_older(&runtime, &mut worker, &older, &fixture);
-        let all = [&fixture.group, &fixture.alpha, &fixture.beta];
-        let room = room_for_parts(&runtime, &all) - 1;
-        assert!(whole <= room, "one matcher takes {whole} of {room} bytes");
-        let _filler = leave_room(&runtime, &worker, room);
-
-        assert!(combine_offered(&runtime, &worker, &root));
-
-        assert_eq!(
-            corrected_parts(&runtime, &fixture.group),
-            [true, true, true]
-        );
-        assert!(
-            runtime.registry().entries[&root_of(&runtime, &older)]
-                .live
-                .is_some()
-        );
-    }
-
-    /// A group build counts the room it can make, so an older list doesn't
-    /// leave the group partial. Its publish takes that list once the real
-    /// matcher needs the room (K3, U2c).
-    #[test]
-    fn a_group_build_makes_room_for_all_its_parts() {
-        let temporary = tempfile::tempdir().unwrap();
-        let older = project(temporary.path(), "Older-Kit");
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        let (root, whole) = group_beside_older(&runtime, &mut worker, &older, &fixture);
-        let all = [&fixture.group, &fixture.alpha, &fixture.beta];
-        let room = whole - 1;
-        let makeable = room + part_bytes(&runtime, &older);
-        let own = room_for_parts(&runtime, &all);
-        assert!(
-            makeable >= own,
-            "{makeable} bytes can't admit parts of {own}"
-        );
-        let _filler = leave_room(&runtime, &worker, room);
-
-        assert!(combine_offered(&runtime, &worker, &root));
-
-        assert_eq!(
-            corrected_parts(&runtime, &fixture.group),
-            [true, true, true]
-        );
-        assert!(
-            runtime.registry().entries[&root_of(&runtime, &older)]
-                .live
-                .is_none()
-        );
-    }
-
-    /// A group evicted past `MAX_PROJECTS` takes its queued build with it,
-    /// so the builds stay bounded by the groups.
-    #[test]
-    fn an_evicted_group_drops_its_queued_build() {
-        let temporary = tempfile::tempdir().unwrap();
-        let (runtime, _worker) = local_runtime(temporary.path());
-        let roots: Vec<ProjectRoot> = (0..MAX_PROJECTS)
-            .map(|index| {
-                root_of(
-                    &runtime,
-                    &project(temporary.path(), &format!("group-{index:02}")),
-                )
-            })
-            .collect();
-        let fixture = fixture(temporary.path());
-        let cancel = Arc::new(AtomicBool::new(false));
-        {
-            let start = Instant::now();
-            let mut registry = runtime.registry();
-            for (index, root) in roots.iter().enumerate() {
-                let group = Group {
-                    members: Vec::new(),
-                    used: start + Duration::from_millis(index as u64),
-                    matcher: None,
-                    failed: None,
-                    born: None,
-                };
-                registry.groups.insert(root.clone(), group);
-            }
-            let queued = Queued {
-                cancel: Arc::clone(&cancel),
-                order: 0,
-                turn: Turn::Waiting,
-            };
-            registry.marked.insert(roots[0].clone(), queued);
-        }
-
-        drop(press(&runtime, Some(&fixture.group)));
-
-        assert!(!runtime.registry().marked.contains_key(&roots[0]));
-        assert!(cancel.load(Ordering::Acquire));
-    }
-
-    /// The worker runs a scan queued before a group's build first, so the
-    /// build takes that part's names too.
-    #[test]
-    fn a_group_builds_only_after_the_scans_queued_before_it() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (entered_tx, entered) = mpsc::channel();
-        let (go, go_rx) = mpsc::channel();
-        let (runtime, mut worker) = Runtime::new_with(
-            true,
-            key(),
-            personal(temporary.path()),
-            settings(temporary.path()),
-            resolver(temporary.path()),
-            BlockingCollector {
-                inner: LocalCollector::new(LocalExtractor, home(temporary.path())),
-                blocked: canonical(&fixture.beta),
-                entered: entered_tx,
-                go: go_rx,
-            },
-        );
-        ready_fixture(&runtime, &mut worker, &[&fixture.alpha, &fixture.group]);
-        drop(press(&runtime, Some(&fixture.group)));
-        let root = root_of(&runtime, &fixture.group);
-        assert!(runtime.registry().marked.contains_key(&root));
-
-        let thread = worker.spawn().unwrap();
-
-        entered.recv_timeout(WAIT).unwrap();
-        let built_first = runtime.registry().groups[&root].matcher.is_some();
-        // The scan parks until `go`, and the worker's join waits for it, so
-        // the scan goes before any assertion can unwind.
-        go.send(()).unwrap();
-        drop(thread);
-        assert!(!built_first);
-    }
-
-    /// A press's names never wait on a group's build (Gap 4). The test's
-    /// token parks the compile until the press has its names.
-    #[test]
-    fn a_press_takes_its_names_while_a_group_builds() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        let (_, offer) = offered(&runtime, &fixture);
-        let (entered_tx, entered) = mpsc::channel();
-        let (go, go_rx) = mpsc::channel::<()>();
-        let parked = Mutex::new(Some((entered_tx, go_rx)));
-        let token = CancelToken::from_fn(move || {
-            if let Some((entered, go)) = parked.lock().unwrap().take() {
-                entered.send(()).unwrap();
-                go.recv().unwrap();
-            }
-            false
-        });
-        let building =
-            std::thread::spawn(move || worker.build(&offer, LIVE_BYTES, &token).map(drop));
-        entered.recv_timeout(WAIT).unwrap();
-
-        let (named, names) = mpsc::channel();
-        let pressing = {
-            let runtime = Arc::clone(&runtime);
-            let project = found(&runtime, &fixture.group);
-            std::thread::spawn(move || {
-                named
-                    .send(runtime.names(Some(&project)).term_count())
-                    .unwrap();
-            })
-        };
-
-        assert!(names.recv_timeout(WAIT).is_ok());
-        pressing.join().unwrap();
-        go.send(()).unwrap();
-        building.join().unwrap().unwrap();
-    }
-
-    /// A group's refresh reports what its status does: the matcher its
-    /// presses use (U2c).
-    #[test]
-    fn a_groups_refresh_reports_its_group_matcher() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
         let combined = press(&runtime, Some(&fixture.group)).term_count();
         let root = root_of(&runtime, &fixture.group);
-        runtime.prepare(&found(&runtime, &fixture.group));
-        let Command { cancel, .. } = runtime.take_queued().unwrap();
+        let cancel = queued(&runtime, &found(&runtime, &fixture.group));
         let result =
             worker.refresh_project(&root, Deadline::never(), &cancel, &CancelToken::never());
         let (reply, response) = mpsc::channel();
@@ -6862,8 +5419,6 @@ pub(crate) mod tests {
             work(&mut worker, command);
         }
 
-        assert!(worker.combine_marked());
-
         assert_eq!(
             corrected_parts(&runtime, &fixture.group),
             [true, true, true]
@@ -6887,20 +5442,6 @@ pub(crate) mod tests {
                 .status(Some(fixture.group.clone()), &CancelToken::never())
                 .unwrap()
         };
-        assert!(
-            matches!(
-                status(),
-                Status::Folder {
-                    activity: Activity::Refreshing,
-                    ..
-                }
-            ),
-            "{:?}",
-            status()
-        );
-
-        assert!(worker.combine_marked());
-
         assert!(is_ready(&status()), "{:?}", status());
         assert_eq!(
             corrected_parts(&runtime, &fixture.group),
@@ -6922,7 +5463,6 @@ pub(crate) mod tests {
             &[&fixture.alpha, &fixture.beta, &fixture.group],
         );
         drop(press(&runtime, Some(&fixture.group)));
-        assert!(worker.combine_marked());
         let alpha = fixture.alpha.as_path();
         std::fs::rename(alpha.join("notes.txt"), alpha.join("vex-tool.rs")).unwrap();
         let refresh = refreshing(&runtime, &fixture.group);
@@ -6944,7 +5484,6 @@ pub(crate) mod tests {
         while let Some(command) = runtime.take_queued() {
             work(&mut worker, command);
         }
-        while worker.combine_marked() {}
         let status = runtime
             .status(Some(fixture.group.clone()), &CancelToken::never())
             .unwrap();

@@ -2,8 +2,8 @@
 
 # Project vocabulary
 
-Aria can correct names from a folder you choose. For example, “aria dash stt”
-can become `aria-stt`. This is optional and off by default.
+Aria can correct names from the folder you're working in. For example, “aria
+dash stt” can become `aria-stt`. This is optional and off by default.
 
 ## Choose a folder
 
@@ -11,15 +11,17 @@ Aria reads file and folder names in that folder, never file contents. It
 skips hidden files and folders, and anything a `.gitignore` inside the folder
 excludes. It keeps a name only when it contains `.`, `-` or `_` and is short
 to say. So Aria keeps `Cargo.toml` and `vex16.rs`, and skips `README` and
-`icon-1024-dark.png`. Aria keeps these names and their paths in memory only,
-and never saves them to a file.
+`icon-1024-dark.png`. Aria keeps these names in memory only, and never
+saves them to a file.
 
 When the folder holds a git repository, Aria also reads its branch names, such
 as `origin/main`, from git's own files. Then “origin forward slash main” types
 `origin/main`. Aria keeps branch names in memory only.
 
 Complete [setup](./installation.md#setup) and keep the background service
-running. Then choose the folder in the Mac app or in a terminal.
+running. Then choose the folder in the Mac app or in a terminal. Aria uses it
+when the app in front gives no folder, as
+[Which folder applies](#which-folder-applies) explains.
 
 On a Mac:
 
@@ -56,9 +58,17 @@ Refresh runs in the background. Aria doesn't watch the folder for changes.
 
 ## Which folder applies
 
-`aria dictate` uses the directory you run it from. Dictation with the Aria key
-uses the folder in `dictation.vocabulary.dir`. A folder includes the folders
-inside it.
+`aria dictate` uses the directory you run it from.
+
+On a Mac, dictation with the Aria key uses the app in front:
+
+- In a terminal, it uses the folder of the program in the tab, such as your
+  shell or the tmux pane.
+- In another app, it uses the folder that holds the front window's document.
+
+When the app in front gives no folder, Aria uses the folder in
+`dictation.vocabulary.dir`. On Linux, Aria uses that folder for every
+dictation except `aria dictate`. A folder includes the folders inside it.
 
 Aria reads names from the folder's project. That's the nearest folder at or
 above it that holds a git repository. When none does, the project is the folder

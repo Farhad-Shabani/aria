@@ -120,7 +120,6 @@ pub fn scan<E: Extractor>(
         ..
     } = scanner;
     Ok(Discovery {
-        selected: selected.to_path_buf(),
         root,
         identity,
         sources,
@@ -424,7 +423,6 @@ impl<E: Extractor> Scanner<'_, E> {
                 return Err(Error::InvalidOutput);
             }
         }
-        // Only names it can type are kept, not every path walked.
         if spans.is_empty() {
             return Ok(());
         }
@@ -460,8 +458,8 @@ impl<E: Extractor> Scanner<'_, E> {
         true
     }
 
-    /// Keeps `name` at its shallowest depth. Only a new name spends budget,
-    /// so a deep shared prefix or an ineligible name costs nothing.
+    /// Keeps `name` at its shallowest depth. Only a name not kept yet spends
+    /// budget, so a repeated or ineligible name costs nothing.
     fn name_folder(&mut self, name: &str, path: &Path) -> bool {
         if !select::is_folder_name(name) {
             return true;
@@ -503,8 +501,8 @@ impl<E: Extractor> Scanner<'_, E> {
         self.coverage.completeness = self.coverage.completeness.max(completeness);
     }
 
-    /// Whether `folder` belongs to this project. A nested repo doesn't, and
-    /// nor does a folder whose `.git` can't be looked up, as a repo's might.
+    /// Whether `folder` belongs to this project. A nested repo doesn't. Nor
+    /// does a folder whose `.git` can't be looked up, since it may be a repo.
     fn is_own_folder(&mut self, parent: &File, folder: &Path) -> bool {
         match is_repo(parent, folder) {
             Ok(false) => true,
@@ -520,7 +518,7 @@ impl<E: Extractor> Scanner<'_, E> {
     }
 
     /// Whether the folder at `path`, below the root, is one no project
-    /// takes in. One it can't check is left out, as an unreadable one is.
+    /// takes in. A folder it can't check counts as unreadable and is left out.
     fn is_forbidden(&mut self, path: &Path, dev: u64, ino: u64) -> bool {
         match self.forbidden.contains(&self.root.join(path), dev, ino) {
             Ok(false) => false,
@@ -687,7 +685,27 @@ mod tests {
     }
 
     fn scan(root: &Path) -> Discovery {
-        scan_with(root, &mut LocalExtractor).unwrap()
+        super::scan(
+            root,
+            &mut LocalExtractor,
+            outside(),
+            Deadline::never(),
+            &CancelToken::never(),
+        )
+        .unwrap()
+    }
+
+    fn scan_with_home(
+        root: &Path,
+        home: &Path,
+    ) -> Result<Discovery, Error<<LocalExtractor as Extractor>::Error>> {
+        super::scan(
+            root,
+            &mut LocalExtractor,
+            home,
+            Deadline::never(),
+            &CancelToken::never(),
+        )
     }
 
     fn paths(discovery: &Discovery) -> HashSet<&Path> {
@@ -925,25 +943,17 @@ mod tests {
         assert_eq!(result.coverage.completeness, Completeness::Whole);
     }
 
-    /// A selected home folder is refused before its name or files are read.
     #[test]
     fn a_scan_of_home_reads_nothing() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
         write(&home, "private-home.rs", "");
 
-        let result = super::scan(
-            &home,
-            &mut LocalExtractor,
-            &home,
-            Deadline::never(),
-            &CancelToken::never(),
-        );
+        let result = scan_with_home(&home, &home);
 
         assert!(matches!(result, Err(Error::Forbidden)));
     }
 
-    /// A group above the home folder never lists it (S3, P5b).
     #[test]
     fn a_walk_never_enters_home() {
         let temp = tempfile::tempdir().unwrap();
@@ -952,14 +962,7 @@ mod tests {
         write(&root, "home/private-name.rs", "");
         write(&root, "shared/tools/run", "");
 
-        let result = super::scan(
-            &root,
-            &mut LocalExtractor,
-            &root.join("home"),
-            Deadline::never(),
-            &CancelToken::never(),
-        )
-        .unwrap();
+        let result = scan_with_home(&root, &root.join("home")).unwrap();
 
         let found = names(&result);
         assert!(found.contains("own-name.rs"));
@@ -977,22 +980,15 @@ mod tests {
         write(&root, "own-name.rs", "");
         write(&root, "home/.git/HEAD", "ref: refs/heads/main\n");
 
-        let result = super::scan(
-            &root,
-            &mut LocalExtractor,
-            &root.join("home"),
-            Deadline::never(),
-            &CancelToken::never(),
-        )
-        .unwrap();
+        let result = scan_with_home(&root, &root.join("home")).unwrap();
 
         assert!(names(&result).contains("own-name.rs"));
         assert_eq!(result.coverage.forbidden, 1);
         assert_eq!(result.coverage.repos, 0);
     }
 
-    /// A walk never lists a volume mounted inside it (S3, P5b). In a
-    /// container, `/dev` is a mount itself, which no walk takes.
+    /// In a container, `/dev` is a volume root itself, and a scan refuses one,
+    /// so the test picks a parent that isn't.
     #[test]
     fn a_walk_never_enters_a_volume_root() {
         let is_root = |path: &Path| aria_platform::volume::is_volume_root(path).unwrap_or(false);

@@ -4,14 +4,12 @@ use std::io;
 use std::sync::Arc;
 
 use aria_kit::cancel::{CancelToken, Deadline};
+use aria_kit::transcription::layer::vocabulary::{NameTable, Slot};
 use aria_settings::Directory;
 
 use super::collection::{self, Collector};
 use super::project::{Identity, ProjectRoot};
-use super::{
-    Completeness, Coverage, MatchError, PersonalRules, Source, Term, VocabularyMatcher, branches,
-    discover, select,
-};
+use super::{Completeness, Coverage, MatchError, Source, Term, branches, discover, select};
 
 /// The names one project gives: the terms its scan keeps, and the path
 /// names its folders and git branches give.
@@ -60,8 +58,7 @@ pub(crate) enum ScanError<E> {
 
 impl ProjectNames {
     /// Walks `root` until `deadline`, keeps its terms, and reads its folder
-    /// and branch names from the folder the walk read. The walk's coverage
-    /// comes back for the caller to report.
+    /// and branch names from the folder the walk read.
     pub(crate) fn scan<C: Collector>(
         root: &ProjectRoot,
         collector: &mut C,
@@ -91,8 +88,8 @@ impl ProjectNames {
         Ok((names, discovery.coverage))
     }
 
-    /// The names `sources` and `folders` give the project whose folder
-    /// `root` holds open, kept as a scan keeps them.
+    /// The terms and folder names `sources` and `folders` give, and the
+    /// branch names of the folder `root` holds open.
     pub(crate) fn select<E>(
         root: &File,
         sources: &[Source],
@@ -113,25 +110,18 @@ impl ProjectNames {
         })
     }
 
-    /// One matcher for every part a press uses, within `room` bytes.
-    pub(crate) fn compile(
-        parts: &[&Self],
-        personal: PersonalRules,
+    /// `table` with `slot` holding these names in place of what it held.
+    pub(crate) fn added_to(
+        &self,
+        table: &NameTable,
+        slot: Slot,
         room: usize,
         cancel: &CancelToken,
-    ) -> Result<VocabularyMatcher, MatchError> {
-        let terms: Vec<Term> = parts
-            .iter()
-            .flat_map(|part| part.lists.terms.iter().cloned())
-            .collect();
-        let path_names: Vec<&str> = parts
-            .iter()
-            .flat_map(|part| part.lists.path_names.iter().map(String::as_str))
-            .collect();
-        VocabularyMatcher::compile_paths_within(&terms, &path_names, personal, room, cancel)
+    ) -> Result<NameTable, MatchError> {
+        let paths: Vec<&str> = self.lists.path_names.iter().map(String::as_str).collect();
+        table.with_part(slot, &self.lists.terms, &paths, room, cancel)
     }
 
-    /// Whether a matcher compiled from `other` would hold the same names.
     pub(crate) fn gives_same_names(&self, other: &Self) -> bool {
         self.lists == other.lists
     }
@@ -161,8 +151,6 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    /// A folder that took the root's path during a scan gives
-    /// the root no names.
     #[test]
     fn a_replaced_root_gives_no_names() {
         let temp = tempfile::tempdir().unwrap();
@@ -216,8 +204,6 @@ mod tests {
         }
     }
 
-    /// A repo that took the root's path after its walk lends the root none
-    /// of its branches.
     #[test]
     fn a_root_replaced_after_its_walk_gives_no_branches() {
         let temp = tempfile::tempdir().unwrap();

@@ -62,15 +62,15 @@ pub(super) fn foreground_leader(device: u32) -> Option<i32> {
         .filter(|&leader| leader > 0)
 }
 
-/// A session, by its leader's pid and start time, which no later process
-/// shares.
+/// A session, by its leader's pid and start time. No later process shares
+/// both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Session {
     pub(super) leader: i32,
     pub(super) started: (u64, u64),
 }
 
-/// The session terminal `device` controls.
+/// The session whose controlling terminal is `device`.
 pub(super) fn session(device: u32) -> Option<Session> {
     let member = on_terminal(device)
         .into_iter()

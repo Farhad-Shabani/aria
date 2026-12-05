@@ -44,7 +44,7 @@ impl From<tmux::Unpinned> for Tab {
 
 impl Paste {
     /// An error means typed keys. Keys go with no warning when there is no
-    /// paste path, or no trusted tmux client in front; any other refusal is
+    /// paste path, or no trusted tmux client in front. Any other refusal is
     /// warned about here.
     pub(super) fn focused(process: u32, bundle_id: &str) -> Result<Self, Tab> {
         let refused = |reason| {

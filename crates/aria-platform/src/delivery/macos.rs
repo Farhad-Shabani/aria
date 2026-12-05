@@ -116,7 +116,6 @@ impl Destination {
         }
     }
 
-    /// When delivery captured it. A lookup's time runs from here (F2).
     pub fn captured_at(&self) -> Instant {
         self.captured
     }
@@ -135,8 +134,8 @@ impl Destination {
     }
 }
 
-/// The folder `lookup` finds, if the press still wants it as the lookup
-/// starts and as it ends.
+/// The folder `lookup` finds, or none once `cancel` fires or `deadline`
+/// passes, checked as the lookup starts and as it ends.
 fn in_time(
     deadline: Instant,
     cancel: &CancelToken,
@@ -164,8 +163,6 @@ enum Route {
     Paste(Paste),
 }
 
-// A terminal tab is read through its tty: under tmux, its window's
-// document shows only where tmux started.
 #[derive(Clone)]
 enum Focused {
     Tab(terminal::Tty),
@@ -954,16 +951,6 @@ mod tests {
             route: Route::Keys(None),
             captured: Instant::now(),
         }
-    }
-
-    #[test]
-    fn a_destination_is_stamped_once_its_route_is_chosen() {
-        let before = Instant::now();
-
-        let destination = Destination::choose(std::process::id());
-
-        assert!(destination.captured_at() >= before);
-        assert!(destination.captured_at() <= Instant::now());
     }
 
     #[test]

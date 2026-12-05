@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::cancel::CancelToken;
 
@@ -9,7 +10,7 @@ use super::super::deferred::MAX_HELD_WORDS;
 use super::super::number_words::{is_up_to_twenty, word_for};
 use super::super::symbol_words::leading_name;
 use super::fuzzy::{AfterCut, apply_fuzzy, capitals, listed_spelling, waiting_from};
-use super::{MatchError, is_word};
+use super::{MatchError, is_word, normalize};
 
 /// What stored rules may cost in memory.
 const MAX_PERSONAL_BYTES: usize = 8 * 1024 * 1024;
@@ -17,8 +18,15 @@ const MAX_RESPELLINGS: usize = 4;
 
 type Forms = HashMap<char, Vec<(Vec<char>, String)>>;
 
+/// Cloning shares the rules, so every matcher built from one set holds one
+/// copy of them.
 #[derive(Clone, Default, PartialEq)]
 pub struct PersonalRules {
+    rules: Arc<Rules>,
+}
+
+#[derive(Default, PartialEq)]
+struct Rules {
     terms: Vec<String>,
     known: Vec<Vec<char>>,
     forms: Forms,
@@ -51,12 +59,7 @@ impl PersonalRules {
             .filter(|(_, correct)| listed.contains_key(&correct.to_lowercase()))
             .map(|(spoken, correct)| (spoken, as_listed(&listed, correct)));
         let forms = Self::forms(variant_pairs(&terms).chain(learned), Some(cancel))?;
-        let rules = Self {
-            known: known(&terms),
-            acronyms: acronyms(&terms),
-            terms,
-            forms,
-        };
+        let rules = Self::from_parts(terms, forms);
         if rules.estimated_bytes() > MAX_PERSONAL_BYTES {
             return Err(MatchError::TooLarge);
         }
@@ -65,11 +68,17 @@ impl PersonalRules {
 
     fn from_pairs(terms: Vec<String>, pairs: Vec<(String, String)>) -> Self {
         let forms = Self::forms(pairs.into_iter(), None).expect("unbounded construction");
+        Self::from_parts(terms, forms)
+    }
+
+    fn from_parts(terms: Vec<String>, forms: Forms) -> Self {
         Self {
-            known: known(&terms),
-            acronyms: acronyms(&terms),
-            terms,
-            forms,
+            rules: Arc::new(Rules {
+                known: known(&terms),
+                acronyms: acronyms(&terms),
+                terms,
+                forms,
+            }),
         }
     }
 
@@ -109,14 +118,21 @@ impl PersonalRules {
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.terms.capacity() * std::mem::size_of::<String>()
-            + self.terms.iter().map(String::capacity).sum::<usize>()
-            + self.known.capacity() * std::mem::size_of::<Vec<char>>()
-            + self.acronyms.capacity() * std::mem::size_of::<usize>()
-            + self.known.iter().map(|s| s.capacity() * 4).sum::<usize>()
-            + self.forms.capacity() * (std::mem::size_of::<(char, Vec<(Vec<char>, String)>)>() + 1)
+        std::mem::size_of::<Rules>()
+            + self.rules.terms.capacity() * std::mem::size_of::<String>()
+            + self.rules.terms.iter().map(String::capacity).sum::<usize>()
+            + self.rules.known.capacity() * std::mem::size_of::<Vec<char>>()
+            + self.rules.acronyms.capacity() * std::mem::size_of::<usize>()
             + self
+                .rules
+                .known
+                .iter()
+                .map(|s| s.capacity() * 4)
+                .sum::<usize>()
+            + self.rules.forms.capacity()
+                * (std::mem::size_of::<(char, Vec<(Vec<char>, String)>)>() + 1)
+            + self
+                .rules
                 .forms
                 .values()
                 .map(|v| {
@@ -128,11 +144,22 @@ impl PersonalRules {
                 .sum::<usize>()
     }
 
-    pub(super) fn pairs(&self) -> impl Iterator<Item = (String, &str)> {
-        self.forms
-            .values()
-            .flatten()
-            .map(|(form, target)| (form.iter().collect(), target.as_str()))
+    /// Whether a pair whose spoken side, normalized, is `form` types
+    /// something other than `canonical`.
+    pub(super) fn types_otherwise(&self, form: &str, canonical: &str) -> bool {
+        let Some(first) = form.chars().next() else {
+            return false;
+        };
+        // Normalizing only collapses whitespace and lowercases, so a pair
+        // saying `form` starts with its first letter or with whitespace.
+        self.rules
+            .forms
+            .iter()
+            .filter(|(key, _)| **key == first || key.is_whitespace())
+            .flat_map(|(_, bucket)| bucket)
+            .any(|(spoken, target)| {
+                target != canonical && normalize(&spoken.iter().collect::<String>()) == form
+            })
     }
 
     pub(super) fn respellings(
@@ -140,7 +167,7 @@ impl PersonalRules {
         room: usize,
         cancel: &CancelToken,
     ) -> Result<Respellings, MatchError> {
-        let pairs = || self.forms.values().flatten();
+        let pairs = || self.rules.forms.values().flatten();
         let mut char_count = 0;
         let mut count = 0;
         let mut lowercase_peak = 0;
@@ -257,7 +284,7 @@ impl PersonalRules {
         let rest: String = chars[position..].iter().collect();
         check(output.len().saturating_add(rest.len()))?;
         output.push_str(&rest);
-        let (output, fuzzy) = apply_fuzzy(&output, &self.terms, &self.known, check)?;
+        let (output, fuzzy) = apply_fuzzy(&output, &self.rules.terms, &self.rules.known, check)?;
         substitutions.extend(fuzzy);
         Ok((output, substitutions))
     }
@@ -274,7 +301,7 @@ impl PersonalRules {
             .to_lowercase()
             .next()
             .unwrap_or(chars[position]);
-        let Some(forms) = self.forms.get(&first) else {
+        let Some(forms) = self.rules.forms.get(&first) else {
             return Ok(None);
         };
         for (form, correct) in forms {
@@ -299,7 +326,7 @@ impl PersonalRules {
     /// word waits: only the symbol's own join can attach it to the word
     /// beside it, as "dot com" attaches to "example".
     pub(super) fn claim<'a>(&'a self, text: &str, place: Place, claimed: &mut Claimed<'a>) {
-        if self.forms.is_empty() {
+        if self.rules.forms.is_empty() {
             return;
         }
         let words = claimed.take_words();
@@ -347,21 +374,21 @@ impl PersonalRules {
     }
 
     pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
-        listed_spelling(letters, &self.terms, &self.known)
+        listed_spelling(letters, &self.rules.terms, &self.rules.known)
     }
 
     /// The char after `written`, in small letters, in each longer listed
     /// word it begins: `.` after "cargo" with `Cargo.toml` listed.
     pub(super) fn chars_after<'a>(&'a self, written: &'a str) -> impl Iterator<Item = char> + 'a {
         let len = written.chars().count();
-        self.known.iter().filter_map(move |term| {
+        self.rules.known.iter().filter_map(move |term| {
             let begun = term.len() > len && term.iter().copied().take(len).eq(written.chars());
             begun.then(|| term[len])
         })
     }
 
     pub(super) fn lists_as_written(&self, words: &str) -> bool {
-        self.terms.iter().any(|term| {
+        self.rules.terms.iter().any(|term| {
             let mut listed = term.split_whitespace();
             let mut said = words.split_whitespace();
             loop {
@@ -379,7 +406,7 @@ impl PersonalRules {
     /// dot go dark". The name is a word there, and names no symbol.
     pub(super) fn phrases_said(&self, text: &str) -> Vec<Range<usize>> {
         let mut said = Vec::new();
-        if self.terms.is_empty() {
+        if self.rules.terms.is_empty() {
             return said;
         }
         let offset = |word: &str| word.as_ptr() as usize - text.as_ptr() as usize;
@@ -416,18 +443,22 @@ impl PersonalRules {
     /// The listed phrases that open on a word of `heard`. Read from the
     /// terms each time, so they take no room of their own.
     fn phrases_opening_in<'a>(&'a self, heard: &'a [&str]) -> impl Iterator<Item = &'a str> + 'a {
-        self.terms.iter().map(String::as_str).filter(move |term| {
-            let mut words = term.split_whitespace();
-            words.next().zip(words.next()).is_some_and(|(first, _)| {
-                heard
-                    .iter()
-                    .any(|heard| phrase_word_matches(first, heard, true, false))
+        self.rules
+            .terms
+            .iter()
+            .map(String::as_str)
+            .filter(move |term| {
+                let mut words = term.split_whitespace();
+                words.next().zip(words.next()).is_some_and(|(first, _)| {
+                    heard
+                        .iter()
+                        .any(|heard| phrase_word_matches(first, heard, true, false))
+                })
             })
-        })
     }
 
     pub(super) fn starts_with_phrase(&self, text: &str, allow_unfinished: bool) -> bool {
-        if self.terms.is_empty() {
+        if self.rules.terms.is_empty() {
             return false;
         }
         let line = text.split(['\r', '\n']).next().unwrap_or_default();
@@ -448,7 +479,10 @@ impl PersonalRules {
     /// the first and no two small letters in a row, as `GCP`, `GcP` or
     /// `iOS` but not `GitHub`.
     pub(super) fn acronyms(&self) -> impl Iterator<Item = &str> {
-        self.acronyms.iter().map(|&term| self.terms[term].as_str())
+        self.rules
+            .acronyms
+            .iter()
+            .map(|&term| self.rules.terms[term].as_str())
     }
 
     /// Defers the words of a spoken form that more speech may still change:
@@ -456,7 +490,7 @@ impl PersonalRules {
     pub(super) fn defer_waiting_forms(&self, text: &str, claimed: &mut Claimed<'_>) {
         self.defer_a_last_word(text, claimed);
         self.defer_an_unfinished_phrase(text, claimed);
-        if self.forms.is_empty() {
+        if self.rules.forms.is_empty() {
             return;
         }
         self.defer_a_split_form(text, claimed);
@@ -489,7 +523,7 @@ impl PersonalRules {
     }
 
     fn defer_a_last_word(&self, text: &str, claimed: &mut Claimed<'_>) {
-        if self.terms.is_empty() {
+        if self.rules.terms.is_empty() {
             return;
         }
         let cut = claimed.deferred_from();
@@ -502,7 +536,7 @@ impl PersonalRules {
         } else {
             AfterCut::DeferredWords
         };
-        if let Some(start) = waiting_from(before, after, &self.terms, &self.known) {
+        if let Some(start) = waiting_from(before, after, &self.rules.terms, &self.rules.known) {
             // Keep any opening punctuation with its word across delivery.
             let start = text[..gap.start + start]
                 .trim_end_matches(|c: char| !c.is_whitespace())
@@ -601,7 +635,8 @@ impl PersonalRules {
                     .zip(said.clone())
                     .all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
         };
-        self.forms
+        self.rules
+            .forms
             .get(&first)
             .is_some_and(|forms| forms.iter().any(|(form, _)| begins(form)))
     }
@@ -1206,6 +1241,15 @@ mod tests {
             .unwrap()
             .of("aria dash kit");
         assert_eq!(respellings.len(), MAX_RESPELLINGS);
+    }
+
+    #[test]
+    fn cloned_rules_share_one_copy() {
+        let rules = PersonalRules::new(strings(&["Adzviser"]), Vec::new());
+
+        let clone = rules.clone();
+
+        assert!(Arc::ptr_eq(&rules.rules, &clone.rules));
     }
 
     #[test]

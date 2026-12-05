@@ -82,12 +82,18 @@ message VocabularyFolder {
 
 // The list dictation uses now.
 message VocabularyList {
+  // The distinct names a press can match: across a group's ready parts.
   uint64 term_count = 2;
   // Names that passed the keep rules, before the cap left term_count.
   uint64 found_count = 3;
+  // The least complete of the parts' scans.
   VocabularyCompleteness completeness = 4;
   // Personal rules changed after it was compiled.
   bool stale = 5;
+  // A group's parts whose names are ready, and all its parts: its own
+  // names and each member repo, at most 41. Both absent for a repo.
+  optional uint32 ready_parts = 6;
+  optional uint32 total_parts = 7;
 }
 
 enum VocabularyCompleteness {

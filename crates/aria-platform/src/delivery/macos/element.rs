@@ -174,8 +174,8 @@ pub(super) fn ui_element(value: &cf::Type) -> Option<&ax::UiElement> {
     Some(unsafe { &*std::ptr::from_ref(value).cast::<ax::UiElement>() })
 }
 
-/// The WindowServer number of the AX `window`. Only this private call
-/// ties an AX window to it, as window managers do.
+/// The WindowServer number of the AX `window`. Window managers use the same
+/// private call.
 #[allow(
     unsafe_code,
     reason = "no public API gives an AX window's WindowServer number"
@@ -190,7 +190,7 @@ pub(super) fn window_number(window: &ax::UiElement) -> Option<cidre::cg::WindowI
     }
     let mut number = cidre::cg::WINDOW_ID_NULL;
     // SAFETY: `window` is a live AXUIElement for the call, and `number` is a
-    // writable `CGWindowID` the call fills only on success.
+    // writable `CGWindowID`.
     let status = unsafe { _AXUIElementGetWindow(window, &raw mut number) };
     (status.is_ok() && number != cidre::cg::WINDOW_ID_NULL).then_some(number)
 }

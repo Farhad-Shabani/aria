@@ -35,7 +35,7 @@ const TTY: u32 = code(b"Gtty");
 pub(in crate::delivery::macos) struct Terminal {
     id: String,
     /// Ghostty's front window as the press started, for scripting that
-    /// names no tty (F5).
+    /// names no tty.
     window: Option<cidre::cg::WindowId>,
 }
 
@@ -127,12 +127,12 @@ impl Terminal {
     }
 }
 
-// A terminal that names no tty has scripting without one, so its window's
-// document stands in (F5), but only while it has the window's focus. The
-// document belongs to the window, and another split or tab, or the one that
-// replaced a closed terminal, may be what it shows (F4). The tty and the
-// focus are each checked again after the read, so a terminal that closed
-// and gave its tty to another, or a switch to another split, can't pass.
+// A terminal whose scripting names no tty is read through its window's
+// document, but only while it has the window's focus. The document belongs
+// to the window, which may show another split or tab, or the terminal that
+// replaced a closed one. The tty and the focus are each checked again after
+// the read. A terminal that closed and gave its tty to another, or a switch
+// to another split, can't pass.
 fn tty_or_window(
     mut tty: impl FnMut() -> Result<String, &'static str>,
     pinned: &str,

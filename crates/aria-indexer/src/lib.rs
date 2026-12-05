@@ -1,5 +1,5 @@
 mod status;
-pub use status::{Activity, Failure, List, Status};
+pub use status::{Activity, Failure, List, Parts, Status};
 pub(crate) mod branches;
 pub mod catalog;
 pub mod collection;
@@ -21,5 +21,6 @@ pub use aria_kit::transcription::layer::vocabulary::{
 };
 pub use finder::{FinderThread, LOOKUP_BUDGET};
 pub use press::PressVocabulary;
+pub use project::MAX_PARTS;
 pub use registry::{Error, PersonalSources, Runtime, Worker, WorkerThread};
 pub use scan::{Candidate, Completeness, Coverage, Discovery, MAX_FOUND, Source, SourceKind};

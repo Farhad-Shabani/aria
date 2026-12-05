@@ -13,6 +13,8 @@ use aria_platform::volume::is_volume_root;
 use rustix::fs::{AtFlags, CWD, FileType};
 
 pub(crate) const MAX_MEMBERS: usize = 40;
+/// A group's parts at most: its own names and each member's.
+pub const MAX_PARTS: usize = MAX_MEMBERS + 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -51,7 +53,7 @@ impl From<&fs::Metadata> for Identity {
 
 /// A project's canonical root path. Only [`ProjectResolver::resolve`] builds
 /// one. Two spellings of one folder are equal. Its `Debug` hides the path,
-/// and it has no `Display`, so it never reaches a log.
+/// and it has no `Display`, so formatting it never prints the path.
 #[derive(Clone)]
 pub struct ProjectRoot {
     path: PathBuf,
@@ -73,7 +75,6 @@ impl ProjectRoot {
     pub(crate) fn is_gone(&self) -> io::Result<bool> {
         match Identity::of(&self.path) {
             Ok(identity) => Ok(identity != self.identity),
-            // A file where a folder on its path was means it's gone too.
             Err(error)
                 if matches!(
                     error.kind(),

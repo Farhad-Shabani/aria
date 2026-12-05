@@ -40,9 +40,8 @@ mod tests {
         }
     }
 
-    /// Local mounts under `/Users`, as `mount` lists them. A network one
-    /// could stall a test that reads it, so none is listed.
-    fn local_mounts_under_users() -> Vec<PathBuf> {
+    #[test]
+    fn a_mount_under_users_spelled_through_the_data_volume_is_a_volume_root() {
         let listed = run(
             &mut std::process::Command::new("/sbin/mount"),
             b"",
@@ -55,21 +54,18 @@ mod tests {
         )
         .unwrap();
         assert!(listed.status.success());
-        String::from_utf8(listed.stdout)
+        // A network mount could stall the reads below, so only a local one
+        // is taken.
+        let local_mount = String::from_utf8(listed.stdout)
             .unwrap()
             .lines()
-            .filter_map(|line| {
+            .find_map(|line| {
                 let (mounted, options) = line.rsplit_once(" (")?;
                 let (_, at) = mounted.rsplit_once(" on ")?;
                 let local = options.split(", ").any(|option| option == "local");
                 (local && at.starts_with("/Users/")).then(|| PathBuf::from(at))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_mount_under_users_spelled_through_the_data_volume_is_a_volume_root() {
-        let Some(mount) = local_mounts_under_users().into_iter().next() else {
+            });
+        let Some(mount) = local_mount else {
             eprintln!("no local mount under /Users; skipped");
             return;
         };

@@ -3,11 +3,9 @@ use super::tasks::Supervised;
 use aria_assistant::memory::{self, learned_pairs};
 use aria_indexer::collection::Collector;
 use aria_indexer::dictionary::Dictionary;
-use aria_indexer::project::Project;
 use aria_indexer::{PersonalSources, Runtime};
-use aria_kit::cancel::{CancelToken, Deadline};
+use aria_kit::cancel::CancelToken;
 use aria_platform::sqlite::{AtRest, AtRestError};
-use aria_primitives::error_chain;
 use aria_settings::Directory;
 #[cfg(test)]
 use std::path::Path;
@@ -23,7 +21,7 @@ pub(super) fn storage_key(
     move || key.load()
 }
 
-/// Your dictionary, and the pairs memory learned in `memory`.
+/// The user's dictionary, and the pairs memory learned in `memory`.
 pub(super) fn personal_sources(dictionary: Arc<Dictionary>, memory: PathBuf) -> PersonalSources {
     PersonalSources::new(
         dictionary,
@@ -32,32 +30,13 @@ pub(super) fn personal_sources(dictionary: Arc<Dictionary>, memory: PathBuf) -> 
     )
 }
 
-/// Your dictionary and memory's pairs, both in `directory`.
+/// The dictionary and memory's pairs, both in `directory`.
 #[cfg(test)]
 pub(super) fn personal_sources_in(directory: &Path) -> PersonalSources {
     personal_sources(
         Arc::new(Dictionary::new(directory.join("dictionary.txt"))),
         directory.to_owned(),
     )
-}
-
-// Nothing waits on a lookup, so one that fails goes on without the project's
-// names.
-pub(super) fn folder_project(
-    runtime: &Runtime,
-    folder: &Directory,
-    cancel: &CancelToken,
-) -> Option<Project> {
-    let deadline = Deadline::after(aria_indexer::LOOKUP_BUDGET);
-    runtime
-        .resolve(folder, deadline, cancel)
-        .unwrap_or_else(|error| {
-            tracing::warn!(
-                error = %error_chain(&error),
-                "vocabulary project lookup failed; its names are left out"
-            );
-            None
-        })
 }
 
 pub(super) struct Worker<C: Collector> {
@@ -127,7 +106,7 @@ async fn follow(mut project: watch::Receiver<Option<Directory>>, runtime: Arc<Ru
         // Resolving the folder reads the disk.
         let prepared = tokio::task::spawn_blocking(move || {
             let project =
-                folder.and_then(|folder| folder_project(&runtime, &folder, &CancelToken::never()));
+                folder.and_then(|folder| runtime.project_in(&folder, &CancelToken::never()));
             if let Some(project) = project {
                 runtime.prepare(&project);
             }
@@ -149,8 +128,9 @@ mod tests {
     use aria_indexer::Error;
     use aria_indexer::discover::LocalCollector;
     use aria_indexer::extract::{self, Extractor, LocalExtractor, TextInput};
-    use aria_indexer::project::ProjectResolver;
+    use aria_indexer::project::{Project, ProjectResolver};
     use aria_indexer::{Activity, List, Status, VocabularyMatcher};
+    use aria_kit::cancel::Deadline;
     use aria_settings::SettingsStore;
     use std::ops::Range;
     use std::sync::mpsc;
@@ -168,10 +148,32 @@ mod tests {
         Worker::new(Arc::clone(runtime), worker, watch::channel(None).1)
     }
 
+    fn test_key() -> Arc<StorageKey> {
+        Arc::new(StorageKey::for_tests())
+    }
+
+    struct Running {
+        shutdown: CancellationToken,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    fn start<W: Supervised>(worker: W) -> Running {
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(worker.run(shutdown.clone()));
+        Running { shutdown, task }
+    }
+
+    impl Running {
+        async fn finish(self) {
+            self.shutdown.cancel();
+            self.task.await.unwrap();
+        }
+    }
+
     fn local_runtime(root: &Path) -> (Arc<Runtime>, Worker<LocalCollector<LocalExtractor>>) {
         let (runtime, inner) = Runtime::new(
             true,
-            storage_key(&Arc::new(StorageKey::for_tests())),
+            storage_key(&test_key()),
             personal_sources_in(root),
             settings(root),
             home(root),
@@ -205,7 +207,7 @@ mod tests {
         Directory::new(path).unwrap()
     }
 
-    /// Off the runtime's thread, as the service runs it.
+    /// On a blocking thread, as the service runs it.
     async fn refresh(runtime: &Arc<Runtime>, directory: &Directory) -> Result<Status, Error> {
         let runtime = Arc::clone(runtime);
         let directory = directory.clone();
@@ -214,7 +216,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A folder whose current list dictation uses.
     fn is_ready(status: &Status) -> bool {
         matches!(
             status,
@@ -230,15 +231,13 @@ mod tests {
         let folder = project(root.path(), "aria-stt");
         let (runtime, inner) = Runtime::new(
             true,
-            storage_key(&Arc::new(StorageKey::for_tests())),
+            storage_key(&test_key()),
             personal_sources_in(root.path()),
             settings(root.path()),
             home(root.path()),
         );
         let (_setting, watched) = watch::channel(Some(folder.clone()));
-        let shutdown = CancellationToken::new();
-        let task =
-            tokio::spawn(Worker::new(Arc::clone(&runtime), inner, watched).run(shutdown.clone()));
+        let running = start(Worker::new(Arc::clone(&runtime), inner, watched));
 
         let started = std::time::Instant::now();
         while !is_ready(
@@ -249,8 +248,7 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(5), "never prepared");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        shutdown.cancel();
-        task.await.unwrap();
+        running.finish().await;
     }
 
     #[tokio::test]
@@ -259,8 +257,7 @@ mod tests {
         let a = project(root.path(), "aria-stt");
         let b = project(root.path(), "other-stt");
         let (runtime, worker) = local_runtime(root.path());
-        let shutdown = CancellationToken::new();
-        let task = tokio::spawn(worker.run(shutdown.clone()));
+        let running = start(worker);
         assert!(is_ready(&refresh(&runtime, &a).await.unwrap()));
         refresh(&runtime, &b).await.unwrap();
 
@@ -268,8 +265,7 @@ mod tests {
 
         assert_eq!(names.correct("aria dash stt").as_deref(), Some("aria-stt"));
         assert_eq!(names.correct("other dash stt"), None);
-        shutdown.cancel();
-        task.await.unwrap();
+        running.finish().await;
     }
 
     /// Project names stay in memory, so the vocabulary folder holds only the
@@ -283,14 +279,13 @@ mod tests {
         dictionary.add("Adzviser").unwrap();
         let (runtime, inner) = Runtime::new_with(
             true,
-            storage_key(&Arc::new(StorageKey::for_tests())),
+            storage_key(&test_key()),
             personal_sources(dictionary, root.path().join("memory")),
             settings(root.path()),
             ProjectResolver::new(home(root.path())),
             LocalCollector::new(LocalExtractor, home(root.path())),
         );
-        let shutdown = CancellationToken::new();
-        let task = tokio::spawn(worker(&runtime, inner).run(shutdown.clone()));
+        let running = start(worker(&runtime, inner));
 
         assert!(is_ready(&refresh(&runtime, &a).await.unwrap()));
 
@@ -299,8 +294,7 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(stored, ["dictionary.txt"]);
-        shutdown.cancel();
-        task.await.unwrap();
+        running.finish().await;
     }
 
     /// A press never holds back `aria vocabulary refresh`.
@@ -309,15 +303,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let a = project(root.path(), "aria-stt");
         let (runtime, worker) = local_runtime(root.path());
-        let shutdown = CancellationToken::new();
-        let task = tokio::spawn(worker.run(shutdown.clone()));
+        let running = start(worker);
         assert!(is_ready(&refresh(&runtime, &a).await.unwrap()));
         let held = press(&runtime, &a);
 
         assert!(is_ready(&refresh(&runtime, &a).await.unwrap()));
         assert_eq!(held.correct("aria dash stt").as_deref(), Some("aria-stt"));
-        shutdown.cancel();
-        task.await.unwrap();
+        running.finish().await;
     }
 
     fn list(status: &Status) -> &List {
@@ -329,8 +321,9 @@ mod tests {
         }
     }
 
-    /// A group with one member ready reports, through the status RPC, that
-    /// member's list: the one a press uses.
+    /// Through the status RPC, a group with one ready member reports that
+    /// member's list as one part of three. Its term count is the one a press
+    /// uses.
     #[tokio::test]
     async fn a_groups_status_reports_the_list_a_press_uses() {
         use crate::daemon::service::VocabularyRpc;
@@ -343,8 +336,7 @@ mod tests {
             member
         });
         let (runtime, worker) = local_runtime(root.path());
-        let shutdown = CancellationToken::new();
-        let task = tokio::spawn(worker.run(shutdown.clone()));
+        let running = start(worker);
         let member = refresh(&runtime, &ready).await.unwrap();
         assert!(is_ready(&member));
         let rpc = VocabularyRpc::new(Arc::clone(&runtime));
@@ -357,10 +349,16 @@ mod tests {
             .unwrap();
 
         let status = Status::try_from(response.into_inner()).unwrap();
-        assert_eq!(list(&status), list(&member));
+        let one_of_three = Some(aria_indexer::Parts { ready: 1, total: 3 });
+        assert_eq!(
+            list(&status),
+            &aria_indexer::List {
+                parts: one_of_three,
+                ..list(&member).clone()
+            }
+        );
         assert_eq!(list(&status).terms, press(&runtime, &group).term_count());
-        shutdown.cancel();
-        task.await.unwrap();
+        running.finish().await;
     }
 
     struct BlockingExtractor {
@@ -393,7 +391,7 @@ mod tests {
         let (exited_tx, exited_rx) = mpsc::channel();
         let (runtime, inner) = Runtime::new_with(
             true,
-            storage_key(&Arc::new(StorageKey::for_tests())),
+            storage_key(&test_key()),
             personal_sources_in(root.path()),
             settings(root.path()),
             ProjectResolver::new(home(root.path())),
@@ -406,20 +404,19 @@ mod tests {
             ),
         );
         let worker = worker(&runtime, inner);
-        let shutdown = CancellationToken::new();
-        let task = tokio::spawn(worker.run(shutdown.clone()));
+        let running = start(worker);
         runtime.prepare(&found(&runtime, &selected).unwrap());
         tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(3)))
             .await
             .unwrap()
             .unwrap();
         assert_eq!(press(&runtime, &selected).term_count(), 0);
-        shutdown.cancel();
+        running.shutdown.cancel();
         tokio::task::spawn_blocking(move || exited_rx.recv_timeout(Duration::from_secs(1)))
             .await
             .unwrap()
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(3), task)
+        tokio::time::timeout(Duration::from_secs(3), running.task)
             .await
             .unwrap()
             .unwrap();

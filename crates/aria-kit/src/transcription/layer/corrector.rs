@@ -66,14 +66,10 @@ impl<'a> SegmentCorrector<'a> {
         self
     }
 
-    /// Corrects every segment from the next one on with `vocabulary`. Held
-    /// words wait as heard, so they are corrected with it too.
-    pub fn set_vocabulary(&mut self, vocabulary: &'a VocabularyMatcher) {
-        self.vocabulary = Vocabulary::Borrowed(vocabulary);
-    }
-
-    /// As [`Self::set_vocabulary`], for a matcher the corrector keeps alive
-    /// itself, so a caller can switch more than once as better ones arrive.
+    /// Corrects every segment from the next one on with `vocabulary`. The
+    /// corrector keeps it alive, so a caller can switch more than once as
+    /// better ones arrive. Held words wait as heard, so they are corrected
+    /// with it too.
     pub fn set_shared_vocabulary(&mut self, vocabulary: Arc<VocabularyMatcher>) {
         self.vocabulary = Vocabulary::Shared(vocabulary);
     }
@@ -356,12 +352,11 @@ pub(super) mod tests {
     #[test]
     fn new_names_keep_the_held_words_and_correct_the_rest() {
         let personal = VocabularyMatcher::default();
-        let project = names();
         let mut corrector = SegmentCorrector::new(&personal);
         assert_eq!(typed(&mut corrector, "it is twenty", None), "it is");
         assert!(corrector.is_holding());
 
-        corrector.set_vocabulary(&project);
+        corrector.set_shared_vocabulary(Arc::new(names()));
         let _ = corrector.push("open aria dash kit", None);
 
         assert_eq!(corrector.finish().text, "it is 20 open aria-kit");

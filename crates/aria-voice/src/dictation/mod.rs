@@ -133,7 +133,7 @@ pub enum ProjectLookup {
 }
 
 impl ProjectLookup {
-    /// The folder named or set, with no app asked.
+    /// The folder this lookup uses without asking the app in front.
     pub fn folder(&self) -> Option<&aria_settings::Directory> {
         match self {
             Self::InFront { fallback } => fallback.as_ref(),

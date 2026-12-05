@@ -11,7 +11,8 @@ use aria_primitives::cancel::CancelToken;
 use aria_primitives::file_inspection::InspectedFile;
 use aria_primitives::process::{self, Bounds, Capture, RunError};
 
-/// The most a tmux command may print before it counts as broken.
+/// The most a tmux command may print to stdout before it counts as broken,
+/// and the most of its stderr that is kept.
 const MAX_OUTPUT: usize = 64 * 1024;
 
 const CLIENTS_FORMAT: &str = "#{client_pid} #{client_readonly} #{client_control_mode} \
@@ -27,8 +28,9 @@ pub(super) struct Client {
 
 impl Client {
     /// The tmux client in the foreground of `tty`, where the tab's keys go.
-    /// Only the user, root or `admin` may change the folders above its
-    /// executable, or the file could be swapped after the check.
+    /// None unless only the user, root or `admin` can change the folders
+    /// above its executable, since another account could swap the file after
+    /// the check.
     pub(super) fn in_front(tty: &str) -> Option<Self> {
         let device = terminal_device(tty)?;
         let (pid, tmux) = proc_info::on_terminal(device)
@@ -60,9 +62,9 @@ impl Client {
         terminal_device(tty).is_some_and(|device| proc_info::is_foreground(self.pid, device))
     }
 
-    /// The server this client is attached to, and its active pane. `-L`, `-S`
-    /// and `TMUX_TMPDIR` can put the socket anywhere, so every private socket
-    /// the person's tmux processes listen on gets asked.
+    /// The server this client is attached to, and the pane the client shows.
+    /// `-L`, `-S` and `TMUX_TMPDIR` can put the socket anywhere, so every
+    /// private socket the person's tmux processes listen on gets asked.
     pub(super) fn server(
         &self,
         timeout: impl Fn() -> Result<Duration, &'static str>,
@@ -170,8 +172,8 @@ impl Client {
     }
 }
 
-// The pane is listed again after the read, so a pane that closed during it,
-// its tty taken by a pane working elsewhere, can't pass.
+// The pane is listed again after the read, so a pane that closed during it
+// and gave its tty to a pane working elsewhere can't pass.
 fn pane_folder_with(
     mut listed: impl FnMut() -> Result<String, &'static str>,
     folder: impl FnOnce(&str) -> Result<PathBuf, &'static str>,
@@ -203,8 +205,9 @@ impl Tty {
         self.working_folder_with(session_of, front_program, |pid| process_folder(pid, uid))
     }
 
-    // The tab had no tmux in front as the press started, so the press pinned
-    // no pane. A tmux started since answers with whichever pane it shows.
+    // The press pinned no pane, since the tab had no trusted tmux client in
+    // front as the press started. A tmux in front now answers with whichever
+    // pane it shows.
     fn working_folder_with(
         &self,
         session: impl Fn(&str) -> Result<proc_info::Session, &'static str>,
@@ -213,7 +216,7 @@ impl Tty {
     ) -> Result<PathBuf, &'static str> {
         let (leader, executable) = front(&self.path)?;
         if is_tmux(&executable) {
-            return Err("tmux started in the tab after the press");
+            return Err("a tmux in front of the tab has no pinned pane");
         }
         let folder = folder(leader)?;
         // Checked after the read, so a tab that closed during it can't pass.
@@ -246,13 +249,11 @@ pub(super) fn shell_folder(
     client.pane_folder(&socket, server, &shown.pane, deadline, cancel)
 }
 
-/// Where the program in front on `tty` works.
 fn tty_folder(tty: &str) -> Result<PathBuf, &'static str> {
     let (leader, _) = front_program(tty)?;
     process_folder(leader, rustix::process::getuid().as_raw())
 }
 
-/// The program in front on `tty`, and its executable.
 fn front_program(tty: &str) -> Result<(i32, PathBuf), &'static str> {
     let device = terminal_device(tty).ok_or("the tty is gone")?;
     let leader = proc_info::foreground_leader(device).ok_or("nothing runs in front on the tty")?;
@@ -306,8 +307,9 @@ pub(super) struct Shown {
 /// the client is listed. tmux drops a read-only client's keys but not a paste
 /// from another command, so a read-only client is refused. A control-mode
 /// client, as iTerm2's tmux integration runs, and an `active-pane` client
-/// may show a different pane than the one tmux names. An older tmux leaves
-/// the fields it doesn't know empty, which refuses too.
+/// may show a different pane than the one tmux names, so they are refused
+/// too. An older tmux that leaves the fields it doesn't know empty is refused
+/// too.
 pub(super) fn pane_of(listing: &str, client: i32) -> Option<Result<Shown, &'static str>> {
     let client = client.to_string();
     listing.lines().find_map(|line| {
@@ -468,22 +470,13 @@ mod tests {
 
     #[test]
     fn only_sockets_private_to_the_user_are_asked() {
-        use std::os::unix::fs::PermissionsExt;
         use std::os::unix::net::UnixListener;
 
         let uid = rustix::process::getuid().as_raw();
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let root = root.path().canonicalize().expect("a canonical path");
-        let folder = |name: &str, mode: u32| {
-            let folder = root.join(name);
-            std::fs::create_dir(&folder).expect("a folder");
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode))
-                .expect("the folder takes the mode");
-            folder
-        };
-        let private = folder("private", 0o700).join("default");
-        let sticky = folder("sticky", 0o1777).join("default");
-        let open = folder("open", 0o777).join("default");
+        let (_temp, root) = canonical_tempdir();
+        let private = folder(&root, "private", 0o700).join("default");
+        let sticky = folder(&root, "sticky", 0o1777).join("default");
+        let open = folder(&root, "open", 0o777).join("default");
         let servers: Vec<_> = [&private, &sticky, &open]
             .into_iter()
             .map(|socket| UnixListener::bind(socket).expect("a socket"))
@@ -546,6 +539,14 @@ mod tests {
         );
     }
 
+    /// The temporary folder sits behind macOS's `/var` symlink, and the
+    /// paths these tests compare are canonical.
+    fn canonical_tempdir() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().expect("a temporary directory");
+        let root = temp.path().canonicalize().expect("a canonical path");
+        (temp, root)
+    }
+
     fn folder(root: &Path, name: &str, mode: u32) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
 
@@ -570,8 +571,7 @@ mod tests {
     fn a_pane_tty_comes_only_through_a_private_socket_in_time() {
         use std::os::unix::net::UnixListener;
 
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let root = root.path().canonicalize().expect("a canonical path");
+        let (_temp, root) = canonical_tempdir();
         let private = folder(&root, "private", 0o700);
         let open = folder(&root, "open", 0o777);
         let listing = "printf '%s\\n' '40 %17 /dev/ttys004'";
@@ -610,8 +610,7 @@ mod tests {
     fn a_pane_on_a_server_the_press_did_not_pin_has_no_tty() {
         use std::os::unix::net::UnixListener;
 
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let root = root.path().canonicalize().expect("a canonical path");
+        let (_temp, root) = canonical_tempdir();
         let private = folder(&root, "private", 0o700);
         let restarted = Client {
             pid: 92,
@@ -681,14 +680,13 @@ mod tests {
                 tmux,
                 |_| Ok(PathBuf::from("/Users/a/other"))
             ),
-            Err("tmux started in the tab after the press")
+            Err("a tmux in front of the tab has no pinned pane")
         );
     }
 
     #[test]
     fn only_a_tmux_in_folders_other_accounts_cannot_change_is_trusted() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let root = root.path().canonicalize().expect("a canonical path");
+        let (_temp, root) = canonical_tempdir();
         let guarded = stub_tmux(&folder(&root, "guarded", 0o700), "");
         let open = stub_tmux(&folder(&root, "open", 0o777), "");
 

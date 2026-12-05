@@ -2,8 +2,9 @@
 //!
 //! An audio callback fills a bounded ring from a realtime thread. At the
 //! default class, a saturated CPU leaves the thread draining it unscheduled
-//! for longer than the ring holds. Background work runs below the default
-//! class, so it never takes the CPU from that thread or from a decode.
+//! for longer than the ring holds. On Apple platforms, background work runs
+//! below the default class, so it yields the CPU to that thread and to a
+//! decode.
 
 /// Lifts the calling thread to the user-interactive class. Failure is
 /// logged, not returned: a quiet machine keeps up anyway.
@@ -27,7 +28,7 @@ pub fn lower_scheduling_class() {
     }
 }
 
-/// Which Linux class fits background work is not yet measured.
+/// Does nothing, since no Linux class is measured to fit background work.
 #[cfg(not(target_vendor = "apple"))]
 pub fn lower_scheduling_class() {}
 

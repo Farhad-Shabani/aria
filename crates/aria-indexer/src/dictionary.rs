@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
-/// Under the home directory: the dictionary.
+/// The dictionary's folder, under the home directory.
 pub const DIRECTORY: &str = ".aria/vocabulary";
 pub const FILE: &str = "dictionary.txt";
 
@@ -54,7 +54,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// A missing or unreadable file has none.
+    /// A missing file, or one whose metadata can't be read, has none.
     pub(crate) fn read(path: &Path) -> Option<Self> {
         std::fs::symlink_metadata(path)
             .ok()

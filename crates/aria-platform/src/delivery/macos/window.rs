@@ -6,8 +6,8 @@ use cidre::{arc, ax, cf, cg};
 
 use super::element;
 
-/// The folder of `process`'s focused window, only while it is `pinned`,
-/// the window the press started in, so another window gives none (F2a).
+/// The folder of `process`'s focused window, only while that window is
+/// `pinned`, the one the press started in.
 pub(super) fn working_folder(
     process: u32,
     pinned: cg::WindowId,
@@ -20,7 +20,8 @@ pub(super) fn working_folder(
     })
 }
 
-// The document comes from the window read, whichever has focus by then.
+// The document comes from the window whose number matched, even if another
+// window has focus by then.
 fn pinned_folder(
     pinned: cg::WindowId,
     read: Option<cg::WindowId>,

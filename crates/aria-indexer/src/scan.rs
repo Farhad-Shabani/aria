@@ -7,7 +7,7 @@ use super::project::{self, Identity};
 pub(crate) const MAX_TERMS: usize = 100_000;
 /// The most names a list may have found: a group's own and each member's,
 /// each part counting at most `MAX_TERMS`.
-pub const MAX_FOUND: usize = (project::MAX_MEMBERS + 1) * MAX_TERMS;
+pub const MAX_FOUND: usize = project::MAX_PARTS * MAX_TERMS;
 pub(crate) const MAX_CANDIDATES: usize = 128;
 pub(crate) const SELECTED_TERMS: usize = 2048;
 pub(crate) const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
@@ -32,7 +32,6 @@ pub struct Source {
 }
 
 pub struct Discovery {
-    pub selected: PathBuf,
     pub root: PathBuf,
     /// Which folder the walk read at `root`, so a caller can tell it from
     /// one that replaced it.

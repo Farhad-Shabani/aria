@@ -8,7 +8,8 @@ use aria_platform::delivery::Destination;
 /// here blocks: a press never waits for its project.
 pub trait PressNames {
     /// Starts finding the press's project, once delivery knows where the
-    /// text goes. `None` when it goes nowhere a folder can be read from.
+    /// text goes. `destination` is `None` when the text goes nowhere a folder
+    /// can be read from.
     fn find(&mut self, destination: Option<Destination>);
 
     /// The press's personal words, which it corrects with until its
@@ -17,7 +18,8 @@ pub trait PressNames {
 
     /// The project's names ready now. `None` while the press has no
     /// project or its names aren't ready. Each read records the project's
-    /// use and may queue its scan.
+    /// use and may queue its scan. It gives the same matcher until the
+    /// names change, since the pipeline tells a change by pointer.
     fn names(&mut self) -> Option<Arc<VocabularyMatcher>>;
 
     /// The press's project root, once known.

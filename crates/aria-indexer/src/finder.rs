@@ -12,14 +12,14 @@ use aria_settings::Directory;
 use crate::project::{Project, ProjectResolver};
 
 /// How long a press's whole lookup may take: the folder finder, root
-/// resolution and the fallback (F2).
-pub const LOOKUP_BUDGET: Duration = Duration::from_millis(150);
+/// resolution and the fallback.
+pub const LOOKUP_BUDGET: Duration = Duration::from_millis(300);
 
 type Lookup = Box<dyn Fn(Option<&Destination>, Instant, &CancelToken) -> Option<PathBuf> + Send>;
 
 /// Hands each press's lookup to the thread that finds its project, so no
 /// press waits on a folder lookup or a slow mount.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct ProjectFinder {
     shared: Arc<Shared>,
 }
@@ -38,8 +38,8 @@ struct Shared {
 
 #[derive(Default)]
 struct Slot {
-    /// One press at a time asks. A newer one replaces it, and the dropped
-    /// reply tells the older press it has none.
+    /// The one job waiting to run. A newer press's job replaces it, and the
+    /// dropped reply tells the older press it has no project.
     queued: Option<Job>,
     /// The job running now, so a stop can cut it short.
     running: Option<CancelToken>,
@@ -50,7 +50,6 @@ struct Slot {
 pub(crate) struct Job {
     pub(crate) wanted: Wanted,
     pub(crate) destination: Option<Destination>,
-    /// F2's deadline, from press start.
     pub(crate) deadline: Instant,
     pub(crate) cancel: CancelToken,
     pub(crate) reply: mpsc::Sender<Option<Project>>,
@@ -58,7 +57,7 @@ pub(crate) struct Job {
 
 pub(crate) enum Wanted {
     /// The project of the folder the destination works in, else
-    /// `fallback`'s (F6).
+    /// `fallback`'s.
     InFront {
         fallback: Option<Directory>,
     },
@@ -146,7 +145,7 @@ impl Shared {
                     None
                 });
             self.slot().running = None;
-            // A press that ended or was cancelled dropped its receiver (F2b).
+            // A press that ended or was cancelled dropped its receiver.
             let _ = job.reply.send(found);
         }
     }
@@ -166,8 +165,8 @@ impl Shared {
     }
 }
 
-/// The press's project, if it resolves by its deadline (F2). The fallback
-/// stands in only when no folder was found (F6).
+/// The press's project, if it resolves by its deadline. The fallback
+/// stands in only when no folder was found.
 fn find(resolver: &ProjectResolver, lookup: &Lookup, job: &Job) -> Option<Project> {
     let wanted = || !job.cancel.is_cancelled() && Instant::now() < job.deadline;
     if !wanted() {

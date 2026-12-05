@@ -200,18 +200,22 @@ mod tests {
     use super::*;
     use crate::{Candidate, PersonalRules, SourceKind, VocabularyMatcher};
 
-    fn source(path: &str, names: &[&str]) -> Source {
+    fn source(path: &str, names: &[impl AsRef<str>]) -> Source {
         Source {
             relative_path: path.into(),
             kind: SourceKind::FileName,
             candidates: names
                 .iter()
                 .map(|name| Candidate {
-                    canonical: (*name).into(),
-                    span: 0..name.len(),
+                    canonical: name.as_ref().into(),
+                    span: 0..name.as_ref().len(),
                 })
                 .collect(),
         }
+    }
+
+    fn select(sources: &[Source]) -> Selection {
+        terms(sources, &HashMap::new(), &CancelToken::never()).unwrap()
     }
 
     /// Distinct sayable names: `name-aaaa`, `name-aaab`, …
@@ -268,7 +272,7 @@ mod tests {
             .collect();
         sources.push(source("zeta-top.rs", &["zeta-top.rs"]));
         sources.push(source("a/b/zeta-top.rs", &["zeta-top.rs"]));
-        let selected = terms(&sources, &HashMap::new(), &CancelToken::never()).unwrap();
+        let selected = select(&sources);
         assert_eq!(selected.found, SELECTED_TERMS + 1);
         assert_eq!(selected.terms.len(), SELECTED_TERMS);
         assert_eq!(canonicals(&selected)[0], "zeta-top.rs");
@@ -301,14 +305,11 @@ mod tests {
             source("one", &["beta.rs", "README"]),
             source("three", &["alpha.rs"]),
         ];
-        let expected = terms(&sources, &HashMap::new(), &CancelToken::never()).unwrap();
+        let expected = select(&sources);
         assert_eq!(canonicals(&expected), ["alpha.rs", "beta.rs", "zeta9.rs"]);
         assert_eq!(expected.found, 3);
         sources.reverse();
-        assert_eq!(
-            terms(&sources, &HashMap::new(), &CancelToken::never()).unwrap(),
-            expected
-        );
+        assert_eq!(select(&sources), expected);
     }
 
     #[test]
@@ -316,13 +317,7 @@ mod tests {
         let mut names = generated(SELECTED_TERMS);
         names.push("aria-stt".to_owned());
         names.push("Aria-STT".to_owned());
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let selected = terms(
-            &[source("one", &names)],
-            &HashMap::new(),
-            &CancelToken::never(),
-        )
-        .unwrap();
+        let selected = select(&[source("one", &names)]);
         assert_eq!(selected.found, SELECTED_TERMS);
         assert!(
             !selected
@@ -334,12 +329,7 @@ mod tests {
 
     #[test]
     fn a_selected_non_ascii_name_is_typed() {
-        let selected = terms(
-            &[source("one", &["écho-stt", "Cargo.toml"])],
-            &HashMap::new(),
-            &CancelToken::never(),
-        )
-        .unwrap();
+        let selected = select(&[source("one", &["écho-stt", "Cargo.toml"])]);
         let matcher =
             VocabularyMatcher::compile(&selected.terms, PersonalRules::default()).unwrap();
         assert_eq!(
@@ -351,13 +341,7 @@ mod tests {
     #[test]
     fn a_full_entry_budget_of_names_fits_the_scratch_limit() {
         let names = generated(20_000);
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let selected = terms(
-            &[source("one", &names)],
-            &HashMap::new(),
-            &CancelToken::never(),
-        )
-        .unwrap();
+        let selected = select(&[source("one", &names)]);
         assert_eq!(selected.found, 20_000);
     }
 
@@ -370,7 +354,6 @@ mod tests {
             Err(Error::Cancelled)
         ));
         let names = generated(64);
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let checks = std::sync::atomic::AtomicUsize::new(0);
         let cancel = CancelToken::from_fn(move || {
             checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 100
@@ -392,7 +375,6 @@ mod tests {
             Err(Error::TooLarge)
         ));
         let names = generated(MAX_TERMS);
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         assert!(matches!(
             terms(
                 &[source("one", &names)],

@@ -8,40 +8,71 @@ use aria_platform::delivery::Destination;
 use aria_settings::Directory;
 
 use crate::VocabularyMatcher;
-use crate::finder::{Job, ProjectFinder, Wanted};
+use crate::finder::{Job, LOOKUP_BUDGET, Wanted};
 use crate::project::Project;
-use crate::registry::{Runtime, Since};
+use crate::registry::{PressState, Runtime};
 
 /// One press's project and the names it corrects with. Nothing here waits:
-/// a press reads personal words until its project's names are ready (U1).
+/// a press reads personal words until its project's names are ready.
 pub struct PressVocabulary {
     runtime: Arc<Runtime>,
     /// What `find` asks for, and the time it has, until it asks.
-    request: Option<(ProjectFinder, Wanted, Duration)>,
-    reply: Option<mpsc::Receiver<Option<Project>>>,
-    answer: OnceCell<Option<Project>>,
-    /// The registry as the press started, and its personal words then.
-    since: Since,
-    personal: Arc<VocabularyMatcher>,
+    request: Option<(Wanted, Duration)>,
+    answer: Answer,
+    state: PressState,
     cancel: CancelToken,
+}
+
+/// The finder's answer, once it comes.
+#[derive(Default)]
+struct Answer {
+    reply: Option<mpsc::Receiver<Option<Project>>>,
+    project: OnceCell<Option<Project>>,
+}
+
+impl Answer {
+    /// The project, once the finder answered. A dropped reply means none.
+    fn project(&self) -> Option<&Project> {
+        if let Some(project) = self.project.get() {
+            return project.as_ref();
+        }
+        let project = match self.reply.as_ref()?.try_recv() {
+            Ok(project) => project,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+            Err(mpsc::TryRecvError::Empty) => return None,
+        };
+        self.project.get_or_init(|| project).as_ref()
+    }
 }
 
 impl PressVocabulary {
     /// The project of the app in front, else `fallback`'s, found within
-    /// `budget` of `find` (F2). Capture starts first, so it spends none.
-    pub fn in_front(runtime: Arc<Runtime>, fallback: Option<Directory>, budget: Duration) -> Self {
-        let finder = runtime.finder.clone();
-        Self::asking(
-            runtime,
-            Some((finder, Wanted::InFront { fallback }, budget)),
-        )
+    /// `LOOKUP_BUDGET` of the destination's capture, or of `find` without one.
+    pub fn in_front(runtime: Arc<Runtime>, fallback: Option<Directory>) -> Self {
+        Self::in_front_within(runtime, fallback, LOOKUP_BUDGET)
     }
 
-    /// `folder`'s project, resolved within `budget` from now, beside
-    /// capture (F1, F2).
-    pub fn in_folder(runtime: Arc<Runtime>, folder: Directory, budget: Duration) -> Self {
-        let finder = runtime.finder.clone();
-        let mut press = Self::asking(runtime, Some((finder, Wanted::Folder(folder), budget)));
+    /// As [`Self::in_front`], found within `budget`.
+    pub(crate) fn in_front_within(
+        runtime: Arc<Runtime>,
+        fallback: Option<Directory>,
+        budget: Duration,
+    ) -> Self {
+        Self::asking(runtime, Some((Wanted::InFront { fallback }, budget)))
+    }
+
+    /// `folder`'s project, resolved within `LOOKUP_BUDGET` from now.
+    pub fn in_folder(runtime: Arc<Runtime>, folder: Directory) -> Self {
+        Self::in_folder_within(runtime, folder, LOOKUP_BUDGET)
+    }
+
+    /// As [`Self::in_folder`], resolved within `budget`.
+    pub(crate) fn in_folder_within(
+        runtime: Arc<Runtime>,
+        folder: Directory,
+        budget: Duration,
+    ) -> Self {
+        let mut press = Self::asking(runtime, Some((Wanted::Folder(folder), budget)));
         press.find(None);
         press
     }
@@ -51,15 +82,13 @@ impl PressVocabulary {
         Self::asking(runtime, None)
     }
 
-    fn asking(runtime: Arc<Runtime>, request: Option<(ProjectFinder, Wanted, Duration)>) -> Self {
-        let (since, personal) = runtime.press_start();
+    fn asking(runtime: Arc<Runtime>, request: Option<(Wanted, Duration)>) -> Self {
+        let state = runtime.press_start();
         Self {
             runtime,
             request,
-            reply: None,
-            answer: OnceCell::new(),
-            since,
-            personal,
+            answer: Answer::default(),
+            state,
             cancel: CancelToken::new(),
         }
     }
@@ -67,18 +96,18 @@ impl PressVocabulary {
     /// Asks the finder for the project. Returns at once. A second call asks
     /// nothing more.
     pub fn find(&mut self, destination: Option<Destination>) {
-        let Some((finder, wanted, budget)) = self.request.take() else {
+        let Some((wanted, budget)) = self.request.take() else {
             return;
         };
         // Delivery rechecks focus and reads the caret after it captures the
-        // destination, so the time runs from the capture (F2).
+        // destination, so the time runs from the capture.
         let captured = destination
             .as_ref()
             .map_or_else(Instant::now, Destination::captured_at);
         let deadline = captured + budget;
         let (reply, answer) = mpsc::channel();
-        self.reply = Some(answer);
-        finder.submit(Job {
+        self.answer.reply = Some(answer);
+        self.runtime.finder.submit(Job {
             wanted,
             destination,
             deadline,
@@ -88,31 +117,19 @@ impl PressVocabulary {
     }
 
     pub fn personal(&self) -> Arc<VocabularyMatcher> {
-        Arc::clone(&self.personal)
+        Arc::clone(self.state.personal())
     }
 
-    /// The best names ready now: the project's once the registry has them,
-    /// else personal words. A miss queues the project's scan (U2).
+    /// The project's names ready now, which stay while a part of the project
+    /// is rebuilt. `None` until the project is found and ready. Each call
+    /// queues the project's scan when one is due.
     pub fn names(&mut self) -> Option<Arc<VocabularyMatcher>> {
-        let project = self.answer()?;
-        self.runtime.serve(Some(project), self.since).0
+        let project = self.answer.project()?;
+        self.runtime.serve(project, &mut self.state)
     }
 
     pub fn project(&self) -> Option<PathBuf> {
-        Some(self.answer()?.root().as_path().to_path_buf())
-    }
-
-    /// The finder's answer, once it came. A dropped reply means none.
-    fn answer(&self) -> Option<&Project> {
-        if let Some(answer) = self.answer.get() {
-            return answer.as_ref();
-        }
-        let answer = match self.reply.as_ref()?.try_recv() {
-            Ok(answer) => answer,
-            Err(mpsc::TryRecvError::Disconnected) => None,
-            Err(mpsc::TryRecvError::Empty) => return None,
-        };
-        self.answer.get_or_init(|| answer).as_ref()
+        Some(self.answer.project()?.root().as_path().to_path_buf())
     }
 }
 
@@ -130,8 +147,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::finder::FinderThread;
+    use crate::finder::ProjectFinder;
     use crate::registry::tests::{
-        edit_dictionary, local_runtime, project, recompile_stale, refresh_once, was_woken,
+        edit_dictionary, local_runtime, project, refresh_once, was_woken,
     };
 
     const PLENTY: Duration = Duration::from_secs(5);
@@ -139,16 +158,14 @@ mod tests {
     /// Waits for the finder's answer, which never takes `PLENTY`.
     fn settled(press: &PressVocabulary) -> Option<PathBuf> {
         let started = Instant::now();
-        while press.answer.get().is_none() {
+        while press.answer.project.get().is_none() {
             assert!(started.elapsed() < PLENTY, "the finder never answered");
-            let _ = press.answer();
+            let _ = press.answer.project();
             std::thread::yield_now();
         }
         press.project()
     }
 
-    /// The names a correction would use now: the project's, else personal
-    /// words.
     fn in_use(press: &mut PressVocabulary) -> Arc<VocabularyMatcher> {
         press.names().unwrap_or_else(|| press.personal())
     }
@@ -157,7 +174,6 @@ mod tests {
         folder.as_path().canonicalize().unwrap()
     }
 
-    /// A lookup that waits for `gate`, then finds `folder`.
     fn gated(
         gate: mpsc::Receiver<()>,
         folder: &Directory,
@@ -178,6 +194,15 @@ mod tests {
         move |_, _, _| folder.clone()
     }
 
+    fn press_in_front_of(
+        runtime: &Arc<Runtime>,
+        folder: Option<&Directory>,
+    ) -> (FinderThread, PressVocabulary) {
+        let thread = ProjectFinder::with_lookup(runtime, found(folder.map(Directory::as_path)));
+        let press = PressVocabulary::in_front_within(Arc::clone(runtime), None, PLENTY);
+        (thread, press)
+    }
+
     #[test]
     fn a_slow_lookup_holds_up_no_correction_and_its_names_switch_in_once() {
         let base = tempfile::tempdir().unwrap();
@@ -188,7 +213,7 @@ mod tests {
         let (open, gate) = mpsc::channel();
         let lookup = gated(gate, &aria);
         let _thread = ProjectFinder::with_lookup(&runtime, lookup);
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let mut press = PressVocabulary::in_front_within(Arc::clone(&runtime), None, PLENTY);
 
         let started = Instant::now();
         press.find(None);
@@ -210,17 +235,15 @@ mod tests {
         let aria = project(base.path(), "aria");
         let (runtime, mut worker) = local_runtime(base.path());
         refresh_once(&runtime, &mut worker, &aria).unwrap();
-        let _thread = ProjectFinder::with_lookup(&runtime, found(Some(aria.as_path())));
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let (_thread, mut press) = press_in_front_of(&runtime, Some(&aria));
         let started = in_use(&mut press);
 
         edit_dictionary(base.path(), &mut worker, "db2\n");
-        assert!(recompile_stale(&worker));
         press.find(None);
         settled(&press);
 
         let names = in_use(&mut press);
-        assert!(Arc::ptr_eq(&names, &started));
+        assert!(!Arc::ptr_eq(&names, &started));
         assert_eq!(names.correct("d b two"), None);
     }
 
@@ -230,11 +253,10 @@ mod tests {
         let aria = project(base.path(), "aria");
         let (runtime, mut worker) = local_runtime(base.path());
         refresh_once(&runtime, &mut worker, &aria).unwrap();
-        let _thread = ProjectFinder::with_lookup(&runtime, found(Some(aria.as_path())));
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let (_thread, mut press) = press_in_front_of(&runtime, Some(&aria));
         let started = in_use(&mut press);
 
-        std::fs::write(aria.as_path().join("Kubernetes.md"), "").unwrap();
+        std::fs::write(aria.as_path().join("fresh-name.rs"), "").unwrap();
         refresh_once(&runtime, &mut worker, &aria).unwrap();
         press.find(None);
         settled(&press);
@@ -246,8 +268,16 @@ mod tests {
                 &CancelToken::never(),
             )
             .unwrap();
-        assert!(!Arc::ptr_eq(&runtime.names(project.as_ref()), &started));
-        assert!(Arc::ptr_eq(&in_use(&mut press), &started));
+        let names = in_use(&mut press);
+        assert_eq!(names.correct("fresh dash name dot rs"), None);
+        assert_eq!(
+            runtime
+                .names(project.as_ref())
+                .correct("fresh dash name dot rs")
+                .as_deref(),
+            Some("fresh-name.rs")
+        );
+        assert!(!Arc::ptr_eq(&names, &started));
     }
 
     #[test]
@@ -255,8 +285,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let aria = project(base.path(), "aria");
         let (runtime, mut worker) = local_runtime(base.path());
-        let _thread = ProjectFinder::with_lookup(&runtime, found(Some(aria.as_path())));
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let (_thread, mut press) = press_in_front_of(&runtime, Some(&aria));
         press.find(None);
         settled(&press);
         let personal = in_use(&mut press);
@@ -272,8 +301,7 @@ mod tests {
         let aria = project(base.path(), "aria");
         let (runtime, mut worker) = local_runtime(base.path());
         refresh_once(&runtime, &mut worker, &aria).unwrap();
-        let _thread = ProjectFinder::with_lookup(&runtime, found(Some(aria.as_path())));
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let (_thread, mut press) = press_in_front_of(&runtime, Some(&aria));
         let personal = in_use(&mut press);
 
         refresh_once(&runtime, &mut worker, &aria).unwrap();
@@ -289,8 +317,7 @@ mod tests {
         let aria = project(base.path(), "aria");
         let (runtime, mut worker) = local_runtime(base.path());
         refresh_once(&runtime, &mut worker, &aria).unwrap();
-        let _thread = ProjectFinder::with_lookup(&runtime, found(Some(aria.as_path())));
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let (_thread, mut press) = press_in_front_of(&runtime, Some(&aria));
         let personal = in_use(&mut press);
 
         runtime
@@ -307,8 +334,7 @@ mod tests {
     fn a_dictionary_saved_during_a_press_is_no_switch() {
         let base = tempfile::tempdir().unwrap();
         let (runtime, mut worker) = local_runtime(base.path());
-        let _thread = ProjectFinder::with_lookup(&runtime, found(None));
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let (_thread, mut press) = press_in_front_of(&runtime, None);
         press.find(None);
         let first = in_use(&mut press);
 
@@ -327,7 +353,7 @@ mod tests {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             None
         });
-        let mut press = PressVocabulary::in_front(
+        let mut press = PressVocabulary::in_front_within(
             Arc::clone(&runtime),
             Some(fallback),
             Duration::from_millis(50),
@@ -344,7 +370,7 @@ mod tests {
         let (runtime, _worker) = local_runtime(base.path());
         let _thread = ProjectFinder::with_lookup(&runtime, found(None));
         let mut press =
-            PressVocabulary::in_front(Arc::clone(&runtime), Some(fallback.clone()), PLENTY);
+            PressVocabulary::in_front_within(Arc::clone(&runtime), Some(fallback.clone()), PLENTY);
 
         press.find(None);
 
@@ -358,7 +384,8 @@ mod tests {
         let (runtime, _worker) = local_runtime(base.path());
         let home = base.path().join("home");
         let _thread = ProjectFinder::with_lookup(&runtime, found(Some(&home)));
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), Some(fallback), PLENTY);
+        let mut press =
+            PressVocabulary::in_front_within(Arc::clone(&runtime), Some(fallback), PLENTY);
 
         press.find(None);
 
@@ -394,7 +421,7 @@ mod tests {
         let (runtime, _worker) = local_runtime(base.path());
         let _thread = ProjectFinder::with_lookup(&runtime, found(None));
 
-        let press = PressVocabulary::in_folder(Arc::clone(&runtime), aria.clone(), PLENTY);
+        let press = PressVocabulary::in_folder_within(Arc::clone(&runtime), aria.clone(), PLENTY);
 
         assert_eq!(settled(&press), Some(canonical(&aria)));
     }
@@ -406,7 +433,7 @@ mod tests {
         let (runtime, _worker) = local_runtime(base.path());
         let _thread = ProjectFinder::with_lookup(&runtime, found(Some(aria.as_path())));
         let budget = Duration::from_millis(150);
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), None, budget);
+        let mut press = PressVocabulary::in_front_within(Arc::clone(&runtime), None, budget);
 
         std::thread::sleep(budget + Duration::from_millis(50));
         press.find(None);
@@ -433,8 +460,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let aria = project(base.path(), "aria");
         let (runtime, _worker) = local_runtime(base.path());
-        let _thread = ProjectFinder::with_lookup(&runtime, found(Some(aria.as_path())));
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let (_thread, mut press) = press_in_front_of(&runtime, Some(&aria));
 
         press.find(None);
 
@@ -460,7 +486,7 @@ mod tests {
                 Some(folder.clone())
             })
         };
-        let mut press = PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let mut press = PressVocabulary::in_front_within(Arc::clone(&runtime), None, PLENTY);
         press.find(None);
         entered.recv().unwrap();
 
@@ -469,7 +495,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(100));
 
         open.send(()).unwrap();
-        let mut next = PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let mut next = PressVocabulary::in_front_within(Arc::clone(&runtime), None, PLENTY);
         next.find(None);
         open.send(()).unwrap();
         assert_eq!(settled(&next), Some(canonical(&aria)));
@@ -484,7 +510,7 @@ mod tests {
         let (open, gate) = mpsc::channel();
         let lookup = gated(gate, &aria);
         let _thread = ProjectFinder::with_lookup(&runtime, lookup);
-        let press = || PressVocabulary::in_front(Arc::clone(&runtime), None, PLENTY);
+        let press = || PressVocabulary::in_front_within(Arc::clone(&runtime), None, PLENTY);
         let mut running = press();
         running.find(None);
         while !runtime.finder.is_running() {

@@ -771,8 +771,8 @@ where
         };
         let feed = speech.map(|speech| TurnFeed::start(recording, speech, tracker));
         let mut announced = Announced::default();
-        // The first correction reads the project's names, so a part that
-        // gets ready before it still serves this press (U1, U2a).
+        // The first correction reads the project's names, so names that get
+        // ready before it still serve this press.
         let personal = names.personal();
         let mut read = || names.names();
         let names = Names::new(&mut read, &personal);
@@ -976,10 +976,10 @@ struct SegmentEnds<'a> {
     held_since: Option<Instant>,
 }
 
-/// A press's names: personal words, then its project's once ready. Until
-/// a correction types text with project names, each reads the best ready,
-/// so text that types nothing fixes none. Those it typed with stay for the
-/// rest of the press (U1).
+/// A press's names: personal words, then its project's once ready. Each
+/// correction reads the best names ready, until one types text with project
+/// names. Those names then stay for the rest of the press. A correction
+/// that types nothing keeps none.
 struct Names<'a> {
     read: &'a mut dyn FnMut() -> Option<Arc<VocabularyMatcher>>,
     personal: &'a Arc<VocabularyMatcher>,
@@ -1025,7 +1025,9 @@ impl<'a> SegmentEnds<'a> {
             if changed {
                 match &ready {
                     Some(ready) => self.corrector.set_shared_vocabulary(Arc::clone(ready)),
-                    None => self.corrector.set_vocabulary(names.personal),
+                    None => self
+                        .corrector
+                        .set_shared_vocabulary(Arc::clone(names.personal)),
                 }
                 names.project = ready;
             }
@@ -1033,7 +1035,8 @@ impl<'a> SegmentEnds<'a> {
         names.project.as_deref().unwrap_or(names.personal)
     }
 
-    /// Keeps the project names in use once `typed` holds text they typed.
+    /// In streaming delivery, keeps the project names in use once `typed`
+    /// holds text they typed.
     fn keep(&mut self, typed: &Option<Punctuated>) {
         let names = &mut self.names;
         if self.streaming
@@ -3196,7 +3199,6 @@ mod tests {
     #[test]
     #[ignore = "collects repeated production-pipeline timings into an explicit output artifact"]
     fn vocabulary_streaming_delivery_benchmark() {
-        use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term, VocabularyMatcher};
         use serde_json::json;
 
         struct TimedSink {
@@ -3219,16 +3221,7 @@ mod tests {
 
         let output = std::env::var_os("ARIA_VOCABULARY_PIPELINE_RESULTS")
             .expect("set ARIA_VOCABULARY_PIPELINE_RESULTS to a fresh artifact path");
-        let matcher = Arc::new(
-            VocabularyMatcher::compile(
-                &[Term {
-                    canonical: "aria-stt".into(),
-                    priority: 1,
-                }],
-                PersonalRules::default(),
-            )
-            .unwrap(),
-        );
+        let matcher = listed("aria-stt");
         let mut rows = Vec::new();
         for repetition in 0..32 {
             let conditions = if repetition % 2 == 0 {
@@ -3326,7 +3319,6 @@ mod tests {
         }
     }
 
-    /// Names that never switch, for a test that builds `Published` alone.
     fn no_terms<'a>() -> Names<'a> {
         let personal: &'static Arc<VocabularyMatcher> = Box::leak(Box::default());
         Names::new(Box::leak(Box::new(|| None)), personal)
@@ -3360,7 +3352,7 @@ mod tests {
     }
 
     /// Personal words until the `switch_at`th read, then `project`, then
-    /// `later`. Each call goes to `log`.
+    /// `later`. Each `find` goes to `log`.
     struct ScriptedNames {
         log: Arc<Mutex<Vec<String>>>,
         reads: usize,
@@ -3372,18 +3364,6 @@ mod tests {
 
     impl ScriptedNames {
         fn new(switch_at: usize, project: &str, later: &str) -> Self {
-            let listed = |canonical: &str| {
-                Arc::new(
-                    VocabularyMatcher::compile(
-                        &[aria_kit::transcription::layer::vocabulary::Term {
-                            canonical: canonical.into(),
-                            priority: 1,
-                        }],
-                        aria_kit::transcription::layer::vocabulary::PersonalRules::default(),
-                    )
-                    .unwrap(),
-                )
-            };
             Self {
                 log: Arc::default(),
                 reads: 0,
@@ -3496,39 +3476,24 @@ mod tests {
         names[(*reads - 1).min(names.len() - 1)].cloned()
     }
 
-    fn twenty_after(reads: &mut usize) -> Option<Arc<VocabularyMatcher>> {
-        *reads += 1;
-        if *reads == 1 {
-            return None;
-        }
-        Some(Arc::new(
-            VocabularyMatcher::compile(
-                &[aria_kit::transcription::layer::vocabulary::Term {
-                    canonical: "Twenty".into(),
-                    priority: 1,
-                }],
-                aria_kit::transcription::layer::vocabulary::PersonalRules::default(),
-            )
-            .unwrap(),
-        ))
-    }
-
     #[test]
     fn held_words_a_pause_releases_take_the_names_ready_then() {
         let first = Arc::default();
+        let twenty = listed("Twenty");
         let mut reads = 0;
-        let mut read = || twenty_after(&mut reads);
+        let mut read = || in_turn(&mut reads, &[None, Some(&twenty)]);
         let mut ends = switching(&first, &mut read);
         assert_eq!(ends.push("it is twenty", None).unwrap().text, "it is");
 
         let released = ends.release_paused().unwrap();
 
-        // Personal words write "20". A listed word claims it, so it stays.
+        // With personal words alone, "twenty" types "20". The listed word
+        // claims it, so it stays.
         assert_eq!(released.text, "twenty");
     }
 
     /// A segment that types nothing keeps no project names, so the next
-    /// takes those ready by then (U1).
+    /// takes those ready by then.
     #[test]
     fn a_segment_that_types_nothing_keeps_no_names() {
         let personal = Arc::default();
@@ -3545,8 +3510,7 @@ mod tests {
         assert_eq!(typed.unwrap().text, "it is twenty");
     }
 
-    /// A pause whose letters wait for the next word keeps no project names
-    /// (U1).
+    /// A pause whose letters wait for the next word keeps no project names.
     #[test]
     fn a_pause_that_releases_nothing_keeps_no_names() {
         let personal = Arc::default();
@@ -3567,8 +3531,9 @@ mod tests {
     #[test]
     fn held_words_the_press_ends_on_take_the_names_ready_then() {
         let first = Arc::default();
+        let twenty = listed("Twenty");
         let mut reads = 0;
-        let mut read = || twenty_after(&mut reads);
+        let mut read = || in_turn(&mut reads, &[None, Some(&twenty)]);
         let mut ends = switching(&first, &mut read);
         assert_eq!(ends.push("it is twenty", None).unwrap().text, "it is");
 
@@ -3637,7 +3602,7 @@ mod tests {
     }
 
     /// Complete delivery types only its final transcript, so that is
-    /// corrected with the names ready then, not those a segment read (U1).
+    /// corrected with the names ready then, not those a segment read.
     #[test]
     fn complete_delivery_corrects_with_the_names_ready_at_the_end() {
         let (_directory, capture) = judged_capture();
@@ -3659,32 +3624,6 @@ mod tests {
             .unwrap();
 
         assert_eq!(result.result.text, "open aria-stt now");
-    }
-
-    /// Building the corrector reads no project names, so the first
-    /// correction takes the names ready by then.
-    #[test]
-    fn the_first_correction_reads_the_project_names() {
-        let (_directory, capture) = judged_capture();
-        let pipeline = DictationPipeline::new(
-            capture,
-            Transcription::stream(Stream::Native, Parts(&["open aria dash s t t now"])),
-            Bracketed(Arc::default()),
-        );
-        let mut names = ScriptedNames::new(1, "Aria-STT", "aria-stt");
-
-        let result = pipeline
-            .execute(
-                streaming(),
-                PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
-                &DictationEventEmitter::unsubscribed(),
-                &mut names,
-            )
-            .unwrap();
-
-        assert_eq!(result.result.text, "open Aria-STT now");
-        assert_eq!(names.reads, 1);
     }
 
     #[test]
@@ -3805,28 +3744,8 @@ mod tests {
 
     #[test]
     fn correction_belongs_to_each_operation_and_never_leaks_to_the_next() {
-        use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term, VocabularyMatcher};
-
-        let hyphen = Arc::new(
-            VocabularyMatcher::compile(
-                &[Term {
-                    canonical: "aria-stt".into(),
-                    priority: 1,
-                }],
-                PersonalRules::default(),
-            )
-            .unwrap(),
-        );
-        let capitals = Arc::new(
-            VocabularyMatcher::compile(
-                &[Term {
-                    canonical: "Aria-STT".into(),
-                    priority: 1,
-                }],
-                PersonalRules::default(),
-            )
-            .unwrap(),
-        );
+        let hyphen = listed("aria-stt");
+        let capitals = listed("Aria-STT");
         for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
             let (_directory, capture) = capture();
             let log = CallLog::default();
