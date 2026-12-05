@@ -85,7 +85,7 @@ final class SystemTranscriptTests: XCTestCase {
 
     func testAMergeLeavesNumberedLinesAsTheySet() {
         var transcript = SystemTranscript()
-        transcript.apply(segment("Hello.", line: 0, speakerLabel: "Speaker 3"), at: start)
+        transcript.apply(revision(from: 0, [("Speaker 3", "Hello.")]), at: start)
 
         transcript.apply(event(.speakerMerged, speakerLabel: "Speaker 1", mergedFrom: "Speaker 3"), at: start)
 
