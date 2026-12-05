@@ -174,6 +174,27 @@ pub(super) fn ui_element(value: &cf::Type) -> Option<&ax::UiElement> {
     Some(unsafe { &*std::ptr::from_ref(value).cast::<ax::UiElement>() })
 }
 
+/// The WindowServer number of the AX `window`. Only this private call
+/// ties an AX window to it, as window managers do.
+#[allow(
+    unsafe_code,
+    reason = "no public API gives an AX window's WindowServer number"
+)]
+pub(super) fn window_number(window: &ax::UiElement) -> Option<cidre::cg::WindowId> {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn _AXUIElementGetWindow(
+            element: &ax::UiElement,
+            window: *mut cidre::cg::WindowId,
+        ) -> cidre::os::Status;
+    }
+    let mut number = cidre::cg::WINDOW_ID_NULL;
+    // SAFETY: `window` is a live AXUIElement for the call, and `number` is a
+    // writable `CGWindowID` the call fills only on success.
+    let status = unsafe { _AXUIElementGetWindow(window, &raw mut number) };
+    (status.is_ok() && number != cidre::cg::WINDOW_ID_NULL).then_some(number)
+}
+
 /// Accessibility lists windows front to back.
 #[allow(
     unsafe_code,
@@ -271,6 +292,14 @@ unsafe extern "C-unwind" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_application_is_no_window_and_has_no_number() {
+        let pid = i32::try_from(std::process::id()).expect("a pid");
+        let application = ax::UiElement::with_app_pid(pid);
+
+        assert_eq!(window_number(&application), None);
+    }
 
     #[test]
     fn range_readback_checks_the_external_type() {

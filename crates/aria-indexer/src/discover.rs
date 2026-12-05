@@ -108,9 +108,7 @@ pub fn scan<E: Extractor>(
     }
     scanner.walk(&directory)?;
     check_cancelled(cancel)?;
-    let root_now = open_directory(&root)
-        .map_err(|_| Error::Unstable)?
-        .metadata()?;
+    let root_now = open_directory(&root)?.metadata()?;
     if Identity::from(&root_now) != identity {
         return Err(Error::Unstable);
     }
@@ -191,8 +189,8 @@ impl<E: Extractor> Scanner<'_, E> {
             // The folder may have become a checkout or a mount since it was
             // queued.
             if pending.depth > 0
-                && (!self.is_own_folder(&directory, Path::new("."))
-                    || self.is_forbidden_opened(&directory, &pending.path))
+                && (self.is_forbidden_opened(&directory, &pending.path)
+                    || !self.is_own_folder(&directory, Path::new(".")))
             {
                 continue;
             }
@@ -255,8 +253,9 @@ impl<E: Extractor> Scanner<'_, E> {
             }
             match kind {
                 FileType::Directory => {
-                    if !self.is_own_folder(directory, Path::new(name))
-                        || self.is_forbidden(&path, device(&metadata), metadata.st_ino)
+                    // Forbidden first, so a home's `.git` is never looked up.
+                    if self.is_forbidden(&path, device(&metadata), metadata.st_ino)
+                        || !self.is_own_folder(directory, Path::new(name))
                     {
                         continue;
                     }
@@ -969,6 +968,27 @@ mod tests {
         assert!(result.folders.contains_key("shared"));
         assert!(!result.folders.contains_key("home"));
         assert_eq!(result.coverage.forbidden, 1);
+    }
+
+    #[test]
+    fn a_walk_counts_a_home_that_is_a_repo_as_forbidden() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        write(&root, "own-name.rs", "");
+        write(&root, "home/.git/HEAD", "ref: refs/heads/main\n");
+
+        let result = super::scan(
+            &root,
+            &mut LocalExtractor,
+            &root.join("home"),
+            Deadline::never(),
+            &CancelToken::never(),
+        )
+        .unwrap();
+
+        assert!(names(&result).contains("own-name.rs"));
+        assert_eq!(result.coverage.forbidden, 1);
+        assert_eq!(result.coverage.repos, 0);
     }
 
     /// A walk never lists a volume mounted inside it (S3, P5b). In a

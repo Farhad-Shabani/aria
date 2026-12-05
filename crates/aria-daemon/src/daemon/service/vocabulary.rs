@@ -1,7 +1,7 @@
 //! The vocabulary service: wire translation over the vocabulary runtime.
 
 use crate::ipc::wire;
-use aria_indexer::registry::Runtime;
+use aria_indexer::Runtime;
 use aria_kit::cancel::CancelToken;
 use aria_settings::Directory;
 use std::sync::Arc;

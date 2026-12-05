@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -6,6 +6,8 @@ use std::path::Path;
 use aria_platform::sqlite;
 use aria_primitives::private_fs::PrivateDirectoryError;
 use rustix::fs::{AtFlags, Mode, OFlags};
+
+use crate::dictionary;
 
 // Earlier releases stored project names in these. A user can skip any
 // release, so every start removes whatever is left.
@@ -18,8 +20,8 @@ const FILES: [&str; 6] = [
     "catalog.lock",
 ];
 
-pub fn remove(directory: &Path) -> Result<(), sqlite::Error> {
-    let directory = match open(directory) {
+pub fn remove(home: &Path) -> Result<(), sqlite::Error> {
+    let directory = match open(home) {
         Ok(directory) => directory,
         Err(sqlite::Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             return Ok(());
@@ -44,18 +46,34 @@ pub fn remove(directory: &Path) -> Result<(), sqlite::Error> {
     }
 }
 
-// The trust the dictionary gives this folder: yours, with no link at its own
-// name. A link above it, as macOS has at `/var`, is no reason to leave the
-// files.
-fn open(directory: &Path) -> Result<File, sqlite::Error> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let directory = rustix::fs::open(directory, flags, Mode::empty())
+// Home is taken as given, links and all. Below it, no link may redirect the
+// delete, so each folder opens relative to the one above it.
+fn open(home: &Path) -> Result<File, sqlite::Error> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut folder = rustix::fs::open(home, flags, Mode::empty())
         .map(File::from)
         .map_err(|error| sqlite::Error::Io {
-            action: "open the vocabulary folder",
+            action: "open the home folder",
             source: error.into(),
         })?;
-    let metadata = directory.metadata().map_err(|source| sqlite::Error::Io {
+    let mut metadata = check_owner(&folder)?;
+    for name in Path::new(dictionary::DIRECTORY) {
+        folder = rustix::fs::openat(&folder, name, flags | OFlags::NOFOLLOW, Mode::empty())
+            .map(File::from)
+            .map_err(|error| sqlite::Error::Io {
+                action: "open the vocabulary folder",
+                source: error.into(),
+            })?;
+        metadata = check_owner(&folder)?;
+    }
+    if metadata.mode() & 0o777 != 0o700 {
+        return Err(sqlite::Error::DirectoryNotPrivate);
+    }
+    Ok(folder)
+}
+
+fn check_owner(folder: &File) -> Result<Metadata, sqlite::Error> {
+    let metadata = folder.metadata().map_err(|source| sqlite::Error::Io {
         action: "inspect the vocabulary folder",
         source,
     })?;
@@ -67,19 +85,20 @@ fn open(directory: &Path) -> Result<File, sqlite::Error> {
         }
         .into());
     }
-    Ok(directory)
+    Ok(metadata)
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::PathBuf;
 
     use super::*;
 
-    fn private_folder(base: &Path, name: &str) -> std::path::PathBuf {
-        let folder = base.join(name);
-        fs::create_dir(&folder).unwrap();
+    fn vocabulary_folder(home: &Path) -> PathBuf {
+        let folder = home.join(dictionary::DIRECTORY);
+        fs::create_dir_all(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
         folder
     }
@@ -90,90 +109,84 @@ mod tests {
         }
     }
 
+    fn left(folder: &Path) -> Vec<std::ffi::OsString> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    }
+
     #[test]
     fn every_catalog_file_goes_and_a_second_start_finds_none() {
-        let temporary = tempfile::tempdir().unwrap();
-        let folder = private_folder(temporary.path(), "vocabulary");
+        let home = tempfile::tempdir().unwrap();
+        let folder = vocabulary_folder(home.path());
         plant(&folder);
         fs::write(folder.join("dictionary.txt"), "").unwrap();
 
-        remove(&folder).unwrap();
-        remove(&folder).unwrap();
+        remove(home.path()).unwrap();
+        remove(home.path()).unwrap();
 
-        let left: Vec<_> = fs::read_dir(&folder)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(left, ["dictionary.txt"]);
+        assert_eq!(left(&folder), ["dictionary.txt"]);
     }
 
     #[test]
     fn a_file_that_cannot_go_is_reported_and_the_others_go() {
-        let temporary = tempfile::tempdir().unwrap();
-        let folder = private_folder(temporary.path(), "vocabulary");
+        let home = tempfile::tempdir().unwrap();
+        let folder = vocabulary_folder(home.path());
         plant(&folder);
         fs::remove_file(folder.join("catalog.db-journal")).unwrap();
         fs::create_dir(folder.join("catalog.db-journal")).unwrap();
 
-        assert!(remove(&folder).is_err());
+        assert!(remove(home.path()).is_err());
 
-        let left: Vec<_> = fs::read_dir(&folder)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(left, ["catalog.db-journal"]);
-    }
-
-    #[test]
-    fn a_folder_under_a_symlinked_parent_has_its_catalog_removed() {
-        let temporary = tempfile::tempdir().unwrap();
-        let parent = temporary.path().join("parent");
-        fs::create_dir(&parent).unwrap();
-        let folder = private_folder(&parent, "vocabulary");
-        plant(&folder);
-        let linked = temporary.path().join("linked");
-        symlink(&parent, &linked).unwrap();
-
-        remove(&linked.join("vocabulary")).unwrap();
-
-        for name in FILES {
-            assert!(!folder.join(name).exists(), "{name} was left");
-        }
-    }
-
-    #[test]
-    fn a_folder_others_may_read_has_its_catalog_removed() {
-        let temporary = tempfile::tempdir().unwrap();
-        let folder = private_folder(temporary.path(), "vocabulary");
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-        plant(&folder);
-
-        remove(&folder).unwrap();
-
-        for name in FILES {
-            assert!(!folder.join(name).exists(), "{name} was left");
-        }
+        assert_eq!(left(&folder), ["catalog.db-journal"]);
     }
 
     #[test]
     fn a_missing_folder_is_no_error() {
-        let temporary = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
 
-        remove(&temporary.path().canonicalize().unwrap().join("vocabulary")).unwrap();
+        remove(home.path()).unwrap();
+        fs::create_dir(home.path().join(".aria")).unwrap();
+        remove(home.path()).unwrap();
     }
 
     #[test]
-    fn a_symlinked_folder_has_nothing_removed_through_it() {
-        let temporary = tempfile::tempdir().unwrap();
-        let target = private_folder(temporary.path(), "elsewhere");
+    fn a_symlinked_aria_folder_has_nothing_removed_through_it() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = vocabulary_folder(elsewhere.path());
         plant(&target);
-        let link = target.with_file_name("vocabulary");
-        symlink(&target, &link).unwrap();
+        symlink(elsewhere.path().join(".aria"), home.path().join(".aria")).unwrap();
 
-        assert!(remove(&link).is_err());
+        assert!(remove(home.path()).is_err());
 
-        for name in FILES {
-            assert!(target.join(name).exists(), "{name} was removed");
-        }
+        assert_eq!(left(&target).len(), FILES.len());
+    }
+
+    #[test]
+    fn a_symlinked_vocabulary_folder_has_nothing_removed_through_it() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = vocabulary_folder(elsewhere.path());
+        plant(&target);
+        fs::create_dir(home.path().join(".aria")).unwrap();
+        symlink(&target, home.path().join(dictionary::DIRECTORY)).unwrap();
+
+        assert!(remove(home.path()).is_err());
+
+        assert_eq!(left(&target).len(), FILES.len());
+    }
+
+    #[test]
+    fn a_folder_others_may_read_has_nothing_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = vocabulary_folder(home.path());
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        plant(&folder);
+
+        assert!(remove(home.path()).is_err());
+
+        assert_eq!(left(&folder).len(), FILES.len());
     }
 }

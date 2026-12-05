@@ -1047,7 +1047,7 @@ fn dictate(speaker: &SpeakerConfig, wav: &Path, parakeet: &Arc<Parakeet>, press:
             Duration::from_secs(120),
         ),
         &events,
-        None,
+        &mut crate::dictation::FixedNames(std::sync::Arc::default()),
     ) {
         Ok(_) | Err(DictationError::NoSpeech) => {}
         Err(error) => panic!("{} {}: {error}", wav.display(), press.name),

@@ -289,7 +289,7 @@ impl History {
                 .flatten(),
             project: settings
                 .project
-                .as_ref()
+                .folder()
                 .map(|path| Path::new(path.as_str()).to_path_buf()),
             text: String::new(),
             complete: false,

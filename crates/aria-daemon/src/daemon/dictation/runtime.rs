@@ -11,7 +11,7 @@ use super::follower::EngineFollower;
 use crate::daemon::DaemonLifetime;
 use crate::daemon::config::{WakeConfig, auto_device};
 use crate::daemon::inference::pairing_id;
-use aria_indexer::registry::Runtime as VocabularyRuntime;
+use aria_indexer::Runtime as VocabularyRuntime;
 use aria_kit::audio::{PushedFeed, RecordingReader, WakeWordMonitor};
 use aria_kit::cancel::{CancelToken, Deadline};
 use aria_platform::delivery::DeliveryFactory;
@@ -26,7 +26,8 @@ use aria_voice::config::{DictationConfig, SpeakerConfig, SttBackend};
 use aria_voice::dictation::{
     ActiveDictation, DictationCoordinator, DictationError, DictationEvent, DictationEventEmitter,
     DictationOutcome, DictationRequest, DictationSettings, DictationStage, EscapeRule, Executed,
-    RecordingDevice, RecordingId, StopMode, Transcribed, subscribers::DictationSubscribers,
+    ProjectLookup, RecordingDevice, RecordingId, StopMode, Transcribed,
+    subscribers::DictationSubscribers,
 };
 use aria_voice::history::{HistoryEntry, HistoryError, HistorySource, RetryOptions};
 use aria_voice::microphone::Gate;
@@ -643,7 +644,8 @@ fn retry_settings(
             aria_settings::Directory::new(path.clone())
                 .map_err(|_| HistoryError::ProjectUnavailable)
         })
-        .transpose()?;
+        .transpose()?
+        .map_or(ProjectLookup::Off, ProjectLookup::Folder);
     Ok(settings)
 }
 
@@ -1423,11 +1425,7 @@ mod history_tests {
                 )),
                 crate::daemon::vocabulary::personal_sources_in(&home.join("vocabulary")),
                 Arc::clone(&fixture.runtime.settings),
-                aria_indexer::project::ProjectResolver::new(home.to_path_buf()),
-                aria_indexer::discover::LocalCollector::new(
-                    aria_indexer::extract::LocalExtractor,
-                    home.to_path_buf(),
-                ),
+                home.to_path_buf(),
             );
             let built = build_dictation(
                 DictationSetup {
@@ -1579,7 +1577,7 @@ mod history_tests {
         )
         .unwrap();
         assert!(
-            resolved.project.is_none(),
+            resolved.project == ProjectLookup::Off,
             "explicit original no-project stays disabled"
         );
         assert!(resolved.own_voice_only, "current stronger restriction wins");

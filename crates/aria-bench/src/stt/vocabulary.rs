@@ -378,8 +378,14 @@ pub fn evaluate(suite: &Suite, output: &Path) -> Result<()> {
                 priority: 0,
             })
             .collect();
-        let project = VocabularyMatcher::compile(&terms, rules)?
-            .with_path_names(&case.project_folders, usize::MAX)?;
+        let folders: Vec<&str> = case.project_folders.iter().map(String::as_str).collect();
+        let project = VocabularyMatcher::compile_paths_within(
+            &terms,
+            &folders,
+            rules,
+            usize::MAX,
+            &CancelToken::never(),
+        )?;
         for streaming in [false, true] {
             if !streaming && case.whole_input.is_none() {
                 continue;

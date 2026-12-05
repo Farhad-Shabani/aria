@@ -12,7 +12,7 @@ use aria_kit::cancel::{CancelToken, Deadline};
 use aria_platform::volume::is_volume_root;
 use rustix::fs::{AtFlags, CWD, FileType};
 
-pub(crate) const MAX_MEMBERS: usize = 8;
+pub(crate) const MAX_MEMBERS: usize = 40;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -68,11 +68,20 @@ impl ProjectRoot {
     }
 
     /// Whether the folder this root named is no longer at its path: removed,
-    /// or replaced by another folder. An error means it can't tell.
+    /// replaced by another folder, or cut off by a file on its path. An error
+    /// means it can't tell.
     pub(crate) fn is_gone(&self) -> io::Result<bool> {
         match Identity::of(&self.path) {
             Ok(identity) => Ok(identity != self.identity),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            // A file where a folder on its path was means it's gone too.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(true)
+            }
             Err(error) => Err(error),
         }
     }
@@ -132,6 +141,7 @@ impl Hash for Project {
 
 /// Turns a found folder into its project. It refuses the home folder, `/`
 /// and volume roots, which hold too much to scan as one project.
+#[derive(Clone)]
 pub struct ProjectResolver {
     home: PathBuf,
 }
@@ -141,8 +151,8 @@ impl ProjectResolver {
         Self { home }
     }
 
-    /// The nearest repo at or above `found`, short of a forbidden one, else a
-    /// group at `found`. `Ok(None)` when `found` is forbidden.
+    /// The nearest repo at or above `found`, else a group at `found`.
+    /// `Ok(None)` when either is forbidden.
     pub fn resolve(
         &self,
         found: &Path,
@@ -180,7 +190,7 @@ impl ProjectResolver {
                     .holds(folder, identity)
                     .map_err(Error::Unreadable)?
                 {
-                    break;
+                    return Ok(None);
                 }
                 let root = ProjectRoot {
                     path: folder.to_path_buf(),
@@ -377,10 +387,10 @@ mod tests {
     }
 
     #[test]
-    fn a_group_takes_its_first_eight_child_repos_in_name_order() {
+    fn a_group_takes_its_first_forty_child_repos_in_name_order() {
         let temp = tempfile::tempdir().unwrap();
         let group = temp.path().join("workspace");
-        for index in (0..12).rev() {
+        for index in (0..45).rev() {
             repo(&group.join(format!("repo-{index:02}")));
         }
         repo(&group.join("plain/deeper-repo"));
@@ -389,24 +399,20 @@ mod tests {
         let project = resolve(&home_folder(temp.path()), &group).unwrap();
 
         assert_eq!(project.root().as_path(), canonical(&group));
-        let expected: Vec<PathBuf> = (0..8)
+        let expected: Vec<PathBuf> = (0..40)
             .map(|index| canonical(&group).join(format!("repo-{index:02}")))
             .collect();
         assert_eq!(paths(project.members()), expected);
     }
 
     #[test]
-    fn a_folder_under_a_home_that_is_a_repo_is_a_group() {
+    fn a_home_that_is_a_repo_is_refused() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
         repo(&home);
-        let notes = home.join("Documents/notes");
-        fs::create_dir_all(&notes).unwrap();
+        fs::create_dir_all(home.join("Documents/notes")).unwrap();
 
-        let project = resolve(&home, &notes).unwrap();
-
-        assert_eq!(project.root().as_path(), canonical(&notes));
-        assert!(project.members().is_empty());
+        assert_eq!(resolve(&home, &home.join("Documents/notes")), None);
     }
 
     #[test]

@@ -1,5 +1,8 @@
 //! Correcting a dictation's segments as they stream in.
 
+use std::ops::Deref;
+use std::sync::Arc;
+
 use super::super::sentences::{Punctuated, SentenceEnds};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
 use super::correction::Preceding;
@@ -23,7 +26,7 @@ use super::{Corrected, VocabularyMatcher, Writing};
 /// assert_eq!(end.text, "open user_id.");
 /// ```
 pub struct SegmentCorrector<'a> {
-    vocabulary: &'a VocabularyMatcher,
+    vocabulary: Vocabulary<'a>,
     writing: Writing,
     closing_mark: ClosingMark,
     words: DeferredWords,
@@ -48,7 +51,7 @@ impl<'a> SegmentCorrector<'a> {
 
     fn new_with(vocabulary: &'a VocabularyMatcher, closing_mark: ClosingMark) -> Self {
         Self {
-            vocabulary,
+            vocabulary: Vocabulary::Borrowed(vocabulary),
             writing: Writing::default(),
             closing_mark,
             words: DeferredWords::default(),
@@ -61,6 +64,18 @@ impl<'a> SegmentCorrector<'a> {
     pub fn with_writing(mut self, writing: Writing) -> Self {
         self.writing = writing;
         self
+    }
+
+    /// Corrects every segment from the next one on with `vocabulary`. Held
+    /// words wait as heard, so they are corrected with it too.
+    pub fn set_vocabulary(&mut self, vocabulary: &'a VocabularyMatcher) {
+        self.vocabulary = Vocabulary::Borrowed(vocabulary);
+    }
+
+    /// As [`Self::set_vocabulary`], for a matcher the corrector keeps alive
+    /// itself, so a caller can switch more than once as better ones arrive.
+    pub fn set_shared_vocabulary(&mut self, vocabulary: Arc<VocabularyMatcher>) {
+        self.vocabulary = Vocabulary::Shared(vocabulary);
     }
 
     /// The text to type for `segment`: the words held before it, then its
@@ -89,7 +104,7 @@ impl<'a> SegmentCorrector<'a> {
             segment,
             sentence_ended_before,
             |ended_before| preceding(text, sentences, ended_before, after_symbol),
-            self.vocabulary,
+            &self.vocabulary,
             self.writing,
         );
         let typed = self.correct(unheld);
@@ -104,7 +119,7 @@ impl<'a> SegmentCorrector<'a> {
     /// Those wait for the next word.
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused(&mut self) -> Option<Punctuated> {
-        let held = self.words.release_paused(self.vocabulary)?;
+        let held = self.words.release_paused(&self.vocabulary)?;
         self.correct(held)
     }
 
@@ -255,6 +270,22 @@ fn preceding<'a>(
     }
 }
 
+enum Vocabulary<'a> {
+    Borrowed(&'a VocabularyMatcher),
+    Shared(Arc<VocabularyMatcher>),
+}
+
+impl Deref for Vocabulary<'_> {
+    type Target = VocabularyMatcher;
+
+    fn deref(&self) -> &VocabularyMatcher {
+        match self {
+            Self::Borrowed(vocabulary) => vocabulary,
+            Self::Shared(vocabulary) => vocabulary,
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use rstest::rstest;
@@ -320,6 +351,20 @@ pub(super) mod tests {
         assert_eq!(twenty.text, "20");
         assert!(!corrector.is_holding());
         assert_eq!(corrector.finish().text, "it is 20");
+    }
+
+    #[test]
+    fn new_names_keep_the_held_words_and_correct_the_rest() {
+        let personal = VocabularyMatcher::default();
+        let project = names();
+        let mut corrector = SegmentCorrector::new(&personal);
+        assert_eq!(typed(&mut corrector, "it is twenty", None), "it is");
+        assert!(corrector.is_holding());
+
+        corrector.set_vocabulary(&project);
+        let _ = corrector.push("open aria dash kit", None);
+
+        assert_eq!(corrector.finish().text, "it is 20 open aria-kit");
     }
 
     #[test]

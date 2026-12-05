@@ -6,9 +6,12 @@ mod desktop;
 mod portal;
 mod x11;
 
-use std::path::Path;
+use std::convert::Infallible;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use aria_primitives::cancel::CancelToken;
 
 use self::desktop::{AfterFailure, Budget, Desktop, JobError, KeyboardState, Refusal};
 use super::{
@@ -82,6 +85,19 @@ pub enum LinuxDeliveryTarget {
 pub struct LinuxTextDelivery {
     desktop: Arc<Desktop>,
     timeout: Duration,
+}
+
+#[derive(Clone)]
+pub struct Destination(Infallible);
+
+impl Destination {
+    pub fn captured_at(&self) -> Instant {
+        match self.0 {}
+    }
+
+    pub fn working_folder(&self, _deadline: Instant, _cancel: &CancelToken) -> Option<PathBuf> {
+        match self.0 {}
+    }
 }
 
 impl LinuxTextDelivery {

@@ -35,7 +35,7 @@ pub(super) struct SystemTranscriptionState {
     cache: Arc<aria_settings::SettingsCache>,
     settings: Arc<aria_settings::SettingsStore>,
     events: SystemTranscriptionEventEmitter,
-    vocabulary: Arc<aria_indexer::registry::Runtime>,
+    vocabulary: Arc<aria_indexer::Runtime>,
     history: Arc<HistoryStore>,
     active: Mutex<Slot>,
     /// Taken before `active` and held while the unsaved folder removes files,
@@ -74,7 +74,7 @@ impl SystemTranscriptionState {
         cache: Arc<aria_settings::SettingsCache>,
         settings: Arc<aria_settings::SettingsStore>,
         events: SystemTranscriptionEventEmitter,
-        vocabulary: Arc<aria_indexer::registry::Runtime>,
+        vocabulary: Arc<aria_indexer::Runtime>,
         history: Arc<HistoryStore>,
     ) -> Self {
         // No session runs yet, so any staging file is a crash's.

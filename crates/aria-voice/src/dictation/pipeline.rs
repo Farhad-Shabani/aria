@@ -1,4 +1,5 @@
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,7 @@ use aria_kit::speaker::{Admission, Gate, Released, Speaker, Timeline, TurnFeed};
 use aria_kit::transcription::Heard;
 use aria_kit::transcription::layer::Layer;
 use aria_kit::transcription::{
-    Attachment, Punctuated, SegmentCorrector, Spacing, Writing, check_cancelled,
+    Attachment, Punctuated, SegmentCorrector, Spacing, StreamEnd, Writing, check_cancelled,
 };
 use aria_kit::voice_activity::{SileroVad, SpeechDetector, VoiceActivityDetector};
 
@@ -26,7 +27,7 @@ use aria_kit::audio::{
     canonical_duration,
 };
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
-use aria_platform::delivery::{Caret, Placement};
+use aria_platform::delivery::{Caret, Destination, Placement};
 use aria_primitives::error_chain;
 use aria_segmentation::pyannote::Pyannote;
 use aria_settings::StreamingSupport;
@@ -36,10 +37,10 @@ use super::rewrites::{CorrectedTranscript, CorrectionSettings};
 use super::{
     CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
     DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, GhostSnapshot,
-    HeardSpeaker, PressAudio, RecordingOrigin, ReturnOffer, StopMode, Transcribed, TranscriptSink,
-    Utterance,
+    HeardSpeaker, PressAudio, PressNames, RecordingOrigin, ReturnOffer, StopMode, Transcribed,
+    TranscriptSink, Utterance,
 };
-use super::{CapturedMicrophone, Cleanup, Rewrites, meter, rewrites};
+use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
 
 /// Records a press, hears it, and publishes each segment to its sinks.
 /// Where the text goes — history, the cursor — is the sinks' business.
@@ -533,13 +534,13 @@ where
     S: TranscriptSink,
     S::Error: Into<DictationError>,
 {
-    pub fn execute(
+    pub fn execute<N: PressNames>(
         &self,
         settings: DictationSettings,
         audio: PressAudio,
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
-        vocabulary: Option<&VocabularyMatcher>,
+        names: &mut N,
     ) -> Result<Executed, DictationError> {
         let captions = settings.route.delivers();
         let remote = control.origin() != RecordingOrigin::Local;
@@ -547,7 +548,7 @@ where
             events.emit(CaptionSnapshot::empty(control.recording_id(), false));
         }
         let mut sinks = self.sinks();
-        let result = self.execute_stages(settings, audio, control, events, &mut *sinks, vocabulary);
+        let result = self.execute_stages(settings, audio, control, events, &mut *sinks, names);
         // Before the sinks finish, which lets go of where the text went.
         let delivered = sinks.delivered();
         sinks.dictation_finished(result.as_ref().map(|_| ()));
@@ -579,14 +580,14 @@ where
     /// while streaming transcription takes chunks as they arrive. Both stages
     /// are therefore logged once transcription returns,
     /// which is the first moment the recording's end is known here.
-    fn execute_stages(
+    fn execute_stages<N: PressNames>(
         &self,
         mut settings: DictationSettings,
         audio: PressAudio,
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
         sinks: &mut S,
-        vocabulary: Option<&VocabularyMatcher>,
+        names: &mut N,
     ) -> Result<DictationResult, DictationError> {
         check_execution(control)?;
 
@@ -618,6 +619,7 @@ where
                 .dictation_started(&settings, control)
                 .map_err(|error| stop_recording(control, map_sink_error(error, control)))
                 .map_err(|error| log_delivery_error(stage_started.elapsed(), error))?;
+            names.find(sinks.destination());
             tracing::info!(
                 stage = "transcription",
                 audio_ms = recording.duration().as_millis(),
@@ -637,7 +639,7 @@ where
                     control,
                     events,
                     sinks,
-                    vocabulary,
+                    &mut *names,
                 )
                 .map_err(|error| stop_recording(control, error));
             drop(meter);
@@ -678,6 +680,7 @@ where
         if result.is_err() {
             control.request_recording_stop();
         }
+        sinks.project(names.project().as_deref());
         sinks.recording_finished(&mut whole, result.as_ref().map(|_| ()));
         if let Ok(transcript) = &result {
             // The stop cue plays on this stage, so the sound must be back first.
@@ -731,14 +734,14 @@ where
     /// Hears the dictation to its end, publishing each segment as it
     /// finalizes. The completion comes back still pending in complete
     /// delivery, where the caller publishes it as the delivery stage.
-    fn hear(
+    fn hear<N: PressNames>(
         &self,
         settings: &DictationSettings,
         recording: &mut RecordingReader,
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
         sinks: &mut S,
-        vocabulary: Option<&VocabularyMatcher>,
+        names: &mut N,
     ) -> Result<Dictated, DictationError> {
         let started_at = Instant::now();
         let started = |error| log_transcription_error(error, control, started_at);
@@ -768,13 +771,12 @@ where
         };
         let feed = speech.map(|speech| TurnFeed::start(recording, speech, tracker));
         let mut announced = Announced::default();
-        let mut published = Published::new(
-            settings,
-            rewrites::spoken(vocabulary),
-            control,
-            events,
-            started_at,
-        );
+        // The first correction reads the project's names, so a part that
+        // gets ready before it still serves this press (U1, U2a).
+        let personal = names.personal();
+        let mut read = || names.names();
+        let names = Names::new(&mut read, &personal);
+        let mut published = Published::new(settings, names, control, events, started_at);
         if admission == Admission::OwnerOnly && !streaming {
             let Some(feed) = feed else {
                 return Err(DictationError::Speaker(TrackingError::Unavailable));
@@ -786,7 +788,6 @@ where
                 operation,
                 published,
                 sinks,
-                vocabulary,
                 &cancel,
                 |timeline| announced.update(timeline, events),
             );
@@ -865,7 +866,11 @@ where
         let finished = match settings.delivery_mode {
             DeliveryMode::Complete => self
                 .rewrites
-                .finish(ended.transcript, settings.correction(vocabulary), &cancel)
+                .finish(
+                    ended.transcript,
+                    settings.correction(Some(published.ends.vocabulary())),
+                    &cancel,
+                )
                 .map_err(started)?,
             DeliveryMode::Streaming => CorrectedTranscript {
                 transcript: ended.transcript,
@@ -887,7 +892,6 @@ where
         operation: Operation<'_, T>,
         mut published: Published<'_>,
         sinks: &mut S,
-        vocabulary: Option<&VocabularyMatcher>,
         cancel: &CancelToken,
         heard: impl FnMut(&Timeline),
     ) -> Result<Dictated, DictationError> {
@@ -913,7 +917,11 @@ where
             })?;
         let finished = self
             .rewrites
-            .finish(decoded.transcript, settings.correction(vocabulary), cancel)
+            .finish(
+                decoded.transcript,
+                settings.correction(Some(published.ends.vocabulary())),
+                cancel,
+            )
             .map_err(started)?;
         if let Some(engine) = decoded.served_by {
             sinks.served_by(engine);
@@ -960,20 +968,86 @@ where
 /// them.
 struct SegmentEnds<'a> {
     corrector: SegmentCorrector<'a>,
+    names: Names<'a>,
+    /// Whether segments type as they come. In complete delivery, only the
+    /// final transcript types.
+    streaming: bool,
     /// When a segment last left words held, so a pause is noticed.
     held_since: Option<Instant>,
 }
 
+/// A press's names: personal words, then its project's once ready. Until
+/// a correction types text with project names, each reads the best ready,
+/// so text that types nothing fixes none. Those it typed with stay for the
+/// rest of the press (U1).
+struct Names<'a> {
+    read: &'a mut dyn FnMut() -> Option<Arc<VocabularyMatcher>>,
+    personal: &'a Arc<VocabularyMatcher>,
+    /// The project's names in use, `None` while personal words are.
+    project: Option<Arc<VocabularyMatcher>>,
+    kept: bool,
+}
+
+impl<'a> Names<'a> {
+    fn new(
+        read: &'a mut dyn FnMut() -> Option<Arc<VocabularyMatcher>>,
+        personal: &'a Arc<VocabularyMatcher>,
+    ) -> Self {
+        Self {
+            read,
+            personal,
+            project: None,
+            kept: false,
+        }
+    }
+}
+
 impl<'a> SegmentEnds<'a> {
-    fn new(corrector: SegmentCorrector<'a>) -> Self {
+    fn new(corrector: SegmentCorrector<'a>, names: Names<'a>, streaming: bool) -> Self {
         Self {
             corrector,
+            names,
+            streaming,
             held_since: None,
         }
     }
 
+    /// The names to correct with now: the best ready, until text typed
+    /// with project names keeps them.
+    fn vocabulary(&mut self) -> &VocabularyMatcher {
+        let names = &mut self.names;
+        if !names.kept {
+            let ready = (names.read)();
+            let changed = match (&ready, &names.project) {
+                (Some(ready), Some(project)) => !Arc::ptr_eq(ready, project),
+                (ready, project) => ready.is_some() != project.is_some(),
+            };
+            if changed {
+                match &ready {
+                    Some(ready) => self.corrector.set_shared_vocabulary(Arc::clone(ready)),
+                    None => self.corrector.set_vocabulary(names.personal),
+                }
+                names.project = ready;
+            }
+        }
+        names.project.as_deref().unwrap_or(names.personal)
+    }
+
+    /// Keeps the project names in use once `typed` holds text they typed.
+    fn keep(&mut self, typed: &Option<Punctuated>) {
+        let names = &mut self.names;
+        if self.streaming
+            && typed.as_ref().is_some_and(|typed| !typed.text.is_empty())
+            && names.project.is_some()
+        {
+            names.kept = true;
+        }
+    }
+
     fn push(&mut self, text: &str, sentence_ended_before: Option<bool>) -> Option<Punctuated> {
+        self.vocabulary();
         let typed = self.corrector.push(text, sentence_ended_before);
+        self.keep(&typed);
         self.held_since = self.corrector.is_holding().then(Instant::now);
         typed
     }
@@ -981,13 +1055,29 @@ impl<'a> SegmentEnds<'a> {
     /// Releases deferred words after a pause. "cd forward slash" keeps
     /// waiting for its next word, and its wait starts over.
     fn release_paused(&mut self) -> Option<Punctuated> {
+        if self.corrector.is_holding() {
+            self.vocabulary();
+        }
         let released = self.corrector.release_paused();
+        self.keep(&released);
         self.held_since = self.corrector.is_holding().then(Instant::now);
         released
     }
 
     fn is_holding(&self) -> bool {
         self.corrector.is_holding()
+    }
+
+    /// Everything typed so far, without what is still held.
+    fn text(&self) -> &str {
+        self.corrector.text()
+    }
+
+    /// What the last segment still owes, corrected with the best names
+    /// ready now.
+    fn finish(mut self) -> StreamEnd {
+        self.vocabulary();
+        self.corrector.finish()
     }
 
     /// Whether the held words have waited [`HELD_WAIT`] by `now`.
@@ -1033,7 +1123,7 @@ struct Delivery<'a> {
 impl<'a> Published<'a> {
     fn new(
         settings: &DictationSettings,
-        vocabulary: &'a VocabularyMatcher,
+        names: Names<'a>,
         control: &'a ExecutionControl,
         events: &'a DictationEventEmitter,
         started_at: Instant,
@@ -1042,13 +1132,13 @@ impl<'a> Published<'a> {
         // Complete delivery types the decoder's whole transcript, which
         // keeps every mark.
         let corrector = if streaming {
-            SegmentCorrector::new(vocabulary)
+            SegmentCorrector::new(names.personal)
         } else {
-            SegmentCorrector::keeping_marks(vocabulary)
+            SegmentCorrector::keeping_marks(names.personal)
         }
         .with_writing(settings.writing());
         Self {
-            ends: SegmentEnds::new(corrector),
+            ends: SegmentEnds::new(corrector, names, streaming),
             delivery: Delivery {
                 streaming,
                 ghost: None,
@@ -1203,9 +1293,9 @@ impl Delivery<'_> {
         S::Error: Into<DictationError>,
     {
         if self.control.is_cancelled() {
-            return Ok(ends.corrector.text().to_owned());
+            return Ok(ends.text().to_owned());
         }
-        let end = ends.corrector.finish();
+        let end = ends.finish();
         let held = self.publish_held(end.words, sinks);
         self.close_last_sentence(end.mark, sinks);
         held.map(|()| end.text)
@@ -1688,6 +1778,15 @@ where
         self.0.placement().or_else(|| self.1.placement())
     }
 
+    fn destination(&self) -> Option<Destination> {
+        self.0.destination().or_else(|| self.1.destination())
+    }
+
+    fn project(&mut self, project: Option<&Path>) {
+        self.0.project(project);
+        self.1.project(project);
+    }
+
     fn dictation_finished(&mut self, result: Result<(), &DictationError>) {
         self.0.dictation_finished(result);
         self.1.dictation_finished(result);
@@ -1829,6 +1928,7 @@ fn map_sink_error(error: impl Into<DictationError>, control: &ExecutionControl) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dictation::FixedNames;
     use crate::dictation::testing::FinalLayer;
     use crate::dictation::testing::{
         CallLog, FieldWithText, Hypotheses, Loud, Operations, PLACED, PlacedDelivery,
@@ -2158,7 +2258,7 @@ mod tests {
                 PressAudio::Captured,
                 &ExecutionControl::for_test(StopMode::Manual),
                 events,
-                None,
+                &mut FixedNames(Arc::default()),
             )
             .map(|executed| executed.result)
         }
@@ -2807,7 +2907,7 @@ mod tests {
                 PressAudio::Captured,
                 &ExecutionControl::for_test(StopMode::Manual),
                 &DictationEventEmitter::unsubscribed(),
-                None,
+                &mut FixedNames(Arc::default()),
             )
             .expect("the press completes");
         assert!(
@@ -2861,7 +2961,7 @@ mod tests {
                 PressAudio::Pushed(feed),
                 &ExecutionControl::for_test_remote(RecordingDevice::Watch),
                 &DictationEventEmitter::unsubscribed(),
-                None,
+                &mut FixedNames(Arc::default()),
             )
             .expect("the pushed press completes")
             .result
@@ -2895,7 +2995,7 @@ mod tests {
                 PressAudio::Pushed(audio),
                 &ExecutionControl::for_test_remote(RecordingDevice::Watch),
                 &events,
-                None,
+                &mut FixedNames(Arc::default()),
             )
             .expect("the pushed press completes");
 
@@ -3067,14 +3167,16 @@ mod tests {
                 Transcription::stream(stream, Answering("run d b two")),
                 (log.history(), log.cursor()),
             );
-            let matcher = aria_kit::transcription::layer::vocabulary::VocabularyMatcher::compile(
-                &[],
-                aria_kit::transcription::layer::vocabulary::PersonalRules::new(
-                    vec!["db2".to_owned()],
-                    Vec::new(),
-                ),
-            )
-            .unwrap();
+            let matcher = Arc::new(
+                aria_kit::transcription::layer::vocabulary::VocabularyMatcher::compile(
+                    &[],
+                    aria_kit::transcription::layer::vocabulary::PersonalRules::new(
+                        vec!["db2".to_owned()],
+                        Vec::new(),
+                    ),
+                )
+                .unwrap(),
+            );
             let control = ExecutionControl::for_test(StopMode::Manual);
             let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
 
@@ -3083,7 +3185,7 @@ mod tests {
                 PressAudio::Captured,
                 &control,
                 &DictationEventEmitter::unsubscribed(),
-                Some(&matcher),
+                &mut FixedNames(Arc::clone(&matcher)),
             );
 
             assert_eq!(result.unwrap().result.text, expected_text);
@@ -3117,14 +3219,16 @@ mod tests {
 
         let output = std::env::var_os("ARIA_VOCABULARY_PIPELINE_RESULTS")
             .expect("set ARIA_VOCABULARY_PIPELINE_RESULTS to a fresh artifact path");
-        let matcher = VocabularyMatcher::compile(
-            &[Term {
-                canonical: "aria-stt".into(),
-                priority: 1,
-            }],
-            PersonalRules::default(),
-        )
-        .unwrap();
+        let matcher = Arc::new(
+            VocabularyMatcher::compile(
+                &[Term {
+                    canonical: "aria-stt".into(),
+                    priority: 1,
+                }],
+                PersonalRules::default(),
+            )
+            .unwrap(),
+        );
         let mut rows = Vec::new();
         for repetition in 0..32 {
             let conditions = if repetition % 2 == 0 {
@@ -3162,7 +3266,7 @@ mod tests {
                             PressAudio::Captured,
                             &ExecutionControl::for_test(StopMode::Manual),
                             &DictationEventEmitter::unsubscribed(),
-                            vocabulary,
+                            &mut FixedNames(vocabulary.cloned().unwrap_or_default()),
                         )
                         .unwrap();
                     let total_us = started.elapsed().as_micros() as u64;
@@ -3222,8 +3326,10 @@ mod tests {
         }
     }
 
-    fn no_terms() -> &'static VocabularyMatcher {
-        rewrites::spoken(None)
+    /// Names that never switch, for a test that builds `Published` alone.
+    fn no_terms<'a>() -> Names<'a> {
+        let personal: &'static Arc<VocabularyMatcher> = Box::leak(Box::default());
+        Names::new(Box::leak(Box::new(|| None)), personal)
     }
 
     fn streamed_parts(
@@ -3243,7 +3349,7 @@ mod tests {
                 PressAudio::Captured,
                 &ExecutionControl::for_test(StopMode::Manual),
                 &DictationEventEmitter::unsubscribed(),
-                None,
+                &mut FixedNames(Arc::default()),
             )
             .unwrap();
         (result.result.text, log.entries())
@@ -3251,6 +3357,334 @@ mod tests {
 
     fn streaming() -> DictationSettings {
         settings(DeliveryMode::Streaming, OutputMode::Insert)
+    }
+
+    /// Personal words until the `switch_at`th read, then `project`, then
+    /// `later`. Each call goes to `log`.
+    struct ScriptedNames {
+        log: Arc<Mutex<Vec<String>>>,
+        reads: usize,
+        switch_at: usize,
+        personal: Arc<VocabularyMatcher>,
+        project: Arc<VocabularyMatcher>,
+        later: Arc<VocabularyMatcher>,
+    }
+
+    impl ScriptedNames {
+        fn new(switch_at: usize, project: &str, later: &str) -> Self {
+            let listed = |canonical: &str| {
+                Arc::new(
+                    VocabularyMatcher::compile(
+                        &[aria_kit::transcription::layer::vocabulary::Term {
+                            canonical: canonical.into(),
+                            priority: 1,
+                        }],
+                        aria_kit::transcription::layer::vocabulary::PersonalRules::default(),
+                    )
+                    .unwrap(),
+                )
+            };
+            Self {
+                log: Arc::default(),
+                reads: 0,
+                switch_at,
+                personal: Arc::default(),
+                project: listed(project),
+                later: listed(later),
+            }
+        }
+    }
+
+    impl PressNames for ScriptedNames {
+        fn find(&mut self, destination: Option<Destination>) {
+            let found = if destination.is_some() {
+                "a destination"
+            } else {
+                "none"
+            };
+            self.log.lock().unwrap().push(format!("find:{found}"));
+        }
+
+        fn personal(&self) -> Arc<VocabularyMatcher> {
+            Arc::clone(&self.personal)
+        }
+
+        fn names(&mut self) -> Option<Arc<VocabularyMatcher>> {
+            self.reads += 1;
+            let names = match self.reads.cmp(&self.switch_at) {
+                std::cmp::Ordering::Less => return None,
+                std::cmp::Ordering::Equal => &self.project,
+                std::cmp::Ordering::Greater => &self.later,
+            };
+            Some(Arc::clone(names))
+        }
+
+        fn project(&self) -> Option<std::path::PathBuf> {
+            Some("/projects/aria".into())
+        }
+    }
+
+    /// Logs when the press starts, its project, and when it finishes.
+    struct Bracketed(Arc<Mutex<Vec<String>>>);
+
+    impl TranscriptSink for Bracketed {
+        type Error = DictationError;
+
+        fn dictation_started(
+            &mut self,
+            _settings: &DictationSettings,
+            _control: &Arc<ExecutionControl>,
+        ) -> Result<(), DictationError> {
+            self.0.lock().unwrap().push("started".into());
+            Ok(())
+        }
+
+        fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+            Ok(())
+        }
+
+        fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+            Ok(())
+        }
+
+        fn project(&mut self, project: Option<&Path>) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("project:{}", project.unwrap().display()));
+        }
+
+        fn recording_finished(
+            &mut self,
+            _recording: &mut RecordingReader,
+            _result: Result<(), &DictationError>,
+        ) {
+            self.0.lock().unwrap().push("finished".into());
+        }
+    }
+
+    fn switching<'a>(
+        personal: &'a Arc<VocabularyMatcher>,
+        read: &'a mut dyn FnMut() -> Option<Arc<VocabularyMatcher>>,
+    ) -> SegmentEnds<'a> {
+        SegmentEnds::new(
+            SegmentCorrector::new(personal),
+            Names::new(read, personal),
+            true,
+        )
+    }
+
+    fn listed(canonical: &str) -> Arc<VocabularyMatcher> {
+        Arc::new(
+            VocabularyMatcher::compile(
+                &[aria_kit::transcription::layer::vocabulary::Term {
+                    canonical: canonical.into(),
+                    priority: 1,
+                }],
+                aria_kit::transcription::layer::vocabulary::PersonalRules::default(),
+            )
+            .unwrap(),
+        )
+    }
+
+    /// Each read gives the next of `names`, then the last again.
+    fn in_turn(
+        reads: &mut usize,
+        names: &[Option<&Arc<VocabularyMatcher>>],
+    ) -> Option<Arc<VocabularyMatcher>> {
+        *reads += 1;
+        names[(*reads - 1).min(names.len() - 1)].cloned()
+    }
+
+    fn twenty_after(reads: &mut usize) -> Option<Arc<VocabularyMatcher>> {
+        *reads += 1;
+        if *reads == 1 {
+            return None;
+        }
+        Some(Arc::new(
+            VocabularyMatcher::compile(
+                &[aria_kit::transcription::layer::vocabulary::Term {
+                    canonical: "Twenty".into(),
+                    priority: 1,
+                }],
+                aria_kit::transcription::layer::vocabulary::PersonalRules::default(),
+            )
+            .unwrap(),
+        ))
+    }
+
+    #[test]
+    fn held_words_a_pause_releases_take_the_names_ready_then() {
+        let first = Arc::default();
+        let mut reads = 0;
+        let mut read = || twenty_after(&mut reads);
+        let mut ends = switching(&first, &mut read);
+        assert_eq!(ends.push("it is twenty", None).unwrap().text, "it is");
+
+        let released = ends.release_paused().unwrap();
+
+        // Personal words write "20". A listed word claims it, so it stays.
+        assert_eq!(released.text, "twenty");
+    }
+
+    /// A segment that types nothing keeps no project names, so the next
+    /// takes those ready by then (U1).
+    #[test]
+    fn a_segment_that_types_nothing_keeps_no_names() {
+        let personal = Arc::default();
+        let (partial, full) = (listed("Aria"), listed("Twenty"));
+        let mut reads = 0;
+        let mut read = || in_turn(&mut reads, &[Some(&partial), Some(&full)]);
+        let mut ends = switching(&personal, &mut read);
+        assert_eq!(ends.push("", None), None);
+
+        let typed = ends.push("it is twenty", None);
+
+        // Without `Twenty` listed, "twenty" waits as a number, then types
+        // "20".
+        assert_eq!(typed.unwrap().text, "it is twenty");
+    }
+
+    /// A pause whose letters wait for the next word keeps no project names
+    /// (U1).
+    #[test]
+    fn a_pause_that_releases_nothing_keeps_no_names() {
+        let personal = Arc::default();
+        let (partial, full) = (listed("Aria"), listed("Twenty"));
+        let mut reads = 0;
+        let mut read = || in_turn(&mut reads, &[None, Some(&partial), Some(&full)]);
+        let mut ends = switching(&personal, &mut read);
+        let _ = ends.push("option C I", None);
+        assert!(ends.is_holding());
+        assert_eq!(ends.release_paused(), None);
+        let _ = ends.push("think it is twenty", None);
+
+        let end = ends.finish();
+
+        assert!(end.text.ends_with("it is twenty"), "{}", end.text);
+    }
+
+    #[test]
+    fn held_words_the_press_ends_on_take_the_names_ready_then() {
+        let first = Arc::default();
+        let mut reads = 0;
+        let mut read = || twenty_after(&mut reads);
+        let mut ends = switching(&first, &mut read);
+        assert_eq!(ends.push("it is twenty", None).unwrap().text, "it is");
+
+        let end = ends.finish();
+
+        assert_eq!(end.text, "it is twenty");
+    }
+
+    #[test]
+    fn a_press_finds_its_project_once_started_and_names_it_before_it_finishes() {
+        let (_directory, capture) = judged_capture();
+        let mut names = ScriptedNames::new(2, "aria-stt", "Aria-STT");
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::stream(Stream::Native, Parts(&["open aria dash s t t now"])),
+            Bracketed(Arc::clone(&names.log)),
+        );
+
+        pipeline
+            .execute(
+                streaming(),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(StopMode::Manual),
+                &DictationEventEmitter::unsubscribed(),
+                &mut names,
+            )
+            .unwrap();
+
+        assert_eq!(
+            *names.log.lock().unwrap(),
+            ["started", "find:none", "project:/projects/aria", "finished"]
+        );
+    }
+
+    #[test]
+    fn segments_switch_to_the_project_names_once_and_keep_them() {
+        let (_directory, capture) = judged_capture();
+        let log = CallLog::default();
+        let parts = &[
+            "open aria dash s t t now",
+            "then aria dash s t t now",
+            "and aria dash s t t now",
+        ];
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::stream(Stream::Native, Parts(parts)),
+            (log.history(), log.cursor()),
+        );
+        // The first read corrects the first segment, the second the next.
+        let mut names = ScriptedNames::new(2, "Aria-STT", "aria-stt");
+
+        let result = pipeline
+            .execute(
+                streaming(),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(StopMode::Manual),
+                &DictationEventEmitter::unsubscribed(),
+                &mut names,
+            )
+            .unwrap();
+
+        let typed = "open aria dash s t t now then Aria-STT now and Aria-STT now";
+        assert_eq!(result.result.text, typed);
+        assert_eq!(delivered(&log.entries()), typed);
+        assert_eq!(names.reads, 2);
+    }
+
+    /// Complete delivery types only its final transcript, so that is
+    /// corrected with the names ready then, not those a segment read (U1).
+    #[test]
+    fn complete_delivery_corrects_with_the_names_ready_at_the_end() {
+        let (_directory, capture) = judged_capture();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::stream(Stream::Native, Parts(&["open aria dash s t t now"])),
+            Bracketed(Arc::default()),
+        );
+        let mut names = ScriptedNames::new(1, "Kubernetes", "aria-stt");
+
+        let result = pipeline
+            .execute(
+                settings(DeliveryMode::Complete, OutputMode::Insert),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(StopMode::Manual),
+                &DictationEventEmitter::unsubscribed(),
+                &mut names,
+            )
+            .unwrap();
+
+        assert_eq!(result.result.text, "open aria-stt now");
+    }
+
+    /// Building the corrector reads no project names, so the first
+    /// correction takes the names ready by then.
+    #[test]
+    fn the_first_correction_reads_the_project_names() {
+        let (_directory, capture) = judged_capture();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::stream(Stream::Native, Parts(&["open aria dash s t t now"])),
+            Bracketed(Arc::default()),
+        );
+        let mut names = ScriptedNames::new(1, "Aria-STT", "aria-stt");
+
+        let result = pipeline
+            .execute(
+                streaming(),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(StopMode::Manual),
+                &DictationEventEmitter::unsubscribed(),
+                &mut names,
+            )
+            .unwrap();
+
+        assert_eq!(result.result.text, "open Aria-STT now");
+        assert_eq!(names.reads, 1);
     }
 
     #[test]
@@ -3373,22 +3807,26 @@ mod tests {
     fn correction_belongs_to_each_operation_and_never_leaks_to_the_next() {
         use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term, VocabularyMatcher};
 
-        let hyphen = VocabularyMatcher::compile(
-            &[Term {
-                canonical: "aria-stt".into(),
-                priority: 1,
-            }],
-            PersonalRules::default(),
-        )
-        .unwrap();
-        let capitals = VocabularyMatcher::compile(
-            &[Term {
-                canonical: "Aria-STT".into(),
-                priority: 1,
-            }],
-            PersonalRules::default(),
-        )
-        .unwrap();
+        let hyphen = Arc::new(
+            VocabularyMatcher::compile(
+                &[Term {
+                    canonical: "aria-stt".into(),
+                    priority: 1,
+                }],
+                PersonalRules::default(),
+            )
+            .unwrap(),
+        );
+        let capitals = Arc::new(
+            VocabularyMatcher::compile(
+                &[Term {
+                    canonical: "Aria-STT".into(),
+                    priority: 1,
+                }],
+                PersonalRules::default(),
+            )
+            .unwrap(),
+        );
         for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
             let (_directory, capture) = capture();
             let log = CallLog::default();
@@ -3400,7 +3838,7 @@ mod tests {
                 ),
                 log.history(),
             );
-            let cases: [(Option<&VocabularyMatcher>, &str); 4] = [
+            let cases: [(Option<&Arc<VocabularyMatcher>>, &str); 4] = [
                 (Some(&hyphen), "aria-stt"),
                 (Some(&capitals), "Aria-STT"),
                 (None, "aria dash s t t"),
@@ -3413,7 +3851,7 @@ mod tests {
                         PressAudio::Captured,
                         &ExecutionControl::for_test(StopMode::Manual),
                         &DictationEventEmitter::unsubscribed(),
-                        matcher,
+                        &mut FixedNames(matcher.cloned().unwrap_or_default()),
                     )
                     .unwrap();
                 assert_eq!(result.result.text, expected);
@@ -3744,17 +4182,19 @@ mod tests {
                 ),
                 (log.history(), log.cursor()),
             );
-            let matcher = aria_kit::transcription::layer::vocabulary::VocabularyMatcher::compile(
-                &[aria_kit::transcription::layer::vocabulary::Term {
-                    canonical: "aria-kit".into(),
-                    priority: 1,
-                }],
-                aria_kit::transcription::layer::vocabulary::PersonalRules::new(
-                    vec![],
-                    vec![("aria dash tts".into(), "aria-tts".into())],
-                ),
-            )
-            .unwrap();
+            let matcher = Arc::new(
+                aria_kit::transcription::layer::vocabulary::VocabularyMatcher::compile(
+                    &[aria_kit::transcription::layer::vocabulary::Term {
+                        canonical: "aria-kit".into(),
+                        priority: 1,
+                    }],
+                    aria_kit::transcription::layer::vocabulary::PersonalRules::new(
+                        vec![],
+                        vec![("aria dash tts".into(), "aria-tts".into())],
+                    ),
+                )
+                .unwrap(),
+            );
             let control = ExecutionControl::for_test(StopMode::Manual);
             let settings = with_cleanup(
                 settings(DeliveryMode::Streaming, OutputMode::Insert),
@@ -3767,7 +4207,7 @@ mod tests {
                 PressAudio::Captured,
                 &control,
                 &DictationEventEmitter::unsubscribed(),
-                Some(&matcher),
+                &mut FixedNames(Arc::clone(&matcher)),
             );
 
             assert_eq!(result.unwrap().result.text, expected_text);
@@ -5674,7 +6114,7 @@ mod tests {
             PressAudio::Captured,
             &control,
             &DictationEventEmitter::unsubscribed(),
-            None,
+            &mut FixedNames(Arc::default()),
         );
 
         assert!(matches!(result, Err(DictationError::Cancelled)));
@@ -5828,7 +6268,7 @@ mod tests {
                 PressAudio::Captured,
                 &ExecutionControl::for_test(StopMode::Manual),
                 &DictationEventEmitter::unsubscribed(),
-                None,
+                &mut FixedNames(Arc::default()),
             )
             .unwrap();
 
@@ -6994,7 +7434,7 @@ mod tests {
             PressAudio::Captured,
             &control,
             &DictationEventEmitter::unsubscribed(),
-            None,
+            &mut FixedNames(Arc::default()),
         );
 
         assert!(matches!(result, Err(DictationError::Delivery(_))));

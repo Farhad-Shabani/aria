@@ -4,8 +4,8 @@ use aria_assistant::memory::{self, learned_pairs};
 use aria_indexer::collection::Collector;
 use aria_indexer::dictionary::Dictionary;
 use aria_indexer::project::Project;
-use aria_indexer::registry::{self, PersonalSources, Runtime};
-use aria_kit::cancel::CancelToken;
+use aria_indexer::{PersonalSources, Runtime};
+use aria_kit::cancel::{CancelToken, Deadline};
 use aria_platform::sqlite::{AtRest, AtRestError};
 use aria_primitives::error_chain;
 use aria_settings::Directory;
@@ -48,18 +48,21 @@ pub(super) fn folder_project(
     folder: &Directory,
     cancel: &CancelToken,
 ) -> Option<Project> {
-    runtime.project(folder, cancel).unwrap_or_else(|error| {
-        tracing::warn!(
-            error = %error_chain(&error),
-            "vocabulary project lookup failed; its names are left out"
-        );
-        None
-    })
+    let deadline = Deadline::after(aria_indexer::LOOKUP_BUDGET);
+    runtime
+        .resolve(folder, deadline, cancel)
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                error = %error_chain(&error),
+                "vocabulary project lookup failed; its names are left out"
+            );
+            None
+        })
 }
 
 pub(super) struct Worker<C: Collector> {
     runtime: Arc<Runtime>,
-    worker: registry::Worker<C>,
+    worker: aria_indexer::Worker<C>,
     /// The settings' project folder, `None` while project vocabulary is off.
     project: watch::Receiver<Option<Directory>>,
 }
@@ -67,7 +70,7 @@ pub(super) struct Worker<C: Collector> {
 impl<C: Collector> Worker<C> {
     pub(super) fn new(
         runtime: Arc<Runtime>,
-        worker: registry::Worker<C>,
+        worker: aria_indexer::Worker<C>,
         project: watch::Receiver<Option<Directory>>,
     ) -> Self {
         Self {
@@ -92,6 +95,11 @@ impl<C: Collector> Supervised for Worker<C> {
                 return;
             }
         };
+        // Without it, every press corrects with personal words.
+        let finder = runtime
+            .spawn_finder()
+            .inspect_err(|error| tracing::error!(%error, "project finder did not start"))
+            .ok();
         tokio::select! {
             () = shutdown.cancelled() => {}
             () = follow(project, Arc::clone(&runtime)) => {}
@@ -100,7 +108,7 @@ impl<C: Collector> Supervised for Worker<C> {
         // them may hold the blocking thread the join below needs.
         runtime.stop();
         // Joining blocks, so it runs off the async runtime.
-        if tokio::task::spawn_blocking(move || drop(thread))
+        if tokio::task::spawn_blocking(move || drop((finder, thread)))
             .await
             .is_err()
         {
@@ -109,10 +117,11 @@ impl<C: Collector> Supervised for Worker<C> {
     }
 }
 
-/// Prepares each folder the settings name, whether a client's write or a
-/// hand edit named it. Waits forever once the watch is gone.
+/// Prepares the folder the settings name at startup, then each one a
+/// client's write or a hand edit names. Waits forever once the watch is
+/// gone.
 async fn follow(mut project: watch::Receiver<Option<Directory>>, runtime: Arc<Runtime>) {
-    while project.changed().await.is_ok() {
+    loop {
         let folder = project.borrow_and_update().clone();
         let runtime = Arc::clone(&runtime);
         // Resolving the folder reads the disk.
@@ -127,6 +136,9 @@ async fn follow(mut project: watch::Receiver<Option<Directory>>, runtime: Arc<Ru
         if prepared.is_err() {
             tracing::error!("vocabulary folder preparation panicked");
         }
+        if project.changed().await.is_err() {
+            break;
+        }
     }
     std::future::pending::<()>().await;
 }
@@ -134,10 +146,10 @@ async fn follow(mut project: watch::Receiver<Option<Directory>>, runtime: Arc<Ru
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aria_indexer::Error;
     use aria_indexer::discover::LocalCollector;
     use aria_indexer::extract::{self, Extractor, LocalExtractor, TextInput};
     use aria_indexer::project::ProjectResolver;
-    use aria_indexer::registry::Error;
     use aria_indexer::{Activity, List, Status, VocabularyMatcher};
     use aria_settings::SettingsStore;
     use std::ops::Range;
@@ -152,7 +164,7 @@ mod tests {
     }
 
     /// A worker that follows no project setting.
-    fn worker<C: Collector>(runtime: &Arc<Runtime>, worker: registry::Worker<C>) -> Worker<C> {
+    fn worker<C: Collector>(runtime: &Arc<Runtime>, worker: aria_indexer::Worker<C>) -> Worker<C> {
         Worker::new(Arc::clone(runtime), worker, watch::channel(None).1)
     }
 
@@ -162,8 +174,7 @@ mod tests {
             storage_key(&Arc::new(StorageKey::for_tests())),
             personal_sources_in(root),
             settings(root),
-            ProjectResolver::new(home(root)),
-            LocalCollector::new(LocalExtractor, home(root)),
+            home(root),
         );
         let worker = worker(&runtime, inner);
         (runtime, worker)
@@ -177,7 +188,9 @@ mod tests {
     }
 
     fn found(runtime: &Runtime, folder: &Directory) -> Option<Project> {
-        runtime.project(folder, &CancelToken::never()).unwrap()
+        runtime
+            .resolve(folder, Deadline::never(), &CancelToken::never())
+            .unwrap()
     }
 
     /// A press's names, taken as dictation takes them.
@@ -209,6 +222,37 @@ mod tests {
         )
     }
 
+    /// The folder the settings name as the daemon starts gets its scan
+    /// without a change to the setting.
+    #[tokio::test]
+    async fn the_startup_folder_is_prepared() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = project(root.path(), "aria-stt");
+        let (runtime, inner) = Runtime::new(
+            true,
+            storage_key(&Arc::new(StorageKey::for_tests())),
+            personal_sources_in(root.path()),
+            settings(root.path()),
+            home(root.path()),
+        );
+        let (_setting, watched) = watch::channel(Some(folder.clone()));
+        let shutdown = CancellationToken::new();
+        let task =
+            tokio::spawn(Worker::new(Arc::clone(&runtime), inner, watched).run(shutdown.clone()));
+
+        let started = std::time::Instant::now();
+        while !is_ready(
+            &runtime
+                .status(Some(folder.clone()), &CancelToken::never())
+                .unwrap(),
+        ) {
+            assert!(started.elapsed() < Duration::from_secs(5), "never prepared");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        shutdown.cancel();
+        task.await.unwrap();
+    }
+
     #[tokio::test]
     async fn one_folders_terms_stay_out_of_anothers_list() {
         let root = tempfile::tempdir().unwrap();
@@ -237,7 +281,7 @@ mod tests {
         let vocabulary = root.path().join("vocabulary");
         let dictionary = Arc::new(Dictionary::new(vocabulary.join("dictionary.txt")));
         dictionary.add("Adzviser").unwrap();
-        let (runtime, inner) = Runtime::new(
+        let (runtime, inner) = Runtime::new_with(
             true,
             storage_key(&Arc::new(StorageKey::for_tests())),
             personal_sources(dictionary, root.path().join("memory")),
@@ -347,7 +391,7 @@ mod tests {
         let selected = project(root.path(), "aria-kit");
         let (entered_tx, entered_rx) = mpsc::channel();
         let (exited_tx, exited_rx) = mpsc::channel();
-        let (runtime, inner) = Runtime::new(
+        let (runtime, inner) = Runtime::new_with(
             true,
             storage_key(&Arc::new(StorageKey::for_tests())),
             personal_sources_in(root.path()),

@@ -1,21 +1,23 @@
+use super::finder::{FinderThread, LOOKUP_BUDGET, ProjectFinder};
 use super::names::{Lists, ProjectNames, ScanError};
-use super::project::{self, Project, ProjectResolver, ProjectRoot};
+use super::project::{self, Identity, Project, ProjectResolver, ProjectRoot};
 use super::{
     Activity, Completeness, Failure, List, MatchError, PersonalRules, Status, VocabularyMatcher,
     branches,
     collection::{self, Collector},
     dictionary::{AddWordOutcome, Dictionary, DictionaryError, RemoveWordOutcome, Stamp},
+    discover::LocalCollector,
+    extract::LocalExtractor,
     select,
 };
 use aria_kit::cancel::{CancelToken, Deadline};
-use aria_kit::transcription::layer::vocabulary::MAX_SNAPSHOT_BYTES;
 use aria_platform::sqlite::{AtRest, AtRestError};
 use aria_primitives::Cause;
 use aria_primitives::error_chain;
 use aria_primitives::thread::lower_scheduling_class;
 use aria_settings::rpc::RpcErrorCode;
 use aria_settings::{Directory, SettingsStore};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
@@ -23,22 +25,33 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Projects the registry holds (K2).
-const MAX_PROJECTS: usize = 32;
+const MAX_PROJECTS: usize = 64;
+/// Folders whose first build the registry remembers past a forget: every
+/// list and group it can hold, twice over.
+const MAX_FIRST_BUILDS: usize = 4 * MAX_PROJECTS;
 /// Scans waiting or running (K2). A full queue drops the one queued first.
-const MAX_QUEUED_SCANS: usize = 32;
+const MAX_QUEUED_SCANS: usize = 64;
+// A group's press holds and queues the group and every member at once, so
+// a smaller bound would drop the group's own parts (P4a, S6).
+const _: () = assert!(MAX_PROJECTS > project::MAX_MEMBERS);
+const _: () = assert!(MAX_QUEUED_SCANS > project::MAX_MEMBERS);
+// Each held list and group keeps its record, so some record is always free
+// to drop.
+const _: () = assert!(MAX_FIRST_BUILDS > 2 * MAX_PROJECTS);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const WORKER_POLL: Duration = Duration::from_millis(20);
 /// How often an idle worker checks the personal sources for a save, as the
 /// settings file is checked.
 const SOURCES_POLL: Duration = Duration::from_secs(1);
+/// How long a read of memory's pairs that failed waits to be tried again,
+/// doubling each time it fails, up to the most.
+const PAIRS_RETRY: Duration = Duration::from_secs(1);
+const MAX_PAIRS_RETRY: Duration = Duration::from_secs(60);
 const LIVE_BYTES: usize = 128 * 1024 * 1024;
 const REFRESH_BUDGET: Duration = Duration::from_secs(2);
 // The scan stops here, leaving the rest of the refresh budget for selection
 // and compilation.
 const SCAN_BUDGET: Duration = Duration::from_secs(1);
-/// How long a folder's lookup may take: the spec's starting deadline for a
-/// press's whole lookup (F2).
-const RESOLVE_BUDGET: Duration = Duration::from_millis(150);
 
 type Reply = mpsc::Sender<Result<Status, Error>>;
 
@@ -172,6 +185,32 @@ struct Live {
     /// Moves on only when a scan gives other names, so an unchanged rescan
     /// leaves every group matcher holding them current.
     revision: u64,
+    /// The generation it was built at, and the one its project's first
+    /// names were built at.
+    built: u64,
+    born: u64,
+}
+
+/// The registry as a press found it when it started. Names built later
+/// reach it only as its project's first names (U1a).
+#[derive(Clone, Copy)]
+pub(crate) struct Since {
+    generation: u64,
+    personal_revision: u64,
+}
+
+impl Since {
+    /// `dropped` is the generation the registry last dropped a first-build
+    /// record at. A press older than it can't tell a first build from a
+    /// rebuild, so it takes neither.
+    fn admits(self, personal_revision: u64, built: u64, born: u64, dropped: u64) -> bool {
+        personal_revision == self.personal_revision
+            && (built <= self.generation || (built == born && self.generation >= dropped))
+    }
+
+    fn admits_live(self, live: &Live, dropped: u64) -> bool {
+        self.admits(live.personal_revision, live.built, live.born, dropped)
+    }
 }
 
 impl Live {
@@ -201,6 +240,8 @@ struct Group {
     used: Instant,
     matcher: Option<GroupMatcher>,
     failed: Option<BuildFailure>,
+    /// The generation its first matcher was built at.
+    born: Option<u64>,
 }
 
 impl Group {
@@ -231,13 +272,27 @@ struct GroupMatcher {
     /// Each part ready when it was built.
     from: Parts,
     held: Held,
+    /// When its budget cut the build short, if it did. It builds again
+    /// `REFRESH_INTERVAL` later, since a quieter machine may fit more.
+    cut: Option<Instant>,
+    built: u64,
+    born: u64,
 }
 
 /// A group build that failed. The group builds again only once its ready
-/// parts or the personal rules differ from these.
+/// parts or the personal rules differ from these, or, for one short of
+/// room, after `REFRESH_INTERVAL`: room depends on what other presses hold
+/// (K3).
 struct BuildFailure {
     from: Parts,
     failure: Failure,
+    at: Instant,
+}
+
+impl BuildFailure {
+    fn holds_off(&self) -> bool {
+        self.failure != Failure::Limit || self.at.elapsed() < REFRESH_INTERVAL
+    }
 }
 
 /// Which of a group matcher's parts it holds: the first ones, as many as fit
@@ -267,6 +322,16 @@ impl GroupMatcher {
     fn is_partial(&self) -> bool {
         self.held().len() < self.from.parts.len()
     }
+
+    fn builds_again(&self) -> bool {
+        self.cut.is_some_and(|at| at.elapsed() >= REFRESH_INTERVAL)
+    }
+}
+
+/// What one group build made, and when its budget cut it short, if it did.
+struct Fitted {
+    held: Held,
+    cut: Option<Instant>,
 }
 
 /// What dropping names takes with it. It drops once the lock is let go.
@@ -294,10 +359,11 @@ struct Serving {
 /// A group's ready parts, read under the lock for a build outside it.
 struct Offer {
     personal_revision: u64,
-    /// The personal rules' own size, which each part's matcher repeats.
-    base: usize,
     /// In the order the group admits them.
     parts: Vec<OfferedPart>,
+    /// How many parts the group's matcher from these parts holds, so a
+    /// retry starts past them.
+    held: usize,
 }
 
 impl Offer {
@@ -317,8 +383,6 @@ struct OfferedPart {
     root: ProjectRoot,
     revision: u64,
     names: ProjectNames,
-    /// Its own matcher's size, without the personal rules.
-    bytes: usize,
 }
 
 /// How a group's build ended.
@@ -350,6 +414,13 @@ enum Turn {
     Taken,
 }
 
+/// What a folder's first build made.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Built {
+    List,
+    Group,
+}
+
 struct Registry {
     entries: HashMap<ProjectRoot, Entry>,
     pending: HashMap<Option<ProjectRoot>, Queued>,
@@ -360,6 +431,15 @@ struct Registry {
     /// builds them once no scan waits.
     marked: HashMap<ProjectRoot, Queued>,
     next_revision: u64,
+    /// Moves on with every list or group matcher built.
+    generation: u64,
+    /// The generation of each folder's first list or group matcher. It
+    /// outlives a forget or a drop, so names rebuilt during a press never
+    /// count as its project's first (U1a). Keyed by identity, so no path
+    /// outlives a forget.
+    first_builds: HashMap<(Identity, Built), u64>,
+    /// The generation it last dropped one of `first_builds` at.
+    dropped_first_build: u64,
     personal: Arc<VocabularyMatcher>,
     personal_revision: u64,
     /// The worker's own copy of the personal rules, which no matcher in
@@ -663,7 +743,7 @@ impl Registry {
             .get(root)
             .and_then(|group| group.matcher.as_ref());
         // With nothing ready, a list stale under new rules still reports.
-        let list = match self.serving(root, project.members(), matcher) {
+        let list = match self.serving(root, project.members(), matcher, self.since()) {
             Some(serving) => Some(self.list(&serving)),
             None => entry
                 .and_then(|entry| entry.live.as_ref())
@@ -689,6 +769,67 @@ impl Registry {
     fn new_revision(&mut self) -> u64 {
         self.next_revision += 1;
         self.next_revision
+    }
+
+    fn new_generation(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    /// The generation `root`'s first `kind` was built at, remembering
+    /// `built` when this is it.
+    fn born(&mut self, root: &ProjectRoot, kind: Built, built: u64) -> u64 {
+        let key = (root.identity(), kind);
+        if let Some(&born) = self.first_builds.get(&key) {
+            return born;
+        }
+        if self.first_builds.len() >= MAX_FIRST_BUILDS {
+            // A folder it still holds keeps its record, so a forget and
+            // rebuild during a press still reads as a rebuild (U1a).
+            let held: HashSet<(Identity, Built)> = self
+                .entries
+                .keys()
+                .map(|root| (root.identity(), Built::List))
+                .chain(
+                    self.groups
+                        .keys()
+                        .map(|root| (root.identity(), Built::Group)),
+                )
+                .collect();
+            if let Some(oldest) = self
+                .first_builds
+                .iter()
+                .filter(|(key, _)| !held.contains(key))
+                .min_by_key(|(_, born)| **born)
+                .map(|(key, _)| *key)
+            {
+                self.first_builds.remove(&oldest);
+                self.dropped_first_build = self.generation;
+            }
+        }
+        self.first_builds.insert(key, built);
+        built
+    }
+
+    fn since(&self) -> Since {
+        Since {
+            generation: self.generation,
+            personal_revision: self.personal_revision,
+        }
+    }
+
+    /// Whether a press that started at `since` may use `matcher`: it, and
+    /// every part it holds, built as `since` admits.
+    fn admits_group(&self, matcher: &GroupMatcher, since: Since) -> bool {
+        since.admits(
+            matcher.from.personal_revision,
+            matcher.built,
+            matcher.born,
+            self.dropped_first_build,
+        ) && matcher.held().iter().all(|(part, _)| {
+            self.ready(part)
+                .is_some_and(|live| since.admits_live(live, self.dropped_first_build))
+        })
     }
 
     /// A part's names revision, while the registry holds its names.
@@ -760,8 +901,10 @@ impl Registry {
         root: &ProjectRoot,
         members: &[ProjectRoot],
         matcher: Option<&GroupMatcher>,
+        since: Since,
     ) -> Option<Serving> {
-        let current = matcher.and_then(|matcher| {
+        let admitted = matcher.filter(|matcher| self.admits_group(matcher, since));
+        let current = admitted.and_then(|matcher| {
             Some(Serving {
                 matcher: self.served(root, members, matcher)?,
                 parts: matcher
@@ -777,7 +920,11 @@ impl Registry {
         current.or_else(|| {
             std::iter::once(root)
                 .chain(members)
-                .filter_map(|part| self.ready(part).map(|live| (part, live)))
+                .filter_map(|part| {
+                    self.ready(part)
+                        .filter(|live| since.admits_live(live, self.dropped_first_build))
+                        .map(|live| (part, live))
+                })
                 .rev()
                 .max_by_key(|(_, live)| live.prepared.matcher.term_count())
                 .map(|(part, live)| Serving {
@@ -821,13 +968,14 @@ impl Registry {
         &mut self,
         project: &Project,
         now: Instant,
+        since: Since,
     ) -> (Option<Arc<VocabularyMatcher>>, Removed) {
         let root = project.root();
         if let Some(entry) = self.entries.get_mut(root) {
             entry.used = now;
         }
         if project.members().is_empty() {
-            let own = self.serving(root, &[], None);
+            let own = self.serving(root, &[], None, since);
             return (own.map(|own| own.matcher), Removed::default());
         }
         let (mut group, mut removed) = self.take_group(project, now);
@@ -838,7 +986,7 @@ impl Registry {
         {
             removed.matchers.extend(group.matcher.take());
         }
-        let serving = self.serving(root, &group.members, group.matcher.as_ref());
+        let serving = self.serving(root, &group.members, group.matcher.as_ref(), since);
         self.groups.insert(root.clone(), group);
         let (matcher, parts) = serving
             .map(|serving| (serving.matcher, serving.parts))
@@ -850,6 +998,25 @@ impl Registry {
         }
         self.mark(root);
         (matcher, removed)
+    }
+
+    /// Holds a project with members as a group, so each part that
+    /// publishes marks the group's build, as a press does.
+    fn hold_group(&mut self, project: &Project) {
+        if project.members().is_empty() {
+            return;
+        }
+        let retired = self.keep_group(project, Instant::now());
+        if !retired.is_empty() {
+            self.retired.push(retired);
+        }
+    }
+
+    fn keep_group(&mut self, project: &Project, now: Instant) -> Removed {
+        let (group, removed) = self.take_group(project, now);
+        self.groups.insert(project.root().clone(), group);
+        self.mark(project.root());
+        removed
     }
 
     /// The group a press used, out of the map until the press puts it back,
@@ -880,6 +1047,7 @@ impl Registry {
                     used: now,
                     matcher: None,
                     failed: None,
+                    born: None,
                 }
             }
         };
@@ -919,11 +1087,11 @@ impl Registry {
         let built = group
             .matcher
             .as_ref()
-            .is_some_and(|matcher| tried(&matcher.from));
+            .is_some_and(|matcher| tried(&matcher.from) && !matcher.builds_again());
         let failed = group
             .failed
             .as_ref()
-            .is_some_and(|failed| tried(&failed.from));
+            .is_some_and(|failed| tried(&failed.from) && failed.holds_off());
         (ready.len() >= 2 && !built && !failed).then_some(ready)
     }
 
@@ -1020,14 +1188,18 @@ impl Registry {
     /// recent use, then by name (U2c).
     fn offer(&self, root: &ProjectRoot) -> Option<Offer> {
         let ready = self.needs_build(root)?;
-        let base = self.personal.estimated_bytes();
+        let held = self
+            .groups
+            .get(root)
+            .and_then(|group| group.matcher.as_ref())
+            .filter(|matcher| matcher.from.are(&ready, self.personal_revision))
+            .map_or(1, |matcher| matcher.held().len());
         let (own, mut members): (Vec<_>, Vec<_>) = ready
             .into_iter()
             .filter_map(|(part, revision)| {
                 let entry = self.entries.get(&part)?;
                 let live = entry.live.as_ref()?;
                 let offered = OfferedPart {
-                    bytes: live.prepared.matcher.estimated_bytes().saturating_sub(base),
                     names: live.prepared.names.clone(),
                     root: part,
                     revision,
@@ -1042,12 +1214,12 @@ impl Registry {
         });
         Some(Offer {
             personal_revision: self.personal_revision,
-            base,
             parts: own
                 .into_iter()
                 .chain(members)
                 .map(|(_, part)| part)
                 .collect(),
+            held,
         })
     }
 }
@@ -1065,6 +1237,8 @@ pub struct Runtime {
     settings: Arc<SettingsStore>,
     resolver: ProjectResolver,
     dictionary: Arc<Dictionary>,
+    /// Where each press asks for its project.
+    pub(crate) finder: ProjectFinder,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1090,6 +1264,32 @@ pub struct Worker<C: Collector> {
     /// The sources `personal` was read from. `None` before the first read.
     stamp: Option<SourcesStamp>,
     next_poll: Instant,
+    /// When memory's pairs, left out of `personal`, are read again.
+    pairs_retry: Option<Retry>,
+}
+
+#[derive(Clone, Copy)]
+struct Retry {
+    at: Instant,
+    wait: Duration,
+}
+
+impl Retry {
+    /// The next try after `last`, waiting twice as long.
+    fn after(last: Option<Self>) -> Self {
+        let wait = last.map_or(PAIRS_RETRY, |last| (last.wait * 2).min(MAX_PAIRS_RETRY));
+        Self {
+            at: Instant::now() + wait,
+            wait,
+        }
+    }
+}
+
+/// Whether memory's pairs made it into the personal rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pairs {
+    Read,
+    LeftOut,
 }
 
 /// Where personal rules come from: your dictionary, and the pairs memory
@@ -1132,19 +1332,32 @@ impl PersonalSources {
     }
 
     /// No dictionary file means no rules, whatever memory learned. Without
-    /// the storage key, your words still apply without memory's pairs.
-    fn rules(&self, key: &Key, cancel: &CancelToken) -> Result<PersonalRules, PersonalError> {
+    /// the storage key, or when memory's pairs can't be read, your words
+    /// still apply without those pairs.
+    fn rules(
+        &self,
+        key: &Key,
+        cancel: &CancelToken,
+    ) -> Result<(PersonalRules, Pairs), PersonalError> {
         let Some(words) = self.dictionary.words()? else {
-            return Ok(PersonalRules::default());
+            return Ok((PersonalRules::default(), Pairs::Read));
         };
         let learned = match key() {
-            Ok(at_rest) => (self.learned)(&at_rest, cancel).map_err(PersonalError::Pairs)?,
+            Ok(at_rest) => (self.learned)(&at_rest, cancel).map_err(|error| {
+                tracing::warn!(error = %error_chain(&*error), "memory's pairs are left out, since they could not be read");
+            }),
             Err(error) => {
                 tracing::warn!(error = %error_chain(&error), "memory's pairs are left out without the storage key");
-                Vec::new()
+                Err(())
             }
         };
-        Ok(PersonalRules::from_stored(words, learned, cancel)?)
+        let pairs = if learned.is_ok() {
+            Pairs::Read
+        } else {
+            Pairs::LeftOut
+        };
+        let rules = PersonalRules::from_stored(words, learned.unwrap_or_default(), cancel)?;
+        Ok((rules, pairs))
     }
 }
 
@@ -1153,13 +1366,30 @@ enum PersonalError {
     #[error(transparent)]
     Dictionary(#[from] DictionaryError),
     #[error(transparent)]
-    Pairs(Cause),
-    #[error(transparent)]
     Rules(#[from] MatchError),
 }
 
 impl Runtime {
-    pub fn new<C: Collector>(
+    /// A runtime that finds and scans projects on this machine, under
+    /// `home`.
+    pub fn new(
+        persistent: bool,
+        key: impl Fn() -> Result<Arc<AtRest>, AtRestError> + Send + 'static,
+        sources: PersonalSources,
+        settings: Arc<SettingsStore>,
+        home: PathBuf,
+    ) -> (Arc<Self>, Worker<LocalCollector<LocalExtractor>>) {
+        Self::new_with(
+            persistent,
+            key,
+            sources,
+            settings,
+            ProjectResolver::new(home.clone()),
+            LocalCollector::new(LocalExtractor, home),
+        )
+    }
+
+    pub fn new_with<C: Collector>(
         persistent: bool,
         key: impl Fn() -> Result<Arc<AtRest>, AtRestError> + Send + 'static,
         sources: PersonalSources,
@@ -1181,6 +1411,9 @@ impl Runtime {
                 groups: HashMap::new(),
                 marked: HashMap::new(),
                 next_revision: 0,
+                generation: 0,
+                first_builds: HashMap::new(),
+                dropped_first_build: 0,
                 personal: Arc::clone(&empty),
                 personal_revision: 0,
                 personal_bytes: personal.estimated_bytes(),
@@ -1195,6 +1428,7 @@ impl Runtime {
             settings,
             resolver,
             dictionary,
+            finder: ProjectFinder::default(),
         });
         let worker = Worker {
             collector,
@@ -1206,6 +1440,7 @@ impl Runtime {
             personal,
             stamp: None,
             next_poll: Instant::now(),
+            pairs_retry: None,
         };
         (runtime, worker)
     }
@@ -1214,15 +1449,57 @@ impl Runtime {
         self.registry.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Finds each press's project on its own thread until the returned
+    /// handle drops. A press asked before it runs gets none.
+    pub fn spawn_finder(self: &Arc<Self>) -> std::io::Result<FinderThread> {
+        self.finder.spawn(self.resolver.clone())
+    }
+
+    /// The project finder, reading folders with `lookup`.
+    #[cfg(test)]
+    pub(crate) fn spawn_finder_with(
+        &self,
+        lookup: impl Fn(
+            Option<&aria_platform::delivery::Destination>,
+            Instant,
+            &CancelToken,
+        ) -> Option<PathBuf>
+        + Send
+        + 'static,
+    ) -> FinderThread {
+        self.finder
+            .spawn_with(self.resolver.clone(), Box::new(lookup))
+            .unwrap()
+    }
+
     /// The project's names, else personal words only. A project's press
     /// queues the scans that are due: the project's, and a group's members'.
     pub fn names(&self, project: Option<&Project>) -> Arc<VocabularyMatcher> {
+        let since = self.registry().since();
+        let (served, personal) = self.serve(project, since);
+        served.unwrap_or(personal)
+    }
+
+    /// Where a press starts: the registry as it is now, and the personal
+    /// words it corrects with until its project's names are ready.
+    pub(crate) fn press_start(&self) -> (Since, Arc<VocabularyMatcher>) {
+        let registry = self.registry();
+        (registry.since(), Arc::clone(&registry.personal))
+    }
+
+    /// The project's names a press that started at `since` may use, beside
+    /// personal words now, as `names` gives them.
+    pub(crate) fn serve(
+        &self,
+        project: Option<&Project>,
+        since: Since,
+    ) -> (Option<Arc<VocabularyMatcher>>, Arc<VocabularyMatcher>) {
         let mut registry = self.registry();
         let (matcher, retired) = match project {
-            Some(project) => registry.serve(project, Instant::now()),
+            Some(project) => registry.serve(project, Instant::now(), since),
             None => (None, Removed::default()),
         };
-        let matcher = matcher.unwrap_or_else(|| Arc::clone(&registry.personal));
+        let personal = Arc::clone(&registry.personal);
         let queued = project.map_or(Ok(()), |project| {
             self.enqueue_project(&mut registry, project, None, Refresh::IfDue, Refresh::IfDue)
         });
@@ -1236,19 +1513,22 @@ impl Runtime {
             tracing::debug!(%error, "vocabulary recording refresh not queued");
         }
         // The press may have marked its group's build without queueing a scan.
-        if let Err(error) = self.wake() {
+        if project.is_some()
+            && let Err(error) = self.wake()
+        {
             tracing::debug!(%error, "vocabulary worker not woken");
         }
-        matcher
+        (matcher, personal)
     }
 
-    /// `folder`'s project, or none for a forbidden folder.
-    pub fn project(
+    /// `folder`'s project, found by walking the disk until `deadline`, or
+    /// none for a forbidden folder.
+    pub fn resolve(
         &self,
         folder: &Directory,
+        deadline: Deadline,
         cancel: &CancelToken,
     ) -> Result<Option<Project>, Error> {
-        let deadline = Deadline::after(RESOLVE_BUDGET);
         self.resolver
             .resolve(folder.as_path(), deadline, cancel)
             .map_err(Error::Resolve)
@@ -1280,13 +1560,13 @@ impl Runtime {
 
     /// Queues the project's scan now, and its members' that are due.
     pub fn prepare(&self, project: &Project) {
-        let queued = self.enqueue_project(
-            &mut self.registry(),
-            project,
-            None,
-            Refresh::Now,
-            Refresh::IfDue,
-        );
+        let mut registry = self.registry();
+        let queued =
+            self.enqueue_project(&mut registry, project, None, Refresh::Now, Refresh::IfDue);
+        if queued.is_ok() {
+            registry.hold_group(project);
+        }
+        drop(registry);
         if let Err(error) = queued.and_then(|()| self.wake()) {
             tracing::debug!(%error, "vocabulary preparation not queued");
         }
@@ -1294,14 +1574,15 @@ impl Runtime {
 
     /// Queues the personal rules' rebuild, for a change to their sources.
     pub fn rebuild_personal(&self) {
-        let queued = self.enqueue(&mut self.registry(), None, None, Refresh::Now);
+        let queued = self.enqueue(&mut self.registry(), None, None, Refresh::Now, None);
         if let Err(error) = queued.and_then(|()| self.wake()) {
             tracing::debug!(%error, "personal vocabulary rebuild not queued");
         }
     }
 
     /// Queues the project's scan as `kind` says, and each member's as
-    /// `members` says (S6). A member that can't queue leaves the rest to.
+    /// `members` says (S6). A project that can't queue queues no member. A
+    /// member that can't queue leaves the rest to.
     fn enqueue_project(
         &self,
         registry: &mut Registry,
@@ -1310,13 +1591,20 @@ impl Runtime {
         kind: Refresh,
         members: Refresh,
     ) -> Result<(), Error> {
-        let queued = self.enqueue(registry, Some(project.root().clone()), requester, kind);
+        let kept = Some(project);
+        self.enqueue(
+            registry,
+            Some(project.root().clone()),
+            requester,
+            kind,
+            kept,
+        )?;
         for member in project.members() {
-            if let Err(error) = self.enqueue(registry, Some(member.clone()), None, members) {
+            if let Err(error) = self.enqueue(registry, Some(member.clone()), None, members, kept) {
                 tracing::debug!(%error, "vocabulary member scan not queued");
             }
         }
-        queued
+        Ok(())
     }
 
     /// What a client sees for the folder it names, else the configured one:
@@ -1339,14 +1627,16 @@ impl Runtime {
         let Some(directory) = directory else {
             return Ok(Status::Disabled);
         };
-        Ok(match self.project(&directory, cancel)? {
-            Some(project) => self.registry().status(&project),
-            None => Status::Folder {
-                project_root: None,
-                list: None,
-                activity: Activity::Idle,
+        Ok(
+            match self.resolve(&directory, Deadline::after(LOOKUP_BUDGET), cancel)? {
+                Some(project) => self.registry().status(&project),
+                None => Status::Folder {
+                    project_root: None,
+                    list: None,
+                    activity: Activity::Idle,
+                },
             },
-        })
+        )
     }
 
     /// The project a change applies to: the named folder's, else the
@@ -1366,7 +1656,8 @@ impl Runtime {
                 .vocabulary_dir
                 .ok_or(Error::NoDirectory)?,
         };
-        self.project(&directory, cancel)?.ok_or(Error::NoProject)
+        self.resolve(&directory, Deadline::after(LOOKUP_BUDGET), cancel)?
+            .ok_or(Error::NoProject)
     }
 
     /// Scans the project now, a group's members too, and replies once its
@@ -1397,6 +1688,7 @@ impl Runtime {
                 Refresh::Now,
                 Refresh::Now,
             )?;
+            registry.hold_group(&project);
         }
         self.wake()?;
         await_reply(response, cancel)
@@ -1476,6 +1768,27 @@ impl Runtime {
             .entries
             .get(root)
             .map_or_else(Instant::now, |entry| entry.used);
+        let live = registry
+            .entries
+            .get(root)
+            .and_then(|entry| entry.live.as_ref());
+        // A rescan that reuses the matcher builds nothing, so a press that
+        // started before it still takes it (U1a).
+        let reused = live
+            .filter(|live| {
+                Arc::ptr_eq(&live.prepared.matcher, &prepared.matcher)
+                    && live.personal_revision == personal_revision
+            })
+            .map(|live| live.built);
+        let previous_born = live.map(|live| live.born);
+        let built = match reused {
+            Some(built) => built,
+            None => registry.new_generation(),
+        };
+        let born = match previous_born {
+            Some(born) => born,
+            None => registry.born(root, Built::List, built),
+        };
         let evicted = registry.make_room(root);
         let retired = registry.entries.insert(
             root.clone(),
@@ -1484,6 +1797,8 @@ impl Runtime {
                     prepared,
                     personal_revision,
                     revision,
+                    built,
+                    born,
                 }),
                 failure: None,
                 used,
@@ -1497,8 +1812,8 @@ impl Runtime {
         Ok(())
     }
 
-    /// Drops a project whose root is gone, with its names and every matcher
-    /// holding them (K6).
+    /// Drops a project whose root is gone or moved, with its names and every
+    /// matcher holding them (K6).
     fn drop_gone(&self, root: &ProjectRoot) {
         let retired = self.registry().remove_names(root);
         drop(retired);
@@ -1526,11 +1841,13 @@ impl Runtime {
         let bytes = registry.added_by(&matcher);
         let made_room = registry.make_room_for(bytes, 0, std::slice::from_ref(root))?;
         let personal_revision = registry.personal_revision;
+        let built = registry.new_generation();
         let retired = registry
             .untouched(root, from)
             .and_then(|entry| entry.live.as_mut())
             .map(|live| {
                 live.personal_revision = personal_revision;
+                live.built = built;
                 std::mem::replace(&mut live.prepared.matcher, Arc::clone(&matcher))
             });
         registry.track(&matcher);
@@ -1554,14 +1871,17 @@ impl Runtime {
         }
     }
 
-    /// Queues the project's scan, or sends a request's refresh. The caller
-    /// wakes the worker once it lets go of the registry.
+    /// Queues the project's scan, or sends a request's refresh. A full queue
+    /// drops the scan queued first, but never one of the `kept` project's:
+    /// its own or a member's. The caller wakes the worker once it lets go of
+    /// the registry.
     fn enqueue(
         &self,
         registry: &mut Registry,
         root: Option<ProjectRoot>,
         requester: Option<Requester>,
         kind: Refresh,
+        kept: Option<&Project>,
     ) -> Result<(), Error> {
         if self.stopping.load(Ordering::Acquire) {
             return Err(Error::Unavailable(None));
@@ -1582,7 +1902,7 @@ impl Runtime {
             return Ok(());
         }
         let dropped = if registry.pending.len() >= MAX_QUEUED_SCANS {
-            Some(oldest_queued(registry)?)
+            Some(oldest_queued(registry, kept)?)
         } else {
             None
         };
@@ -1606,24 +1926,13 @@ impl Runtime {
         let order = registry.next_order;
         registry.next_order += 1;
         registry.pending.insert(
-            root.clone(),
+            root,
             Queued {
                 cancel,
                 order,
                 turn,
             },
         );
-        if registry.last_attempt.len() >= MAX_PROJECTS
-            && !registry.last_attempt.contains_key(&root)
-            && let Some(oldest) = registry
-                .last_attempt
-                .iter()
-                .min_by_key(|(_, at)| **at)
-                .map(|(key, _)| key.clone())
-        {
-            registry.last_attempt.remove(&oldest);
-        }
-        registry.last_attempt.insert(root, Instant::now());
         Ok(())
     }
 
@@ -1645,7 +1954,7 @@ impl Runtime {
         &self,
         root: &ProjectRoot,
         offer: Offer,
-        held: Held,
+        fitted: Fitted,
         cancel: &AtomicBool,
     ) -> Result<Combined, Error> {
         // Declared before the lock, so they drop after it on every path: the
@@ -1655,12 +1964,15 @@ impl Runtime {
             .into_iter()
             .map(|part| ((part.root, part.revision), part.names))
             .unzip();
-        let built = GroupMatcher {
+        let mut built = GroupMatcher {
             from: Parts {
                 parts,
                 personal_revision: offer.personal_revision,
             },
-            held,
+            held: fitted.held,
+            cut: fitted.cut,
+            built: 0,
+            born: 0,
         };
         let mut registry = self.registry();
         self.halted(cancel)?;
@@ -1678,6 +1990,21 @@ impl Runtime {
         if !current {
             return Ok(Combined::Stale);
         }
+        // A retry that holds fewer parts than the matcher it would replace
+        // keeps that one, and waits out another interval.
+        if let Some(held) = registry
+            .groups
+            .get_mut(root)
+            .and_then(|group| group.matcher.as_mut())
+            .filter(|held| {
+                held.from
+                    .are(&built.from.parts, built.from.personal_revision)
+                    && held.held().len() > built.held().len()
+            })
+        {
+            held.cut = built.cut;
+            return Ok(Combined::Unchanged);
+        }
         let bytes = match &built.held {
             Held::Parts { matcher, .. } => registry.added_by(matcher),
             Held::First => 0,
@@ -1692,8 +2019,14 @@ impl Runtime {
         if let Held::Parts { matcher, .. } = &built.held {
             registry.track(matcher);
         }
+        built.built = registry.new_generation();
+        built.born = match registry.groups.get(root).and_then(|group| group.born) {
+            Some(born) => born,
+            None => registry.born(root, Built::Group, built.built),
+        };
         let retired = registry.groups.get_mut(root).and_then(|group| {
             group.failed = None;
+            group.born = Some(built.born);
             group.matcher.replace(built)
         });
         drop(registry);
@@ -1737,7 +2070,11 @@ impl Runtime {
                 if let Some(from) = tried
                     && let Some(group) = registry.groups.get_mut(root)
                 {
-                    group.failed = Some(BuildFailure { from, failure });
+                    group.failed = Some(BuildFailure {
+                        from,
+                        failure,
+                        at: Instant::now(),
+                    });
                 }
                 drop(registry);
                 tracing::warn!(
@@ -1788,11 +2125,19 @@ impl Runtime {
 
 /// The scan queued first that the worker hasn't taken, which a full queue
 /// drops to make room.
-fn oldest_queued(registry: &Registry) -> Result<Option<ProjectRoot>, Error> {
+fn oldest_queued(
+    registry: &Registry,
+    kept: Option<&Project>,
+) -> Result<Option<ProjectRoot>, Error> {
+    let is_kept = |root: &Option<ProjectRoot>| {
+        kept.zip(root.as_ref()).is_some_and(|(project, root)| {
+            project.root() == root || project.members().contains(root)
+        })
+    };
     registry
         .pending
         .iter()
-        .filter(|(_, queued)| queued.turn == Turn::Waiting)
+        .filter(|(root, queued)| queued.turn == Turn::Waiting && !is_kept(root))
         .min_by_key(|(_, queued)| queued.order)
         .map(|(root, _)| root.clone())
         .ok_or(Error::Busy)
@@ -1861,20 +2206,6 @@ fn send_error<T>(error: mpsc::TrySendError<T>) -> Error {
         mpsc::TrySendError::Full(_) => Error::Busy,
         mpsc::TrySendError::Disconnected(_) => Error::Unavailable(None),
     }
-}
-
-/// How many parts, from the first, fit one matcher, by their own matchers'
-/// sizes. `base` is what the personal rules take once. At least the first.
-fn admitted(base: usize, sizes: impl Iterator<Item = usize>, room: usize) -> usize {
-    let limit = room.min(MAX_SNAPSHOT_BYTES);
-    let mut total = base;
-    let fitting = sizes
-        .take_while(|size| {
-            total = total.saturating_add(*size);
-            total <= limit
-        })
-        .count();
-    fitting.max(1)
 }
 
 /// A job its deadline cut short ran past its budget. One that finished
@@ -2024,31 +2355,59 @@ impl<C: Collector> Worker<C> {
             let releasing = registry.releasing_group(root);
             registry.room(releasing, &protected)
         };
-        let held = self.build(&offer, room, &token);
-        if deadline.expired() {
-            return Err(Error::TooLarge);
-        }
-        let held = held?;
-        self.runtime.publish_group(root, offer, held, cancel)
+        let fitted = within_budget(self.build(&offer, room, &token), deadline)?;
+        self.runtime.publish_group(root, offer, fitted, cancel)
     }
 
-    /// Compiles the first parts that fit one matcher in `room`. Each one the
-    /// compile still finds too large drops the last part, down to the first,
-    /// which serves its own matcher (U2c).
-    fn build(&self, offer: &Offer, room: usize, token: &CancelToken) -> Result<Held, Error> {
-        let mut count = admitted(offer.base, offer.parts.iter().map(|part| part.bytes), room);
-        while count > 1 {
+    /// Compiles the most parts, from the first, that fit one matcher in
+    /// `room` and build before `token` ends the job. Only the compile can
+    /// tell, since parts that share names merge. With none past the first,
+    /// the first serves its own matcher, which is ready already (U2c).
+    fn build(&self, offer: &Offer, room: usize, token: &CancelToken) -> Result<Fitted, Error> {
+        let compile = |count: usize| {
             let parts: Vec<&ProjectNames> = offer.parts[..count]
                 .iter()
                 .map(|part| &part.names)
                 .collect();
-            match self.compile_within(&parts, room, token) {
-                Ok(matcher) => return Ok(Held::Parts { count, matcher }),
-                Err(Error::TooLarge) => count -= 1,
+            self.compile_within(&parts, room, token)
+        };
+        // Doubling from the smallest group keeps a build its budget cuts
+        // short to the most parts built by then. More parts never fit where
+        // fewer didn't, so halving the range between the most that fit and
+        // the fewest too large then finds the count.
+        let all = offer.parts.len();
+        let mut fits = 1;
+        let mut too_large = all + 1;
+        let mut built = None;
+        let mut cut = None;
+        let mut count = all.min(2 * offer.held.max(1));
+        while count > fits {
+            match compile(count) {
+                Ok(matcher) => {
+                    fits = count;
+                    built = Some(matcher);
+                }
+                Err(Error::TooLarge) => too_large = count,
+                Err(Error::Busy) if token.is_cancelled() => {
+                    cut = Some(Instant::now());
+                    break;
+                }
                 Err(error) => return Err(error),
             }
+            count = if too_large > all {
+                all.min(fits * 2)
+            } else {
+                fits + (too_large - fits) / 2
+            };
         }
-        Ok(Held::First)
+        let held = match built {
+            Some(matcher) => Held::Parts {
+                count: fits,
+                matcher,
+            },
+            None => Held::First,
+        };
+        Ok(Fitted { held, cut })
     }
 
     /// Picks up a save to a personal source, from an editor, the CLI or
@@ -2064,28 +2423,36 @@ impl<C: Collector> Worker<C> {
     /// Queues the personal rebuild once a source changed since the last
     /// one read them. It reads no file, only their stamps.
     fn check_sources(&self) {
-        if self.stamp.as_ref() != Some(&self.sources.stamp()) {
+        let retry_due = self
+            .pairs_retry
+            .is_some_and(|retry| Instant::now() >= retry.at);
+        if retry_due || self.stamp.as_ref() != Some(&self.sources.stamp()) {
             self.runtime.rebuild_personal();
         }
     }
 
     /// A failed rebuild keeps the stamp, so the poll waits for the next save
-    /// rather than failing every second.
+    /// rather than failing every second. Pairs left out are read again on
+    /// their own, since no save may come to bring them back.
     fn refresh_personal(&mut self) -> Result<(), Error> {
         let stamp = self.sources.stamp();
         let result = self.compile_personal();
         self.stamp = Some(stamp);
-        result
+        self.pairs_retry = match result {
+            Ok(Pairs::LeftOut) => Some(Retry::after(self.pairs_retry)),
+            _ => None,
+        };
+        result.map(drop)
     }
 
-    fn compile_personal(&mut self) -> Result<(), Error> {
+    fn compile_personal(&mut self) -> Result<Pairs, Error> {
         let cancel = self.control(Arc::new(AtomicBool::new(false)), Deadline::never());
-        let rules = self
+        let (rules, pairs) = self
             .sources
             .rules(&self.key, &cancel)
             .map_err(Error::unavailable)?;
         if rules == self.personal {
-            return Ok(());
+            return Ok(pairs);
         }
         let matcher = Arc::new(VocabularyMatcher::compile_with(
             &[],
@@ -2104,7 +2471,7 @@ impl<C: Collector> Worker<C> {
         drop(retired);
         drop(made_room);
         self.personal = rules;
-        Ok(())
+        Ok(pairs)
     }
 
     /// Recompiles one project whose list predates the personal rules, from the
@@ -2180,7 +2547,18 @@ impl<C: Collector> Worker<C> {
         if !self.runtime.persistent {
             return Ok(());
         }
-        let (names, coverage) = ProjectNames::scan(root, &mut self.collector, scan, token)?;
+        let (names, coverage) = match ProjectNames::scan(root, &mut self.collector, scan, token) {
+            Ok(scanned) => scanned,
+            // Only the root itself says whether it's gone. One that can't be
+            // read for now keeps its names, and the failure is reported.
+            Err(error) => {
+                if root.is_gone().map_err(Error::unavailable)? {
+                    self.runtime.drop_gone(root);
+                    return Ok(());
+                }
+                return Err(error.into());
+            }
+        };
         let unchanged = self.runtime.registry().matcher_for(root, &names);
         let matcher = match unchanged {
             Some(matcher) => matcher,
@@ -2282,6 +2660,26 @@ impl<C: Collector> Worker<C> {
                 return false;
             }
             registry.pending.remove(&key);
+            // A root dropped as gone keeps no mark, so a press at its new
+            // path scans it at once (S6).
+            let dropped = result.is_ok()
+                && root.is_some_and(|root| !registry.entries.contains_key(root))
+                && self.runtime.persistent;
+            if dropped {
+                registry.last_attempt.remove(&key);
+            } else if registry.last_attempt.len() >= MAX_PROJECTS
+                && !registry.last_attempt.contains_key(&key)
+                && let Some(oldest) = registry
+                    .last_attempt
+                    .iter()
+                    .min_by_key(|(_, at)| **at)
+                    .map(|(key, _)| key.clone())
+            {
+                registry.last_attempt.remove(&oldest);
+            }
+            if !dropped {
+                registry.last_attempt.insert(key, Instant::now());
+            }
             if let Err(error) = result
                 && let Some(root) = root
             {
@@ -2311,7 +2709,7 @@ impl<C: Collector> Worker<C> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::extract::LocalExtractor;
     use crate::project::Identity;
@@ -2379,7 +2777,7 @@ mod tests {
         }
     }
 
-    fn directory(path: &Path) -> Directory {
+    pub(crate) fn directory(path: &Path) -> Directory {
         Directory::new(path.to_path_buf()).unwrap()
     }
 
@@ -2396,7 +2794,7 @@ mod tests {
 
     fn found(runtime: &Runtime, folder: &Directory) -> Project {
         runtime
-            .project(folder, &CancelToken::never())
+            .resolve(folder, Deadline::never(), &CancelToken::never())
             .unwrap()
             .expect("a project")
     }
@@ -2423,8 +2821,10 @@ mod tests {
         settings_with(home, "enabled = true")
     }
 
-    fn local_runtime(root: &Path) -> (Arc<Runtime>, Worker<LocalCollector<LocalExtractor>>) {
-        Runtime::new(
+    pub(crate) fn local_runtime(
+        root: &Path,
+    ) -> (Arc<Runtime>, Worker<LocalCollector<LocalExtractor>>) {
+        Runtime::new_with(
             true,
             key(),
             personal(root),
@@ -2480,16 +2880,27 @@ mod tests {
         }
     }
 
-    fn project(base: &Path, name: &str) -> Directory {
+    pub(crate) fn project(base: &Path, name: &str) -> Directory {
         let path = base.join(name);
         std::fs::create_dir_all(&path).unwrap();
         std::fs::write(path.join("notes.txt"), "URLSession vex16").unwrap();
         directory(&path)
     }
 
-    fn edit_dictionary(root: &Path, worker: &mut Worker<impl Collector>, words: &str) {
+    pub(crate) fn edit_dictionary(root: &Path, worker: &mut Worker<impl Collector>, words: &str) {
         std::fs::write(root.join("dictionary.txt"), words).unwrap();
         worker.refresh_personal().unwrap();
+    }
+
+    /// Whether anything woke the worker since it last looked.
+    pub(crate) fn was_woken(worker: &Worker<impl Collector>) -> bool {
+        worker.wake.try_recv().is_ok()
+    }
+
+    /// Recompiles one list left stale by new personal rules, as the idle
+    /// worker does.
+    pub(crate) fn recompile_stale(worker: &Worker<impl Collector>) -> bool {
+        worker.recompile_stale()
     }
 
     /// What a press in `folder` types for "tools forward slash run". A path
@@ -2572,7 +2983,7 @@ mod tests {
             _cancel: &CancelToken,
         ) -> Result<Discovery, collection::Error<Self::Error>> {
             if self.fails {
-                return Err(collection::Error::Unstable);
+                return Err(collection::Error::InvalidOutput);
             }
             Ok(Discovery {
                 selected: selected.as_path().to_path_buf(),
@@ -2607,7 +3018,7 @@ mod tests {
         let selected = project(temporary.path(), "project");
         let root = selected.as_path().canonicalize().unwrap();
         let collector = StaticCollector { root, fails: false };
-        let (runtime, mut worker) = Runtime::new(
+        let (runtime, mut worker) = Runtime::new_with(
             true,
             key(),
             personal(temporary.path()),
@@ -2644,7 +3055,7 @@ mod tests {
             root: selected.as_path().canonicalize().unwrap(),
             fails: false,
         };
-        Runtime::new(
+        Runtime::new_with(
             true,
             key(),
             personal(base),
@@ -2688,7 +3099,7 @@ mod tests {
             },
             panicked: false,
         };
-        let (runtime, worker) = Runtime::new(
+        let (runtime, worker) = Runtime::new_with(
             true,
             key(),
             personal(temporary.path()),
@@ -2743,7 +3154,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let selected = project(temporary.path(), "project");
         let (class_tx, class) = mpsc::channel();
-        let (runtime, worker) = Runtime::new(
+        let (runtime, worker) = Runtime::new_with(
             true,
             key(),
             personal(temporary.path()),
@@ -2767,7 +3178,7 @@ mod tests {
         drop(thread);
     }
 
-    fn refresh_once<C: Collector>(
+    pub(crate) fn refresh_once<C: Collector>(
         runtime: &Runtime,
         worker: &mut Worker<C>,
         selected: &Directory,
@@ -2834,7 +3245,7 @@ mod tests {
             &refresh_once(&runtime, &mut worker, &selected).unwrap()
         ));
         drop((runtime, worker));
-        let (restarted, mut worker) = Runtime::new(
+        let (restarted, mut worker) = Runtime::new_with(
             false,
             key(),
             personal(temporary.path()),
@@ -2966,7 +3377,7 @@ mod tests {
             root: temporary.path().join("other-project"),
             fails: false,
         };
-        let (runtime, mut worker) = Runtime::new(
+        let (runtime, mut worker) = Runtime::new_with(
             true,
             key(),
             personal(temporary.path()),
@@ -2983,7 +3394,7 @@ mod tests {
             &CancelToken::never(),
         );
         worker.finished(Some(&root_of(&runtime, &selected)), &cancel, &result);
-        assert!(matches!(result, Err(Error::Unavailable(None))));
+        assert!(result.is_err());
         assert!(matches!(
             runtime.registry().status(&found(&runtime, &selected)),
             Status::Folder { list: None, .. }
@@ -2998,7 +3409,7 @@ mod tests {
     fn a_request_without_a_directory_uses_the_configured_one() {
         let root = tempfile::tempdir().unwrap();
         let configured = project(root.path(), "configured");
-        let (runtime, mut worker) = Runtime::new(
+        let (runtime, mut worker) = Runtime::new_with(
             true,
             key(),
             personal(root.path()),
@@ -3088,7 +3499,7 @@ mod tests {
     fn a_disabled_vocabulary_reports_disabled() {
         let root = tempfile::tempdir().unwrap();
         let selected = project(root.path(), "project");
-        let (runtime, _worker) = Runtime::new(
+        let (runtime, _worker) = Runtime::new_with(
             true,
             key(),
             personal(root.path()),
@@ -3178,6 +3589,50 @@ mod tests {
     }
 
     #[test]
+    fn pairs_that_failed_to_read_come_back_with_no_edit() {
+        let temporary = tempfile::tempdir().unwrap();
+        let dictionary = temporary.path().join("dictionary.txt");
+        std::fs::write(&dictionary, "db2\n").unwrap();
+        let fails = Arc::new(AtomicBool::new(true));
+        let sources = {
+            let fails = Arc::clone(&fails);
+            PersonalSources::new(
+                Arc::new(Dictionary::new(dictionary)),
+                Vec::new(),
+                move |_, _| {
+                    if fails.load(Ordering::Acquire) {
+                        return Err("memory is locked".into());
+                    }
+                    Ok(vec![("deebee".to_owned(), "db2".to_owned())])
+                },
+            )
+        };
+        let (runtime, mut worker) = Runtime::new_with(
+            true,
+            key(),
+            sources,
+            settings(temporary.path()),
+            resolver(temporary.path()),
+            LocalCollector::new(LocalExtractor, home(temporary.path())),
+        );
+        worker.initialize_personal().unwrap();
+        let without = worker.personal.clone();
+
+        fails.store(false, Ordering::Release);
+        let retry = worker.pairs_retry.expect("a retry for the pairs left out");
+        worker.pairs_retry = Some(Retry {
+            at: Instant::now(),
+            ..retry
+        });
+        worker.check_sources();
+        assert!(runtime.take_queued().is_some());
+        worker.refresh_personal().unwrap();
+
+        assert!(worker.personal != without);
+        assert!(worker.pairs_retry.is_none());
+    }
+
+    #[test]
     fn an_added_word_corrects_after_the_next_refresh() {
         let root = tempfile::tempdir().unwrap();
         let (runtime, mut worker) = local_runtime(root.path());
@@ -3213,6 +3668,48 @@ mod tests {
         assert!(runtime.list_words().unwrap().is_empty());
         worker.refresh_personal().unwrap();
         assert_eq!(press(&runtime, None).correct("d b two"), None);
+    }
+
+    #[test]
+    fn a_removed_word_stops_correcting_when_memorys_pairs_fail_to_read() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("dictionary.txt"), "db2\n").unwrap();
+        let failing = Arc::new(AtomicBool::new(false));
+        let sources = PersonalSources::new(
+            Arc::new(Dictionary::new(root.path().join("dictionary.txt"))),
+            Vec::new(),
+            {
+                let failing = Arc::clone(&failing);
+                move |_, _| {
+                    if failing.load(Ordering::Acquire) {
+                        Err("memory is unreadable".into())
+                    } else {
+                        Ok(vec![("vexy".into(), "db2".into())])
+                    }
+                }
+            },
+        );
+        let (runtime, mut worker) = Runtime::new_with(
+            true,
+            key(),
+            sources,
+            settings(root.path()),
+            resolver(root.path()),
+            LocalCollector::new(LocalExtractor, home(root.path())),
+        );
+        worker.initialize_personal().unwrap();
+        assert_eq!(
+            press(&runtime, None).correct("vexy").as_deref(),
+            Some("db2")
+        );
+        failing.store(true, Ordering::Release);
+
+        runtime.remove_word("db2").unwrap();
+        worker.refresh_personal().unwrap();
+
+        let matcher = press(&runtime, None);
+        assert_eq!(matcher.correct("d b two"), None);
+        assert_eq!(matcher.correct("vexy"), None);
     }
 
     /// Memory's pairs as the CLI and the backlog keep them: a SQLite
@@ -3308,7 +3805,7 @@ mod tests {
         std::fs::write(&dictionary, "db2\n").unwrap();
         let database = memory_with_pair(temporary.path());
         let reads = Arc::new(AtomicUsize::new(0));
-        let (runtime, mut worker) = Runtime::new(
+        let (runtime, mut worker) = Runtime::new_with(
             true,
             key(),
             personal_with_memory(temporary.path(), &database, &reads),
@@ -3379,7 +3876,7 @@ mod tests {
         std::fs::write(temporary.path().join("dictionary.txt"), "db2\n").unwrap();
         let database = memory_with_pair(temporary.path());
         let reads = Arc::new(AtomicUsize::new(0));
-        let (runtime, mut worker) = Runtime::new(
+        let (runtime, mut worker) = Runtime::new_with(
             true,
             key(),
             personal_with_memory(temporary.path(), &database, &reads),
@@ -3492,6 +3989,7 @@ mod tests {
                 Some(root_of(&runtime, &first)),
                 Some(requester),
                 Refresh::Now,
+                None,
             )
             .unwrap();
         worker.recompile_stale();
@@ -3616,7 +4114,7 @@ mod tests {
         assert!(registry.untouched(&root, &from).is_some());
 
         runtime
-            .enqueue(&mut registry, Some(root.clone()), None, Refresh::Now)
+            .enqueue(&mut registry, Some(root.clone()), None, Refresh::Now, None)
             .unwrap();
 
         assert!(registry.untouched(&root, &from).is_none());
@@ -3804,7 +4302,7 @@ mod tests {
             cancel: &CancelToken,
         ) -> Result<Discovery, collection::Error<Self::Error>> {
             if self.fails.load(Ordering::Acquire) {
-                return Err(collection::Error::Unstable);
+                return Err(collection::Error::InvalidOutput);
             }
             self.inner.collect(selected, deadline, cancel)
         }
@@ -3815,7 +4313,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let a = project(root.path(), "aria-stt");
         let fails = Arc::new(AtomicBool::new(false));
-        let (runtime, worker) = Runtime::new(
+        let (runtime, worker) = Runtime::new_with(
             true,
             key(),
             personal(root.path()),
@@ -3867,6 +4365,67 @@ mod tests {
 
         assert_eq!(pinned.correct("aria dash kit").as_deref(), Some("aria-kit"));
         drop(thread);
+    }
+
+    /// A held project keeps its first-build record however many other
+    /// builds follow, so its rebuild after a forget skips a running press
+    /// (U1a).
+    #[test]
+    fn a_held_projects_first_build_outlasts_other_builds() {
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), "project");
+        let (runtime, mut worker) = static_runtime(temporary.path(), &selected);
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let held = found(&runtime, &selected);
+        let since = runtime.registry().since();
+        for index in 0..MAX_FIRST_BUILDS {
+            let other = root_of(
+                &runtime,
+                &project(temporary.path(), &format!("other-{index:03}")),
+            );
+            let mut registry = runtime.registry();
+            let built = registry.new_generation();
+            registry.born(&other, Built::List, built);
+        }
+        runtime
+            .forget(Some(selected.clone()), &CancelToken::never())
+            .unwrap();
+
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+
+        let (served, _) = runtime.serve(Some(&held), since);
+        assert!(served.is_none());
+    }
+
+    /// A press that started before a first-build record was dropped takes
+    /// no first build, since the one dropped may have been its project's
+    /// (U1a).
+    #[test]
+    fn a_press_older_than_a_dropped_first_build_takes_no_first_names() {
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), "project");
+        let (runtime, mut worker) = static_runtime(temporary.path(), &selected);
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let held = found(&runtime, &selected);
+        let born = |name: String| {
+            let other = root_of(&runtime, &project(temporary.path(), &name));
+            let mut registry = runtime.registry();
+            let built = registry.new_generation();
+            registry.born(&other, Built::List, built);
+        };
+        for index in 1..MAX_FIRST_BUILDS {
+            born(format!("other-{index:03}"));
+        }
+        let since = runtime.registry().since();
+        runtime
+            .forget(Some(selected.clone()), &CancelToken::never())
+            .unwrap();
+        born("unrelated".into());
+
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+
+        let (served, _) = runtime.serve(Some(&held), since);
+        assert!(served.is_none());
     }
 
     #[test]
@@ -4115,6 +4674,204 @@ mod tests {
         assert_eq!(runtime.names(Some(&held)).correct("aria dash kit"), None);
     }
 
+    struct MovingCollector {
+        inner: LocalCollector<LocalExtractor>,
+        moves: Arc<AtomicBool>,
+    }
+
+    impl Collector for MovingCollector {
+        type Error = crate::extract::Error;
+
+        fn collect(
+            &mut self,
+            selected: &Directory,
+            deadline: Deadline,
+            cancel: &CancelToken,
+        ) -> Result<Discovery, collection::Error<Self::Error>> {
+            let discovery = self.inner.collect(selected, deadline, cancel)?;
+            if self.moves.load(Ordering::Acquire) {
+                let path = selected.as_path();
+                std::fs::rename(path, path.with_file_name("moved")).unwrap();
+                std::fs::create_dir(path).unwrap();
+            }
+            Ok(discovery)
+        }
+    }
+
+    /// How a scan fails as it reopens its root.
+    #[derive(Clone, Copy)]
+    enum Reopen {
+        Opens,
+        /// The root is still there but can't be read for now.
+        Refused,
+        /// The root was renamed away, with nothing in its place.
+        RenamedAway,
+    }
+
+    struct ReopeningCollector {
+        inner: LocalCollector<LocalExtractor>,
+        reopen: Arc<Mutex<Reopen>>,
+    }
+
+    impl Collector for ReopeningCollector {
+        type Error = crate::extract::Error;
+
+        fn collect(
+            &mut self,
+            selected: &Directory,
+            deadline: Deadline,
+            cancel: &CancelToken,
+        ) -> Result<Discovery, collection::Error<Self::Error>> {
+            let discovery = self.inner.collect(selected, deadline, cancel)?;
+            match *self.reopen.lock().unwrap() {
+                Reopen::Opens => Ok(discovery),
+                Reopen::Refused => Err(collection::Error::Unstable),
+                Reopen::RenamedAway => {
+                    let path = selected.as_path();
+                    std::fs::rename(path, path.with_file_name("renamed")).unwrap();
+                    Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
+                }
+            }
+        }
+    }
+
+    /// A refresh of `selected` whose reopen goes as `reopen` says.
+    fn reopened(
+        base: &Path,
+        selected: &Directory,
+        reopen: Reopen,
+    ) -> (Arc<Runtime>, Project, Result<(), Error>) {
+        let state = Arc::new(Mutex::new(Reopen::Opens));
+        let (runtime, mut worker) = Runtime::new_with(
+            true,
+            key(),
+            personal(base),
+            settings(base),
+            resolver(base),
+            ReopeningCollector {
+                inner: LocalCollector::new(LocalExtractor, home(base)),
+                reopen: Arc::clone(&state),
+            },
+        );
+        refresh_once(&runtime, &mut worker, selected).unwrap();
+        let held = found(&runtime, selected);
+        *state.lock().unwrap() = reopen;
+        runtime.prepare(&held);
+        let Command { cancel, .. } = runtime.take_queued().unwrap();
+        let result = worker.refresh_project(
+            held.root(),
+            Deadline::never(),
+            &cancel,
+            &CancelToken::never(),
+        );
+        worker.finished(Some(held.root()), &cancel, &result);
+        (runtime, held, result)
+    }
+
+    #[test]
+    fn a_root_whose_parent_became_a_file_drops_its_names() {
+        let temporary = tempfile::tempdir().unwrap();
+        let parent = temporary.path().join("work");
+        let selected = project(&parent, "aria-kit");
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let held = found(&runtime, &selected);
+
+        std::fs::rename(&parent, temporary.path().join("moved")).unwrap();
+        std::fs::write(&parent, "").unwrap();
+        runtime.prepare(&held);
+        let Command { cancel, .. } = runtime.take_queued().unwrap();
+        let result = worker.refresh_project(
+            held.root(),
+            Deadline::never(),
+            &cancel,
+            &CancelToken::never(),
+        );
+        worker.finished(Some(held.root()), &cancel, &result);
+
+        result.unwrap();
+        assert!(!runtime.registry().entries.contains_key(held.root()));
+    }
+
+    #[test]
+    fn a_root_that_cannot_be_read_for_now_keeps_its_names_and_fails_its_refresh() {
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), "aria-kit");
+
+        let (runtime, held, result) = reopened(temporary.path(), &selected, Reopen::Refused);
+
+        assert!(result.is_err());
+        assert_eq!(
+            runtime
+                .names(Some(&held))
+                .correct("aria dash kit")
+                .as_deref(),
+            Some("aria-kit")
+        );
+    }
+
+    #[test]
+    fn a_root_renamed_away_drops_its_names_and_rescans_at_its_next_press() {
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), "aria-kit");
+
+        let (runtime, held, result) = reopened(temporary.path(), &selected, Reopen::RenamedAway);
+
+        result.unwrap();
+        assert!(!runtime.registry().entries.contains_key(held.root()));
+        let renamed = directory(&temporary.path().join("renamed"));
+        let moved = found(&runtime, &renamed);
+        assert_eq!(runtime.names(Some(&moved)).correct("aria dash kit"), None);
+        assert!(
+            runtime
+                .registry()
+                .pending
+                .contains_key(&Some(moved.root().clone()))
+        );
+    }
+
+    #[test]
+    fn a_root_moved_during_its_scan_stops_serving_its_names() {
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), "aria-kit");
+        let moves = Arc::new(AtomicBool::new(false));
+        let (runtime, mut worker) = Runtime::new_with(
+            true,
+            key(),
+            personal(temporary.path()),
+            settings(temporary.path()),
+            resolver(temporary.path()),
+            MovingCollector {
+                inner: LocalCollector::new(LocalExtractor, home(temporary.path())),
+                moves: Arc::clone(&moves),
+            },
+        );
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let held = found(&runtime, &selected);
+        assert_eq!(
+            runtime
+                .names(Some(&held))
+                .correct("aria dash kit")
+                .as_deref(),
+            Some("aria-kit")
+        );
+        moves.store(true, Ordering::Release);
+
+        runtime.prepare(&held);
+        let Command { cancel, .. } = runtime.take_queued().unwrap();
+        let result = worker.refresh_project(
+            held.root(),
+            Deadline::never(),
+            &cancel,
+            &CancelToken::never(),
+        );
+        worker.finished(Some(held.root()), &cancel, &result);
+
+        result.unwrap();
+        assert!(!runtime.registry().entries.contains_key(held.root()));
+        assert_eq!(runtime.names(Some(&held)).correct("aria dash kit"), None);
+    }
+
     /// A forget leaves another project's queued scan to run.
     #[test]
     fn a_forget_keeps_another_projects_scan_queued() {
@@ -4187,7 +4944,7 @@ mod tests {
         failing.conclude(Some(held.root()), &cancel, result, None);
         failing.collector.fails = false;
         failing.collector.root = temporary.path().join("elsewhere");
-        refresh_once(&other, &mut failing, &selected).unwrap_err();
+        assert!(refresh_once(&other, &mut failing, &selected).is_err());
         std::fs::remove_dir_all(selected.as_path()).unwrap();
         runtime.prepare(&held);
         let Command { cancel, .. } = runtime.take_queued().unwrap();
@@ -4261,7 +5018,7 @@ mod tests {
             go: go_rx,
             calls: Arc::clone(&calls),
         };
-        let (runtime, worker) = Runtime::new(
+        let (runtime, worker) = Runtime::new_with(
             true,
             key(),
             personal(base),
@@ -4372,6 +5129,7 @@ mod tests {
                 Some(root_of(&runtime, &waiting)),
                 Some(requester),
                 Refresh::Now,
+                None,
             )
             .unwrap();
         runtime.wake().unwrap();
@@ -4416,7 +5174,7 @@ mod tests {
         mpsc::Receiver<PathBuf>,
     ) {
         let (scanned_tx, scanned) = mpsc::channel();
-        let (runtime, worker) = Runtime::new(
+        let (runtime, worker) = Runtime::new_with(
             true,
             key(),
             personal(base),
@@ -4575,7 +5333,7 @@ mod tests {
                 Ok(vec![("vexy".into(), "db2".into())])
             },
         );
-        let (runtime, mut worker) = Runtime::new(
+        let (runtime, mut worker) = Runtime::new_with(
             true,
             key(),
             sources,
@@ -4611,7 +5369,7 @@ mod tests {
 
     /// A scan a full queue dropped never ran, so its project's next press
     /// queues it again, however soon (S6). Requests the worker already holds
-    /// fill the rest of the queue, so the dropped scan is a recent attempt.
+    /// fill the rest of the queue, so the scan dropped is that press's.
     #[test]
     fn a_dropped_scan_queues_again_on_its_next_press() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4630,6 +5388,7 @@ mod tests {
                     Some(root_of(&runtime, &folder)),
                     Some(requester),
                     Refresh::Now,
+                    None,
                 )
                 .unwrap();
             replies.push(response);
@@ -4643,6 +5402,27 @@ mod tests {
         drop(press(&runtime, Some(&dropped)));
 
         assert!(runtime.registry().pending.contains_key(&Some(root)));
+    }
+
+    #[test]
+    fn a_scan_that_waited_in_the_queue_is_not_due_right_after_it_ends() {
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), "project");
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        drop(press(&runtime, Some(&selected)));
+        let key = Some(root_of(&runtime, &selected));
+        // The interval passes while the scan waits.
+        let long_ago = Instant::now().checked_sub(REFRESH_INTERVAL * 2).unwrap();
+        runtime
+            .registry()
+            .last_attempt
+            .insert(key.clone(), long_ago);
+        let command = runtime.take_queued().unwrap();
+        work(&mut worker, command);
+
+        drop(press(&runtime, Some(&selected)));
+
+        assert!(!runtime.registry().pending.contains_key(&key));
     }
 
     #[test]
@@ -4662,6 +5442,7 @@ mod tests {
                     Some(root_of(&runtime, &forgotten)),
                     Some(requester),
                     Refresh::Now,
+                    None,
                 )
                 .unwrap();
             runtime
@@ -4683,6 +5464,39 @@ mod tests {
         assert!(root == Some(root_of(&runtime, &waiting[0])));
     }
 
+    #[test]
+    fn a_refused_group_refresh_queues_no_member() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, _worker) = local_runtime(temporary.path());
+        let group = root_of(&runtime, &fixture.group);
+        runtime
+            .enqueue(
+                &mut runtime.registry(),
+                Some(group.clone()),
+                None,
+                Refresh::Now,
+                None,
+            )
+            .unwrap();
+        let waiting: Vec<ProjectRoot> = (1..MAX_QUEUED_SCANS)
+            .map(|index| {
+                let folder = project(temporary.path(), &format!("waiting-{index:02}"));
+                drop(press(&runtime, Some(&folder)));
+                root_of(&runtime, &folder)
+            })
+            .collect();
+
+        let refresh = runtime.refresh(Some(fixture.group), &CancelToken::never());
+
+        assert!(matches!(refresh, Err(Error::Busy)), "{refresh:?}");
+        let registry = runtime.registry();
+        assert_eq!(registry.pending.len(), MAX_QUEUED_SCANS);
+        for root in std::iter::once(&group).chain(&waiting) {
+            assert!(registry.pending.contains_key(&Some(root.clone())));
+        }
+    }
+
     /// A queued scan reports the project refreshing, and one dropped unrun
     /// leaves the last refresh's failure as it was.
     #[test]
@@ -4702,7 +5516,7 @@ mod tests {
             unlisted(&selected, Activity::Refreshing)
         );
         let mut registry = runtime.registry();
-        let oldest = oldest_queued(&registry).unwrap();
+        let oldest = oldest_queued(&registry, None).unwrap();
         drop_queued(&mut registry, &oldest);
         drop(registry);
 
@@ -4785,6 +5599,30 @@ mod tests {
             .sum::<usize>()
     }
 
+    /// What one matcher of `parts` takes once their shared names merge.
+    fn merged_bytes<C: Collector>(
+        runtime: &Runtime,
+        worker: &Worker<C>,
+        parts: &[&Directory],
+    ) -> usize {
+        let roots: Vec<ProjectRoot> = parts.iter().map(|part| root_of(runtime, part)).collect();
+        let names: Vec<ProjectNames> = {
+            let registry = runtime.registry();
+            roots
+                .iter()
+                .map(|root| {
+                    let live = registry.entries[root].live.as_ref().unwrap();
+                    live.prepared.names.clone()
+                })
+                .collect()
+        };
+        let names: Vec<&ProjectNames> = names.iter().collect();
+        worker
+            .compile_within(&names, LIVE_BYTES, &CancelToken::never())
+            .unwrap()
+            .estimated_bytes()
+    }
+
     /// Leaves K3 `room` bytes, held by a list no eviction can drop, while
     /// the returned handle lives.
     fn leave_room<C: Collector>(runtime: &Runtime, worker: &Worker<C>, room: usize) -> Arc<Lists> {
@@ -4850,6 +5688,79 @@ mod tests {
             corrected_parts(&runtime, &fixture.group),
             [true, true, true]
         );
+    }
+
+    /// A group of 40 members, cold, scans every part and builds one matcher
+    /// of them all, with no part dropped to make room (P4a, K2).
+    #[test]
+    fn a_cold_group_of_forty_members_holds_every_part() {
+        let temporary = tempfile::tempdir().unwrap();
+        let group = project(temporary.path(), "workspace");
+        for index in 0..40 {
+            let member = project(group.as_path(), &format!("member-{index:02}"));
+            std::fs::create_dir(member.as_path().join(".git")).unwrap();
+        }
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        worker.initialize_personal().unwrap();
+        drop(press(&runtime, Some(&group)));
+        while let Some(Command { root, cancel, .. }) = runtime.take_queued() {
+            let root = root.unwrap();
+            let result =
+                worker.refresh_project(&root, Deadline::never(), &cancel, &CancelToken::never());
+            worker.finished(Some(&root), &cancel, &result);
+        }
+        drop(press(&runtime, Some(&group)));
+
+        assert!(worker.combine_marked());
+
+        let registry = runtime.registry();
+        assert_eq!(registry.entries.len(), 41);
+        let matcher = registry.groups[&root_of(&runtime, &group)]
+            .matcher
+            .as_ref()
+            .unwrap();
+        assert_eq!(matcher.held().len(), 41);
+    }
+
+    /// Members that fill the queue never drop their group's own scan, on
+    /// any press. The member that finds no room waits for a later one (S6).
+    #[test]
+    fn a_groups_members_never_drop_its_own_scan() {
+        let temporary = tempfile::tempdir().unwrap();
+        let group = project(temporary.path(), "workspace");
+        for index in 0..40 {
+            let member = project(group.as_path(), &format!("member-{index:02}"));
+            std::fs::create_dir(member.as_path().join(".git")).unwrap();
+        }
+        let (runtime, _worker) = local_runtime(temporary.path());
+        let mut replies = Vec::new();
+        for index in 0..24 {
+            let folder = project(temporary.path(), &format!("asked-{index:02}"));
+            let (reply, response) = mpsc::channel();
+            replies.push(response);
+            let requester = Requester {
+                project: found(&runtime, &folder),
+                reply,
+            };
+            let root = root_of(&runtime, &folder);
+            runtime
+                .enqueue(
+                    &mut runtime.registry(),
+                    Some(root),
+                    Some(requester),
+                    Refresh::Now,
+                    None,
+                )
+                .unwrap();
+        }
+        let root = root_of(&runtime, &group);
+        drop(press(&runtime, Some(&group)));
+
+        drop(press(&runtime, Some(&group)));
+
+        let registry = runtime.registry();
+        assert_eq!(registry.pending.len(), MAX_QUEUED_SCANS);
+        assert!(registry.pending.contains_key(&Some(root)));
     }
 
     /// A member still scanning is left out, and the rest serve (U2a, case 20).
@@ -5001,8 +5912,14 @@ mod tests {
         );
         drop(press(&runtime, Some(&fixture.group)));
         drop(press(&runtime, Some(&fixture.beta)));
-        let room = room_for_parts(&runtime, &[&fixture.group, &fixture.beta])
-            + part_bytes(&runtime, &fixture.alpha) / 2;
+        let room = usize::midpoint(
+            merged_bytes(&runtime, &worker, &[&fixture.group, &fixture.beta]),
+            merged_bytes(
+                &runtime,
+                &worker,
+                &[&fixture.group, &fixture.beta, &fixture.alpha],
+            ),
+        );
         let _filler = leave_room(&runtime, &worker, room);
 
         assert!(worker.combine_marked());
@@ -5015,17 +5932,6 @@ mod tests {
             .status(Some(fixture.group.clone()), &CancelToken::never())
             .unwrap();
         assert_eq!(list(&status).completeness, Completeness::Partial);
-    }
-
-    /// One matcher's limit caps the parts admitted, however much room K3
-    /// leaves (U2c).
-    #[test]
-    fn a_matchers_limit_caps_the_parts_admitted() {
-        const PART: usize = 5 * 1024 * 1024;
-
-        let count = admitted(0, std::iter::repeat_n(PART, 9), usize::MAX);
-
-        assert_eq!(count, MAX_SNAPSHOT_BYTES / PART);
     }
 
     /// A group's press queues its own scan and each member's that is
@@ -5334,6 +6240,31 @@ mod tests {
         assert!(runtime.registry().marked.contains_key(&root));
     }
 
+    /// A build short of room tries again once `REFRESH_INTERVAL` passed,
+    /// though its parts are the same: the room may be free by then (K3).
+    #[test]
+    fn a_group_build_short_of_room_tries_again_later() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        let (root, offer) = offered(&runtime, &fixture);
+        let cancel = Arc::clone(&runtime.registry().marked[&root].cancel);
+        runtime.finish_group(&root, &cancel, Err(Error::TooLarge), Some(offer.tried()));
+        let mut registry = runtime.registry();
+        let group = registry.groups.get_mut(&root).unwrap();
+        group.failed.as_mut().unwrap().at -= REFRESH_INTERVAL;
+        drop(registry);
+
+        drop(press(&runtime, Some(&fixture.group)));
+
+        assert!(runtime.registry().marked.contains_key(&root));
+    }
+
     /// A rescan leaves a member's last use as its last press set it, so
     /// U2c admits members by use, not by scan.
     #[test]
@@ -5351,8 +6282,14 @@ mod tests {
 
         refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
 
-        let room = room_for_parts(&runtime, &[&fixture.group, &fixture.beta])
-            + part_bytes(&runtime, &fixture.alpha) / 2;
+        let room = usize::midpoint(
+            merged_bytes(&runtime, &worker, &[&fixture.group, &fixture.beta]),
+            merged_bytes(
+                &runtime,
+                &worker,
+                &[&fixture.group, &fixture.beta, &fixture.alpha],
+            ),
+        );
         let _filler = leave_room(&runtime, &worker, room);
         assert!(worker.combine_marked());
         assert_eq!(
@@ -5361,10 +6298,10 @@ mod tests {
         );
     }
 
-    /// A compile the estimate let through but the matcher found too large
-    /// drops the last part and compiles again (U2c).
+    /// A build too large for every part holds the most parts that fit
+    /// (U2c).
     #[test]
-    fn a_build_too_large_for_its_estimate_holds_one_part_fewer() {
+    fn a_build_too_large_for_every_part_holds_the_most_that_fit() {
         let temporary = tempfile::tempdir().unwrap();
         let fixture = fixture(temporary.path());
         let (runtime, mut worker) = local_runtime(temporary.path());
@@ -5373,7 +6310,7 @@ mod tests {
             &mut worker,
             &[&fixture.alpha, &fixture.beta, &fixture.group],
         );
-        let (_, mut offer) = offered(&runtime, &fixture);
+        let (_, offer) = offered(&runtime, &fixture);
         let compiled = |count: usize| {
             let parts: Vec<&ProjectNames> = offer.parts[..count]
                 .iter()
@@ -5383,13 +6320,191 @@ mod tests {
             matcher.unwrap().estimated_bytes()
         };
         let room = usize::midpoint(compiled(2), compiled(3));
-        for part in &mut offer.parts {
-            part.bytes = 0;
-        }
 
-        let held = worker.build(&offer, room, &CancelToken::never());
+        let held = worker
+            .build(&offer, room, &CancelToken::never())
+            .unwrap()
+            .held;
 
-        assert!(matches!(held, Ok(Held::Parts { count: 2, .. })));
+        assert!(matches!(held, Held::Parts { count: 2, .. }));
+    }
+
+    /// Members that give the same names merge in one matcher, so they all
+    /// fit a room their own matchers' sizes add up past (U2c).
+    #[test]
+    fn members_that_share_names_fit_by_what_they_merge_to() {
+        let temporary = tempfile::tempdir().unwrap();
+        let group = project(temporary.path(), "workspace");
+        let members: Vec<Directory> = ["first-tree", "second-tree", "third-tree"]
+            .map(|name| {
+                let member = project(group.as_path(), name);
+                std::fs::create_dir(member.as_path().join(".git")).unwrap();
+                for index in 0..100 {
+                    std::fs::write(member.as_path().join(format!("shared_part_{index}.rs")), "")
+                        .unwrap();
+                }
+                member
+            })
+            .into();
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        let parts: Vec<&Directory> = members.iter().chain([&group]).collect();
+        ready_fixture(&runtime, &mut worker, &parts);
+        drop(press(&runtime, Some(&group)));
+        let (root, _) = runtime.take_marked().unwrap();
+        let offer = runtime.registry().offer(&root).unwrap();
+        let every: Vec<&ProjectNames> = offer.parts.iter().map(|part| &part.names).collect();
+        let merged = worker
+            .compile_within(&every, LIVE_BYTES, &CancelToken::never())
+            .unwrap()
+            .estimated_bytes();
+        let room = merged + merged / 10;
+        assert!(room_for_parts(&runtime, &parts) > room);
+
+        let held = worker
+            .build(&offer, room, &CancelToken::never())
+            .unwrap()
+            .held;
+
+        assert!(matches!(held, Held::Parts { count: 4, .. }));
+    }
+
+    /// A build cut short before any compile still serves the first part,
+    /// which is ready, so the group reads partial rather than failed (U2c).
+    #[test]
+    fn a_group_build_cut_before_any_compile_serves_its_first_part() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        drop(press(&runtime, Some(&fixture.group)));
+        let root = root_of(&runtime, &fixture.group);
+        let offer = runtime.registry().offer(&root).unwrap();
+
+        let held = worker
+            .build(&offer, LIVE_BYTES, &CancelToken::from_fn(|| true))
+            .unwrap()
+            .held;
+
+        assert!(matches!(held, Held::First));
+    }
+
+    /// A build its budget cuts short holds the most parts it built by then,
+    /// so the group reads partial rather than one part (U2c, case 34).
+    #[test]
+    fn a_group_build_cut_short_holds_the_most_parts_built_in_time() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        drop(press(&runtime, Some(&fixture.group)));
+        let root = root_of(&runtime, &fixture.group);
+        let offer = runtime.registry().offer(&root).unwrap();
+        assert_eq!(offer.parts.len(), 3);
+
+        let held = worker
+            .build(&offer, LIVE_BYTES, &cut_after_two(&worker, &offer))
+            .unwrap()
+            .held;
+
+        assert!(matches!(held, Held::Parts { count: 2, .. }));
+    }
+
+    /// A budget that ends a build once it compiled the offer's first two
+    /// parts.
+    fn cut_after_two<C: Collector>(worker: &Worker<C>, offer: &Offer) -> CancelToken {
+        let two: Vec<&ProjectNames> = offer.parts[..2].iter().map(|part| &part.names).collect();
+        let checks = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&checks);
+        let counting = CancelToken::from_fn(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+            false
+        });
+        worker.compile_within(&two, LIVE_BYTES, &counting).unwrap();
+        let budget = checks.load(Ordering::Relaxed);
+        let calls = AtomicUsize::new(0);
+        CancelToken::from_fn(move || calls.fetch_add(1, Ordering::Relaxed) >= budget)
+    }
+
+    /// The fixture's group, published as a build its budget cut short at
+    /// two of its three parts.
+    fn cut_group<C: Collector>(
+        runtime: &Runtime,
+        worker: &Worker<C>,
+        fixture: &Fixture,
+    ) -> ProjectRoot {
+        let (root, offer) = offered(runtime, fixture);
+        let cancel = Arc::clone(&runtime.registry().marked[&root].cancel);
+        let fitted = worker
+            .build(&offer, LIVE_BYTES, &cut_after_two(worker, &offer))
+            .unwrap();
+        let published = runtime.publish_group(&root, offer, fitted, &cancel);
+        runtime.finish_group(&root, &cancel, published, None);
+        root
+    }
+
+    fn backdate_cut(runtime: &Runtime, root: &ProjectRoot) {
+        let mut registry = runtime.registry();
+        let matcher = registry.groups.get_mut(root).unwrap().matcher.as_mut();
+        *matcher.unwrap().cut.as_mut().unwrap() -= REFRESH_INTERVAL;
+    }
+
+    /// A group its budget cut short builds again once `REFRESH_INTERVAL`
+    /// passed, though its parts are the same (U2c).
+    #[test]
+    fn a_group_cut_short_builds_again_later() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        let root = cut_group(&runtime, &worker, &fixture);
+        drop(press(&runtime, Some(&fixture.group)));
+        assert!(!runtime.registry().marked.contains_key(&root));
+        backdate_cut(&runtime, &root);
+
+        drop(press(&runtime, Some(&fixture.group)));
+
+        assert!(runtime.registry().marked.contains_key(&root));
+    }
+
+    /// A retry cut shorter than the build before it keeps that build's
+    /// parts (U2c).
+    #[test]
+    fn a_shorter_retry_keeps_the_parts_held() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        let root = cut_group(&runtime, &worker, &fixture);
+        backdate_cut(&runtime, &root);
+        let (_, offer) = offered(&runtime, &fixture);
+        let cancel = Arc::clone(&runtime.registry().marked[&root].cancel);
+        let fitted = worker
+            .build(&offer, LIVE_BYTES, &CancelToken::from_fn(|| true))
+            .unwrap();
+
+        let published = runtime.publish_group(&root, offer, fitted, &cancel);
+
+        assert!(matches!(published, Ok(Combined::Unchanged)));
+        let registry = runtime.registry();
+        let matcher = registry.groups[&root].matcher.as_ref().unwrap();
+        assert_eq!(matcher.held().len(), 2);
+        assert!(!matcher.builds_again());
     }
 
     #[test]
@@ -5413,16 +6528,16 @@ mod tests {
         let (marked, cancel) = runtime.take_marked().unwrap();
         assert!(marked == root);
         let offer = runtime.registry().offer(&root).unwrap();
-        let held = worker
+        let fitted = worker
             .build(&offer, LIVE_BYTES, &CancelToken::never())
             .unwrap();
-        let Held::Parts { matcher, .. } = &held else {
+        let Held::Parts { matcher, .. } = &fitted.held else {
             panic!("one matcher of both members")
         };
         let releasing = runtime.registry().releasing_group(&root);
         let _filler = leave_room(&runtime, &worker, matcher.estimated_bytes() - 1 - releasing);
 
-        let published = runtime.publish_group(&root, offer, held, &cancel);
+        let published = runtime.publish_group(&root, offer, fitted, &cancel);
 
         assert!(matches!(published, Err(Error::TooLarge)));
         assert!(runtime.registry().used() <= LIVE_BYTES);
@@ -5450,7 +6565,10 @@ mod tests {
         assert!(marked == root);
         let offer = runtime.registry().offer(&root).unwrap();
         let whole = match worker.build(&offer, LIVE_BYTES, &CancelToken::never()) {
-            Ok(Held::Parts { count: 2, matcher }) => matcher.estimated_bytes(),
+            Ok(Fitted {
+                held: Held::Parts { count: 2, matcher },
+                ..
+            }) => matcher.estimated_bytes(),
             _ => panic!("one matcher of both members"),
         };
         drop(offer);
@@ -5588,6 +6706,7 @@ mod tests {
                     used: start + Duration::from_millis(index as u64),
                     matcher: None,
                     failed: None,
+                    born: None,
                 };
                 registry.groups.insert(root.clone(), group);
             }
@@ -5613,7 +6732,7 @@ mod tests {
         let fixture = fixture(temporary.path());
         let (entered_tx, entered) = mpsc::channel();
         let (go, go_rx) = mpsc::channel();
-        let (runtime, mut worker) = Runtime::new(
+        let (runtime, mut worker) = Runtime::new_with(
             true,
             key(),
             personal(temporary.path()),
@@ -5731,6 +6850,62 @@ mod tests {
             None => worker.refresh_personal(),
         };
         worker.conclude(root.as_ref(), &cancel, result, requester);
+    }
+
+    #[test]
+    fn a_group_prepared_at_start_builds_its_matcher_for_the_first_press() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        runtime.prepare(&found(&runtime, &fixture.group));
+        while let Some(command) = runtime.take_queued() {
+            work(&mut worker, command);
+        }
+
+        assert!(worker.combine_marked());
+
+        assert_eq!(
+            corrected_parts(&runtime, &fixture.group),
+            [true, true, true]
+        );
+    }
+
+    #[test]
+    fn a_cold_groups_refresh_builds_its_matcher_for_the_first_press() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        let refresh = refreshing(&runtime, &fixture.group);
+        let request = worker.requests.recv().unwrap();
+        work(&mut worker, request);
+        refresh.join().unwrap().unwrap();
+        while let Some(command) = runtime.take_queued() {
+            work(&mut worker, command);
+        }
+        let status = || {
+            runtime
+                .status(Some(fixture.group.clone()), &CancelToken::never())
+                .unwrap()
+        };
+        assert!(
+            matches!(
+                status(),
+                Status::Folder {
+                    activity: Activity::Refreshing,
+                    ..
+                }
+            ),
+            "{:?}",
+            status()
+        );
+
+        assert!(worker.combine_marked());
+
+        assert!(is_ready(&status()), "{:?}", status());
+        assert_eq!(
+            corrected_parts(&runtime, &fixture.group),
+            [true, true, true]
+        );
     }
 
     /// A group's refresh scans every part. Its reply says it refreshes while

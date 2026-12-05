@@ -977,7 +977,7 @@ mod tests {
                     aria_voice::dictation::PressAudio::Captured,
                     &running,
                     &events,
-                    None,
+                    &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
                 )
                 .unwrap()
         });
@@ -1062,7 +1062,7 @@ mod tests {
                 aria_voice::dictation::PressAudio::Captured,
                 &ExecutionControl::for_test(StopMode::Manual),
                 &DictationEventEmitter::unsubscribed(),
-                None,
+                &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
             )
         })
         .await
@@ -1192,7 +1192,7 @@ mod tests {
                         aria_voice::dictation::PressAudio::Captured,
                         &ExecutionControl::for_test(StopMode::Manual),
                         &DictationEventEmitter::unsubscribed(),
-                        None,
+                        &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
                     )
                     .unwrap()
             });

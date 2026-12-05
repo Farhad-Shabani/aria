@@ -62,7 +62,7 @@ inside it.
 
 Aria reads names from the folder's project. That's the nearest folder at or
 above it that holds a git repository. When none does, the project is the folder
-itself, plus up to 8 repositories one level inside it. Inside a repository,
+itself, plus up to 40 repositories one level inside it. Inside a repository,
 Aria skips any nested repository, which is a project of its own. Aria never
 uses your home folder or the top folder of a disk as a project.
 

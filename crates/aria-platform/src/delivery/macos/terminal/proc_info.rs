@@ -25,7 +25,7 @@ pub(super) fn of_user(uid: u32) -> Vec<i32> {
     list(PROC_UID_ONLY, uid)
 }
 
-pub(super) fn children(pid: i32) -> Vec<i32> {
+pub(in crate::delivery::macos) fn children(pid: i32) -> Vec<i32> {
     u32::try_from(pid).map_or_else(|_| Vec::new(), |pid| list(PROC_PPID_ONLY, pid))
 }
 
@@ -53,8 +53,72 @@ pub(super) fn is_foreground(pid: i32, device: u32) -> bool {
     bsd_info(pid).is_some_and(|info| info.e_tdev == device && info.pbi_pgid == info.e_tpgid)
 }
 
+pub(super) fn foreground_leader(device: u32) -> Option<i32> {
+    on_terminal(device)
+        .into_iter()
+        .filter_map(bsd_info)
+        .find(|info| info.e_tdev == device)
+        .and_then(|info| i32::try_from(info.e_tpgid).ok())
+        .filter(|&leader| leader > 0)
+}
+
+/// A session, by its leader's pid and start time, which no later process
+/// shares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Session {
+    pub(super) leader: i32,
+    pub(super) started: (u64, u64),
+}
+
+/// The session terminal `device` controls.
+pub(super) fn session(device: u32) -> Option<Session> {
+    let member = on_terminal(device)
+        .into_iter()
+        .find(|&pid| bsd_info(pid).is_some_and(|info| info.e_tdev == device))?;
+    let leader = rustix::process::getsid(rustix::process::Pid::from_raw(member))
+        .ok()?
+        .as_raw_nonzero()
+        .get();
+    bsd_info(leader)
+        .filter(|info| info.e_tdev == device)
+        .map(|info| Session {
+            leader,
+            started: (info.pbi_start_tvsec, info.pbi_start_tvusec),
+        })
+}
+
+pub(super) fn owner(pid: i32) -> Option<u32> {
+    bsd_info(pid).map(|info| info.pbi_uid)
+}
+
+pub(super) fn working_directory(pid: i32) -> Option<PathBuf> {
+    // SAFETY: `proc_vnodepathinfo` is plain integers and bytes, for which zero
+    // is valid.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = c_int::try_from(size_of_val(&info)).ok()?;
+    // SAFETY: `info` is a live `proc_vnodepathinfo` of `size` bytes, the
+    // flavor's layout.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    let path = info.pvi_cdir.vip_path.as_flattened();
+    let end = path.iter().position(|&byte| byte == 0)?;
+    let path: Vec<u8> = path[..end].iter().map(|&byte| byte as u8).collect();
+    let path = PathBuf::from(OsStr::from_bytes(&path));
+    path.is_absolute().then_some(path)
+}
+
 /// The controlling terminal of `pid`, if it has one.
-pub(super) fn terminal(pid: i32) -> Option<u32> {
+pub(in crate::delivery::macos) fn terminal(pid: i32) -> Option<u32> {
     const NO_DEVICE: u32 = u32::MAX;
     bsd_info(pid)
         .map(|info| info.e_tdev)

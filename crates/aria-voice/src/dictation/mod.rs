@@ -12,6 +12,7 @@ mod event;
 mod execution;
 mod level;
 pub(crate) mod llm;
+mod names;
 #[cfg(target_os = "macos")]
 mod output;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub use execution::{
 pub use level::MicLevel;
 use level::meter;
 pub use llm::{LlmCleanup, LlmCleanupError};
+pub use names::{FixedNames, PressNames};
 pub use pipeline::DictationPipeline;
 pub use rewrites::{Cleanup, ConfiguredLayers, Rewrites};
 pub use transcripts::{
@@ -119,6 +121,28 @@ pub enum ProjectChoice {
     Disabled,
 }
 
+/// How a press finds its project, once settings apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectLookup {
+    /// The project of the app in front, else `fallback`'s.
+    InFront {
+        fallback: Option<aria_settings::Directory>,
+    },
+    Folder(aria_settings::Directory),
+    Off,
+}
+
+impl ProjectLookup {
+    /// The folder named or set, with no app asked.
+    pub fn folder(&self) -> Option<&aria_settings::Directory> {
+        match self {
+            Self::InFront { fallback } => fallback.as_ref(),
+            Self::Folder(folder) => Some(folder),
+            Self::Off => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DictationRequest {
     pub stop_mode: StopMode,
@@ -159,7 +183,7 @@ pub struct DictationSettings {
     pub own_voice_only: bool,
     pub cleanup: Cleanup,
     pub route: TranscriptRoute,
-    pub project: Option<aria_settings::Directory>,
+    pub project: ProjectLookup,
     /// The app in front as dictation was admitted.
     pub application: Option<aria_platform::delivery::Application>,
     pub target: aria_platform::delivery::TargetPolicy,

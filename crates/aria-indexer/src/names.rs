@@ -124,9 +124,11 @@ impl ProjectNames {
             .iter()
             .flat_map(|part| part.lists.terms.iter().cloned())
             .collect();
-        let path_names = parts.iter().flat_map(|part| part.lists.path_names.iter());
-        VocabularyMatcher::compile_within(&terms, personal, room, cancel)?
-            .with_path_names(path_names, room)
+        let path_names: Vec<&str> = parts
+            .iter()
+            .flat_map(|part| part.lists.path_names.iter().map(String::as_str))
+            .collect();
+        VocabularyMatcher::compile_paths_within(&terms, &path_names, personal, room, cancel)
     }
 
     /// Whether a matcher compiled from `other` would hold the same names.

@@ -1,7 +1,10 @@
 //! Delivery of completed text to the iOS system pasteboard.
 
-use std::time::Duration;
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
+use aria_primitives::cancel::CancelToken;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSArray, NSString};
 use objc2_ui_kit::UIPasteboard;
@@ -12,6 +15,19 @@ use super::{
 };
 
 pub struct IosTextDelivery;
+
+#[derive(Clone)]
+pub struct Destination(Infallible);
+
+impl Destination {
+    pub fn captured_at(&self) -> Instant {
+        match self.0 {}
+    }
+
+    pub fn working_folder(&self, _deadline: Instant, _cancel: &CancelToken) -> Option<PathBuf> {
+        match self.0 {}
+    }
+}
 
 impl IosTextDelivery {
     // The pasteboard write returns immediately, so nothing here waits on a

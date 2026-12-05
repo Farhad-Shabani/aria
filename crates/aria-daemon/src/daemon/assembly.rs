@@ -1,12 +1,10 @@
 //! Concrete assembly and execution of the Aria daemon.
 
 use crate::daemon::config::{DaemonConfig, HotkeyConfig, RelayConfig, WakeWordOverride};
+use aria_indexer::Runtime;
 use aria_indexer::catalog;
 use aria_indexer::dictionary::{self, Dictionary};
-use aria_indexer::project::ProjectResolver;
-use aria_indexer::registry::Runtime;
 use aria_kit::audio::WakeWordMonitor;
-use aria_kit::cancel::CancelToken;
 use aria_platform::runtime::PreparedRuntimePaths;
 use aria_primitives::error_chain;
 use aria_primitives::local_socket::{ExclusiveListener, LocalSocketError};
@@ -152,7 +150,7 @@ fn compose(
     let subscriptions = Arc::new(Subscriptions::new());
     let memory = memory_directory(&startup.memory, &context.home);
     let vocabulary_directory = context.home.join(aria_indexer::dictionary::DIRECTORY);
-    if let Err(error) = catalog::remove(&vocabulary_directory) {
+    if let Err(error) = catalog::remove(&context.home) {
         tracing::warn!(
             error = %error_chain(&error),
             "the old vocabulary catalog was not removed; the next start tries again"
@@ -172,11 +170,7 @@ fn compose(
         super::vocabulary::storage_key(&key),
         super::vocabulary::personal_sources(dictionary, memory),
         Arc::clone(&settings),
-        ProjectResolver::new(context.home.clone()),
-        aria_indexer::discover::LocalCollector::new(
-            aria_indexer::extract::LocalExtractor,
-            context.home.clone(),
-        ),
+        context.home.clone(),
     );
     if let Err(error) = vocabulary_worker.initialize_personal() {
         tracing::warn!(%error, "personal vocabulary is unavailable at startup");
@@ -186,15 +180,6 @@ fn compose(
         vocabulary_worker,
         cache.project_vocabulary(),
     );
-    let initial = settings.snapshot().map_err(DaemonError::Store)?;
-    if initial.settings.vocabulary_enabled {
-        let project = initial.settings.vocabulary_dir.and_then(|folder| {
-            super::vocabulary::folder_project(&vocabulary, &folder, &CancelToken::never())
-        });
-        if let Some(project) = project {
-            vocabulary.prepare(&project);
-        }
-    }
     let (memory_wake, memory_woken) = memory::wake_channel();
     let mut workers = build_workers(
         &context,

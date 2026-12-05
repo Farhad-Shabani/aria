@@ -203,6 +203,18 @@ impl VocabularyMatcher {
         build_budget: usize,
         cancel: &CancelToken,
     ) -> Result<Self, MatchError> {
+        Self::compile_paths_within(terms, &[], personal, build_budget, cancel)
+    }
+
+    /// As [`Self::compile_within`], with a project's path names, which
+    /// count toward the snapshot size limit as terms do.
+    pub fn compile_paths_within(
+        terms: &[Term],
+        path_names: &[&str],
+        personal: PersonalRules,
+        build_budget: usize,
+        cancel: &CancelToken,
+    ) -> Result<Self, MatchError> {
         if cancel.is_cancelled() {
             return Err(MatchError::Cancelled);
         }
@@ -221,20 +233,24 @@ impl VocabularyMatcher {
             Respellings::default()
         };
         let limit_with_index = snapshot_limit.min(build_budget - respellings.estimated_bytes());
-        let built = match Self::build(terms, &personal, &respellings, limit_with_index, cancel) {
-            // Free the optional index before giving the canonical names the full budget.
-            Err(MatchError::TooLarge) if !respellings.is_empty() => {
-                drop(respellings);
-                Self::build(
+        let built = Self::build(terms, &personal, &respellings, limit_with_index, cancel);
+        let respelled = !respellings.is_empty();
+        drop(respellings);
+        let built =
+            match built.and_then(|matcher| matcher.with_path_names(path_names, snapshot_limit)) {
+                // Respellings are optional, so they give way to the canonical
+                // names and path names. More names then never fit where fewer
+                // didn't.
+                Err(MatchError::TooLarge) if respelled => Self::build(
                     terms,
                     &personal,
                     &Respellings::default(),
                     snapshot_limit,
                     cancel,
                 )
-            }
-            built => built,
-        };
+                .and_then(|matcher| matcher.with_path_names(path_names, snapshot_limit)),
+                built => built,
+            };
         let mut matcher = built?;
         matcher.personal = personal;
         Ok(matcher)
@@ -1392,6 +1408,55 @@ mod tests {
             tight.correct("heard 0 dash kit").as_deref(),
             Some("word0-kit")
         );
+    }
+
+    /// Path names that don't fit beside the respellings give them up, as
+    /// terms do, so a build never fails where one without respellings fits.
+    #[test]
+    fn path_names_too_large_beside_respellings_drop_the_respellings() {
+        let never = CancelToken::never();
+        let rules = || {
+            let pairs = (0..64)
+                .map(|n| (format!("heard {n}"), format!("word{n}")))
+                .collect();
+            PersonalRules::new(vec![], pairs)
+        };
+        let terms: Vec<Term> = (0..64)
+            .map(|n| Term {
+                canonical: format!("word{n}-kit"),
+                priority: 1,
+            })
+            .collect();
+        let respelled = VocabularyMatcher::compile(&terms, rules()).unwrap();
+        let index = rules().respellings(usize::MAX, &never).unwrap();
+        let room = respelled.estimated_bytes() + index.estimated_bytes();
+        let plain = VocabularyMatcher::compile_within(&terms, rules(), room - 1, &never)
+            .unwrap()
+            .estimated_bytes();
+        let folders: Vec<String> = (0..)
+            .map(|n| format!("folder{n:04}"))
+            .scan(0, |bytes, name| {
+                let fits = *bytes <= index.estimated_bytes();
+                *bytes += size_of::<String>() + name.len();
+                fits.then_some(name)
+            })
+            .collect();
+        let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
+        let paths = VocabularyMatcher::default()
+            .with_path_names(&folders, usize::MAX)
+            .unwrap()
+            .estimated_bytes();
+        assert!(respelled.estimated_bytes() + paths > room);
+        assert!(plain + paths <= room);
+
+        let matcher =
+            VocabularyMatcher::compile_paths_within(&terms, &folders, rules(), room, &never)
+                .unwrap();
+        assert_eq!(
+            matcher.correct("word0 dash kit").as_deref(),
+            Some("word0-kit")
+        );
+        assert!(matcher.names_a_path("folder0000"));
     }
 
     #[test]

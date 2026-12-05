@@ -428,7 +428,7 @@ pub fn settings(delivery_mode: DeliveryMode, output_mode: OutputMode) -> Dictati
         auto_stop: None,
         own_voice_only: false,
         cleanup: Default::default(),
-        project: None,
+        project: crate::dictation::ProjectLookup::Off,
         route: crate::dictation::TranscriptRoute::Deliver,
         application: None,
         target: aria_platform::delivery::TargetPolicy::default(),

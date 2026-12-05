@@ -10,10 +10,9 @@ use std::time::Instant;
 use cidre::ax;
 
 use super::super::element;
-use super::focus::LOOKUP_TIMEOUT;
 
-pub(super) fn confirm(process: u32) -> Result<(), &'static str> {
-    is_front_terminal(&key_window(process)?)
+pub(super) fn confirm(process: u32, deadline: Instant) -> Result<(), &'static str> {
+    is_front_terminal(&key_window(process, deadline)?)
 }
 
 struct KeyWindow {
@@ -37,8 +36,7 @@ fn is_front_terminal(key: &KeyWindow) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn key_window(process: u32) -> Result<KeyWindow, &'static str> {
-    let deadline = Instant::now() + LOOKUP_TIMEOUT;
+fn key_window(process: u32, deadline: Instant) -> Result<KeyWindow, &'static str> {
     let pid = i32::try_from(process).map_err(|_| "process id out of range")?;
     let app = ax::UiElement::with_app_pid(pid);
     element::limit(&app, deadline)?;
