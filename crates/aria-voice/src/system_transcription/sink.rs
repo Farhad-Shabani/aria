@@ -251,6 +251,7 @@ impl TranscriptFile {
     }
 
     /// Whether the file may be written again, rather than only appended to.
+    #[allow(dead_code, reason = "prototype")]
     pub(super) fn rewrites(&self) -> bool {
         self.owner == Owner::Aria
     }
@@ -258,6 +259,7 @@ impl TranscriptFile {
     /// Writes the paragraphs of the settled segments again, each segment
     /// under its label. The last paragraph stays open. Rename-atomic, as
     /// [`Self::rewrite`] is. Only for a file that [`Self::rewrites`].
+    #[allow(dead_code, reason = "prototype")]
     pub(super) fn rebuild(
         &mut self,
         settled: &[Segment],

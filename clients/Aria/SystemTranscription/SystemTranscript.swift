@@ -118,7 +118,9 @@ struct SystemTranscript: Equatable {
         }
         append(
             Line(
-                id: nextID, number: number, offsetSeconds: event.offsetSeconds, speakerLabel: event.speakerLabel,
+                id: nextID, number: number, offsetSeconds: event.offsetSeconds,
+                // A tentative label is the tracker's guess, for followers that can't revise. Shown plain.
+                speakerLabel: event.tentativeSpeaker ? "" : event.speakerLabel,
                 text: text, hasTentativeSpeaker: event.tentativeSpeaker))
     }
 

@@ -437,6 +437,32 @@ impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
     }
 }
 
+impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
+    /// Prototype: whether the voice holding the most frames of each span is
+    /// one the track has not named yet.
+    pub fn awaited(&self, spans: &[Range<u64>]) -> Vec<bool> {
+        let eligible = self.eligible();
+        let everyone = vec![true; self.voices.len()];
+        spans
+            .iter()
+            .map(|span| {
+                let opens = self.grid.at(span.start);
+                let mut owed = vec![0_usize; self.voices.len()];
+                for frame in opens..self.grid.at(span.end).max(opens + 1) {
+                    for voice in self.timeline.speakers_in(frame, &everyone) {
+                        owed[voice] += 1;
+                    }
+                }
+                owed.into_iter()
+                    .enumerate()
+                    .filter(|(_, held)| *held > 0)
+                    .max_by_key(|(_, held)| *held)
+                    .is_some_and(|(voice, _)| !eligible[voice])
+            })
+            .collect()
+    }
+}
+
 impl<S: Segmenter, E: Embedder> Voices for PyannoteVoices<S, E> {
     fn attribute(&self, spans: &[Range<u64>]) -> Vec<Option<Label>> {
         let eligible = self.eligible();

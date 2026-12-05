@@ -64,6 +64,8 @@ pub(crate) struct Answer {
     pub(crate) labels: Vec<Option<Label>>,
     /// The highest "Speaker N" the track has issued, named or not.
     pub(crate) numbers_issued: u32,
+    /// Prototype: per label, whether its span waits for a voice not yet named.
+    pub(crate) awaited: Vec<bool>,
 }
 
 impl<'scope> VoiceThread<'scope> {
@@ -131,6 +133,7 @@ impl<'scope> VoiceThread<'scope> {
             from,
             labels: speaker::attribute_spans(&*voices, &spans[..reached]),
             numbers_issued: voices.numbers_issued(),
+            awaited: vec![false; reached],
         }
     }
 }
@@ -218,12 +221,22 @@ fn walk<S: Segmenter, E: Embedder>(
         // Answered here, with the chunk grouped and the track still held, so
         // no answer reads a chunk half heard.
         spans.extend(asked.try_iter());
-        let read_through = voices.retained_from();
+        let retained = voices.retained_from();
+        let read_through = (voices.retained_from() + chunk_samples)
+            .saturating_sub(super::knob("ARIA_P_LOOKAHEAD", 2.0).mul_add(16_000.0, 0.0) as u64 + super::track_hop())
+            .max(voices.retained_from().saturating_sub(super::track_hop()))
+            .min(audio.written());
         let from = if revision.revised() { 0 } else { named };
         let reached_to = from + reached(&spans[from..], read_through);
         let issued = voices.numbers_issued();
         if revision.revised() || reached_to > named || issued != numbers_issued {
             let labels = speaker::attribute_spans(&*voices, &spans[from..reached_to]);
+            let timed: Vec<Range<u64>> = spans[from..reached_to].iter().flatten().cloned().collect();
+            let mut waits = voices.awaited(&timed).into_iter();
+            let awaited = spans[from..reached_to]
+                .iter()
+                .map(|span| span.is_some() && waits.next().unwrap_or(false))
+                .collect();
             named = reached_to;
             numbers_issued = issued;
             // A closed channel means the recognizer is gone, and the walk
@@ -233,10 +246,11 @@ fn walk<S: Segmenter, E: Embedder>(
                 from,
                 labels,
                 numbers_issued,
+                awaited,
             }));
         }
         drop(voices);
-        audio.release_before(read_through);
+        audio.release_before(retained);
 
         // The recording's end, not this reader's: `reached_end()` only turns true
         // on a read past the audio the reader holds, which a reader with a

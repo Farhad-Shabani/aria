@@ -6,6 +6,10 @@ mod folders;
 mod labels;
 mod live;
 mod paragraphs;
+#[cfg(test)]
+mod probe;
+#[cfg(test)]
+mod replay;
 mod session;
 mod sink;
 mod tap;
@@ -108,4 +112,14 @@ impl From<&SystemTranscriptionError> for RpcErrorCode {
             SystemTranscriptionError::Transcript(_) => Self::Internal,
         }
     }
+}
+
+/// Prototype knob, read from the environment. Not for shipping.
+pub(crate) fn knob(name: &str, default: f64) -> f64 {
+    std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(default)
+}
+
+/// Prototype: the track's hop in samples.
+pub(crate) fn track_hop() -> u64 {
+    32_000
 }

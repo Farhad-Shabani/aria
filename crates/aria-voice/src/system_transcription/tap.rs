@@ -18,7 +18,7 @@ impl SystemAudioCapture {
         Self::spawn_with(run)
     }
 
-    fn spawn_with(
+    pub(crate) fn spawn_with(
         run: impl FnOnce(RecordingWriter, Stopper) -> Result<(), SystemTranscriptionError>
         + Send
         + 'static,

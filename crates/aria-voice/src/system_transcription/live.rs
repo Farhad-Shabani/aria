@@ -27,21 +27,19 @@ use crate::speaker::{Label, Merged};
 /// How much later audio a segment waits through for the track to name its
 /// voice. The track names a voice it keeps hearing within this. Every label on
 /// screen can be this late, so the hold is no longer.
-const NAMING_HOLD: Duration = Duration::from_secs(30);
+const NAMING_HOLD: Duration = Duration::from_secs(12);
 
 pub(super) struct Live<'a> {
     file: &'a mut TranscriptFile,
     naming: Naming,
     segments: Vec<Segment>,
     speakers: Speakers,
-    /// The numbers the file shows voices under.
-    numbers: Numbers,
-    /// The label each filed segment went into the file under.
-    filed: Vec<Option<Label>>,
     view: View,
     /// Every segment as it arrived, under the label it was first shown
     /// with. A follower that can't revise lines breaks them here.
     heard: Paragraphs,
+    /// Prototype: per answered segment, whether it waits for a voice not yet named.
+    awaits: Vec<bool>,
 }
 
 /// Who names each segment's speaker.
@@ -73,10 +71,9 @@ impl<'a> Live<'a> {
             naming,
             segments: Vec::new(),
             speakers: Speakers::default(),
-            numbers: Numbers::default(),
-            filed: Vec::new(),
             view: View::default(),
             heard: Paragraphs::default(),
+            awaits: Vec::new(),
         }
     }
 
@@ -90,18 +87,17 @@ impl<'a> Live<'a> {
         let segment = self
             .file
             .arrive(utterance, sentence_ended_before, embedding);
-        // An untimed segment gives the track no audio to answer for, so the
-        // file takes it as heard unless timed segments still wait before it.
-        let untimed_and_next = segment.span.is_none() && self.filed.len() == self.segments.len();
         self.segments.push(segment);
         self.speakers.push(heard);
-        if self.naming == Naming::AsHeard || untimed_and_next {
-            self.file_waiting()?;
-        }
         if self.naming == Naming::AsHeard {
             let index = self.segments.len() - 1;
             let label = self.speakers.reader().label(index);
             let (join, label) = self.view.add(&self.segments[index], label.as_ref());
+            self.file.push(&self.segments[index], label.as_ref())?;
+            #[cfg(test)]
+            super::probe::note(super::probe::Probe::Shown { index, end: self.segments[index].span.as_ref().map(|s| s.end), label: super::probe::label(label.as_ref()) });
+            #[cfg(test)]
+            super::probe::note(super::probe::Probe::Set { index, label: super::probe::label(label.as_ref()) });
             return Ok(Shown {
                 join,
                 line: line_number(self.view.paragraphs.all().count() - 1),
@@ -114,6 +110,8 @@ impl<'a> Live<'a> {
         let waiting = self.view.waiting(&self.segments);
         let lines = self.view.paragraphs.all().count() + waiting.all().count();
         let segment = &self.segments[self.segments.len() - 1];
+        #[cfg(test)]
+        super::probe::note(super::probe::Probe::Shown { index: self.segments.len() - 1, end: segment.span.as_ref().map(|s| s.end), label: super::probe::label(guess.as_ref()) });
         Ok(Shown {
             join: self.heard.add(segment, guess.as_ref()),
             line: line_number(lines - 1),
@@ -143,51 +141,25 @@ impl<'a> Live<'a> {
             mut from,
             mut labels,
             numbers_issued,
+            awaited,
             ..
         } = answer;
+        let mut awaited = awaited;
         // An answer lost to a failed write leaves a gap these labels would
         // land past. The track's next full answer, or its last, fills it.
         if from > self.speakers.named() {
             from = self.speakers.named();
             labels.clear();
+            awaited.clear();
         }
+        self.awaits.truncate(from);
+        awaited.resize(labels.len(), false);
+        self.awaits.extend(awaited);
         let segments = &self.segments;
         self.speakers.name(from, labels, numbers_issued, |index| {
             opens_utterance(segments, index)
         });
-        let settled = self.filed.len().max(self.speakers.named());
-        let (labels, numbers) = self.settled_labels(settled);
-        if labels[..self.filed.len()] != self.filed[..] {
-            self.file.rebuild(&self.segments[..settled], &labels)?;
-            self.filed = labels;
-        } else {
-            let from = self.filed.len();
-            for (segment, label) in self.segments[from..settled].iter().zip(&labels[from..]) {
-                self.file.push(segment, label.as_ref())?;
-                self.filed.push(label.clone());
-            }
-        }
-        self.numbers = numbers;
-        Ok(self.set_through(self.settable(), Naming::ByTrack))
-    }
-
-    /// The label each of the first `settled` segments belongs in the file
-    /// under now, and the numbers those labels use.
-    ///
-    /// A file Aria can write again is numbered afresh, in the order voices
-    /// first speak, so a voice the track took back leaves no gap. A file it
-    /// only appends to keeps what it holds, and its numbers with it.
-    fn settled_labels(&self, settled: usize) -> (Vec<Option<Label>>, Numbers) {
-        let reader = self.speakers.reader();
-        let (mut labels, mut numbers) = if self.file.rewrites() {
-            (Vec::new(), Numbers::default())
-        } else {
-            (self.filed.clone(), self.numbers.clone())
-        };
-        for index in labels.len()..settled {
-            labels.push(reader.label(index).map(|label| numbers.keep(&label)));
-        }
-        (labels, numbers)
+        self.set_through(self.settable(), Naming::ByTrack)
     }
 
     /// How many segments, from the first, may set. A walked-past segment sets
@@ -198,10 +170,15 @@ impl<'a> Live<'a> {
         let Some(newest) = self.segments.last() else {
             return self.view.set;
         };
-        let walked = &self.segments[..self.filed.len()];
+        let walked = &self.segments[..self.speakers.named().min(self.segments.len())];
         let waiting = walked.iter().enumerate().skip(self.view.set);
         let set = waiting.take_while(|(index, segment)| {
-            self.speakers.names(*index) || segment.at + NAMING_HOLD.as_secs() <= newest.at
+            let ready = if super::knob("ARIA_P_AWAIT", 1.0) > 0.0 {
+                !self.awaits.get(*index).copied().unwrap_or(true)
+            } else {
+                self.speakers.names(*index)
+            };
+            ready || segment.at + super::knob("ARIA_P_HOLD", NAMING_HOLD.as_secs_f64()) as u64 <= newest.at
         });
         self.view.set + set.count()
     }
@@ -232,33 +209,22 @@ impl<'a> Live<'a> {
     /// waiting, and every one after, settles as heard.
     pub(super) fn stop_waiting(&mut self) -> io::Result<Option<Revised>> {
         self.naming = Naming::AsHeard;
-        self.file_waiting()?;
-        Ok(self.set_through(self.segments.len(), Naming::AsHeard))
+        self.set_through(self.segments.len(), Naming::AsHeard)
     }
 
     pub(super) fn finish(&mut self) -> io::Result<Option<Revised>> {
-        self.file_waiting()?;
+        let revised = self.set_through(self.segments.len(), Naming::AsHeard)?;
         self.file.flush_paragraph()?;
-        Ok(self.set_through(self.segments.len(), Naming::AsHeard))
-    }
-
-    fn file_waiting(&mut self) -> io::Result<()> {
-        let reader = self.speakers.reader();
-        for index in self.filed.len()..self.segments.len() {
-            let label = reader.label(index).map(|label| self.numbers.keep(&label));
-            self.file.push(&self.segments[index], label.as_ref())?;
-            self.filed.push(label);
-        }
-        Ok(())
+        Ok(revised)
     }
 
     /// Sets the waiting segments before `through`, under the track's answer or
     /// as heard. Returns the last set line, if still open, and every line after
     /// it.
-    fn set_through(&mut self, through: usize, naming: Naming) -> Option<Revised> {
+    fn set_through(&mut self, through: usize, naming: Naming) -> io::Result<Option<Revised>> {
         let waiting = self.view.set..through;
         if waiting.is_empty() {
-            return None;
+            return Ok(None);
         }
         let labels: Vec<Option<Label>> = match naming {
             Naming::ByTrack => waiting.map(|index| self.speakers.answer(index)).collect(),
@@ -269,12 +235,18 @@ impl<'a> Live<'a> {
         };
         let from = self.view.paragraphs.closed().len();
         for label in labels {
-            self.view.add(&self.segments[self.view.set], label.as_ref());
+            #[cfg(test)]
+            let index = self.view.set;
+            let segment = &self.segments[self.view.set];
+            let (_, _shown) = self.view.add(segment, label.as_ref());
+            self.file.push(segment, _shown.as_ref())?;
+            #[cfg(test)]
+            super::probe::note(super::probe::Probe::Set { index, label: super::probe::label(_shown.as_ref()) });
         }
-        Some(Revised {
+        Ok(Some(Revised {
             from: line_number(from),
             lines: self.view.lines_from(from, &self.segments),
-        })
+        }))
     }
 }
 
@@ -305,8 +277,8 @@ impl View {
     /// was first shown with.
     fn waiting(&self, segments: &[Segment]) -> Paragraphs {
         let mut waiting = Paragraphs::default();
-        for (segment, guess) in segments[self.set..].iter().zip(&self.guessed) {
-            waiting.add(segment, guess.as_ref());
+        for segment in &segments[self.set..] {
+            waiting.add(segment, None);
         }
         waiting
     }
