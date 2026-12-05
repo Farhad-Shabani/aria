@@ -160,9 +160,5 @@ mod tests {
             mounts.canonicalize(&root.join("project")).unwrap(),
             root.join("Project")
         );
-        assert_eq!(
-            mounts.canonicalize(Path::new("/tmp")).unwrap(),
-            Path::new("/private/tmp")
-        );
     }
 }

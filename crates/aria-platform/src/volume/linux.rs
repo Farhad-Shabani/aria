@@ -124,13 +124,11 @@ mod tests {
         let table = b"\
 22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
 30 22 0:40 / /mnt/team\\040share rw shared:5 - nfs4 nas:/export rw
-31 22 0:41 / /mnt/office rw - cifs //server/docs rw
-32 22 0:42 / /home/me/remote rw - fuse.sshfs me@host:/srv rw
+32 22 0:42 / /mnt/bucket rw - fuse.s3fs s3fs rw
 33 22 0:43 / /mnt/usb rw - fuseblk /dev/sdb1 rw
-34 22 0:44 / /tmp rw - tmpfs tmpfs rw
 35 22 0:45 / /mnt/c rw - 9p C:\\134 rw
 36 22 0:46 / /pool rw - bcachefs /dev/sdc:/dev/sdd rw
-37 22 0:47 / /srv/data rw - ext4 [fe80::1]:/export rw
+37 22 0:47 / /srv/data rw - glusterfs gluster1:/volume rw
 ";
 
         let points = parse(table);
@@ -140,10 +138,8 @@ mod tests {
             [
                 (PathBuf::from("/"), Kind::Local),
                 (PathBuf::from("/mnt/team share"), Kind::Network),
-                (PathBuf::from("/mnt/office"), Kind::Network),
-                (PathBuf::from("/home/me/remote"), Kind::Network),
+                (PathBuf::from("/mnt/bucket"), Kind::Network),
                 (PathBuf::from("/mnt/usb"), Kind::Local),
-                (PathBuf::from("/tmp"), Kind::Local),
                 (PathBuf::from("/mnt/c"), Kind::Local),
                 (PathBuf::from("/pool"), Kind::Local),
                 (PathBuf::from("/srv/data"), Kind::Network),

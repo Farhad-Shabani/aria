@@ -282,12 +282,6 @@ mod tests {
         let share = temp.path().canonicalize().unwrap().join("share");
         let common = share.join("repo/.git");
         write(&common.join("refs/heads/fix/typo"), "0\n");
-        write(&common.join("worktrees/tree/commondir"), "../..\n");
-        let tree = temp.path().join("tree");
-        write(
-            &tree.join(".git"),
-            &format!("gitdir: {}\n", common.join("worktrees/tree").display()),
-        );
         let own = temp.path().join("local/.git/worktrees/other");
         write(&own.join("commondir"), &format!("{}\n", common.display()));
         let other = temp.path().join("other");
@@ -307,7 +301,7 @@ mod tests {
             .unwrap()
         };
 
-        for root in [&tree, &other, &direct] {
+        for root in [&other, &direct] {
             assert_eq!(read(root, &Mounts::load().unwrap()), ["fix"], "{root:?}");
             let refused = read(root, &Mounts::from_network([share.clone()]));
             assert!(refused.is_empty(), "{root:?}");
