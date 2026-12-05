@@ -136,7 +136,10 @@ message SystemTranscriptionEvent {
   SystemTranscriptionStage stage = 1;
   // The segment just transcribed; only for SEGMENT_TRANSCRIBED.
   string text = 2;
-  // The tentative live speaker label; empty when unknown.
+  // The speaker the segment is shown under. Empty when unknown. With
+  // `tentative_speaker`, the speaker tracker's guess, for a follower that
+  // prints segments as they arrive. A follower that holds lines shows a
+  // tentative segment with no speaker.
   string speaker_label = 3;
   // Meaningful only when stage is SYSTEM_TRANSCRIPTION_STAGE_FAILED.
   ErrorCode error_code = 4;
@@ -144,18 +147,42 @@ message SystemTranscriptionEvent {
   // matches the transcript file's however late it attached. Only for
   // SEGMENT_TRANSCRIBED.
   google.protobuf.Duration offset = 5;
-  // For SPEAKER_MERGED: `merged_from_label` becomes `speaker_label` in the
-  // transcript file and subsequent events.
+  // For SPEAKER_MERGED: later lines show the voice of `merged_from_label`
+  // as `speaker_label`. Lines already shown keep the label they have.
   string merged_from_label = 6;
   // The file the session writes; only for STARTED.
   string transcript_path = 7;
   // Only for STARTED: the speaker model isn't installed, so the transcript
   // labels no speakers.
   bool speaker_model_missing = 8;
-  // Only for SEGMENT_TRANSCRIBED: how the segment joins the transcript
-  // file's text. Unspecified from a daemon that does not say. A follower
-  // then splits on a speaker change or a 3 s wait.
+  // Only for SEGMENT_TRANSCRIBED: how the segment joins the one before it as
+  // heard, for a follower that prints segments as they arrive. One that holds lines goes by `line` and
+  // `line_join` instead. Unspecified from a daemon that does not say. A
+  // follower then splits on a speaker change or a 3 s wait.
   ParagraphJoin paragraph_join = 9;
+  // Only for SEGMENT_TRANSCRIBED: the number of the line the segment is
+  // shown in now, counted from the session's first line. Absent from a
+  // daemon that does not number lines.
+  optional uint32 line = 10;
+  // With `line`: how the segment joins the text before it in that line.
+  ParagraphJoin line_join = 14;
+  // Only for SEGMENT_TRANSCRIBED: the text waits for the voice track to name
+  // its speaker. A later LINES_REVISED sets it.
+  bool tentative_speaker = 11;
+  // Only for LINES_REVISED: the first line `revised_lines` replaces. They
+  // replace every line a follower holds from there on.
+  uint32 revised_from = 12;
+  // Only for LINES_REVISED.
+  repeated TranscriptLine revised_lines = 13;
+}
+
+// One line of a live transcript: one paragraph.
+message TranscriptLine {
+  // How far into the recording the line starts, in whole seconds.
+  google.protobuf.Duration offset = 1;
+  // Empty when unknown, and on a tentative line.
+  string speaker_label = 2;
+  string text = 3;
 }
 
 // How loud the Mac's audio is while a system transcription runs, about 20
@@ -166,12 +193,12 @@ message SystemAudioLevel {
   float level = 1;
 }
 
-// How a transcribed segment joins the transcript file's text.
+// How a transcribed segment joins the live transcript's lines.
 enum ParagraphJoin {
   PARAGRAPH_JOIN_UNSPECIFIED = 0;
   PARAGRAPH_JOIN_STARTS = 1;
   PARAGRAPH_JOIN_CONTINUES = 2;
-  // The transcript file removed the `.`, `?` or `!` that closed the text
+  // The line it joins lost the `.`, `?` or `!` that closed the text
   // before the segment. A follower that can change its text removes it too.
   PARAGRAPH_JOIN_TAKES_BACK_CLOSING_MARK = 3;
 }
@@ -186,4 +213,8 @@ enum SystemTranscriptionStage {
   // reports. A subscriber that connects later misses this stage and reads
   // GetStatus instead.
   SYSTEM_TRANSCRIPTION_STAGE_STARTED = 5;
+  // Waiting text has set. `revised_lines` replace every line a follower holds
+  // from `revised_from` on, and earlier lines never change. A subscriber that
+  // attaches while a session runs gets one first, holding the newest lines.
+  SYSTEM_TRANSCRIPTION_STAGE_LINES_REVISED = 6;
 }

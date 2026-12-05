@@ -111,8 +111,8 @@ fn warn_unlabeled(speaker_model: SpeakerModel) {
 const UNMARKED_PARAGRAPH_GAP: Duration = Duration::from_secs(3);
 
 /// Streams the running session's segments here as they finalize, until
-/// Ctrl-C or stop. Labels are the tentative live ones; the transcript
-/// file's final rewrite may settle on others.
+/// Ctrl-C or stop. Labels are the speaker tracker's as each segment
+/// arrives. The transcript file may settle on others.
 fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
     let transcript_path = follow.transcript.display().to_string();
 
@@ -122,13 +122,18 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
     let mut failure = None;
     for stage in follow {
         match stage? {
-            SystemTranscriptionStage::Started { .. } => {}
+            // The terminal only appends, so lines that set later stay as
+            // first printed.
+            SystemTranscriptionStage::Started { .. }
+            | SystemTranscriptionStage::LinesRevised { .. } => {}
             SystemTranscriptionStage::SegmentTranscribed {
                 text,
-                label,
+                speaker,
                 at_seconds,
                 paragraph_join,
+                ..
             } => {
+                let label = speaker.label().cloned();
                 let mut stdout = std::io::stdout().lock();
                 let opens = match paragraph_join {
                     Some(ParagraphJoin::Starts) => true,
@@ -164,9 +169,8 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
                 stdout.flush()?;
                 open_label = Some(label);
             }
-            // The terminal only appends, so a correction is a note rather
-            // than a rewrite of what is already on screen. The file is where
-            // the old name actually changes.
+            // The terminal only appends, so a merge is a note rather than a
+            // rewrite of what is already on screen.
             SystemTranscriptionStage::SpeakerMerged { from, into } => {
                 let mut stdout = std::io::stdout().lock();
                 if open_label.is_some() {

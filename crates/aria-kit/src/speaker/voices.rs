@@ -21,9 +21,30 @@ pub use pyannote::{Chunk, Grouping, PyannoteVoices, Standing, Voiceprint};
 /// Only the question the transcript asks. How a track hears the audio is its
 /// own business, and it hears it on its own thread.
 pub trait Voices {
-    /// Who owns each span. `None` where the track cannot say, such as past
-    /// its reach or over audio nobody could embed.
-    fn attribute(&self, spans: &[Range<u64>]) -> Vec<Option<Label>>;
+    /// Who owns each span, as far as the track has heard.
+    fn attribute(&self, spans: &[Range<u64>]) -> Vec<Attribution>;
+}
+
+/// A track's answer for one span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attribution {
+    /// A voice the track names holds most of the span.
+    Named(Label),
+    /// Asking again later may name it: the voice holding most of the span is
+    /// not named yet, or audio still to come may show who spoke.
+    Pending,
+    /// The track will never name anyone here, such as over audio nobody
+    /// could embed.
+    Unnamed,
+}
+
+impl Attribution {
+    pub fn into_label(self) -> Option<Label> {
+        match self {
+            Self::Named(label) => Some(label),
+            Self::Pending | Self::Unnamed => None,
+        }
+    }
 }
 
 /// Asks a track who owned each paragraph, skipping the ones nobody timed.
@@ -32,12 +53,15 @@ pub trait Voices {
 /// span in its place would still get a confident answer, about somebody
 /// else's audio, so it is left `None` for the settling pass to fill from a
 /// neighbour.
-pub fn attribute_spans(voices: &impl Voices, spans: &[Option<Range<u64>>]) -> Vec<Option<Label>> {
+pub fn attribute_spans(voices: &impl Voices, spans: &[Option<Range<u64>>]) -> Vec<Attribution> {
     let timed: Vec<Range<u64>> = spans.iter().flatten().cloned().collect();
     let mut answers = voices.attribute(&timed).into_iter();
     spans
         .iter()
-        .map(|span| span.as_ref().and_then(|_| answers.next().flatten()))
+        .map(|span| match span {
+            Some(_) => answers.next().unwrap_or(Attribution::Unnamed),
+            None => Attribution::Unnamed,
+        })
         .collect()
 }
 
@@ -48,20 +72,23 @@ pub struct Spoken {
     pub speaker: Label,
 }
 
-/// What an observation changed about names already written.
+/// What an observation changed about audio the track already heard.
 ///
-/// A voice opening for the first time changes nothing: audio nobody had
-/// attributed is now attributed. Two voices turning out to be one changes
-/// every paragraph the loser owned, and that is the only reason to rewrite a
-/// transcript mid-session — or to tell a reader watching it.
+/// A voice opening changes nothing yet: it names no audio until it is heard
+/// often enough. Crossing that bar names audio from its first voiceprint on,
+/// which a reader saw under another name. Two voices turning out to be one
+/// renames everything the loser owned.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Revision {
     pub merges: Vec<Merged>,
+    /// Voices this chunk made heard often enough to name audio.
+    pub named: Vec<Label>,
 }
 
 impl Revision {
     pub fn revised(&self) -> bool {
-        !self.merges.is_empty()
+        !self.merges.is_empty() || !self.named.is_empty()
     }
 }
 
@@ -80,11 +107,11 @@ mod tests {
     struct Positional(std::cell::RefCell<Vec<Range<u64>>>);
 
     impl Voices for Positional {
-        fn attribute(&self, spans: &[Range<u64>]) -> Vec<Option<Label>> {
+        fn attribute(&self, spans: &[Range<u64>]) -> Vec<Attribution> {
             self.0.borrow_mut().extend_from_slice(spans);
             spans
                 .iter()
-                .map(|span| Some(Label::Anonymous(span.start as u32)))
+                .map(|span| Attribution::Named(Label::Anonymous(span.start as u32)))
                 .collect()
         }
     }
@@ -101,7 +128,11 @@ mod tests {
         );
         assert_eq!(
             named,
-            [Some(Label::Anonymous(10)), None, Some(Label::Anonymous(30))],
+            [
+                Attribution::Named(Label::Anonymous(10)),
+                Attribution::Unnamed,
+                Attribution::Named(Label::Anonymous(30))
+            ],
             "and its answers land back on the paragraphs they were about"
         );
     }
@@ -110,10 +141,13 @@ mod tests {
     fn a_track_that_answers_short_leaves_the_rest_unnamed() {
         struct Silent;
         impl Voices for Silent {
-            fn attribute(&self, _spans: &[Range<u64>]) -> Vec<Option<Label>> {
+            fn attribute(&self, _spans: &[Range<u64>]) -> Vec<Attribution> {
                 Vec::new()
             }
         }
-        assert_eq!(attribute_spans(&Silent, &[Some(0..10), None]), [None, None]);
+        assert_eq!(
+            attribute_spans(&Silent, &[Some(0..10), None]),
+            [Attribution::Unnamed, Attribution::Unnamed]
+        );
     }
 }

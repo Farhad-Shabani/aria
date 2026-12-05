@@ -43,9 +43,9 @@ use aria_voice::speech::{SpeechOutcome, SpeechRequest, SpeechStage};
 use aria_voice::stt::LanguageCodeError;
 use aria_voice::system_transcription::unsaved::{UnsavedText, UnsavedTranscriptList};
 use aria_voice::system_transcription::{
-    ParagraphJoin, SpeakerModel, SystemAudioLevel, SystemTranscriptionSnapshot,
-    SystemTranscriptionStage, SystemTranscriptionStarted, SystemTranscriptionStopped,
-    TranscriptSaving,
+    LinePlacement, ParagraphJoin, SegmentSpeaker, SpeakerModel, SystemAudioLevel,
+    SystemTranscriptionSnapshot, SystemTranscriptionStage, SystemTranscriptionStarted,
+    SystemTranscriptionStopped, TranscriptLine, TranscriptSaving,
 };
 use prost::Message;
 use std::collections::BTreeMap;
@@ -1645,63 +1645,79 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 stage: wire::SystemTranscriptionStage::Started as i32,
                 transcript_path: transcript.display().to_string(),
                 speaker_model_missing: speaker_model_missing(speaker_model),
-                paragraph_join: paragraph_join_to_wire(None),
-                text: String::new(),
-                speaker_label: String::new(),
-                merged_from_label: String::new(),
-                offset: None,
-                error_code: 0,
+                ..Self::default()
             },
             SystemTranscriptionStage::SegmentTranscribed {
                 text,
-                label,
+                speaker,
                 at_seconds,
                 paragraph_join,
+                line,
             } => Self {
                 stage: wire::SystemTranscriptionStage::SegmentTranscribed as i32,
                 text: text.to_string(),
-                speaker_label: label.map(|label| label.to_string()).unwrap_or_default(),
-                merged_from_label: String::new(),
+                speaker_label: speaker
+                    .label()
+                    .map(|label| label.to_string())
+                    .unwrap_or_default(),
                 offset: Some(wire_duration(Duration::from_secs(at_seconds))),
-                error_code: 0,
-                transcript_path: String::new(),
-                speaker_model_missing: false,
                 paragraph_join: paragraph_join_to_wire(paragraph_join),
+                line: line.map(|line| line.number),
+                line_join: paragraph_join_to_wire(line.map(|line| line.join)),
+                tentative_speaker: matches!(speaker, SegmentSpeaker::Tentative(_)),
+                ..Self::default()
+            },
+            SystemTranscriptionStage::LinesRevised { from, lines } => Self {
+                stage: wire::SystemTranscriptionStage::LinesRevised as i32,
+                revised_from: from,
+                revised_lines: lines.into_iter().map(wire::TranscriptLine::from).collect(),
+                ..Self::default()
             },
             SystemTranscriptionStage::SpeakerMerged { from, into } => Self {
                 stage: wire::SystemTranscriptionStage::SpeakerMerged as i32,
-                text: String::new(),
                 speaker_label: into.to_string(),
                 merged_from_label: from.to_string(),
-                offset: None,
-                error_code: 0,
-                transcript_path: String::new(),
-                speaker_model_missing: false,
-                paragraph_join: paragraph_join_to_wire(None),
+                ..Self::default()
             },
             SystemTranscriptionStage::Stopped => Self {
                 stage: wire::SystemTranscriptionStage::Stopped as i32,
-                text: String::new(),
-                speaker_label: String::new(),
-                merged_from_label: String::new(),
-                offset: None,
-                error_code: 0,
-                transcript_path: String::new(),
-                speaker_model_missing: false,
-                paragraph_join: paragraph_join_to_wire(None),
+                ..Self::default()
             },
             SystemTranscriptionStage::Failed(code) => Self {
                 stage: wire::SystemTranscriptionStage::Failed as i32,
-                text: String::new(),
-                speaker_label: String::new(),
-                merged_from_label: String::new(),
-                offset: None,
                 error_code: error_code_to_wire(code),
-                transcript_path: String::new(),
-                speaker_model_missing: false,
-                paragraph_join: paragraph_join_to_wire(None),
+                ..Self::default()
             },
         }
+    }
+}
+
+impl From<TranscriptLine> for wire::TranscriptLine {
+    fn from(line: TranscriptLine) -> Self {
+        Self {
+            offset: Some(wire_duration(Duration::from_secs(line.at_seconds))),
+            speaker_label: line
+                .label
+                .map(|label| label.to_string())
+                .unwrap_or_default(),
+            text: line.text.to_string(),
+        }
+    }
+}
+
+impl TryFrom<&wire::TranscriptLine> for TranscriptLine {
+    type Error = ProtocolError;
+
+    fn try_from(line: &wire::TranscriptLine) -> Result<Self, Self::Error> {
+        Ok(Self {
+            at_seconds: duration(
+                line.offset.ok_or(ProtocolError::MissingBody("offset"))?,
+                "offset",
+            )?
+            .as_secs(),
+            label: (!line.speaker_label.is_empty()).then(|| Arc::from(line.speaker_label.as_str())),
+            text: Arc::from(line.text.as_str()),
+        })
     }
 }
 
@@ -1715,18 +1731,36 @@ impl TryFrom<&wire::SystemTranscriptionEvent> for SystemTranscriptionStage {
                 speaker_model: speaker_model(event.speaker_model_missing),
             }),
             Ok(wire::SystemTranscriptionStage::SegmentTranscribed) => {
+                let label = (!event.speaker_label.is_empty())
+                    .then(|| Arc::from(event.speaker_label.as_str()));
                 Ok(Self::SegmentTranscribed {
                     text: Arc::from(event.text.as_str()),
-                    label: (!event.speaker_label.is_empty())
-                        .then(|| Arc::from(event.speaker_label.as_str())),
+                    speaker: if event.tentative_speaker {
+                        SegmentSpeaker::Tentative(label)
+                    } else {
+                        SegmentSpeaker::Set(label)
+                    },
                     at_seconds: duration(
                         event.offset.ok_or(ProtocolError::MissingBody("offset"))?,
                         "offset",
                     )?
                     .as_secs(),
                     paragraph_join: paragraph_join(event.paragraph_join),
+                    line: match (event.line, paragraph_join(event.line_join)) {
+                        (Some(number), Some(join)) => Some(LinePlacement { number, join }),
+                        (Some(_), None) => return Err(ProtocolError::MissingBody("line_join")),
+                        (None, _) => None,
+                    },
                 })
             }
+            Ok(wire::SystemTranscriptionStage::LinesRevised) => Ok(Self::LinesRevised {
+                from: event.revised_from,
+                lines: event
+                    .revised_lines
+                    .iter()
+                    .map(TranscriptLine::try_from)
+                    .collect::<Result<_, _>>()?,
+            }),
             Ok(wire::SystemTranscriptionStage::SpeakerMerged) => Ok(Self::SpeakerMerged {
                 from: Arc::from(event.merged_from_label.as_str()),
                 into: Arc::from(event.speaker_label.as_str()),
@@ -5537,27 +5571,55 @@ mod tests {
         let stages = [
             SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from("hello"),
-                label: Some(Arc::from("Speaker 1")),
+                speaker: SegmentSpeaker::Tentative(Some(Arc::from("Speaker 1"))),
                 at_seconds: 754,
                 paragraph_join: Some(ParagraphJoin::Starts),
+                line: Some(LinePlacement {
+                    number: 7,
+                    join: ParagraphJoin::TakesBackClosingMark,
+                }),
             },
             SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from("hello"),
-                label: None,
+                speaker: SegmentSpeaker::Set(None),
                 at_seconds: 0,
                 paragraph_join: Some(ParagraphJoin::Continues),
+                line: Some(LinePlacement {
+                    number: 0,
+                    join: ParagraphJoin::Continues,
+                }),
             },
             SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from("hello"),
-                label: None,
+                speaker: SegmentSpeaker::Set(None),
                 at_seconds: 0,
                 paragraph_join: Some(ParagraphJoin::TakesBackClosingMark),
+                line: Some(LinePlacement {
+                    number: 0,
+                    join: ParagraphJoin::Continues,
+                }),
             },
             SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from("hello"),
-                label: None,
+                speaker: SegmentSpeaker::Set(None),
                 at_seconds: 0,
                 paragraph_join: None,
+                line: None,
+            },
+            SystemTranscriptionStage::LinesRevised {
+                from: 3,
+                lines: Vec::from([
+                    TranscriptLine {
+                        at_seconds: 12,
+                        label: Some(Arc::from("Speaker 2")),
+                        text: Arc::from("No."),
+                    },
+                    TranscriptLine {
+                        at_seconds: 13,
+                        label: None,
+                        text: Arc::from("Yes."),
+                    },
+                ]),
             },
             SystemTranscriptionStage::SpeakerMerged {
                 from: Arc::from("Speaker 3"),

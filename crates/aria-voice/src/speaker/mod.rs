@@ -18,8 +18,8 @@ use crate::config::SpeakerConfig;
 use aria_primitives::error_chain;
 
 pub use aria_kit::speaker::{
-    Chunk, Diarizer, Enrolled, Enrollment, EnrollmentError, Grouping, Label, Merged, Profile,
-    ProfileError, ProfileStore, PyannoteVoices, Replace, Revision, Role, SpeakerName,
+    Attribution, Chunk, Diarizer, Enrolled, Enrollment, EnrollmentError, Grouping, Label, Merged,
+    Profile, ProfileError, ProfileStore, PyannoteVoices, Replace, Revision, Role, SpeakerName,
     SpeakerNameError, Standing, StoredProfiles, Voiceprint, VoiceprintTracker, Voices,
     attribute_spans, normalized, settle,
 };

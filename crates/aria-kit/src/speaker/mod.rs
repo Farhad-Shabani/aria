@@ -48,8 +48,8 @@ pub use turns::{
     SpeakerTracker, Timeline, TurnFeed, VoiceprintTracker,
 };
 pub use voices::{
-    Chunk, Grouping, Merged, PyannoteVoices, Revision, Spoken, Standing, Voiceprint, Voices,
-    attribute_spans,
+    Attribution, Chunk, Grouping, Merged, PyannoteVoices, Revision, Spoken, Standing, Voiceprint,
+    Voices, attribute_spans,
 };
 
 /// Turns audio into a comparable voice vector.

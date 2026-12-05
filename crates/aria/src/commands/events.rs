@@ -67,10 +67,19 @@ pub(super) fn run() -> anyhow::Result<()> {
                 SystemTranscriptionStage::Started { .. } => {
                     writeln!(stdout, "transcription started")
                 }
-                SystemTranscriptionStage::SegmentTranscribed { text, label, .. } => match label {
-                    Some(label) => writeln!(stdout, "transcription segment [{label}] {text}"),
-                    None => writeln!(stdout, "transcription segment {text}"),
-                },
+                SystemTranscriptionStage::SegmentTranscribed { text, speaker, .. } => {
+                    match speaker.label() {
+                        Some(label) => writeln!(stdout, "transcription segment [{label}] {text}"),
+                        None => writeln!(stdout, "transcription segment {text}"),
+                    }
+                }
+                SystemTranscriptionStage::LinesRevised { from, lines } => {
+                    writeln!(
+                        stdout,
+                        "transcription revised {} lines from {from}",
+                        lines.len()
+                    )
+                }
                 SystemTranscriptionStage::SpeakerMerged { from, into } => {
                     writeln!(stdout, "transcription merged {from} -> {into}")
                 }

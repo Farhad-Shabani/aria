@@ -1,23 +1,31 @@
 //! System transcription: the machine's own audio output, captured through a Core
 //! Audio process tap and transcribed continuously into a transcript file.
 
+mod catch_up;
 mod event;
 mod folders;
+mod labels;
+mod live;
+mod paragraphs;
+#[cfg(test)]
+mod replay;
 mod session;
 mod sink;
 mod tap;
 mod track;
+mod transcript;
 pub mod unsaved;
 
+pub use catch_up::CatchUp;
 pub use event::{EVENT_THREAD, SystemTranscriptionEventEmitter};
 pub use event::{
-    ParagraphJoin, SpeakerModel, SystemAudioLevel, SystemTranscriptionEvent,
-    SystemTranscriptionStage,
+    LinePlacement, ParagraphJoin, SegmentSpeaker, SpeakerModel, SystemAudioLevel,
+    SystemTranscriptionEvent, SystemTranscriptionStage, TranscriptLine,
 };
 pub use folders::{FolderError, Kept, OutputError, SaveHistory, StartError, TranscriptFolders};
+pub use paragraphs::GAP_BREAK;
 pub use session::run_session;
-pub use sink::TranscriptFile;
-pub use sink::{GAP_BREAK, stamp};
+pub use sink::{TranscriptFile, stamp};
 pub use tap::SystemAudioCapture;
 
 use aria_primitives::Cause;

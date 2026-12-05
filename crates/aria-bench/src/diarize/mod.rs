@@ -130,8 +130,7 @@ pub fn label_recording<Stt: StreamingEngine>(
 }
 
 /// The voice track's labels for each segment's audio, with gaps closed as
-/// system transcription closes them. The bench settles per segment where system transcription settles
-/// per paragraph.
+/// system transcription closes them.
 fn settled(
     segmentation: &Path,
     speaker: SpeakerConfig,
@@ -150,7 +149,10 @@ fn settled(
         .iter()
         .map(|segment| Some(segment.span.clone()))
         .collect();
-    let mut labels = aria_voice::speaker::attribute_spans(&voices, &spans);
+    let mut labels: Vec<Option<Label>> = aria_voice::speaker::attribute_spans(&voices, &spans)
+        .into_iter()
+        .map(aria_voice::speaker::Attribution::into_label)
+        .collect();
     settle_gaps(&mut labels, segments);
     Ok(labels)
 }

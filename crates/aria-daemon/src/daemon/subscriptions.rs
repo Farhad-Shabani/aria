@@ -1,7 +1,8 @@
 //! Bounded event streams for daemon subscribers.
 //!
 //! A full queue drops level events; other events close the subscription.
-//! Disconnected subscribers are removed.
+//! Disconnected subscribers are removed. A subscriber that attaches while a
+//! system transcription runs gets the session's lines so far first.
 
 use std::sync::Mutex;
 
@@ -11,6 +12,7 @@ use tonic::Status;
 
 use crate::ipc::wire;
 use aria_settings::rpc::RpcErrorCode;
+use aria_voice::system_transcription::{CatchUp, SystemTranscriptionStage};
 
 /// Each `aria ask` waiting on its reply holds one, beside the app and
 /// `aria events`.
@@ -33,6 +35,9 @@ pub(super) struct Subscriptions {
 
 struct Registry {
     senders: Vec<mpsc::Sender<Result<wire::Event, Status>>>,
+    /// Under the senders' lock, so a subscriber gets the lines so far, then
+    /// every later stage, none twice.
+    transcript: CatchUp,
     /// Set by `close_all`; a closed registry admits nobody, so a `Subscribe`
     /// racing a shutdown cannot register a stream the drain would wait on.
     closed: bool,
@@ -61,6 +66,7 @@ impl Subscriptions {
         Self {
             registry: Mutex::new(Registry {
                 senders: Vec::new(),
+                transcript: CatchUp::default(),
                 closed: false,
             }),
         }
@@ -78,33 +84,31 @@ impl Subscriptions {
             return Err(SubscribeError::Exhausted);
         }
         let (sender, receiver) = mpsc::channel(EVENT_BUFFER);
+        if let Some(lines) = registry.transcript.revision() {
+            // The queue is empty, so the lines always fit.
+            let _ = sender.try_send(Ok(lines.into()));
+        }
         registry.senders.push(sender);
         Ok(ReceiverStream::new(receiver))
     }
 
     pub(super) fn broadcast(&self, stage: impl Into<wire::Event>) {
-        self.send(stage.into(), Backlog::EndsTheSubscription);
+        self.lock_registry()
+            .send(stage.into(), Backlog::EndsTheSubscription);
+    }
+
+    /// Also keeps the lines a subscriber that attaches later starts from.
+    pub(super) fn broadcast_system_transcription(&self, stage: SystemTranscriptionStage) {
+        let event = stage.clone().into();
+        let mut registry = self.lock_registry();
+        registry.transcript.apply(&stage);
+        registry.send(event, Backlog::EndsTheSubscription);
     }
 
     /// Drops the event when the queue is full, keeping the subscription open.
     pub(super) fn broadcast_lossy(&self, stage: impl Into<wire::Event>) {
-        self.send(stage.into(), Backlog::CostsAnEvent);
-    }
-
-    fn send(&self, event: wire::Event, backlog: Backlog) {
         self.lock_registry()
-            .senders
-            .retain(|sender| match sender.try_send(Ok(event.clone())) {
-                Ok(()) => true,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    if backlog == Backlog::CostsAnEvent {
-                        return true;
-                    }
-                    tracing::debug!("dropping a subscriber that stopped taking events");
-                    false
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => false,
-            });
+            .send(stage.into(), Backlog::CostsAnEvent);
     }
 
     /// Ends every stream and refuses new ones, so a shutdown drain never
@@ -119,6 +123,23 @@ impl Subscriptions {
         self.registry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Registry {
+    fn send(&mut self, event: wire::Event, backlog: Backlog) {
+        self.senders
+            .retain(|sender| match sender.try_send(Ok(event.clone())) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    if backlog == Backlog::CostsAnEvent {
+                        return true;
+                    }
+                    tracing::debug!("dropping a subscriber that stopped taking events");
+                    false
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            });
     }
 }
 
@@ -207,6 +228,46 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_subscriber_that_attaches_mid_session_gets_the_lines_so_far_first() {
+        use aria_voice::system_transcription::TranscriptLine;
+        use std::sync::Arc;
+
+        let subscriptions = Subscriptions::new();
+        let lines = SystemTranscriptionStage::LinesRevised {
+            from: 0,
+            lines: Vec::from([TranscriptLine {
+                at_seconds: 0,
+                label: Some(Arc::from("Speaker 1")),
+                text: Arc::from("Hello."),
+            }]),
+        };
+        subscriptions.broadcast_system_transcription(lines.clone());
+
+        let mut stream = subscriptions.subscribe().expect("admitted");
+        subscriptions.broadcast_system_transcription(SystemTranscriptionStage::Stopped);
+
+        let mut next = async || {
+            stream
+                .next()
+                .await
+                .expect("an event arrives")
+                .expect("not a status")
+        };
+        assert_eq!(next().await, wire::Event::from(lines));
+        assert_eq!(
+            next().await,
+            wire::Event::from(SystemTranscriptionStage::Stopped),
+            "then every stage after them"
+        );
+        let mut late = subscriptions.subscribe().expect("admitted");
+        subscriptions.close_all();
+        assert!(
+            late.next().await.is_none(),
+            "a session that ended leaves nothing to send"
+        );
     }
 
     #[tokio::test]

@@ -49,6 +49,10 @@ pub(crate) struct AnonymousNumbering {
 }
 
 impl AnonymousNumbering {
+    pub(crate) fn issued(&self) -> u32 {
+        self.issued
+    }
+
     pub(crate) fn issue(&mut self) -> Label {
         self.issued += 1;
         Label::Anonymous(self.issued)

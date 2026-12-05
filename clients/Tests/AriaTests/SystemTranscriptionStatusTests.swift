@@ -34,6 +34,17 @@ final class SystemTranscriptionStatusTests: XCTestCase {
         }
     }
 
+    func testARevisionBeforeAnySegmentLeavesTheClockToTheSegment() {
+        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        let now = Date(timeIntervalSince1970: 10_000)
+        status.handle(event(.linesRevised), now: now)
+        var segment = event(.segmentTranscribed)
+        segment.offset = .init(seconds: 2_400)
+        status.handle(segment, now: now)
+
+        XCTAssertEqual(status.startedAt, now.addingTimeInterval(-2_400))
+    }
+
     func testALevelShowsASessionThatStartedBeforeAriaOpened() {
         let status = SystemTranscriptionStatus(readStatus: { .idle })
         status.hear(level: 0.4)
