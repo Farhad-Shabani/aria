@@ -12,15 +12,11 @@ pub trait PressNames {
     /// can be read from.
     fn find(&mut self, destination: Option<Destination>);
 
-    /// The press's personal words, which it corrects with until its
-    /// project's names are ready.
-    fn personal(&self) -> Arc<VocabularyMatcher>;
-
-    /// The project's names ready now. `None` while the press has no
-    /// project or its names aren't ready. Each read records the project's
-    /// use and may queue its scan. It gives the same matcher until the
-    /// names change, since the pipeline tells a change by pointer.
-    fn names(&mut self) -> Option<Arc<VocabularyMatcher>>;
+    /// The best names ready now: the project's newest, else personal
+    /// words. Each read records the project's use and may queue its scan.
+    /// It gives the same matcher until the names change, since the pipeline
+    /// tells a change by pointer.
+    fn names(&mut self) -> Arc<VocabularyMatcher>;
 
     /// The press's project root, once known.
     fn project(&self) -> Option<PathBuf>;
@@ -32,12 +28,8 @@ pub struct FixedNames(pub Arc<VocabularyMatcher>);
 impl PressNames for FixedNames {
     fn find(&mut self, _destination: Option<Destination>) {}
 
-    fn personal(&self) -> Arc<VocabularyMatcher> {
+    fn names(&mut self) -> Arc<VocabularyMatcher> {
         Arc::clone(&self.0)
-    }
-
-    fn names(&mut self) -> Option<Arc<VocabularyMatcher>> {
-        None
     }
 
     fn project(&self) -> Option<PathBuf> {

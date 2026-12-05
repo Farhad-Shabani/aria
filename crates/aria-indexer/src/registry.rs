@@ -1,6 +1,6 @@
 use super::finder::{FinderThread, LOOKUP_BUDGET, ProjectFinder};
 use super::names::{ProjectNames, ScanError};
-use super::project::{self, Identity, Project, ProjectResolver, ProjectRoot};
+use super::project::{self, Project, ProjectResolver, ProjectRoot};
 use super::{
     Activity, Failure, List, MatchError, Parts, PersonalRules, Status, VocabularyMatcher, branches,
     collection::{self, Collector},
@@ -10,17 +10,17 @@ use super::{
     select,
 };
 use aria_kit::cancel::{CancelToken, Deadline};
-use aria_kit::transcription::layer::vocabulary::{Holders, NameTable, SLOTS, Slot, TableWatch};
+use aria_kit::transcription::layer::vocabulary::{Holders, NameTable, SLOTS, Slot};
 use aria_platform::sqlite::{AtRest, AtRestError};
 use aria_primitives::Cause;
 use aria_primitives::error_chain;
 use aria_primitives::thread::lower_scheduling_class;
 use aria_settings::rpc::RpcErrorCode;
 use aria_settings::{Directory, SettingsStore};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -30,18 +30,12 @@ use memory::Memory;
 
 /// Projects the registry holds, each in its own slot of the table.
 const MAX_PROJECTS: usize = SLOTS;
-/// Folders whose first-build generation the registry remembers past a
-/// forget.
-const MAX_FIRST_BUILDS: usize = 4 * MAX_PROJECTS;
 /// Scans waiting or running. A full queue drops the one queued first.
 const MAX_QUEUED_SCANS: usize = 64;
 // A group's press holds and queues the group and every member at once, so
 // a smaller bound would drop the group's own parts.
 const _: () = assert!(MAX_PROJECTS > project::MAX_MEMBERS);
 const _: () = assert!(MAX_QUEUED_SCANS > project::MAX_MEMBERS);
-// Each project the registry holds keeps its first-build record, so some
-// record is always free to drop.
-const _: () = assert!(MAX_FIRST_BUILDS > 2 * MAX_PROJECTS);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const WORKER_POLL: Duration = Duration::from_millis(20);
 /// How often the worker checks the personal sources for a save.
@@ -178,59 +172,9 @@ impl From<MatchError> for Error {
 struct Live {
     names: ProjectNames,
     slot: Slot,
-    /// The generation its names reached the table at.
-    built: u64,
-    /// The generation of its project's first build.
-    born: u64,
-}
-
-/// The registry as a press found it when it started. A press takes names
-/// built later only when they are its project's first build.
-#[derive(Clone, Copy)]
-struct Since {
-    generation: u64,
-    personal_revision: u64,
-}
-
-impl Since {
-    /// `dropped` is the generation the registry last dropped a first-build
-    /// record at. A press older than it can't tell a first build from a
-    /// rebuild, so it takes neither.
-    fn admits(self, live: &Live, dropped: u64) -> bool {
-        live.built <= self.generation || (live.built == live.born && self.generation >= dropped)
-    }
-}
-
-/// The table as a press found it when it started, and the project each
-/// slot held then. A press with no names yet takes a part rescanned since
-/// its start from here.
-struct Start {
-    table: NameTable,
-    owners: [Option<Identity>; SLOTS],
-}
-
-impl Start {
-    /// The slots that held `parts` in this table.
-    fn served(&self, parts: &[Identity]) -> Holders {
-        Slot::all()
-            .filter(|slot| self.owners[slot.index()].is_some_and(|owner| parts.contains(&owner)))
-            .collect::<Holders>()
-            .intersection(self.table.live())
-    }
-}
-
-/// A start handed to a press, and the table and live slots it holds
-/// while the press keeps it.
-struct Started {
-    start: Weak<Start>,
-    table: TableWatch,
-    live: Holders,
 }
 
 struct Entry {
-    /// The generation it was made at. A forget drops it, so a part made
-    /// again after a press started was forgotten or dropped since.
-    added: u64,
     live: Option<Live>,
     /// How its last refresh failed, if it did. `Registry::pending` says
     /// whether one runs now.
@@ -248,22 +192,11 @@ enum SlotUse {
     Retired,
 }
 
-/// One press's view of the registry: where it started, the table it
-/// started with until it has project names, and the names it has. Once
-/// it has names, it keeps them while a part it serves is rebuilt.
+/// The project names one press has, which it keeps while the table lags
+/// new personal rules.
+#[derive(Default)]
 pub(crate) struct PressState {
-    since: Since,
-    start: Option<Arc<Start>>,
-    personal: Arc<VocabularyMatcher>,
     names: Option<Arc<VocabularyMatcher>>,
-}
-
-impl PressState {
-    /// The personal words the press corrects with until its project's
-    /// names are ready.
-    pub(crate) fn personal(&self) -> &Arc<VocabularyMatcher> {
-        &self.personal
-    }
 }
 
 /// What a press may use of the names ready now.
@@ -271,8 +204,7 @@ enum Served {
     Names(Arc<VocabularyMatcher>),
     /// None of the project's parts is ready.
     Miss,
-    /// A part it would serve was rebuilt since the press started, or the
-    /// rules changed, so the press keeps what it has.
+    /// The table lags the personal rules, so the press keeps what it has.
     Held,
 }
 
@@ -322,14 +254,6 @@ struct Registry {
     pending: HashMap<Option<ProjectRoot>, Queued>,
     next_order: u64,
     last_attempt: HashMap<Option<ProjectRoot>, Instant>,
-    /// Moves on with every table that changes a project's names.
-    generation: u64,
-    /// The generation of each folder's first build. It outlives a forget or
-    /// a drop, so names rebuilt during a press never count as a first build.
-    /// Keyed by identity, so no path outlives a forget.
-    first_builds: HashMap<Identity, u64>,
-    /// The generation it last dropped one of `first_builds` at.
-    dropped_first_build: u64,
     personal: Arc<VocabularyMatcher>,
     personal_revision: u64,
     /// Every project's names, built under the rules of `table_revision`.
@@ -343,8 +267,6 @@ struct Registry {
     /// One matcher per served set of the current table, so a press reading
     /// the same names twice gets the same matcher.
     views: HashMap<Holders, Arc<VocabularyMatcher>>,
-    /// The starts presses still hold, so the tables they hold count.
-    starts: Vec<Started>,
     memory: Memory,
 }
 
@@ -356,32 +278,18 @@ impl Registry {
     }
 
     /// The slots whose names a press holds: those of every matcher a press
-    /// still has from the current table, and every live slot of it while a
-    /// press still holds it as its start.
+    /// still has from the current table.
     fn held(&self) -> Holders {
-        let started = self
-            .started()
-            .filter(|started| started.table.watches(&self.table))
-            .fold(Holders::NONE, |held, started| held.union(started.live));
         self.views
             .iter()
             .filter(|(_, view)| Arc::strong_count(view) > 1)
-            .fold(started, |held, (served, _)| held.union(*served))
+            .fold(Holders::NONE, |held, (served, _)| held.union(*served))
     }
 
-    /// The starts a press still holds, on any table.
-    fn started(&self) -> impl Iterator<Item = &Started> {
-        self.starts
-            .iter()
-            .filter(|started| started.start.strong_count() != 0)
-    }
-
-    /// Whether a press holds the current table, as its start or through a
-    /// matcher, whatever slots it serves.
+    /// Whether a press holds the current table through a matcher, whatever
+    /// slots it serves.
     fn table_held(&self) -> bool {
-        self.started()
-            .any(|started| started.table.watches(&self.table))
-            || self.views.values().any(|view| Arc::strong_count(view) > 1)
+        self.views.values().any(|view| Arc::strong_count(view) > 1)
     }
 
     /// What `used()` gains and what it loses once `next` replaces the
@@ -414,10 +322,7 @@ impl Registry {
     fn reclaimable(&self, protected: &[ProjectRoot]) -> Vec<(Instant, ProjectRoot, usize)> {
         // A press on an older table may share a slot's names with the
         // current one, so taking them out may free nothing.
-        let held = self.started().fold(
-            self.held().union(self.memory.held_before()),
-            |held, started| held.union(started.live),
-        );
+        let held = self.held().union(self.memory.held_before());
         let exclusive = self.table.exclusive_bytes();
         self.entries
             .iter()
@@ -596,103 +501,30 @@ impl Registry {
         }
     }
 
-    fn new_generation(&mut self) -> u64 {
-        self.generation += 1;
-        self.generation
-    }
-
-    /// The generation of `root`'s first build. With no record yet, it
-    /// records `built` as that generation.
-    fn born(&mut self, root: &ProjectRoot, built: u64) -> u64 {
-        let key = root.identity();
-        if let Some(&born) = self.first_builds.get(&key) {
-            return born;
-        }
-        if self.first_builds.len() >= MAX_FIRST_BUILDS {
-            // A folder it still holds keeps its record, so a forget and
-            // rebuild during a press still reads as a rebuild.
-            let held: HashSet<Identity> = self.entries.keys().map(ProjectRoot::identity).collect();
-            if let Some(oldest) = self
-                .first_builds
-                .iter()
-                .filter(|(key, _)| !held.contains(key))
-                .min_by_key(|(_, born)| **born)
-                .map(|(key, _)| *key)
-            {
-                self.first_builds.remove(&oldest);
-                self.dropped_first_build = self.generation;
-            }
-        }
-        self.first_builds.insert(key, built);
-        built
-    }
-
-    /// The table a press starts with, when it was built under the current
-    /// rules.
-    fn start(&mut self) -> Option<Arc<Start>> {
-        if self.table_revision != self.personal_revision {
-            return None;
-        }
-        let start = Arc::new(Start {
-            table: self.table.clone(),
-            owners: std::array::from_fn(|index| match &self.slots[index] {
-                SlotUse::Owned(root) => Some(root.identity()),
-                SlotUse::Free | SlotUse::Retired => None,
-            }),
-        });
-        self.starts
-            .retain(|started| started.start.strong_count() != 0);
-        self.starts.push(Started {
-            start: Arc::downgrade(&start),
-            table: self.table.watch(),
-            live: self.table.live(),
-        });
-        Some(start)
-    }
-
-    fn since(&self) -> Since {
-        Since {
-            generation: self.generation,
-            personal_revision: self.personal_revision,
-        }
-    }
-
-    /// What a press that started at `since` may use of the project's names:
-    /// every ready part, as long as each is one the press may take. Each part
-    /// it serves counts as used.
-    fn serve(&mut self, project: &Project, since: Since, start: Option<&Start>) -> Served {
+    /// The project's names ready now: every ready part, from the current
+    /// table. Each part it serves counts as used.
+    fn serve(&mut self, project: &Project) -> Served {
         let now = Instant::now();
         let root = project.root();
         if let Some(entry) = self.entries.get_mut(root) {
             entry.used = now;
         }
-        // A press never takes names from a table built under rules other
-        // than its own.
-        if since.personal_revision != self.personal_revision
-            || self.table_revision != self.personal_revision
-        {
-            return self.serve_from_start(project, since, start);
-        }
-        let ready: Vec<(ProjectRoot, Slot, bool)> = std::iter::once(root)
-            .chain(project.members())
-            .filter_map(|part| {
-                let live = self.entries.get(part)?.live.as_ref()?;
-                let admitted = since.admits(live, self.dropped_first_build);
-                Some((part.clone(), live.slot, admitted))
-            })
-            .collect();
-        if ready.is_empty() {
-            return Served::Miss;
-        }
-        if ready.iter().any(|(_, _, admitted)| !admitted) {
-            return self.serve_from_start(project, since, start);
+        // Names built under older rules may respell what the new rules
+        // don't, so no press switches to them.
+        if self.table_revision != self.personal_revision {
+            return Served::Held;
         }
         let mut served = Holders::NONE;
-        for (part, slot, _) in &ready {
-            served = served.with(*slot);
-            if let Some(entry) = self.entries.get_mut(part) {
+        for part in std::iter::once(root).chain(project.members()) {
+            if let Some(entry) = self.entries.get_mut(part)
+                && let Some(live) = &entry.live
+            {
+                served = served.with(live.slot);
                 entry.used = now;
             }
+        }
+        if served.is_empty() {
+            return Served::Miss;
         }
         let table = &self.table;
         Served::Names(Arc::clone(
@@ -700,37 +532,6 @@ impl Registry {
                 .entry(served)
                 .or_insert_with(|| Arc::new(table.matcher(served))),
         ))
-    }
-
-    /// What a press kept off newer names gets: from `start`, the table it
-    /// started with, when it has no names yet. Only parts whose entries
-    /// predate the press and are still ready count, so a forgotten part
-    /// stays out.
-    fn serve_from_start(
-        &mut self,
-        project: &Project,
-        since: Since,
-        start: Option<&Start>,
-    ) -> Served {
-        let Some(start) = start else {
-            return Served::Held;
-        };
-        let parts: Vec<Identity> = std::iter::once(project.root())
-            .chain(project.members())
-            .filter(|part| {
-                self.entries
-                    .get(*part)
-                    .is_some_and(|entry| entry.added <= since.generation && entry.live.is_some())
-            })
-            .map(ProjectRoot::identity)
-            .collect();
-        let served = start.served(&parts);
-        if served.is_empty() {
-            return Served::Held;
-        }
-        let names = Arc::new(start.table.matcher(served));
-        self.memory.watch_view(&names, served);
-        Served::Names(names)
     }
 
     fn forget(&mut self, project: &Project) -> Removed {
@@ -849,8 +650,7 @@ impl Registry {
     }
 
     /// Puts in `table`, rebuilt under the current personal rules, and
-    /// evicts the projects whose slots it `left_out`. Every part's names
-    /// were built again, so no press that started before takes them.
+    /// evicts the projects whose slots it `left_out`.
     fn publish_rebuilt(&mut self, table: NameTable, left_out: &[Slot], removed: &mut Removed) {
         for slot in left_out {
             if let SlotUse::Owned(root) = &self.slots[slot.index()] {
@@ -862,14 +662,6 @@ impl Registry {
         self.install(table, removed);
         self.table_revision = self.personal_revision;
         self.rebuild_failed = None;
-        let built = self.new_generation();
-        for live in self
-            .entries
-            .values_mut()
-            .filter_map(|entry| entry.live.as_mut())
-        {
-            live.built = built;
-        }
     }
 
     /// A slot for a project the table doesn't hold: a free one, else a
@@ -1086,9 +878,6 @@ impl Runtime {
                 pending: HashMap::new(),
                 next_order: 0,
                 last_attempt: HashMap::new(),
-                generation: 0,
-                first_builds: HashMap::new(),
-                dropped_first_build: 0,
                 personal: Arc::clone(&empty),
                 personal_revision: 0,
                 table: NameTable::new(personal.clone()),
@@ -1097,7 +886,6 @@ impl Runtime {
                 clear_failed: None,
                 slots: std::array::from_fn(|_| SlotUse::Free),
                 views: HashMap::new(),
-                starts: Vec::new(),
                 memory: Memory::new(personal.estimated_bytes()),
             }),
             requests,
@@ -1154,69 +942,33 @@ impl Runtime {
     /// The project's names, else personal words only. A project's press
     /// queues the scans that are due: the project's, and a group's members'.
     pub fn names(&self, project: Option<&Project>) -> Arc<VocabularyMatcher> {
-        let since = self.registry().since();
-        match self.read(project, since, None) {
+        match self.read(project) {
             (Served::Names(names), _) => names,
             (Served::Miss | Served::Held, personal) => personal,
         }
     }
 
-    /// A press that asks for no project: personal words only. It reads no
-    /// names, so it holds no table.
-    pub(crate) fn press_without_project(&self) -> PressState {
-        let registry = self.registry();
-        PressState {
-            since: registry.since(),
-            start: None,
-            personal: Arc::clone(&registry.personal),
-            names: None,
-        }
-    }
-
-    /// A press starting now: the registry as it is, its table, and the
-    /// personal words it corrects with until its project's names are ready.
-    pub(crate) fn press_start(&self) -> PressState {
-        let mut registry = self.registry();
-        PressState {
-            since: registry.since(),
-            start: registry.start(),
-            personal: Arc::clone(&registry.personal),
-            names: None,
-        }
-    }
-
-    /// The project's names `press` may use now, which it keeps. `None`
-    /// while none of the project's parts is ready for it.
+    /// The project's names `press` may use now, which it keeps while the
+    /// table lags new personal rules. `None` while none of the project's
+    /// parts is ready.
     pub(crate) fn serve(
         &self,
         project: &Project,
         press: &mut PressState,
     ) -> Option<Arc<VocabularyMatcher>> {
-        // Until it has names, a press held off newer ones takes those it
-        // started with.
-        let start = press.start.as_deref().filter(|_| press.names.is_none());
-        match self.read(Some(project), press.since, start).0 {
-            Served::Names(names) => {
-                press.names = Some(names);
-                press.start = None;
-            }
+        match self.read(Some(project)).0 {
+            Served::Names(names) => press.names = Some(names),
             Served::Miss => press.names = None,
             Served::Held => {}
         }
         press.names.clone()
     }
 
-    /// What a reader that started at `since` may use of the project's
-    /// names, beside personal words now.
-    fn read(
-        &self,
-        project: Option<&Project>,
-        since: Since,
-        start: Option<&Start>,
-    ) -> (Served, Arc<VocabularyMatcher>) {
+    /// The project's names ready now, beside personal words now.
+    fn read(&self, project: Option<&Project>) -> (Served, Arc<VocabularyMatcher>) {
         let mut registry = self.registry();
         let served = match project {
-            Some(project) => registry.serve(project, since, start),
+            Some(project) => registry.serve(project),
             None => Served::Miss,
         };
         let personal = Arc::clone(&registry.personal);
@@ -1496,24 +1248,6 @@ impl Runtime {
         }
         let mut built = built.map(|table| registry.rebased(table, Some(plan.slot)));
         evicted.extend(registry.make_room(root, &mut removed));
-        let previous = registry
-            .entries
-            .get(root)
-            .and_then(|entry| entry.live.as_ref())
-            .map(|live| (live.names.gives_same_names(&names), live.built, live.born));
-        // Names the table holds already build nothing, so a press that
-        // started before still takes them.
-        let (built_at, born) = match previous {
-            Some((true, built, born)) => (built, born),
-            previous => {
-                let generation = registry.new_generation();
-                let born = match previous {
-                    Some((_, _, born)) => born,
-                    None => registry.born(root, generation),
-                };
-                (generation, born)
-            }
-        };
         if let Some(table) = built.take() {
             registry.install(table, &mut removed);
         }
@@ -1525,19 +1259,12 @@ impl Runtime {
             .entries
             .get(root)
             .map_or_else(Instant::now, |entry| entry.used);
-        let added = registry
-            .entries
-            .get(root)
-            .map_or(built_at, |entry| entry.added);
         let replaced = registry.entries.insert(
             root.clone(),
             Entry {
-                added,
                 live: Some(Live {
                     names,
                     slot: plan.slot,
-                    built: built_at,
-                    born,
                 }),
                 failure: None,
                 used,
@@ -2276,11 +2003,9 @@ impl<C: Collector> Worker<C> {
                 if let Some(entry) = registry.entries.get_mut(root) {
                     entry.failure = Some(failure);
                 } else if registry.make_room_for_failure(&mut evicted) {
-                    let added = registry.new_generation();
                     registry.entries.insert(
                         root.clone(),
                         Entry {
-                            added,
                             live: None,
                             failure: Some(failure),
                             used: Instant::now(),
@@ -2300,6 +2025,7 @@ pub(crate) mod tests {
     use crate::Completeness;
     use crate::extract::LocalExtractor;
     use crate::names::Lists;
+    use crate::project::Identity;
     use crate::{Candidate, Coverage, Discovery, Source, SourceKind, discover::LocalCollector};
     use aria_kit::transcription::Writing;
     use std::path::Path;
@@ -3767,8 +3493,7 @@ pub(crate) mod tests {
         runtime.registry().used()
     }
 
-    /// A press with personal words only still holds the old rules and the
-    /// table it started with, though the table has no projects.
+    /// A press with personal words only still holds the old rules.
     #[test]
     fn a_personal_rebuild_counts_what_a_press_without_projects_holds() {
         let temporary = tempfile::tempdir().unwrap();
@@ -3780,7 +3505,7 @@ pub(crate) mod tests {
                 std::fs::write(&dictionary, "db2\n").unwrap();
                 let (runtime, mut worker) = local_runtime(base);
                 worker.initialize_personal().unwrap();
-                let press = runtime.press_start();
+                let press = runtime.names(None);
                 (runtime, worker, press)
             },
             |_, worker| {
@@ -3854,30 +3579,6 @@ pub(crate) mod tests {
         );
 
         assert!(used <= LIVE_BYTES, "{} over", used - LIVE_BYTES);
-    }
-
-    /// A press that has no names yet still holds the table it started with,
-    /// so a personal rebuild can't count that table as freed.
-    #[test]
-    fn a_personal_rebuild_counts_the_table_a_press_started_with() {
-        let temporary = tempfile::tempdir().unwrap();
-        let dictionary = temporary.path().join("dictionary.txt");
-        std::fs::write(&dictionary, "db2\n").unwrap();
-        let first = project(temporary.path(), "first-kit");
-        for index in 0..200 {
-            std::fs::write(first.as_path().join(format!("first-module{index}.rs")), "").unwrap();
-        }
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        worker.initialize_personal().unwrap();
-        refresh_once(&runtime, &mut worker, &first).unwrap();
-        let _press = runtime.press_start();
-        let table = runtime.registry().table.estimated_bytes();
-        let _filler = leave_room(&runtime, table / 2);
-        std::fs::write(&dictionary, "db2\nvex16\n").unwrap();
-
-        let _ = worker.refresh_personal();
-
-        assert!(runtime.registry().used() <= LIVE_BYTES);
     }
 
     /// A rebuild under new rules without room for every project keeps the
@@ -3995,7 +3696,7 @@ pub(crate) mod tests {
     }
 
     /// A forget finishes while a press still holds the names it removes,
-    /// and that press keeps them.
+    /// and the matcher that press holds still corrects with them.
     #[test]
     fn a_forget_during_a_press_finishes_without_waiting_for_it() {
         let root = tempfile::tempdir().unwrap();
@@ -4010,64 +3711,6 @@ pub(crate) mod tests {
 
         assert_eq!(pinned.correct("aria dash kit").as_deref(), Some("aria-kit"));
         drop(thread);
-    }
-
-    /// A project the registry holds keeps its first-build record however
-    /// many other builds follow. So its rebuild after a forget never reaches
-    /// a press that started before.
-    #[test]
-    fn a_held_projects_first_build_outlasts_other_builds() {
-        let temporary = tempfile::tempdir().unwrap();
-        let selected = project(temporary.path(), "project");
-        let (runtime, mut worker) = static_runtime(temporary.path(), &selected);
-        refresh_once(&runtime, &mut worker, &selected).unwrap();
-        let held = found(&runtime, &selected);
-        let mut press = runtime.press_start();
-        for index in 0..MAX_FIRST_BUILDS {
-            let other = root_of(
-                &runtime,
-                &project(temporary.path(), &format!("other-{index:03}")),
-            );
-            let mut registry = runtime.registry();
-            let built = registry.new_generation();
-            registry.born(&other, built);
-        }
-        runtime
-            .forget(Some(selected.clone()), &CancelToken::never())
-            .unwrap();
-
-        refresh_once(&runtime, &mut worker, &selected).unwrap();
-
-        assert!(runtime.serve(&held, &mut press).is_none());
-    }
-
-    /// A press that started before a first-build record was dropped takes
-    /// no first build, since the one dropped may have been its project's.
-    #[test]
-    fn a_press_older_than_a_dropped_first_build_takes_no_first_names() {
-        let temporary = tempfile::tempdir().unwrap();
-        let selected = project(temporary.path(), "project");
-        let (runtime, mut worker) = static_runtime(temporary.path(), &selected);
-        refresh_once(&runtime, &mut worker, &selected).unwrap();
-        let held = found(&runtime, &selected);
-        let born = |name: String| {
-            let other = root_of(&runtime, &project(temporary.path(), &name));
-            let mut registry = runtime.registry();
-            let built = registry.new_generation();
-            registry.born(&other, built);
-        };
-        for index in 1..MAX_FIRST_BUILDS {
-            born(format!("other-{index:03}"));
-        }
-        let mut press = runtime.press_start();
-        runtime
-            .forget(Some(selected.clone()), &CancelToken::never())
-            .unwrap();
-        born("unrelated".into());
-
-        refresh_once(&runtime, &mut worker, &selected).unwrap();
-
-        assert!(runtime.serve(&held, &mut press).is_none());
     }
 
     #[test]
@@ -4586,8 +4229,8 @@ pub(crate) mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     /// A scan runs on through a press and publishes, with no restart. The
-    /// press doesn't wait on the scan. It takes personal words only, and
-    /// keeps them once the scan publishes.
+    /// press doesn't wait on the scan: what it read meanwhile is personal
+    /// words only.
     #[test]
     fn a_scan_runs_on_through_a_press_and_publishes_once() {
         let temporary = tempfile::tempdir().unwrap();
@@ -5052,31 +4695,6 @@ pub(crate) mod tests {
         SAID.map(|said| matcher.correct(said).is_some())
     }
 
-    /// A press that hasn't read names yet, held off a part rescanned since
-    /// it started, takes every part as the table held them at its start.
-    #[test]
-    fn a_press_held_off_a_rescan_before_it_reads_takes_its_start_names() {
-        let temporary = tempfile::tempdir().unwrap();
-        let fixture = fixture(temporary.path());
-        let (runtime, mut worker) = local_runtime(temporary.path());
-        ready_fixture(
-            &runtime,
-            &mut worker,
-            &[&fixture.alpha, &fixture.beta, &fixture.group],
-        );
-        let group = found(&runtime, &fixture.group);
-        let mut press = runtime.press_start();
-
-        std::fs::write(fixture.alpha.as_path().join("fresh-name.rs"), "").unwrap();
-        refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
-
-        let names = runtime
-            .serve(&group, &mut press)
-            .expect("the press gets names");
-        assert_eq!(SAID.map(|said| names.correct(said).is_some()), [true; 3]);
-        assert_eq!(names.correct("fresh dash name"), None);
-    }
-
     /// Scans each of `parts` in the order given, each in its own job.
     fn ready_fixture<C: Collector>(
         runtime: &Runtime,
@@ -5173,10 +4791,9 @@ pub(crate) mod tests {
         assert_eq!(group, each - 2);
     }
 
-    /// A press that has the group's names keeps them while a part it serves
-    /// is rebuilt, rather than lose that part.
+    /// A group's press takes a part's rescanned names at its next read.
     #[test]
-    fn a_press_keeps_its_names_while_a_part_it_serves_is_rebuilt() {
+    fn a_group_press_takes_a_rescanned_parts_names_at_its_next_read() {
         let temporary = tempfile::tempdir().unwrap();
         let fixture = fixture(temporary.path());
         let (runtime, mut worker) = local_runtime(temporary.path());
@@ -5186,7 +4803,7 @@ pub(crate) mod tests {
             &[&fixture.alpha, &fixture.beta, &fixture.group],
         );
         let group = found(&runtime, &fixture.group);
-        let mut press = runtime.press_start();
+        let mut press = PressState::default();
         let names = runtime
             .serve(&group, &mut press)
             .expect("the group's names");
@@ -5194,13 +4811,34 @@ pub(crate) mod tests {
 
         refresh_once(&runtime, &mut worker, &fixture.alpha).unwrap();
 
-        let kept = runtime.serve(&group, &mut press).expect("the names it had");
-        assert!(Arc::ptr_eq(&kept, &names));
-        let mut later = runtime.press_start();
         let rebuilt = runtime
-            .serve(&group, &mut later)
+            .serve(&group, &mut press)
             .expect("the rebuilt names");
         assert!(!Arc::ptr_eq(&rebuilt, &names));
+        assert_eq!(
+            rebuilt.correct("fresh dash tool dot rs").as_deref(),
+            Some("fresh-tool.rs")
+        );
+        assert_eq!(SAID.map(|said| rebuilt.correct(said).is_some()), [true; 3]);
+    }
+
+    /// While the table lags new personal rules, a press keeps the names it
+    /// has, and a press without names gets none from the stale table.
+    #[test]
+    fn a_press_keeps_its_names_while_the_table_lags_new_rules() {
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), "project");
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let held = found(&runtime, &selected);
+        let mut press = PressState::default();
+        let names = runtime.serve(&held, &mut press).expect("the names");
+
+        runtime.registry().personal_revision += 1;
+
+        let kept = runtime.serve(&held, &mut press).expect("the names it had");
+        assert!(Arc::ptr_eq(&kept, &names));
+        assert!(runtime.serve(&held, &mut PressState::default()).is_none());
     }
 
     /// A part forgotten while another part's table builds stays forgotten

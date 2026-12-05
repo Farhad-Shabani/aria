@@ -96,12 +96,8 @@ impl PressNames for IndexedNames {
         self.0.find(destination);
     }
 
-    fn personal(&self) -> Arc<VocabularyMatcher> {
-        self.0.personal()
-    }
-
-    fn names(&mut self) -> Option<Arc<VocabularyMatcher>> {
-        self.0.names()
+    fn names(&mut self) -> Arc<VocabularyMatcher> {
+        self.0.names().unwrap_or_else(|| self.0.personal())
     }
 
     fn project(&self) -> Option<PathBuf> {

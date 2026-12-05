@@ -83,15 +83,11 @@ impl PressVocabulary {
     }
 
     fn asking(runtime: Arc<Runtime>, request: Option<(Wanted, Duration)>) -> Self {
-        let state = match request {
-            Some(_) => runtime.press_start(),
-            None => runtime.press_without_project(),
-        };
         Self {
             runtime,
             request,
             answer: Answer::default(),
-            state,
+            state: PressState::default(),
             cancel: CancelToken::new(),
         }
     }
@@ -119,13 +115,14 @@ impl PressVocabulary {
         });
     }
 
+    /// The personal words now.
     pub fn personal(&self) -> Arc<VocabularyMatcher> {
-        Arc::clone(self.state.personal())
+        self.runtime.names(None)
     }
 
-    /// The project's names ready now, which stay while a part of the project
-    /// is rebuilt. `None` until the project is found and ready. Each call
-    /// queues the project's scan when one is due.
+    /// The project's newest names ready now. They stay while the table lags
+    /// new personal rules. `None` until the project is found and ready. Each
+    /// call queues the project's scan when one is due.
     pub fn names(&mut self) -> Option<Arc<VocabularyMatcher>> {
         let project = self.answer.project()?;
         self.runtime.serve(project, &mut self.state)
@@ -233,54 +230,45 @@ mod tests {
     }
 
     #[test]
-    fn a_word_saved_during_a_press_never_reaches_it() {
+    fn a_word_saved_during_a_press_reaches_its_next_read() {
         let base = tempfile::tempdir().unwrap();
         let aria = project(base.path(), "aria");
         let (runtime, mut worker) = local_runtime(base.path());
         refresh_once(&runtime, &mut worker, &aria).unwrap();
         let (_thread, mut press) = press_in_front_of(&runtime, Some(&aria));
-        let started = in_use(&mut press);
-
-        edit_dictionary(base.path(), &mut worker, "db2\n");
         press.find(None);
         settled(&press);
+        let before = in_use(&mut press);
 
-        let names = in_use(&mut press);
-        assert!(!Arc::ptr_eq(&names, &started));
-        assert_eq!(names.correct("d b two"), None);
+        edit_dictionary(base.path(), &mut worker, "db2\n");
+
+        let after = in_use(&mut press);
+        assert!(!Arc::ptr_eq(&after, &before));
+        assert_eq!(after.correct("d b two").as_deref(), Some("db2"));
+        assert!(!Arc::ptr_eq(&after, &press.personal()));
     }
 
     #[test]
-    fn names_a_rescan_changes_during_a_press_never_reach_it() {
+    fn names_a_rescan_changes_during_a_press_reach_its_next_read() {
         let base = tempfile::tempdir().unwrap();
         let aria = project(base.path(), "aria");
         let (runtime, mut worker) = local_runtime(base.path());
         refresh_once(&runtime, &mut worker, &aria).unwrap();
         let (_thread, mut press) = press_in_front_of(&runtime, Some(&aria));
-        let started = in_use(&mut press);
+        press.find(None);
+        settled(&press);
+        let before = in_use(&mut press);
+        assert_eq!(before.correct("fresh dash name dot rs"), None);
 
         std::fs::write(aria.as_path().join("fresh-name.rs"), "").unwrap();
         refresh_once(&runtime, &mut worker, &aria).unwrap();
-        press.find(None);
-        settled(&press);
 
-        let project = runtime
-            .resolve(
-                &aria,
-                aria_kit::cancel::Deadline::never(),
-                &CancelToken::never(),
-            )
-            .unwrap();
-        let names = in_use(&mut press);
-        assert_eq!(names.correct("fresh dash name dot rs"), None);
         assert_eq!(
-            runtime
-                .names(project.as_ref())
+            in_use(&mut press)
                 .correct("fresh dash name dot rs")
                 .as_deref(),
             Some("fresh-name.rs")
         );
-        assert!(!Arc::ptr_eq(&names, &started));
     }
 
     #[test]
@@ -315,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_forgotten_and_rebuilt_during_a_press_never_reaches_it() {
+    fn a_project_forgotten_and_rebuilt_during_a_press_reaches_it() {
         let base = tempfile::tempdir().unwrap();
         let aria = project(base.path(), "aria");
         let (runtime, mut worker) = local_runtime(base.path());
@@ -330,11 +318,11 @@ mod tests {
         press.find(None);
         settled(&press);
 
-        assert!(Arc::ptr_eq(&in_use(&mut press), &personal));
+        assert!(!Arc::ptr_eq(&in_use(&mut press), &personal));
     }
 
     #[test]
-    fn a_dictionary_saved_during_a_press_is_no_switch() {
+    fn a_dictionary_saved_during_a_press_reaches_a_press_without_names() {
         let base = tempfile::tempdir().unwrap();
         let (runtime, mut worker) = local_runtime(base.path());
         let (_thread, mut press) = press_in_front_of(&runtime, None);
@@ -343,8 +331,9 @@ mod tests {
 
         edit_dictionary(base.path(), &mut worker, "db2\n");
 
-        assert!(!Arc::ptr_eq(&runtime.names(None), &first));
-        assert!(Arc::ptr_eq(&in_use(&mut press), &first));
+        let now = in_use(&mut press);
+        assert!(!Arc::ptr_eq(&now, &first));
+        assert!(Arc::ptr_eq(&now, &runtime.names(None)));
     }
 
     #[test]

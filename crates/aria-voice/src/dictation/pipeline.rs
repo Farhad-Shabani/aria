@@ -1,6 +1,6 @@
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
@@ -771,11 +771,10 @@ where
         };
         let feed = speech.map(|speech| TurnFeed::start(recording, speech, tracker));
         let mut announced = Announced::default();
-        // The first correction reads the project's names, so names that get
-        // ready before it still serve this press.
-        let personal = names.personal();
+        // Each correction reads the newest names, so names that get ready
+        // during the press still serve its untyped text.
         let mut read = || names.names();
-        let names = Names::new(&mut read, &personal);
+        let names = Names::new(&mut read);
         let mut published = Published::new(settings, names, control, events, started_at);
         if admission == Admission::OwnerOnly && !streaming {
             let Some(feed) = feed else {
@@ -969,88 +968,54 @@ where
 struct SegmentEnds<'a> {
     corrector: SegmentCorrector<'a>,
     names: Names<'a>,
-    /// Whether segments type as they come. In complete delivery, only the
-    /// final transcript types.
-    streaming: bool,
     /// When a segment last left words held, so a pause is noticed.
     held_since: Option<Instant>,
 }
 
-/// A press's names: personal words, then its project's once ready. Each
-/// correction reads the best names ready, until one types text with project
-/// names. Those names then stay for the rest of the press. A correction
-/// that types nothing keeps none.
+/// A press's names, read before each correction: its project's newest once
+/// ready, else personal words. Text already typed keeps the names it typed
+/// with.
 struct Names<'a> {
-    read: &'a mut dyn FnMut() -> Option<Arc<VocabularyMatcher>>,
-    personal: &'a Arc<VocabularyMatcher>,
-    /// The project's names in use, `None` while personal words are.
-    project: Option<Arc<VocabularyMatcher>>,
-    kept: bool,
+    read: &'a mut dyn FnMut() -> Arc<VocabularyMatcher>,
+    /// The names in use, `None` before the first correction.
+    current: Option<Arc<VocabularyMatcher>>,
 }
 
 impl<'a> Names<'a> {
-    fn new(
-        read: &'a mut dyn FnMut() -> Option<Arc<VocabularyMatcher>>,
-        personal: &'a Arc<VocabularyMatcher>,
-    ) -> Self {
+    fn new(read: &'a mut dyn FnMut() -> Arc<VocabularyMatcher>) -> Self {
         Self {
             read,
-            personal,
-            project: None,
-            kept: false,
+            current: None,
         }
     }
 }
 
 impl<'a> SegmentEnds<'a> {
-    fn new(corrector: SegmentCorrector<'a>, names: Names<'a>, streaming: bool) -> Self {
+    fn new(corrector: SegmentCorrector<'a>, names: Names<'a>) -> Self {
         Self {
             corrector,
             names,
-            streaming,
             held_since: None,
         }
     }
 
-    /// The names to correct with now: the best ready, until text typed
-    /// with project names keeps them.
+    /// The names to correct with now: the newest ready.
     fn vocabulary(&mut self) -> &VocabularyMatcher {
-        let names = &mut self.names;
-        if !names.kept {
-            let ready = (names.read)();
-            let changed = match (&ready, &names.project) {
-                (Some(ready), Some(project)) => !Arc::ptr_eq(ready, project),
-                (ready, project) => ready.is_some() != project.is_some(),
-            };
-            if changed {
-                match &ready {
-                    Some(ready) => self.corrector.set_shared_vocabulary(Arc::clone(ready)),
-                    None => self
-                        .corrector
-                        .set_shared_vocabulary(Arc::clone(names.personal)),
-                }
-                names.project = ready;
-            }
+        let next = (self.names.read)();
+        let changed = !self
+            .names
+            .current
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &next));
+        if changed {
+            self.corrector.set_shared_vocabulary(Arc::clone(&next));
         }
-        names.project.as_deref().unwrap_or(names.personal)
-    }
-
-    /// In streaming delivery, keeps the project names in use once `typed`
-    /// holds text they typed.
-    fn keep(&mut self, typed: &Option<Punctuated>) {
-        let names = &mut self.names;
-        if self.streaming
-            && typed.as_ref().is_some_and(|typed| !typed.text.is_empty())
-            && names.project.is_some()
-        {
-            names.kept = true;
-        }
+        self.names.current.insert(next)
     }
 
     fn push(&mut self, text: &str, sentence_ended_before: Option<bool>) -> Option<Punctuated> {
         self.vocabulary();
         let typed = self.corrector.push(text, sentence_ended_before);
-        self.keep(&typed);
         self.held_since = self.corrector.is_holding().then(Instant::now);
         typed
     }
@@ -1062,7 +1027,6 @@ impl<'a> SegmentEnds<'a> {
             self.vocabulary();
         }
         let released = self.corrector.release_paused();
-        self.keep(&released);
         self.held_since = self.corrector.is_holding().then(Instant::now);
         released
     }
@@ -1123,6 +1087,10 @@ struct Delivery<'a> {
     started_at: Instant,
 }
 
+/// What a corrector starts with. Every correction reads its names first,
+/// so it never corrects with these.
+static NO_NAMES: LazyLock<VocabularyMatcher> = LazyLock::new(VocabularyMatcher::default);
+
 impl<'a> Published<'a> {
     fn new(
         settings: &DictationSettings,
@@ -1135,13 +1103,13 @@ impl<'a> Published<'a> {
         // Complete delivery types the decoder's whole transcript, which
         // keeps every mark.
         let corrector = if streaming {
-            SegmentCorrector::new(names.personal)
+            SegmentCorrector::new(&NO_NAMES)
         } else {
-            SegmentCorrector::keeping_marks(names.personal)
+            SegmentCorrector::keeping_marks(&NO_NAMES)
         }
         .with_writing(settings.writing());
         Self {
-            ends: SegmentEnds::new(corrector, names, streaming),
+            ends: SegmentEnds::new(corrector, names),
             delivery: Delivery {
                 streaming,
                 ghost: None,
@@ -3320,8 +3288,8 @@ mod tests {
     }
 
     fn no_terms<'a>() -> Names<'a> {
-        let personal: &'static Arc<VocabularyMatcher> = Box::leak(Box::default());
-        Names::new(Box::leak(Box::new(|| None)), personal)
+        let none: &'static Arc<VocabularyMatcher> = Box::leak(Box::default());
+        Names::new(Box::leak(Box::new(|| Arc::clone(none))))
     }
 
     fn streamed_parts(
@@ -3385,18 +3353,14 @@ mod tests {
             self.log.lock().unwrap().push(format!("find:{found}"));
         }
 
-        fn personal(&self) -> Arc<VocabularyMatcher> {
-            Arc::clone(&self.personal)
-        }
-
-        fn names(&mut self) -> Option<Arc<VocabularyMatcher>> {
+        fn names(&mut self) -> Arc<VocabularyMatcher> {
             self.reads += 1;
             let names = match self.reads.cmp(&self.switch_at) {
-                std::cmp::Ordering::Less => return None,
+                std::cmp::Ordering::Less => &self.personal,
                 std::cmp::Ordering::Equal => &self.project,
                 std::cmp::Ordering::Greater => &self.later,
             };
-            Some(Arc::clone(names))
+            Arc::clone(names)
         }
 
         fn project(&self) -> Option<std::path::PathBuf> {
@@ -3443,15 +3407,8 @@ mod tests {
         }
     }
 
-    fn switching<'a>(
-        personal: &'a Arc<VocabularyMatcher>,
-        read: &'a mut dyn FnMut() -> Option<Arc<VocabularyMatcher>>,
-    ) -> SegmentEnds<'a> {
-        SegmentEnds::new(
-            SegmentCorrector::new(personal),
-            Names::new(read, personal),
-            true,
-        )
+    fn switching<'a>(read: &'a mut dyn FnMut() -> Arc<VocabularyMatcher>) -> SegmentEnds<'a> {
+        SegmentEnds::new(SegmentCorrector::new(&NO_NAMES), Names::new(read))
     }
 
     fn listed(canonical: &str) -> Arc<VocabularyMatcher> {
@@ -3468,12 +3425,9 @@ mod tests {
     }
 
     /// Each read gives the next of `names`, then the last again.
-    fn in_turn(
-        reads: &mut usize,
-        names: &[Option<&Arc<VocabularyMatcher>>],
-    ) -> Option<Arc<VocabularyMatcher>> {
+    fn in_turn(reads: &mut usize, names: &[&Arc<VocabularyMatcher>]) -> Arc<VocabularyMatcher> {
         *reads += 1;
-        names[(*reads - 1).min(names.len() - 1)].cloned()
+        Arc::clone(names[(*reads - 1).min(names.len() - 1)])
     }
 
     #[test]
@@ -3481,8 +3435,8 @@ mod tests {
         let first = Arc::default();
         let twenty = listed("Twenty");
         let mut reads = 0;
-        let mut read = || in_turn(&mut reads, &[None, Some(&twenty)]);
-        let mut ends = switching(&first, &mut read);
+        let mut read = || in_turn(&mut reads, &[&first, &twenty]);
+        let mut ends = switching(&mut read);
         assert_eq!(ends.push("it is twenty", None).unwrap().text, "it is");
 
         let released = ends.release_paused().unwrap();
@@ -3492,49 +3446,13 @@ mod tests {
         assert_eq!(released.text, "twenty");
     }
 
-    /// A segment that types nothing keeps no project names, so the next
-    /// takes those ready by then.
-    #[test]
-    fn a_segment_that_types_nothing_keeps_no_names() {
-        let personal = Arc::default();
-        let (partial, full) = (listed("Aria"), listed("Twenty"));
-        let mut reads = 0;
-        let mut read = || in_turn(&mut reads, &[Some(&partial), Some(&full)]);
-        let mut ends = switching(&personal, &mut read);
-        assert_eq!(ends.push("", None), None);
-
-        let typed = ends.push("it is twenty", None);
-
-        // Without `Twenty` listed, "twenty" waits as a number, then types
-        // "20".
-        assert_eq!(typed.unwrap().text, "it is twenty");
-    }
-
-    /// A pause whose letters wait for the next word keeps no project names.
-    #[test]
-    fn a_pause_that_releases_nothing_keeps_no_names() {
-        let personal = Arc::default();
-        let (partial, full) = (listed("Aria"), listed("Twenty"));
-        let mut reads = 0;
-        let mut read = || in_turn(&mut reads, &[None, Some(&partial), Some(&full)]);
-        let mut ends = switching(&personal, &mut read);
-        let _ = ends.push("option C I", None);
-        assert!(ends.is_holding());
-        assert_eq!(ends.release_paused(), None);
-        let _ = ends.push("think it is twenty", None);
-
-        let end = ends.finish();
-
-        assert!(end.text.ends_with("it is twenty"), "{}", end.text);
-    }
-
     #[test]
     fn held_words_the_press_ends_on_take_the_names_ready_then() {
         let first = Arc::default();
         let twenty = listed("Twenty");
         let mut reads = 0;
-        let mut read = || in_turn(&mut reads, &[None, Some(&twenty)]);
-        let mut ends = switching(&first, &mut read);
+        let mut read = || in_turn(&mut reads, &[&first, &twenty]);
+        let mut ends = switching(&mut read);
         assert_eq!(ends.push("it is twenty", None).unwrap().text, "it is");
 
         let end = ends.finish();
@@ -3568,8 +3486,9 @@ mod tests {
         );
     }
 
+    /// Text typed with one table stays, and later segments take newer names.
     #[test]
-    fn segments_switch_to_the_project_names_once_and_keep_them() {
+    fn segments_after_typed_text_take_newer_names() {
         let (_directory, capture) = judged_capture();
         let log = CallLog::default();
         let parts = &[
@@ -3582,7 +3501,6 @@ mod tests {
             Transcription::stream(Stream::Native, Parts(parts)),
             (log.history(), log.cursor()),
         );
-        // The first read corrects the first segment, the second the next.
         let mut names = ScriptedNames::new(2, "Aria-STT", "aria-stt");
 
         let result = pipeline
@@ -3595,10 +3513,9 @@ mod tests {
             )
             .unwrap();
 
-        let typed = "open aria dash s t t now then Aria-STT now and Aria-STT now";
+        let typed = "open aria dash s t t now then Aria-STT now and aria-stt now";
         assert_eq!(result.result.text, typed);
         assert_eq!(delivered(&log.entries()), typed);
-        assert_eq!(names.reads, 2);
     }
 
     /// Complete delivery types only its final transcript, so that is
