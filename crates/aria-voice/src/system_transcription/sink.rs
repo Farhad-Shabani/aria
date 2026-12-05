@@ -12,8 +12,7 @@ use crate::transcript_file::{self, Creation};
 
 /// One transcript file per session: timestamped paragraphs, each appended
 /// whole as the transcript closes it. A crash loses the open paragraph and
-/// the text still waiting. Without a voice track,
-/// [`TranscriptFile::relabel`] writes a file Aria owns again at the end.
+/// the text still waiting.
 pub struct TranscriptFile {
     file: File,
     path: PathBuf,
@@ -77,7 +76,6 @@ impl TranscriptFile {
         }
     }
 
-    /// Appends `paragraphs`, each after the ones written before.
     pub(super) fn append(&mut self, paragraphs: &[Paragraph]) -> io::Result<()> {
         for paragraph in paragraphs {
             if self.separate {
@@ -91,10 +89,9 @@ impl TranscriptFile {
         self.file.flush()
     }
 
-    /// Rewrites `history`, every paragraph written so far, under `labels`,
-    /// one for each, as [`relabeled`] groups them. Rename-atomic: the
-    /// streamed file stands until the replacement is whole. A caller's file
-    /// keeps the labels given while listening.
+    /// Rewrites `history`, every paragraph written so far, as [`relabeled`]
+    /// groups it under `labels`. The streamed file stands until the
+    /// replacement is whole.
     fn rewrite(&mut self, history: &[Paragraph], labels: Vec<Option<Label>>) -> io::Result<()> {
         if history.is_empty() || self.owner == Owner::Caller {
             return Ok(());

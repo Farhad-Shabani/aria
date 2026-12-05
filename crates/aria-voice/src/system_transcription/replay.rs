@@ -1,4 +1,4 @@
-//! Prototype replay bench: a WAV through a real session at real-time pace.
+//! Replays a WAV through a real session at real-time pace.
 //! Run with REPLAY_WAV and REPLAY_OUT set:
 //! cargo test -p aria-voice --release replay::replay -- --ignored --nocapture
 

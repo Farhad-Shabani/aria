@@ -1,10 +1,9 @@
 //! The lines of one session's transcript, which followers and the file share.
 //!
-//! Segments arrive in order and wait. Each sets in turn, never before the
-//! ones ahead of it, and joins the lines. A line reaches the file as it
-//! closes, and neither changes after that: text that moves under a reader
-//! loses them their place. Only the open line can still change: it grows,
-//! and may lose the mark that closed it.
+//! Segments arrive in order and wait. Each sets in turn and joins the lines.
+//! A closed line goes to the file and never changes again, since text that
+//! moves under a reader loses their place. Only the open line changes: it
+//! grows, and may lose the mark that closed it.
 
 use std::io;
 use std::sync::Arc;
@@ -27,7 +26,6 @@ pub(super) struct Revised {
 
 pub(super) struct Transcript<'a> {
     file: &'a mut TranscriptFile,
-    /// Every segment heard, in order.
     segments: Vec<Segment>,
     /// When the newest segment arrived.
     arrived: Instant,
@@ -134,7 +132,7 @@ impl<'a> Transcript<'a> {
         }
     }
 
-    /// Marks every set line as held by followers.
+    /// Marks the closed lines as held by followers.
     pub(super) fn mark_sent(&mut self) {
         self.sent = self.lines.closed().len();
         self.unsent = false;
@@ -363,7 +361,6 @@ mod tests {
 
     #[test]
     fn an_engine_that_times_no_words_still_stamps_by_the_recording() {
-        // Moonshine is a recognition backend that times no words.
         let (_directory, mut sink, path) = open_in_tempdir();
         let mut transcript = Transcript::new(&mut sink);
 

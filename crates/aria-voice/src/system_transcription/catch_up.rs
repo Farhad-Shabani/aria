@@ -13,8 +13,8 @@ use super::event::{
 /// transcript file.
 const CATCH_UP_LINES: usize = 2000;
 
-/// The running session's newest lines, as a follower that holds lines shows
-/// them, folded from the session's stages in the order followers get them.
+/// The running session's newest lines, as a follower that applied every
+/// stage holds them.
 #[derive(Debug, Default)]
 pub struct CatchUp {
     /// The number of the first line held.
@@ -41,8 +41,7 @@ impl CatchUp {
         }
     }
 
-    /// The lines so far, as one revision a follower that attaches applies
-    /// first. `None` while the session has none.
+    /// The lines so far, as one revision for a follower that attaches.
     pub fn revision(&self) -> Option<SystemTranscriptionStage> {
         (!self.lines.is_empty()).then(|| SystemTranscriptionStage::LinesRevised {
             from: self.from,

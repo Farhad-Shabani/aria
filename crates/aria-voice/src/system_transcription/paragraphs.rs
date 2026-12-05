@@ -1,5 +1,4 @@
-//! Where a system transcription's paragraphs break, kept apart from the file
-//! that writes them.
+//! How a system transcription's segments group into paragraphs.
 
 use std::ops::Range;
 use std::time::Duration;

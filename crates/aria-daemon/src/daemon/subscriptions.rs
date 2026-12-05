@@ -35,8 +35,8 @@ pub(super) struct Subscriptions {
 
 struct Registry {
     senders: Vec<mpsc::Sender<Result<wire::Event, Status>>>,
-    /// Kept with the senders, so a subscriber gets the lines so far and then
-    /// every stage after them, none twice.
+    /// Under the senders' lock, so a subscriber gets the lines so far, then
+    /// every later stage, none twice.
     transcript: CatchUp,
     /// Set by `close_all`; a closed registry admits nobody, so a `Subscribe`
     /// racing a shutdown cannot register a stream the drain would wait on.

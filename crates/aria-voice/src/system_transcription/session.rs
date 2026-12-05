@@ -246,13 +246,12 @@ impl Session<'_> {
                     Err(system_transcription_error(error))
                 }
             };
-            // Whatever ends hearing, segments the track has not named yet
-            // wait outside the file. Filing them is the last thing this
-            // session owes the reader, so no failure may skip it.
+            // However hearing ends, segments the track has not named wait
+            // outside the file. No failure may skip filing them.
             let named = track.as_mut().map_or(Ok(()), |track| {
                 // Hearing ends on the last segment; the track may still be
                 // short of it. The track's drain limit bounds this wait.
-                // After a panic, what waits settles as heard.
+                // After a panic, what waits sets as heard.
                 let Some(answers) = track.finish() else {
                     return Ok(());
                 };
@@ -321,13 +320,11 @@ impl Session<'_> {
                 Err(error) => return Err(system_transcription_error(error)),
             }
             if let Some(track) = track.as_deref_mut() {
-                // The track answers on its own thread; only its answers come
-                // back here, where the file and the emitter live.
                 let (answers, walk) = track.answers();
                 self.take_answers(live, answers)
                     .map_err(SystemTranscriptionError::Transcript)?;
-                // A walk done with the audio leaves the rest to the finish,
-                // which asks the track about it once more.
+                // Only a walk that stops early leaves text waiting. One done
+                // with the audio leaves the rest to the finish.
                 if walk == Walk::Stopped {
                     let revised = live
                         .stop_waiting()
@@ -338,8 +335,7 @@ impl Session<'_> {
         }
     }
 
-    /// Corrects a released segment and shows it to followers, under a
-    /// tentative speaker while it waits for the voice track.
+    /// Corrects a released segment and shows it to followers.
     fn write(
         &self,
         released: Released,

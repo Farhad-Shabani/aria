@@ -23,8 +23,8 @@ const HOP_SAMPLES: u64 = 32_000;
 
 /// How far short of the newest chunk's end the track answers. Frames there
 /// have fewer chunks' votes than the `chunk / hop` they end with, but an
-/// answer waiting for all of them comes about 8 s after the speech. Measured
-/// on replayed conversations, 2 s kept accuracy and cut that to about 3 s.
+/// answer waiting for all of them comes about 8 s after the speech. On
+/// replayed conversations, this lookahead kept accuracy.
 const LOOKAHEAD: Duration = Duration::from_secs(2);
 
 /// Drop shorter speech runs and join gaps shorter than MIN_GAP.
@@ -396,8 +396,8 @@ impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
 }
 
 impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
-    /// The highest "Speaker N" this track has issued, named or not, and 0
-    /// before the first. Merges never reuse a number.
+    /// The highest "Speaker N" this track has issued, named or not. Merges
+    /// never reuse a number.
     pub fn numbers_issued(&self) -> u32 {
         self.numbering.issued()
     }
@@ -408,8 +408,8 @@ impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
         self.next_chunk
     }
 
-    /// Where the track's answers reach: a span ending before it may be
-    /// asked about. [`LOOKAHEAD`] short of the newest chunk's end.
+    /// Where the track's answers reach. A span ending before it may be
+    /// asked about.
     pub fn answers_to(&self) -> u64 {
         let heard_to = self.grid.start(self.timeline.len());
         heard_to

@@ -22,13 +22,10 @@ pub(super) struct Speakers {
     /// The voices `answered` names, with each segment it names nobody for
     /// given a neighbour's voice.
     settled: Vec<Option<Label>>,
-    /// The highest "Speaker N" the track has issued, named or not.
     numbers_issued: u32,
 }
 
 impl Speakers {
-    /// The next segment: the tracker's label for it, and whether it follows
-    /// the one before closely enough to be one utterance.
     pub(super) fn push(&mut self, heard: Option<Label>, follows: bool) {
         self.heard.push(heard);
         self.follows.push(follows);
@@ -57,8 +54,7 @@ impl Speakers {
         });
     }
 
-    /// Whether the track may still name the segment's voice: its voice is not
-    /// named yet, or audio still to come may show who spoke.
+    /// Whether the track may still name the segment's voice.
     pub(super) fn is_pending(&self, index: usize) -> bool {
         self.answered.get(index) == Some(&Attribution::Pending)
     }
@@ -191,16 +187,16 @@ pub(super) struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// The track's answer for a segment it reached, and the tracker's label
-    /// in the track's numbers for one it did not, or for any while the
-    /// track names nobody.
+    /// The track's answer, or else the tracker's label in the track's
+    /// numbers.
     pub(super) fn label(&self, index: usize) -> Option<Label> {
         let answer = self.speakers.answer(index);
         answer.or_else(|| self.translated(self.speakers.heard.get(index)?.as_ref()?))
     }
 
-    /// The track's answer for a segment it reached, and the tracker's label
-    /// in the track's numbers for one it has not.
+    /// The track's answer for a segment it reached, even when that is
+    /// nobody. The tracker's label, in the track's numbers, for one it has
+    /// not.
     pub(super) fn label_by_track(&self, index: usize) -> Option<Label> {
         if index < self.speakers.answered() {
             return self.speakers.answer(index);

@@ -141,10 +141,9 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.E
   /// GetStatus instead.
   case started // = 5
 
-  /// Waiting text set under its speakers. `revised_lines` replace the lines from
-  /// `revised_from` on: the last set line, if still open, and the lines after.
-  /// Earlier lines never change. A subscriber that attaches while a session
-  /// runs gets one first, holding the session's newest lines.
+  /// Waiting text has set. `revised_lines` replace every line a follower holds
+  /// from `revised_from` on, and earlier lines never change. A subscriber that
+  /// attaches while a session runs gets one first, holding the newest lines.
   case linesRevised // = 6
   case UNRECOGNIZED(Int)
 
@@ -442,10 +441,10 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   /// The segment just transcribed; only for SEGMENT_TRANSCRIBED.
   public var text: String = String()
 
-  /// The speaker the segment is shown under; empty when unknown. While
+  /// The speaker the segment is shown under. Empty when unknown. With
   /// `tentative_speaker`, the speaker tracker's guess, for a follower that
-  /// prints segments as they arrive. A follower that holds `line` shows a
-  /// tentative segment with no speaker, as LINES_REVISED does.
+  /// prints segments as they arrive. A follower that holds lines shows a
+  /// tentative segment with no speaker.
   public var speakerLabel: String = String()
 
   /// Meaningful only when stage is SYSTEM_TRANSCRIPTION_STAGE_FAILED.
@@ -474,9 +473,8 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   /// labels no speakers.
   public var speakerModelMissing: Bool = false
 
-  /// Only for SEGMENT_TRANSCRIBED: how the segment joins the one before it,
-  /// under the labels they were first shown with, for a follower that prints
-  /// segments as they arrive. One that holds lines goes by `line` and
+  /// Only for SEGMENT_TRANSCRIBED: how the segment joins the one before it as
+  /// heard, for a follower that prints segments as they arrive. One that holds lines goes by `line` and
   /// `line_join` instead. Unspecified from a daemon that does not say. A
   /// follower then splits on a speaker change or a 3 s wait.
   public var paragraphJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
@@ -494,11 +492,10 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   public mutating func clearLine() {self._line = nil}
 
   /// With `line`: how the segment joins the text before it in that line.
-  /// STARTS when it opens the line.
   public var lineJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
 
   /// Only for SEGMENT_TRANSCRIBED: the text waits for the voice track to name
-  /// its speaker, after every set line. A later LINES_REVISED sets it, once.
+  /// its speaker. A later LINES_REVISED sets it.
   public var tentativeSpeaker: Bool = false
 
   /// Only for LINES_REVISED: the first line `revised_lines` replaces. They

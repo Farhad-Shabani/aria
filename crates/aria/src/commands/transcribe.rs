@@ -111,8 +111,8 @@ fn warn_unlabeled(speaker_model: SpeakerModel) {
 const UNMARKED_PARAGRAPH_GAP: Duration = Duration::from_secs(3);
 
 /// Streams the running session's segments here as they finalize, until
-/// Ctrl-C or stop. Labels are the speaker tracker's, as each segment
-/// arrives; the transcript file may settle on others.
+/// Ctrl-C or stop. Labels are the speaker tracker's as each segment
+/// arrives. The transcript file may settle on others.
 fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
     let transcript_path = follow.transcript.display().to_string();
 
@@ -123,7 +123,7 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
     for stage in follow {
         match stage? {
             // The terminal only appends, so lines that set later stay as
-            // first printed. The file is where speakers settle.
+            // first printed.
             SystemTranscriptionStage::Started { .. }
             | SystemTranscriptionStage::LinesRevised { .. } => {}
             SystemTranscriptionStage::SegmentTranscribed {

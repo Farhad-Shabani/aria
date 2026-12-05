@@ -104,7 +104,7 @@ struct SystemTranscript: Equatable {
                         || lastSegmentAt.map { now.timeIntervalSince($0) >= Self.paragraphGap } ?? true
                 }
             }
-        // A follower that holds lines takes a mark back as the line did, not as the segments were heard.
+        // `paragraphJoin` is for followers that print as heard. A numbered line goes by `lineJoin`.
         let join = number == nil ? event.paragraphJoin : event.lineJoin
         if let last = lines.indices.last, !opensLine {
             if join == .takesBackClosingMark, let mark = lines[last].text.last, ".?!".contains(mark) {
@@ -116,7 +116,7 @@ struct SystemTranscript: Equatable {
         append(
             Line(
                 id: nextID, number: number, offsetSeconds: event.offsetSeconds,
-                // A tentative label is the tracker's guess, for followers that can't revise. Shown plain.
+                // A tentative label is the tracker's guess, for followers that can't revise.
                 speakerLabel: event.tentativeSpeaker ? "" : event.speakerLabel,
                 text: text))
     }
@@ -129,9 +129,8 @@ struct SystemTranscript: Equatable {
         }
     }
 
-    /// Replaces every held line from `from` on. Revised lines before the first held one are
-    /// dropped: the line limit trimmed them, or this follower attached later. A replaced line keeps
-    /// its id, so a selection on it stays.
+    /// Replaces every held line from `from` on, and drops revised lines older than the first held
+    /// one. A replaced line keeps its id, so a selection on it stays.
     private mutating func revise(from: UInt32, with revised: [Aria_Daemon_V1_TranscriptLine]) {
         // A revision carries the newest lines whole, so none are missing now.
         hasMissedEvents = false

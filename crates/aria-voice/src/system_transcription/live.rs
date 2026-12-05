@@ -1,8 +1,8 @@
 //! Who each segment of a session's transcript is shown under, and when it
 //! sets.
 //!
-//! Each segment shows at once as tentative text, then sets under the voice
-//! track's answer. A follower that prints segments as they arrive can't take
+//! With a voice track, each segment shows at once as waiting text, then sets
+//! under the track's answer. A follower that prints segments as they arrive can't take
 //! a line back, so it gets the speaker tracker's label with each one.
 
 use std::io;
@@ -21,37 +21,36 @@ use super::transcript::{Revised, Transcript};
 use crate::dictation::Utterance;
 use crate::speaker::{Label, Merged};
 
-/// How much later audio the track hears before a segment stops waiting for it
-/// to name the voice. A voice that keeps speaking is named within it. The text
-/// of one heard too briefly ever to be named takes a neighbour's voice, and
-/// text the track can't place in time, the speaker tracker's.
+/// How much later audio the track hears before a segment stops waiting for
+/// its voice to be named. A voice that keeps speaking is named within it. A
+/// voice heard too briefly takes a neighbour's name. Text the track can't
+/// place in time takes the speaker tracker's.
 const NAMING_HOLD: Duration = Duration::from_secs(12);
 
 pub(super) struct Live<'a> {
     naming: Naming,
     transcript: Transcript<'a>,
     speakers: Speakers,
-    /// Where the track's answers reach.
     answers_to: u64,
-    /// Every segment as it arrived, under the label it was shown with. A
-    /// follower that prints segments as they arrive breaks lines here.
+    /// The paragraphs as heard, under each waiting segment's guess. A
+    /// follower that prints segments as they arrive splits them this way.
     heard: Paragraphs,
 }
 
-/// Who names each segment's speaker.
+/// When a segment sets, and under whose label.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Naming {
-    /// The speaker tracker, as each segment arrives.
+    /// Each segment sets as it arrives, under the track's answer if it has
+    /// one, else the speaker tracker's.
     AsHeard,
-    /// The voice track, once it answers for the segment.
+    /// Each segment waits for the voice track's answer.
     ByTrack,
 }
 
 /// How a segment shows to followers as it arrives.
 pub(super) struct Shown {
     pub(super) speaker: SegmentSpeaker,
-    /// How it joins the segment before it, under the labels they were first
-    /// shown with.
+    /// How it joins the segment before it, as heard.
     pub(super) join: ParagraphJoin,
     pub(super) line: LinePlacement,
 }
@@ -145,8 +144,8 @@ impl<'a> Live<'a> {
         self.set_through(self.settable(), Naming::ByTrack)
     }
 
-    /// How many segments, from the first, may set: in order, each answered
-    /// one the track may not name later, or any once the track has heard
+    /// How many segments, from the first, may set. Each sets in order, once
+    /// the track's answer for it is final or the track has heard
     /// [`NAMING_HOLD`] past it. Setting a new voice's text before the track
     /// names it would show a neighbour's voice.
     fn settable(&self) -> usize {
@@ -617,7 +616,7 @@ mod tests {
         );
     }
 
-    /// Holds lines the way the palette does, from the events alone: by line
+    /// Holds lines the way the app does, from the events alone: by line
     /// number, with no speaker on a tentative line.
     #[derive(Default)]
     struct ScriptedFollower {

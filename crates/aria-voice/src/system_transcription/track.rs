@@ -3,7 +3,7 @@
 //! The track walks its own fork of the recording on its own clock. Neither
 //! thread waits on the other's reads, and neither pins the other's audio.
 //! The session hands it each segment's span, and after each chunk it says who
-//! spoke the segments it has walked past, while it still holds the track.
+//! spoke the segments it has walked past.
 
 use std::ops::Range;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -63,10 +63,9 @@ pub(super) struct Answer {
     /// Who spoke each segment from `from` on, as far as the track's answers
     /// reach.
     pub(super) attributions: Vec<Attribution>,
-    /// The highest "Speaker N" the track has issued, named or not.
     pub(super) numbers_issued: u32,
-    /// Where the track's answers reach: it has heard enough to answer for a
-    /// span ending before here, whether asked about one or not.
+    /// Where the track's answers reach. It can answer for any span that ends
+    /// before here.
     pub(super) answers_to: u64,
 }
 
@@ -228,8 +227,8 @@ fn walk<S: Segmenter, E: Embedder>(
         let reach = voices.answers_to();
         let reached_to = from + reached(&spans[from..], reach);
         let issued = voices.numbers_issued();
-        // Sent as the reach moves, too: through silence, how far the track
-        // has heard is what ends a segment's wait for its voice.
+        // Sent when the reach moves, too. Through silence, the reach alone
+        // ends a segment's wait for its voice.
         if revision.revised() || reached_to > from || issued != numbers_issued || reach > answers_to
         {
             let attributions = speaker::attribute_spans(&*voices, &spans[from..reached_to]);
