@@ -12,11 +12,12 @@ mod session;
 mod sink;
 mod tap;
 mod track;
+mod transcript;
 pub mod unsaved;
 
 pub use event::{EVENT_THREAD, SystemTranscriptionEventEmitter};
 pub use event::{
-    ParagraphJoin, SpeakerModel, SystemAudioLevel, SystemTranscriptionEvent,
+    ParagraphJoin, SegmentSpeaker, SpeakerModel, SystemAudioLevel, SystemTranscriptionEvent,
     SystemTranscriptionStage, TranscriptLine,
 };
 pub use folders::{FolderError, Kept, OutputError, SaveHistory, StartError, TranscriptFolders};

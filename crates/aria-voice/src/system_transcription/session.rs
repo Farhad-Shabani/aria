@@ -28,8 +28,9 @@ use crate::dictation::Utterance;
 use crate::speaker::{self, Diarizer, VoiceTrack, VoiceprintTracker};
 use aria_speaker::wespeaker::WeSpeaker;
 
-use super::live::{Live, Naming, Revised};
+use super::live::{Live, Naming};
 use super::track::{Answer, VoiceThread, Walk};
+use super::transcript::Revised;
 
 /// Loads the engine and transcribes until capture ends, then returns how the session ended. The
 /// transcript file is final by then. The caller announces the end with `Stopped` or `Failed`.
@@ -259,13 +260,18 @@ impl Session<'_> {
                 let (from, spans) = live.unanswered();
                 self.take_answers(&mut live, [track.answer_rest(from, &spans)])
             });
-            let filed = live.finish().map(|revised| self.emit_revised(revised));
+            let filed = live.finish().map(|(revised, lines)| {
+                self.emit_revised(revised);
+                lines
+            });
             (heard_all, named.and(filed), track.is_some())
         });
         // Without the voice track, the live labels were given in the order
         // voices spoke. Grouping the whole session at once mends them.
-        let settled = settled.and_then(|()| match &listening.diarizer {
-            Some(diarizer) if !tracked => sink.relabel(|embeddings| diarizer.relabel(embeddings)),
+        let settled = settled.and_then(|lines| match &listening.diarizer {
+            Some(diarizer) if !tracked => {
+                sink.relabel(&lines, |embeddings| diarizer.relabel(embeddings))
+            }
             _ => Ok(()),
         });
         heard_all?;
@@ -364,11 +370,10 @@ impl Session<'_> {
         self.events
             .emit(SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from(text.as_str()),
-                label: shown.label.map(|label| Arc::from(label.to_string())),
+                speaker: shown.speaker,
                 at_seconds: canonical_duration(heard.window.start).as_secs(),
                 paragraph_join: Some(shown.join),
                 line: Some(shown.line),
-                tentative_speaker: shown.tentative_speaker,
             });
         Ok(())
     }
@@ -379,8 +384,7 @@ impl Session<'_> {
         answers: impl IntoIterator<Item = Answer>,
     ) -> std::io::Result<()> {
         for answer in answers {
-            emit_merges(self.events, &live.merge(&answer.revision.merges));
-            let revised = live.name(answer)?;
+            let revised = live.name(answer, |merged| emit_merge(self.events, merged))?;
             self.emit_revised(revised);
         }
         Ok(())
@@ -427,13 +431,11 @@ fn system_transcription_error(error: HearingError) -> SystemTranscriptionError {
 }
 
 /// Tells whoever is watching which voices turned out to be one.
-fn emit_merges(events: &SystemTranscriptionEventEmitter, merged: &[crate::speaker::Merged]) {
-    for merge in merged {
-        events.emit(SystemTranscriptionStage::SpeakerMerged {
-            from: Arc::from(merge.from.to_string()),
-            into: Arc::from(merge.into.to_string()),
-        });
-    }
+fn emit_merge(events: &SystemTranscriptionEventEmitter, merged: crate::speaker::Merged) {
+    events.emit(SystemTranscriptionStage::SpeakerMerged {
+        from: Arc::from(merged.from.to_string()),
+        into: Arc::from(merged.into.to_string()),
+    });
 }
 
 #[cfg(test)]

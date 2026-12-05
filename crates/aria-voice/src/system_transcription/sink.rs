@@ -3,31 +3,21 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
-
-use aria_kit::audio::canonical_duration;
 use time::OffsetDateTime;
 
-use super::event::ParagraphJoin;
-use super::paragraphs::{GAP_BREAK, Paragraphs, Segment};
-use crate::dictation::{TranscriptSink, Utterance};
+use super::paragraphs::{GAP_BREAK, Paragraph};
 use crate::history::{CreateError, Store};
 use crate::speaker::Label;
 use crate::transcript_file::{self, Creation};
 
-/// One transcript file per session: timestamped paragraphs, broken on pauses
-/// and speaker changes. A paragraph is flushed whole when it closes. With a
-/// voice track, a segment reaches it as it sets for followers, so a crash
-/// also loses the text still waiting. Without a track,
+/// One transcript file per session: timestamped paragraphs, each appended
+/// whole as the transcript closes it. A crash loses the open paragraph and
+/// the text still waiting. Without a voice track,
 /// [`TranscriptFile::relabel`] writes a file Aria owns again at the end.
 pub struct TranscriptFile {
     file: File,
     path: PathBuf,
     owner: Owner,
-    paragraphs: Paragraphs,
-    /// How many closed paragraphs are on disk.
-    written: usize,
-    last_segment: Instant,
     separate: bool,
 }
 
@@ -79,26 +69,34 @@ impl TranscriptFile {
     }
 
     fn opened(file: File, path: PathBuf, owner: Owner) -> Self {
-        let now = Instant::now();
         Self {
             file,
             path,
             owner,
-            paragraphs: Paragraphs::default(),
-            written: 0,
-            last_segment: now,
             separate: false,
         }
     }
 
-    /// Rewrites every paragraph written so far under `labels`, one for each.
+    /// Appends `paragraphs`, each after the ones written before.
+    pub(super) fn append(&mut self, paragraphs: &[Paragraph]) -> io::Result<()> {
+        for paragraph in paragraphs {
+            if self.separate {
+                self.file.write_all(b"\n")?;
+            }
+            self.file.write_all(
+                render(paragraph.at, paragraph.label.as_ref(), &paragraph.text).as_bytes(),
+            )?;
+            self.separate = true;
+        }
+        self.file.flush()
+    }
+
+    /// Rewrites `history`, every paragraph written so far, under `labels`, one for each.
     /// A missing label takes a neighbour's, and neighbours left with one
     /// label and no real pause between them read back as one. Rename-atomic:
     /// the streamed file stands until the replacement is whole. A caller's
     /// file keeps the labels given while listening.
-    fn rewrite(&mut self, mut labels: Vec<Option<Label>>) -> io::Result<()> {
-        self.flush_paragraph()?;
-        let history = self.paragraphs.closed();
+    fn rewrite(&mut self, history: &[Paragraph], mut labels: Vec<Option<Label>>) -> io::Result<()> {
         if history.is_empty() || self.owner == Owner::Caller {
             return Ok(());
         }
@@ -148,113 +146,15 @@ impl TranscriptFile {
         Ok(())
     }
 
-    /// Closes the last paragraph and rewrites every paragraph under the
-    /// labels `relabel` gives each one's embedding.
-    pub(crate) fn relabel(
+    /// Rewrites `history`, every paragraph written so far, under the labels
+    /// `relabel` gives each one's embedding.
+    pub(super) fn relabel(
         &mut self,
+        history: &[Paragraph],
         relabel: impl FnOnce(&[Option<Vec<f32>>]) -> Vec<Option<Label>>,
     ) -> io::Result<()> {
-        self.flush_paragraph()?;
-        let embeddings: Vec<Option<Vec<f32>>> = self
-            .paragraphs
-            .closed()
-            .iter()
-            .map(|paragraph| paragraph.embedding())
-            .collect();
-        self.rewrite(relabel(&embeddings))
-    }
-
-    pub(super) fn flush_paragraph(&mut self) -> io::Result<()> {
-        self.paragraphs.close();
-        self.write_closed()
-    }
-
-    /// Appends the paragraphs that closed since the last write.
-    fn write_closed(&mut self) -> io::Result<()> {
-        for paragraph in &self.paragraphs.closed()[self.written..] {
-            if self.separate {
-                self.file.write_all(b"\n")?;
-            }
-            self.file.write_all(
-                render(paragraph.at, paragraph.label.as_ref(), &paragraph.text).as_bytes(),
-            )?;
-            self.separate = true;
-        }
-        self.file.flush()?;
-        self.written = self.paragraphs.closed().len();
-        Ok(())
-    }
-}
-
-/// The transcript file is the delivery, not a record of one: a paragraph is
-/// on disk the moment it closes. So `completed` has nothing left to write —
-/// the whole transcript it would hand over is already there.
-impl TranscriptSink for TranscriptFile {
-    type Error = std::io::Error;
-
-    fn segment(&mut self, utterance: Utterance<'_>) -> io::Result<()> {
-        self.add(utterance, None, None).map(drop)
-    }
-
-    fn completed(&mut self, _whole: Utterance<'_>) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl TranscriptFile {
-    fn add(
-        &mut self,
-        utterance: Utterance<'_>,
-        sentence_ended_before: Option<bool>,
-        embedding: Option<&[f32]>,
-    ) -> io::Result<ParagraphJoin> {
-        let label = utterance.speaker.cloned();
-        let segment = self.arrive(utterance, sentence_ended_before, embedding);
-        self.push(&segment, label.as_ref())
-    }
-
-    /// The segment an utterance makes, read as it arrives.
-    pub(super) fn arrive(
-        &mut self,
-        utterance: Utterance<'_>,
-        sentence_ended_before: Option<bool>,
-        embedding: Option<&[f32]>,
-    ) -> Segment {
-        let now = Instant::now();
-        let segment = Segment {
-            text: utterance.text.to_owned(),
-            // One clock for the file, the follower and the speaker timeline:
-            // the recording's own. A wall clock would drift from the audio
-            // the speaker timeline is read on.
-            at: canonical_duration(utterance.at).as_secs(),
-            span: utterance.span,
-            arrived_after: now.duration_since(self.last_segment),
-            sentence_ended_before,
-            embedding: embedding.map(<[f32]>::to_vec),
-        };
-        self.last_segment = now;
-        segment
-    }
-
-    /// Adds a segment under the speaker it settled on. Its paragraph reaches
-    /// the file once it closes.
-    pub(super) fn push(
-        &mut self,
-        segment: &Segment,
-        label: Option<&Label>,
-    ) -> io::Result<ParagraphJoin> {
-        let joined = self.paragraphs.add(segment, label);
-        self.write_closed()?;
-        Ok(joined)
-    }
-}
-
-/// The tail paragraph reaches the file however the session ends.
-impl Drop for TranscriptFile {
-    fn drop(&mut self) {
-        if let Err(error) = self.flush_paragraph() {
-            tracing::warn!(%error, "failed to flush the final transcript paragraph");
-        }
+        let embeddings: Vec<Option<Vec<f32>>> = history.iter().map(Paragraph::embedding).collect();
+        self.rewrite(history, relabel(&embeddings))
     }
 }
 
@@ -277,37 +177,13 @@ fn render(at: u64, label: Option<&Label>, text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    fn heard<'a>(speaker: Option<&'a Label>, text: &'a str) -> Utterance<'a> {
-        Utterance {
-            text,
-            speaker,
-            at: 0,
-            span: None,
-            spacing: Default::default(),
-        }
-    }
-
-    /// An utterance running from `at` for `seconds`.
-    fn spanning<'a>(
-        at: u64,
-        seconds: u64,
-        speaker: Option<&'a Label>,
-        text: &'a str,
-    ) -> Utterance<'a> {
-        let rate = u64::from(CANONICAL_SAMPLE_RATE);
-        Utterance {
-            at: at * rate,
-            span: Some(at * rate..(at + seconds) * rate),
-            ..heard(speaker, text)
-        }
-    }
-
+    use super::super::transcript::Transcript;
+    use super::super::transcript::testing::{hear, hear_with, heard, open_in_tempdir, spanning};
     use super::*;
     use crate::speaker::SpeakerName;
-    use aria_kit::audio::CANONICAL_SAMPLE_RATE;
     use aria_platform::sqlite::AtRest;
     use std::fs;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     fn enrolled(name: &str) -> Label {
         Label::Enrolled(SpeakerName::new(name).expect("a usable name"))
@@ -320,11 +196,15 @@ mod tests {
         let (mut sink, path, _id) =
             TranscriptFile::create_recorded(&directory.path().join("transcripts"), &history)
                 .unwrap();
-        sink.segment(spanning(0, 2, Some(&Label::Anonymous(1)), "heard"))
+        let mut transcript = Transcript::new(&mut sink);
+        hear(
+            &mut transcript,
+            spanning(0, 2, Some(&Label::Anonymous(1)), "heard"),
+        );
+        hear(&mut transcript, heard(None, "first"));
+        let lines = transcript.finish().unwrap();
+        sink.rewrite(&lines, vec![Some(Label::Anonymous(2))])
             .unwrap();
-        sink.segment(heard(None, "first")).unwrap();
-        sink.flush_paragraph().unwrap();
-        sink.rewrite(vec![Some(Label::Anonymous(2))]).unwrap();
         fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -332,8 +212,9 @@ mod tests {
             .write_all(b"\nsomeone else's line")
             .unwrap();
 
-        sink.segment(heard(None, "second")).unwrap();
-        sink.flush_paragraph().unwrap();
+        let mut transcript = Transcript::new(&mut sink);
+        hear(&mut transcript, heard(None, "second"));
+        transcript.finish().unwrap();
 
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("someone else's line"), "{text}");
@@ -349,9 +230,10 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
 
         let (mut sink, _) = TranscriptFile::append_to(path.clone()).unwrap();
-        sink.segment(heard(Some(&Label::Anonymous(1)), "heard"))
-            .unwrap();
-        sink.flush_paragraph().unwrap();
+
+        let mut transcript = Transcript::new(&mut sink);
+        hear(&mut transcript, heard(Some(&Label::Anonymous(1)), "heard"));
+        transcript.finish().unwrap();
         drop(sink);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
 
@@ -366,9 +248,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("meeting.txt");
         let (mut sink, _) = TranscriptFile::append_to(path.clone()).unwrap();
-        sink.segment(heard(Some(&Label::Anonymous(1)), "heard"))
-            .unwrap();
-        sink.flush_paragraph().unwrap();
+        let mut transcript = Transcript::new(&mut sink);
+        hear(&mut transcript, heard(Some(&Label::Anonymous(1)), "heard"));
+        let lines = transcript.finish().unwrap();
         fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -376,19 +258,13 @@ mod tests {
             .write_all(b"\na note\n")
             .unwrap();
 
-        sink.rewrite(vec![Some(Label::Anonymous(2))]).unwrap();
+        sink.rewrite(&lines, vec![Some(Label::Anonymous(2))])
+            .unwrap();
 
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "[00:00:00] Speaker 1: heard\n\na note\n"
         );
-    }
-
-    fn open_in_tempdir() -> (tempfile::TempDir, TranscriptFile, PathBuf) {
-        let directory = tempfile::tempdir().expect("test directory is created");
-        let (sink, path) = TranscriptFile::create(&directory.path().join("transcripts"))
-            .expect("the transcript file is created");
-        (directory, sink, path)
     }
 
     #[test]
@@ -449,27 +325,23 @@ mod tests {
     #[test]
     fn a_long_paragraph_rejoins_the_one_that_follows_it_without_a_pause() {
         let (_directory, mut sink, path) = open_in_tempdir();
+        let mut transcript = Transcript::new(&mut sink);
 
         // Live labels flapped mid-utterance, which split one turn in
         // two. The rewrite agrees they are one voice.
-        sink.segment(spanning(
-            10,
-            4,
-            Some(&Label::Anonymous(1)),
-            "the first half",
-        ))
-        .expect("the write succeeds");
-        sink.segment(spanning(
-            14,
-            2,
-            Some(&Label::Anonymous(2)),
-            "and the second",
-        ))
-        .expect("the write succeeds");
-        sink.rewrite(Vec::from([
-            Some(Label::Anonymous(1)),
-            Some(Label::Anonymous(1)),
-        ]))
+        hear(
+            &mut transcript,
+            spanning(10, 4, Some(&Label::Anonymous(1)), "the first half"),
+        );
+        hear(
+            &mut transcript,
+            spanning(14, 2, Some(&Label::Anonymous(2)), "and the second"),
+        );
+        let lines = transcript.finish().expect("the write succeeds");
+        sink.rewrite(
+            &lines,
+            Vec::from([Some(Label::Anonymous(1)), Some(Label::Anonymous(1))]),
+        )
         .expect("the rewrite succeeds");
         drop(sink);
 
@@ -482,107 +354,31 @@ mod tests {
     }
 
     #[test]
-    fn quick_segments_merge_into_one_timestamped_paragraph() {
-        let (_directory, mut sink, path) = open_in_tempdir();
-
-        sink.segment(heard(None, "hello there"))
-            .expect("the write succeeds");
-        sink.segment(heard(None, "general kenobi"))
-            .expect("the write succeeds");
-        drop(sink);
-
-        let written = fs::read_to_string(&path).expect("the transcript file is readable");
-        assert_eq!(written, "[00:00:00] hello there general kenobi\n");
-    }
-
-    #[test]
-    fn a_speaker_change_breaks_the_paragraph_and_labels_both() {
-        let (_directory, mut sink, path) = open_in_tempdir();
-
-        sink.segment(heard(Some(&Label::Anonymous(1)), "hello"))
-            .expect("the write succeeds");
-        sink.segment(heard(Some(&Label::Anonymous(2)), "hi back"))
-            .expect("the write succeeds");
-        drop(sink);
-
-        let written = fs::read_to_string(&path).expect("the transcript file is readable");
-        assert_eq!(
-            written,
-            "[00:00:00] Speaker 1: hello\n\n[00:00:00] Speaker 2: hi back\n"
-        );
-    }
-
-    #[test]
-    fn a_paragraph_is_stamped_by_the_recording_not_the_wall() {
-        // The follower reads these same seconds off the event stream, so a
-        // clock of its own here is a clock the two disagree on.
-        let (_directory, mut sink, path) = open_in_tempdir();
-
-        sink.segment(spanning(0, 1, Some(&Label::Anonymous(1)), "hello"))
-            .expect("the write succeeds");
-        sink.segment(spanning(3_671, 1, Some(&Label::Anonymous(2)), "much later"))
-            .expect("the write succeeds");
-        drop(sink);
-
-        let written = fs::read_to_string(&path).expect("the transcript file is readable");
-        assert_eq!(
-            written,
-            "[00:00:00] Speaker 1: hello\n\n[01:01:11] Speaker 2: much later\n"
-        );
-    }
-
-    /// An utterance from an engine that times nothing: the decoder still
-    /// knows where it had reached, and only that reaches the stamp.
-    fn untimed<'a>(at: u64, speaker: Option<&'a Label>, text: &'a str) -> Utterance<'a> {
-        Utterance {
-            at: at * u64::from(CANONICAL_SAMPLE_RATE),
-            span: None,
-            ..heard(speaker, text)
-        }
-    }
-
-    #[test]
-    fn an_engine_that_times_no_words_still_stamps_by_the_recording() {
-        // Moonshine is a recognition backend that times no words.
-        let (_directory, mut sink, path) = open_in_tempdir();
-
-        sink.segment(untimed(0, Some(&Label::Anonymous(1)), "hello"))
-            .expect("the write succeeds");
-        sink.segment(untimed(3_671, Some(&Label::Anonymous(2)), "much later"))
-            .expect("the write succeeds");
-        drop(sink);
-
-        let written = fs::read_to_string(&path).expect("the transcript file is readable");
-        assert_eq!(
-            written,
-            "[00:00:00] Speaker 1: hello\n\n[01:01:11] Speaker 2: much later\n"
-        );
-    }
-
-    #[test]
     fn a_relabel_reads_each_paragraphs_voice_from_every_segment_in_it() {
         let (_directory, mut sink, path) = open_in_tempdir();
         let speaker = Label::Anonymous(1);
+        let mut transcript = Transcript::new(&mut sink);
 
-        sink.add(
+        hear_with(
+            &mut transcript,
             spanning(0, 1, Some(&speaker), "hello"),
             None,
             Some(&[0.6, 0.8]),
-        )
-        .expect("the write succeeds");
-        sink.add(
+        );
+        hear_with(
+            &mut transcript,
             spanning(1, 1, Some(&speaker), "there"),
             None,
             Some(&[0.6, -0.8]),
-        )
-        .expect("the write succeeds");
-        sink.add(
+        );
+        hear_with(
+            &mut transcript,
             spanning(9, 1, Some(&Label::Anonymous(2)), "hi back"),
             None,
             Some(&[0.0, 1.0]),
-        )
-        .expect("the write succeeds");
-        sink.relabel(|embeddings| {
+        );
+        let lines = transcript.finish().expect("the write succeeds");
+        sink.relabel(&lines, |embeddings| {
             assert_eq!(embeddings, [Some(vec![1.0, 0.0]), Some(vec![0.0, 1.0])]);
             vec![Some(enrolled("alex")), Some(Label::Anonymous(1))]
         })
@@ -599,12 +395,15 @@ mod tests {
     #[test]
     fn a_rewrite_folds_an_unnamed_fragment_into_the_utterance_it_opens() {
         let (_directory, mut sink, path) = open_in_tempdir();
+        let mut transcript = Transcript::new(&mut sink);
 
-        sink.segment(heard(None, "Well I"))
-            .expect("the write succeeds");
-        sink.segment(heard(Some(&Label::Anonymous(2)), "disagree."))
-            .expect("the write succeeds");
-        sink.rewrite(vec![None, Some(Label::Anonymous(2))])
+        hear(&mut transcript, heard(None, "Well I"));
+        hear(
+            &mut transcript,
+            heard(Some(&Label::Anonymous(2)), "disagree."),
+        );
+        let lines = transcript.finish().expect("the write succeeds");
+        sink.rewrite(&lines, vec![None, Some(Label::Anonymous(2))])
             .expect("the rewrite succeeds");
         drop(sink);
 
@@ -613,92 +412,10 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_is_read_off_the_recording_not_off_arrival() {
-        let (_directory, mut sink, _path) = open_in_tempdir();
-        let late = |sink: &mut TranscriptFile| {
-            sink.last_segment = Instant::now() - GAP_BREAK;
-        };
-        let mut starts = Vec::new();
-        for (at, seconds, text) in [
-            (0, 2, "One sentence."),
-            // Said right after it, and decoded late.
-            (2, 1, "Another."),
-            // Said after a long pause, and decoded at once.
-            (7, 1, "much later"),
-        ] {
-            starts.push(
-                sink.add(spanning(at, seconds, None, text), None, None)
-                    .expect("the write succeeds")
-                    == ParagraphJoin::Starts,
-            );
-            if at == 0 {
-                late(&mut sink);
-            }
-        }
-
-        assert_eq!(starts, [true, false, true]);
-    }
-
-    #[test]
-    fn a_closing_mark_the_next_decode_took_back_comes_out_and_ends_no_paragraph() {
-        let (_directory, mut sink, path) = open_in_tempdir();
-        let mut add = |at, text, sentence_ended_before| {
-            sink.add(spanning(at, 1, None, text), sentence_ended_before, None)
-                .expect("the write succeeds")
-        };
-        let segments = [
-            add(0, "the report came in late.", None),
-            add(2, "when the review ended.", Some(false)),
-            add(4, "This recording", Some(true)),
-            add(5, "was taken", Some(false)),
-        ];
-        drop(sink);
-
-        assert_eq!(
-            segments,
-            [
-                ParagraphJoin::Starts,
-                ParagraphJoin::TakesBackClosingMark,
-                ParagraphJoin::Starts,
-                ParagraphJoin::Continues,
-            ]
-        );
-        let written = fs::read_to_string(&path).expect("the transcript file is readable");
-        assert_eq!(
-            written,
-            "[00:00:00] the report came in late when the review ended.\n\n\
-             [00:00:04] This recording was taken\n"
-        );
-    }
-
-    #[test]
-    fn a_dot_that_closes_no_sentence_is_not_taken_back() {
-        let (_directory, mut sink, path) = open_in_tempdir();
-        let mut add = |at, text, sentence_ended_before| {
-            sink.add(spanning(at, 1, None, text), sentence_ended_before, None)
-                .expect("the write succeeds")
-        };
-
-        let joins = [
-            add(0, "They moved to the U.S.", None),
-            add(1, "and stayed, etc.", Some(false)),
-            add(2, "and so on...", Some(false)),
-            add(3, "until now", Some(false)),
-        ];
-        drop(sink);
-
-        assert_eq!(joins[1..], [ParagraphJoin::Continues; 3]);
-        let written = fs::read_to_string(&path).expect("the transcript file is readable");
-        assert_eq!(
-            written,
-            "[00:00:00] They moved to the U.S. and stayed, etc. and so on... until now\n"
-        );
-    }
-
-    #[test]
     fn a_rewrite_keeps_the_paragraphs_a_pause_or_the_cap_parted() {
         let (_directory, mut sink, path) = open_in_tempdir();
         let speaker = Label::Anonymous(1);
+        let mut transcript = Transcript::new(&mut sink);
         // Long enough that the size cap closes it at its sentence end.
         let full = format!("{}.", "x".repeat(1_000));
 
@@ -707,10 +424,10 @@ mod tests {
             (1, "Said at once."),
             (3, "After a pause."),
         ] {
-            sink.segment(spanning(at, 1, Some(&speaker), text))
-                .expect("the write succeeds");
+            hear(&mut transcript, spanning(at, 1, Some(&speaker), text));
         }
-        sink.rewrite(vec![Some(Label::Anonymous(1)); 3])
+        let lines = transcript.finish().expect("the write succeeds");
+        sink.rewrite(&lines, vec![Some(Label::Anonymous(1)); 3])
             .expect("the rewrite succeeds");
         drop(sink);
 

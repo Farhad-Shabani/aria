@@ -19,11 +19,7 @@ pub enum SystemTranscriptionStage {
     },
     SegmentTranscribed {
         text: Arc<str>,
-        /// The speaker the segment is shown under. While
-        /// `tentative_speaker`, the speaker tracker's guess, for a follower
-        /// that prints segments as they arrive. One that holds `line` shows
-        /// no speaker until the line sets.
-        label: Option<Arc<str>>,
+        speaker: SegmentSpeaker,
         /// Seconds into the recording, so a follower's clock reads the same
         /// as the transcript file's whenever it attached.
         at_seconds: u64,
@@ -33,9 +29,6 @@ pub enum SystemTranscriptionStage {
         /// The number of the line the segment is shown in now, counted from
         /// the session's first. `None` from a daemon that does not say.
         line: Option<u32>,
-        /// The text waits for the voice track to name its speaker, after every
-        /// set line. A later `LinesRevised` sets it, once.
-        tentative_speaker: bool,
     },
     /// Waiting text set under its speakers. `lines` replace every line a
     /// follower holds from `from` on: the last set line, if still open, and the
@@ -51,6 +44,27 @@ pub enum SystemTranscriptionStage {
     Stopped,
     /// The session ended on its own, and why.
     Failed(RpcErrorCode),
+}
+
+/// Who a segment is shown under as it arrives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SegmentSpeaker {
+    /// The segment set at once, under this speaker. `None` when unknown.
+    Set(Option<Arc<str>>),
+    /// The segment waits for the voice track, after every set line, and a
+    /// later `LinesRevised` sets it, once. The speaker tracker's label stands
+    /// in for a follower that prints segments as they arrive. One that holds
+    /// `line` shows no speaker until the line sets.
+    Tentative(Option<Arc<str>>),
+}
+
+impl SegmentSpeaker {
+    /// The label a follower that prints segments as they arrive shows.
+    pub fn label(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Set(label) | Self::Tentative(label) => label.as_ref(),
+        }
+    }
 }
 
 /// One line as a follower shows it: a paragraph of the transcript.

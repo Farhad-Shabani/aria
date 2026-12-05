@@ -72,6 +72,10 @@ impl Paragraphs {
         &self.closed
     }
 
+    pub(super) fn into_closed(self) -> Vec<Paragraph> {
+        self.closed
+    }
+
     /// Every paragraph in order, the open one last.
     pub(super) fn all(&self) -> impl Iterator<Item = &Paragraph> {
         self.closed.iter().chain(&self.open)
