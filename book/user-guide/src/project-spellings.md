@@ -3,7 +3,8 @@
 # Project vocabulary
 
 Aria can correct names from the folder you're working in. For example, “aria
-dash stt” can become `aria-stt`. This is optional and off by default.
+dash stt” can become `aria-stt`. Project vocabulary is on by default. To stop
+it, see [Turn off or forget](#turn-off-or-forget).
 
 ## Choose a folder
 
@@ -19,20 +20,18 @@ as `origin/main`, from git's own files. Then “origin forward slash main” typ
 `origin/main`. Aria keeps branch names in memory only.
 
 Complete [setup](./installation.md#setup) and keep the background service
-running. Then choose the folder in the Mac app or in a terminal. Aria uses it
+running. Then choose a folder in the Mac app or in a terminal. Aria uses it
 when the app in front gives no folder, as
 [Which folder applies](#which-folder-applies) explains.
 
 On a Mac:
 
 1. Open **Settings → Recognition**.
-2. Turn on **Use project vocabulary**.
-3. Next to **Folder**, click **Choose…** and choose the folder.
+2. Next to **Folder**, click **Choose…** and choose the folder.
 
 In a terminal in that folder, run:
 
 ```sh
-aria settings set dictation.vocabulary.enabled on
 aria settings set dictation.vocabulary.dir "$PWD"
 aria vocabulary status
 ```

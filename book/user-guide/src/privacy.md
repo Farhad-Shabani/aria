@@ -188,9 +188,9 @@ with no automatic expiry. History lists each transcript in
 off, or with history full, a transcript waits in `~/.aria/unsaved` until you
 save or discard it. Delete the files when you no longer need them.
 
-[Project vocabulary](./project-spellings.md) scans the project that holds
-the folder of the app in front, or the folder you choose. Aria keeps the names
-it finds in memory and never saves them to a file. Stopping Aria's background
+[Project vocabulary](./project-spellings.md) is on by default. It scans the
+project that holds the folder of the app in front, or the folder you choose.
+Aria keeps the names it finds in memory and never saves them to a file. Stopping Aria's background
 service or forgetting the folder drops them. Each time the service starts, it
 deletes `~/.aria/vocabulary/catalog.db` if one is there.
 

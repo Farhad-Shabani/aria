@@ -1448,7 +1448,7 @@ impl SettingsFile {
 
     /// The folder project vocabulary reads, `None` while it is off.
     pub(crate) fn project_vocabulary(&self) -> Option<super::Directory> {
-        if self.dictation.vocabulary.enabled != Some(true) {
+        if !self.dictation.vocabulary.enabled.unwrap_or(true) {
             return None;
         }
         // Validation already accepted the folder, so it is a directory here.
@@ -1939,6 +1939,21 @@ pub(super) mod tests {
             let error = Loaded::parse(text, Path::new(HOME)).unwrap_err();
             assert!(error.to_string().contains("absolute"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_vocabulary_folder_applies_unless_vocabulary_is_turned_off() {
+        let folder = "[dictation.vocabulary]\ndir = \"/src/writ\"\n";
+        assert_eq!(
+            load(folder)
+                .settings
+                .project_vocabulary()
+                .as_ref()
+                .map(crate::Directory::as_str),
+            Some("/src/writ")
+        );
+        let off = format!("{folder}enabled = false\n");
+        assert!(load(&off).settings.project_vocabulary().is_none());
     }
 
     #[test]
