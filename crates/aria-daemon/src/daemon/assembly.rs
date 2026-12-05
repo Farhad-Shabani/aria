@@ -405,7 +405,7 @@ fn system_transcription_event_emitter(
     let stages = EventEmitter::subscribed_by(EVENT_THREAD, {
         let subscriptions = Arc::clone(&subscriptions);
         move |stage: SystemTranscriptionStage| {
-            subscriptions.broadcast(stage);
+            subscriptions.broadcast_system_transcription(stage);
         }
     });
     EventEmitter::forwarded_by(move |event| match event {

@@ -156,14 +156,18 @@ message SystemTranscriptionEvent {
   // labels no speakers.
   bool speaker_model_missing = 8;
   // Only for SEGMENT_TRANSCRIBED: how the segment joins the one before it,
-  // under the labels they were first shown with. A follower that holds
-  // `line` goes by that instead. Unspecified from a daemon that does not
-  // say. A follower then splits on a speaker change or a 3 s wait.
+  // under the labels they were first shown with, for a follower that prints
+  // segments as they arrive. One that holds lines goes by `line` and
+  // `line_join` instead. Unspecified from a daemon that does not say. A
+  // follower then splits on a speaker change or a 3 s wait.
   ParagraphJoin paragraph_join = 9;
   // Only for SEGMENT_TRANSCRIBED: the number of the line the segment is
   // shown in now, counted from the session's first line. Absent from a
   // daemon that does not number lines.
   optional uint32 line = 10;
+  // With `line`: how the segment joins the text before it in that line.
+  // STARTS when it opens the line.
+  ParagraphJoin line_join = 14;
   // Only for SEGMENT_TRANSCRIBED: the text waits for the voice track to name
   // its speaker, after every set line. A later LINES_REVISED sets it, once.
   bool tentative_speaker = 11;
@@ -213,6 +217,7 @@ enum SystemTranscriptionStage {
   SYSTEM_TRANSCRIPTION_STAGE_STARTED = 5;
   // Waiting text set under its speakers. `revised_lines` replace the lines from
   // `revised_from` on: the last set line, if still open, and the lines after.
-  // Earlier lines never change.
+  // Earlier lines never change. A subscriber that attaches while a session
+  // runs gets one first, holding the session's newest lines.
   SYSTEM_TRANSCRIPTION_STAGE_LINES_REVISED = 6;
 }

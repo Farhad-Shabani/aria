@@ -199,6 +199,15 @@ impl Reader<'_> {
         answer.or_else(|| self.translated(self.speakers.heard.get(index)?.as_ref()?))
     }
 
+    /// The track's answer for a segment it reached, and the tracker's label
+    /// in the track's numbers for one it has not.
+    pub(super) fn label_by_track(&self, index: usize) -> Option<Label> {
+        if index < self.speakers.answered() {
+            return self.speakers.answer(index);
+        }
+        self.translated(self.speakers.heard.get(index)?.as_ref()?)
+    }
+
     fn translated(&self, heard: &Label) -> Option<Label> {
         match heard {
             Label::Enrolled(_) => Some(heard.clone()),

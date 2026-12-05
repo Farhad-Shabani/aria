@@ -20,10 +20,13 @@ final class SystemTranscriptTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_000)
 
     /// A waiting segment, as a daemon that numbers lines sends it: under the tracker's guess.
-    private func segment(_ text: String, line: UInt32, speakerLabel: String) -> Aria_Daemon_V1_SystemTranscriptionEvent
-    {
-        var segment = event(.segmentTranscribed, text: text, speakerLabel: speakerLabel, joining: .continues)
+    private func segment(
+        _ text: String, line: UInt32, speakerLabel: String, heardAs heard: Aria_Daemon_V1_ParagraphJoin = .continues,
+        joiningLine lineJoin: Aria_Daemon_V1_ParagraphJoin = .continues
+    ) -> Aria_Daemon_V1_SystemTranscriptionEvent {
+        var segment = event(.segmentTranscribed, text: text, speakerLabel: speakerLabel, joining: heard)
         segment.line = line
+        segment.lineJoin = lineJoin
         segment.tentativeSpeaker = true
         return segment
     }
@@ -103,6 +106,22 @@ final class SystemTranscriptTests: XCTestCase {
         transcript.apply(event(.speakerMerged, speakerLabel: "Speaker 1", mergedFrom: "Speaker 3"), at: start)
 
         XCTAssertEqual(transcript.lines.map(\.speakerLabel), ["Speaker 3"])
+    }
+
+    func testANumberedSegmentTakesAMarkBackAsItsLineDid() {
+        var transcript = SystemTranscript()
+        transcript.apply(segment("The report came in late.", line: 0, speakerLabel: "Speaker 1"), at: start)
+        // Heard under another guess, so a printing follower starts a paragraph. The line goes on.
+        transcript.apply(
+            segment(
+                "when it ended.", line: 0, speakerLabel: "Speaker 2", heardAs: .starts,
+                joiningLine: .takesBackClosingMark), at: start)
+        transcript.apply(
+            segment(
+                "Next", line: 0, speakerLabel: "Speaker 2", heardAs: .takesBackClosingMark, joiningLine: .continues),
+            at: start)
+
+        XCTAssertEqual(transcript.lines.map(\.text), ["The report came in late when it ended. Next"])
     }
 
     func testASegmentOpensALineWhereTheDaemonNumbersANewOne() {

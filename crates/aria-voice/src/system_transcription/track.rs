@@ -27,7 +27,7 @@ const MAX_LAG_SAMPLES: u64 = canonical_samples(Duration::from_secs(30));
 const DRAIN_LIMIT: Duration = Duration::from_secs(3);
 
 /// A voice track running beside the recognizer, inside the session's scope.
-pub(crate) struct VoiceThread<'scope> {
+pub(super) struct VoiceThread<'scope> {
     track: Arc<Mutex<VoiceTrack>>,
     /// Each segment's span, in the order the session heard them.
     spans: Sender<Option<Range<u64>>>,
@@ -43,7 +43,7 @@ enum Said {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Walk {
+pub(super) enum Walk {
     Running,
     /// It ended as capture did.
     Done,
@@ -53,24 +53,27 @@ pub(crate) enum Walk {
 
 /// What the track says after a chunk about the segments it was given.
 #[derive(Debug, Default)]
-pub(crate) struct Answer {
+pub(super) struct Answer {
     /// What the chunk changed about audio already heard.
-    pub(crate) revision: Revision,
+    pub(super) revision: Revision,
     /// The first segment `attributions` is for: the first whose answer could
     /// still change. After a revision, the first of the session, since the
     /// track may have changed any answer it gave.
-    pub(crate) from: usize,
+    pub(super) from: usize,
     /// Who spoke each segment from `from` on, as far as the track's answers
     /// reach.
-    pub(crate) attributions: Vec<Attribution>,
+    pub(super) attributions: Vec<Attribution>,
     /// The highest "Speaker N" the track has issued, named or not.
-    pub(crate) numbers_issued: u32,
+    pub(super) numbers_issued: u32,
+    /// Where the track's answers reach: it has heard enough to answer for a
+    /// span ending before here, whether asked about one or not.
+    pub(super) answers_to: u64,
 }
 
 impl<'scope> VoiceThread<'scope> {
     /// Starts the track over `audio`, which must be its own fork of the
     /// recording: the walk releases what it has read.
-    pub(crate) fn spawn(
+    pub(super) fn spawn(
         scope: &'scope Scope<'scope, '_>,
         track: VoiceTrack,
         audio: RecordingReader,
@@ -94,14 +97,13 @@ impl<'scope> VoiceThread<'scope> {
         })
     }
 
-    /// Asks about the session's next segment.
-    pub(crate) fn push_span(&self, span: Option<Range<u64>>) {
+    pub(super) fn push_span(&self, span: Option<Range<u64>>) {
         // A walk that ended has nothing more to answer, which `answers` reports.
         let _ = self.spans.send(span);
     }
 
     /// The answers since the last call, and where the walk stands.
-    pub(crate) fn answers(&mut self) -> (Vec<Answer>, Walk) {
+    pub(super) fn answers(&mut self) -> (Vec<Answer>, Walk) {
         let answers = drain(&self.answers, &mut self.walk);
         (answers, self.walk)
     }
@@ -112,7 +114,7 @@ impl<'scope> VoiceThread<'scope> {
     ///
     /// Capture must have ended first: the walk's own read is what waits on
     /// it, so joining a thread whose capture is still live waits forever.
-    pub(crate) fn finish(&mut self) -> Option<Vec<Answer>> {
+    pub(super) fn finish(&mut self) -> Option<Vec<Answer>> {
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
@@ -124,7 +126,7 @@ impl<'scope> VoiceThread<'scope> {
 
     /// Once the walk has ended: who spoke the segments from `from` on, as far
     /// as the track got.
-    pub(crate) fn answer_rest(&self, from: usize, spans: &[Option<Range<u64>>]) -> Answer {
+    pub(super) fn answer_rest(&self, from: usize, spans: &[Option<Range<u64>>]) -> Answer {
         let voices = lock(&self.track);
         let reached = reached(spans, voices.retained_from());
         Answer {
@@ -132,6 +134,7 @@ impl<'scope> VoiceThread<'scope> {
             from,
             attributions: speaker::attribute_spans(&*voices, &spans[..reached]),
             numbers_issued: voices.numbers_issued(),
+            answers_to: voices.answers_to(),
         }
     }
 }
@@ -156,7 +159,7 @@ fn drain(said: &Receiver<Said>, walk: &mut Walk) -> Vec<Answer> {
 
 /// How many segments, from the first of `spans`, end before `reach`.
 /// Untimed segments count only when a timed one after them does.
-pub(crate) fn reached(spans: &[Option<Range<u64>>], reach: u64) -> usize {
+fn reached(spans: &[Option<Range<u64>>], reach: u64) -> usize {
     spans
         .iter()
         .rposition(|span| span.as_ref().is_some_and(|span| span.end <= reach))
@@ -179,6 +182,7 @@ fn walk<S: Segmenter, E: Embedder>(
     // Segments whose answers no chunk still to come can change.
     let mut settled = 0;
     let mut numbers_issued = 0;
+    let mut answers_to = 0;
     let mut draining: Option<Instant> = None;
     loop {
         // The lock is never held across `fill_through`: a rewrite must wait on
@@ -221,12 +225,17 @@ fn walk<S: Segmenter, E: Embedder>(
         // no answer reads a chunk half heard.
         spans.extend(asked.try_iter());
         let from = if revision.revised() { 0 } else { settled };
-        let reached_to = from + reached(&spans[from..], voices.answers_to());
+        let reach = voices.answers_to();
+        let reached_to = from + reached(&spans[from..], reach);
         let issued = voices.numbers_issued();
-        if revision.revised() || reached_to > from || issued != numbers_issued {
+        // Sent as the reach moves, too: through silence, how far the track
+        // has heard is what ends a segment's wait for its voice.
+        if revision.revised() || reached_to > from || issued != numbers_issued || reach > answers_to
+        {
             let attributions = speaker::attribute_spans(&*voices, &spans[from..reached_to]);
             settled = from + reached(&spans[from..reached_to], voices.retained_from());
             numbers_issued = issued;
+            answers_to = reach;
             // A closed channel means the recognizer is gone, and the walk
             // is about to run out of audio anyway.
             let _ = answers.send(Said::Answer(Answer {
@@ -234,6 +243,7 @@ fn walk<S: Segmenter, E: Embedder>(
                 from,
                 attributions,
                 numbers_issued,
+                answers_to,
             }));
         }
         let retained = voices.retained_from();
@@ -469,6 +479,33 @@ mod tests {
                 .iter()
                 .all(|answer| matches!(answer, Attribution::Named(_))),
             "{asked_about:?}"
+        );
+    }
+
+    #[test]
+    fn the_track_says_how_far_it_reaches_with_nothing_asked() {
+        let (recording, mut capture) = Recording::open();
+        let audio = recording.fork();
+        let voices = Arc::new(Mutex::new(one_voice()));
+        let (_asking, asked) = channel();
+        let (sender, answers) = channel();
+        capture.push(&vec![0.1; HOP_SAMPLES * 8]);
+        capture.finish();
+
+        walk(&voices, audio, &asked, &sender);
+        drop(sender);
+
+        let reaches: Vec<u64> = answers
+            .iter()
+            .filter_map(|said| match said {
+                Said::Answer(answer) => Some(answer.answers_to),
+                Said::Done => None,
+            })
+            .collect();
+        assert!(reaches.len() > 1, "{reaches:?}");
+        assert!(
+            reaches.windows(2).all(|pair| pair[0] < pair[1]),
+            "one answer each time the reach moves: {reaches:?}"
         );
     }
 

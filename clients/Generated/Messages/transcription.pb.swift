@@ -143,7 +143,8 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.E
 
   /// Waiting text set under its speakers. `revised_lines` replace the lines from
   /// `revised_from` on: the last set line, if still open, and the lines after.
-  /// Earlier lines never change.
+  /// Earlier lines never change. A subscriber that attaches while a session
+  /// runs gets one first, holding the session's newest lines.
   case linesRevised // = 6
   case UNRECOGNIZED(Int)
 
@@ -474,9 +475,10 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   public var speakerModelMissing: Bool = false
 
   /// Only for SEGMENT_TRANSCRIBED: how the segment joins the one before it,
-  /// under the labels they were first shown with. A follower that holds
-  /// `line` goes by that instead. Unspecified from a daemon that does not
-  /// say. A follower then splits on a speaker change or a 3 s wait.
+  /// under the labels they were first shown with, for a follower that prints
+  /// segments as they arrive. One that holds lines goes by `line` and
+  /// `line_join` instead. Unspecified from a daemon that does not say. A
+  /// follower then splits on a speaker change or a 3 s wait.
   public var paragraphJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
 
   /// Only for SEGMENT_TRANSCRIBED: the number of the line the segment is
@@ -490,6 +492,10 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   public var hasLine: Bool {self._line != nil}
   /// Clears the value of `line`. Subsequent reads from it will return its default value.
   public mutating func clearLine() {self._line = nil}
+
+  /// With `line`: how the segment joins the text before it in that line.
+  /// STARTS when it opens the line.
+  public var lineJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
 
   /// Only for SEGMENT_TRANSCRIBED: the text waits for the voice track to name
   /// its speaker, after every set line. A later LINES_REVISED sets it, once.
@@ -1051,7 +1057,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
 
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SystemTranscriptionEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0\u{3}paragraph_join\0\u{1}line\0\u{3}tentative_speaker\0\u{3}revised_from\0\u{3}revised_lines\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0\u{3}paragraph_join\0\u{1}line\0\u{3}tentative_speaker\0\u{3}revised_from\0\u{3}revised_lines\0\u{3}line_join\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1072,6 +1078,7 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
       case 11: try { try decoder.decodeSingularBoolField(value: &self.tentativeSpeaker) }()
       case 12: try { try decoder.decodeSingularUInt32Field(value: &self.revisedFrom) }()
       case 13: try { try decoder.decodeRepeatedMessageField(value: &self.revisedLines) }()
+      case 14: try { try decoder.decodeSingularEnumField(value: &self.lineJoin) }()
       default: break
       }
     }
@@ -1121,6 +1128,9 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
     if !self.revisedLines.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.revisedLines, fieldNumber: 13)
     }
+    if self.lineJoin != .unspecified {
+      try visitor.visitSingularEnumField(value: self.lineJoin, fieldNumber: 14)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1135,6 +1145,7 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
     if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
     if lhs.paragraphJoin != rhs.paragraphJoin {return false}
     if lhs._line != rhs._line {return false}
+    if lhs.lineJoin != rhs.lineJoin {return false}
     if lhs.tentativeSpeaker != rhs.tentativeSpeaker {return false}
     if lhs.revisedFrom != rhs.revisedFrom {return false}
     if lhs.revisedLines != rhs.revisedLines {return false}

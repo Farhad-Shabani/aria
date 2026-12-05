@@ -24,15 +24,17 @@ pub enum SystemTranscriptionStage {
         /// as the transcript file's whenever it attached.
         at_seconds: u64,
         /// How the segment joins the one before it, under the labels they
-        /// were first shown with. `None` from a daemon that does not say.
+        /// were first shown with, for a follower that prints segments as they
+        /// arrive. `None` from a daemon that does not say.
         paragraph_join: Option<ParagraphJoin>,
-        /// The number of the line the segment is shown in now, counted from
-        /// the session's first. `None` from a daemon that does not say.
-        line: Option<u32>,
+        /// Where the segment shows in the lines. `None` from a daemon that
+        /// does not number lines.
+        line: Option<LinePlacement>,
     },
     /// Waiting text set under its speakers. `lines` replace every line a
     /// follower holds from `from` on: the last set line, if still open, and the
-    /// lines after. Earlier lines never change.
+    /// lines after. Earlier lines never change. A follower that attaches while
+    /// a session runs gets one first, from [`CatchUp`](super::CatchUp).
     LinesRevised {
         from: u32,
         lines: Vec<TranscriptLine>,
@@ -44,6 +46,15 @@ pub enum SystemTranscriptionStage {
     Stopped,
     /// The session ended on its own, and why.
     Failed(RpcErrorCode),
+}
+
+/// Where a segment shows in the live transcript's lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinePlacement {
+    /// The line's number, counted from the session's first.
+    pub number: u32,
+    /// How the segment joins the text before it in that line.
+    pub join: ParagraphJoin,
 }
 
 /// Who a segment is shown under as it arrives.

@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use aria_kit::audio::canonical_duration;
+use aria_kit::audio::{canonical_duration, canonical_samples};
 use aria_kit::transcription::{ends_sentence, without_closing_mark};
 
 use super::event::ParagraphJoin;
@@ -34,6 +34,23 @@ pub(super) struct Segment {
     /// How the decode that delivered it read the boundary before it.
     pub(super) sentence_ended_before: Option<bool>,
     pub(super) embedding: Option<Vec<f32>>,
+}
+
+impl Segment {
+    /// Where its audio ends in the recording, or where it began when nobody
+    /// timed its words.
+    pub(super) fn ended_at(&self) -> u64 {
+        self.span.as_ref().map_or_else(
+            || canonical_samples(Duration::from_secs(self.at)),
+            |span| span.end,
+        )
+    }
+
+    /// Whether it follows `previous` closely enough to be one utterance.
+    pub(super) fn follows(&self, previous: &Self) -> bool {
+        let ended = canonical_duration(previous.ended_at()).as_secs();
+        self.at.saturating_sub(ended) < GAP_BREAK.as_secs()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

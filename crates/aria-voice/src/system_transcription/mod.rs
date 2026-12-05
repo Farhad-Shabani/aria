@@ -1,6 +1,7 @@
 //! System transcription: the machine's own audio output, captured through a Core
 //! Audio process tap and transcribed continuously into a transcript file.
 
+mod catch_up;
 mod event;
 mod folders;
 mod labels;
@@ -15,10 +16,11 @@ mod track;
 mod transcript;
 pub mod unsaved;
 
+pub use catch_up::CatchUp;
 pub use event::{EVENT_THREAD, SystemTranscriptionEventEmitter};
 pub use event::{
-    ParagraphJoin, SegmentSpeaker, SpeakerModel, SystemAudioLevel, SystemTranscriptionEvent,
-    SystemTranscriptionStage, TranscriptLine,
+    LinePlacement, ParagraphJoin, SegmentSpeaker, SpeakerModel, SystemAudioLevel,
+    SystemTranscriptionEvent, SystemTranscriptionStage, TranscriptLine,
 };
 pub use folders::{FolderError, Kept, OutputError, SaveHistory, StartError, TranscriptFolders};
 pub use paragraphs::GAP_BREAK;

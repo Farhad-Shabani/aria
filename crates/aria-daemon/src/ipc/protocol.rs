@@ -43,9 +43,9 @@ use aria_voice::speech::{SpeechOutcome, SpeechRequest, SpeechStage};
 use aria_voice::stt::LanguageCodeError;
 use aria_voice::system_transcription::unsaved::{UnsavedText, UnsavedTranscriptList};
 use aria_voice::system_transcription::{
-    ParagraphJoin, SegmentSpeaker, SpeakerModel, SystemAudioLevel, SystemTranscriptionSnapshot,
-    SystemTranscriptionStage, SystemTranscriptionStarted, SystemTranscriptionStopped,
-    TranscriptLine, TranscriptSaving,
+    LinePlacement, ParagraphJoin, SegmentSpeaker, SpeakerModel, SystemAudioLevel,
+    SystemTranscriptionSnapshot, SystemTranscriptionStage, SystemTranscriptionStarted,
+    SystemTranscriptionStopped, TranscriptLine, TranscriptSaving,
 };
 use prost::Message;
 use std::collections::BTreeMap;
@@ -1662,7 +1662,8 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                     .unwrap_or_default(),
                 offset: Some(wire_duration(Duration::from_secs(at_seconds))),
                 paragraph_join: paragraph_join_to_wire(paragraph_join),
-                line,
+                line: line.map(|line| line.number),
+                line_join: paragraph_join_to_wire(line.map(|line| line.join)),
                 tentative_speaker: matches!(speaker, SegmentSpeaker::Tentative(_)),
                 ..Self::default()
             },
@@ -1745,7 +1746,11 @@ impl TryFrom<&wire::SystemTranscriptionEvent> for SystemTranscriptionStage {
                     )?
                     .as_secs(),
                     paragraph_join: paragraph_join(event.paragraph_join),
-                    line: event.line,
+                    line: match (event.line, paragraph_join(event.line_join)) {
+                        (Some(number), Some(join)) => Some(LinePlacement { number, join }),
+                        (Some(_), None) => return Err(ProtocolError::MissingBody("line_join")),
+                        (None, _) => None,
+                    },
                 })
             }
             Ok(wire::SystemTranscriptionStage::LinesRevised) => Ok(Self::LinesRevised {
@@ -5569,21 +5574,30 @@ mod tests {
                 speaker: SegmentSpeaker::Tentative(Some(Arc::from("Speaker 1"))),
                 at_seconds: 754,
                 paragraph_join: Some(ParagraphJoin::Starts),
-                line: Some(7),
+                line: Some(LinePlacement {
+                    number: 7,
+                    join: ParagraphJoin::TakesBackClosingMark,
+                }),
             },
             SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from("hello"),
                 speaker: SegmentSpeaker::Set(None),
                 at_seconds: 0,
                 paragraph_join: Some(ParagraphJoin::Continues),
-                line: Some(0),
+                line: Some(LinePlacement {
+                    number: 0,
+                    join: ParagraphJoin::Continues,
+                }),
             },
             SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from("hello"),
                 speaker: SegmentSpeaker::Set(None),
                 at_seconds: 0,
                 paragraph_join: Some(ParagraphJoin::TakesBackClosingMark),
-                line: Some(0),
+                line: Some(LinePlacement {
+                    number: 0,
+                    join: ParagraphJoin::Continues,
+                }),
             },
             SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from("hello"),

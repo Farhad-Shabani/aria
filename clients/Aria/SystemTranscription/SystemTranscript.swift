@@ -104,10 +104,10 @@ struct SystemTranscript: Equatable {
                         || lastSegmentAt.map { now.timeIntervalSince($0) >= Self.paragraphGap } ?? true
                 }
             }
+        // A follower that holds lines takes a mark back as the line did, not as the segments were heard.
+        let join = number == nil ? event.paragraphJoin : event.lineJoin
         if let last = lines.indices.last, !opensLine {
-            if event.paragraphJoin == .takesBackClosingMark, let mark = lines[last].text.last,
-                ".?!".contains(mark)
-            {
+            if join == .takesBackClosingMark, let mark = lines[last].text.last, ".?!".contains(mark) {
                 lines[last].text.removeLast()
             }
             lines[last].text += " " + text

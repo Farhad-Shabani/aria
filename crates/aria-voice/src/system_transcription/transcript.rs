@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use aria_kit::audio::canonical_duration;
 
-use super::event::{ParagraphJoin, TranscriptLine};
+use super::event::{LinePlacement, ParagraphJoin, TranscriptLine};
 use super::labels::Numbers;
 use super::paragraphs::{Paragraph, Paragraphs, Segment};
 use super::sink::TranscriptFile;
@@ -87,7 +87,6 @@ impl<'a> Transcript<'a> {
         &self.segments
     }
 
-    /// How many segments have set, from the first.
     pub(super) fn set_to(&self) -> usize {
         self.set_to
     }
@@ -97,18 +96,22 @@ impl<'a> Transcript<'a> {
     }
 
     /// Sets the first waiting segment under `label`, in the track's numbers,
-    /// and files the lines that closed. Returns how it joined its line, and
-    /// the label it shows.
+    /// and files the lines that closed. Returns where it shows, and the label
+    /// it shows under.
     pub(super) fn set_next(
         &mut self,
         label: Option<&Label>,
-    ) -> io::Result<(ParagraphJoin, Option<Label>)> {
+    ) -> io::Result<(LinePlacement, Option<Label>)> {
         let label = label.map(|label| self.numbers.keep(label));
         let join = self.lines.add(&self.segments[self.set_to], label.as_ref());
         self.set_to += 1;
         self.unsent = true;
         self.file_closed()?;
-        Ok((join, label))
+        let placement = LinePlacement {
+            number: line_number(self.lines.all().count() - 1),
+            join,
+        };
+        Ok((placement, label))
     }
 
     /// Follows the track's merges, so a shown voice keeps its number. Returns
@@ -121,10 +124,14 @@ impl<'a> Transcript<'a> {
             .collect()
     }
 
-    /// The number of the line the newest segment shows in.
-    pub(super) fn newest_line(&self) -> u32 {
-        let lines = self.lines.all().count() + self.waiting().all().count();
-        line_number(lines.saturating_sub(1))
+    /// Where the newest segment shows while it waits.
+    pub(super) fn waiting_tail(&self) -> LinePlacement {
+        let (waiting, join) = self.waiting();
+        let lines = self.lines.all().count() + waiting.all().count();
+        LinePlacement {
+            number: line_number(lines.saturating_sub(1)),
+            join,
+        }
     }
 
     /// Marks every set line as held by followers.
@@ -160,18 +167,20 @@ impl<'a> Transcript<'a> {
 
     /// The lines from `from` on: the set ones, then the waiting.
     fn lines_from(&self, from: usize) -> Vec<TranscriptLine> {
-        let waiting = self.waiting();
+        let (waiting, _) = self.waiting();
         let set = self.lines.all().skip(from);
         set.chain(waiting.all()).map(line).collect()
     }
 
-    /// The waiting segments as lines of their own, cut by pause and size only.
-    fn waiting(&self) -> Paragraphs {
+    /// The waiting segments as lines of their own, cut by pause and size
+    /// only, and how the newest of them joined.
+    fn waiting(&self) -> (Paragraphs, ParagraphJoin) {
         let mut waiting = Paragraphs::default();
+        let mut join = ParagraphJoin::Starts;
         for segment in &self.segments[self.set_to..] {
-            waiting.add(segment, None);
+            join = waiting.add(segment, None);
         }
-        waiting
+        (waiting, join)
     }
 
     /// Appends the lines that closed since the last call.
@@ -283,6 +292,7 @@ pub(super) mod testing {
             .set_next(label.as_ref())
             .expect("the write succeeds")
             .0
+            .join
     }
 }
 
