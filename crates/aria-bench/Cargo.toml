@@ -14,7 +14,6 @@ workspace = true
 [dependencies]
 aria-assistant     = { workspace = true }
 aria-settings      = { workspace = true }
-aria-indexer       = { workspace = true }
 aria-voice         = { workspace = true }
 aria-platform      = { workspace = true }
 aria-bench-speaker = { path = "../aria-bench-speaker" }

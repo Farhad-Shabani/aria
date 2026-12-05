@@ -217,7 +217,6 @@ dependencies = [
  "aria-assistant",
  "aria-bench-speaker",
  "aria-harness",
- "aria-indexer",
  "aria-kit",
  "aria-platform",
  "aria-settings",
