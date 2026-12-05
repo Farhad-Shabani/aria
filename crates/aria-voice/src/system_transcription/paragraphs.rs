@@ -73,6 +73,47 @@ impl Paragraph {
     pub(super) fn embedding(&self) -> Option<Vec<f32>> {
         crate::speaker::normalized(self.embedding.clone())
     }
+
+    fn add_embedding(&mut self, embedding: &[f32]) {
+        if self.embedding.is_empty() {
+            self.embedding.resize(embedding.len(), 0.0);
+        }
+        for (sum, value) in self.embedding.iter_mut().zip(embedding) {
+            *sum += value;
+        }
+    }
+}
+
+/// The paragraphs `history` makes under `labels`, one for each. A missing
+/// label takes a neighbour's, and neighbours left with one label and no real
+/// pause between them read as one.
+pub(super) fn relabeled(history: &[Paragraph], mut labels: Vec<Option<Label>>) -> Vec<Paragraph> {
+    crate::speaker::settle(&mut labels, |index| {
+        history
+            .get(index + 1)
+            .is_some_and(|next| next.at.saturating_sub(history[index].ended) < GAP_BREAK.as_secs())
+    });
+    labels.resize(history.len(), None);
+    let mut relabeled: Vec<Paragraph> = Vec::new();
+    for (paragraph, label) in history.iter().zip(labels) {
+        match relabeled.last_mut() {
+            Some(last)
+                if last.label == label
+                    && !paragraph.after_break
+                    && paragraph.at.saturating_sub(last.ended) <= 1 =>
+            {
+                last.text.push(' ');
+                last.text.push_str(&paragraph.text);
+                last.ended = paragraph.ended;
+                last.add_embedding(&paragraph.embedding);
+            }
+            _ => relabeled.push(Paragraph {
+                label,
+                ..paragraph.clone()
+            }),
+        }
+    }
+    relabeled
 }
 
 #[derive(Debug, Clone, Default)]
@@ -145,18 +186,11 @@ impl Paragraphs {
         // Both the settle rule and the coalescing in a rewrite measure the
         // gap to the next paragraph from here, and a start reads as a longer
         // pause than there was.
-        paragraph.ended = match &segment.span {
-            Some(span) => canonical_duration(span.end).as_secs(),
-            None => segment.at,
-        }
-        .max(segment.at);
+        paragraph.ended = canonical_duration(segment.ended_at())
+            .as_secs()
+            .max(segment.at);
         if let Some(embedding) = &segment.embedding {
-            if paragraph.embedding.is_empty() {
-                paragraph.embedding.resize(embedding.len(), 0.0);
-            }
-            for (sum, value) in paragraph.embedding.iter_mut().zip(embedding) {
-                *sum += value;
-            }
+            paragraph.add_embedding(embedding);
         }
         self.last_heard_to = segment.span.as_ref().map(|span| span.end);
         if starts_paragraph {

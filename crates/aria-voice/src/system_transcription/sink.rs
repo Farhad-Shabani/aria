@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 
-use super::paragraphs::{GAP_BREAK, Paragraph};
+use super::paragraphs::{Paragraph, relabeled};
 use crate::history::{CreateError, Store};
 use crate::speaker::Label;
 use crate::transcript_file::{self, Creation};
@@ -91,56 +91,22 @@ impl TranscriptFile {
         self.file.flush()
     }
 
-    /// Rewrites `history`, every paragraph written so far, under `labels`, one for each.
-    /// A missing label takes a neighbour's, and neighbours left with one
-    /// label and no real pause between them read back as one. Rename-atomic:
-    /// the streamed file stands until the replacement is whole. A caller's
-    /// file keeps the labels given while listening.
-    fn rewrite(&mut self, history: &[Paragraph], mut labels: Vec<Option<Label>>) -> io::Result<()> {
+    /// Rewrites `history`, every paragraph written so far, under `labels`,
+    /// one for each, as [`relabeled`] groups them. Rename-atomic: the
+    /// streamed file stands until the replacement is whole. A caller's file
+    /// keeps the labels given while listening.
+    fn rewrite(&mut self, history: &[Paragraph], labels: Vec<Option<Label>>) -> io::Result<()> {
         if history.is_empty() || self.owner == Owner::Caller {
             return Ok(());
         }
-        crate::speaker::settle(&mut labels, |index| {
-            history.get(index + 1).is_some_and(|next| {
-                next.at.saturating_sub(history[index].ended) < GAP_BREAK.as_secs()
-            })
-        });
-        labels.resize(history.len(), None);
-
-        struct Block {
-            at: u64,
-            ended: u64,
-            label: Option<Label>,
-            text: String,
-        }
-        let mut blocks: Vec<Block> = Vec::new();
-        for (paragraph, label) in history.iter().zip(labels) {
-            match blocks.last_mut() {
-                Some(last)
-                    if last.label == label
-                        && !paragraph.after_break
-                        && paragraph.at.saturating_sub(last.ended) <= 1 =>
-                {
-                    last.text.push(' ');
-                    last.text.push_str(&paragraph.text);
-                    last.ended = paragraph.ended;
-                }
-                _ => blocks.push(Block {
-                    at: paragraph.at,
-                    ended: paragraph.ended,
-                    label,
-                    text: paragraph.text.clone(),
-                }),
-            }
-        }
-
         let mut contents = Vec::new();
-        for (index, block) in blocks.iter().enumerate() {
+        for (index, paragraph) in relabeled(history, labels).iter().enumerate() {
             if index > 0 {
                 contents.push(b'\n');
             }
-            contents
-                .extend_from_slice(render(block.at, block.label.as_ref(), &block.text).as_bytes());
+            contents.extend_from_slice(
+                render(paragraph.at, paragraph.label.as_ref(), &paragraph.text).as_bytes(),
+            );
         }
         self.file = transcript_file::rewrite(&self.path, &self.file, &contents)?;
         Ok(())
