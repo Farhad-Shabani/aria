@@ -122,12 +122,16 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
     let mut failure = None;
     for stage in follow {
         match stage? {
-            SystemTranscriptionStage::Started { .. } => {}
+            // The terminal only appends, so lines that set later stay as
+            // first printed. The file is where speakers settle.
+            SystemTranscriptionStage::Started { .. }
+            | SystemTranscriptionStage::LinesRevised { .. } => {}
             SystemTranscriptionStage::SegmentTranscribed {
                 text,
                 label,
                 at_seconds,
                 paragraph_join,
+                ..
             } => {
                 let mut stdout = std::io::stdout().lock();
                 let opens = match paragraph_join {

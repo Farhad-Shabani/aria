@@ -82,14 +82,14 @@ public nonisolated enum Aria_Daemon_V1_TranscriptSaving: SwiftProtobuf.Enum, Swi
 
 }
 
-/// How a transcribed segment joins the transcript file's text.
+/// How a transcribed segment joins the live transcript's lines.
 public nonisolated enum Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
   case starts // = 1
   case continues // = 2
 
-  /// The transcript file removed the `.`, `?` or `!` that closed the text
+  /// The line it joins lost the `.`, `?` or `!` that closed the text
   /// before the segment. A follower that can change its text removes it too.
   case takesBackClosingMark // = 3
   case UNRECOGNIZED(Int)
@@ -140,6 +140,11 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.E
   /// reports. A subscriber that connects later misses this stage and reads
   /// GetStatus instead.
   case started // = 5
+
+  /// Waiting text set under its speakers. `revised_lines` replace the lines from
+  /// `revised_from` on: the last set line, if still open, and the lines after.
+  /// Earlier lines never change.
+  case linesRevised // = 6
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -154,6 +159,7 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.E
     case 3: self = .failed
     case 4: self = .speakerMerged
     case 5: self = .started
+    case 6: self = .linesRevised
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -166,6 +172,7 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.E
     case .failed: return 3
     case .speakerMerged: return 4
     case .started: return 5
+    case .linesRevised: return 6
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -178,6 +185,7 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.E
     .failed,
     .speakerMerged,
     .started,
+    .linesRevised,
   ]
 
 }
@@ -433,7 +441,8 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   /// The segment just transcribed; only for SEGMENT_TRANSCRIBED.
   public var text: String = String()
 
-  /// The tentative live speaker label; empty when unknown.
+  /// The speaker the segment is shown under; empty when unknown. While
+  /// `tentative_speaker`, the speaker tracker's guess.
   public var speakerLabel: String = String()
 
   /// Meaningful only when stage is SYSTEM_TRANSCRIPTION_STAGE_FAILED.
@@ -451,8 +460,8 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   /// Clears the value of `offset`. Subsequent reads from it will return its default value.
   public mutating func clearOffset() {self._offset = nil}
 
-  /// For SPEAKER_MERGED: `merged_from_label` becomes `speaker_label` in the
-  /// transcript file and subsequent events.
+  /// For SPEAKER_MERGED: later lines show the voice of `merged_from_label`
+  /// as `speaker_label`. Lines already shown keep the label they have.
   public var mergedFromLabel: String = String()
 
   /// The file the session writes; only for STARTED.
@@ -462,10 +471,67 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   /// labels no speakers.
   public var speakerModelMissing: Bool = false
 
-  /// Only for SEGMENT_TRANSCRIBED: how the segment joins the transcript
-  /// file's text. Unspecified from a daemon that does not say. A follower
-  /// then splits on a speaker change or a 3 s wait.
+  /// Only for SEGMENT_TRANSCRIBED: how the segment joins the one before it,
+  /// under the labels they were first shown with. A follower that holds
+  /// `line` goes by that instead. Unspecified from a daemon that does not
+  /// say. A follower then splits on a speaker change or a 3 s wait.
   public var paragraphJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
+
+  /// Only for SEGMENT_TRANSCRIBED: the number of the line the segment is
+  /// shown in now, counted from the session's first line. Absent from a
+  /// daemon that does not number lines.
+  public var line: UInt32 {
+    get {_line ?? 0}
+    set {_line = newValue}
+  }
+  /// Returns true if `line` has been explicitly set.
+  public var hasLine: Bool {self._line != nil}
+  /// Clears the value of `line`. Subsequent reads from it will return its default value.
+  public mutating func clearLine() {self._line = nil}
+
+  /// Only for SEGMENT_TRANSCRIBED: the text waits for the voice track to name
+  /// its speaker, after every set line. A later LINES_REVISED sets it, once.
+  public var tentativeSpeaker: Bool = false
+
+  /// Only for LINES_REVISED: the first line `revised_lines` replaces. They
+  /// replace every line a follower holds from there on.
+  public var revisedFrom: UInt32 = 0
+
+  /// Only for LINES_REVISED.
+  public var revisedLines: [Aria_Daemon_V1_TranscriptLine] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _offset: SwiftProtobuf.Google_Protobuf_Duration? = nil
+  fileprivate var _line: UInt32? = nil
+}
+
+/// One line of a live transcript: one paragraph.
+public nonisolated struct Aria_Daemon_V1_TranscriptLine: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// How far into the recording the line starts, in whole seconds.
+  public var offset: SwiftProtobuf.Google_Protobuf_Duration {
+    get {_offset ?? SwiftProtobuf.Google_Protobuf_Duration()}
+    set {_offset = newValue}
+  }
+  /// Returns true if `offset` has been explicitly set.
+  public var hasOffset: Bool {self._offset != nil}
+  /// Clears the value of `offset`. Subsequent reads from it will return its default value.
+  public mutating func clearOffset() {self._offset = nil}
+
+  /// Empty when unknown.
+  public var speakerLabel: String = String()
+
+  public var text: String = String()
+
+  /// Its text waits for the voice track, under the speaker tracker's guess.
+  /// A later LINES_REVISED sets it, once.
+  public var tentativeSpeaker: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -503,7 +569,7 @@ nonisolated extension Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf._ProtoNameProv
 }
 
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SYSTEM_TRANSCRIPTION_STAGE_UNSPECIFIED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_SEGMENT_TRANSCRIBED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_STOPPED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_FAILED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_SPEAKER_MERGED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_STARTED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SYSTEM_TRANSCRIPTION_STAGE_UNSPECIFIED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_SEGMENT_TRANSCRIBED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_STOPPED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_FAILED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_SPEAKER_MERGED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_STARTED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_LINES_REVISED\0")
 }
 
 nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -987,7 +1053,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
 
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SystemTranscriptionEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0\u{3}paragraph_join\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0\u{3}paragraph_join\0\u{1}line\0\u{3}tentative_speaker\0\u{3}revised_from\0\u{3}revised_lines\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1004,6 +1070,10 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
       case 7: try { try decoder.decodeSingularStringField(value: &self.transcriptPath) }()
       case 8: try { try decoder.decodeSingularBoolField(value: &self.speakerModelMissing) }()
       case 9: try { try decoder.decodeSingularEnumField(value: &self.paragraphJoin) }()
+      case 10: try { try decoder.decodeSingularUInt32Field(value: &self._line) }()
+      case 11: try { try decoder.decodeSingularBoolField(value: &self.tentativeSpeaker) }()
+      case 12: try { try decoder.decodeSingularUInt32Field(value: &self.revisedFrom) }()
+      case 13: try { try decoder.decodeRepeatedMessageField(value: &self.revisedLines) }()
       default: break
       }
     }
@@ -1041,6 +1111,18 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
     if self.paragraphJoin != .unspecified {
       try visitor.visitSingularEnumField(value: self.paragraphJoin, fieldNumber: 9)
     }
+    try { if let v = self._line {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 10)
+    } }()
+    if self.tentativeSpeaker != false {
+      try visitor.visitSingularBoolField(value: self.tentativeSpeaker, fieldNumber: 11)
+    }
+    if self.revisedFrom != 0 {
+      try visitor.visitSingularUInt32Field(value: self.revisedFrom, fieldNumber: 12)
+    }
+    if !self.revisedLines.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.revisedLines, fieldNumber: 13)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1054,6 +1136,59 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
     if lhs.transcriptPath != rhs.transcriptPath {return false}
     if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
     if lhs.paragraphJoin != rhs.paragraphJoin {return false}
+    if lhs._line != rhs._line {return false}
+    if lhs.tentativeSpeaker != rhs.tentativeSpeaker {return false}
+    if lhs.revisedFrom != rhs.revisedFrom {return false}
+    if lhs.revisedLines != rhs.revisedLines {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_TranscriptLine: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".TranscriptLine"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}offset\0\u{3}speaker_label\0\u{1}text\0\u{3}tentative_speaker\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._offset) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.speakerLabel) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.text) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.tentativeSpeaker) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._offset {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if !self.speakerLabel.isEmpty {
+      try visitor.visitSingularStringField(value: self.speakerLabel, fieldNumber: 2)
+    }
+    if !self.text.isEmpty {
+      try visitor.visitSingularStringField(value: self.text, fieldNumber: 3)
+    }
+    if self.tentativeSpeaker != false {
+      try visitor.visitSingularBoolField(value: self.tentativeSpeaker, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_TranscriptLine, rhs: Aria_Daemon_V1_TranscriptLine) -> Bool {
+    if lhs._offset != rhs._offset {return false}
+    if lhs.speakerLabel != rhs.speakerLabel {return false}
+    if lhs.text != rhs.text {return false}
+    if lhs.tentativeSpeaker != rhs.tentativeSpeaker {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

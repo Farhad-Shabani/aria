@@ -99,9 +99,9 @@ final class SystemTranscriptionStatus: ObservableObject {
             startedAt = now
             transcriptFile = SystemTranscriptionClient.transcriptFile(atPath: event.transcriptPath)
             isUnlabeled = event.speakerModelMissing
-        case .segmentTranscribed, .speakerMerged:
+        case .segmentTranscribed, .speakerMerged, .linesRevised:
             isRunning = true
-            if startedAt == nil {
+            if startedAt == nil, event.hasOffset {
                 startedAt = now.addingTimeInterval(-event.offset.timeInterval)
             }
         case .stopped, .failed:

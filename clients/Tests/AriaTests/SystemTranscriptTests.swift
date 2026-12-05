@@ -19,6 +19,89 @@ final class SystemTranscriptTests: XCTestCase {
 
     private let start = Date(timeIntervalSince1970: 1_000)
 
+    /// A waiting segment, as a daemon that numbers lines sends it: under the tracker's guess.
+    private func segment(_ text: String, line: UInt32, speakerLabel: String) -> Aria_Daemon_V1_SystemTranscriptionEvent
+    {
+        var segment = event(.segmentTranscribed, text: text, speakerLabel: speakerLabel, joining: .continues)
+        segment.line = line
+        segment.tentativeSpeaker = true
+        return segment
+    }
+
+    private func revision(from: UInt32, _ lines: [(String, String)]) -> Aria_Daemon_V1_SystemTranscriptionEvent {
+        var revision = event(.linesRevised)
+        revision.revisedFrom = from
+        revision.revisedLines = lines.map { label, text in
+            .with {
+                $0.speakerLabel = label
+                $0.text = text
+            }
+        }
+        return revision
+    }
+
+    func testWaitingTextSetsIntoALineForEachSpeaker() {
+        var transcript = SystemTranscript()
+        transcript.apply(revision(from: 0, [("Speaker 1", "Hello.")]), at: start)
+        for text in ["I think so", "Do you?", "of course"] {
+            transcript.apply(segment(text, line: 1, speakerLabel: "Speaker 2"), at: start)
+        }
+        XCTAssertEqual(transcript.lines.map(\.hasTentativeSpeaker), [false, true])
+        let held = transcript.lines
+
+        transcript.apply(
+            revision(from: 1, [("Speaker 2", "I think so"), ("Speaker 3", "Do you?"), ("Speaker 2", "of course")]),
+            at: start)
+
+        XCTAssertEqual(transcript.lines.map(\.text), ["Hello.", "I think so", "Do you?", "of course"])
+        XCTAssertEqual(transcript.lines.map(\.speakerLabel), ["Speaker 1", "Speaker 2", "Speaker 3", "Speaker 2"])
+        XCTAssertEqual(transcript.lines.map(\.hasTentativeSpeaker), [false, false, false, false])
+        XCTAssertEqual(transcript.lines.first, held.first, "the line before the revision stays as it set")
+        XCTAssertEqual(Array(transcript.lineIDs.prefix(2)), held.map(\.id), "a replaced line keeps its id")
+    }
+
+    func testARevisionOfLinesThisFollowerNeverHeldTouchesOnlyTheLinesItHolds() {
+        var transcript = SystemTranscript()
+        transcript.apply(segment("Late.", line: 5, speakerLabel: "Speaker 1"), at: start)
+
+        transcript.apply(
+            revision(from: 3, [("Speaker 2", "Missed."), ("Speaker 2", "Missed too."), ("Speaker 4", "Late.")]),
+            at: start)
+
+        XCTAssertEqual(transcript.lines.map(\.text), ["Late."])
+        XCTAssertEqual(transcript.lines.map(\.speakerLabel), ["Speaker 4"])
+    }
+
+    func testARevisionThatJoinsLinesDropsTheOnesItJoined() {
+        var transcript = SystemTranscript()
+        transcript.apply(segment("Late.", line: 3, speakerLabel: "Speaker 2"), at: start)
+        transcript.apply(segment("Later.", line: 4, speakerLabel: "Speaker 1"), at: start)
+
+        // Line 3 set under the speaker of line 2, so it joined that line.
+        transcript.apply(revision(from: 2, [("Speaker 1", "Early. Late."), ("Speaker 1", "Later.")]), at: start)
+
+        XCTAssertEqual(transcript.lines.map(\.text), ["Later."])
+        XCTAssertEqual(transcript.lines.map(\.number), [3])
+    }
+
+    func testAMergeLeavesNumberedLinesAsTheySet() {
+        var transcript = SystemTranscript()
+        transcript.apply(segment("Hello.", line: 0, speakerLabel: "Speaker 3"), at: start)
+
+        transcript.apply(event(.speakerMerged, speakerLabel: "Speaker 1", mergedFrom: "Speaker 3"), at: start)
+
+        XCTAssertEqual(transcript.lines.map(\.speakerLabel), ["Speaker 3"])
+    }
+
+    func testASegmentOpensALineWhereTheDaemonNumbersANewOne() {
+        var transcript = SystemTranscript()
+        transcript.apply(segment("One", line: 0, speakerLabel: "Speaker 1"), at: start)
+        transcript.apply(segment("two.", line: 0, speakerLabel: "Speaker 1"), at: start)
+        transcript.apply(segment("Three.", line: 1, speakerLabel: "Speaker 1"), at: start)
+
+        XCTAssertEqual(transcript.lines.map(\.text), ["One two.", "Three."])
+    }
+
     func testSegmentsBecomeLinesAndCopyAsTheFileWritesThem() {
         var transcript = SystemTranscript()
         transcript.apply(event(.segmentTranscribed, text: " Morning. ", speakerLabel: "Speaker 1", at: 3), at: start)
@@ -50,13 +133,13 @@ final class SystemTranscriptTests: XCTestCase {
 
     func testASegmentThatGoesOnPastAClosingMarkTakesItBackFromItsOwnLine() {
         var transcript = SystemTranscript()
-        transcript.apply(event(.segmentTranscribed, text: "Taken from the series Friends."), at: start)
+        transcript.apply(event(.segmentTranscribed, text: "The report came in late."), at: start)
         transcript.apply(
-            event(.segmentTranscribed, text: "when Joey committed.", joining: .takesBackClosingMark),
+            event(.segmentTranscribed, text: "when the review ended.", joining: .takesBackClosingMark),
             at: start)
         transcript.apply(event(.segmentTranscribed, text: "Next."), at: start)
 
-        XCTAssertEqual(transcript.lines.map(\.text), ["Taken from the series Friends when Joey committed.", "Next."])
+        XCTAssertEqual(transcript.lines.map(\.text), ["The report came in late when the review ended.", "Next."])
     }
 
     func testASegmentAfterTheStreamWentDownOpensALine() {
@@ -74,6 +157,28 @@ final class SystemTranscriptTests: XCTestCase {
 
         XCTAssertEqual(transcript.lines.map(\.text), ["One.", "missed start goes on"])
         XCTAssertEqual(transcript.lines.map(\.speakerLabel), ["Speaker 1", "Speaker 2"])
+    }
+
+    func testANumberedSegmentAfterTheStreamWentDownOpensALine() {
+        var transcript = SystemTranscript()
+        transcript.apply(segment("We should ship", line: 7, speakerLabel: "Speaker 1"), at: start)
+        transcript.markStreamDown()
+        // "it on Monday" went to line 7 while the stream was down.
+        transcript.apply(segment("and tell sales", line: 7, speakerLabel: "Speaker 1"), at: start)
+
+        XCTAssertEqual(transcript.lines.map(\.text), ["We should ship", "and tell sales"])
+    }
+
+    func testASegmentAfterARevisionJoinsItsLineThoughTheStreamWentDown() {
+        var transcript = SystemTranscript()
+        transcript.apply(segment("We should ship", line: 7, speakerLabel: "Speaker 1"), at: start)
+        transcript.markStreamDown()
+        // The revision brings line 7 whole, with what the stream missed.
+        transcript.apply(revision(from: 7, [("Speaker 1", "We should ship it on Monday")]), at: start)
+
+        transcript.apply(segment("and tell sales", line: 7, speakerLabel: "Speaker 1"), at: start)
+
+        XCTAssertEqual(transcript.lines.map(\.text), ["We should ship it on Monday and tell sales"])
     }
 
     func testAFollowerThatJoinsMidParagraphStillOpensALine() {

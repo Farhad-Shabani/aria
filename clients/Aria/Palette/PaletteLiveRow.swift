@@ -32,12 +32,11 @@ struct PaletteLiveRow: View {
         return ZStack(alignment: .leading) {
             Text(line?.text ?? "Live Transcript")
                 .paletteRowText(truncation: .head)
-                .contentTransition(reduceMotion ? .opacity : .interpolate)
                 .id(line?.id)
-                .transition(reduceMotion ? .opacity : .push(from: .bottom))
+                .transition(reduceMotion ? .identity : .push(from: .bottom))
         }
         .clipped()
-        .animation(.smooth(duration: 0.35), value: line)
+        .animation(reduceMotion ? nil : .smooth, value: line?.id)
     }
 
     /// Red while recording, as a recorder's is. Hovering turns it into a stop symbol.

@@ -49,6 +49,11 @@ pub(crate) struct AnonymousNumbering {
 }
 
 impl AnonymousNumbering {
+    /// The highest number issued so far, 0 before the first.
+    pub(crate) fn issued(&self) -> u32 {
+        self.issued
+    }
+
     pub(crate) fn issue(&mut self) -> Label {
         self.issued += 1;
         Label::Anonymous(self.issued)

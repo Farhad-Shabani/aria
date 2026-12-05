@@ -130,8 +130,7 @@ pub fn label_recording<Stt: StreamingEngine>(
 }
 
 /// The voice track's labels for each segment's audio, with gaps closed as
-/// system transcription closes them. The bench settles per segment where system transcription settles
-/// per paragraph.
+/// system transcription closes them.
 fn settled(
     segmentation: &Path,
     speaker: SpeakerConfig,
