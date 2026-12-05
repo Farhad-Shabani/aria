@@ -1,0 +1,4 @@
+#!/bin/sh
+#
+# Runs the shell script at this link's path plus ".body".
+. "$0.body"
