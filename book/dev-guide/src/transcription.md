@@ -124,8 +124,8 @@ A phrase split across segments cannot be matched as one vocabulary term.
 
 ### Test your spellings
 
-`VocabularyMatcher` works without a model, so you can test it directly. Put this in
-`tests/vocabulary.rs`:
+`VocabularyMatcher` works without a model, so you can test it directly. Put
+this in `tests/vocabulary.rs`:
 
 ```rust
 use aria_stt::VocabularyMatcher;

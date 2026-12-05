@@ -1,30 +1,29 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use aria_kit::transcription::layer::vocabulary::{Holders, NameTable, TableWatch};
+use aria_kit::transcription::layer::vocabulary::{
+    Holders, NameTable, TableWatch, VocabularyMatcher,
+};
 
-use crate::VocabularyMatcher;
 use crate::names::Lists;
 
 /// What `LIVE_BYTES` counts beside the current table: the personal rules,
 /// every personal-only matcher, older tables and rules a press still holds,
 /// and every list. Each is counted once, however many hold it.
 pub(super) struct Memory {
-    /// The current personal rules, which the table and every matcher built
+    /// The bytes of the current personal rules, which the table and every matcher built
     /// under them share.
     pub(super) rules: usize,
     /// Each personal-only matcher, its bytes, and its rules' revision.
-    pub(super) matchers: Vec<(Weak<VocabularyMatcher>, usize, u64)>,
-    /// Older revisions' rules, counted while something built under them
+    matchers: Vec<(Weak<VocabularyMatcher>, usize, u64)>,
+    /// The bytes of older revisions' rules, counted while something built under them
     /// lives.
-    pub(super) older_rules: HashMap<u64, usize>,
+    older_rules: HashMap<u64, usize>,
     /// Older tables a press may still hold, oldest first, and the personal
     /// rules revision each was built under.
-    pub(super) older_tables: Vec<(TableWatch, u64)>,
-    /// Matchers handed out from older tables, and the slots each served.
-    pub(super) older_views: Vec<(Weak<VocabularyMatcher>, Holders)>,
-    /// Counted apart from the table, since a status may still hold a list a
-    /// rescan replaced.
+    older_tables: Vec<(TableWatch, u64)>,
+    /// Matchers no longer handed out, the slots each served, and its table.
+    older_views: Vec<(Weak<VocabularyMatcher>, Holders, TableWatch)>,
     pub(super) lists: Vec<(Weak<Lists>, usize)>,
 }
 
@@ -40,8 +39,6 @@ impl Memory {
         }
     }
 
-    /// Counts `matcher`, built under rules `revision`, once, however many
-    /// hold it.
     pub(super) fn track(&mut self, matcher: &Arc<VocabularyMatcher>, revision: u64) {
         self.matchers
             .retain(|(snapshot, _, _)| snapshot.strong_count() != 0);
@@ -56,7 +53,6 @@ impl Memory {
         }
     }
 
-    /// Counts `lists` once, however many entries hold them.
     pub(super) fn track_lists(&mut self, lists: &Arc<Lists>) {
         self.lists.retain(|(lists, _)| lists.strong_count() != 0);
         if self.added_by_lists(lists) != 0 {
@@ -80,20 +76,36 @@ impl Memory {
         self.older_rules.insert(revision, older);
     }
 
-    /// Watches `view`, a matcher of a table being replaced, while a press
-    /// holds it.
-    pub(super) fn watch_view(&mut self, view: &Arc<VocabularyMatcher>, served: Holders) {
+    /// Watches `view`, a matcher of `table` no longer handed out, while a
+    /// press holds it.
+    pub(super) fn watch_view(
+        &mut self,
+        view: &Arc<VocabularyMatcher>,
+        served: Holders,
+        table: TableWatch,
+    ) {
         self.older_views
-            .retain(|(view, _)| view.strong_count() != 0);
-        self.older_views.push((Arc::downgrade(view), served));
+            .retain(|(view, _, _)| view.strong_count() != 0);
+        self.older_views.push((Arc::downgrade(view), served, table));
+    }
+
+    /// Whether a press still holds a matcher of `table` that is no longer
+    /// handed out. Retiring a slot keeps the table but hands out new
+    /// matchers.
+    pub(super) fn holds_view_of(&self, table: &NameTable) -> bool {
+        self.older_views
+            .iter()
+            .any(|(view, _, of)| view.strong_count() != 0 && of.watches(table))
     }
 
     /// The slots a press on an older table still serves.
-    pub(super) fn held_before(&self) -> Holders {
+    pub(super) fn in_use_before(&self) -> Holders {
         self.older_views
             .iter()
-            .filter(|(view, _)| view.strong_count() != 0)
-            .fold(Holders::NONE, |held, (_, served)| held.union(*served))
+            .filter(|(view, _, _)| view.strong_count() != 0)
+            .fold(Holders::NONE, |in_use, (_, served, _)| {
+                in_use.union(*served)
+            })
     }
 
     /// What `LIVE_BYTES` counts with `table` current, built under rules
@@ -120,8 +132,6 @@ impl Memory {
             + self.lists.iter().map(|(_, bytes)| bytes).sum::<usize>()
     }
 
-    /// What `used()` counts for the tables with `table` current: it, and
-    /// what the older ones still alive keep beyond it.
     pub(super) fn tables(&self, table: &NameTable) -> usize {
         table.estimated_bytes() + table.older_bytes(self.older())
     }
@@ -159,8 +169,6 @@ impl Memory {
         self.older_tables.iter().map(|(table, _)| table)
     }
 
-    /// The bytes `matcher` adds once published: none when it is counted
-    /// already.
     pub(super) fn added_by(&self, matcher: &Arc<VocabularyMatcher>) -> usize {
         let held = Arc::downgrade(matcher);
         if self.matchers.iter().any(|(live, _, _)| live.ptr_eq(&held)) {
@@ -170,8 +178,6 @@ impl Memory {
         }
     }
 
-    /// The bytes `lists` add once published: none when an entry already
-    /// holds them.
     pub(super) fn added_by_lists(&self, lists: &Arc<Lists>) -> usize {
         let held = Arc::downgrade(lists);
         if self.lists.iter().any(|(live, _)| live.ptr_eq(&held)) {
@@ -191,8 +197,6 @@ impl Memory {
         }
     }
 
-    /// The bytes freeing `lists` would give back: none while something else
-    /// holds them too.
     pub(super) fn freed_lists(lists: &Arc<Lists>) -> usize {
         if Arc::strong_count(lists) == 1 {
             lists.estimated_bytes()

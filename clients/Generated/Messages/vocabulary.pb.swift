@@ -385,7 +385,7 @@ public nonisolated struct Aria_Daemon_V1_VocabularyList: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  /// The distinct names a press can match: across a group's ready parts.
+  /// The distinct names a press can match, across a group's ready parts.
   public var termCount: UInt64 = 0
 
   /// Names that passed the keep rules, before the cap left term_count.
@@ -397,32 +397,38 @@ public nonisolated struct Aria_Daemon_V1_VocabularyList: Sendable {
   /// Personal rules changed after it was compiled.
   public var stale: Bool = false
 
-  /// A group's parts whose names are ready, and all its parts: its own
-  /// names and each member repo, at most 41. Both absent for a repo.
-  public var readyParts: UInt32 {
-    get {_readyParts ?? 0}
-    set {_readyParts = newValue}
+  /// Absent for a repo.
+  public var parts: Aria_Daemon_V1_VocabularyParts {
+    get {_parts ?? Aria_Daemon_V1_VocabularyParts()}
+    set {_parts = newValue}
   }
-  /// Returns true if `readyParts` has been explicitly set.
-  public var hasReadyParts: Bool {self._readyParts != nil}
-  /// Clears the value of `readyParts`. Subsequent reads from it will return its default value.
-  public mutating func clearReadyParts() {self._readyParts = nil}
-
-  public var totalParts: UInt32 {
-    get {_totalParts ?? 0}
-    set {_totalParts = newValue}
-  }
-  /// Returns true if `totalParts` has been explicitly set.
-  public var hasTotalParts: Bool {self._totalParts != nil}
-  /// Clears the value of `totalParts`. Subsequent reads from it will return its default value.
-  public mutating func clearTotalParts() {self._totalParts = nil}
+  /// Returns true if `parts` has been explicitly set.
+  public var hasParts: Bool {self._parts != nil}
+  /// Clears the value of `parts`. Subsequent reads from it will return its default value.
+  public mutating func clearParts() {self._parts = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _readyParts: UInt32? = nil
-  fileprivate var _totalParts: UInt32? = nil
+  fileprivate var _parts: Aria_Daemon_V1_VocabularyParts? = nil
+}
+
+/// A group's parts: its own names and each member repo's.
+public nonisolated struct Aria_Daemon_V1_VocabularyParts: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The parts whose names are ready, at most `total`.
+  public var ready: UInt32 = 0
+
+  /// At most 41.
+  public var total: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
@@ -780,7 +786,7 @@ nonisolated extension Aria_Daemon_V1_VocabularyFolder: SwiftProtobuf.Message, Sw
 
 nonisolated extension Aria_Daemon_V1_VocabularyList: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".VocabularyList"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{2}term_count\0\u{3}found_count\0\u{1}completeness\0\u{1}stale\0\u{3}ready_parts\0\u{3}total_parts\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{2}term_count\0\u{3}found_count\0\u{1}completeness\0\u{1}stale\0\u{2}\u{3}parts\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -792,8 +798,7 @@ nonisolated extension Aria_Daemon_V1_VocabularyList: SwiftProtobuf.Message, Swif
       case 3: try { try decoder.decodeSingularUInt64Field(value: &self.foundCount) }()
       case 4: try { try decoder.decodeSingularEnumField(value: &self.completeness) }()
       case 5: try { try decoder.decodeSingularBoolField(value: &self.stale) }()
-      case 6: try { try decoder.decodeSingularUInt32Field(value: &self._readyParts) }()
-      case 7: try { try decoder.decodeSingularUInt32Field(value: &self._totalParts) }()
+      case 8: try { try decoder.decodeSingularMessageField(value: &self._parts) }()
       default: break
       }
     }
@@ -816,11 +821,8 @@ nonisolated extension Aria_Daemon_V1_VocabularyList: SwiftProtobuf.Message, Swif
     if self.stale != false {
       try visitor.visitSingularBoolField(value: self.stale, fieldNumber: 5)
     }
-    try { if let v = self._readyParts {
-      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 6)
-    } }()
-    try { if let v = self._totalParts {
-      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 7)
+    try { if let v = self._parts {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
     } }()
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -830,8 +832,42 @@ nonisolated extension Aria_Daemon_V1_VocabularyList: SwiftProtobuf.Message, Swif
     if lhs.foundCount != rhs.foundCount {return false}
     if lhs.completeness != rhs.completeness {return false}
     if lhs.stale != rhs.stale {return false}
-    if lhs._readyParts != rhs._readyParts {return false}
-    if lhs._totalParts != rhs._totalParts {return false}
+    if lhs._parts != rhs._parts {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_VocabularyParts: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".VocabularyParts"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ready\0\u{1}total\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.ready) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.total) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.ready != 0 {
+      try visitor.visitSingularUInt32Field(value: self.ready, fieldNumber: 1)
+    }
+    if self.total != 0 {
+      try visitor.visitSingularUInt32Field(value: self.total, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_VocabularyParts, rhs: Aria_Daemon_V1_VocabularyParts) -> Bool {
+    if lhs.ready != rhs.ready {return false}
+    if lhs.total != rhs.total {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -13,7 +13,7 @@ pub(super) enum VocabularyCommand {
     Status { directory: Option<PathBuf> },
     /// Rescan file and folder names to prepare a directory's vocabulary
     Refresh { directory: Option<PathBuf> },
-    /// Remove a directory's cached vocabulary
+    /// Drop the names Aria keeps for a directory's project
     Forget { directory: Option<PathBuf> },
     /// Add a word to your dictionary
     Add { word: String },

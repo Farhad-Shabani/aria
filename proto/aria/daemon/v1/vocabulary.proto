@@ -9,7 +9,7 @@ service VocabularyService {
   rpc GetStatus(VocabularyRequest) returns (VocabularyStatus);
   rpc Forget(VocabularyRequest) returns (VocabularyStatus);
   // Adds a word to your dictionary. Dictation uses it once the daemon
-  // recompiles, which waits for any dictation in flight to end.
+  // recompiles.
   rpc AddWord(AddWordRequest) returns (AddWordResponse);
   // Removes a word from your dictionary. Once the daemon recompiles, dictation
   // stops typing it, including through pairs learned from chats.
@@ -82,7 +82,7 @@ message VocabularyFolder {
 
 // The list dictation uses now.
 message VocabularyList {
-  // The distinct names a press can match: across a group's ready parts.
+  // The distinct names a press can match, across a group's ready parts.
   uint64 term_count = 2;
   // Names that passed the keep rules, before the cap left term_count.
   uint64 found_count = 3;
@@ -90,10 +90,16 @@ message VocabularyList {
   VocabularyCompleteness completeness = 4;
   // Personal rules changed after it was compiled.
   bool stale = 5;
-  // A group's parts whose names are ready, and all its parts: its own
-  // names and each member repo, at most 41. Both absent for a repo.
-  optional uint32 ready_parts = 6;
-  optional uint32 total_parts = 7;
+  // Absent for a repo.
+  VocabularyParts parts = 8;
+}
+
+// A group's parts: its own names and each member repo's.
+message VocabularyParts {
+  // The parts whose names are ready, at most `total`.
+  uint32 ready = 1;
+  // At most 41.
+  uint32 total = 2;
 }
 
 enum VocabularyCompleteness {

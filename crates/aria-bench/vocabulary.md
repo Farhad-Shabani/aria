@@ -133,8 +133,8 @@ just rust-test aria-voice \
   --ignored
 ```
 
-For project vocabulary collection, run the same test command with
-`vocabulary_collection_benchmark` as the test name. Set
+For project vocabulary collection, run the same test command on `aria-indexer`
+with `vocabulary_collection_benchmark` as the test name. Set
 `ARIA_VOCABULARY_COLLECTION_RESULTS` to a fresh path in a directory with mode
 `0700`. Set `ARIA_VOCABULARY_SCAN_DIR` to include a local folder. The report
 contains counts and timings and omits filenames and extracted names.

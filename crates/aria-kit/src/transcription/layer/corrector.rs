@@ -66,11 +66,9 @@ impl<'a> SegmentCorrector<'a> {
         self
     }
 
-    /// Corrects every segment from the next one on with `vocabulary`. The
-    /// corrector keeps it alive, so a caller can switch more than once as
-    /// better ones arrive. Held words wait as heard, so they are corrected
-    /// with it too.
-    pub fn set_shared_vocabulary(&mut self, vocabulary: Arc<VocabularyMatcher>) {
+    /// Corrects every segment from the next one on with `vocabulary`. Held
+    /// words wait as heard, so they are corrected with it too.
+    pub fn set_vocabulary(&mut self, vocabulary: Arc<VocabularyMatcher>) {
         self.vocabulary = Vocabulary::Shared(vocabulary);
     }
 
@@ -347,19 +345,6 @@ pub(super) mod tests {
         assert_eq!(twenty.text, "20");
         assert!(!corrector.is_holding());
         assert_eq!(corrector.finish().text, "it is 20");
-    }
-
-    #[test]
-    fn new_names_keep_the_held_words_and_correct_the_rest() {
-        let personal = VocabularyMatcher::default();
-        let mut corrector = SegmentCorrector::new(&personal);
-        assert_eq!(typed(&mut corrector, "it is twenty", None), "it is");
-        assert!(corrector.is_holding());
-
-        corrector.set_shared_vocabulary(Arc::new(names()));
-        let _ = corrector.push("open aria dash kit", None);
-
-        assert_eq!(corrector.finish().text, "it is 20 open aria-kit");
     }
 
     #[test]

@@ -35,8 +35,7 @@ impl wire::vocabulary_service_server::VocabularyService for VocabularyRpc {
         let requested = requested(METHOD, request.into_inner())?;
         let runtime = Arc::clone(&self.runtime);
         let cancellation = CancellationToken::new();
-        // A client that leaves stops the wait, so the worker logs the
-        // failure nobody is left to receive.
+        // A client that leaves stops the wait.
         let _cancel_on_drop = cancellation.clone().drop_guard();
         let cancel = CancelToken::from_fn(move || cancellation.is_cancelled());
         let status = super::blocking(METHOD, move || runtime.refresh(requested, &cancel))

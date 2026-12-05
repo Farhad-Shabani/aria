@@ -1,7 +1,8 @@
-# What the per-project VocabularyMatcher at 4b6c60cd typed, built from each
-# set of a seed's parts alone. Each line: the state, the served parts as
-# bits, the trace's line count, and the FNV-1a digest of its lines.
-# To record it again, build that commit's matcher with
+# What the per-project VocabularyMatcher typed before the shared name table,
+# built from each set of a seed's parts alone. Each line: the state, the
+# served parts as bits, the trace's line count, and the FNV-1a digest of its
+# lines. To record it again, check out the parent of the commit that added
+# this file (git log --diff-filter=A -- <this file>). Build its matcher with
 # VocabularyMatcher::compile_paths_within from the chosen parts, in place of
 # table.matcher(served), and run the trace in vocabulary_traces.rs.
 seed 1	0000	1004	c72cb76fe9a395ca

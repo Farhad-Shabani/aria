@@ -10,6 +10,9 @@ pub(crate) const MAX_TERMS: usize = 100_000;
 pub const MAX_FOUND: usize = project::MAX_PARTS * MAX_TERMS;
 pub(crate) const MAX_CANDIDATES: usize = 128;
 pub(crate) const SELECTED_TERMS: usize = 2048;
+/// The most names one list may hold: every part's, each at most
+/// `SELECTED_TERMS`.
+pub const MAX_LISTED: usize = project::MAX_PARTS * SELECTED_TERMS;
 pub(crate) const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

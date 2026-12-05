@@ -141,19 +141,25 @@ impl Hash for Project {
 }
 
 /// Turns a found folder into its project. It refuses the home folder, `/`
-/// and volume roots, which hold too much to scan as one project.
+/// and volume roots, which hold too much to scan as one project. It takes
+/// only folders and repos the user owns, so another account can't plant a
+/// `.git` above a found folder and choose what dictation types.
 #[derive(Clone)]
 pub struct ProjectResolver {
     home: PathBuf,
+    uid: u32,
 }
 
 impl ProjectResolver {
     pub fn new(home: PathBuf) -> Self {
-        Self { home }
+        Self {
+            home,
+            uid: rustix::process::getuid().as_raw(),
+        }
     }
 
     /// The nearest repo at or above `found`, else a group at `found`.
-    /// `Ok(None)` when either is forbidden.
+    /// `Ok(None)` when either is forbidden or another account owns it.
     pub fn resolve(
         &self,
         found: &Path,
@@ -183,25 +189,37 @@ impl ProjectResolver {
         {
             return Ok(None);
         }
+        // As git does, the search stops where ownership changes.
         for folder in found.ancestors() {
             check()?;
-            if is_repo(CWD, folder).map_err(Error::Unreadable)? {
-                let identity = Identity::of(folder).map_err(Error::Unreadable)?;
-                if forbidden
-                    .holds(folder, identity)
-                    .map_err(Error::Unreadable)?
-                {
-                    return Ok(None);
-                }
-                let root = ProjectRoot {
-                    path: folder.to_path_buf(),
-                    identity,
-                };
-                return Ok(Some(Project {
-                    root,
-                    members: Vec::new(),
-                }));
+            let metadata = fs::metadata(folder).map_err(Error::Unreadable)?;
+            if metadata.uid() != self.uid {
+                break;
             }
+            match marker(folder, self.uid).map_err(Error::Unreadable)? {
+                Marker::Absent => {}
+                Marker::Foreign => return Ok(None),
+                Marker::Owned => {
+                    let identity = Identity::from(&metadata);
+                    if forbidden
+                        .holds(folder, identity)
+                        .map_err(Error::Unreadable)?
+                    {
+                        return Ok(None);
+                    }
+                    let root = ProjectRoot {
+                        path: folder.to_path_buf(),
+                        identity,
+                    };
+                    return Ok(Some(Project {
+                        root,
+                        members: Vec::new(),
+                    }));
+                }
+            }
+        }
+        if metadata.uid() != self.uid {
+            return Ok(None);
         }
         let mut members = Vec::new();
         for child in allowed_children(&found, &forbidden, check)? {
@@ -211,7 +229,7 @@ impl ProjectResolver {
             }
             // A child whose `.git` can't be looked up is left out, as the
             // walk leaves it out.
-            if is_repo(CWD, &child.path).unwrap_or(false) {
+            if is_owned_repo(&child.path, self.uid).unwrap_or(false) {
                 members.push(child);
             }
         }
@@ -281,19 +299,46 @@ impl Forbidden {
     }
 }
 
-/// A folder holding a `.git` folder or file is a repo of its own: another
-/// project's files, or a copy of this one. `folder` is relative to `parent`,
-/// or absolute. A lookup that fails for another reason than a missing marker
-/// is an error, so an unreadable marker never reads as absent.
-pub(super) fn is_repo(parent: impl AsFd, folder: &Path) -> io::Result<bool> {
+/// What a folder's `.git` says about who owns the repo there.
+enum Marker {
+    Absent,
+    Owned,
+    Foreign,
+}
+
+fn marker(folder: &Path, uid: u32) -> io::Result<Marker> {
+    Ok(match marker_owner(CWD, folder)? {
+        None => Marker::Absent,
+        Some(owner) if owner == uid => Marker::Owned,
+        Some(_) => Marker::Foreign,
+    })
+}
+
+/// The account that owns `folder`'s `.git` folder or file, or none when it
+/// has neither. `folder` is relative to `parent`, or absolute. A lookup that
+/// fails for another reason than a missing marker is an error, so an
+/// unreadable marker never reads as absent.
+fn marker_owner(parent: impl AsFd, folder: &Path) -> io::Result<Option<u32>> {
     match rustix::fs::statat(parent, folder.join(".git"), AtFlags::SYMLINK_NOFOLLOW) {
         Ok(metadata) => Ok(matches!(
             FileType::from_raw_mode(metadata.st_mode),
             FileType::RegularFile | FileType::Directory
-        )),
-        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Ok(false),
+        )
+        .then_some(metadata.st_uid)),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+fn is_owned_repo(folder: &Path, uid: u32) -> io::Result<bool> {
+    Ok(fs::metadata(folder)?.uid() == uid && matches!(marker(folder, uid)?, Marker::Owned))
+}
+
+/// A folder holding a `.git` folder or file is a repo of its own: another
+/// project's files, or a copy of this one. `folder` is relative to `parent`,
+/// or absolute.
+pub(super) fn is_repo(parent: impl AsFd, folder: &Path) -> io::Result<bool> {
+    Ok(marker_owner(parent, folder)?.is_some())
 }
 
 #[cfg(test)]
@@ -434,16 +479,45 @@ mod tests {
         let home = users.join("me");
         repo(&home);
         repo(&users.join("shared"));
-        let forbidden = Forbidden::load(&home).unwrap();
 
         let project = resolve(&home, &users).unwrap();
-        let children: Vec<PathBuf> = allowed_children(&canonical(&users), &forbidden, || Ok(()))
-            .unwrap()
-            .map(|child| child.unwrap().path)
-            .collect();
 
         assert_eq!(paths(project.members()), [canonical(&users).join("shared")]);
-        assert_eq!(children, [canonical(&users).join("shared")]);
+    }
+
+    fn resolve_as_another_user(home: &Path, found: &Path) -> Option<Project> {
+        ProjectResolver {
+            home: home.to_path_buf(),
+            uid: rustix::process::getuid().as_raw().wrapping_add(1),
+        }
+        .resolve(found, Deadline::never(), &CancelToken::never())
+        .unwrap()
+    }
+
+    #[test]
+    fn a_repo_marker_another_user_owns_is_foreign() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        repo(&root);
+        let uid = rustix::process::getuid().as_raw();
+
+        assert!(matches!(marker(&root, uid), Ok(Marker::Owned)));
+        assert!(matches!(
+            marker(&root, uid.wrapping_add(1)),
+            Ok(Marker::Foreign)
+        ));
+        assert!(matches!(marker(temp.path(), uid), Ok(Marker::Absent)));
+    }
+
+    #[test]
+    fn a_folder_another_user_owns_makes_no_group() {
+        let temp = tempfile::tempdir().unwrap();
+        let users = temp.path().join("Users");
+        repo(&users.join("shared"));
+        let home = home_folder(temp.path());
+
+        assert!(resolve(&home, &users).is_some());
+        assert_eq!(resolve_as_another_user(&home, &users), None);
     }
 
     #[test]

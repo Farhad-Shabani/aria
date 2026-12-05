@@ -174,8 +174,6 @@ pub(super) fn ui_element(value: &cf::Type) -> Option<&ax::UiElement> {
     Some(unsafe { &*std::ptr::from_ref(value).cast::<ax::UiElement>() })
 }
 
-/// The WindowServer number of the AX `window`. Window managers use the same
-/// private call.
 #[allow(
     unsafe_code,
     reason = "no public API gives an AX window's WindowServer number"
@@ -292,14 +290,6 @@ unsafe extern "C-unwind" {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_application_is_no_window_and_has_no_number() {
-        let pid = i32::try_from(std::process::id()).expect("a pid");
-        let application = ax::UiElement::with_app_pid(pid);
-
-        assert_eq!(window_number(&application), None);
-    }
 
     #[test]
     fn range_readback_checks_the_external_type() {

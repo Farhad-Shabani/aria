@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 
 use super::collection;
 use super::extract::LocalExtractor;
-use super::{PersonalRules, VocabularyMatcher, discover, select};
+use aria_kit::transcription::layer::vocabulary::{MatchError, PersonalRules, VocabularyMatcher};
+
+use super::{discover, select};
 
 /// A home folder above every test root, so no walk reaches it.
 fn outside() -> &'static Path {
@@ -109,9 +111,9 @@ fn measure(root: &Path, repetitions: usize, fixed_cases: bool) -> Result<Value, 
                     failure(
                         "compile",
                         match error {
-                            super::MatchError::Cancelled => "cancelled",
-                            super::MatchError::TooLarge => "too_large",
-                            super::MatchError::InvalidName => "invalid_name",
+                            MatchError::Cancelled => "cancelled",
+                            MatchError::TooLarge => "too_large",
+                            MatchError::InvalidName => "invalid_name",
                         },
                     )
                 })?;

@@ -117,8 +117,8 @@ impl TranscriptRoute {
 pub enum ProjectChoice {
     #[default]
     Default,
-    Directory(aria_settings::Directory),
-    Disabled,
+    Folder(aria_settings::Directory),
+    Off,
 }
 
 /// How a press finds its project, once settings apply.

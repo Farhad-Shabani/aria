@@ -175,13 +175,13 @@ pub trait TranscriptSink {
         None
     }
 
-    /// Where the press's text goes, for its project to be found from.
+    /// Where the press's text goes. The press finds its project from it.
     fn destination(&self) -> Option<aria_platform::delivery::Destination> {
         None
     }
 
     /// The press's project root, once its transcription ends.
-    fn project(&mut self, _project: Option<&std::path::Path>) {}
+    fn set_project(&mut self, _project: Option<&std::path::Path>) {}
 
     /// The dictation ended, as `result` says.
     fn dictation_finished(&mut self, _result: Result<(), &super::DictationError>) {}

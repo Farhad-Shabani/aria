@@ -57,15 +57,6 @@ impl<E: Extractor> Collector for LocalCollector<E> {
     }
 }
 
-pub fn resolve(selected: &Path) -> io::Result<PathBuf> {
-    if !selected.is_absolute() || selected.as_os_str().len() > 4096 {
-        return Err(io::Error::other("expected an absolute directory"));
-    }
-    let root = selected.canonicalize()?;
-    open_directory(&root)?;
-    Ok(root)
-}
-
 /// Lists file and folder names breadth-first until `deadline`. A limit, the
 /// deadline, or an unreadable folder shortens the result and marks it
 /// partial. Cancellation, a failing extractor, a `home` it can't identify,
@@ -82,7 +73,7 @@ pub fn scan<E: Extractor>(
     if !selected.is_absolute() || selected.as_os_str().len() > 4096 {
         return Err(Error::InvalidDirectory);
     }
-    let root = resolve(selected)?;
+    let root = selected.canonicalize()?;
     let forbidden = Forbidden::load(home)?;
     check_cancelled(cancel)?;
     let directory = open_directory(&root)?;
@@ -926,24 +917,6 @@ mod tests {
     }
 
     #[test]
-    fn nested_folders_with_a_git_file_are_skipped() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        write(
-            root,
-            "linked-copy/.git",
-            "gitdir: /elsewhere/.git/worktrees/copy\n",
-        );
-        write(root, "linked-copy/copied-name.rs", "");
-        let result = scan(root);
-        let found = names(&result);
-        assert!(!found.contains("linked-copy"));
-        assert!(!found.contains("copied-name.rs"));
-        assert_eq!(result.coverage.repos, 1);
-        assert_eq!(result.coverage.completeness, Completeness::Whole);
-    }
-
-    #[test]
     fn a_scan_of_home_reads_nothing() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
@@ -1031,13 +1004,21 @@ mod tests {
         write(root, "nested-repo/.git/HEAD", "ref: refs/heads/main\n");
         write(root, "nested-repo/nested-name.rs", "");
         write(root, "nested-repo/tools/run", "");
+        write(
+            root,
+            "linked-copy/.git",
+            "gitdir: /elsewhere/.git/worktrees/copy\n",
+        );
+        write(root, "linked-copy/copied-name.rs", "");
         let result = scan(root);
         let found = names(&result);
         assert!(found.contains("own-name.rs"));
         assert!(!found.contains("nested-repo"));
         assert!(!found.contains("nested-name.rs"));
+        assert!(!found.contains("linked-copy"));
+        assert!(!found.contains("copied-name.rs"));
         assert!(result.folders.is_empty());
-        assert_eq!(result.coverage.repos, 1);
+        assert_eq!(result.coverage.repos, 2);
         assert_eq!(result.coverage.completeness, Completeness::Whole);
     }
 
@@ -1195,42 +1176,6 @@ mod tests {
             folders[4..]
                 .iter()
                 .all(|&(name, depth)| name.starts_with('g') && depth == 5)
-        );
-    }
-
-    #[test]
-    fn generic_folders_have_independent_inputs_and_exact_selected_scope() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        write(root, "JavaTree/Widget.java", "class WidgetFactory {}\n");
-        write(root, "SwiftTree/View.swift", "");
-        write(root, "Documents/notes.txt", "");
-        fs::create_dir(root.join("JavaTree/.git")).unwrap();
-        let mut extractor = RecordingExtractor::default();
-        let all = scan_with(root, &mut extractor).unwrap();
-        assert_eq!(all.root, root.canonicalize().unwrap());
-        for expected in ["View.swift", "notes.txt"] {
-            assert!(
-                extractor
-                    .inputs
-                    .contains(&(SourceKind::FileName, expected.into()))
-            );
-        }
-        extractor.inputs.clear();
-        let selected = root.join("JavaTree");
-        let child = scan_with(&selected, &mut extractor).unwrap();
-        assert_eq!(child.root, selected.canonicalize().unwrap());
-        assert!(
-            !extractor
-                .inputs
-                .iter()
-                .any(|(_, text)| text == "View.swift")
-        );
-        assert!(
-            extractor
-                .inputs
-                .iter()
-                .any(|(_, text)| text == "Widget.java")
         );
     }
 

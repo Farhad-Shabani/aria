@@ -500,7 +500,7 @@ impl VocabularyMatcher {
                 }
             }
             whitespace = character.is_whitespace();
-            if count > NameTable::max_chars(bucket) {
+            if count > bucket.max_chars() {
                 break;
             }
             let end = start + offset + character.len_utf8();
@@ -1248,9 +1248,7 @@ mod tests {
         );
     }
 
-    /// When path names don't fit beside the respellings, the build drops
-    /// the respellings, as it does for terms. So a build never fails where
-    /// one without respellings fits.
+    /// A build never fails where one without respellings fits.
     #[test]
     fn path_names_too_large_beside_respellings_drop_the_respellings() {
         let never = CancelToken::never();

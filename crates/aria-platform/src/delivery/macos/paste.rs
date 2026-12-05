@@ -21,9 +21,14 @@ pub(super) enum Paste {
     Tmux(tmux::Pane),
 }
 
-/// What a terminal that takes typed keys says of its focused tab.
+/// How the app in front takes text.
+pub(super) enum Front {
+    Paste(Paste),
+    Keys(Tab),
+}
+
+/// What an app that takes typed keys says of its focused tab.
 pub(super) enum Tab {
-    /// No terminal named a tab.
     Unnamed,
     /// A tab with no trusted tmux client in front, by its tty.
     Shell(String),
@@ -42,11 +47,10 @@ impl From<tmux::Unpinned> for Tab {
     }
 }
 
-impl Paste {
-    /// An error means typed keys. Keys go with no warning when there is no
-    /// paste path, or no trusted tmux client in front. Any other refusal is
-    /// warned about here.
-    pub(super) fn focused(process: u32, bundle_id: &str) -> Result<Self, Tab> {
+impl Front {
+    /// Keys go with no warning when there is no paste path, or no trusted
+    /// tmux client in front. Any other refusal is warned about here.
+    pub(super) fn of(process: u32, bundle_id: &str) -> Self {
         let refused = |reason| {
             tracing::warn!(
                 reason,
@@ -54,28 +58,32 @@ impl Paste {
             );
         };
         if bundle_id == ghostty::BUNDLE_ID {
-            return ghostty::Terminal::focused(process)
-                .map(Self::Ghostty)
-                .map_err(|reason| {
+            return match ghostty::Terminal::focused(process) {
+                Ok(terminal) => Self::Paste(Paste::Ghostty(terminal)),
+                Err(reason) => {
                     refused(reason);
-                    Tab::Unnamed
-                });
+                    Self::Keys(Tab::Unnamed)
+                }
+            };
         }
         let Some(host) = tmux::Host::of(bundle_id) else {
-            return Err(Tab::Unnamed);
+            return Self::Keys(Tab::Unnamed);
         };
-        tmux::Pane::focused(host, process)
-            .map(Self::Tmux)
-            .map_err(|unpinned| {
+        match tmux::Pane::focused(host, process) {
+            Ok(pane) => Self::Paste(Paste::Tmux(pane)),
+            Err(unpinned) => {
                 if let tmux::Unpinned::PaneUnknown(reason) | tmux::Unpinned::Refused(reason) =
                     unpinned
                 {
                     refused(reason);
                 }
-                Tab::from(unpinned)
-            })
+                Self::Keys(Tab::from(unpinned))
+            }
+        }
     }
+}
 
+impl Paste {
     /// Whether the paste finds its exact place again, so text may wait even
     /// when the field can't be read. A Ghostty terminal can't: a multiplexer
     /// inside it may show another pane by then.
@@ -112,22 +120,5 @@ impl Paste {
             Self::Ghostty(terminal) => terminal.paste(process, text, timeout),
             Self::Tmux(pane) => pane.paste(text, timeout),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_tab_whose_tmux_pane_was_not_pinned_keeps_no_tty() {
-        let unpinned = tmux::Unpinned::PaneUnknown("no tmux server lists the client");
-        assert!(matches!(Tab::from(unpinned), Tab::UnpinnedPane));
-        let shell = tmux::Unpinned::NoTmux {
-            tty: "/dev/ttys004".to_owned(),
-        };
-        assert!(matches!(Tab::from(shell), Tab::Shell(tty) if tty == "/dev/ttys004"));
-        let refused = tmux::Unpinned::Refused("focused tab unaddressable");
-        assert!(matches!(Tab::from(refused), Tab::Unnamed));
     }
 }

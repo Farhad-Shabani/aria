@@ -1,6 +1,6 @@
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
@@ -33,7 +33,7 @@ use aria_segmentation::pyannote::Pyannote;
 use aria_settings::StreamingSupport;
 use aria_speaker::wespeaker::WeSpeaker;
 
-use super::rewrites::{CorrectedTranscript, CorrectionSettings};
+use super::rewrites::{self, CorrectedTranscript, CorrectionSettings};
 use super::{
     CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
     DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, GhostSnapshot,
@@ -680,7 +680,7 @@ where
         if result.is_err() {
             control.request_recording_stop();
         }
-        sinks.project(names.project().as_deref());
+        sinks.set_project(names.project().as_deref());
         sinks.recording_finished(&mut whole, result.as_ref().map(|_| ()));
         if let Ok(transcript) = &result {
             // The stop cue plays on this stage, so the sound must be back first.
@@ -972,12 +972,10 @@ struct SegmentEnds<'a> {
     held_since: Option<Instant>,
 }
 
-/// A press's names, read before each correction: its project's newest once
-/// ready, else personal words. Text already typed keeps the names it typed
-/// with.
+/// A press's names, read before each correction. Text already typed keeps
+/// the names it typed with.
 struct Names<'a> {
     read: &'a mut dyn FnMut() -> Arc<VocabularyMatcher>,
-    /// The names in use, `None` before the first correction.
     current: Option<Arc<VocabularyMatcher>>,
 }
 
@@ -999,7 +997,6 @@ impl<'a> SegmentEnds<'a> {
         }
     }
 
-    /// The names to correct with now: the newest ready.
     fn vocabulary(&mut self) -> &VocabularyMatcher {
         let next = (self.names.read)();
         let changed = !self
@@ -1008,7 +1005,7 @@ impl<'a> SegmentEnds<'a> {
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, &next));
         if changed {
-            self.corrector.set_shared_vocabulary(Arc::clone(&next));
+            self.corrector.set_vocabulary(Arc::clone(&next));
         }
         self.names.current.insert(next)
     }
@@ -1087,10 +1084,6 @@ struct Delivery<'a> {
     started_at: Instant,
 }
 
-/// What a corrector starts with. Every correction reads its names first,
-/// so it never corrects with these.
-static NO_NAMES: LazyLock<VocabularyMatcher> = LazyLock::new(VocabularyMatcher::default);
-
 impl<'a> Published<'a> {
     fn new(
         settings: &DictationSettings,
@@ -1102,10 +1095,13 @@ impl<'a> Published<'a> {
         let streaming = settings.delivery_mode == DeliveryMode::Streaming;
         // Complete delivery types the decoder's whole transcript, which
         // keeps every mark.
+        // Every correction reads its names first, so a corrector never
+        // corrects with the names it starts with.
+        let none = rewrites::spoken(None);
         let corrector = if streaming {
-            SegmentCorrector::new(&NO_NAMES)
+            SegmentCorrector::new(none)
         } else {
-            SegmentCorrector::keeping_marks(&NO_NAMES)
+            SegmentCorrector::keeping_marks(none)
         }
         .with_writing(settings.writing());
         Self {
@@ -1753,9 +1749,9 @@ where
         self.0.destination().or_else(|| self.1.destination())
     }
 
-    fn project(&mut self, project: Option<&Path>) {
-        self.0.project(project);
-        self.1.project(project);
+    fn set_project(&mut self, project: Option<&Path>) {
+        self.0.set_project(project);
+        self.1.set_project(project);
     }
 
     fn dictation_finished(&mut self, result: Result<(), &DictationError>) {
@@ -3319,8 +3315,6 @@ mod tests {
         settings(DeliveryMode::Streaming, OutputMode::Insert)
     }
 
-    /// Personal words until the `switch_at`th read, then `project`, then
-    /// `later`. Each `find` goes to `log`.
     struct ScriptedNames {
         log: Arc<Mutex<Vec<String>>>,
         reads: usize,
@@ -3368,7 +3362,6 @@ mod tests {
         }
     }
 
-    /// Logs when the press starts, its project, and when it finishes.
     struct Bracketed(Arc<Mutex<Vec<String>>>);
 
     impl TranscriptSink for Bracketed {
@@ -3391,7 +3384,7 @@ mod tests {
             Ok(())
         }
 
-        fn project(&mut self, project: Option<&Path>) {
+        fn set_project(&mut self, project: Option<&Path>) {
             self.0
                 .lock()
                 .unwrap()
@@ -3408,7 +3401,10 @@ mod tests {
     }
 
     fn switching<'a>(read: &'a mut dyn FnMut() -> Arc<VocabularyMatcher>) -> SegmentEnds<'a> {
-        SegmentEnds::new(SegmentCorrector::new(&NO_NAMES), Names::new(read))
+        SegmentEnds::new(
+            SegmentCorrector::new(rewrites::spoken(None)),
+            Names::new(read),
+        )
     }
 
     fn listed(canonical: &str) -> Arc<VocabularyMatcher> {
@@ -3424,7 +3420,6 @@ mod tests {
         )
     }
 
-    /// Each read gives the next of `names`, then the last again.
     fn in_turn(reads: &mut usize, names: &[&Arc<VocabularyMatcher>]) -> Arc<VocabularyMatcher> {
         *reads += 1;
         Arc::clone(names[(*reads - 1).min(names.len() - 1)])
@@ -3486,7 +3481,6 @@ mod tests {
         );
     }
 
-    /// Text typed with one table stays, and later segments take newer names.
     #[test]
     fn segments_after_typed_text_take_newer_names() {
         let (_directory, capture) = judged_capture();
@@ -3518,8 +3512,8 @@ mod tests {
         assert_eq!(delivered(&log.entries()), typed);
     }
 
-    /// Complete delivery types only its final transcript, so that is
-    /// corrected with the names ready then, not those a segment read.
+    /// Complete delivery types only its final transcript, so the names
+    /// ready at the end correct it.
     #[test]
     fn complete_delivery_corrects_with_the_names_ready_at_the_end() {
         let (_directory, capture) = judged_capture();

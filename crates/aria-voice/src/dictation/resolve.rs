@@ -78,8 +78,8 @@ impl DictationSettings {
                     ProjectChoice::Default => ProjectLookup::InFront {
                         fallback: settings.vocabulary_dir,
                     },
-                    ProjectChoice::Directory(directory) => ProjectLookup::Folder(directory),
-                    ProjectChoice::Disabled => ProjectLookup::Off,
+                    ProjectChoice::Folder(directory) => ProjectLookup::Folder(directory),
+                    ProjectChoice::Off => ProjectLookup::Off,
                 }
             } else {
                 ProjectLookup::Off
@@ -338,19 +338,16 @@ mod tests {
             }
         );
         assert_eq!(
-            project(&settings, ProjectChoice::Directory(explicit.clone())),
+            project(&settings, ProjectChoice::Folder(explicit.clone())),
             ProjectLookup::Folder(explicit.clone())
         );
-        assert_eq!(
-            project(&settings, ProjectChoice::Disabled),
-            ProjectLookup::Off
-        );
+        assert_eq!(project(&settings, ProjectChoice::Off), ProjectLookup::Off);
         let disabled = Settings {
             vocabulary_enabled: false,
             ..settings
         };
         assert_eq!(
-            project(&disabled, ProjectChoice::Directory(explicit)),
+            project(&disabled, ProjectChoice::Folder(explicit)),
             ProjectLookup::Off
         );
     }

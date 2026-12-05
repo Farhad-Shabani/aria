@@ -43,7 +43,7 @@ impl Terminal {
     pub(super) fn focused(process: u32) -> Result<Self, &'static str> {
         let target = scripting::target(process)?;
         scripting::permit(&target, process, (SUITE, INPUT_TEXT))?;
-        confirmed_id(&target, process, Instant::now() + LOOKUP_TIMEOUT)
+        confirmed_id(&target, process, || Instant::now() + LOOKUP_TIMEOUT)
             .map(|id| Self {
                 id,
                 window: window::front_window(process),
@@ -56,7 +56,7 @@ impl Terminal {
     pub(super) fn check_pin(&self, process: u32) -> Result<(), DeliveryError> {
         let current = scripting::target(process)
             .map_err(Lookup::Unanswered)
-            .and_then(|target| confirmed_id(&target, process, Instant::now() + LOOKUP_TIMEOUT));
+            .and_then(|target| confirmed_id(&target, process, || Instant::now() + LOOKUP_TIMEOUT));
         focus::verdict(&self.id, current)
     }
 
@@ -94,7 +94,7 @@ impl Terminal {
         let tty = || self.tty(process, time_left(deadline)?);
         let focused = || {
             let target = scripting::target(process).ok()?;
-            confirmed_id(&target, process, deadline).ok()
+            confirmed_id(&target, process, || deadline).ok()
         };
         tty_or_window(
             tty,
@@ -158,10 +158,12 @@ fn tty_or_window(
     Ok(folder)
 }
 
+/// Each step asks `deadline` for its end. A fresh one per step gives the
+/// key-window check its full time after a slow scripting answer.
 fn confirmed_id(
     target: &NSAppleEventDescriptor,
     process: u32,
-    deadline: Instant,
+    deadline: impl Fn() -> Instant,
 ) -> Result<String, Lookup> {
     let app = NSAppleEventDescriptor::nullDescriptor();
     let terminal = scripting::property(FRONT_WINDOW, &app)
@@ -169,9 +171,9 @@ fn confirmed_id(
         .and_then(|tab| scripting::property(FOCUSED_TERMINAL, &tab))
         .and_then(|terminal| scripting::property(UNIQUE_ID, &terminal))
         .ok_or(Lookup::Unanswered("focused terminal unaddressable"))?;
-    let timeout = time_left(deadline).map_err(Lookup::Unanswered)?;
+    let timeout = time_left(deadline()).map_err(Lookup::Unanswered)?;
     let id = scripting::get_text(target, &terminal, timeout)?;
-    key_window::confirm(process, deadline).map_err(Lookup::Elsewhere)?;
+    key_window::confirm(process, deadline()).map_err(Lookup::Elsewhere)?;
     Ok(id)
 }
 

@@ -1941,8 +1941,8 @@ fn project_to_wire(
     use wire::start_dictation_request::Project;
     match project {
         ProjectChoice::Default => None,
-        ProjectChoice::Directory(path) => Some(Project::ProjectDirectory(path.as_str().to_owned())),
-        ProjectChoice::Disabled => Some(Project::ProjectVocabularyDisabled(
+        ProjectChoice::Folder(path) => Some(Project::ProjectDirectory(path.as_str().to_owned())),
+        ProjectChoice::Off => Some(Project::ProjectVocabularyDisabled(
             wire::ProjectVocabularyDisabled {},
         )),
     }
@@ -1956,9 +1956,9 @@ fn project_from_wire(
     Ok(match project {
         None => ProjectChoice::Default,
         Some(Project::ProjectDirectory(path)) => {
-            ProjectChoice::Directory(aria_settings::Directory::new(path.into())?)
+            ProjectChoice::Folder(aria_settings::Directory::new(path.into())?)
         }
-        Some(Project::ProjectVocabularyDisabled(_)) => ProjectChoice::Disabled,
+        Some(Project::ProjectVocabularyDisabled(_)) => ProjectChoice::Off,
     })
 }
 
@@ -1983,8 +1983,10 @@ impl From<aria_indexer::Status> for wire::VocabularyStatus {
                         Completeness::OutOfTime => wire::VocabularyCompleteness::OutOfTime,
                     } as i32,
                     stale: list.is_stale,
-                    ready_parts: list.parts.map(|parts| parts.ready as u32),
-                    total_parts: list.parts.map(|parts| parts.total as u32),
+                    parts: list.parts.map(|parts| wire::VocabularyParts {
+                        ready: parts.ready as u32,
+                        total: parts.total as u32,
+                    }),
                 }),
                 activity: match activity {
                     Activity::Idle => wire::VocabularyActivity::Idle,
@@ -2569,7 +2571,7 @@ impl TryFrom<wire::VocabularyRequest> for Option<aria_settings::Directory> {
     }
 }
 
-const MAX_VOCABULARY_NAMES: u64 = 100_000;
+const MAX_LISTED: u64 = aria_indexer::MAX_LISTED as u64;
 const MAX_FOUND: u64 = aria_indexer::MAX_FOUND as u64;
 
 impl TryFrom<wire::VocabularyStatus> for aria_indexer::Status {
@@ -2586,7 +2588,7 @@ impl TryFrom<wire::VocabularyStatus> for aria_indexer::Status {
             .list
             .map(|list| {
                 for (field, count, limit) in [
-                    ("term count", list.term_count, MAX_VOCABULARY_NAMES),
+                    ("term count", list.term_count, MAX_LISTED),
                     ("found count", list.found_count, MAX_FOUND),
                 ] {
                     if count > limit {
@@ -2604,9 +2606,9 @@ impl TryFrom<wire::VocabularyStatus> for aria_indexer::Status {
                         });
                     }
                 };
-                let parts = match (list.ready_parts, list.total_parts) {
-                    (None, None) => None,
-                    (Some(ready), Some(total)) => {
+                let parts = match list.parts {
+                    None => None,
+                    Some(wire::VocabularyParts { ready, total }) => {
                         if u64::from(total) > MAX_PARTS as u64 {
                             return Err(ProtocolError::InvalidVocabularyCount(
                                 "total parts",
@@ -2623,12 +2625,6 @@ impl TryFrom<wire::VocabularyStatus> for aria_indexer::Status {
                             ready: ready as usize,
                             total: total as usize,
                         })
-                    }
-                    (Some(_), None) => {
-                        return Err(ProtocolError::MissingBody("vocabulary total parts"));
-                    }
-                    (None, Some(_)) => {
-                        return Err(ProtocolError::MissingBody("vocabulary ready parts"));
                     }
                 };
                 Ok(List {
@@ -5316,7 +5312,7 @@ mod tests {
 
     #[test]
     fn vocabulary_status_keeps_its_shape_and_bounds_its_counts() {
-        use aria_indexer::{Activity, Completeness, Failure, List, Status};
+        use aria_indexer::{Activity, Completeness, Failure, List, MAX_PARTS, Parts, Status};
         let list = List {
             terms: 2048,
             found: 2665,
@@ -5349,6 +5345,20 @@ mod tests {
                 }),
                 activity: Activity::Failed(Failure::Limit),
             },
+            Status::Folder {
+                project_root: Some("/work".into()),
+                list: Some(List {
+                    terms: MAX_LISTED as usize,
+                    found: aria_indexer::MAX_FOUND,
+                    completeness: Completeness::Whole,
+                    is_stale: false,
+                    parts: Some(Parts {
+                        ready: MAX_PARTS - 1,
+                        total: MAX_PARTS,
+                    }),
+                }),
+                activity: Activity::Idle,
+            },
         ] {
             assert_eq!(
                 Status::try_from(wire::VocabularyStatus::from(status.clone())).unwrap(),
@@ -5363,7 +5373,7 @@ mod tests {
         let mut unspecified = oversized.clone();
         let mut too_many_terms = oversized.clone();
         wire_list(&mut oversized).found_count = MAX_FOUND + 1;
-        wire_list(&mut too_many_terms).term_count = MAX_VOCABULARY_NAMES + 1;
+        wire_list(&mut too_many_terms).term_count = MAX_LISTED + 1;
         wire_list(&mut unspecified).completeness = wire::VocabularyCompleteness::Unspecified as i32;
         assert!(matches!(
             Status::try_from(oversized),
@@ -5386,37 +5396,12 @@ mod tests {
         ));
     }
 
-    /// A group with the most parts and the most names a status can carry
-    /// decodes.
-    #[test]
-    fn a_full_groups_status_decodes() {
-        use aria_indexer::{Activity, Completeness, List, MAX_PARTS, Parts, Status};
-        let status = Status::Folder {
-            project_root: Some("/work".into()),
-            list: Some(List {
-                terms: MAX_VOCABULARY_NAMES as usize,
-                found: aria_indexer::MAX_FOUND,
-                completeness: Completeness::Whole,
-                is_stale: false,
-                parts: Some(Parts {
-                    ready: MAX_PARTS - 1,
-                    total: MAX_PARTS,
-                }),
-            }),
-            activity: Activity::Idle,
-        };
-
-        let decoded = Status::try_from(wire::VocabularyStatus::from(status.clone()));
-
-        assert_eq!(decoded.unwrap(), status);
-    }
-
-    /// A group's part counts come both or neither, at most `MAX_PARTS`, and no
-    /// more ready than there are.
+    /// A group has at most `MAX_PARTS` parts, and no more ready parts than
+    /// parts.
     #[test]
     fn a_groups_part_counts_are_checked() {
         use aria_indexer::{Activity, Completeness, List, MAX_PARTS, Status};
-        let status = |ready: Option<u32>, total: Option<u32>| {
+        let status = |ready: u32, total: u32| {
             let mut wire = wire::VocabularyStatus::from(Status::Folder {
                 project_root: Some("/work".into()),
                 list: Some(List {
@@ -5429,28 +5414,19 @@ mod tests {
                 activity: Activity::Idle,
             });
             let list = wire_list(&mut wire);
-            list.ready_parts = ready;
-            list.total_parts = total;
+            list.parts = Some(wire::VocabularyParts { ready, total });
             Status::try_from(wire)
         };
         let most = u32::try_from(MAX_PARTS).unwrap();
 
-        assert!(status(Some(most), Some(most)).is_ok());
+        assert!(status(most, most).is_ok());
         assert!(matches!(
-            status(Some(1), Some(most + 1)),
+            status(1, most + 1),
             Err(ProtocolError::InvalidVocabularyCount("total parts", _))
         ));
         assert!(matches!(
-            status(Some(3), Some(2)),
+            status(3, 2),
             Err(ProtocolError::InvalidVocabularyCount("ready parts", _))
-        ));
-        assert!(matches!(
-            status(Some(1), None),
-            Err(ProtocolError::MissingBody("vocabulary total parts"))
-        ));
-        assert!(matches!(
-            status(None, Some(1)),
-            Err(ProtocolError::MissingBody("vocabulary ready parts"))
         ));
     }
 
@@ -5490,8 +5466,8 @@ mod tests {
         use aria_voice::dictation::ProjectChoice;
         for project in [
             ProjectChoice::Default,
-            ProjectChoice::Disabled,
-            ProjectChoice::Directory(Directory::new("/projects/aria".into()).unwrap()),
+            ProjectChoice::Off,
+            ProjectChoice::Folder(Directory::new("/projects/aria".into()).unwrap()),
         ] {
             let request = DictationRequest {
                 project,
@@ -5517,7 +5493,7 @@ mod tests {
         };
         assert_eq!(
             DictationRequest::try_from(disabled).unwrap().project,
-            ProjectChoice::Disabled
+            ProjectChoice::Off
         );
         for path in ["relative", "/projects/../secret", "/project\0"] {
             let request = wire::StartDictationRequest {

@@ -12,9 +12,10 @@ use aria_kit::voice_activity::SileroVad;
 use super::super::capture::{CaptureBackend, PreparedCapture};
 use super::super::inference::client::RemoteRecognizer;
 use super::DictationSetup;
+use aria_indexer::PressVocabulary;
 use aria_indexer::Runtime as VocabularyRuntime;
-use aria_indexer::{PressVocabulary, VocabularyMatcher};
 use aria_kit::audio::{CaptureError, RecordingReader, WakeWordControl, WakeWordMonitor};
+use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 use aria_platform::delivery::{DeliveryError, DeliveryFactory, Destination, PlatformTextDelivery};
 use aria_settings::Directory;
 use aria_settings::config::ConfigError;
@@ -70,8 +71,6 @@ where
     T: Recognizer,
     M: Mode,
 {
-    /// Runs `work` against the enrolled voices, with the wake word
-    /// suspended until it returns.
     fn suspended<R>(
         &self,
         work: impl FnOnce() -> Result<R, DictationError>,
@@ -88,7 +87,6 @@ where
     }
 }
 
-/// A press's names as the indexer finds them.
 struct IndexedNames(PressVocabulary);
 
 impl PressNames for IndexedNames {
@@ -97,7 +95,7 @@ impl PressNames for IndexedNames {
     }
 
     fn names(&mut self) -> Arc<VocabularyMatcher> {
-        self.0.names().unwrap_or_else(|| self.0.personal())
+        self.0.names()
     }
 
     fn project(&self) -> Option<PathBuf> {

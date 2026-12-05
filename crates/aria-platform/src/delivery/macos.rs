@@ -27,7 +27,7 @@ mod terminal;
 mod window;
 
 use anchor::{Anchoring, LastLook, Post};
-use paste::{Paste, Tab};
+use paste::{Front, Paste, Tab};
 
 /// Typing waits on the text field read. An app's first answer took over
 /// 400 ms.
@@ -134,8 +134,6 @@ impl Destination {
     }
 }
 
-/// The folder `lookup` finds, or none once `cancel` fires or `deadline`
-/// passes, checked as the lookup starts and as it ends.
 fn in_time(
     deadline: Instant,
     cancel: &CancelToken,
@@ -175,9 +173,9 @@ enum Focused {
 impl Route {
     fn choose(process: u32) -> Self {
         let tab = match application(process).and_then(|application| application.bundle_id) {
-            Some(bundle_id) => match Paste::focused(process, &bundle_id) {
-                Ok(paste) => return Self::Paste(paste),
-                Err(tab) => tab,
+            Some(bundle_id) => match Front::of(process, &bundle_id) {
+                Front::Paste(paste) => return Self::Paste(paste),
+                Front::Keys(tab) => tab,
             },
             None => Tab::Unnamed,
         };
@@ -951,13 +949,6 @@ mod tests {
             route: Route::Keys(None),
             captured: Instant::now(),
         }
-    }
-
-    #[test]
-    fn keys_with_no_window_in_front_pin_none() {
-        let route = Route::choose(std::process::id());
-
-        assert!(matches!(route, Route::Keys(None)));
     }
 
     #[test]

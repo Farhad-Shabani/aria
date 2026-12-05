@@ -16,11 +16,9 @@ mod registry;
 mod scan;
 pub(crate) mod select;
 
-pub use aria_kit::transcription::layer::vocabulary::{
-    MatchError, PersonalRules, Term, VocabularyMatcher,
-};
-pub use finder::{FinderThread, LOOKUP_BUDGET};
 pub use press::PressVocabulary;
 pub use project::MAX_PARTS;
 pub use registry::{Error, PersonalSources, Runtime, Worker, WorkerThread};
-pub use scan::{Candidate, Completeness, Coverage, Discovery, MAX_FOUND, Source, SourceKind};
+pub use scan::{
+    Candidate, Completeness, Coverage, Discovery, MAX_FOUND, MAX_LISTED, Source, SourceKind,
+};

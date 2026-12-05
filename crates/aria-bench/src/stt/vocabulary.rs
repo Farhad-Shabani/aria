@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use aria_harness::artifact::{Provenance, fingerprint, fingerprint_value, write_json};
 use aria_harness::stats::bootstrap;
-use aria_indexer::{PersonalRules, Term, VocabularyMatcher};
 use aria_kit::cancel::CancelToken;
+use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term, VocabularyMatcher};
 use aria_kit::transcription::{SegmentCorrector, Writing};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

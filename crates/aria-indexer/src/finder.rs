@@ -13,7 +13,7 @@ use crate::project::{Project, ProjectResolver};
 
 /// How long a press's whole lookup may take: the folder finder, root
 /// resolution and the fallback.
-pub const LOOKUP_BUDGET: Duration = Duration::from_millis(300);
+pub(crate) const LOOKUP_BUDGET: Duration = Duration::from_millis(300);
 
 type Lookup = Box<dyn Fn(Option<&Destination>, Instant, &CancelToken) -> Option<PathBuf> + Send>;
 
@@ -24,7 +24,7 @@ pub(crate) struct ProjectFinder {
     shared: Arc<Shared>,
 }
 
-/// The finder's thread. Dropping it stops the thread and waits for it.
+/// Dropping it stops the thread and waits for it.
 pub struct FinderThread {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
@@ -46,7 +46,6 @@ struct Slot {
     stopping: bool,
 }
 
-/// What one press asks the finder for.
 pub(crate) struct Job {
     pub(crate) wanted: Wanted,
     pub(crate) destination: Option<Destination>,
@@ -72,14 +71,6 @@ impl ProjectFinder {
         )
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_lookup(
-        runtime: &Arc<crate::registry::Runtime>,
-        lookup: impl Fn(Option<&Destination>, Instant, &CancelToken) -> Option<PathBuf> + Send + 'static,
-    ) -> FinderThread {
-        runtime.spawn_finder_with(lookup)
-    }
-
     pub(crate) fn spawn_with(
         &self,
         resolver: ProjectResolver,
@@ -101,7 +92,7 @@ impl ProjectFinder {
     }
 
     /// Queues `job` in place of any job still queued. A stopped finder drops
-    /// it, so its press has none.
+    /// it, so its press gets no project.
     pub(crate) fn submit(&self, job: Job) {
         let mut slot = self.shared.slot();
         if slot.stopping {

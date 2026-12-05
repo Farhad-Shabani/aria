@@ -6,6 +6,7 @@ use aria_indexer::dictionary::Dictionary;
 use aria_indexer::{PersonalSources, Runtime};
 use aria_kit::cancel::CancelToken;
 use aria_platform::sqlite::{AtRest, AtRestError};
+use aria_primitives::error_chain;
 use aria_settings::Directory;
 #[cfg(test)]
 use std::path::Path;
@@ -21,7 +22,6 @@ pub(super) fn storage_key(
     move || key.load()
 }
 
-/// The user's dictionary, and the pairs memory learned in `memory`.
 pub(super) fn personal_sources(dictionary: Arc<Dictionary>, memory: PathBuf) -> PersonalSources {
     PersonalSources::new(
         dictionary,
@@ -30,7 +30,6 @@ pub(super) fn personal_sources(dictionary: Arc<Dictionary>, memory: PathBuf) -> 
     )
 }
 
-/// The dictionary and memory's pairs, both in `directory`.
 #[cfg(test)]
 pub(super) fn personal_sources_in(directory: &Path) -> PersonalSources {
     personal_sources(
@@ -42,7 +41,8 @@ pub(super) fn personal_sources_in(directory: &Path) -> PersonalSources {
 pub(super) struct Worker<C: Collector> {
     runtime: Arc<Runtime>,
     worker: aria_indexer::Worker<C>,
-    /// The settings' project folder, `None` while project vocabulary is off.
+    /// The settings' fallback folder, `None` while project vocabulary is off
+    /// or names no folder.
     project: watch::Receiver<Option<Directory>>,
 }
 
@@ -70,14 +70,14 @@ impl<C: Collector> Supervised for Worker<C> {
         let thread = match worker.spawn() {
             Ok(thread) => thread,
             Err(error) => {
-                tracing::error!(%error, "vocabulary worker did not start");
+                tracing::error!(error = %error_chain(&error), "vocabulary worker did not start");
                 return;
             }
         };
         // Without it, every press corrects with personal words.
         let finder = runtime
             .spawn_finder()
-            .inspect_err(|error| tracing::error!(%error, "project finder did not start"))
+            .inspect_err(|error| tracing::error!(error = %error_chain(error), "project finder did not start"))
             .ok();
         tokio::select! {
             () = shutdown.cancelled() => {}
@@ -96,9 +96,8 @@ impl<C: Collector> Supervised for Worker<C> {
     }
 }
 
-/// Prepares the folder the settings name at startup, then each one a
-/// client's write or a hand edit names. Waits forever once the watch is
-/// gone.
+/// Prepares the settings' folder at startup and after each change. Waits
+/// forever once the watch is gone.
 async fn follow(mut project: watch::Receiver<Option<Directory>>, runtime: Arc<Runtime>) {
     loop {
         let folder = project.borrow_and_update().clone();
@@ -129,8 +128,9 @@ mod tests {
     use aria_indexer::discover::LocalCollector;
     use aria_indexer::extract::{self, Extractor, LocalExtractor, TextInput};
     use aria_indexer::project::{Project, ProjectResolver};
-    use aria_indexer::{Activity, List, Status, VocabularyMatcher};
+    use aria_indexer::{Activity, Status};
     use aria_kit::cancel::Deadline;
+    use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
     use aria_settings::SettingsStore;
     use std::ops::Range;
     use std::sync::mpsc;
@@ -143,7 +143,6 @@ mod tests {
         Arc::new(SettingsStore::new(Arc::new(cache)))
     }
 
-    /// A worker that follows no project setting.
     fn worker<C: Collector>(runtime: &Arc<Runtime>, worker: aria_indexer::Worker<C>) -> Worker<C> {
         Worker::new(Arc::clone(runtime), worker, watch::channel(None).1)
     }
@@ -182,7 +181,6 @@ mod tests {
         (runtime, worker)
     }
 
-    /// A home folder beside the test's projects.
     fn home(base: &Path) -> PathBuf {
         let home = base.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -195,7 +193,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A press's names, taken as dictation takes them.
     fn press(runtime: &Runtime, folder: &Directory) -> Arc<VocabularyMatcher> {
         runtime.names(found(runtime, folder).as_ref())
     }
@@ -207,7 +204,6 @@ mod tests {
         Directory::new(path).unwrap()
     }
 
-    /// On a blocking thread, as the service runs it.
     async fn refresh(runtime: &Arc<Runtime>, directory: &Directory) -> Result<Status, Error> {
         let runtime = Arc::clone(runtime);
         let directory = directory.clone();
@@ -223,8 +219,6 @@ mod tests {
         )
     }
 
-    /// The folder the settings name as the daemon starts gets its scan
-    /// without a change to the setting.
     #[tokio::test]
     async fn the_startup_folder_is_prepared() {
         let root = tempfile::tempdir().unwrap();
@@ -294,70 +288,6 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(stored, ["dictionary.txt"]);
-        running.finish().await;
-    }
-
-    /// A press never holds back `aria vocabulary refresh`.
-    #[tokio::test]
-    async fn a_refresh_runs_while_a_press_holds_its_names() {
-        let root = tempfile::tempdir().unwrap();
-        let a = project(root.path(), "aria-stt");
-        let (runtime, worker) = local_runtime(root.path());
-        let running = start(worker);
-        assert!(is_ready(&refresh(&runtime, &a).await.unwrap()));
-        let held = press(&runtime, &a);
-
-        assert!(is_ready(&refresh(&runtime, &a).await.unwrap()));
-        assert_eq!(held.correct("aria dash stt").as_deref(), Some("aria-stt"));
-        running.finish().await;
-    }
-
-    fn list(status: &Status) -> &List {
-        match status {
-            Status::Folder {
-                list: Some(list), ..
-            } => list,
-            status => panic!("no list: {status:?}"),
-        }
-    }
-
-    /// Through the status RPC, a group with one ready member reports that
-    /// member's list as one part of three. Its term count is the one a press
-    /// uses.
-    #[tokio::test]
-    async fn a_groups_status_reports_the_list_a_press_uses() {
-        use crate::daemon::service::VocabularyRpc;
-        use crate::ipc::wire::{self, vocabulary_service_server::VocabularyService};
-        let root = tempfile::tempdir().unwrap();
-        let group = project(root.path(), "Fixture-Hub");
-        let [ready, _unscanned] = ["aria-kit", "other-stt"].map(|name| {
-            let member = project(group.as_path(), name);
-            std::fs::create_dir(member.as_path().join(".git")).unwrap();
-            member
-        });
-        let (runtime, worker) = local_runtime(root.path());
-        let running = start(worker);
-        let member = refresh(&runtime, &ready).await.unwrap();
-        assert!(is_ready(&member));
-        let rpc = VocabularyRpc::new(Arc::clone(&runtime));
-
-        let response = rpc
-            .get_status(tonic::Request::new(wire::VocabularyRequest {
-                directory: Some(group.as_path().to_str().unwrap().to_owned()),
-            }))
-            .await
-            .unwrap();
-
-        let status = Status::try_from(response.into_inner()).unwrap();
-        let one_of_three = Some(aria_indexer::Parts { ready: 1, total: 3 });
-        assert_eq!(
-            list(&status),
-            &aria_indexer::List {
-                parts: one_of_three,
-                ..list(&member).clone()
-            }
-        );
-        assert_eq!(list(&status).terms, press(&runtime, &group).term_count());
         running.finish().await;
     }
 

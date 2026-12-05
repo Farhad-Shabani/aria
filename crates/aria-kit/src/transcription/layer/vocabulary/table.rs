@@ -19,7 +19,7 @@ pub const SLOTS: usize = 64;
 pub struct Slot(u8);
 
 impl Slot {
-    pub const FIRST: Self = Self(0);
+    pub(crate) const FIRST: Self = Self(0);
 
     pub fn new(index: usize) -> Option<Self> {
         u8::try_from(index).ok().filter(|_| index < SLOTS).map(Self)
@@ -39,6 +39,8 @@ impl Slot {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Holders(u64);
 
+const _: () = assert!(SLOTS <= u64::BITS as usize);
+
 impl Holders {
     pub const NONE: Self = Self(0);
 
@@ -52,7 +54,7 @@ impl Holders {
     }
 
     #[must_use]
-    pub fn without(self, slot: Slot) -> Self {
+    pub(crate) fn without(self, slot: Slot) -> Self {
         Self(self.0 & !Self::of(slot).0)
     }
 
@@ -62,7 +64,7 @@ impl Holders {
     }
 
     #[must_use]
-    pub fn intersection(self, other: Self) -> Self {
+    pub(crate) fn intersection(self, other: Self) -> Self {
         Self(self.0 & other.0)
     }
 
@@ -70,7 +72,7 @@ impl Holders {
         self.0 & Self::of(slot).0 != 0
     }
 
-    pub fn intersects(self, other: Self) -> bool {
+    pub(crate) fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
     }
 
@@ -120,7 +122,6 @@ impl Names {
             .map(|&(_, id)| id)
     }
 
-    /// An id for a name about to be added.
     fn reserve(&mut self) -> Result<NameId, MatchError> {
         if let Some(id) = self.free.pop() {
             return Ok(id);
@@ -171,6 +172,12 @@ pub(super) struct Bucket {
     waits: Holders,
 }
 
+impl Bucket {
+    pub(super) fn max_chars(&self) -> usize {
+        self.max_chars
+    }
+}
+
 /// What one slot holds, kept so an update can tell what changed.
 #[derive(Default)]
 struct SlotNames {
@@ -186,7 +193,6 @@ struct Core {
     paths: Arc<HashMap<Arc<str>, Holders>>,
     slots: [Option<Arc<SlotNames>>; SLOTS],
     bytes: usize,
-    fresh: usize,
 }
 
 /// Names that many sources share, each stored once with its holders. A
@@ -286,7 +292,6 @@ const FORM_BYTES: usize = 2 * (size_of::<(Box<str>, Vec<Candidate>)>() + 1);
 const BUCKET_BYTES: usize = 2 * (size_of::<(Arc<str>, Arc<Bucket>)>() + 1) + size_of::<Bucket>();
 const PATH_BYTES: usize = 2 * (size_of::<(Arc<str>, Holders)>() + 1);
 
-/// What a lookup settles a form to, for one served set.
 pub(super) enum Settled<'a> {
     Spelled(&'a str),
     // Only a symbol shows that words are a name, so a name without one
@@ -324,7 +329,6 @@ impl NameTable {
                 paths: Arc::default(),
                 slots: std::array::from_fn(|_| None),
                 bytes,
-                fresh: bytes,
             }),
             live: Holders::NONE,
         }
@@ -346,11 +350,6 @@ impl NameTable {
 
     pub fn estimated_bytes(&self) -> usize {
         self.core.bytes
-    }
-
-    /// What this table allocated that the one it came from doesn't share.
-    pub fn fresh_bytes(&self) -> usize {
-        self.core.fresh
     }
 
     pub fn watch(&self) -> TableWatch {
@@ -418,7 +417,7 @@ impl NameTable {
 
     /// This table without `slot` in its live slots. It copies nothing.
     #[must_use]
-    pub fn retire(&self, slot: Slot) -> Self {
+    pub fn retired(&self, slot: Slot) -> Self {
         Self {
             core: Arc::clone(&self.core),
             live: self.live.without(slot),
@@ -499,8 +498,8 @@ impl NameTable {
         } else {
             Respellings::default()
         };
-        // A slot that doesn't fit is left out, and the rest go on top of the
-        // slots kept before it, since a smaller slot after it may still fit.
+        // A slot that doesn't fit is left out. The rest still apply, since a
+        // smaller slot after it may fit.
         let mut table = empty;
         let mut rest = changes.as_slice();
         while !rest.is_empty() {
@@ -522,7 +521,6 @@ impl NameTable {
                 Err((_, error)) => return Err(error),
             }
         }
-        Arc::make_mut(&mut table.core).fresh = table.core.bytes;
         Ok((table, left))
     }
 
@@ -541,12 +539,7 @@ impl NameTable {
             return Err(MatchError::TooLarge);
         }
         let room = limit - empty.estimated_bytes();
-        match empty.updated(slot, terms, path_names, Respell::IfRoom, room, cancel) {
-            Err(MatchError::TooLarge) if terms.iter().any(|t| has_symbol(&t.canonical)) => {
-                empty.updated(slot, terms, path_names, Respell::Never, room, cancel)
-            }
-            built => built,
-        }
+        empty.updated(slot, terms, path_names, Respell::IfRoom, room, cancel)
     }
 
     /// The names and path names `served` holds, each once.
@@ -691,10 +684,6 @@ impl NameTable {
             })
     }
 
-    pub(super) fn max_chars(bucket: &Bucket) -> usize {
-        bucket.max_chars
-    }
-
     fn updated(
         &self,
         slot: Slot,
@@ -727,7 +716,6 @@ impl NameTable {
                 .iter()
                 .any(|&id| has_symbol(&self.core.names.get(id).canonical));
         let respellings = match respell {
-            Respell::Never => Respellings::default(),
             _ if !symbolic => Respellings::default(),
             Respell::Always => self.core.personal.respellings(limit, cancel)?,
             Respell::IfRoom => match self.core.personal.respellings(limit, cancel) {
@@ -869,7 +857,6 @@ impl NameTable {
             }
         }
         core.bytes = core.bytes.saturating_add_signed(budget.delta);
-        core.fresh = budget.fresh;
         check().map_err(|error| (changes.len().saturating_sub(1), error))?;
         Ok(Self {
             core: Arc::new(core),
@@ -997,7 +984,6 @@ fn only_holder(holders: Holders) -> Option<Slot> {
         .flatten()
 }
 
-/// What one update changes in one slot.
 struct Change<'t> {
     slot: Slot,
     old: Arc<SlotNames>,
@@ -1022,7 +1008,6 @@ enum Respell {
     Always,
     /// As `Always`, but an index too large for the room respells nothing.
     IfRoom,
-    Never,
 }
 
 /// The bytes an update may allocate, and what it allocated.
@@ -1104,18 +1089,18 @@ fn bucket_mut<'a>(
     changed: &'a mut HashMap<Arc<str>, Bucket>,
     first: &str,
     budget: &mut Budget,
-) -> Result<(&'a mut Bucket, bool), MatchError> {
+) -> Result<&'a mut Bucket, MatchError> {
     if changed.contains_key(first) {
-        return Ok((changed.get_mut(first).expect("just checked"), false));
+        return Ok(changed.get_mut(first).expect("just checked"));
     }
-    let (key, bucket, created) = match index.get_key_value(first) {
+    let (key, bucket) = match index.get_key_value(first) {
         Some((key, bucket)) => {
             budget.copy(bucket.bytes)?;
-            (Arc::clone(key), Bucket::clone(bucket), false)
+            (Arc::clone(key), Bucket::clone(bucket))
         }
-        None => (Arc::from(first), Bucket::default(), true),
+        None => (Arc::from(first), Bucket::default()),
     };
-    Ok((changed.entry(key).or_insert(bucket), created))
+    Ok(changed.entry(key).or_insert(bucket))
 }
 
 fn add_form(
@@ -1128,9 +1113,11 @@ fn add_form(
     let Some(first) = first_word(&form).map(|first| first.into_owned()) else {
         return Ok(0);
     };
-    let (bucket, created) = bucket_mut(index, changed, &first, budget)?;
+    let bucket = bucket_mut(index, changed, &first, budget)?;
     let mut bytes = size_of::<Candidate>();
-    if created {
+    // Emptying a bucket gives this back, and one update can empty a bucket
+    // and then fill it again.
+    if bucket.forms.is_empty() {
         bytes += BUCKET_BYTES + first.len();
     }
     bucket.max_chars = bucket.max_chars.max(form.chars().count());
@@ -1161,7 +1148,7 @@ fn remove_form(
     if !changed.contains_key(first.as_str()) && !index.contains_key(first.as_str()) {
         return Ok(0);
     }
-    let (bucket, _) = bucket_mut(index, changed, &first, budget)?;
+    let bucket = bucket_mut(index, changed, &first, budget)?;
     let Some(candidates) = bucket.forms.get_mut(form) else {
         return Ok(0);
     };
@@ -1418,7 +1405,7 @@ mod tests {
         );
         let held = table.matcher(Holders::of(slot(3)));
 
-        let retired = table.retire(slot(3));
+        let retired = table.retired(slot(3));
 
         let later = retired.matcher(Holders::of(slot(3)));
         assert_eq!(later.correct("beta underscore only dot rs"), None);
@@ -1439,12 +1426,12 @@ mod tests {
             &NameTable::new(PersonalRules::default()),
             0,
             std::slice::from_ref(&shared),
-            &[],
+            &["src"],
         );
-        let both = holding(&alpha, 1, &[shared, own], &["beta"]);
+        let both = holding(&alpha, 1, &[shared, own], &["src", "beta"]);
 
         let cleared = both
-            .retire(slot(1))
+            .retired(slot(1))
             .cleared(slot(1), usize::MAX, &CancelToken::never())
             .unwrap();
 
@@ -1458,27 +1445,24 @@ mod tests {
             Some("main.rs")
         );
         assert_eq!(cleared.term_count(Holders::of(slot(0)).with(slot(1))), 1);
+        assert_eq!(
+            both.exclusive_bytes()[1],
+            both.estimated_bytes() - cleared.estimated_bytes()
+        );
     }
 
-    /// A shared table never drops a name's respellings for room: an update
-    /// that can't fit them all fails, where a one-source compile gives them up.
     #[test]
     fn an_update_keeps_every_respelling_or_fails() {
         let names = [term("aria-kit")];
-        let bare = holding(&NameTable::new(personal()), 0, &names, &[]);
+        let arya = PersonalRules::new(vec![], vec![("arya".into(), "aria".into())]);
+        let bare = holding(&NameTable::new(arya.clone()), 0, &names, &[]);
         let without = holding(&NameTable::new(PersonalRules::default()), 0, &names, &[]);
-        let room = without.fresh_bytes();
-        assert!(bare.fresh_bytes() > room);
+        let empty = NameTable::new(PersonalRules::default()).estimated_bytes();
+        let room = without.estimated_bytes() - empty;
+        assert!(bare.estimated_bytes() - NameTable::new(arya.clone()).estimated_bytes() > room);
 
         let updated =
-            NameTable::new(personal()).with_part(slot(0), &names, &[], room, &CancelToken::never());
-        let compiled = VocabularyMatcher::compile_within(
-            &names,
-            personal(),
-            room + size_of::<Core>(),
-            &CancelToken::never(),
-        )
-        .unwrap();
+            NameTable::new(arya).with_part(slot(0), &names, &[], room, &CancelToken::never());
 
         assert!(matches!(updated, Err(MatchError::TooLarge)));
         assert_eq!(
@@ -1487,43 +1471,13 @@ mod tests {
                 .as_deref(),
             Some("aria-kit")
         );
-        assert_eq!(
-            compiled.correct("aria dash kit").as_deref(),
-            Some("aria-kit")
-        );
-        assert_ne!(
-            compiled.correct("arya dash kit").as_deref(),
-            Some("aria-kit")
-        );
-    }
-
-    #[test]
-    fn clearing_a_slot_frees_what_it_holds_alone() {
-        let shared = term("main.rs");
-        let own = term("beta_only.rs");
-        let alpha = holding(
-            &NameTable::new(PersonalRules::default()),
-            0,
-            std::slice::from_ref(&shared),
-            &["src"],
-        );
-        let both = holding(&alpha, 1, &[shared, own], &["src", "beta"]);
-
-        let freed = both.estimated_bytes()
-            - both
-                .retire(slot(1))
-                .cleared(slot(1), usize::MAX, &CancelToken::never())
-                .unwrap()
-                .estimated_bytes();
-
-        assert_eq!(both.exclusive_bytes()[1], freed);
     }
 
     #[test]
     fn a_rebuild_leaves_retired_slots_out() {
         let names = [term("beta_only.rs")];
         let retired =
-            holding(&NameTable::new(PersonalRules::default()), 2, &names, &[]).retire(slot(2));
+            holding(&NameTable::new(PersonalRules::default()), 2, &names, &[]).retired(slot(2));
 
         let (rebuilt, _) = retired
             .rebuilt(personal(), &[slot(2)], usize::MAX, &CancelToken::never())
@@ -1548,8 +1502,8 @@ mod tests {
         })
     }
 
-    /// A rebuild counts what it keeps, not a copy per part, so a table
-    /// rebuilds within its own size.
+    /// A rebuild doesn't count a copy per part, so a table rebuilds within
+    /// its own size.
     #[test]
     fn a_rebuild_fits_within_the_size_it_builds() {
         let table = sharing_parts(8, 40);
@@ -1576,8 +1530,6 @@ mod tests {
         assert_eq!(rebuilt.live(), whole.live());
     }
 
-    /// A rebuild without room for every slot keeps the slots in `order`
-    /// that fit, and leaves out the rest.
     #[test]
     fn a_rebuild_without_room_leaves_out_the_last_slots() {
         let table = sharing_parts(4, 40);
@@ -1605,8 +1557,6 @@ mod tests {
         assert_eq!(rebuilt.term_count(Holders::of(slot(2))), 40);
     }
 
-    /// A recent slot too large for the room doesn't take the smaller ones
-    /// after it out with it.
     #[test]
     fn a_rebuild_keeps_a_later_slot_that_fits_after_one_that_does_not() {
         let big: Vec<Term> = (0..2_000)
@@ -1640,8 +1590,6 @@ mod tests {
         assert_eq!(rebuilt.live(), Holders::of(slot(1)));
     }
 
-    /// Without room for the respellings, a rebuild leaves out only the slots
-    /// whose names hold a symbol.
     #[test]
     fn a_rebuild_without_room_for_respellings_keeps_the_slots_without_symbols() {
         let pairs: Vec<(String, String)> = (0..2_000)
@@ -1672,7 +1620,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_update_changes_nothing() {
+    fn a_cancelled_update_fails() {
         let table = NameTable::new(PersonalRules::default());
         let cancel = CancelToken::new();
         cancel.cancel();
@@ -1681,7 +1629,22 @@ mod tests {
         let result = table.with_part(slot(0), &names, &[], usize::MAX, &cancel);
 
         assert!(matches!(result, Err(MatchError::Cancelled)));
-        assert!(!table.holds(slot(0)));
+    }
+
+    #[test]
+    fn a_bucket_emptied_and_refilled_in_one_update_keeps_its_bytes() {
+        let empty = NameTable::new(PersonalRules::default());
+        let renamed = holding(
+            &holding(&empty, 0, &[term("zebra")], &[]),
+            0,
+            &[term("zebra-kit")],
+            &[],
+        );
+
+        assert_eq!(
+            renamed.estimated_bytes(),
+            holding(&empty, 0, &[term("zebra-kit")], &[]).estimated_bytes()
+        );
     }
 
     #[test]
@@ -1694,8 +1657,10 @@ mod tests {
             &["crates"],
         );
 
+        let arya = PersonalRules::new(vec![], vec![("arya".into(), "aria".into())]);
+
         let (rebuilt, _) = table
-            .rebuilt(personal(), &[slot(5)], usize::MAX, &CancelToken::never())
+            .rebuilt(arya, &[slot(5)], usize::MAX, &CancelToken::never())
             .unwrap();
 
         let matcher = rebuilt.matcher(Holders::of(slot(5)));

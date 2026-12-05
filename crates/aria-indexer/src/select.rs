@@ -5,7 +5,9 @@ use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::layer::vocabulary::matching_forms;
 
 use super::scan::{MAX_SOURCE_BYTES, MAX_TERMS, SELECTED_TERMS};
-use super::{Source, Term};
+use aria_kit::transcription::layer::vocabulary::Term;
+
+use super::Source;
 
 const MAX_WORDS: usize = 6;
 const MAX_NUMBER_DIGITS: usize = 2;
@@ -198,7 +200,7 @@ fn charge(scratch: &mut usize, bytes: usize) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Candidate, PersonalRules, SourceKind, VocabularyMatcher};
+    use crate::{Candidate, SourceKind};
 
     fn source(path: &str, names: &[impl AsRef<str>]) -> Source {
         Source {
@@ -245,6 +247,7 @@ mod tests {
         for (name, kept) in [
             ("Cargo.toml", true),
             ("aria-kit", true),
+            ("écho-stt", true),
             ("batch_job.py", true),
             ("vex16.rs", true),
             ("AppDelegate.swift", true),
@@ -324,17 +327,6 @@ mod tests {
                 .terms
                 .iter()
                 .any(|term| term.canonical.starts_with("aria"))
-        );
-    }
-
-    #[test]
-    fn a_selected_non_ascii_name_is_typed() {
-        let selected = select(&[source("one", &["écho-stt", "Cargo.toml"])]);
-        let matcher =
-            VocabularyMatcher::compile(&selected.terms, PersonalRules::default()).unwrap();
-        assert_eq!(
-            matcher.correct("écho dash stt cargo dot toml"),
-            Some("écho-stt Cargo.toml".into())
         );
     }
 

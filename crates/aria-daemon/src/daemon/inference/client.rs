@@ -1486,8 +1486,8 @@ mod tests {
 
     #[tokio::test]
     async fn own_voice_rejection_precedes_upload_and_corrections_stay_on_device() {
-        use aria_indexer::{PersonalRules, VocabularyMatcher};
         use aria_kit::speaker::{Diarizer, Embedder, LevelSegmenter, SpeakerError};
+        use aria_kit::transcription::layer::vocabulary::{PersonalRules, VocabularyMatcher};
         use aria_voice::dictation::{DictationPipeline, testing::Loud};
         use aria_voice::stt::Transcription;
 

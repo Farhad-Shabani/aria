@@ -1,5 +1,5 @@
-//! The shared name table types, at each segment and at the end, what the
-//! per-project matcher it replaced typed for the same parts.
+//! The shared name table types, at each segment and at the end, what a
+//! per-project matcher typed for the same parts.
 
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::layer::SegmentCorrector;

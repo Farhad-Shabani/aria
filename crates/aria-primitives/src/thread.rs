@@ -28,12 +28,12 @@ pub fn lower_scheduling_class() {
     }
 }
 
-/// Does nothing, since no Linux class is measured to fit background work.
+/// Does nothing, since no measured Linux class fits background work.
 #[cfg(not(target_vendor = "apple"))]
 pub fn lower_scheduling_class() {}
 
-/// A QoS band, not a time-constraint policy: a raised thread may also run
-/// inference and disk writes, which a realtime budget would punish.
+/// Sets a QoS band. A time-constraint policy would punish a raised thread,
+/// which may also run inference and disk writes.
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code, reason = "pthread QoS has no safe binding")]
 fn set_qos_class(class: libc::qos_class_t) -> std::io::Result<()> {

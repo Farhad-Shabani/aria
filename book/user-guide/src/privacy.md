@@ -8,8 +8,9 @@ can also reach your clipboard, other apps, and files.
 
 ## Dictations
 
-[History](./history.md#saving) explains saving and retention controls. Turning
-saving off affects future dictations, not existing entries. Retained original
+[History](./history.md#saving) explains saving and retention controls. A saved
+dictation keeps its text and the path of its project folder. Turning saving off
+affects future dictations, not existing entries. Retained original
 audio can include background voices, even when a voice filter excludes them
 from the text.
 
@@ -189,10 +190,9 @@ save or discard it. Delete the files when you no longer need them.
 
 [Project vocabulary](./project-spellings.md) scans the project that holds
 the folder of the app in front, or the folder you choose. Aria keeps the names
-it finds in memory and
-never saves them to a file. Stopping
-Aria's background service or forgetting the folder drops them. Each time the
-service starts, it deletes `~/.aria/vocabulary/catalog.db` if one is there.
+it finds in memory and never saves them to a file. Stopping Aria's background
+service or forgetting the folder drops them. Each time the service starts, it
+deletes `~/.aria/vocabulary/catalog.db` if one is there.
 
 Voice profiles store a numeric representation of enrolled speech locally.
 They are recognition aids, not a way to authenticate a user or guarantee that

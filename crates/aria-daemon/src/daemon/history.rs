@@ -326,7 +326,7 @@ impl TranscriptSink for History {
         }
     }
 
-    fn project(&mut self, project: Option<&Path>) {
+    fn set_project(&mut self, project: Option<&Path>) {
         if let Some(entry) = &mut self.live {
             entry.project = project.map(Path::to_path_buf);
         }
@@ -644,8 +644,8 @@ mod tests {
         assert_eq!(entry.application, None);
     }
 
-    /// Each press records the project it found, not the folder the settings
-    /// fall back to. A failed decode that found none records none.
+    /// A press that found no project records none, even with a fallback
+    /// folder set.
     #[test]
     fn each_press_records_the_project_it_found() {
         let directory = tempfile::tempdir().unwrap();
@@ -669,7 +669,7 @@ mod tests {
             sink.dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
                 .unwrap();
             sink.segment(Utterance::anonymous("words")).unwrap();
-            sink.project(project);
+            sink.set_project(project);
             sink.recording_finished(&mut recording, result);
             sink.dictation_finished(Ok(()));
         }

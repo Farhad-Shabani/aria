@@ -206,8 +206,8 @@ impl Tty {
     }
 
     // The press pinned no pane, since the tab had no trusted tmux client in
-    // front as the press started. A tmux in front now answers with whichever
-    // pane it shows.
+    // front as the press started. A tmux in front now would answer with
+    // whichever pane it shows, so it is refused.
     fn working_folder_with(
         &self,
         session: impl Fn(&str) -> Result<proc_info::Session, &'static str>,
@@ -307,9 +307,8 @@ pub(super) struct Shown {
 /// the client is listed. tmux drops a read-only client's keys but not a paste
 /// from another command, so a read-only client is refused. A control-mode
 /// client, as iTerm2's tmux integration runs, and an `active-pane` client
-/// may show a different pane than the one tmux names, so they are refused
-/// too. An older tmux that leaves the fields it doesn't know empty is refused
-/// too.
+/// may show another pane than tmux names. Both are refused. An older tmux
+/// that leaves the fields it doesn't know empty is refused too.
 pub(super) fn pane_of(listing: &str, client: i32) -> Option<Result<Shown, &'static str>> {
     let client = client.to_string();
     listing.lines().find_map(|line| {
@@ -537,6 +536,10 @@ mod tests {
             listed_tty(listing, 40, "%5"),
             Err("tmux doesn't know the pane's tty")
         );
+        assert_eq!(
+            listed_tty("41 %17 /dev/ttys009\n", 40, "%17"),
+            Err("another tmux server answers on the socket")
+        );
     }
 
     /// The temporary folder sits behind macOS's `/var` symlink, and the
@@ -603,31 +606,6 @@ mod tests {
         assert_eq!(
             tty(&slow, &private, Duration::from_millis(100)),
             Err("tmux did not answer")
-        );
-    }
-
-    #[test]
-    fn a_pane_on_a_server_the_press_did_not_pin_has_no_tty() {
-        use std::os::unix::net::UnixListener;
-
-        let (_temp, root) = canonical_tempdir();
-        let private = folder(&root, "private", 0o700);
-        let restarted = Client {
-            pid: 92,
-            tmux: stub_tmux(&private, "printf '%s\\n' '41 %17 /dev/ttys009'"),
-        };
-        let socket = private.join("default");
-        let _server = UnixListener::bind(&socket).expect("a socket");
-
-        assert_eq!(
-            restarted.pane_tty(
-                &socket,
-                40,
-                "%17",
-                Duration::from_secs(5),
-                &CancelToken::new()
-            ),
-            Err("another tmux server answers on the socket")
         );
     }
 

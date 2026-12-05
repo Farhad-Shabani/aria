@@ -634,6 +634,10 @@ fn retry_settings(
     settings.own_voice_only |= entry
         .dictation()
         .is_some_and(|dictation| dictation.own_voice_only);
+    // Off means vocabulary is off now, so the entry's project stays unused.
+    if settings.project == ProjectLookup::Off {
+        return Ok(settings);
+    }
     settings.project = entry
         .project
         .as_ref()
@@ -1586,7 +1590,7 @@ mod history_tests {
             retry_settings(
                 &original,
                 DictationSettings::resolve(
-                    current,
+                    current.clone(),
                     DictationRequest::new(StopMode::OnSilence),
                     None,
                 ),
@@ -1594,6 +1598,22 @@ mod history_tests {
             ),
             Err(HistoryError::ProjectUnavailable)
         ));
+        let off = Settings {
+            vocabulary_enabled: false,
+            ..current
+        };
+        original.project = Some(directory.path().to_path_buf());
+        assert!(
+            retry_settings(
+                &original,
+                DictationSettings::resolve(off, DictationRequest::new(StopMode::OnSilence), None),
+                None,
+            )
+            .unwrap()
+            .project
+                == ProjectLookup::Off,
+            "vocabulary turned off since keeps the retry off"
+        );
         assert!(matches!(
             check_retry(&CancelToken::never(), Deadline::after(Duration::ZERO)),
             Err(HistoryError::Timeout)

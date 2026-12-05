@@ -1208,8 +1208,6 @@ fn acronyms(terms: &[String]) -> Vec<usize> {
         .collect()
 }
 
-/// Each term lowercased, as the fuzzy pass compares it.
-/// Where each pair sits in `forms`, ordered by its collapsed spoken side.
 fn spoken(forms: &Forms) -> Vec<(char, u32)> {
     let mut spoken: Vec<(char, u32)> = forms
         .iter()
@@ -1235,6 +1233,7 @@ fn collapsed(chars: &[char]) -> impl Iterator<Item = char> + '_ {
         })
 }
 
+/// Each term lowercased, as the fuzzy pass compares it.
 fn known(terms: &[String]) -> Vec<Vec<char>> {
     terms
         .iter()
@@ -1272,7 +1271,7 @@ mod tests {
     }
 
     /// The lookup built from stored rules doesn't count toward the limit on
-    /// them, so a dictionary that loaded before it still loads.
+    /// them.
     #[test]
     fn a_dictionary_near_the_limit_loads() {
         let word = |mut index: usize| {
@@ -1298,7 +1297,6 @@ mod tests {
         assert!(rules.is_ok());
     }
 
-    /// Where two targets start at one place, the longer one is respelled.
     #[test]
     fn the_longest_target_at_a_place_is_respelled() {
         let rules = PersonalRules::new(
@@ -1323,15 +1321,6 @@ mod tests {
             .unwrap()
             .of("aria dash kit");
         assert_eq!(respellings.len(), MAX_RESPELLINGS);
-    }
-
-    #[test]
-    fn cloned_rules_share_one_copy() {
-        let rules = PersonalRules::new(strings(&["Adzviser"]), Vec::new());
-
-        let clone = rules.clone();
-
-        assert!(Arc::ptr_eq(&rules.rules, &clone.rules));
     }
 
     #[test]

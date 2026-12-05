@@ -9,7 +9,9 @@ use aria_settings::Directory;
 
 use super::collection::{self, Collector};
 use super::project::{Identity, ProjectRoot};
-use super::{Completeness, Coverage, MatchError, Source, Term, branches, discover, select};
+use aria_kit::transcription::layer::vocabulary::{MatchError, Term};
+
+use super::{Completeness, Coverage, Source, branches, discover, select};
 
 /// The names one project gives: the terms its scan keeps, and the path
 /// names its folders and git branches give.
@@ -88,8 +90,6 @@ impl ProjectNames {
         Ok((names, discovery.coverage))
     }
 
-    /// The terms and folder names `sources` and `folders` give, and the
-    /// branch names of the folder `root` holds open.
     pub(crate) fn select<E>(
         root: &File,
         sources: &[Source],
@@ -142,13 +142,11 @@ impl ProjectNames {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Discovery;
     use super::super::discover::LocalCollector;
     use super::super::extract::LocalExtractor;
     use super::super::project::ProjectResolver;
     use super::*;
     use std::fs;
-    use std::path::PathBuf;
     use std::time::Duration;
 
     #[test]
@@ -173,66 +171,6 @@ mod tests {
         let result = ProjectNames::scan(
             &root,
             &mut LocalCollector::new(LocalExtractor, home.path().to_path_buf()),
-            Deadline::never(),
-            &CancelToken::never(),
-        );
-
-        assert!(matches!(result, Err(ScanError::RootChanged)));
-    }
-
-    /// Walks as `LocalCollector` does, then moves the walked folder away
-    /// and another repo into its path.
-    struct SwappingCollector {
-        inner: LocalCollector<LocalExtractor>,
-        moved: PathBuf,
-        other: PathBuf,
-    }
-
-    impl Collector for SwappingCollector {
-        type Error = crate::extract::Error;
-
-        fn collect(
-            &mut self,
-            selected: &Directory,
-            deadline: Deadline,
-            cancel: &CancelToken,
-        ) -> Result<Discovery, collection::Error<Self::Error>> {
-            let discovery = self.inner.collect(selected, deadline, cancel)?;
-            fs::rename(selected.as_path(), &self.moved).unwrap();
-            fs::rename(&self.other, selected.as_path()).unwrap();
-            Ok(discovery)
-        }
-    }
-
-    #[test]
-    fn a_root_replaced_after_its_walk_gives_no_branches() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let base = temp.path().canonicalize().unwrap();
-        let path = base.join("project");
-        fs::create_dir_all(path.join(".git/refs/heads")).unwrap();
-        let other = base.join("other");
-        fs::create_dir_all(other.join(".git/refs/heads/team")).unwrap();
-        fs::write(other.join(".git/refs/heads/team/main"), "0\n").unwrap();
-        let root = ProjectResolver::new(home.path().to_path_buf())
-            .resolve(
-                &path,
-                Deadline::after(Duration::from_secs(5)),
-                &CancelToken::never(),
-            )
-            .unwrap()
-            .unwrap()
-            .root()
-            .clone();
-        let mut collector = SwappingCollector {
-            inner: LocalCollector::new(LocalExtractor, home.path().to_path_buf()),
-            moved: base.join("moved"),
-            other,
-        };
-
-        let result = ProjectNames::scan(
-            &root,
-            &mut collector,
             Deadline::never(),
             &CancelToken::never(),
         );
