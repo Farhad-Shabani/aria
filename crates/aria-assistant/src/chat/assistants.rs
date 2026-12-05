@@ -956,15 +956,23 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
     fn fake_executable(directory: &Path, name: &str, body: &str) -> PathBuf {
         // On Linux, running a file fails with "Text file busy" while any
         // process holds it open for writing. A child another test forks
-        // keeps this process's open files until it execs. So the executable
-        // links to a checked-in script, and the test writes only the body.
+        // keeps this process's open files until it execs. So a shell
+        // writes the script, and this process never opens it.
         let path = directory.join(name);
-        std::fs::write(directory.join(format!("{name}.body")), body).unwrap();
-        std::os::unix::fs::symlink(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/run-body"),
-            &path,
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(&path);
+        let script = format!("#!/bin/sh\n{body}\n");
+        let written = run_cli(
+            &mut command,
+            &script,
+            |_| {},
+            &CancelToken::never(),
+            Duration::from_secs(10),
         )
         .unwrap();
+        assert!(written.status.success(), "{}", written.stderr);
         path
     }
 
