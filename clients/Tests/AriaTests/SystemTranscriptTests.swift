@@ -83,6 +83,19 @@ final class SystemTranscriptTests: XCTestCase {
         XCTAssertEqual(transcript.lines.map(\.number), [3])
     }
 
+    func testALineAfterARevisionThatJoinsLinesTakesAnIDNoDroppedLineHad() {
+        var transcript = SystemTranscript()
+        for (number, text) in ["One.", "Two.", "Three."].enumerated() {
+            transcript.apply(segment(text, line: UInt32(number), speakerLabel: "Speaker 1"), at: start)
+        }
+        let dropped = transcript.lineIDs.dropFirst()
+
+        transcript.apply(revision(from: 0, [("Speaker 1", "One. Two. Three.")]), at: start)
+        transcript.apply(segment("Four.", line: 1, speakerLabel: "Speaker 2"), at: start)
+
+        XCTAssertFalse(dropped.contains(transcript.lineIDs[1]), "a selection on a dropped line stays off it")
+    }
+
     func testAMergeLeavesNumberedLinesAsTheySet() {
         var transcript = SystemTranscript()
         transcript.apply(revision(from: 0, [("Speaker 3", "Hello.")]), at: start)

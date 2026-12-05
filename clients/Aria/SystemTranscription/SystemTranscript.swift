@@ -137,18 +137,21 @@ struct SystemTranscript: Equatable {
         hasMissedEvents = false
         let firstKept = max(from, lines.first?.number ?? from)
         let start = lines.firstIndex { ($0.number ?? .max) >= from } ?? lines.endIndex
-        var id = start < lines.endIndex ? lines[start].id : nextID
+        var replaced = lines[start...].map(\.id).makeIterator()
+        // An id a dropped line had may still be selected, so no new line takes it.
+        var fresh = nextID
         lines.removeSubrange(start...)
         for (offset, line) in revised.enumerated() {
             let number = from + UInt32(offset)
             guard number >= firstKept else { continue }
+            let id = replaced.next() ?? fresh
+            fresh = max(fresh, id + 1)
             append(
                 Line(
                     id: id, number: number, offsetSeconds: UInt64(max(0, line.offset.seconds)),
                     speakerLabel: line.speakerLabel, text: line.text))
-            id += 1
         }
-        nextID = id
+        nextID = fresh
     }
 
     private mutating func relabel(_ old: String, as new: String) {
