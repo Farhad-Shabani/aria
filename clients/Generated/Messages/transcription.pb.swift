@@ -531,10 +531,6 @@ public nonisolated struct Aria_Daemon_V1_TranscriptLine: Sendable {
 
   public var text: String = String()
 
-  /// Its text waits for the voice track to name its speaker. A later
-  /// LINES_REVISED sets it, once.
-  public var tentativeSpeaker: Bool = false
-
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1149,7 +1145,7 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
 
 nonisolated extension Aria_Daemon_V1_TranscriptLine: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".TranscriptLine"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}offset\0\u{3}speaker_label\0\u{1}text\0\u{3}tentative_speaker\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}offset\0\u{3}speaker_label\0\u{1}text\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1160,7 +1156,6 @@ nonisolated extension Aria_Daemon_V1_TranscriptLine: SwiftProtobuf.Message, Swif
       case 1: try { try decoder.decodeSingularMessageField(value: &self._offset) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.speakerLabel) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.text) }()
-      case 4: try { try decoder.decodeSingularBoolField(value: &self.tentativeSpeaker) }()
       default: break
       }
     }
@@ -1180,9 +1175,6 @@ nonisolated extension Aria_Daemon_V1_TranscriptLine: SwiftProtobuf.Message, Swif
     if !self.text.isEmpty {
       try visitor.visitSingularStringField(value: self.text, fieldNumber: 3)
     }
-    if self.tentativeSpeaker != false {
-      try visitor.visitSingularBoolField(value: self.tentativeSpeaker, fieldNumber: 4)
-    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1190,7 +1182,6 @@ nonisolated extension Aria_Daemon_V1_TranscriptLine: SwiftProtobuf.Message, Swif
     if lhs._offset != rhs._offset {return false}
     if lhs.speakerLabel != rhs.speakerLabel {return false}
     if lhs.text != rhs.text {return false}
-    if lhs.tentativeSpeaker != rhs.tentativeSpeaker {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

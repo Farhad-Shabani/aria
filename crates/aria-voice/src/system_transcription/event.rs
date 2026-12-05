@@ -60,9 +60,6 @@ pub struct TranscriptLine {
     pub at_seconds: u64,
     pub label: Option<Arc<str>>,
     pub text: Arc<str>,
-    /// Its text waits for the voice track to name its speaker, and it has
-    /// no `label` yet.
-    pub tentative_speaker: bool,
 }
 
 /// How a segment joined the live transcript's lines.

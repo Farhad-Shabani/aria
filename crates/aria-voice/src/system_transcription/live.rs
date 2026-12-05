@@ -282,9 +282,7 @@ impl View {
     fn lines_from(&self, from: usize, segments: &[Segment]) -> Vec<TranscriptLine> {
         let waiting = self.waiting(segments);
         let set = self.paragraphs.all().skip(from);
-        set.map(|paragraph| line(paragraph, false))
-            .chain(waiting.all().map(|paragraph| line(paragraph, true)))
-            .collect()
+        set.chain(waiting.all()).map(line).collect()
     }
 }
 
@@ -302,7 +300,7 @@ fn opens_utterance(segments: &[Segment], index: usize) -> bool {
     next.at.saturating_sub(ended) < GAP_BREAK.as_secs()
 }
 
-fn line(paragraph: &Paragraph, tentative: bool) -> TranscriptLine {
+fn line(paragraph: &Paragraph) -> TranscriptLine {
     TranscriptLine {
         at_seconds: paragraph.at,
         label: paragraph
@@ -310,7 +308,6 @@ fn line(paragraph: &Paragraph, tentative: bool) -> TranscriptLine {
             .as_ref()
             .map(|label| Arc::from(label.to_string())),
         text: Arc::from(paragraph.text.as_str()),
-        tentative_speaker: tentative,
     }
 }
 
@@ -363,11 +360,11 @@ mod tests {
         }
     }
 
-    fn texts(revised: &Revised) -> Vec<(Option<&str>, &str, bool)> {
+    fn texts(revised: &Revised) -> Vec<(Option<&str>, &str)> {
         revised
             .lines
             .iter()
-            .map(|line| (line.label.as_deref(), &*line.text, line.tentative_speaker))
+            .map(|line| (line.label.as_deref(), &*line.text))
             .collect()
     }
 
@@ -391,9 +388,9 @@ mod tests {
         assert_eq!(
             texts(&revised),
             [
-                (Some("Speaker 1"), "I think so", false),
-                (Some("Speaker 2"), "Do you?", false),
-                (Some("Speaker 1"), "of course", false),
+                (Some("Speaker 1"), "I think so"),
+                (Some("Speaker 2"), "Do you?"),
+                (Some("Speaker 1"), "of course"),
             ]
         );
         assert_eq!(
@@ -424,10 +421,7 @@ mod tests {
 
         assert_eq!(
             texts(&revised),
-            [
-                (Some("Speaker 1"), "Hello.", false),
-                (None, "Hi back.", true),
-            ]
+            [(Some("Speaker 1"), "Hello."), (None, "Hi back."),]
         );
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -463,10 +457,7 @@ mod tests {
         assert_eq!(revised.from, 1, "the line that was still open");
         assert_eq!(
             texts(&revised),
-            [
-                (Some("Speaker 2"), "Two.", false),
-                (Some("Speaker 1"), "Three.", false),
-            ],
+            [(Some("Speaker 2"), "Two."), (Some("Speaker 1"), "Three."),],
             "followers keep the speaker they read \"Two.\" under"
         );
         assert_eq!(
@@ -548,10 +539,7 @@ mod tests {
 
         assert_eq!(
             texts(&revised),
-            [
-                (Some("Speaker 2"), "Two.", false),
-                (Some("Speaker 2"), "Three.", false),
-            ]
+            [(Some("Speaker 2"), "Two."), (Some("Speaker 2"), "Three."),]
         );
     }
 
@@ -574,10 +562,7 @@ mod tests {
 
         assert_eq!(
             texts(&revised),
-            [
-                (Some("Speaker 2"), "Two.", false),
-                (Some("Speaker 2"), "Three.", false),
-            ]
+            [(Some("Speaker 2"), "Two."), (Some("Speaker 2"), "Three."),]
         );
         assert!(
             fs::read_to_string(&path)
@@ -669,10 +654,7 @@ mod tests {
             .unwrap()
             .expect("both set");
 
-        assert_eq!(
-            texts(&revised),
-            [(Some("Speaker 1"), "Timed. Untimed.", false)]
-        );
+        assert_eq!(texts(&revised), [(Some("Speaker 1"), "Timed. Untimed.")]);
     }
 
     #[test]
@@ -690,7 +672,7 @@ mod tests {
         );
         live.file.flush_paragraph().unwrap();
 
-        assert_eq!(texts(&revised), [(Some("Speaker 1"), "Waiting.", false)]);
+        assert_eq!(texts(&revised), [(Some("Speaker 1"), "Waiting.")]);
         assert!(!after.tentative_speaker);
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -702,7 +684,9 @@ mod tests {
     /// number, with no speaker on a tentative line.
     #[derive(Default)]
     struct ScriptedFollower {
-        lines: Vec<(Option<String>, String, bool)>,
+        lines: Vec<(Option<String>, String)>,
+        /// How many held lines have set, as the daemon knows.
+        set: usize,
     }
 
     impl ScriptedFollower {
@@ -714,8 +698,7 @@ mod tests {
                 .map(ToString::to_string);
             let line = shown.line as usize;
             if line == self.lines.len() {
-                self.lines
-                    .push((label, text.to_owned(), shown.tentative_speaker));
+                self.lines.push((label, text.to_owned()));
             } else {
                 assert_eq!(line + 1, self.lines.len(), "only the last line grows");
                 let held = &mut self.lines[line];
@@ -723,17 +706,22 @@ mod tests {
             }
         }
 
-        /// Fails if the revision starts before the last set line.
-        fn revise(&mut self, revised: &Revised) {
+        /// Fails if the revision starts before the last set line. `set` is
+        /// how many lines have set once it applies.
+        fn revise(&mut self, revised: &Revised, set: usize) {
             let from = revised.from as usize;
-            let set = self.lines.iter().filter(|line| !line.2).count();
-            assert!(from + 1 >= set, "line {from} changed, of {set} set");
+            assert!(
+                from + 1 >= self.set,
+                "line {from} changed, of {} set",
+                self.set
+            );
             self.lines.truncate(from);
             self.lines.extend(
                 texts(revised)
                     .into_iter()
-                    .map(|line| (line.0.map(str::to_owned), line.1.to_owned(), line.2)),
+                    .map(|line| (line.0.map(str::to_owned), line.1.to_owned())),
             );
+            self.set = set;
         }
     }
 
@@ -750,15 +738,19 @@ mod tests {
         };
         hear(&mut live, &mut follower, 0);
         hear(&mut live, &mut follower, 1);
-        follower.revise(&live.name(answer(0, &[1])).unwrap().unwrap());
+        let revised = live.name(answer(0, &[1])).unwrap().unwrap();
+        follower.revise(&revised, live.view.paragraphs.all().count());
         hear(&mut live, &mut follower, 2);
-        follower.revise(&live.name(answer(1, &[1, 2])).unwrap().unwrap());
+        let revised = live.name(answer(1, &[1, 2])).unwrap().unwrap();
+        follower.revise(&revised, live.view.paragraphs.all().count());
         hear(&mut live, &mut follower, 3);
         hear(&mut live, &mut follower, 4);
 
         // The track takes back its first voice: every line belongs to 2.
-        follower.revise(&live.name(answer(0, &[2, 2, 2, 2])).unwrap().unwrap());
-        follower.revise(&live.finish().unwrap().unwrap());
+        let revised = live.name(answer(0, &[2, 2, 2, 2])).unwrap().unwrap();
+        follower.revise(&revised, live.view.paragraphs.all().count());
+        let revised = live.finish().unwrap().unwrap();
+        follower.revise(&revised, live.view.paragraphs.all().count());
 
         let labels: Vec<_> = follower
             .lines
@@ -803,7 +795,7 @@ mod tests {
         let held: Vec<_> = follower
             .lines
             .iter()
-            .map(|line| (line.0.as_deref(), line.1.as_str(), line.2))
+            .map(|line| (line.0.as_deref(), line.1.as_str()))
             .collect();
         assert_eq!(held, texts(&shown));
     }
@@ -841,7 +833,7 @@ mod tests {
             .unwrap()
             .expect("nothing more is coming for it");
 
-        assert_eq!(texts(&revised), [(Some("Speaker 1"), "Hello. Mm.", false)]);
+        assert_eq!(texts(&revised), [(Some("Speaker 1"), "Hello. Mm.")]);
     }
 
     #[test]
@@ -863,7 +855,7 @@ mod tests {
 
         assert_eq!(
             texts(&revised),
-            [(None, "Early.", false), (None, "Late.", true)],
+            [(None, "Early."), (None, "Late.")],
             "it set with no speaker, never the tracker's"
         );
     }
@@ -893,18 +885,15 @@ mod tests {
 
         assert_eq!(
             texts(&first),
-            [
-                (Some("Speaker 1"), "Zero.", false),
-                (None, "One. Two.", true),
-            ],
+            [(Some("Speaker 1"), "Zero."), (None, "One. Two."),],
             "\"One.\" waits rather than set under a voice beside it"
         );
         assert_eq!(
             texts(&second),
             [
-                (Some("Speaker 1"), "Zero.", false),
-                (Some("Speaker 2"), "One.", false),
-                (Some("Speaker 1"), "Two.", false),
+                (Some("Speaker 1"), "Zero."),
+                (Some("Speaker 2"), "One."),
+                (Some("Speaker 1"), "Two."),
             ]
         );
     }
@@ -940,10 +929,7 @@ mod tests {
 
         assert_eq!(
             texts(&revised),
-            [
-                (Some("Speaker 1"), "One.", false),
-                (Some("Speaker 2"), "Two.", false),
-            ]
+            [(Some("Speaker 1"), "One."), (Some("Speaker 2"), "Two."),]
         );
         assert!(live.finish().unwrap().is_none(), "nothing waits now");
     }

@@ -1698,7 +1698,6 @@ impl From<TranscriptLine> for wire::TranscriptLine {
                 .map(|label| label.to_string())
                 .unwrap_or_default(),
             text: line.text.to_string(),
-            tentative_speaker: line.tentative_speaker,
         }
     }
 }
@@ -1715,7 +1714,6 @@ impl TryFrom<&wire::TranscriptLine> for TranscriptLine {
             .as_secs(),
             label: (!line.speaker_label.is_empty()).then(|| Arc::from(line.speaker_label.as_str())),
             text: Arc::from(line.text.as_str()),
-            tentative_speaker: line.tentative_speaker,
         })
     }
 }
@@ -5599,13 +5597,11 @@ mod tests {
                         at_seconds: 12,
                         label: Some(Arc::from("Speaker 2")),
                         text: Arc::from("No."),
-                        tentative_speaker: false,
                     },
                     TranscriptLine {
                         at_seconds: 13,
                         label: None,
                         text: Arc::from("Yes."),
-                        tentative_speaker: true,
                     },
                 ]),
             },

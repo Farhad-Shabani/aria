@@ -181,9 +181,6 @@ message TranscriptLine {
   // Empty when unknown, and on a tentative line.
   string speaker_label = 2;
   string text = 3;
-  // Its text waits for the voice track to name its speaker. A later
-  // LINES_REVISED sets it, once.
-  bool tentative_speaker = 4;
 }
 
 // How loud the Mac's audio is while a system transcription runs, about 20
