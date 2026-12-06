@@ -83,6 +83,19 @@ impl Opening {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PhoneText {
+    pub(crate) text: String,
+    pub(crate) submit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TypedPhoneText {
+    pub(crate) delivery: aria_platform::delivery::DeliveryOutcome,
+    pub(crate) submitted: bool,
+    pub(crate) application_name: Option<String>,
+}
+
 /// How a stream opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Opened {
