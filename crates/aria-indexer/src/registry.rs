@@ -1,5 +1,6 @@
 use super::finder::{FinderThread, LOOKUP_BUDGET, ProjectFinder};
 use super::names::{ProjectNames, ScanError};
+use super::press::Readiness;
 use super::project::{self, Project, ProjectResolver, ProjectRoot};
 use super::{
     Activity, Failure, List, Parts, Status, branches,
@@ -469,15 +470,18 @@ impl Registry {
     fn status(&self, project: &Project) -> Status {
         let root = project.root();
         let entry = self.entries.get(root);
-        let parts = || std::iter::once(root).chain(project.members());
-        let activity = if parts().any(|part| self.pending.contains_key(&Some(part.clone()))) {
+        let activity = if project
+            .parts()
+            .any(|part| self.pending.contains_key(&Some(part.clone())))
+        {
             Activity::Refreshing
         } else {
             entry
                 .and_then(|entry| entry.failure)
                 .map_or(Activity::Idle, Activity::Failed)
         };
-        let lives: Vec<&Live> = parts()
+        let lives: Vec<&Live> = project
+            .parts()
             .filter_map(|part| self.entries.get(part)?.live.as_ref())
             .collect();
         let list = (!lives.is_empty()).then(|| {
@@ -518,7 +522,7 @@ impl Registry {
             return Served::Lagging;
         }
         let mut served = Holders::NONE;
-        for part in std::iter::once(root).chain(project.members()) {
+        for part in project.parts() {
             if let Some(entry) = self.entries.get_mut(part)
                 && let Some(live) = &entry.live
             {
@@ -537,9 +541,33 @@ impl Registry {
         ))
     }
 
+    /// A part whose scan failed is settled, with no names, until a later
+    /// scan lands. An evicted part rescans on its next read, so it loads.
+    fn readiness(&self, project: &Project) -> Readiness {
+        let mut found = 0;
+        for part in project.parts() {
+            match self.entries.get(part) {
+                Some(Entry {
+                    live: Some(live), ..
+                }) => found += live.names.found(),
+                Some(Entry {
+                    live: None,
+                    failure: Some(Failure::Limit | Failure::Refresh),
+                    ..
+                }) => {}
+                _ => return Readiness::Loading,
+            }
+        }
+        if found == 0 {
+            Readiness::Empty
+        } else {
+            Readiness::Ready
+        }
+    }
+
     fn forget(&mut self, project: &Project) -> Removed {
         let mut removed = Removed::default();
-        for part in std::iter::once(project.root()).chain(project.members()) {
+        for part in project.parts() {
             if let Some(queued) = self.pending.remove(&Some(part.clone())) {
                 queued.cancel.store(true, Ordering::Release);
             }
@@ -848,26 +876,45 @@ impl Runtime {
         press.names.clone().unwrap_or(personal)
     }
 
+    /// Where `project`'s names stand for `press`. Unlike a read of its
+    /// names, this queues no scan.
+    pub(crate) fn readiness(&self, project: &Project, press: &PressState) -> Readiness {
+        let registry = self.registry();
+        // A press holding no names gets personal words while the table lags
+        // the personal rules, as `serve` decides.
+        if registry.table_revision != registry.personal_revision && press.names.is_none() {
+            return Readiness::Loading;
+        }
+        registry.readiness(project)
+    }
+
     fn read(&self, project: Option<&Project>) -> (Served, Arc<VocabularyMatcher>) {
-        let mut registry = self.registry();
-        let served = match project {
-            Some(project) => registry.serve(project),
-            None => Served::Miss,
+        let (served, personal) = {
+            let mut registry = self.registry();
+            let served = project.map_or(Served::Miss, |project| registry.serve(project));
+            (served, Arc::clone(&registry.personal))
         };
-        let personal = Arc::clone(&registry.personal);
-        let queued = project.map_or(Ok(()), |project| {
-            self.enqueue_project(&mut registry, project, None, Refresh::IfDue, Refresh::IfDue)
-        });
-        drop(registry);
+        if let Some(project) = project {
+            self.queue_due(project);
+        }
+        (served, personal)
+    }
+
+    /// Queues the project's scan, and each member's, where one is due.
+    pub(crate) fn queue_due(&self, project: &Project) {
+        let queued = self.enqueue_project(
+            &mut self.registry(),
+            project,
+            None,
+            Refresh::IfDue,
+            Refresh::IfDue,
+        );
         if let Err(error) = queued {
             tracing::debug!(error = %error_chain(&error), "vocabulary recording refresh not queued");
         }
-        if project.is_some()
-            && let Err(error) = self.wake()
-        {
+        if let Err(error) = self.wake() {
             tracing::debug!(error = %error_chain(&error), "vocabulary worker not woken");
         }
-        (served, personal)
     }
 
     /// `folder`'s project, found by walking the disk until `deadline`, or
@@ -4371,6 +4418,78 @@ pub(crate) mod tests {
             let root = Some(root_of(&runtime, folder));
             assert_eq!(registry.pending.contains_key(&root), queued);
         }
+    }
+
+    #[test]
+    fn a_group_is_loading_until_every_part_is_ready() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        let group = found(&runtime, &fixture.group);
+        ready_fixture(&runtime, &mut worker, &[&fixture.group, &fixture.alpha]);
+
+        assert_eq!(
+            runtime.readiness(&group, &PressState::default()),
+            Readiness::Loading
+        );
+
+        ready_fixture(&runtime, &mut worker, &[&fixture.beta]);
+
+        assert_eq!(
+            runtime.readiness(&group, &PressState::default()),
+            Readiness::Ready
+        );
+    }
+
+    #[test]
+    fn a_project_that_keeps_no_name_reads_empty() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("plain");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("README"), "").unwrap();
+        let plain = directory(&path);
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        refresh_once(&runtime, &mut worker, &plain).unwrap();
+
+        assert_eq!(
+            runtime.readiness(&found(&runtime, &plain), &PressState::default()),
+            Readiness::Empty
+        );
+    }
+
+    #[test]
+    fn a_project_whose_first_scan_hit_a_limit_is_not_loading() {
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), "project");
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        let _filler = leave_room(&runtime, 0);
+
+        let refreshed = refresh_once(&runtime, &mut worker, &selected);
+
+        assert!(matches!(refreshed, Err(Error::TooLarge)), "{refreshed:?}");
+        assert_eq!(
+            runtime.readiness(&found(&runtime, &selected), &PressState::default()),
+            Readiness::Empty
+        );
+    }
+
+    #[test]
+    fn a_press_holding_no_names_is_loading_while_the_table_lags() {
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), "project");
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let project = found(&runtime, &selected);
+        let mut holding = PressState::default();
+        runtime.serve(&project, &mut holding);
+
+        runtime.registry().personal_revision += 1;
+
+        assert_eq!(
+            runtime.readiness(&project, &PressState::default()),
+            Readiness::Loading
+        );
+        assert_eq!(runtime.readiness(&project, &holding), Readiness::Ready);
     }
 
     #[test]

@@ -140,6 +140,12 @@ impl Project {
     pub fn members(&self) -> &[ProjectRoot] {
         &self.members
     }
+
+    /// The roots whose names make up the project's: its own, then its
+    /// members'.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = &ProjectRoot> {
+        std::iter::once(&self.root).chain(&self.members)
+    }
 }
 
 impl PartialEq for Project {

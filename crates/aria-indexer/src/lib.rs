@@ -16,7 +16,7 @@ mod registry;
 mod scan;
 pub(crate) mod select;
 
-pub use press::PressVocabulary;
+pub use press::{PressVocabulary, Readiness};
 pub use project::MAX_PARTS;
 pub use registry::{Error, PersonalSources, Runtime, Worker, WorkerThread};
 pub use scan::{
