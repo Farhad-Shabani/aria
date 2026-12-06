@@ -7,11 +7,18 @@ final class SystemTranscriptionStatus: ObservableObject {
     static let stopSymbol = "stop.fill"
     static let savingNote = "Saving to transcript file"
     static let unlabeledNote = "Speakers aren’t labeled"
+    static let autoStopNote = "Transcription stopped after a long time without speech."
     static let startFailure = "Aria couldn’t start transcribing your Mac’s audio. Try again."
     static let stopFailure = "Aria couldn’t stop transcribing. Try again."
 
     @Published private(set) var isRunning = false {
-        didSet { if !isRunning { level.value = 0 } }
+        didSet {
+            if isRunning {
+                wasAutoStopped = false
+            } else {
+                level.value = 0
+            }
+        }
     }
     /// How loud the Mac's audio is. Silent whenever no session runs.
     let level = LiveLevel()
@@ -23,10 +30,13 @@ final class SystemTranscriptionStatus: ObservableObject {
     /// When the session began, worked out from the first stage seen. `nil`
     /// until a stage arrives, as for a session that began before Aria opened.
     @Published private(set) var startedAt: Date?
-    /// The file the session writes, or the last one wrote.
+    /// The running session's file, or the file the last one kept. A session
+    /// that heard nothing keeps none.
     @Published private(set) var transcriptFile: URL?
     /// The running or last session started without the speaker model.
     @Published private(set) var isUnlabeled = false
+    /// The last session heard no speech for a while and ended itself.
+    @Published private(set) var wasAutoStopped = false
 
     typealias ReadStatus = @Sendable () async throws -> SystemTranscriptionSnapshot
     typealias StartSession = @Sendable () async throws -> SystemTranscriptionStarted
@@ -104,8 +114,13 @@ final class SystemTranscriptionStatus: ObservableObject {
             if startedAt == nil, event.hasOffset {
                 startedAt = now.addingTimeInterval(-event.offset.timeInterval)
             }
-        case .stopped, .failed:
+        case .stopped:
             isRunning = false
+            wasAutoStopped = event.stopReason == .autoStop
+            transcriptFile = SystemTranscriptionClient.transcriptFile(atPath: event.transcriptPath)
+        case .failed:
+            isRunning = false
+            transcriptFile = SystemTranscriptionClient.transcriptFile(atPath: event.transcriptPath)
         case .unspecified, .UNRECOGNIZED:
             break
         }
@@ -132,11 +147,12 @@ final class SystemTranscriptionStatus: ObservableObject {
         guard let snapshot = try? await readStatus(), stagesSeen == stagesAtRead else { return }
         isRunning = snapshot.isRunning
         areLevelsStale = !snapshot.isRunning
-        // A daemon that restarted knows no session, yet the last one's file and
-        // notice still stand.
-        if let file = snapshot.transcriptFile {
-            transcriptFile = file
+        // Only a session that runs or ended on its own has a state to read. After
+        // Stop, or once the daemon restarts, the last one's file and notice stand.
+        if snapshot.isRunning || snapshot.ending != nil {
+            transcriptFile = snapshot.transcriptFile
             isUnlabeled = snapshot.isUnlabeled
+            wasAutoStopped = snapshot.ending == .autoStopped
         }
     }
 
