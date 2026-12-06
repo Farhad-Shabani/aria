@@ -183,6 +183,7 @@ fn grpc_code(code: RpcErrorCode) -> tonic::Code {
         | RpcErrorCode::PromptsFull
         | RpcErrorCode::ApplicationExcluded
         | RpcErrorCode::NoTextField
+        | RpcErrorCode::SpeechModelUnavailable
         | RpcErrorCode::SettingsInvalid => tonic::Code::FailedPrecondition,
         RpcErrorCode::SpeakerAlreadyEnrolled | RpcErrorCode::ChatNameTaken => {
             tonic::Code::AlreadyExists
@@ -3879,6 +3880,7 @@ pub(crate) fn error_code_to_wire(code: RpcErrorCode) -> i32 {
         RpcErrorCode::DeliveryInterrupted => wire::ErrorCode::DeliveryInterrupted,
         RpcErrorCode::ApplicationExcluded => wire::ErrorCode::ApplicationExcluded,
         RpcErrorCode::NoTextField => wire::ErrorCode::NoTextField,
+        RpcErrorCode::SpeechModelUnavailable => wire::ErrorCode::SpeechModelUnavailable,
         RpcErrorCode::SynthesisFailed => wire::ErrorCode::SynthesisFailed,
         RpcErrorCode::PlaybackFailed => wire::ErrorCode::PlaybackFailed,
         RpcErrorCode::SpeechTimeout => wire::ErrorCode::SpeechTimeout,
@@ -3944,6 +3946,7 @@ pub(crate) fn error_code_from_wire(code: i32) -> Result<RpcErrorCode, ProtocolEr
         Ok(wire::ErrorCode::DeliveryInterrupted) => RpcErrorCode::DeliveryInterrupted,
         Ok(wire::ErrorCode::ApplicationExcluded) => RpcErrorCode::ApplicationExcluded,
         Ok(wire::ErrorCode::NoTextField) => RpcErrorCode::NoTextField,
+        Ok(wire::ErrorCode::SpeechModelUnavailable) => RpcErrorCode::SpeechModelUnavailable,
         Ok(wire::ErrorCode::SynthesisFailed) => RpcErrorCode::SynthesisFailed,
         Ok(wire::ErrorCode::PlaybackFailed) => RpcErrorCode::PlaybackFailed,
         Ok(wire::ErrorCode::SpeechTimeout) => RpcErrorCode::SpeechTimeout,
@@ -4422,6 +4425,7 @@ mod tests {
             DictationError::DeliveryInterrupted,
             DictationError::ApplicationExcluded,
             DictationError::NoSpeech,
+            DictationError::SpeechModelUnavailable,
         ];
 
         for failure in &failures {

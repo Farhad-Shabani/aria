@@ -60,6 +60,11 @@ enum ErrorCode {
   ERROR_CODE_APPLICATION_EXCLUDED = 110;
   // No text field has focus in the app in front, so nothing was typed.
   ERROR_CODE_NO_TEXT_FIELD = 111;
+  // The speech model failed to load. A press made after the failure is
+  // refused before it records, which lets the model load again, so a later
+  // press can work. One that recorded while the load ran keeps its audio in
+  // history.
+  ERROR_CODE_SPEECH_MODEL_UNAVAILABLE = 112;
   ERROR_CODE_SYNTHESIS_FAILED = 200;
   ERROR_CODE_PLAYBACK_FAILED = 201;
   ERROR_CODE_SPEECH_TIMEOUT = 202;

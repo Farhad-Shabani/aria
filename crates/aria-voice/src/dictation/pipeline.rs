@@ -1533,6 +1533,7 @@ fn log_transcription_error(
         | TranscriptionError::NoNativeStream
         | TranscriptionError::NoDelegatedOperation
         | TranscriptionError::LoadPanicked
+        | TranscriptionError::ModelUnavailable
         | TranscriptionError::Cancelled
         | TranscriptionError::NoSpeech
         | TranscriptionError::InvalidSegment

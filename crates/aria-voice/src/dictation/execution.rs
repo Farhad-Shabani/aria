@@ -89,6 +89,15 @@ pub trait DictationExecutor: Send + Sync + 'static {
     /// Loads the voice models an owner-only press needs, so its first one
     /// doesn't wait. Blocks until they load. The default does nothing.
     fn preload_voices(&self) {}
+
+    /// Accepts or refuses a press before it records. A refusal means the
+    /// speech model can't serve it, so nobody speaks into a recording that
+    /// can't become text, and may start the work that lets a later press
+    /// through. A model still loading accepts: its press records and waits
+    /// for it. The default accepts every press.
+    fn accept_press(&self) -> Result<(), DictationError> {
+        Ok(())
+    }
 }
 
 impl<E: DictationExecutor + ?Sized> DictationExecutor for Box<E> {
@@ -123,6 +132,10 @@ impl<E: DictationExecutor + ?Sized> DictationExecutor for Box<E> {
 
     fn preload_voices(&self) {
         (**self).preload_voices();
+    }
+
+    fn accept_press(&self) -> Result<(), DictationError> {
+        (**self).accept_press()
     }
 }
 
@@ -203,6 +216,9 @@ pub enum DictationError {
     #[error("speaker processing failed: {0}")]
     Speaker(#[source] crate::hearing::TrackingError),
 
+    #[error("the speech model failed to load")]
+    SpeechModelUnavailable,
+
     #[error("transcription failed: {0}")]
     Transcription(#[source] crate::stt::TranscriptionError),
 
@@ -233,6 +249,7 @@ impl From<TranscriptionError> for DictationError {
         match error {
             TranscriptionError::Cancelled => Self::Cancelled,
             TranscriptionError::NoSpeech => Self::NoSpeech,
+            TranscriptionError::ModelUnavailable => Self::SpeechModelUnavailable,
             TranscriptionError::Capture(error) => error.into(),
             error => Self::Transcription(error),
         }
@@ -284,6 +301,7 @@ impl From<&DictationError> for RpcErrorCode {
             DictationError::Capture(CaptureError::PushedUnsupported) => Self::Unsupported,
             DictationError::Capture(_) => Self::CaptureFailed,
             DictationError::NoSpeech => Self::NoSpeech,
+            DictationError::SpeechModelUnavailable => Self::SpeechModelUnavailable,
             DictationError::Transcription(_) | DictationError::Speaker(_) => {
                 Self::TranscriptionFailed
             }
@@ -895,14 +913,7 @@ where
         cancellation: CancelToken,
         events: &DictationEventEmitter,
     ) -> Result<DictationOutcome, DictationError> {
-        let admission = self
-            .admit(&settings, escape, cancellation)
-            .inspect_err(|error| {
-                if matches!(error, DictationError::ApplicationExcluded) {
-                    events.emit(DictationStage::Failed(error.into()));
-                }
-            })?;
-        match admission {
+        match self.admit(&settings, escape, cancellation, events)? {
             Admission::Execute(control, _claim) => {
                 // Capture and the level meter log from their own threads,
                 // outside this span.
@@ -955,6 +966,14 @@ where
             );
             return Err(DictationError::Busy);
         };
+        if let Err(error) = self.executor.accept_press() {
+            tracing::info!(
+                status = "rejected",
+                reason = error.status(),
+                "pushed dictation rejected"
+            );
+            return Err(error);
+        }
         tracing::info!(
             status = "admitted",
             recording = %control.recording_id(),
@@ -972,11 +991,15 @@ where
         after_text(result?)
     }
 
+    /// Announces a refusal while the refused press still holds the
+    /// microphone. Its `Failed` names no recording, so it must reach
+    /// subscribers before the next press opens.
     fn admit(
         &self,
         settings: &DictationSettings,
         escape: EscapeRule,
         cancellation: CancelToken,
+        events: &DictationEventEmitter,
     ) -> Result<Admission, DictationError> {
         let control = Arc::new(ExecutionControl::new(
             take_recording_id(&mut self.counter()),
@@ -1003,9 +1026,19 @@ where
                     reason = "application_excluded",
                     "dictation request rejected"
                 );
+                events.emit(DictationStage::Failed(RpcErrorCode::ApplicationExcluded));
                 Err(DictationError::ApplicationExcluded)
             }
             Admitted::Claimed(claim) => {
+                if let Err(error) = self.executor.accept_press() {
+                    tracing::info!(
+                        status = "rejected",
+                        reason = error.status(),
+                        "dictation request rejected"
+                    );
+                    events.emit(DictationStage::Failed((&error).into()));
+                    return Err(error);
+                }
                 tracing::info!(
                     status = "admitted",
                     recording = %control.recording_id(),
@@ -1215,7 +1248,12 @@ mod tests {
         for (escape, taken) in [(EscapeRule::Cancels, true), (EscapeRule::Passes, false)] {
             let (coordinator, _recording, _events) = coordinator();
             let _admitted = coordinator
-                .admit(&settings(StopMode::Manual), escape, CancelToken::never())
+                .admit(
+                    &settings(StopMode::Manual),
+                    escape,
+                    CancelToken::never(),
+                    &DictationEventEmitter::unsubscribed(),
+                )
                 .unwrap();
 
             let active = coordinator.microphone.active_dictation().unwrap();
@@ -1232,6 +1270,7 @@ mod tests {
                 &settings(StopMode::Manual),
                 EscapeRule::Cancels,
                 CancelToken::never(),
+                &DictationEventEmitter::unsubscribed(),
             )
             .unwrap();
         let Admission::Execute(control, _claim) = admitted else {
@@ -1299,6 +1338,7 @@ mod tests {
                 &settings(StopMode::Manual),
                 EscapeRule::Passes,
                 cancellation.clone(),
+                &DictationEventEmitter::unsubscribed(),
             )
             .unwrap();
         cancellation.cancel();
@@ -1310,6 +1350,7 @@ mod tests {
             &settings(StopMode::Manual),
             EscapeRule::Passes,
             CancelToken::never(),
+            &DictationEventEmitter::unsubscribed(),
         );
 
         assert!(matches!(next, Err(DictationError::OverallTimeout(actual)) if actual == timeout));
@@ -1409,6 +1450,155 @@ mod tests {
 
         let stop = coordinator.execute(
             excluded(StopMode::Manual),
+            EscapeRule::Passes,
+            CancelToken::never(),
+            &DictationEventEmitter::unsubscribed(),
+        );
+
+        assert!(matches!(stop, Ok(DictationOutcome::StopAccepted)));
+        running.join().expect("the run ends").expect("it succeeds");
+    }
+
+    /// Records until stopped while its model is ready, and refuses once the
+    /// test says the model's load failed.
+    struct FailingModel {
+        recorder: RecordsUntilStopped,
+        failed: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl DictationExecutor for FailingModel {
+        fn execute(
+            &self,
+            settings: DictationSettings,
+            audio: PressAudio,
+            control: &Arc<ExecutionControl>,
+            events: &DictationEventEmitter,
+        ) -> Result<Executed, DictationError> {
+            self.recorder.execute(settings, audio, control, events)
+        }
+
+        fn transcribe(
+            &self,
+            recording: &mut RecordingReader,
+            language: &Language,
+            own_voice_only: bool,
+            project: Option<&aria_settings::Directory>,
+            cleanup: Cleanup,
+            cancel: &CancelToken,
+        ) -> Result<Transcribed, DictationError> {
+            self.recorder.transcribe(
+                recording,
+                language,
+                own_voice_only,
+                project,
+                cleanup,
+                cancel,
+            )
+        }
+
+        fn accept_press(&self) -> Result<(), DictationError> {
+            if self.failed.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(DictationError::SpeechModelUnavailable);
+            }
+            Ok(())
+        }
+    }
+
+    fn failing_model() -> (
+        Arc<DictationCoordinator<FailingModel>>,
+        Receiver<Edge>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let (recorder, edges) = RecordsUntilStopped::new();
+        let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let executor = FailingModel {
+            recorder,
+            failed: Arc::clone(&failed),
+        };
+        let policy = DictationPolicy::new(Duration::from_secs(5)).expect("a valid policy");
+        let coordinator = Arc::new(DictationCoordinator::new(
+            policy,
+            executor,
+            crate::microphone::Gate::new(),
+        ));
+        (coordinator, edges, failed)
+    }
+
+    #[test]
+    fn a_failed_model_load_refuses_a_press_before_it_records() {
+        let (coordinator, recording, failed) = failing_model();
+        failed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (events, stages) = announcing();
+
+        let refused = coordinator.execute(
+            settings(StopMode::Manual),
+            EscapeRule::Passes,
+            CancelToken::never(),
+            &events,
+        );
+
+        assert!(matches!(
+            refused,
+            Err(DictationError::SpeechModelUnavailable)
+        ));
+        assert_eq!(
+            stages.recv().expect("the refusal is announced"),
+            DictationStage::Failed(RpcErrorCode::SpeechModelUnavailable)
+        );
+        assert!(stages.try_recv().is_err(), "nothing else was announced");
+        assert!(recording.try_recv().is_err(), "nothing was recorded");
+    }
+
+    #[test]
+    fn a_refusal_is_announced_before_the_refused_press_lets_go_of_the_microphone() {
+        let (coordinator, _recording, failed) = failing_model();
+        failed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = {
+            let coordinator = Arc::clone(&coordinator);
+            let held = Arc::clone(&held);
+            DictationEventEmitter::forwarded_by(move |event| {
+                if let super::super::DictationEvent::Stage(DictationStage::Failed(_)) = event {
+                    let holds = coordinator.microphone.active_dictation().is_some();
+                    held.lock().unwrap().push(holds);
+                }
+            })
+        };
+
+        for request in [settings(StopMode::Manual), excluded(StopMode::Manual)] {
+            assert!(
+                coordinator
+                    .execute(request, EscapeRule::Passes, CancelToken::never(), &events)
+                    .is_err()
+            );
+        }
+
+        assert_eq!(
+            *held.lock().unwrap(),
+            [true, true],
+            "no later press can open before the refusal"
+        );
+    }
+
+    #[test]
+    fn a_tap_after_a_failed_model_load_still_stops_a_running_recording() {
+        let (coordinator, recording, failed) = failing_model();
+        let running = {
+            let coordinator = Arc::clone(&coordinator);
+            thread::spawn(move || {
+                coordinator.execute(
+                    settings(StopMode::Manual),
+                    EscapeRule::Passes,
+                    CancelToken::never(),
+                    &DictationEventEmitter::unsubscribed(),
+                )
+            })
+        };
+        recording_started(&recording);
+        failed.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let stop = coordinator.execute(
+            settings(StopMode::Manual),
             EscapeRule::Passes,
             CancelToken::never(),
             &DictationEventEmitter::unsubscribed(),
@@ -1649,9 +1839,12 @@ mod tests {
             let mut request = settings(StopMode::Manual);
             request.mute_sound = mute_sound;
 
-            let Ok(Admission::Execute(control, _claim)) =
-                coordinator.admit(&request, EscapeRule::Passes, CancelToken::never())
-            else {
+            let Ok(Admission::Execute(control, _claim)) = coordinator.admit(
+                &request,
+                EscapeRule::Passes,
+                CancelToken::never(),
+                &DictationEventEmitter::unsubscribed(),
+            ) else {
                 panic!("the microphone is free");
             };
 

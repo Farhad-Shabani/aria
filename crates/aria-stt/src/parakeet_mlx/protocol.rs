@@ -173,6 +173,7 @@ pub(super) fn still_serving(
             | TranscriptionError::NoNativeStream
             | TranscriptionError::NoDelegatedOperation
             | TranscriptionError::LoadPanicked
+            | TranscriptionError::ModelUnavailable
             | TranscriptionError::Cancelled
             | TranscriptionError::InvalidSegment
             | TranscriptionError::NoSpeech,

@@ -249,6 +249,10 @@ pub(super) fn recognition_failure(error: TranscriptionError) -> RpcFailure {
             RpcErrorCode::Unsupported,
             "the engine does not support the requested language",
         ),
+        TranscriptionError::ModelUnavailable => (
+            RpcErrorCode::SpeechModelUnavailable,
+            "the speech model failed to load",
+        ),
         TranscriptionError::Model { .. }
         | TranscriptionError::Load { .. }
         | TranscriptionError::Capture(_)
