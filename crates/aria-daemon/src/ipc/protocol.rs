@@ -2,7 +2,7 @@
 
 use super::wire;
 use super::wire::get_system_transcription_status_response::Ending as StatusEnding;
-use crate::daemon::relay::{Invite, PairedPhone, RelayStage};
+use crate::daemon::relay::{Invite, PairedPhone, PhoneText, RelayStage, TypedPhoneText};
 use crate::daemon::{
     CurrentMicrophone, ExecutableState, PhoneCommand, PhoneRecordingId, PhoneRequest,
 };
@@ -479,18 +479,25 @@ impl From<RelayStage> for wire::RelayEvent {
             RelayStage::Completed {
                 text,
                 delivered,
+                history_enabled,
                 return_offer,
             } => {
                 event.set_delivered(delivered, &text);
                 event.text = text;
+                event.history_enabled = Some(history_enabled);
                 event.return_offer = return_offer.map(|offered| wire::ReturnOffer {
                     application_name: offered.application_name,
                 });
                 wire::RelayStage::Completed
             }
-            RelayStage::CompletedAndSubmitted { text, delivered } => {
+            RelayStage::CompletedAndSubmitted {
+                text,
+                delivered,
+                history_enabled,
+            } => {
                 event.set_delivered(delivered, &text);
                 event.text = text;
+                event.history_enabled = Some(history_enabled);
                 event.submitted = true;
                 wire::RelayStage::Completed
             }
@@ -1150,14 +1157,8 @@ impl TryFrom<wire::DeliverRequest> for DeliverCall {
     type Error = ProtocolError;
 
     fn try_from(request: wire::DeliverRequest) -> Result<Self, Self::Error> {
-        if request.text.trim().is_empty() {
-            return Err(ProtocolError::EmptyPrompt);
-        }
-        if request.text.len() > aria_platform::delivery::MAX_TEXT_BYTES {
-            return Err(ProtocolError::OutOfRange("text"));
-        }
         Ok(Self {
-            text: request.text,
+            text: delivered_text(request.text)?,
             application: Some(request.application_id)
                 .filter(|id| !id.is_empty())
                 .map(ApplicationId::new)
@@ -1167,14 +1168,56 @@ impl TryFrom<wire::DeliverRequest> for DeliverCall {
     }
 }
 
+impl TryFrom<wire::RelayDeliverRequest> for PhoneText {
+    type Error = ProtocolError;
+
+    fn try_from(request: wire::RelayDeliverRequest) -> Result<Self, Self::Error> {
+        let text = delivered_text(request.text)?;
+        // Typed, a tab moves focus to another control, where a Return
+        // would act on it. The phone picks this text, unlike a recording's.
+        if text.contains('\t') {
+            return Err(ProtocolError::TabInText);
+        }
+        Ok(Self {
+            text,
+            submit: request.submit,
+        })
+    }
+}
+
+fn delivered_text(text: String) -> Result<String, ProtocolError> {
+    if text.trim().is_empty() {
+        return Err(ProtocolError::EmptyText);
+    }
+    if text.len() > aria_platform::delivery::MAX_TEXT_BYTES {
+        return Err(ProtocolError::OutOfRange("text"));
+    }
+    Ok(text)
+}
+
+impl From<TypedPhoneText> for wire::RelayDeliverResponse {
+    fn from(typed: TypedPhoneText) -> Self {
+        Self {
+            delivery: wire::DeliveryOutcome::from(typed.delivery) as i32,
+            submitted: typed.submitted,
+            application_name: typed.application_name,
+        }
+    }
+}
+
 impl From<aria_platform::delivery::DeliveryOutcome> for wire::DeliverResponse {
     fn from(outcome: aria_platform::delivery::DeliveryOutcome) -> Self {
-        let outcome = match outcome {
-            aria_platform::delivery::DeliveryOutcome::Inserted => wire::DeliveryOutcome::Inserted,
-            aria_platform::delivery::DeliveryOutcome::Copied => wire::DeliveryOutcome::Copied,
-        };
         Self {
-            outcome: outcome as i32,
+            outcome: wire::DeliveryOutcome::from(outcome) as i32,
+        }
+    }
+}
+
+impl From<aria_platform::delivery::DeliveryOutcome> for wire::DeliveryOutcome {
+    fn from(outcome: aria_platform::delivery::DeliveryOutcome) -> Self {
+        match outcome {
+            aria_platform::delivery::DeliveryOutcome::Inserted => Self::Inserted,
+            aria_platform::delivery::DeliveryOutcome::Copied => Self::Copied,
         }
     }
 }
@@ -4027,6 +4070,12 @@ pub enum ProtocolError {
     #[error("the prompt must not be empty")]
     EmptyPrompt,
 
+    #[error("the text must not be empty")]
+    EmptyText,
+
+    #[error("the text must not hold a tab")]
+    TabInText,
+
     #[error(transparent)]
     InvalidInstructions(#[from] aria_assistant::chat::InstructionsTextError),
 
@@ -4120,6 +4169,7 @@ mod tests {
                 outcome: DeliveryOutcome::Inserted,
                 words: None,
             }),
+            history_enabled: true,
         });
         assert_eq!(submitted.stage(), wire::RelayStage::Completed);
         assert_eq!(submitted.text, "ship it");
@@ -4130,10 +4180,31 @@ mod tests {
                 outcome: DeliveryOutcome::Inserted,
                 words: None,
             }),
+            history_enabled: true,
             return_offer: None,
         });
         assert!(!completed.submitted);
         assert_eq!(completed.return_offer, None);
+    }
+
+    /// The phone keeps its own copy of the text only when the Mac's does.
+    #[test]
+    fn completed_says_whether_the_macs_history_keeps_the_text() {
+        for history_enabled in [true, false] {
+            let completed = wire::RelayEvent::from(RelayStage::Completed {
+                text: "ship it".to_owned(),
+                delivered: None,
+                history_enabled,
+                return_offer: None,
+            });
+            let submitted = wire::RelayEvent::from(RelayStage::CompletedAndSubmitted {
+                text: "ship it".to_owned(),
+                delivered: None,
+                history_enabled,
+            });
+            assert_eq!(completed.history_enabled, Some(history_enabled));
+            assert_eq!(submitted.history_enabled, Some(history_enabled));
+        }
     }
 
     #[test]

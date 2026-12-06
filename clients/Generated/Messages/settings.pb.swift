@@ -609,8 +609,8 @@ public nonisolated struct Aria_Daemon_V1_Settings: @unchecked Sendable {
   public mutating func clearPromptListShortcut() {_uniqueStorage()._promptListShortcut = nil}
 
   /// Lets a paired phone press Return after its relayed text, only where the
-  /// text went: `RelayStart.submit`, `RelaySubmit`, and an app set to insert
-  /// and press Return. On by default. Only the Mac changes it.
+  /// text went: `RelaySubmit`, `RelayDeliverRequest.submit`, and an app set
+  /// to insert and press Return. On by default. Only the Mac changes it.
   public var phoneSubmits: Bool {
     get {_storage._phoneSubmits}
     set {_uniqueStorage()._phoneSubmits = newValue}

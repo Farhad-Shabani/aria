@@ -15,20 +15,24 @@ use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status, Streaming};
 
 use crate::ipc::wire;
-use aria_platform::delivery::OutputMode;
+use aria_assistant::chat::DeliverCall;
+use aria_platform::delivery::{DeliveryOutcome, OutputMode};
+use aria_settings::ApplicationId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_voice::dictation::{Delivered, DictationError, DictationSettings, ReturnOffer};
 use aria_voice::microphone::Gate;
 
 use super::super::capture::FEED_CHUNKS;
+use super::super::chat::ChatHandle;
 use super::super::dictation::{DictationRuntime, DictationRuntimeError, RelaySettings};
 use super::super::relay::{
-    self, Opened, Opening, Phones, PushEnd, RecordingId, RelayError, RelayStage, Reply,
-    ReplyChannel,
+    self, Opened, Opening, PhoneText, Phones, PushEnd, RecordingId, RelayError, RelayStage, Reply,
+    ReplyChannel, TypedPhoneText,
 };
 use super::super::server::lan::MAX_LAN_STREAMS;
 
 const METHOD: &str = "RelayService/Relay";
+const DELIVER_METHOD: &str = "RelayService/Deliver";
 
 /// Room for every event one session emits, so the worker never waits on a
 /// client that is slow to read.
@@ -37,6 +41,8 @@ const EVENT_CAPACITY: usize = 8;
 /// Served only by persistent daemons with relay enabled.
 pub(in crate::daemon) struct RelayRpc {
     dictation: Arc<DictationRuntime>,
+    /// Phone text takes turns with replies and prompt runs.
+    chat: ChatHandle,
     microphone: Arc<Gate>,
     /// The daemon's stop, so a session in flight ends with it rather than
     /// holding the drain open until one of its own clocks runs out.
@@ -48,12 +54,14 @@ pub(in crate::daemon) struct RelayRpc {
 impl RelayRpc {
     pub(in crate::daemon) fn new(
         dictation: Arc<DictationRuntime>,
+        chat: ChatHandle,
         microphone: Arc<Gate>,
         phones: Arc<Phones>,
         shutdown: CancellationToken,
     ) -> Self {
         Self {
             dictation,
+            chat,
             microphone,
             shutdown,
             phones,
@@ -80,6 +88,82 @@ impl RelayRpc {
         }
         Ok((settings, return_policy))
     }
+
+    async fn type_phone_text(&self, phone_text: PhoneText) -> Result<TypedPhoneText, Status> {
+        let RelaySettings {
+            dictation: settings,
+            phone_submits,
+        } = self
+            .dictation
+            .relay_settings()
+            .map_err(|error| relay::redacted(super::failed(DELIVER_METHOD, &error)))?;
+        if settings.application_excluded() {
+            return Err(relay::redacted(super::failed(
+                DELIVER_METHOD,
+                &DictationError::ApplicationExcluded,
+            )));
+        }
+        // Typed, a line break acts as Return. The phone picks this text,
+        // unlike a recording's, so it holds one only where it may press
+        // Return.
+        if !phone_submits
+            && phone_text
+                .text
+                .contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+        {
+            return Err(relay::redacted(super::failed(
+                DELIVER_METHOD,
+                RpcFailure::new(
+                    RpcErrorCode::InvalidRequest,
+                    "the text holds a key the phone may not press",
+                ),
+            )));
+        }
+        let output_mode = phone_text_mode(phone_submits, settings.output_mode, phone_text.submit);
+        let _claim = self
+            .microphone
+            .admit_phone_text()
+            .ok_or_else(|| relay::redacted(super::failed(DELIVER_METHOD, &DictationError::Busy)))?;
+        let application = settings.application;
+        let call = DeliverCall {
+            text: phone_text.text,
+            // Pinned to the app checked above. A bundle ID that isn't a valid
+            // application ID pins nothing.
+            application: application
+                .as_ref()
+                .and_then(|application| application.bundle_id.clone())
+                .and_then(|id| ApplicationId::new(id).ok()),
+            output_mode,
+        };
+        let delivery = self
+            .chat
+            .deliver(call)
+            .await
+            .map_err(|error| relay::redacted(super::failed(DELIVER_METHOD, &error)))?;
+        super::served(DELIVER_METHOD);
+        Ok(TypedPhoneText {
+            delivery,
+            // Submission presses Return after inserted text, or fails.
+            submitted: output_mode == OutputMode::InsertAndSubmit
+                && delivery == DeliveryOutcome::Inserted,
+            application_name: match delivery {
+                DeliveryOutcome::Inserted => application.map(|application| application.name),
+                DeliveryOutcome::Copied => None,
+            },
+        })
+    }
+}
+
+/// Asking for Return gives up insert-or-copy's clipboard fallback, since
+/// Return needs a field.
+fn phone_text_mode(permitted: bool, chosen: OutputMode, submit: bool) -> OutputMode {
+    match (permitted, chosen) {
+        (false, OutputMode::InsertAndSubmit) => OutputMode::Insert,
+        (true, OutputMode::Insert | OutputMode::InsertOrCopy) if submit => {
+            OutputMode::InsertAndSubmit
+        }
+        _ => chosen,
+    }
 }
 
 type EventStream = Pin<Box<dyn Stream<Item = Result<wire::RelayEvent, Status>> + Send>>;
@@ -88,6 +172,17 @@ type Events = mpsc::Sender<Result<wire::RelayEvent, Status>>;
 #[tonic::async_trait]
 impl wire::relay_service_server::RelayService for RelayRpc {
     type RelayStream = EventStream;
+
+    async fn deliver(
+        &self,
+        request: Request<wire::RelayDeliverRequest>,
+    ) -> Result<Response<wire::RelayDeliverResponse>, Status> {
+        let phone_text = PhoneText::try_from(request.into_inner())
+            .map_err(|error| relay::redacted(super::invalid_request(DELIVER_METHOD, &error)))?;
+        Ok(Response::new(
+            self.type_phone_text(phone_text).await?.into(),
+        ))
+    }
 
     async fn relay(
         &self,
@@ -367,6 +462,7 @@ impl Session {
         let abort = CancellationToken::new();
         let cancel = client.cancel_with(&abort);
         let device = opening.device();
+        let history_enabled = settings.history_enabled;
         let job = tokio::task::spawn_blocking({
             let dictation = Arc::clone(&dictation);
             let listens = client.listens();
@@ -382,6 +478,7 @@ impl Session {
                     Ok(Heard {
                         text: executed.result.text,
                         delivered: executed.delivered,
+                        history_enabled,
                         after,
                     })
                 })
@@ -861,6 +958,7 @@ async fn complete<S>(
                 .emit(Ok(RelayStage::CompletedAndSubmitted {
                     text: heard.text,
                     delivered: heard.delivered,
+                    history_enabled: heard.history_enabled,
                 }
                 .into()))
                 .await;
@@ -886,6 +984,7 @@ async fn complete<S>(
         .emit(Ok(RelayStage::Completed {
             text: heard.text,
             delivered: heard.delivered,
+            history_enabled: heard.history_enabled,
             return_offer: offered,
         }
         .into()))
@@ -1106,6 +1205,8 @@ where
 struct Heard {
     text: String,
     delivered: Option<Delivered>,
+    /// As the recording's settings said when it started.
+    history_enabled: bool,
     after: AfterText,
 }
 
@@ -1133,6 +1234,204 @@ mod tests {
     use aria_voice::dictation::DeliveryOutcome;
 
     use super::*;
+
+    #[test]
+    fn phone_text_types_as_relayed_text_would() {
+        use OutputMode::{Copy, Insert, InsertAndSubmit, InsertOrCopy};
+        let cases = [
+            (false, InsertAndSubmit, false, Insert),
+            (false, InsertAndSubmit, true, Insert),
+            (false, Insert, true, Insert),
+            (false, InsertOrCopy, true, InsertOrCopy),
+            (false, Copy, true, Copy),
+            (true, Copy, true, Copy),
+            (true, InsertAndSubmit, false, InsertAndSubmit),
+            (true, Insert, true, InsertAndSubmit),
+            (true, InsertOrCopy, true, InsertAndSubmit),
+            (true, Insert, false, Insert),
+            (true, InsertOrCopy, false, InsertOrCopy),
+        ];
+        for (permitted, chosen, submit, typed) in cases {
+            assert_eq!(
+                phone_text_mode(permitted, chosen, submit),
+                typed,
+                "permitted {permitted}, {chosen:?}, submit {submit}"
+            );
+        }
+    }
+
+    struct Typist {
+        rpc: RelayRpc,
+        asked: Arc<Mutex<Vec<DeliverCall>>>,
+        shutdown: CancellationToken,
+        actor: tokio::task::JoinHandle<()>,
+        _directory: tempfile::TempDir,
+    }
+
+    impl Typist {
+        fn start(settings_file: &str, microphone: Arc<Gate>) -> Self {
+            use crate::daemon::tasks::Supervised;
+
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("settings.toml");
+            std::fs::write(&path, settings_file).unwrap();
+            let settings = Arc::new(aria_settings::SettingsStore::open(path).unwrap());
+            let dictation = Arc::new(DictationRuntime::detached(settings));
+
+            let log = Arc::new(Mutex::new(crate::daemon::chat::Log::default()));
+            let (mut chat, _events) = crate::daemon::chat::runtime_with(
+                &directory.path().join("chat"),
+                crate::daemon::chat::logging_assistants(&log),
+            );
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&asked);
+            chat.assistant_overrides
+                .as_mut()
+                .expect("a test runtime")
+                .deliver = Some(Box::new(move |call: &DeliverCall, _control| {
+                recorded.lock().unwrap().push(call.clone());
+                Ok(aria_platform::delivery::DeliveryOutcome::Inserted)
+            }));
+            let (chat, actor) = crate::daemon::chat::channel(Arc::new(chat));
+            let shutdown = CancellationToken::new();
+            let actor = tokio::spawn(actor.run(shutdown.clone()));
+
+            let pairing =
+                relay::load_pairing(&directory.path().join("pairing.json"), "Aria (test)").unwrap();
+            let rpc = RelayRpc::new(
+                dictation,
+                chat,
+                microphone,
+                pairing.phones,
+                CancellationToken::new(),
+            );
+            Self {
+                rpc,
+                asked,
+                shutdown,
+                actor,
+                _directory: directory,
+            }
+        }
+
+        async fn deliver(
+            &self,
+            text: &str,
+            submit: bool,
+        ) -> Result<wire::RelayDeliverResponse, Status> {
+            use wire::relay_service_server::RelayService;
+            self.rpc
+                .deliver(Request::new(wire::RelayDeliverRequest {
+                    text: text.to_owned(),
+                    submit,
+                }))
+                .await
+                .map(Response::into_inner)
+        }
+
+        fn modes(&self) -> Vec<OutputMode> {
+            self.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|call| call.output_mode)
+                .collect()
+        }
+
+        async fn stop(self) {
+            self.shutdown.cancel();
+            self.actor.await.expect("the actor drains");
+        }
+    }
+
+    fn code(status: &Status) -> RpcErrorCode {
+        crate::ipc::protocol::rpc_failure(status)
+            .expect("an RpcError")
+            .code
+    }
+
+    #[tokio::test]
+    async fn a_held_return_types_the_text_then_presses_return() {
+        let typist = Typist::start("", Gate::new());
+
+        let typed = typist.deliver("ship it", true).await.expect("typed");
+
+        assert_eq!(typist.modes(), [OutputMode::InsertAndSubmit]);
+        assert!(typed.submitted);
+        assert_eq!(typed.delivery(), wire::DeliveryOutcome::Inserted);
+        typist.stop().await;
+    }
+
+    #[tokio::test]
+    async fn no_return_goes_while_the_mac_keeps_it_from_the_phone() {
+        let typist = Typist::start("[phone]\nsubmits = false\n", Gate::new());
+
+        let typed = typist.deliver("ship it", true).await.expect("typed");
+
+        assert!(!typist.modes().contains(&OutputMode::InsertAndSubmit));
+        assert!(!typed.submitted);
+        typist.stop().await;
+    }
+
+    /// Typed into a terminal, a line break runs the line as Return would.
+    #[tokio::test]
+    async fn phone_text_holds_no_key_the_phone_may_not_press() {
+        let kept = Typist::start("[phone]\nsubmits = false\n", Gate::new());
+        for text in ["rm -rf ~\n", "a\r", "a\u{2028}", "a\u{2029}", "a\tb"] {
+            let refused = kept.deliver(text, false).await.expect_err("refused");
+            assert_eq!(code(&refused), RpcErrorCode::InvalidRequest);
+        }
+        assert!(kept.modes().is_empty());
+        kept.stop().await;
+
+        let permitted = Typist::start("", Gate::new());
+        permitted
+            .deliver("first\nsecond", false)
+            .await
+            .expect("a phone that may press Return may break a line");
+        let refused = permitted.deliver("a\tb", false).await.expect_err("refused");
+        assert_eq!(code(&refused), RpcErrorCode::InvalidRequest);
+        permitted.stop().await;
+    }
+
+    #[tokio::test]
+    async fn phone_text_waits_for_no_recording_and_types_nothing() {
+        let microphone = Gate::new();
+        let _recording = microphone
+            .admit_phone_text()
+            .expect("the microphone is idle");
+        let typist = Typist::start("", Arc::clone(&microphone));
+
+        let refused = typist.deliver("ship it", false).await.expect_err("busy");
+
+        assert_eq!(code(&refused), RpcErrorCode::Busy);
+        assert!(typist.modes().is_empty());
+        typist.stop().await;
+    }
+
+    #[tokio::test]
+    async fn blank_or_oversized_text_is_refused_before_anything_types() {
+        let typist = Typist::start("", Gate::new());
+        let oversized = "a".repeat(aria_platform::delivery::MAX_TEXT_BYTES + 1);
+
+        for text in [" \n", oversized.as_str()] {
+            let refused = typist.deliver(text, false).await.expect_err("refused");
+            assert_eq!(code(&refused), RpcErrorCode::InvalidRequest);
+        }
+        assert!(typist.modes().is_empty());
+        typist.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_microphone_is_free_again_once_the_text_typed() {
+        let microphone = Gate::new();
+        let typist = Typist::start("", Arc::clone(&microphone));
+
+        typist.deliver("ship it", false).await.expect("typed");
+
+        assert!(microphone.admit_phone_text().is_some());
+        typist.stop().await;
+    }
 
     fn client() -> (Client, mpsc::Receiver<Result<wire::RelayEvent, Status>>) {
         let (events, receiver) = mpsc::channel(EVENT_CAPACITY);
@@ -1183,6 +1482,7 @@ mod tests {
                 outcome: DeliveryOutcome::Inserted,
                 words: None,
             }),
+            history_enabled: true,
             after,
         };
         let (client, mut receiver) = client();
@@ -1219,6 +1519,7 @@ mod tests {
                 outcome: DeliveryOutcome::NotTyped,
                 words: Some(2),
             }),
+            history_enabled: false,
             after: AfterText::Nothing,
         };
         let (client, mut receiver) = client();

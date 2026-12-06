@@ -55,6 +55,29 @@ service RelayService {
   //     DELIVERY_TARGET_CHANGED, NO_TEXT_FIELD - as for a press on the Mac
   // Delivery failures do not return the text and can include partial delivery.
   rpc Relay(stream RelayRequest) returns (stream RelayEvent);
+
+  // Type text the phone already has, such as an earlier dictation, as a
+  // relayed recording's text would: into the app in front on the Mac, in
+  // that app's output mode, and only while nothing records. Return follows
+  // the relayed rules: `submit` asks for it, an app set to insert and press
+  // Return gets it anyway, and none goes while the Mac doesn't let the
+  // phone press Return (`Settings.phone_submits`). A copy-only app copies,
+  // with no Return. Saves nothing to history. Answers once the typing ends;
+  // a caller that goes away first cancels it.
+  // Failures arrive as a status carrying an RpcError:
+  //   BUSY - a recording is running on the Mac
+  //   INVALID_REQUEST - the text is blank, longer than 64 KiB, holds a
+  //     tab, or holds a line break while the Mac doesn't let the phone
+  //     press Return
+  //   APPLICATION_EXCLUDED - the app in front has Aria switched off
+  //   SHUTTING_DOWN - the daemon is stopping
+  //   CANCELLED - the daemon began stopping while the text waited to
+  //     type, or typed
+  //   DELIVERY_FAILED, DELIVERY_TIMEOUT, DELIVERY_TARGET_CHANGED,
+  //     NO_TEXT_FIELD - as for a press on the Mac. With Return asked,
+  //     DELIVERY_TARGET_CHANGED can follow typed text whose Return
+  //     didn't go.
+  rpc Deliver(RelayDeliverRequest) returns (RelayDeliverResponse);
 }
 
 // Pins the certificate the phone presented on this connection, in exchange
@@ -193,6 +216,22 @@ message RelayStop {}
 // moved, and BUSY while a recording runs.
 message RelaySubmit {}
 
+message RelayDeliverRequest {
+  string text = 1;
+  // Press Return after the text, where the Mac lets the phone.
+  bool submit = 2;
+}
+
+message RelayDeliverResponse {
+  // Where the text went: INSERTED or COPIED.
+  DeliveryOutcome delivery = 1;
+  // Return was pressed after the text.
+  bool submitted = 2;
+  // The app the text went to, as macOS names it. Absent when the Mac can't
+  // name it, or the text was copied.
+  optional string application_name = 3;
+}
+
 // Cancels the recording: nothing more of it types, and the stream ends with
 // CANCELLED. Taken from the opening until COMPLETED, after a stop included.
 // During a Return offer it declines the offer. A stream that continues the
@@ -227,6 +266,10 @@ message RelayEvent {
   // what it heard. With auto-stop on, the same time without speech ends it
   // too.
   uint32 quiet_limit_ms = 8;
+  // On COMPLETED: whether the Mac's history keeps this text, as
+  // `Settings.history_enabled` read when the recording started. A phone
+  // keeps its own copy only when it does. Absent from a Mac before it said.
+  optional bool history_enabled = 9;
 }
 
 // The Return the Mac offers after a relayed recording's text.

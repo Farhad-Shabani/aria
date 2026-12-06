@@ -35,9 +35,23 @@ public enum Aria_Daemon_V1_RelayService: Sendable {
                 type: .bidirectionalStreaming
             )
         }
+        /// Namespace for "Deliver" metadata.
+        public enum Deliver: Sendable {
+            /// Request type for "Deliver".
+            public typealias Input = Aria_Daemon_V1_RelayDeliverRequest
+            /// Response type for "Deliver".
+            public typealias Output = Aria_Daemon_V1_RelayDeliverResponse
+            /// Descriptor for "Deliver".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.RelayService"),
+                method: "Deliver",
+                type: .unary
+            )
+        }
         /// Descriptors for all methods in the "aria.daemon.v1.RelayService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
-            Relay.descriptor
+            Relay.descriptor,
+            Deliver.descriptor
         ]
     }
 }
@@ -121,6 +135,49 @@ extension Aria_Daemon_V1_RelayService {
             deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RelayEvent>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.StreamingClientResponse<Aria_Daemon_V1_RelayEvent>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "Deliver" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Type text the phone already has, such as an earlier dictation, as a
+        /// > relayed recording's text would: into the app in front on the Mac, in
+        /// > that app's output mode, and only while nothing records. Return follows
+        /// > the relayed rules: `submit` asks for it, an app set to insert and press
+        /// > Return gets it anyway, and none goes while the Mac doesn't let the
+        /// > phone press Return (`Settings.phone_submits`). A copy-only app copies,
+        /// > with no Return. Saves nothing to history. Answers once the typing ends;
+        /// > a caller that goes away first cancels it.
+        /// > Failures arrive as a status carrying an RpcError:
+        /// >   BUSY - a recording is running on the Mac
+        /// >   INVALID_REQUEST - the text is blank, longer than 64 KiB, holds a
+        /// >     tab, or holds a line break while the Mac doesn't let the phone
+        /// >     press Return
+        /// >   APPLICATION_EXCLUDED - the app in front has Aria switched off
+        /// >   SHUTTING_DOWN - the daemon is stopping
+        /// >   CANCELLED - the daemon began stopping while the text waited to
+        /// >     type, or typed
+        /// >   DELIVERY_FAILED, DELIVERY_TIMEOUT, DELIVERY_TARGET_CHANGED,
+        /// >     NO_TEXT_FIELD - as for a press on the Mac. With Return asked,
+        /// >     DELIVERY_TARGET_CHANGED can follow typed text whose Return
+        /// >     didn't go.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_RelayDeliverRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_RelayDeliverRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RelayDeliverResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func deliver<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RelayDeliverRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RelayDeliverRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RelayDeliverResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RelayDeliverResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
     }
 
@@ -214,6 +271,60 @@ extension Aria_Daemon_V1_RelayService {
                 onResponse: handleResponse
             )
         }
+
+        /// Call the "Deliver" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Type text the phone already has, such as an earlier dictation, as a
+        /// > relayed recording's text would: into the app in front on the Mac, in
+        /// > that app's output mode, and only while nothing records. Return follows
+        /// > the relayed rules: `submit` asks for it, an app set to insert and press
+        /// > Return gets it anyway, and none goes while the Mac doesn't let the
+        /// > phone press Return (`Settings.phone_submits`). A copy-only app copies,
+        /// > with no Return. Saves nothing to history. Answers once the typing ends;
+        /// > a caller that goes away first cancels it.
+        /// > Failures arrive as a status carrying an RpcError:
+        /// >   BUSY - a recording is running on the Mac
+        /// >   INVALID_REQUEST - the text is blank, longer than 64 KiB, holds a
+        /// >     tab, or holds a line break while the Mac doesn't let the phone
+        /// >     press Return
+        /// >   APPLICATION_EXCLUDED - the app in front has Aria switched off
+        /// >   SHUTTING_DOWN - the daemon is stopping
+        /// >   CANCELLED - the daemon began stopping while the text waited to
+        /// >     type, or typed
+        /// >   DELIVERY_FAILED, DELIVERY_TIMEOUT, DELIVERY_TARGET_CHANGED,
+        /// >     NO_TEXT_FIELD - as for a press on the Mac. With Return asked,
+        /// >     DELIVERY_TARGET_CHANGED can follow typed text whose Return
+        /// >     didn't go.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_RelayDeliverRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_RelayDeliverRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RelayDeliverResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func deliver<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RelayDeliverRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RelayDeliverRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RelayDeliverResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RelayDeliverResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_RelayService.Method.Deliver.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
     }
 }
 
@@ -285,6 +396,55 @@ extension Aria_Daemon_V1_RelayService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_RelayRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_RelayEvent>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "Deliver" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Type text the phone already has, such as an earlier dictation, as a
+    /// > relayed recording's text would: into the app in front on the Mac, in
+    /// > that app's output mode, and only while nothing records. Return follows
+    /// > the relayed rules: `submit` asks for it, an app set to insert and press
+    /// > Return gets it anyway, and none goes while the Mac doesn't let the
+    /// > phone press Return (`Settings.phone_submits`). A copy-only app copies,
+    /// > with no Return. Saves nothing to history. Answers once the typing ends;
+    /// > a caller that goes away first cancels it.
+    /// > Failures arrive as a status carrying an RpcError:
+    /// >   BUSY - a recording is running on the Mac
+    /// >   INVALID_REQUEST - the text is blank, longer than 64 KiB, holds a
+    /// >     tab, or holds a line break while the Mac doesn't let the phone
+    /// >     press Return
+    /// >   APPLICATION_EXCLUDED - the app in front has Aria switched off
+    /// >   SHUTTING_DOWN - the daemon is stopping
+    /// >   CANCELLED - the daemon began stopping while the text waited to
+    /// >     type, or typed
+    /// >   DELIVERY_FAILED, DELIVERY_TIMEOUT, DELIVERY_TARGET_CHANGED,
+    /// >     NO_TEXT_FIELD - as for a press on the Mac. With Return asked,
+    /// >     DELIVERY_TARGET_CHANGED can follow typed text whose Return
+    /// >     didn't go.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_RelayDeliverRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func deliver<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_RelayDeliverRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RelayDeliverResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.deliver(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_RelayDeliverRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_RelayDeliverResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -363,6 +523,59 @@ extension Aria_Daemon_V1_RelayService.ClientProtocol {
             producer: producer
         )
         return try await self.relay(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "Deliver" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Type text the phone already has, such as an earlier dictation, as a
+    /// > relayed recording's text would: into the app in front on the Mac, in
+    /// > that app's output mode, and only while nothing records. Return follows
+    /// > the relayed rules: `submit` asks for it, an app set to insert and press
+    /// > Return gets it anyway, and none goes while the Mac doesn't let the
+    /// > phone press Return (`Settings.phone_submits`). A copy-only app copies,
+    /// > with no Return. Saves nothing to history. Answers once the typing ends;
+    /// > a caller that goes away first cancels it.
+    /// > Failures arrive as a status carrying an RpcError:
+    /// >   BUSY - a recording is running on the Mac
+    /// >   INVALID_REQUEST - the text is blank, longer than 64 KiB, holds a
+    /// >     tab, or holds a line break while the Mac doesn't let the phone
+    /// >     press Return
+    /// >   APPLICATION_EXCLUDED - the app in front has Aria switched off
+    /// >   SHUTTING_DOWN - the daemon is stopping
+    /// >   CANCELLED - the daemon began stopping while the text waited to
+    /// >     type, or typed
+    /// >   DELIVERY_FAILED, DELIVERY_TIMEOUT, DELIVERY_TARGET_CHANGED,
+    /// >     NO_TEXT_FIELD - as for a press on the Mac. With Return asked,
+    /// >     DELIVERY_TARGET_CHANGED can follow typed text whose Return
+    /// >     didn't go.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func deliver<Result>(
+        _ message: Aria_Daemon_V1_RelayDeliverRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RelayDeliverResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_RelayDeliverRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.deliver(
             request: request,
             options: options,
             onResponse: handleResponse
