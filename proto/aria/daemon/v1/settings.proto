@@ -183,8 +183,8 @@ message Settings {
   // Phone
 
   // Lets a paired phone press Return after its relayed text, only where the
-  // text went: `RelayStart.submit`, `RelaySubmit`, and an app set to insert
-  // and press Return. On by default. Only the Mac changes it.
+  // text went: `RelaySubmit`, `RelayDeliverRequest.submit`, and an app set
+  // to insert and press Return. On by default. Only the Mac changes it.
   bool phone_submits = 27;
 
   // Speech to text

@@ -462,6 +462,50 @@ public nonisolated struct Aria_Daemon_V1_RelaySubmit: Sendable {
   public init() {}
 }
 
+public nonisolated struct Aria_Daemon_V1_RelayDeliverRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var text: String = String()
+
+  /// Press Return after the text, where the Mac lets the phone.
+  public var submit: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_RelayDeliverResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Where the text went: INSERTED or COPIED.
+  public var delivery: Aria_Daemon_V1_DeliveryOutcome = .unspecified
+
+  /// Return was pressed after the text.
+  public var submitted: Bool = false
+
+  /// The app the text went to, as macOS names it. Absent when the Mac can't
+  /// name it, or the text was copied.
+  public var applicationName: String {
+    get {_applicationName ?? String()}
+    set {_applicationName = newValue}
+  }
+  /// Returns true if `applicationName` has been explicitly set.
+  public var hasApplicationName: Bool {self._applicationName != nil}
+  /// Clears the value of `applicationName`. Subsequent reads from it will return its default value.
+  public mutating func clearApplicationName() {self._applicationName = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _applicationName: String? = nil
+}
+
 /// Cancels the recording: nothing more of it types, and the stream ends with
 /// CANCELLED. Taken from the opening until COMPLETED, after a stop included.
 /// During a Return offer it declines the offer. A stream that continues the
@@ -523,11 +567,24 @@ public nonisolated struct Aria_Daemon_V1_RelayEvent: Sendable {
   /// too.
   public var quietLimitMs: UInt32 = 0
 
+  /// On COMPLETED: whether the Mac's history keeps this text, as
+  /// `Settings.history_enabled` read when the recording started. A phone
+  /// keeps its own copy only when it does. Absent from a Mac before it said.
+  public var historyEnabled: Bool {
+    get {_historyEnabled ?? false}
+    set {_historyEnabled = newValue}
+  }
+  /// Returns true if `historyEnabled` has been explicitly set.
+  public var hasHistoryEnabled: Bool {self._historyEnabled != nil}
+  /// Clears the value of `historyEnabled`. Subsequent reads from it will return its default value.
+  public mutating func clearHistoryEnabled() {self._historyEnabled = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _returnOffer: Aria_Daemon_V1_ReturnOffer? = nil
+  fileprivate var _historyEnabled: Bool? = nil
 }
 
 /// The Return the Mac offers after a relayed recording's text.
@@ -1292,6 +1349,85 @@ nonisolated extension Aria_Daemon_V1_RelaySubmit: SwiftProtobuf.Message, SwiftPr
   }
 }
 
+nonisolated extension Aria_Daemon_V1_RelayDeliverRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RelayDeliverRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}text\0\u{1}submit\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.text) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.submit) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.text.isEmpty {
+      try visitor.visitSingularStringField(value: self.text, fieldNumber: 1)
+    }
+    if self.submit != false {
+      try visitor.visitSingularBoolField(value: self.submit, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RelayDeliverRequest, rhs: Aria_Daemon_V1_RelayDeliverRequest) -> Bool {
+    if lhs.text != rhs.text {return false}
+    if lhs.submit != rhs.submit {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RelayDeliverResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RelayDeliverResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}delivery\0\u{1}submitted\0\u{3}application_name\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.delivery) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.submitted) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._applicationName) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.delivery != .unspecified {
+      try visitor.visitSingularEnumField(value: self.delivery, fieldNumber: 1)
+    }
+    if self.submitted != false {
+      try visitor.visitSingularBoolField(value: self.submitted, fieldNumber: 2)
+    }
+    try { if let v = self._applicationName {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RelayDeliverResponse, rhs: Aria_Daemon_V1_RelayDeliverResponse) -> Bool {
+    if lhs.delivery != rhs.delivery {return false}
+    if lhs.submitted != rhs.submitted {return false}
+    if lhs._applicationName != rhs._applicationName {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Aria_Daemon_V1_RelayCancel: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RelayCancel"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
@@ -1313,7 +1449,7 @@ nonisolated extension Aria_Daemon_V1_RelayCancel: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension Aria_Daemon_V1_RelayEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RelayEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{1}submitted\0\u{3}return_offer\0\u{1}delivery\0\u{3}word_count\0\u{3}taken_bytes\0\u{3}quiet_limit_ms\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{1}submitted\0\u{3}return_offer\0\u{1}delivery\0\u{3}word_count\0\u{3}taken_bytes\0\u{3}quiet_limit_ms\0\u{3}history_enabled\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1329,6 +1465,7 @@ nonisolated extension Aria_Daemon_V1_RelayEvent: SwiftProtobuf.Message, SwiftPro
       case 6: try { try decoder.decodeSingularUInt32Field(value: &self.wordCount) }()
       case 7: try { try decoder.decodeSingularUInt64Field(value: &self.takenBytes) }()
       case 8: try { try decoder.decodeSingularUInt32Field(value: &self.quietLimitMs) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self._historyEnabled) }()
       default: break
       }
     }
@@ -1363,6 +1500,9 @@ nonisolated extension Aria_Daemon_V1_RelayEvent: SwiftProtobuf.Message, SwiftPro
     if self.quietLimitMs != 0 {
       try visitor.visitSingularUInt32Field(value: self.quietLimitMs, fieldNumber: 8)
     }
+    try { if let v = self._historyEnabled {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 9)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1375,6 +1515,7 @@ nonisolated extension Aria_Daemon_V1_RelayEvent: SwiftProtobuf.Message, SwiftPro
     if lhs.wordCount != rhs.wordCount {return false}
     if lhs.takenBytes != rhs.takenBytes {return false}
     if lhs.quietLimitMs != rhs.quietLimitMs {return false}
+    if lhs._historyEnabled != rhs._historyEnabled {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

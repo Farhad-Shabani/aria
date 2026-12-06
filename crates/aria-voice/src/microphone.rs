@@ -35,6 +35,8 @@ enum Holder {
     /// gate without using the device, so no recording types under it. A stop
     /// has nothing to end.
     ReturnPress,
+    /// Text a phone or watch sent to type, held like a Return press.
+    PhoneText,
     HistoryRetry,
     /// Held only while the old speech model drops. A press meanwhile is
     /// refused, as for any other holder.
@@ -155,6 +157,17 @@ impl Gate {
         Some(self.claim())
     }
 
+    /// Admits text a phone or watch sent to type, until the claim drops.
+    /// `None` when something is already recording, as for a Return press.
+    pub fn admit_phone_text(self: &Arc<Self>) -> Option<Claim> {
+        let mut holder = self.hold();
+        if holder.is_some() {
+            return None;
+        }
+        *holder = Some(Holder::PhoneText);
+        Some(self.claim())
+    }
+
     /// Waits for whatever records to finish, then holds the gate, so a
     /// speech model never changes under a recording. `None` once `cancel`
     /// fires.
@@ -202,6 +215,7 @@ impl Gate {
                 Holder::Dictation(_)
                 | Holder::Enrollment
                 | Holder::ReturnPress
+                | Holder::PhoneText
                 | Holder::HistoryRetry
                 | Holder::EngineSwap,
             )
@@ -223,6 +237,7 @@ impl Gate {
             Some(
                 Holder::Enrollment
                 | Holder::ReturnPress
+                | Holder::PhoneText
                 | Holder::HistoryRetry
                 | Holder::EngineSwap,
             )
@@ -572,6 +587,25 @@ mod tests {
 
         assert!(
             gate.admit_return_press().is_some(),
+            "a dropped claim releases"
+        );
+    }
+
+    #[test]
+    fn phone_text_holds_the_microphone_until_its_claim_drops() {
+        let gate = Gate::new();
+
+        let typing = gate.admit_phone_text().expect("the microphone is idle");
+        assert!(gate.admit_phone_text().is_none(), "one at a time");
+        assert!(matches!(
+            gate.admit_dictation(StopMode::Manual, control(StopMode::Manual)),
+            Admitted::Busy
+        ));
+
+        drop(typing);
+
+        assert!(
+            gate.admit_phone_text().is_some(),
             "a dropped claim releases"
         );
     }

@@ -268,6 +268,7 @@ fn compose(
         Some(Relay {
             rpc: RelayRpc::new(
                 relay_runtime,
+                chat.clone(),
                 relay_microphone,
                 Arc::clone(&pairing.phones),
                 tasks.cancellation(),

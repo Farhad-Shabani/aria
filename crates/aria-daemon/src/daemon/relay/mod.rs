@@ -83,6 +83,22 @@ impl Opening {
     }
 }
 
+/// Text a paired phone asks this Mac to type, such as an earlier dictation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PhoneText {
+    pub(crate) text: String,
+    /// The phone asks for Return after the text.
+    pub(crate) submit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TypedPhoneText {
+    pub(crate) delivery: aria_platform::delivery::DeliveryOutcome,
+    pub(crate) submitted: bool,
+    /// The app the text went to, as macOS names it.
+    pub(crate) application_name: Option<String>,
+}
+
 /// How a stream opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Opened {

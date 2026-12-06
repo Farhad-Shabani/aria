@@ -21,12 +21,14 @@ pub(crate) enum RelayStage {
     Completed {
         text: String,
         delivered: Option<Delivered>,
+        history_enabled: bool,
         return_offer: Option<Offer>,
     },
     /// Return pressed after the text before the phone heard of it.
     CompletedAndSubmitted {
         text: String,
         delivered: Option<Delivered>,
+        history_enabled: bool,
     },
     NoSpeech,
     /// Return pressed after the text, as the phone asked once it landed.
