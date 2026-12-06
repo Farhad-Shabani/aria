@@ -38,6 +38,13 @@ enum OverlayStyle {
         endPoint: .bottom
     )
     static let frostEdgeWidth: CGFloat = 0.75
+    /// Cool, so the rim reads apart from the neutral edge, and far from
+    /// the chat glow's purple. As bright as the status tints.
+    static let vocabularyTint = Color(red: 0.56, green: 0.70, blue: 0.90)
+    /// A step brighter once ready, so the finished line reads as settled.
+    static let vocabularyLoadingOpacity = 0.45
+    static let vocabularyReadyOpacity = 0.67
+    static let vocabularyRimWidth: CGFloat = 1
 
     /// Recording, and a press that ended without its result.
     static let alertTint = Color(red: 0.88, green: 0.42, blue: 0.45)

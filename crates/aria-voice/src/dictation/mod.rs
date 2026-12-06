@@ -32,6 +32,7 @@ pub use event::{
 };
 pub use event::{
     CapturedMicrophone, DictationStage, HeardSpeaker, RecordingDevice, RecordingOrigin,
+    VocabularyReadiness,
 };
 pub use execution::{
     ActiveDictation, DictationCoordinator, DictationError, DictationExecutor, DictationPolicy,

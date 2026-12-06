@@ -4,6 +4,9 @@ import AppKit
 struct PressPill {
     /// Where the last recording captures, as its CAPTURING event says.
     private(set) var capturedOn: CapturedOn?
+    /// Where the last recording's project names stand. Nil without a
+    /// project, or for one with no names.
+    private(set) var vocabulary: VocabularyReadiness?
     /// The last recording a chat press started. Its events carry no sign of
     /// the chat, so the press reports it.
     private(set) var askRecording: RunID?
@@ -30,6 +33,7 @@ struct PressPill {
             heard.apply(nil)
             lastRecording = nil
             capturedOn = nil
+            vocabulary = nil
             // A new daemon numbers its recordings from 1 again.
             askRecording = nil
             return .reset
@@ -39,9 +43,13 @@ struct PressPill {
             route = event.route
             startApp = StartApp(bundleID: frontmostApp()?.bundleIdentifier)
             capturedOn = nil
+            vocabulary = nil
         }
         if event.stage == .capturing, event.recordingID == lastRecording {
             capturedOn = CapturedOn(event)
+        }
+        if event.stage == .vocabulary, event.recordingID == lastRecording {
+            vocabulary = VocabularyReadiness(event.readiness)
         }
         heard.apply(event)
         if let foreground, let state = foreground.state.segment(event.stage, startApp: startApp) {
@@ -89,8 +97,9 @@ extension PillState {
         // A segment or a voice arrives while the speaker is still talking,
         // so it says nothing about the press.
         case .segmentTranscribed, .segmentDelivered, .segmentQueued, .speakerChanged: return nil
-        // Names the microphone of a press already recording.
-        case .capturing: return nil
+        // Names the microphone, or the state of the project names, of a
+        // press already recording.
+        case .capturing, .vocabulary: return nil
         // Follows the terminal stage, whose pill it keeps.
         case .returnDropped: return nil
         case .unspecified, .UNRECOGNIZED: return nil
@@ -142,6 +151,18 @@ extension CapturedOn {
             case .unspecified, .UNRECOGNIZED: return nil
             }
         case .device, nil: return nil
+        }
+    }
+}
+
+extension VocabularyReadiness {
+    /// Nil for a project with no names, and for a readiness this app
+    /// doesn't know.
+    init?(_ readiness: Aria_Daemon_V1_VocabularyReadiness) {
+        switch readiness {
+        case .loading: self = .loading
+        case .ready: self = .ready
+        case .empty, .unspecified, .UNRECOGNIZED: return nil
         }
     }
 }

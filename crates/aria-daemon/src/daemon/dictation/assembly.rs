@@ -12,8 +12,8 @@ use aria_kit::voice_activity::SileroVad;
 use super::super::capture::{CaptureBackend, PreparedCapture};
 use super::super::inference::client::RemoteRecognizer;
 use super::DictationSetup;
-use aria_indexer::PressVocabulary;
 use aria_indexer::Runtime as VocabularyRuntime;
+use aria_indexer::{PressVocabulary, Readiness};
 use aria_kit::audio::{CaptureError, RecordingReader, WakeWordControl, WakeWordMonitor};
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 use aria_platform::delivery::{DeliveryError, DeliveryFactory, Destination, PlatformTextDelivery};
@@ -25,7 +25,7 @@ use aria_voice::dictation::{
     Cleanup, ConfiguredLayers, Cursor, DictationCoordinator, DictationError, DictationEventEmitter,
     DictationExecutor, DictationPipeline, DictationPolicy, DictationPolicyError, DictationSettings,
     Executed, ExecutionControl, LlmCleanupError, PressAudio, PressNames, ProjectLookup, Rewrites,
-    SoundMuting, Transcribed,
+    SoundMuting, Transcribed, VocabularyReadiness,
 };
 use aria_voice::stt::{
     Language, Mode, Recognizer, Streaming, Transcription, TranscriptionError, Whole,
@@ -100,6 +100,14 @@ impl PressNames for IndexedNames {
 
     fn project(&self) -> Option<PathBuf> {
         self.0.project()
+    }
+
+    fn readiness(&self) -> Option<VocabularyReadiness> {
+        Some(match self.0.readiness()? {
+            Readiness::Loading => VocabularyReadiness::Loading,
+            Readiness::Ready => VocabularyReadiness::Ready,
+            Readiness::Empty => VocabularyReadiness::Empty,
+        })
     }
 }
 

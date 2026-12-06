@@ -81,6 +81,24 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertNil(status.controller.live)
     }
 
+    func testARecordingsVocabularyShowsUntilTheNextRecording() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording, recording: 3))
+
+        status.receive(Events.dictation(.vocabulary, recording: 2) { $0.readiness = .ready })
+        XCTAssertNil(status.shown?.vocabulary)
+
+        status.receive(Events.dictation(.vocabulary, recording: 3) { $0.readiness = .loading })
+        XCTAssertEqual(status.shown?.vocabulary, .loading)
+        status.receive(Events.dictation(.vocabulary, recording: 3) { $0.readiness = .ready })
+        XCTAssertEqual(status.shown?.vocabulary, .ready)
+        status.receive(Events.dictation(.vocabulary, recording: 3) { $0.readiness = .empty })
+        XCTAssertNil(status.shown?.vocabulary)
+
+        status.receive(Events.dictation(.recording, recording: 4))
+        XCTAssertNil(status.shown?.vocabulary)
+    }
+
     func testTheShownPillRedrawsWhileItsStateStays() {
         let status = StatusHarness()
         status.receive(Events.dictation(.recording, recording: 3))

@@ -32,6 +32,12 @@ pub enum DictationStage {
         id: RecordingId,
         microphone: CapturedMicrophone,
     },
+    /// The press's project names changed readiness. A press without a
+    /// project sends none.
+    Vocabulary {
+        id: RecordingId,
+        readiness: VocabularyReadiness,
+    },
     Transcribing,
     Delivering,
     /// Where the text went, none for a transcript-only press, and how much
@@ -100,6 +106,17 @@ pub enum RecordingDevice {
     Watch,
 }
 
+/// Where a press's project names stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VocabularyReadiness {
+    /// A part of the project has no names yet.
+    Loading,
+    /// Every part is ready, and at least one kept a name.
+    Ready,
+    /// Every part is ready, and none kept a name.
+    Empty,
+}
+
 /// What a press does with the current speaker's words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeardSpeaker {
@@ -133,6 +150,7 @@ impl DictationStage {
         match self {
             Self::Recording { .. } => "recording",
             Self::Capturing { .. } => "capturing",
+            Self::Vocabulary { .. } => "vocabulary",
             Self::Transcribing => "transcribing",
             Self::Delivering => "delivering",
             Self::Delivered { .. } => "delivered",

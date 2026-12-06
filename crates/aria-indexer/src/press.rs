@@ -30,8 +30,10 @@ struct Answer {
 }
 
 impl Answer {
-    /// A dropped reply means no project.
-    fn project(&self) -> Option<&Project> {
+    /// A dropped reply means no project. A project's due scans queue the
+    /// moment it is known, so its names load while the press is still
+    /// silent.
+    fn project(&self, runtime: &Runtime) -> Option<&Project> {
         if let Some(project) = self.project.get() {
             return project.as_ref();
         }
@@ -40,7 +42,9 @@ impl Answer {
             Err(mpsc::TryRecvError::Disconnected) => None,
             Err(mpsc::TryRecvError::Empty) => return None,
         };
-        self.project.get_or_init(|| project).as_ref()
+        let project = self.project.get_or_init(|| project).as_ref()?;
+        runtime.queue_due(project);
+        Some(project)
     }
 }
 
@@ -116,15 +120,41 @@ impl PressVocabulary {
     /// Project names stay while the table lags new personal rules. Each
     /// call queues the project's scan when one is due.
     pub fn names(&mut self) -> Arc<VocabularyMatcher> {
-        match self.answer.project() {
+        match self.answer.project(&self.runtime) {
             Some(project) => self.runtime.serve(project, &mut self.state),
             None => self.runtime.names(None),
         }
     }
 
     pub fn project(&self) -> Option<PathBuf> {
-        Some(self.answer.project()?.root().as_path().to_path_buf())
+        Some(
+            self.answer
+                .project(&self.runtime)?
+                .root()
+                .as_path()
+                .to_path_buf(),
+        )
     }
+
+    /// Where the project's names stand for this press, once the project is
+    /// known.
+    pub fn readiness(&self) -> Option<Readiness> {
+        Some(
+            self.runtime
+                .readiness(self.answer.project(&self.runtime)?, &self.state),
+        )
+    }
+}
+
+/// Where a press's project names stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    /// A part of the project has no names in the current table yet.
+    Loading,
+    /// Every part is ready, and at least one kept a name.
+    Ready,
+    /// Every part is ready, and none kept a name.
+    Empty,
 }
 
 impl Drop for PressVocabulary {
@@ -152,7 +182,7 @@ mod tests {
         let started = Instant::now();
         while press.answer.project.get().is_none() {
             assert!(started.elapsed() < PLENTY, "the finder never answered");
-            let _ = press.answer.project();
+            let _ = press.answer.project(&press.runtime);
             std::thread::yield_now();
         }
         press.project()
@@ -271,6 +301,47 @@ mod tests {
         refresh_once(&runtime, &mut worker, &aria).unwrap();
 
         assert!(!Arc::ptr_eq(&press.names(), &personal));
+    }
+
+    #[test]
+    fn a_press_reads_loading_until_its_names_are_ready() {
+        let base = tempfile::tempdir().unwrap();
+        let aria = project(base.path(), "aria");
+        let (runtime, mut worker) = local_runtime(base.path());
+        let (_thread, mut press) = press_in_front_of(&runtime, Some(&aria));
+        press.find(None);
+        settled(&press);
+
+        assert_eq!(press.readiness(), Some(Readiness::Loading));
+
+        refresh_once(&runtime, &mut worker, &aria).unwrap();
+
+        assert_eq!(press.readiness(), Some(Readiness::Ready));
+    }
+
+    #[test]
+    fn a_found_project_queues_its_scan_before_any_names_are_read() {
+        let base = tempfile::tempdir().unwrap();
+        let aria = project(base.path(), "aria");
+        let (runtime, worker) = local_runtime(base.path());
+        let (_thread, mut press) = press_in_front_of(&runtime, Some(&aria));
+        press.find(None);
+        let _ = was_woken(&worker);
+
+        settled(&press);
+
+        assert!(was_woken(&worker));
+    }
+
+    #[test]
+    fn a_press_without_a_project_has_no_readiness() {
+        let base = tempfile::tempdir().unwrap();
+        let (runtime, _worker) = local_runtime(base.path());
+        let (_thread, mut press) = press_in_front_of(&runtime, None);
+        press.find(None);
+
+        assert_eq!(settled(&press), None);
+        assert_eq!(press.readiness(), None);
     }
 
     #[test]

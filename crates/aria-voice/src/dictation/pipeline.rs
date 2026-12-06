@@ -37,8 +37,8 @@ use super::rewrites::{self, CorrectedTranscript, CorrectionSettings};
 use super::{
     CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
     DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, GhostSnapshot,
-    HeardSpeaker, PressAudio, PressNames, RecordingOrigin, ReturnOffer, StopMode, Transcribed,
-    TranscriptSink, Utterance,
+    HeardSpeaker, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer, StopMode,
+    Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
 
@@ -773,8 +773,7 @@ where
         let mut announced = Announced::default();
         // Each correction reads the newest names, so names that get ready
         // during the press still serve its untyped text.
-        let mut read = || names.names();
-        let names = Names::new(&mut read);
+        let names = Names::new(names, control.recording_id(), events);
         let mut published = Published::new(settings, names, control, events, started_at);
         if admission == Admission::OwnerOnly && !streaming {
             let Some(feed) = feed else {
@@ -793,7 +792,7 @@ where
         }
         let previews = (published.delivery.caption.is_some() || published.delivery.streaming)
             && M::INCREMENTAL;
-        let deliver = |published: &mut Published<'_>, sinks: &mut S, released: Released| {
+        let deliver = |published: &mut Published<'_, N>, sinks: &mut S, released: Released| {
             let Released { heard, speaker, .. } = released;
             let typed = self
                 .rewritten(&heard, published, settings.cleanup, &cancel)
@@ -807,7 +806,7 @@ where
             let speaker = speaker.as_ref().and_then(Label::enrolled).cloned();
             published.publish(heard, typed, speaker, sinks)
         };
-        let failed = |error: HearingError, published: &mut Published<'_>| match error {
+        let failed = |error: HearingError, published: &mut Published<'_, N>| match error {
             HearingError::Transcription(_) => published
                 .delivery
                 .failure
@@ -816,7 +815,7 @@ where
             HearingError::Tracking(_) => hearing_failed(error, control, started_at),
         };
         let mut act = |event: Event,
-                       published: &mut Published<'_>,
+                       published: &mut Published<'_, N>,
                        sinks: &mut S|
          -> Result<(), DictationError> {
             match event {
@@ -827,6 +826,7 @@ where
                     deliver(published, sinks, released)?;
                 }
             }
+            published.ends.names.announce();
             published.delivery.retry(sinks);
             Ok(())
         };
@@ -883,19 +883,25 @@ where
     /// the press while it records; the decoder waits for the end, then the
     /// whole recording is decided at once.
     #[allow(clippy::too_many_arguments)]
-    fn hear_owner_complete(
+    fn hear_owner_complete<N: PressNames>(
         &self,
         settings: &DictationSettings,
         recording: &mut RecordingReader,
         feed: TurnFeed<&mut V, VoiceprintTracker<'_, E, &mut G>>,
         operation: Operation<'_, T>,
-        mut published: Published<'_>,
+        mut published: Published<'_, N>,
         sinks: &mut S,
         cancel: &CancelToken,
-        heard: impl FnMut(&Timeline),
+        mut heard: impl FnMut(&Timeline),
     ) -> Result<Dictated, DictationError> {
         let (control, started_at) = (published.delivery.control, published.delivery.started_at);
         let started = |error| log_transcription_error(error, control, started_at);
+        let names = &mut published.ends.names;
+        // Each timeline update is a wake, as the hearing loop's events are.
+        let heard = |timeline: &Timeline| {
+            heard(timeline);
+            names.announce();
+        };
         // This reader waits on the walk until capture ends, and nothing is
         // written after that, so it never holds a lockstep replay back.
         let timeline = recording
@@ -944,10 +950,10 @@ where
     /// What one released segment types now: its fillers dropped, the words
     /// more speech may still change held back, and the rest corrected after
     /// what the press typed before it.
-    fn rewritten(
+    fn rewritten<N: PressNames>(
         &self,
         heard: &Heard,
-        published: &mut Published<'_>,
+        published: &mut Published<'_, N>,
         cleanup: Cleanup,
         cancel: &CancelToken,
     ) -> Result<Option<Punctuated>, TranscriptionError> {
@@ -965,31 +971,53 @@ where
 /// What a stream holds back at each segment's end, the closing mark and
 /// words the next segment may still change, with when it began to hold
 /// them.
-struct SegmentEnds<'a> {
+struct SegmentEnds<'a, N> {
     corrector: SegmentCorrector<'a>,
-    names: Names<'a>,
+    names: Names<'a, N>,
     /// When a segment last left words held, so a pause is noticed.
     held_since: Option<Instant>,
 }
 
-/// A press's names, read before each correction. Text already typed keeps
-/// the names it typed with.
-struct Names<'a> {
-    read: &'a mut dyn FnMut() -> Arc<VocabularyMatcher>,
+/// A press's names, read before each correction, and the readiness last
+/// announced for them. Text already typed keeps the names it typed with.
+struct Names<'a, N> {
+    press: &'a mut N,
     current: Option<Arc<VocabularyMatcher>>,
+    recording: RecordingId,
+    events: &'a DictationEventEmitter,
+    announced: Option<VocabularyReadiness>,
 }
 
-impl<'a> Names<'a> {
-    fn new(read: &'a mut dyn FnMut() -> Arc<VocabularyMatcher>) -> Self {
+impl<'a, N: PressNames> Names<'a, N> {
+    fn new(press: &'a mut N, recording: RecordingId, events: &'a DictationEventEmitter) -> Self {
         Self {
-            read,
+            press,
             current: None,
+            recording,
+            events,
+            announced: None,
+        }
+    }
+
+    /// Emits the press's vocabulary readiness when it differs from the one
+    /// last emitted.
+    fn announce(&mut self) {
+        let readiness = self.press.readiness();
+        if readiness == self.announced {
+            return;
+        }
+        self.announced = readiness;
+        if let Some(readiness) = readiness {
+            self.events.emit(DictationStage::Vocabulary {
+                id: self.recording,
+                readiness,
+            });
         }
     }
 }
 
-impl<'a> SegmentEnds<'a> {
-    fn new(corrector: SegmentCorrector<'a>, names: Names<'a>) -> Self {
+impl<'a, N: PressNames> SegmentEnds<'a, N> {
+    fn new(corrector: SegmentCorrector<'a>, names: Names<'a, N>) -> Self {
         Self {
             corrector,
             names,
@@ -998,7 +1026,10 @@ impl<'a> SegmentEnds<'a> {
     }
 
     fn vocabulary(&mut self) -> &VocabularyMatcher {
-        let next = (self.names.read)();
+        let next = self.names.press.names();
+        // After every read, so the last readiness sent is the one the
+        // correction used, the press's final correction included.
+        self.names.announce();
         let changed = !self
             .names
             .current
@@ -1060,8 +1091,8 @@ const HELD_WAIT: Duration = Duration::from_millis(1500);
 
 /// What one dictation has put out so far: what its segments still hold
 /// back, and their delivery.
-struct Published<'a> {
-    ends: SegmentEnds<'a>,
+struct Published<'a, N> {
+    ends: SegmentEnds<'a, N>,
     delivery: Delivery<'a>,
 }
 
@@ -1084,10 +1115,10 @@ struct Delivery<'a> {
     started_at: Instant,
 }
 
-impl<'a> Published<'a> {
+impl<'a, N: PressNames> Published<'a, N> {
     fn new(
         settings: &DictationSettings,
-        names: Names<'a>,
+        names: Names<'a, N>,
         control: &'a ExecutionControl,
         events: &'a DictationEventEmitter,
         started_at: Instant,
@@ -1250,9 +1281,9 @@ impl Delivery<'_> {
     /// Publishes what the last segment still owes once nothing follows: its
     /// held words, then its closing mark. Returns everything the press
     /// typed. A cancelled press owes nothing.
-    fn publish_ends<S>(
+    fn publish_ends<N: PressNames, S>(
         &mut self,
-        ends: SegmentEnds<'_>,
+        ends: SegmentEnds<'_, N>,
         sinks: &mut S,
     ) -> Result<String, DictationError>
     where
@@ -3261,8 +3292,8 @@ mod tests {
 
     /// Publishes `text` as streaming does: deferred words held, then
     /// corrected.
-    fn publish_corrected<S>(
-        published: &mut Published<'_>,
+    fn publish_corrected<N: PressNames, S>(
+        published: &mut Published<'_, N>,
         heard: Heard,
         text: &str,
         sinks: &mut S,
@@ -3284,9 +3315,12 @@ mod tests {
         }
     }
 
-    fn no_terms<'a>() -> Names<'a> {
-        let none: &'static Arc<VocabularyMatcher> = Box::leak(Box::default());
-        Names::new(Box::leak(Box::new(|| Arc::clone(none))))
+    fn no_terms<'a>() -> Names<'a, FixedNames> {
+        Names::new(
+            Box::leak(Box::new(FixedNames(Arc::default()))),
+            RecordingId(0),
+            Box::leak(Box::new(DictationEventEmitter::unsubscribed())),
+        )
     }
 
     fn streamed_parts(
@@ -3361,6 +3395,15 @@ mod tests {
         fn project(&self) -> Option<std::path::PathBuf> {
             Some("/projects/aria".into())
         }
+
+        /// Ready from the read that switches to the project's names.
+        fn readiness(&self) -> Option<VocabularyReadiness> {
+            Some(if self.reads < self.switch_at {
+                VocabularyReadiness::Loading
+            } else {
+                VocabularyReadiness::Ready
+            })
+        }
     }
 
     struct Bracketed(Arc<Mutex<Vec<String>>>);
@@ -3401,10 +3444,35 @@ mod tests {
         }
     }
 
-    fn switching<'a>(read: &'a mut dyn FnMut() -> Arc<VocabularyMatcher>) -> SegmentEnds<'a> {
+    /// Names each read takes from `read`, with no project.
+    struct ReadNames<F>(F);
+
+    impl<F: FnMut() -> Arc<VocabularyMatcher>> PressNames for ReadNames<F> {
+        fn find(&mut self, _destination: Option<Destination>) {}
+
+        fn names(&mut self) -> Arc<VocabularyMatcher> {
+            (self.0)()
+        }
+
+        fn project(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn readiness(&self) -> Option<VocabularyReadiness> {
+            None
+        }
+    }
+
+    fn switching<F: FnMut() -> Arc<VocabularyMatcher>>(
+        read: &mut ReadNames<F>,
+    ) -> SegmentEnds<'_, ReadNames<F>> {
         SegmentEnds::new(
             SegmentCorrector::new(rewrites::spoken(None)),
-            Names::new(read),
+            Names::new(
+                read,
+                RecordingId(0),
+                Box::leak(Box::new(DictationEventEmitter::unsubscribed())),
+            ),
         )
     }
 
@@ -3431,7 +3499,7 @@ mod tests {
         let first = Arc::default();
         let twenty = listed("Twenty");
         let mut reads = 0;
-        let mut read = || in_turn(&mut reads, &[&first, &twenty]);
+        let mut read = ReadNames(|| in_turn(&mut reads, &[&first, &twenty]));
         let mut ends = switching(&mut read);
         assert_eq!(ends.push("it is twenty", None).unwrap().text, "it is");
 
@@ -3447,7 +3515,7 @@ mod tests {
         let first = Arc::default();
         let twenty = listed("Twenty");
         let mut reads = 0;
-        let mut read = || in_turn(&mut reads, &[&first, &twenty]);
+        let mut read = ReadNames(|| in_turn(&mut reads, &[&first, &twenty]));
         let mut ends = switching(&mut read);
         assert_eq!(ends.push("it is twenty", None).unwrap().text, "it is");
 
@@ -3480,6 +3548,118 @@ mod tests {
             *names.log.lock().unwrap(),
             ["started", "find:none", "project:/projects/aria", "finished"]
         );
+    }
+
+    #[test]
+    fn a_press_announces_each_vocabulary_change_once() {
+        let (_directory, capture) = judged_capture();
+        let parts = &[
+            "open aria dash s t t now",
+            "then aria dash s t t now",
+            "and aria dash s t t now",
+        ];
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::stream(Stream::Native, Parts(parts)),
+            Bracketed(Arc::default()),
+        );
+        let mut names = ScriptedNames::new(2, "Aria-STT", "aria-stt");
+        let (events, stages) = stage_events();
+
+        pipeline
+            .execute(
+                streaming(),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(StopMode::Manual),
+                &events,
+                &mut names,
+            )
+            .unwrap();
+
+        assert_eq!(
+            announced(&stages),
+            [VocabularyReadiness::Loading, VocabularyReadiness::Ready]
+        );
+    }
+
+    fn announced(stages: &std::sync::mpsc::Receiver<DictationStage>) -> Vec<VocabularyReadiness> {
+        stages
+            .try_iter()
+            .filter_map(|stage| match stage {
+                DictationStage::Vocabulary { readiness, .. } => Some(readiness),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whichever read the names get ready on, the final correction's
+    /// included, the press says so before it ends.
+    #[test]
+    fn the_last_vocabulary_sent_is_the_one_the_correction_used() {
+        for switch_at in 1..=8 {
+            let (_directory, capture) = judged_capture();
+            let pipeline = DictationPipeline::new(
+                capture,
+                Transcription::stream(Stream::Native, Parts(&["open aria dash s t t now"])),
+                Bracketed(Arc::default()),
+            );
+            let mut names = ScriptedNames::new(switch_at, "Kubernetes", "aria-stt");
+            let (events, stages) = stage_events();
+
+            pipeline
+                .execute(
+                    settings(DeliveryMode::Complete, OutputMode::Insert),
+                    PressAudio::Captured,
+                    &ExecutionControl::for_test(StopMode::Manual),
+                    &events,
+                    &mut names,
+                )
+                .unwrap();
+
+            if names.reads >= switch_at {
+                assert_eq!(
+                    announced(&stages).last(),
+                    Some(&VocabularyReadiness::Ready),
+                    "names ready on read {switch_at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_typing_only_its_owners_voice_announces_its_vocabulary() {
+        let (_directory, capture) = judged_capture();
+        let pipeline = filtered_pipeline(
+            capture,
+            diarizer(Voice(OWN)),
+            Transcription::agreement(Cadence::from_millis(500, 20_000), Answering("hello")),
+            CallLog::default().history(),
+        );
+        let mut names = ScriptedNames::new(1, "Kubernetes", "aria-stt");
+        let (events, stages) = stage_events();
+
+        pipeline
+            .execute(
+                own_voice_only(settings(DeliveryMode::Complete, OutputMode::Insert)),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(StopMode::Manual),
+                &events,
+                &mut names,
+            )
+            .unwrap();
+
+        assert_eq!(announced(&stages).last(), Some(&VocabularyReadiness::Ready));
+    }
+
+    #[test]
+    fn a_press_without_a_project_announces_no_vocabulary() {
+        let (events, stages) = stage_events();
+        let mut press = FixedNames(Arc::default());
+        let mut names = Names::new(&mut press, RecordingId(1), &events);
+
+        names.announce();
+
+        assert_eq!(stages.try_iter().count(), 0);
     }
 
     #[test]
@@ -5695,7 +5875,7 @@ mod tests {
         control: &'a ExecutionControl,
         events: &'a DictationEventEmitter,
         sinks: &mut S,
-    ) -> Published<'a>
+    ) -> Published<'a, FixedNames>
     where
         S: TranscriptSink,
         S::Error: Into<DictationError>,
