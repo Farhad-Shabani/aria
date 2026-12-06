@@ -487,6 +487,7 @@ final class PaletteController: ObservableObject {
         case .copyPairingCode(let invite, let expiresAt): phonePairing?.copy(invite, until: expiresAt)
         case .turnOnPhonePairing:
             guard let phonePairing else { return }
+            showSettings(.phone)
             Task { await phonePairing.turn(on: true) }
         case .showInFinder(let file):
             close()
