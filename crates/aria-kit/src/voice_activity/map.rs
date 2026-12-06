@@ -74,10 +74,9 @@ pub struct SpeechMap {
     forgotten_speech: u64,
     /// Kept past forgetting, so `None` only ever means no speech yet.
     first_speech: Option<u64>,
-    /// Where the silence the map ends in began. Kept past forgetting, like
-    /// `first_speech`.
+    /// Where the silence at the map's end began. Kept past forgetting.
     quiet_from: u64,
-    /// The longest silence speech has ended so far.
+    /// The longest silence followed by speech.
     longest_ended_quiet: u64,
     progress: Progress,
 }
@@ -206,9 +205,9 @@ impl SpeechMap {
         self.first_speech
     }
 
-    /// Samples in the longest silence scored, the one the map ends in
-    /// included. Silence before the first speech counts. Speech after a
-    /// silence doesn't shorten it, and neither does forgetting.
+    /// Samples in the longest silence scored, including the one the map ends
+    /// in. Silence before the first speech counts. Neither later speech nor
+    /// forgetting shortens it.
     pub fn longest_quiet(&self) -> u64 {
         self.longest_ended_quiet.max(self.reached - self.quiet_from)
     }

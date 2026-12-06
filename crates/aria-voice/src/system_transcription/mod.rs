@@ -74,7 +74,6 @@ pub struct SystemTranscriptionSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
     Stopped(StopReason),
-    /// Its failure, as a message to show.
     Failed(String),
 }
 

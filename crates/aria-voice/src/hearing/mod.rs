@@ -396,8 +396,7 @@ impl<'scope> Hearing<'scope> {
     }
 
     /// The longest the recording has gone without speech, as far as the
-    /// speech detector has scored. Silence before the first word counts.
-    /// `None` without a working speech map to tell.
+    /// speech detector has scored. `None` without a working speech map.
     pub(crate) fn longest_quiet(&self) -> Option<Duration> {
         self.turns.as_ref()?;
         let snapshot = self.board.snapshot();

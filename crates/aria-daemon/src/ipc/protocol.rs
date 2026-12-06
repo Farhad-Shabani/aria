@@ -1569,12 +1569,10 @@ fn kept_to_wire(transcript: Option<Arc<std::path::Path>>) -> String {
     transcript.map_or_else(String::new, |path| path.display().to_string())
 }
 
-/// An empty path means the session kept no file.
 fn kept_from_wire(path: &str) -> Option<Arc<std::path::Path>> {
     (!path.is_empty()).then(|| Arc::from(std::path::Path::new(path)))
 }
 
-/// `None` for an unspecified or unknown reason.
 fn stop_reason_from_wire(value: i32) -> Option<StopReason> {
     match wire::SystemTranscriptionStopReason::try_from(value) {
         Ok(wire::SystemTranscriptionStopReason::Asked) => Some(StopReason::Asked),

@@ -46,8 +46,7 @@ impl Stopper {
         Self::default()
     }
 
-    /// Whether this call stopped it. `false` when an earlier call already
-    /// had.
+    /// Whether this call stopped it. `false` if it was already stopped.
     pub fn stop(&self) -> bool {
         !self.0.swap(true, Ordering::AcqRel)
     }

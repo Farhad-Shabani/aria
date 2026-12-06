@@ -14,7 +14,6 @@ struct SystemTranscriptionSnapshot: Sendable, Equatable {
 
 enum SystemTranscriptionEnding: Sendable, Equatable {
     case stopped
-    /// It heard no speech for a while and ended itself.
     case autoStopped
     case failed
 }

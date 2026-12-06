@@ -193,10 +193,9 @@ impl Session<'_> {
         mut listening: Listening<V>,
         track_audio: RecordingReader,
         sink: &mut TranscriptFile,
-        // Ends capture, and says whether this call ended it. The threads
-        // that hear the recording end with it, so a session that stopped for
-        // any other reason has to end capture before they are joined, or the
-        // join waits for audio nobody will write.
+        // Ends capture, and returns whether this call ended it. Hearing's
+        // threads end only with capture, so a session that stops itself must
+        // end it before joining them.
         end_capture: impl Fn() -> bool,
     ) -> Result<StopReason, SystemTranscriptionError>
     where
@@ -326,7 +325,6 @@ impl Session<'_> {
         mut track: Option<&mut VoiceThread<'_>>,
         end_capture: &impl Fn() -> bool,
     ) -> Result<StopReason, SystemTranscriptionError> {
-        // `None` until the session ends capture itself.
         let mut ended_itself = None;
         loop {
             match hearing.next() {
@@ -337,8 +335,8 @@ impl Session<'_> {
                 Ok(None) => return Ok(ended_itself.unwrap_or(StopReason::Asked)),
                 Err(error) => return Err(system_transcription_error(error)),
             }
-            // Capture an earlier stop already ended keeps that stop's reason,
-            // though the silence it left behind is scored only now.
+            // Silence scored after a stop ended capture can pass `AUTO_STOP`.
+            // `end_capture` then returns false, so that stop keeps its reason.
             if ended_itself.is_none()
                 && hearing
                     .longest_quiet()
@@ -349,8 +347,7 @@ impl Session<'_> {
                     after = ?AUTO_STOP,
                     "the system transcription heard no speech; ended it"
                 );
-                // The decoder still owes what it holds, so hearing goes on
-                // until capture's end reaches it.
+                // The decoder still holds audio from before capture ended.
                 ended_itself = Some(StopReason::AutoStop);
             }
             if let Some(track) = track.as_deref_mut() {
@@ -603,8 +600,7 @@ mod tests {
         std::fs::read_to_string(path).expect("the transcript file is readable")
     }
 
-    /// Transcribes `audio`, and returns why the session ended. An `Open`
-    /// recording ends only when the session ends capture.
+    /// An `Open` recording ends only when the session ends capture.
     fn ending(audio: Vec<f32>, recording_end: RecordingEnd) -> StopReason {
         let (sent, received) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

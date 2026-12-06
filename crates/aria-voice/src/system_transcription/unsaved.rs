@@ -323,8 +323,8 @@ impl From<ReadError> for UnsavedError {
     }
 }
 
-/// Removes the file at `path` when it holds only whitespace.
-/// Whether a file stays at `path`.
+/// Removes the file at `path` when it holds only whitespace. Returns whether
+/// a file stays there.
 fn remove_if_blank(path: &Path) -> Result<bool, UnsavedError> {
     let mut file = match transcript_file::open(path) {
         Ok(file) => file,

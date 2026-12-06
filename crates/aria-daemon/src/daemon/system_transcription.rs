@@ -47,19 +47,17 @@ pub(super) struct SystemTranscriptionState {
 enum Slot {
     Idle,
     Running(ActiveSystemTranscription),
-    /// The session ended on its own after Start had answered. Status
-    /// reports why.
+    /// The session ended on its own after Start had answered.
     Ended {
         ending: Ending,
         speaker_model: SpeakerModel,
     },
 }
 
-/// How a session ended, as its worker published it.
 #[derive(Clone)]
 struct Ending {
     outcome: Result<StopReason, RpcFailure>,
-    /// The file it kept. `None` when it heard nothing, so its file is gone.
+    /// `None` when it kept no file.
     transcript: Option<PathBuf>,
 }
 
@@ -394,8 +392,7 @@ impl KeptTranscript {
         }
     }
 
-    /// The file the session leaves: `None` once one that heard nothing is
-    /// removed.
+    /// `None` when the session kept no file.
     fn finish(mut self, failure: Option<RpcFailure>) -> Option<PathBuf> {
         self.end(failure)
     }
@@ -464,8 +461,6 @@ fn running(slot: &Slot) -> Option<&Path> {
     }
 }
 
-/// Ends the slot's session. One that ended on its own, even after the slot
-/// last looked, was not running for this stop.
 fn stop(slot: &mut Slot) -> Result<SystemTranscriptionStopped, RpcFailure> {
     harvest(slot);
     match std::mem::replace(slot, Slot::Idle) {
@@ -482,8 +477,8 @@ fn stop(slot: &mut Slot) -> Result<SystemTranscriptionStopped, RpcFailure> {
             let reason = ending.outcome?;
             tracing::info!(transcript = ?ending.transcript, "system transcription stopped");
             Ok(SystemTranscriptionStopped {
-                // A session that ended itself before this stop reached it
-                // was not running for it to stop.
+                // A session that stopped itself before this stop reached it
+                // was not running.
                 was_running: reason == StopReason::Asked,
                 transcript: ending.transcript.unwrap_or_default(),
             })
@@ -518,7 +513,6 @@ fn harvest(slot: &mut Slot) {
     };
 }
 
-/// Ends the session, waits for its worker, and returns how it ended.
 fn join(active: ActiveSystemTranscription) -> Ending {
     active.cancel.cancel();
     active.stopper.stop();

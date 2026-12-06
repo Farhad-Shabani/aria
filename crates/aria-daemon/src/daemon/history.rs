@@ -197,8 +197,8 @@ impl HistoryStore {
 
     /// Like `save`, a failure is logged and kept as a warning, never returned
     /// to the session.
-    /// Whether the transcript's file stays. One that heard nothing goes
-    /// with its entry. A failed save leaves the file be.
+    ///
+    /// Whether the entry still exists. A failed save counts as kept.
     pub(super) fn finish_transcript(
         &self,
         id: u64,

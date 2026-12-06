@@ -41,13 +41,13 @@ pub enum SystemTranscriptionStage {
     /// A voice turned out to be one already heard. Lines from here on show
     /// it as `into`. Lines already shown keep `from`.
     SpeakerMerged { from: Arc<str>, into: Arc<str> },
-    /// The session ended without failing, and why. `transcript` is the file
-    /// it kept: `None` when it heard nothing, so its file is gone.
+    /// The session ended without failing. `transcript` is the file it kept,
+    /// or `None` when it kept none.
     Stopped {
         reason: StopReason,
         transcript: Option<Arc<Path>>,
     },
-    /// The session failed, and why. `transcript` as for `Stopped`.
+    /// The session failed. `transcript` as for `Stopped`.
     Failed {
         code: RpcErrorCode,
         transcript: Option<Arc<Path>>,
@@ -57,10 +57,10 @@ pub enum SystemTranscriptionStage {
 /// Why a session that did not fail ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
-    /// Something outside the session ended it: Stop, the daemon shutting
-    /// down, or capture.
+    /// Something outside the session ended it, such as Stop or the daemon
+    /// shutting down.
     Asked,
-    /// It heard no speech for the auto-stop time, and ended itself.
+    /// It heard no speech for [`AUTO_STOP`](super::AUTO_STOP) and ended itself.
     AutoStop,
 }
 

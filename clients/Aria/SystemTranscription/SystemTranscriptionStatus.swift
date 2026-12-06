@@ -35,7 +35,6 @@ final class SystemTranscriptionStatus: ObservableObject {
     @Published private(set) var transcriptFile: URL?
     /// The running or last session started without the speaker model.
     @Published private(set) var isUnlabeled = false
-    /// The last session heard no speech for a while and ended itself.
     @Published private(set) var wasAutoStopped = false
 
     typealias ReadStatus = @Sendable () async throws -> SystemTranscriptionSnapshot
@@ -147,8 +146,8 @@ final class SystemTranscriptionStatus: ObservableObject {
         guard let snapshot = try? await readStatus(), stagesSeen == stagesAtRead else { return }
         isRunning = snapshot.isRunning
         areLevelsStale = !snapshot.isRunning
-        // Only a session that runs or ended on its own has a state to read. After
-        // Stop, or once the daemon restarts, the last one's file and notice stand.
+        // After Stop or a daemon restart, the read knows no session. So the last
+        // one's state stays.
         if snapshot.isRunning || snapshot.ending != nil {
             transcriptFile = snapshot.transcriptFile
             isUnlabeled = snapshot.isUnlabeled

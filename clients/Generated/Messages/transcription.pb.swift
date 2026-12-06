@@ -90,8 +90,7 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStopReason: SwiftProto
   /// Stop ended it, or the daemon shutting down.
   case asked // = 1
 
-  /// The session heard no speech for 15 minutes and ended itself. Silence
-  /// before the first word counts.
+  /// The session heard no speech for too long and ended itself.
   case autoStop // = 2
   case UNRECOGNIZED(Int)
 
@@ -463,8 +462,8 @@ public nonisolated struct Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: S
 
   public var running: Bool = false
 
-  /// The running session's file, or the file the last one kept. Empty when it
-  /// heard nothing, so its file is gone.
+  /// The running session's file, or the file kept by one that ended on its
+  /// own. Empty when there is none.
   public var transcriptPath: String = String()
 
   /// The running session, or one that ended on its own, started without the
@@ -542,7 +541,7 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   public var mergedFromLabel: String = String()
 
   /// For STARTED, the file the session writes. For STOPPED and FAILED, the
-  /// file it kept: empty when it heard nothing, so its file is gone.
+  /// file it kept, or empty when it kept none.
   public var transcriptPath: String = String()
 
   /// Only for STARTED: the speaker model isn't installed, so the transcript
