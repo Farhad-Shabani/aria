@@ -66,10 +66,13 @@ impl Supervised for EngineFollower {
             let following = Arc::clone(&follower);
             let pass = tokio::task::spawn_blocking(move || following.follow(&stop, &loading));
             tokio::pin!(pass);
-            // Health follows the model while the pass loads it.
+            // Health follows the model while the pass loads it. A model can
+            // load past its cancel, so shutdown leaves the pass to finish on
+            // its own thread rather than wait for it.
             let joined = loop {
                 tokio::select! {
                     joined = &mut pass => break joined,
+                    () = shutdown.cancelled() => return,
                     _ = poll.tick() => follower.publish(&mut published).await,
                 }
             };
@@ -509,6 +512,44 @@ mod tests {
 
         shutdown.cancel();
         task.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_does_not_wait_for_a_load_that_ignores_its_cancel() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = settings_file(home.path(), "");
+        let (started, loading) = std::sync::mpsc::sync_channel(1);
+        let (finish, finishing) = std::sync::mpsc::sync_channel::<()>(1);
+        let finishing = std::sync::Mutex::new(finishing);
+        let loader = ModelLoader::from_fn(move |_cancel| {
+            started.send(()).ok();
+            finishing.lock().unwrap().recv().ok();
+            Ok(())
+        });
+        let (executor, _) = named("current");
+        let slot = EngineSlot::new(
+            DictationEngine::built("current", target(&cache, home.path()), executor)
+                .with_loader(loader),
+        );
+        let follower = follower(
+            &slot,
+            by_backend(),
+            cache,
+            home.path(),
+            tonic_health::server::health_reporter().0,
+        );
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(follower.run(shutdown.clone()));
+        tokio::task::spawn_blocking(move || loading.recv())
+            .await
+            .unwrap()
+            .expect("the load starts");
+
+        shutdown.cancel();
+
+        let stopped = tokio::time::timeout(Duration::from_secs(1), task).await;
+        finish.send(()).unwrap();
+        assert!(stopped.is_ok(), "the follower stops while the load runs on");
     }
 
     #[test]
