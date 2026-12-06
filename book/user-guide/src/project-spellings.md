@@ -82,6 +82,12 @@ dictation.
 Aria uses only folders and repositories your account owns. As git does, it
 stops looking upward at a folder another account owns.
 
+On a Mac, a thin blue line along the lower half of the status pill's edge shows
+that a dictation uses a project's names. The line draws from left to right
+while Aria loads the names. Once they're ready, it finishes and turns a little
+brighter. A dictation with no project, or with project vocabulary off, shows no
+line. Neither does a project where Aria keeps no names.
+
 For a spoken request, `aria ask --project "$PWD"` looks up names in that
 folder. It also gives the assistant that folder to work in. The assistant may
 send project content to cloud services. Read
