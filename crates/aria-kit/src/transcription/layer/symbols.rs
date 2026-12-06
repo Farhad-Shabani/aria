@@ -33,15 +33,8 @@ pub(super) fn claim<'a>(
     // name comes apart, unless they make a version of it: `v2.5`, but `P
     // 2/4` and `V 8.5/10`.
     let name_before_more = |index: usize| {
-        let name = words[index].name.as_ref()?;
-        // A mark that closes the text after a number is no part of it: `5)`.
-        let number = |at: usize| {
-            let word = words.get(at)?;
-            let number = word.joined.as_deref().unwrap_or_else(|| word.typed(text));
-            let number = split_marks(number).0;
-            let digits = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
-            (word.joined.is_some() || digits).then_some(number)
-        };
+        let name = words[index].known_name.as_ref()?;
+        let number = |at: usize| words.get(at).and_then(|word| number_in(text, word));
         let mut more = String::new();
         let mut at = index + 1;
         while let Some((symbol, number)) = link(at).zip(number(at + 1)) {
@@ -49,9 +42,9 @@ pub(super) fn claim<'a>(
             more.push_str(number);
             at += 2;
         }
-        (!more.is_empty()).then(|| match name.before(&more) {
+        (!more.is_empty()).then(|| match name.typed_before(&more) {
             Some(named) => NameBefore::Stays(named),
-            None => NameBefore::ComesApart(name.apart()),
+            None => NameBefore::ComesApart(name.typed_apart()),
         })
     };
     let comes_apart =
@@ -67,7 +60,7 @@ pub(super) fn claim<'a>(
     let word_typed = |index: usize| match (name_before_more(index), &words[index].joined) {
         (Some(NameBefore::Stays(typed) | NameBefore::ComesApart(typed)), _) => Cow::Owned(typed),
         // A name's joined form is its number alone, so a name never types it.
-        (None, Some(joined)) if words[index].name.is_none() && in_joined_form(index) => {
+        (None, Some(joined)) if words[index].known_name.is_none() && in_joined_form(index) => {
             Cow::Borrowed(joined.as_ref())
         }
         _ => Cow::Borrowed(words[index].typed(text)),
@@ -277,9 +270,7 @@ fn unsettled_name_before(
     cut: usize,
 ) -> Option<usize> {
     let names = |index: usize| names_a_symbol.get(index).is_some_and(|names| *names);
-    let is_number = |word: &Word<'_>| {
-        word.joined.is_some() || word.typed(text).bytes().all(|b| b.is_ascii_digit())
-    };
+    let is_number = |word: &Word<'_>| number_in(text, word).is_some();
     let types_now = |index: usize| words.get(index).is_some_and(|word| word.span.end <= cut);
     let ends_bare = text.ends_with(char::is_alphanumeric);
     let unsettled = |index: usize| {
@@ -296,7 +287,7 @@ fn unsettled_name_before(
     words
         .iter()
         .enumerate()
-        .filter(|(_, word)| word.name.is_some() && word.span.start < cut)
+        .filter(|(_, word)| word.known_name.is_some() && word.span.start < cut)
         .find(|(index, _)| unsettled(*index))
         .map(|(_, word)| word.span.start)
 }
@@ -1257,6 +1248,16 @@ fn line_break(text: &str, words: &[Word<'_>], index: usize) -> bool {
 /// "one four" types `14`.
 fn in_join<'s>(text: &'s str, word: &'s Word<'_>) -> &'s str {
     word.joined.as_deref().unwrap_or_else(|| word.typed(text))
+}
+
+/// The number `word` gives a join on to a known name's number: its joined
+/// form, or the digits it was typed in. A mark that closes the text after
+/// it is no part of it: `5)`.
+fn number_in<'s>(text: &'s str, word: &'s Word<'_>) -> Option<&'s str> {
+    let number = word.joined.as_deref().unwrap_or_else(|| word.typed(text));
+    let number = split_marks(number).0;
+    let digits = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+    (word.joined.is_some() || digits).then_some(number)
 }
 
 /// What a known name types before the numbers a spoken symbol joins on to

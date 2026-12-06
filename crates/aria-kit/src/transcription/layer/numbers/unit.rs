@@ -65,10 +65,14 @@ pub(super) fn names_a_unit(word: &str) -> bool {
 }
 
 /// Whether `word`, in small letters, is a technical unit that `number`
-/// counts: "five gigabytes", "one gigabyte". "one gigabytes" counts none,
-/// as "one dollars" doesn't.
+/// counts: "five gigabytes", "one gigabyte".
 pub(super) fn counts_a_technical_unit(word: &str, number: &Number) -> bool {
-    is_technical_unit(word) && (!word.ends_with('s') || number.integer() != Some(1))
+    is_technical_unit(word) && agrees(word, number)
+}
+
+/// A count of one takes the singular: "one dollar", not "one dollars".
+fn agrees(word: &str, number: &Number) -> bool {
+    !word.ends_with('s') || number.integer() != Some(1)
 }
 
 /// What a number counts, said right after it.
@@ -80,12 +84,10 @@ pub(super) enum Unit {
 }
 
 impl Unit {
-    /// The unit `word` names after `number`. "one dollars" names none: a
-    /// count of one takes the singular.
+    /// The unit `word` names after `number`.
     pub(super) fn parse(word: &str, number: &Number) -> Option<Self> {
         let unit = Self::named(word)?;
-        let plural = word.ends_with('s');
-        (!plural || number.integer() != Some(1)).then_some(unit)
+        agrees(word, number).then_some(unit)
     }
 
     /// The unit `word` names, whatever the count before it.

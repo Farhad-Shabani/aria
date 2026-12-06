@@ -25,7 +25,7 @@ pub(super) struct Word<'a> {
     pub(super) joined: Option<Cow<'a, str>>,
     /// The known name the word types, or makes once a version joins on:
     /// "P two" types `P2`, and "V thirteen" types `V 13` until "dot five".
-    pub(super) name: Option<KnownName>,
+    pub(super) known_name: Option<KnownName>,
 }
 
 /// A text's words as the steps so far claimed them, and where more speech
@@ -129,13 +129,56 @@ impl<'t> Parts<'t> {
     }
 }
 
+/// Each word's parts, or `None` for a word an earlier step claimed: no
+/// later step reads it.
+pub(super) fn unclaimed_parts<'t>(text: &'t str, words: &[Word<'_>]) -> Vec<Option<Parts<'t>>> {
+    words
+        .iter()
+        .map(|word| {
+            word.claim
+                .is_none()
+                .then(|| Parts::of(&text[word.span.clone()]))
+        })
+        .collect()
+}
+
+/// Whether the text ends on a word no step claimed, with no punctuation
+/// after it.
+pub(super) fn ends_bare(parts: &[Option<Parts<'_>>]) -> bool {
+    parts
+        .last()
+        .and_then(Option::as_ref)
+        .is_some_and(|last| last.trail.is_empty())
+}
+
+/// The unclaimed words from `start` on that read on from each other, in
+/// lowercase. One space parts two, as in a dictionary word's spoken form,
+/// so a word the dictionary lists is typed its way first.
+pub(super) fn said_from<'p>(
+    text: &'p str,
+    words: &'p [Word<'_>],
+    parts: &'p [Option<Parts<'_>>],
+    start: usize,
+) -> impl Iterator<Item = &'p str> {
+    let part = |index: usize| parts.get(index)?.as_ref();
+    (start..words.len()).map_while(move |index| {
+        let part_now = part(index)?;
+        let reads_on = index == start
+            || part(index - 1).is_some_and(|before| {
+                let between = &text[words[index - 1].span.end..words[index].span.start];
+                before.trail.is_empty() && part_now.lead.is_empty() && between == " "
+            });
+        reads_on.then_some(part_now.core.as_str())
+    })
+}
+
 impl<'a> Word<'a> {
     pub(super) fn plain(span: Range<usize>) -> Self {
         Self {
             span,
             claim: None,
             joined: None,
-            name: None,
+            known_name: None,
         }
     }
 
@@ -144,7 +187,7 @@ impl<'a> Word<'a> {
             span,
             claim: Some(typed),
             joined: None,
-            name: None,
+            known_name: None,
         }
     }
 

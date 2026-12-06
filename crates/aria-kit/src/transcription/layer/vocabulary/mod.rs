@@ -9,6 +9,7 @@ pub(super) mod built_in;
 mod fuzzy;
 mod personal;
 mod table;
+mod variants;
 pub(super) use fuzzy::is_english;
 pub use personal::PersonalRules;
 use table::{Bucket, Settled};

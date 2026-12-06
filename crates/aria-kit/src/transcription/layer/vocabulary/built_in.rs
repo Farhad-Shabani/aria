@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use super::personal::variant_pairs;
+use super::variants::variant_pairs;
 
 // Only shapes the number step can't make: a number first, several letters
 // first, or a digit inside. A capital and the number after it make a

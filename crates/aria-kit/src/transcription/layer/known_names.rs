@@ -74,7 +74,7 @@ impl KnownName {
     }
 
     /// The name with a space before its number: `P 2`.
-    pub(super) fn apart(&self) -> String {
+    pub(super) fn typed_apart(&self) -> String {
         let Self {
             lead,
             letter,
@@ -87,7 +87,7 @@ impl KnownName {
     /// What the name types before `more` joined on to its number, when the
     /// two still make a known name: `v2` before `.5`. A mark after the
     /// number ends it.
-    pub(super) fn before(&self, more: &str) -> Option<String> {
+    pub(super) fn typed_before(&self, more: &str) -> Option<String> {
         let whole = format!("{}{more}", self.number);
         (self.trail.is_empty() && is_known_name(&self.letter, &whole)).then(|| {
             format!(

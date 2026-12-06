@@ -11,7 +11,7 @@ use self::date::Month;
 use self::grammar::{Number, Spoken};
 use self::unit::Unit;
 use super::built_in_words;
-use super::claim::{Claimed, Parts, Word};
+use super::claim::{self, Claimed, Parts, Word};
 use super::known_names::{self, KnownName, is_known_name, may_open_a_version, opens_a_known_name};
 use super::letter_words::{is_capital, is_spelled_letter};
 use super::number_words::{
@@ -83,7 +83,7 @@ pub(super) fn claim(
                     let joined = (!name.names_alone()).then(|| name.number().to_owned());
                     claimed.push(Word {
                         joined: joined.map(Cow::Owned),
-                        name: Some(name),
+                        known_name: Some(name),
                         ..Word::claimed(whole(typed.end), Cow::Owned(typed.text))
                     });
                     index = typed.end;
@@ -215,18 +215,10 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
         phrases: &'w [Range<usize>],
         after_typed_symbol: bool,
     ) -> Self {
-        let parts = words
-            .iter()
-            .map(|word| {
-                word.claim
-                    .is_none()
-                    .then(|| Parts::of(&text[word.span.clone()]))
-            })
-            .collect();
         Self {
             text,
             words,
-            parts,
+            parts: claim::unclaimed_parts(text, words),
             vocabulary,
             phrases,
             after_typed_symbol,
@@ -236,10 +228,7 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
     /// Whether the text ends on a word no step claimed, with no punctuation
     /// after it: only then may more speech go on with a number there.
     fn ends_bare(&self) -> bool {
-        self.parts
-            .last()
-            .and_then(Option::as_ref)
-            .is_some_and(|last| last.trail.is_empty())
+        claim::ends_bare(&self.parts)
     }
 
     fn part(&self, index: usize) -> Option<&Parts<'t>> {
@@ -442,19 +431,13 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
     fn says_a_built_in_word(&self, index: usize) -> bool {
         let earliest = (index + 1).saturating_sub(built_in::longest());
         (earliest..=index).any(|start| {
-            built_in::opening(self.said_on_from(start)).is_some_and(|(count, _)| {
-                let over = start..start + count;
-                over.end > index && !built_in_words::spells_on_beside(self.text, self.words, over)
-            })
+            built_in::opening(claim::said_from(self.text, self.words, &self.parts, start))
+                .is_some_and(|(count, _)| {
+                    let over = start..start + count;
+                    over.end > index
+                        && !built_in_words::spells_on_beside(self.text, self.words, over)
+                })
         })
-    }
-
-    /// The words from `start` on that read on from each other, in
-    /// lowercase.
-    fn said_on_from(&self, start: usize) -> impl Iterator<Item = &str> {
-        (start..self.words.len())
-            .take_while(move |&index| index == start || self.following(index - 1).is_some())
-            .map_while(|index| self.word(index))
     }
 
     /// Just past what the digits the recognizer wrote at `index` measure: a

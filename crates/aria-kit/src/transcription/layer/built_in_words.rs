@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::ops::Range;
 
-use super::claim::{Claimed, Parts, Word};
+use super::claim::{self, Claimed, Parts, Word};
 use super::letter_words::is_spelled_letter;
 use super::letters::touch;
 use super::number_words::is_number_word;
@@ -129,14 +129,7 @@ struct Heard<'t, 'w, 'a> {
 
 impl<'t, 'w, 'a> Heard<'t, 'w, 'a> {
     fn new(text: &'t str, words: &'w [Word<'a>]) -> Self {
-        let parts = words
-            .iter()
-            .map(|word| {
-                word.claim
-                    .is_none()
-                    .then(|| Parts::of(&text[word.span.clone()]))
-            })
-            .collect();
+        let parts = claim::unclaimed_parts(text, words);
         Self { text, words, parts }
     }
 
@@ -144,25 +137,12 @@ impl<'t, 'w, 'a> Heard<'t, 'w, 'a> {
         self.parts.get(index)?.as_ref()
     }
 
-    /// The words from `start` on that read on from each other, in small
-    /// letters. One space parts two, as in a dictionary word's spoken form,
-    /// so a word the dictionary lists is typed its way first.
     fn said_from(&self, start: usize) -> impl Iterator<Item = &str> {
-        (start..self.words.len()).map_while(move |index| {
-            let part = self.part(index)?;
-            let reads_on = index == start
-                || self.part(index - 1).is_some_and(|before| {
-                    let between =
-                        &self.text[self.words[index - 1].span.end..self.words[index].span.start];
-                    before.trail.is_empty() && part.lead.is_empty() && between == " "
-                });
-            reads_on.then_some(part.core.as_str())
-        })
+        claim::said_from(self.text, self.words, &self.parts, start)
     }
 
     fn ends_bare(&self) -> bool {
-        let last = self.parts.last().and_then(Option::as_ref);
-        last.is_some_and(|last| last.trail.is_empty())
+        claim::ends_bare(&self.parts)
     }
 
     fn ends_inside_a_word(&self, start: usize) -> bool {
