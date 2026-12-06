@@ -41,7 +41,81 @@ struct StatusPillView: View {
         .padding(.vertical, state.showsStartApp ? startAppInset : pillPadding)
         .padding(.leading, state.showsStartApp ? startAppInset : pillPadding)
         .padding(.trailing, pillPadding)
-        .background { Frost.capsule(floor: FloorGlow(isLit: pill.glows)) }
+        .background {
+            Frost.capsule(
+                floor: ZStack {
+                    FloorGlow(isLit: pill.glows)
+                    if state.showsVocabulary, let vocabulary = pill.vocabulary {
+                        VocabularyRim(readiness: vocabulary).transition(.opacity.animation(RimTuning.fade))
+                    }
+                })
+        }
+    }
+}
+
+/// The rim's motion. A load's length is unknown until it ends, so the
+/// line slows toward `loadingReach` and finishes when the names are ready.
+private enum RimTuning {
+    static let loadingReach = 0.85
+    static let loading = Animation.timingCurve(0.15, 0.7, 0.3, 1, duration: 4.0)
+    static let finish = Animation.easeOut(duration: 0.2)
+    /// How the rim comes and goes with its press.
+    static let fade = Animation.easeOut(duration: 0.2)
+}
+
+/// The lower half of the pill's rim while a press's project names load or
+/// are ready. It draws in left to right while they load and finishes the
+/// moment they are ready. Names already ready draw it in one quick pass. A
+/// solid tinted line, unlike the edge's white light from above.
+private struct VocabularyRim: View {
+    let readiness: VocabularyReadiness
+
+    @State private var drawn = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        LowerRim()
+            .trim(from: 0, to: reduceMotion ? 1 : drawn)
+            .stroke(
+                OverlayStyle.vocabularyTint,
+                style: StrokeStyle(lineWidth: OverlayStyle.vocabularyRimWidth, lineCap: .round)
+            )
+            .opacity(
+                readiness == .ready ? OverlayStyle.vocabularyReadyOpacity : OverlayStyle.vocabularyLoadingOpacity
+            )
+            .animation(RimTuning.finish, value: readiness)
+            .onAppear { draw(to: readiness) }
+            .onChange(of: readiness) { _, readiness in draw(to: readiness) }
+            .accessibilityLabel(readiness.accessibilityLabel)
+    }
+
+    private func draw(to readiness: VocabularyReadiness) {
+        switch readiness {
+        case .loading:
+            withAnimation(RimTuning.loading) { drawn = RimTuning.loadingReach }
+        case .ready:
+            withAnimation(RimTuning.finish) { drawn = 1 }
+        }
+    }
+}
+
+/// The capsule's outline from the middle of its left end, down and along
+/// its floor, up to the middle of its right end, just inside the glass.
+private struct LowerRim: Shape {
+    func path(in rect: CGRect) -> Path {
+        let inset = OverlayStyle.vocabularyRimWidth / 2
+        let radius = rect.height / 2 - inset
+        let left = rect.minX + inset
+        let right = rect.maxX - inset
+        let floor = rect.maxY - inset
+        var path = Path()
+        path.move(to: CGPoint(x: left, y: rect.midY))
+        path.addArc(
+            tangent1End: CGPoint(x: left, y: floor), tangent2End: CGPoint(x: rect.midX, y: floor), radius: radius)
+        path.addArc(
+            tangent1End: CGPoint(x: right, y: floor), tangent2End: CGPoint(x: right, y: rect.midY), radius: radius)
+        path.addLine(to: CGPoint(x: right, y: rect.midY))
+        return path
     }
 }
 
@@ -197,6 +271,13 @@ private struct Bar: View {
 }
 
 extension PillState {
+    fileprivate var showsVocabulary: Bool {
+        switch self {
+        case .recording, .transcribing: true
+        default: false
+        }
+    }
+
     fileprivate var showsStartApp: Bool {
         if case .recording(_, let startApp?) = self { return startApp.app != nil }
         return false

@@ -6,8 +6,22 @@ struct Pill: Equatable {
     let voice: VoiceEmphasis?
     let glows: Bool
     let capturedOn: CapturedOn?
+    let vocabulary: VocabularyReadiness?
 
     var label: String? { state.label(prompt: prompt) }
+}
+
+/// Where a press's project names stand, as its VOCABULARY events say.
+enum VocabularyReadiness: Equatable {
+    case loading
+    case ready
+
+    var accessibilityLabel: String {
+        switch self {
+        case .loading: "Project names loading"
+        case .ready: "Project names ready"
+        }
+    }
 }
 
 /// Where a recording captures, when it's not on your Mac, as its CAPTURING
@@ -80,6 +94,7 @@ extension Pill {
             prompt: prompt,
             voice: voice,
             glows: Self.glows(run: selection.run, chat: press.askRecording, prompt: prompt),
-            capturedOn: press.capturedOn)
+            capturedOn: press.capturedOn,
+            vocabulary: press.vocabulary)
     }
 }
