@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use super::known_names::KnownName;
+
 /// Whether dictated text starts its dictation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
@@ -21,6 +23,9 @@ pub(super) struct Word<'a> {
     /// What the word types where a spoken symbol joins it to another word
     /// that has one, as a number's digits do: "two dot five" → `2.5`.
     pub(super) joined: Option<Cow<'a, str>>,
+    /// The known name the word types, or makes once a version joins on:
+    /// "P two" types `P2`, and "V thirteen" types `V 13` until "dot five".
+    pub(super) name: Option<KnownName>,
 }
 
 /// A text's words as the steps so far claimed them, and where more speech
@@ -33,6 +38,7 @@ pub(super) struct Claimed<'a> {
     /// kept whole.
     deferred_from: usize,
     /// Spans a step decided as one, though it left their words unclaimed.
+    /// No cut falls inside one, and no built-in word takes a word of one.
     kept_whole: Vec<Range<usize>>,
 }
 
@@ -84,6 +90,12 @@ impl<'a> Claimed<'a> {
         self.deferred_from = self.outside_kept_whole(self.deferred_from);
     }
 
+    pub(super) fn is_kept_whole(&self, span: Range<usize>) -> bool {
+        self.kept_whole
+            .iter()
+            .any(|whole| whole.start < span.end && span.start < whole.end)
+    }
+
     fn outside_kept_whole(&self, at: usize) -> usize {
         self.kept_whole
             .iter()
@@ -94,12 +106,36 @@ impl<'a> Claimed<'a> {
     }
 }
 
+/// One heard word, split from the punctuation around it.
+pub(super) struct Parts<'t> {
+    pub(super) lead: &'t str,
+    /// In lowercase.
+    pub(super) core: String,
+    pub(super) trail: &'t str,
+}
+
+impl<'t> Parts<'t> {
+    pub(super) fn of(word: &'t str) -> Self {
+        let start = word.find(char::is_alphanumeric).unwrap_or(word.len());
+        let end = word
+            .char_indices()
+            .rfind(|(_, c)| c.is_alphanumeric())
+            .map_or(start, |(at, c)| at + c.len_utf8());
+        Self {
+            lead: &word[..start],
+            core: word[start..end].to_lowercase(),
+            trail: &word[end..],
+        }
+    }
+}
+
 impl<'a> Word<'a> {
     pub(super) fn plain(span: Range<usize>) -> Self {
         Self {
             span,
             claim: None,
             joined: None,
+            name: None,
         }
     }
 
@@ -108,6 +144,7 @@ impl<'a> Word<'a> {
             span,
             claim: Some(typed),
             joined: None,
+            name: None,
         }
     }
 

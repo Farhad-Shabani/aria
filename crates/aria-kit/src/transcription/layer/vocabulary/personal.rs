@@ -7,8 +7,10 @@ use crate::cancel::CancelToken;
 
 use super::super::claim::{Claimed, Place, Word};
 use super::super::deferred::MAX_HELD_WORDS;
-use super::super::number_words::{is_up_to_twenty, word_for};
+use super::super::known_names::opens_a_known_name;
+use super::super::number_words::{is_number_word, is_up_to_twenty, word_for};
 use super::super::symbol_words::leading_name;
+use super::built_in;
 use super::fuzzy::{AfterCut, apply_fuzzy, capitals, listed_spelling, waiting_from};
 use super::{MatchError, is_word};
 
@@ -405,9 +407,9 @@ impl PersonalRules {
         })
     }
 
-    /// The bytes of `text` that say a whole listed phrase with a symbol's
-    /// name among its words, in any case: "red dot go" in "watch the red
-    /// dot go dark". The name is a word there, and names no symbol.
+    /// The bytes of `text` that say a whole listed phrase holding words a
+    /// step would type otherwise, in any case: "red dot go" in "watch the
+    /// red dot go dark", whose "dot" names no symbol there.
     pub(super) fn phrases_said(&self, text: &str) -> Vec<Range<usize>> {
         let mut said = Vec::new();
         if self.rules.terms.is_empty() {
@@ -426,11 +428,11 @@ impl PersonalRules {
                 if len > heard.len() || len > MAX_PHRASE_WORDS {
                     continue;
                 }
-                let mut has_symbol = None;
+                let mut kept = None;
                 for (longest, words) in lengths.iter_mut().zip(heard.windows(len)) {
                     if *longest < len
                         && says_the_start(phrase, words)
-                        && *has_symbol.get_or_insert_with(|| says_a_symbol(phrase))
+                        && *kept.get_or_insert_with(|| keeps_its_words(phrase))
                     {
                         *longest = len;
                     }
@@ -475,7 +477,7 @@ impl PersonalRules {
                 (phrase.split_whitespace().count() <= heard.len()
                     || allow_unfinished && line.len() == text.len())
                     && says_the_start(phrase, &heard)
-                    && says_a_symbol(phrase)
+                    && keeps_its_words(phrase)
             })
     }
 
@@ -491,19 +493,24 @@ impl PersonalRules {
 
     /// Defers the words of a spoken form that more speech may still change:
     /// a form the cut would split, or one the text ends inside.
-    pub(super) fn defer_waiting_forms(&self, text: &str, claimed: &mut Claimed<'_>) {
+    pub(super) fn defer_waiting_forms(
+        &self,
+        text: &str,
+        typed_len: usize,
+        claimed: &mut Claimed<'_>,
+    ) {
         self.defer_a_last_word(text, claimed);
         self.defer_an_unfinished_phrase(text, claimed);
         if self.rules.forms.is_empty() {
             return;
         }
         self.defer_a_split_form(text, claimed);
-        self.defer_an_unfinished_form(text, claimed);
+        self.defer_an_unfinished_form(text, typed_len, claimed);
     }
 
     /// Defers the words the text ends on when they begin a listed phrase
-    /// that says a symbol's name: "the red" may go on as "red dot go",
-    /// whose "dot" is a word.
+    /// that keeps its words: "the red" may go on as "red dot go", whose
+    /// "dot" is a word.
     fn defer_an_unfinished_phrase(&self, text: &str, claimed: &mut Claimed<'_>) {
         let line = text.rsplit(['\r', '\n']).next().unwrap_or_default();
         let heard: Vec<&str> = line.split_whitespace().collect();
@@ -517,7 +524,7 @@ impl PersonalRules {
                 (1..len.min(heard.len() + 1))
                     .rev()
                     .find(|&said| says_the_start(phrase, &heard[heard.len() - said..]))
-                    .filter(|_| says_a_symbol(phrase))
+                    .filter(|_| keeps_its_words(phrase))
             })
             .max();
         if let Some(said) = begun {
@@ -590,16 +597,19 @@ impl PersonalRules {
     /// Defers the words the text ends on when they begin a longer form:
     /// "detect db" may go on as "db 1" → `db1`, and "use see sharp" as "see
     /// sharp dot" → `C#.`. The words are read as heard from where each claim
-    /// starts, whatever claimed them, because the whole form outranks a later step's claim on its
-    /// words: "i eighteen" begins "i eighteen n" → `i18n`. A finished form
-    /// waits too when it begins another, as "db 1" begins "db 1 backup".
-    fn defer_an_unfinished_form(&self, text: &str, claimed: &mut Claimed<'_>) {
+    /// starts, whatever claimed them, because the whole form outranks a
+    /// later step's claim on its words: "i eighteen" begins "i eighteen n" →
+    /// `i18n`. A finished form waits too when it begins another, as "db 1"
+    /// begins "db 1 backup". None opens on the word typed before, which no
+    /// step changes, so waiting on it buys nothing.
+    fn defer_an_unfinished_form(&self, text: &str, typed_len: usize, claimed: &mut Claimed<'_>) {
         let cut = claimed.deferred_from();
         let (offsets, chars): (Vec<usize>, Vec<char>) = text.trim_end().char_indices().unzip();
         let start = claimed
             .words()
             .iter()
             .map(|word| word.span.start)
+            .skip_while(|&start| start < typed_len)
             .take_while(|&start| start < cut)
             .find(|&start| {
                 let position = offsets.partition_point(|&offset| offset < start);
@@ -1106,9 +1116,8 @@ fn product(options: &[Vec<String>]) -> Vec<Vec<String>> {
 }
 
 /// Every term's variants as `(spoken form, term)`. A form that is itself a
-/// listed term is dropped: the user's own words are never rewritten. A
-/// later term wins a shared form.
-fn variant_pairs(terms: &[String]) -> impl Iterator<Item = (String, String)> + '_ {
+/// listed term is dropped: the user's own words are never rewritten.
+pub(super) fn variant_pairs(terms: &[String]) -> impl Iterator<Item = (String, String)> + '_ {
     let listed: HashSet<String> = terms.iter().map(|term| term.to_lowercase()).collect();
     terms
         .iter()
@@ -1120,14 +1129,39 @@ fn variant_pairs(terms: &[String]) -> impl Iterator<Item = (String, String)> + '
         .filter(move |(variant, _)| !listed.contains(&variant.to_lowercase()))
 }
 
-/// The most words a phrase holds for its symbol's name to stay a word. A
-/// stream holds no more, so it can't wait on a longer phrase.
+/// The most words a phrase holds for its words to stay as said. A stream
+/// holds no more, so it can't wait on a longer phrase.
 const MAX_PHRASE_WORDS: usize = MAX_HELD_WORDS;
 
-fn says_a_symbol(term: &str) -> bool {
+/// Whether `term` is a phrase holding words a step would type otherwise.
+/// Listed, they stay as said:
+///
+/// - a symbol's name: "red dot go"
+/// - words of a built-in word: "Studio Four K", or "Grid MP four", which a
+///   "K" may follow
+/// - a letter that opens a known name: "Plan Q", which a number may follow
+/// - a number the phrase opens on, which such a letter may come before
+fn keeps_its_words(term: &str) -> bool {
     let words: Vec<&str> = term.split_whitespace().take(MAX_PHRASE_WORDS + 1).collect();
+    let says_a_symbol =
+        || (0..words.len()).any(|from| leading_name(words[from..].iter().copied()).is_some());
+    let bare = |word: &str| -> String {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.to_lowercase()
+    };
+    let may_be_in_a_known_name = || {
+        let opens_on_a_number = words.first().is_some_and(|first| {
+            let first = bare(first);
+            first.starts_with(|c: char| c.is_ascii_digit())
+                || (!first.is_empty() && is_number_word(&first))
+        });
+        opens_on_a_number
+            || words
+                .iter()
+                .any(|word| opens_a_known_name(&bare(word).to_uppercase()))
+    };
     words.len() <= MAX_PHRASE_WORDS
-        && (0..words.len()).any(|from| leading_name(words[from..].iter().copied()).is_some())
+        && (says_a_symbol() || built_in::may_share_a_word_with(term) || may_be_in_a_known_name())
 }
 
 /// Whether `heard` says the first words of `phrase`, in any case. A mark

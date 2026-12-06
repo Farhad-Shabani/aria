@@ -171,14 +171,14 @@ pub(super) enum Next<'w> {
 }
 
 /// Whether `word` carries on a number that `previous` belongs to, with
-/// `next` after it: a number word, "point" after one, "and" after
+/// `next` after it: a number word, "point" after one or an "o", "and" after
 /// "hundred" or a scale, or "o" for a zero. "o" carries on once the number
 /// `reads_digits`, as it does past "point" or a spoken symbol, and before a
 /// number word or the end: "twenty oh five", but "ten oh my" and "ten oh,
 /// my". All in lowercase.
 pub(super) fn continues(word: &str, previous: &str, next: Next<'_>, reads_digits: bool) -> bool {
     match word {
-        "point" => is_number_word(previous),
+        "point" => is_number_word(previous) || is_oh(previous),
         "and" => ends_on_hundred_or_scale(previous),
         word if is_oh(word) => {
             reads_digits
@@ -227,7 +227,9 @@ pub(super) fn compound_ordinal(tens: &str, unit: &str) -> Option<u128> {
         .map(|unit| tens + unit)
 }
 
-fn ends_on_hundred_or_scale(word: &str) -> bool {
+/// Whether `word`, in lowercase, ends on "hundred" or a scale such as
+/// "million".
+pub(super) fn ends_on_hundred_or_scale(word: &str) -> bool {
     let last = number_words_in(word)
         .collect::<Option<Vec<_>>>()
         .and_then(|words| words.last().copied());

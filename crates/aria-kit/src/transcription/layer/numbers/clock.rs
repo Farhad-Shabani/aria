@@ -50,3 +50,11 @@ impl Meridiem {
         }
     }
 }
+
+/// Whether `digits` read as a clock time: `7` or `7:30`.
+pub(super) fn is_time(digits: &str) -> bool {
+    let (hour, minutes) = digits.split_once(':').unwrap_or((digits, "00"));
+    let is_hour = hour.parse().is_ok_and(|hour: u8| (1..=12).contains(&hour));
+    let is_minutes = minutes.len() == 2 && minutes.parse().is_ok_and(|minutes: u8| minutes < 60);
+    is_hour && is_minutes
+}

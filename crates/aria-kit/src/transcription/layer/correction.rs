@@ -5,7 +5,7 @@ use crate::cancel::CancelToken;
 use super::super::Attachment;
 use super::claim::{Claimed, Place};
 use super::{Layer, TranscriptionError, VocabularyMatcher, check_cancelled, check_size, numbers};
-use super::{letters, symbols};
+use super::{built_in_words, letters, symbols};
 
 /// Joins the words around a spoken symbol, as in "user underscore id" →
 /// `user_id`.
@@ -75,6 +75,9 @@ pub(super) enum Step {
     Letters,
     /// Spoken numbers, written as digits.
     Numbers,
+    /// Built-in words, in the words the letters and numbers left: "sixty
+    /// eight K" types `68 K`, not `60 8K`.
+    BuiltInWords,
     /// Spoken symbols, which join their neighbors, claimed or not.
     Symbols,
 }
@@ -150,7 +153,13 @@ impl PhraseEdges {
 }
 
 /// The steps of [`VocabularyMatcher::correct_spoken`], in order.
-const SPOKEN: [Step; 4] = [Step::Forms, Step::Letters, Step::Numbers, Step::Symbols];
+const SPOKEN: [Step; 5] = [
+    Step::Forms,
+    Step::Letters,
+    Step::Numbers,
+    Step::BuiltInWords,
+    Step::Symbols,
+];
 
 // Only the steps before the first join claim when the deferred words are
 // found, so a step that defers as it claims must come before it.
@@ -171,8 +180,11 @@ impl Step {
     /// Defers more words, given where the cut now falls.
     fn defer(self, text: &str, reading: JoinContext<'_>, claimed: &mut Claimed<'_>) {
         match self {
-            Self::Forms => reading.vocabulary.defer_waiting_forms(text, claimed),
+            Self::Forms => reading
+                .vocabulary
+                .defer_waiting_forms(text, reading.typed_len, claimed),
             Self::Letters | Self::Numbers => {}
+            Self::BuiltInWords => built_in_words::defer(text, reading.typed_len, claimed),
             Self::Symbols => symbols::defer(text, reading, claimed),
         }
     }
@@ -181,7 +193,7 @@ impl Step {
     /// [`Self::defer`].
     const fn defers_as_it_claims(self) -> bool {
         match self {
-            Self::Forms | Self::Symbols => false,
+            Self::Forms | Self::BuiltInWords | Self::Symbols => false,
             Self::Letters | Self::Numbers => true,
         }
     }
@@ -190,7 +202,7 @@ impl Step {
     /// still undo.
     const fn joins(self) -> bool {
         match self {
-            Self::Forms | Self::Letters | Self::Numbers => false,
+            Self::Forms | Self::Letters | Self::Numbers | Self::BuiltInWords => false,
             Self::Symbols => true,
         }
     }
@@ -209,8 +221,19 @@ fn claim_each<'a>(
             Step::Forms => reading.vocabulary.claim_forms(text, reading.place, claimed),
             Step::Letters => letters::claim(text, reading.vocabulary, claimed),
             Step::Numbers => {
-                ends_on_symbol =
-                    numbers::claim(text, claimed, reading.typed_len > 0 && reading.after_symbol);
+                let after_typed_symbol = reading.typed_len > 0 && reading.after_symbol;
+                ends_on_symbol = numbers::claim(
+                    text,
+                    reading.vocabulary,
+                    reading.phrases,
+                    claimed,
+                    after_typed_symbol,
+                );
+            }
+            Step::BuiltInWords => {
+                built_in_words::claim(text, reading.phrases, claimed, |heard| {
+                    symbols::numbers_joined(text, reading, heard)
+                });
             }
             Step::Symbols => apart = symbols::claim(text, reading, claimed),
         }
@@ -255,8 +278,8 @@ impl<'a> Preceding<'a> {
 
 impl VocabularyMatcher {
     /// Corrects a dictation's whole `text` in one pass: terms, spoken forms,
-    /// spelled acronyms, numbers, symbols, then personal rules on what
-    /// nothing claimed.
+    /// spelled acronyms, numbers, built-in words, symbols, then personal
+    /// rules on what nothing claimed.
     pub fn correct_spoken(&self, text: &str, writing: Writing) -> Option<Corrected> {
         self.correct_spoken_after(text, Preceding::Start, writing)
     }

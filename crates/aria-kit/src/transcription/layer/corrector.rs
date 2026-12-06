@@ -522,6 +522,31 @@ pub(super) mod tests {
     #[case("it costs twenty five dollars and fifty cents today")]
     #[case("pay nine dollars and one cent now")]
     #[case("version two point five is out")]
+    #[case("version two point four point zero is out")]
+    #[case("it is a P zero bug")]
+    #[case("use V two point four point zero now")]
+    #[case("add five gigabytes now")]
+    #[case("watch in four K now")]
+    #[case("an MP three file now")]
+    #[case("open (MP three) today")]
+    #[case("use “MP three” now")]
+    #[case("listen to MP three oh please")]
+    #[case("an E two E test now")]
+    #[case("log in with two F A now")]
+    #[case("T E C two")]
+    #[case("she sent the MP three hundred letters")]
+    #[case("add three D N S records")]
+    #[case("I make sixty eight K a year")]
+    #[case("the P 10 gigabytes disk")]
+    #[case("pay the MP 4 dollars")]
+    #[case("play the MP 3 dot 5 now")]
+    #[case("the reading is three dot five G")]
+    #[case("open movie dot four K dot mov")]
+    #[case("we need twenty four K nine officers")]
+    #[case("row 24 four K")]
+    #[case("the file is MP three, hyphen two")]
+    #[case("recording dot mp three oh I mean mp four")]
+    #[case("T E two E four")]
     #[case("call user underscore id twenty one times")]
     #[case("max underscore retry underscore count is one hundred and five")]
     #[case("no one knows the twenty second rule")]
@@ -580,6 +605,18 @@ pub(super) mod tests {
     #[case("dot env dot local is missing")]
     #[case("open v2 dot five now")]
     #[case("the red dot a I mean the blue one")]
+    #[case("use the V two A P I today")]
+    #[case("pay vendor P two million")]
+    #[case("see section P two forward slash four")]
+    #[case("use V two dot five now")]
+    #[case("open notes dot V two dot md")]
+    #[case("pay P two dot five now")]
+    #[case("use V thirteen dot five now")]
+    #[case("bump (V two dot five) now")]
+    #[case("say V eight dot five forward slash ten")]
+    #[case("save V two forward slash four K dot mov now")]
+    #[case("roll V two back, slash four items")]
+    #[case("run V two dot forward slash 2 dot sh")]
     fn any_split_types_what_the_whole_text_would(#[case] heard: &str) {
         assert_any_split_types_the_whole(heard, &VocabularyMatcher::default(), Writing::Commands);
     }
@@ -592,8 +629,9 @@ pub(super) mod tests {
     #[case("the db 1 backup is up")]
     #[case("use i eighteen n now")]
     #[case("open aria dot toml now")]
+    #[case("install V one dot two dot three now")]
     fn any_split_types_a_spoken_form_whole(#[case] heard: &str) {
-        let vocabulary = listing(&["db1", "db1-backup", "i18n", "Aria"]);
+        let vocabulary = listing(&["db1", "db1-backup", "i18n", "Aria", "v1.2.3"]);
         assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
     }
 
@@ -646,6 +684,13 @@ pub(super) mod tests {
         &["red dot com report", "report dot com two"],
         "red dot com report dot com two"
     )]
+    #[case::holding_a_built_in_word(&["My Studio Four K"], "say My Studio Four K now")]
+    #[case::ending_inside_a_built_in_word(&["My Grid Four"], "see My Grid Four K settings")]
+    #[case::holding_a_known_name(&["Plan P Three"], "use the Plan P Three today")]
+    #[case::ending_on_a_letter_of_a_known_name(&["Plan Q"], "we tried Plan Q three times")]
+    #[case::holding_a_known_name_in_brackets(&["Project (V One)"], "open Project (V One) now")]
+    #[case::opening_on_a_number(&["Three Rivers"], "use plan P Three Rivers today")]
+    #[case::after_a_built_in_word_its_capital_keeps_as_said(&["Q and A"], "B two B Q and A")]
     #[case::overlapping_another_phrase_of_numbers(
         &["one dot two dot three dot four", "three dot four dot five dot six"],
         "one dot two dot three dot four dot five dot six"

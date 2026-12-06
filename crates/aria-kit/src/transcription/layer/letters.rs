@@ -220,7 +220,7 @@ fn leading_run<'t>(text: &'t str, words: &[Word<'_>]) -> Option<Run<'t>> {
 
 /// Whether `after` spells on from `before`: both are one capital letter,
 /// as typed, with no mark or line break between them.
-fn touch(text: &str, before: &Word<'_>, after: &Word<'_>) -> bool {
+pub(super) fn touch(text: &str, before: &Word<'_>, after: &Word<'_>) -> bool {
     Marks::around_capital(before.typed(text)).is_some_and(|marks| marks.trail.is_empty())
         && Marks::around_capital(after.typed(text)).is_some_and(|marks| marks.lead.is_empty())
         && !text[before.span.end..after.span.start].contains('\n')
