@@ -181,6 +181,8 @@ fn compose(
         cache.project_vocabulary(),
     );
     let (memory_wake, memory_woken) = memory::wake_channel();
+    // The router rebuilds the serving half from this reporter's shared state.
+    let (health, _) = tonic_health::server::health_reporter();
     let mut workers = build_workers(
         &context,
         &Dependencies {
@@ -190,6 +192,7 @@ fn compose(
             startup: &startup,
             history_store: &history_store,
             key: &key,
+            health: &health,
         },
         wake_word,
         microphone,
@@ -231,8 +234,6 @@ fn compose(
     let aria_key = settings.aria_key();
     let (settings_handle, settings_actor) = settings::channel(Arc::clone(&settings));
     let (speaker, speaker_actor) = speaker::channel(speaker_runtime);
-    // The router rebuilds the serving half from this reporter's shared state.
-    let (health, _) = tonic_health::server::health_reporter();
     let wake = monitor.map(|monitor| WakeTrigger::new(monitor, dictation.clone(), health.clone()));
     // A daemon without the hotkey drops the sender, and the state stays None.
     let (hotkey_state, hotkey_status) = watch::channel(None);
@@ -351,6 +352,7 @@ struct Dependencies<'a> {
     startup: &'a CheckedSettings,
     history_store: &'a Arc<HistoryStore>,
     key: &'a Arc<StorageKey>,
+    health: &'a tonic_health::server::HealthReporter,
 }
 
 /// Everything the daemon runs for as long as it lives: a runtime behind each
@@ -440,8 +442,9 @@ fn build_workers(
     }
 }
 
-/// Settings, the speech model, and the wake-word model load here, so a
-/// daemon missing one says so before it accepts a press.
+/// Settings, the wake-word model, and the speech model's files are read here,
+/// so a daemon missing one says so before it accepts a press. The speech
+/// model itself loads once the daemon serves.
 fn eager_workers(
     context: &Context<'_>,
     dependencies: &Dependencies<'_>,
@@ -457,6 +460,7 @@ fn eager_workers(
         startup,
         history_store,
         key,
+        health,
     } = *dependencies;
     let DaemonConfig {
         dictation: dictation_config,
@@ -485,7 +489,7 @@ fn eager_workers(
     let (dictation, monitor, recorder, engine) = DictationRuntime::eager(
         context,
         Arc::clone(subscriptions),
-        Arc::clone(settings),
+        health.clone(),
         Arc::clone(cache),
         Arc::clone(history_store),
         DictationSetup {
@@ -553,6 +557,7 @@ fn deferred_workers(
         startup,
         history_store,
         key,
+        health: _,
     } = *dependencies;
     // Reading and forgetting profiles is filesystem work, so a daemon with no
     // microphone of its own still answers those.

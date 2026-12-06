@@ -257,7 +257,26 @@ pub fn probe_daemon(socket_path: &Path) -> Result<Liveness, ProbeError> {
     }
 }
 
+/// Where a persistent daemon's speech model stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeechModelStatus {
+    /// Not loaded yet. A press records and waits for it.
+    Loading,
+    Ready,
+    /// Its last load failed, or its engine couldn't be set up. The next
+    /// press is refused or builds the engine, and the model loads again.
+    Failed,
+}
+
 impl DaemonClient {
+    /// None when the daemon reports no speech model, as an on-demand one
+    /// doesn't.
+    pub fn speech_model_status(&mut self) -> Result<Option<SpeechModelStatus>, ClientError> {
+        Ok(speech_model_status(
+            self.service_status(super::DICTATION_HEALTH_SERVICE)?,
+        ))
+    }
+
     pub fn check_service_ready(&mut self, service: &str) -> Result<(), ClientError> {
         match self.service_status(service)? {
             ServingStatus::Serving => Ok(()),
@@ -986,10 +1005,37 @@ impl From<protocol::ProtocolError> for ClientError {
     }
 }
 
+/// How the daemon's dictation status reads, as `DICTATION_HEALTH_SERVICE`
+/// documents it.
+fn speech_model_status(status: ServingStatus) -> Option<SpeechModelStatus> {
+    match status {
+        ServingStatus::Unknown => Some(SpeechModelStatus::Loading),
+        ServingStatus::Serving => Some(SpeechModelStatus::Ready),
+        ServingStatus::NotServing => Some(SpeechModelStatus::Failed),
+        ServingStatus::ServiceUnknown => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_dictation_status_reads_as_the_speech_model_status() {
+        assert_eq!(
+            speech_model_status(ServingStatus::Unknown),
+            Some(SpeechModelStatus::Loading)
+        );
+        assert_eq!(
+            speech_model_status(ServingStatus::Serving),
+            Some(SpeechModelStatus::Ready)
+        );
+        assert_eq!(
+            speech_model_status(ServingStatus::NotServing),
+            Some(SpeechModelStatus::Failed)
+        );
+        assert_eq!(speech_model_status(ServingStatus::ServiceUnknown), None);
+    }
     #[test]
     fn captions_do_not_become_cli_stages() {
         let event = wire::Event {

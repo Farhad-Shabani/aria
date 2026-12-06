@@ -17,6 +17,12 @@ pub const WAKE_WORD_HEALTH_SERVICE: &str = "aria.wake_word";
 /// rule: health checks only, never reflection.
 pub const HOTKEY_HEALTH_SERVICE: &str = "aria.hotkey";
 
+/// The health-reporter name for dictation's speech model, by the same rule:
+/// unknown until the model loads, serving once it has, and not serving after
+/// a load fails or the engine can't be set up. A press is then refused, and
+/// the model loads again. Only a persistent daemon reports it.
+pub const DICTATION_HEALTH_SERVICE: &str = "aria.dictation";
+
 pub use client::{ClientError, ConnectError, DaemonEvent, EventStream};
-pub use client::{DaemonClient, Liveness, ProbeError, probe_daemon};
+pub use client::{DaemonClient, Liveness, ProbeError, SpeechModelStatus, probe_daemon};
 pub use protocol::TransportFailure;

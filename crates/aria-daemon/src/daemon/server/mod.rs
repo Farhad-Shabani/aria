@@ -170,7 +170,9 @@ impl Server {
         if let Some(backlog) = actors.memory {
             tasks.supervise(backlog);
         }
+        // Announced before it runs, so its first report isn't overwritten.
         if let Some(engine) = actors.engine {
+            engine.announce().await;
             tasks.supervise(engine);
         }
         if let Some(microphone) = actors.microphone {

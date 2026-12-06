@@ -1,5 +1,5 @@
-//! Composition of a dictation capability: engine selection, model-loading
-//! policy, and the coordinator the runtime executes.
+//! Composition of a dictation capability: engine selection, the model's
+//! load, and the coordinator the runtime executes.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -32,7 +32,7 @@ use aria_voice::stt::{
 };
 
 use super::super::history::{History, HistoryStore};
-use super::model_load::{ModelLoad, Preload};
+use super::model_load::{LoadState, ModelLoad, ModelLoader};
 
 use aria_segmentation::pyannote::Pyannote;
 use aria_speaker::wespeaker::WeSpeaker;
@@ -197,28 +197,29 @@ pub enum DictationInitializationError {
     Policy(#[source] DictationPolicyError),
 }
 
-/// Whether startup blocks on the model, so a daemon that cannot recognize speech
-/// says so before it accepts a press instead of failing the press itself.
+/// Whether an engine's model files are checked as it is built. The model
+/// itself always loads later, so the Aria key works while it loads.
 #[derive(Clone, Copy)]
-pub(super) enum ModelLoading {
-    Eager,
-    OnFirstUse,
+pub(super) enum ModelFiles {
+    /// Checked, so a persistent daemon with no model says so at startup
+    /// instead of failing every press.
+    Checked,
+    /// Left to the load, which reports them missing.
+    Unchecked,
 }
 
-impl ModelLoading {
-    fn load(
+impl ModelFiles {
+    /// Defers the model's load, after checking its files when asked to.
+    fn defer(
         self,
         engine: EngineConfig,
     ) -> Result<ModelLoad<Box<dyn Recognizer>>, TranscriptionError> {
-        match self {
-            Self::Eager => Ok(ModelLoad::loaded(load_engine(
-                engine,
-                &CancelToken::never(),
-            )?)),
-            Self::OnFirstUse => Ok(ModelLoad::deferred(move |cancel| {
-                load_engine(engine.clone(), cancel)
-            })),
+        if matches!(self, Self::Checked) {
+            engine.check()?;
         }
+        Ok(ModelLoad::new(move |cancel| {
+            load_engine(engine.clone(), cancel)
+        }))
     }
 }
 
@@ -241,7 +242,7 @@ fn load_engine(
 /// its pipeline.
 struct SelectedEngine {
     name: &'static str,
-    preload: Option<Preload>,
+    model: Option<ModelLoader>,
     build: Box<dyn FnOnce(ExecutionParts) -> RuntimeExecutor>,
 }
 
@@ -249,11 +250,11 @@ impl SelectedEngine {
     fn new<T: Recognizer, M: Mode>(
         name: &'static str,
         transcription: Transcription<T, M>,
-        preload: Option<Preload>,
+        model: Option<ModelLoader>,
     ) -> Self {
         Self {
             name,
-            preload,
+            model,
             build: Box::new(move |parts: ExecutionParts| parts.finish(name, transcription)),
         }
     }
@@ -261,11 +262,11 @@ impl SelectedEngine {
 
 fn select_engine(
     backend: SttBackend,
-    loading: ModelLoading,
+    files: ModelFiles,
     home: &Path,
 ) -> Result<SelectedEngine, TranscriptionError> {
     match backend {
-        SttBackend::Local(config) => select_local(config, loading),
+        SttBackend::Local(config) => select_local(config, files),
         SttBackend::Server(pairing) => select_remote(home, pairing.as_ref()),
     }
 }
@@ -286,16 +287,16 @@ fn select_remote(
 
 fn select_local(
     config: SttConfig,
-    loading: ModelLoading,
+    files: ModelFiles,
 ) -> Result<SelectedEngine, TranscriptionError> {
     let engine = EngineConfig::try_from(config)?;
     let name = engine.name();
     let stream = engine.stream();
-    let model = loading.load(engine)?;
-    let preload = model.preload();
+    let model = files.defer(engine)?;
+    let loader = Some(model.loader());
     Ok(match stream {
-        Some(stream) => SelectedEngine::new(name, Transcription::stream(stream, model), preload),
-        None => SelectedEngine::new(name, Transcription::complete(model), preload),
+        Some(stream) => SelectedEngine::new(name, Transcription::stream(stream, model), loader),
+        None => SelectedEngine::new(name, Transcription::complete(model), loader),
     })
 }
 
@@ -346,11 +347,46 @@ impl ExecutionParts {
     }
 }
 
+/// One engine and where its model stands. Admission, the follower, and
+/// health all read that from here.
 pub(super) struct DictationEngine {
-    pub(super) name: &'static str,
     pub(super) backend: SttBackend,
+    state: EngineState,
+}
+
+enum EngineState {
+    Built(Built),
+    /// The build failed. A press, or the follower's next pass, builds it
+    /// again, so a transient failure costs one press.
+    Unbuilt(Unbuilt),
+}
+
+/// An engine's pipeline and the model it loads.
+pub(super) struct Built {
+    name: &'static str,
     executor: RuntimeExecutor,
-    preload: Option<Preload>,
+    /// `None` for a server engine, which loads nothing here.
+    model: Option<ModelLoader>,
+}
+
+/// Keeps the first build that succeeds, so a working engine isn't rebuilt
+/// each press.
+struct Unbuilt {
+    build: BuildEngine,
+    built: Slot<Built>,
+}
+
+/// Where the current engine's model stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModelState {
+    /// Not loaded yet: the follower or the next press loads it.
+    Loading,
+    Ready,
+    /// The engine couldn't be built. A press builds it again.
+    Unbuilt,
+    /// Its last load failed. The next press is refused, which lets it load
+    /// again.
+    Failed,
 }
 
 /// Each call reads the current engine once and keeps it for its whole run.
@@ -395,25 +431,38 @@ impl EngineSlot {
 }
 
 #[cfg(test)]
+impl Built {
+    pub(super) fn of(name: &'static str, executor: RuntimeExecutor) -> Self {
+        Self {
+            name,
+            executor,
+            model: None,
+        }
+    }
+
+    pub(super) fn with_loader(self, loader: ModelLoader) -> Self {
+        Self {
+            model: Some(loader),
+            ..self
+        }
+    }
+}
+
+#[cfg(test)]
 impl DictationEngine {
     pub(super) fn built(
         name: &'static str,
         backend: SttBackend,
         executor: RuntimeExecutor,
     ) -> Self {
-        Self {
-            name,
-            backend,
-            executor,
-            preload: None,
-        }
+        Self::new(backend, Built::of(name, executor))
     }
 
-    pub(super) fn with_preload(self, preload: Preload) -> Self {
-        Self {
-            preload: Some(preload),
-            ..self
-        }
+    pub(super) fn with_loader(self, loader: ModelLoader) -> Self {
+        let EngineState::Built(built) = self.state else {
+            panic!("only a built engine takes a loader");
+        };
+        Self::new(self.backend, built.with_loader(loader))
     }
 }
 
@@ -426,6 +475,7 @@ impl DictationExecutor for EngineSlot {
         events: &DictationEventEmitter,
     ) -> Result<Executed, DictationError> {
         self.current()
+            .built_now()?
             .executor
             .execute(settings, audio, control, events)
     }
@@ -439,7 +489,7 @@ impl DictationExecutor for EngineSlot {
         cleanup: Cleanup,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
-        self.current().executor.transcribe(
+        self.current().built_now()?.executor.transcribe(
             recording,
             language,
             own_voice_only,
@@ -450,27 +500,72 @@ impl DictationExecutor for EngineSlot {
     }
 
     fn preload_voices(&self) {
-        self.current().executor.preload_voices();
+        self.current().preload_voices();
+    }
+
+    fn accept_press(&self) -> Result<(), DictationError> {
+        self.current().accept_press()
     }
 }
 
 /// Shared, so an engine that can't be built tries again on each press.
 pub(super) type BuildEngine =
-    Arc<dyn Fn(&SttBackend) -> Result<DictationEngine, DictationError> + Send + Sync>;
+    Arc<dyn Fn(&SttBackend) -> Result<Built, DictationError> + Send + Sync>;
 
 impl DictationEngine {
+    pub(super) fn new(backend: SttBackend, built: Built) -> Self {
+        Self {
+            backend,
+            state: EngineState::Built(built),
+        }
+    }
+
     /// Stands in for an engine that can't be built, so the slot never keeps
     /// an engine the settings no longer name, such as a server turned off.
-    pub(super) fn unusable(backend: SttBackend, build: BuildEngine) -> Self {
+    pub(super) fn unbuilt(backend: SttBackend, build: BuildEngine) -> Self {
         Self {
-            name: backend.backend_name(),
-            backend: backend.clone(),
-            executor: Box::new(Unusable {
-                backend,
+            backend,
+            state: EngineState::Unbuilt(Unbuilt {
                 build,
                 built: Slot::empty(),
             }),
-            preload: None,
+        }
+    }
+
+    pub(super) fn name(&self) -> &'static str {
+        self.built_yet()
+            .map_or_else(|| self.backend.backend_name(), |built| built.name)
+    }
+
+    /// The built engine, building it first when the last build failed.
+    fn built_now(&self) -> Result<&Built, DictationError> {
+        match &self.state {
+            EngineState::Built(built) => Ok(built),
+            EngineState::Unbuilt(unbuilt) => unbuilt
+                .built
+                .get_or_try_init(|| (unbuilt.build)(&self.backend)),
+        }
+    }
+
+    fn built_yet(&self) -> Option<&Built> {
+        match &self.state {
+            EngineState::Built(built) => Some(built),
+            EngineState::Unbuilt(unbuilt) => unbuilt.built.get(),
+        }
+    }
+
+    fn loader(&self) -> Option<&ModelLoader> {
+        self.built_yet().and_then(|built| built.model.as_ref())
+    }
+
+    pub(super) fn model_state(&self) -> ModelState {
+        let Some(built) = self.built_yet() else {
+            return ModelState::Unbuilt;
+        };
+        match built.model.as_ref().map(ModelLoader::state) {
+            None | Some(LoadState::Loaded) => ModelState::Ready,
+            Some(LoadState::Unloaded | LoadState::Loading) => ModelState::Loading,
+            Some(LoadState::Failed) => ModelState::Failed,
         }
     }
 
@@ -482,7 +577,7 @@ impl DictationEngine {
         settings: &DictationSettings,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
-        self.executor.transcribe(
+        self.built_now()?.executor.transcribe(
             recording,
             &settings.stt_language,
             settings.own_voice_only,
@@ -492,63 +587,33 @@ impl DictationEngine {
         )
     }
 
-    /// Loads the model ahead of use. A stop leaves nothing half loaded.
-    pub(super) fn preload(&self, stop: &CancelToken) -> Result<(), TranscriptionError> {
-        self.preload
-            .as_ref()
-            .map_or(Ok(()), |preload| preload(stop))
+    /// Builds the engine if it isn't, then loads its model ahead of use. A
+    /// failed model stays failed until a press is refused. A stop leaves
+    /// nothing half loaded.
+    pub(super) fn load_model(&self, stop: &CancelToken) -> Result<(), DictationError> {
+        self.built_now()?.model.as_ref().map_or(Ok(()), |loader| {
+            loader.load(stop).map_err(DictationError::from)
+        })
+    }
+
+    /// Refuses a press once the model's last load failed, which leaves it
+    /// unloaded, so the next press can work. An engine not built yet accepts
+    /// the press, which builds it.
+    pub(super) fn accept_press(&self) -> Result<(), DictationError> {
+        self.loader()
+            .map_or(Ok(()), ModelLoader::check_usable)
+            .map_err(DictationError::from)
+    }
+
+    /// Whether the model waits for a load nobody has started.
+    pub(super) fn needs_load(&self) -> bool {
+        self.loader().is_some_and(ModelLoader::needs_load)
     }
 
     pub(super) fn preload_voices(&self) {
-        self.executor.preload_voices();
-    }
-}
-
-/// Builds on each press until a build succeeds, then keeps that engine, so a
-/// transient failure costs one failed press, and a working engine isn't
-/// rebuilt each press.
-struct Unusable {
-    backend: SttBackend,
-    build: BuildEngine,
-    built: Slot<DictationEngine>,
-}
-
-impl Unusable {
-    fn engine(&self) -> Result<&DictationEngine, DictationError> {
-        self.built.get_or_try_init(|| (self.build)(&self.backend))
-    }
-}
-
-impl DictationExecutor for Unusable {
-    fn execute(
-        &self,
-        settings: DictationSettings,
-        audio: PressAudio,
-        control: &Arc<ExecutionControl>,
-        events: &DictationEventEmitter,
-    ) -> Result<Executed, DictationError> {
-        self.engine()?
-            .executor
-            .execute(settings, audio, control, events)
-    }
-
-    fn transcribe(
-        &self,
-        recording: &mut RecordingReader,
-        language: &Language,
-        own_voice_only: bool,
-        project: Option<&Directory>,
-        cleanup: Cleanup,
-        cancel: &CancelToken,
-    ) -> Result<Transcribed, DictationError> {
-        self.engine()?.executor.transcribe(
-            recording,
-            language,
-            own_voice_only,
-            project,
-            cleanup,
-            cancel,
-        )
+        if let Some(built) = self.built_yet() {
+            built.executor.preload_voices();
+        }
     }
 }
 
@@ -567,8 +632,8 @@ pub(super) struct EngineParts {
 }
 
 impl EngineParts {
-    pub(super) fn engine(&self, backend: &SttBackend) -> Result<DictationEngine, DictationError> {
-        let selected = select_engine(backend.clone(), ModelLoading::OnFirstUse, &self.home)
+    pub(super) fn engine(&self, backend: &SttBackend) -> Result<Built, DictationError> {
+        let selected = select_engine(backend.clone(), ModelFiles::Unchecked, &self.home)
             .map_err(DictationError::Transcription)?;
         let parts = ExecutionParts {
             capture: Arc::clone(&self.capture),
@@ -580,11 +645,10 @@ impl EngineParts {
             rewrites: Rewrites::load(&self.dictation, &self.home)
                 .map_err(|error| DictationError::Transcription(error.into()))?,
         };
-        Ok(DictationEngine {
+        Ok(Built {
             name: selected.name,
-            backend: backend.clone(),
             executor: (selected.build)(parts),
-            preload: selected.preload,
+            model: selected.model,
         })
     }
 }
@@ -599,13 +663,13 @@ pub(super) struct BuiltDictation {
     pub(super) wake_control: Option<WakeWordControl>,
 }
 
-/// Every other fallible step runs before the engine loads. Capture opens
-/// last, so a failed eager load never opens the input device.
+/// Every other fallible step runs before the model's files are checked.
+/// Capture opens last, so a missing model never opens the input device.
 pub(super) fn build_dictation(
     setup: DictationSetup,
     home: &Path,
     transcripts: Arc<HistoryStore>,
-    loading: ModelLoading,
+    files: ModelFiles,
     microphone: Arc<Gate>,
     sound_muting: SoundMuting,
 ) -> Result<BuiltDictation, DictationInitializationError> {
@@ -643,7 +707,7 @@ pub(super) fn build_dictation(
     )?;
     let backend = stt.clone();
     let engine =
-        select_engine(stt, loading, home).map_err(DictationInitializationError::Transcription)?;
+        select_engine(stt, files, home).map_err(DictationInitializationError::Transcription)?;
     let (capture, wake) = capture
         .open()
         .map_err(DictationInitializationError::Capture)?;
@@ -660,20 +724,22 @@ pub(super) fn build_dictation(
         dictation,
         home: home.to_path_buf(),
     };
-    let slot = EngineSlot::new(DictationEngine {
-        name: engine.name,
+    let slot = EngineSlot::new(DictationEngine::new(
         backend,
-        executor: (engine.build)(ExecutionParts {
-            capture: Arc::clone(&capture),
-            delivery,
-            transcripts,
-            wake: wake_control.clone(),
-            speaker,
-            vocabulary,
-            rewrites,
-        }),
-        preload: engine.preload,
-    });
+        Built {
+            name: engine.name,
+            executor: (engine.build)(ExecutionParts {
+                capture: Arc::clone(&capture),
+                delivery,
+                transcripts,
+                wake: wake_control.clone(),
+                speaker,
+                vocabulary,
+                rewrites,
+            }),
+            model: engine.model,
+        },
+    ));
     let execution: RuntimeExecutor = Box::new(slot.clone());
     Ok(BuiltDictation {
         coordinator: DictationCoordinator::new(policy, execution, microphone)
@@ -884,6 +950,86 @@ pub(in crate::daemon::dictation) mod tests {
         .map(|executed| executed.result.text)
     }
 
+    /// Fails its first build, then builds what `built` returns. Counts every
+    /// build.
+    pub(in crate::daemon::dictation) fn fails_once(
+        built: impl Fn() -> Built + Send + Sync + 'static,
+    ) -> (BuildEngine, Arc<std::sync::atomic::AtomicUsize>) {
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&attempts);
+        let build: BuildEngine = Arc::new(move |_: &SttBackend| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(DictationError::Transcription(
+                    TranscriptionError::NoNativeStream,
+                ));
+            }
+            Ok(built())
+        });
+        (build, attempts)
+    }
+
+    #[test]
+    fn the_engine_refuses_presses_only_after_its_model_fails_to_load() {
+        let model = ModelLoad::<u32>::new(|_cancel| Err(TranscriptionError::NoNativeStream));
+        let (executor, _) = named("current");
+        let slot = EngineSlot::new(
+            DictationEngine::built("current", local("/current"), executor)
+                .with_loader(model.loader()),
+        );
+        assert!(
+            slot.accept_press().is_ok(),
+            "a model not loaded yet is ready"
+        );
+
+        assert!(slot.current().load_model(&CancelToken::never()).is_err());
+
+        assert!(matches!(
+            slot.accept_press(),
+            Err(DictationError::SpeechModelUnavailable)
+        ));
+    }
+
+    #[test]
+    fn a_background_load_refuses_a_missing_model_before_serving() {
+        let missing = tempfile::tempdir().unwrap().path().join("moonshine");
+        let select = |files| {
+            select_local(
+                SttConfig::Moonshine {
+                    model_directory: missing.clone(),
+                },
+                files,
+            )
+        };
+
+        assert!(matches!(
+            select(ModelFiles::Checked),
+            Err(TranscriptionError::Model { .. })
+        ));
+        assert!(select(ModelFiles::Unchecked).is_ok());
+    }
+
+    #[test]
+    fn a_checked_engine_loads_its_model_when_asked() {
+        let directory = tempfile::tempdir().unwrap();
+        for download in aria_stt::moonshine::MODEL {
+            std::fs::write(directory.path().join(download.file_name), b"").unwrap();
+        }
+        let selected = select_local(
+            SttConfig::Moonshine {
+                model_directory: directory.path().to_path_buf(),
+            },
+            ModelFiles::Checked,
+        )
+        .unwrap();
+        let loader = selected.model.expect("a local engine has a model to load");
+
+        assert!(
+            loader.load(&CancelToken::never()).is_err(),
+            "empty files don't load"
+        );
+        assert_eq!(loader.state(), LoadState::Failed);
+    }
+
     /// Only the server pinned at pairing receives audio, and only under the
     /// pairing the engine was chosen for.
     #[test]
@@ -892,7 +1038,7 @@ pub(in crate::daemon::dictation) mod tests {
         let select = |pairing| {
             select_engine(
                 SttBackend::Server(pairing),
-                ModelLoading::OnFirstUse,
+                ModelFiles::Unchecked,
                 home.path(),
             )
         };
@@ -990,7 +1136,7 @@ pub(in crate::daemon::dictation) mod tests {
                 },
                 &root,
                 Arc::new(HistoryStore::new()),
-                ModelLoading::Eager,
+                ModelFiles::Checked,
                 Gate::new(),
                 SoundMuting::Never,
             )
@@ -1000,7 +1146,7 @@ pub(in crate::daemon::dictation) mod tests {
         .await
         .unwrap();
         let engine = built.slot.current();
-        assert_eq!(engine.name, aria_settings::config::backend::SERVER);
+        assert_eq!(engine.name(), aria_settings::config::backend::SERVER);
         let coordinator = Arc::new(built.coordinator);
         let dictate = move || {
             let mut settings = DictationSettings::resolve(
@@ -1075,7 +1221,7 @@ pub(in crate::daemon::dictation) mod tests {
             setup,
             home.path(),
             Arc::new(HistoryStore::new()),
-            ModelLoading::Eager,
+            ModelFiles::Checked,
             Gate::new(),
             SoundMuting::Never,
         );
@@ -1139,23 +1285,9 @@ pub(in crate::daemon::dictation) mod tests {
     }
 
     #[test]
-    fn an_unusable_engine_keeps_the_first_build_that_succeeds() {
-        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = Arc::clone(&attempts);
-        let build: BuildEngine = Arc::new(move |backend: &SttBackend| {
-            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
-                return Err(DictationError::Transcription(
-                    TranscriptionError::NoNativeStream,
-                ));
-            }
-            let (executor, _) = named("recovered");
-            Ok(DictationEngine::built(
-                "recovered",
-                backend.clone(),
-                executor,
-            ))
-        });
-        let slot = EngineSlot::new(DictationEngine::unusable(local("/new"), build));
+    fn an_unbuilt_engine_keeps_the_first_build_that_succeeds() {
+        let (build, attempts) = fails_once(|| Built::of("recovered", named("recovered").0));
+        let slot = EngineSlot::new(DictationEngine::unbuilt(local("/new"), build));
 
         assert!(press(&slot).is_err());
         assert_eq!(press(&slot).unwrap(), "recovered");

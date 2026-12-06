@@ -4,7 +4,7 @@ use super::super::context::Context;
 use super::super::history::HistoryStore;
 use super::super::subscriptions::Subscriptions;
 use super::assembly::{
-    BuiltDictation, DictationInitializationError, EngineSlot, ModelLoading, RetryTarget,
+    BuiltDictation, DictationInitializationError, EngineSlot, ModelFiles, RetryTarget,
     RuntimeExecutor, build_dictation, transcribe_retry,
 };
 use super::follower::EngineFollower;
@@ -35,6 +35,7 @@ use aria_voice::microphone::Gate;
 use aria_voice::stt::Language;
 use std::path::Path;
 use std::sync::Arc;
+use tonic_health::server::HealthReporter;
 
 const CALL_EVENT_THREAD: &str = "aria-dictation-call";
 
@@ -184,7 +185,7 @@ impl DictationRuntime {
                         },
                         &home,
                         Arc::clone(&history),
-                        ModelLoading::OnFirstUse,
+                        ModelFiles::Unchecked,
                         Arc::clone(&microphone),
                         sound_muting,
                     )
@@ -229,14 +230,14 @@ impl DictationRuntime {
         });
     }
 
-    /// Startup waits for the model here, so a daemon that cannot recognize speech
-    /// says so before it accepts a press. The caller runs the returned monitor
-    /// and engine follower. A runtime dictates but watches neither the wake
-    /// word nor settings.
+    /// Startup checks the model's files here, so a daemon that cannot recognize
+    /// speech says so before it accepts a press. The caller runs the returned
+    /// monitor and engine follower, which loads the model. A runtime dictates
+    /// but watches neither the wake word nor settings.
     pub(in crate::daemon) fn eager(
         context: &Context<'_>,
         subscriptions: Arc<Subscriptions>,
-        settings: Arc<SettingsStore>,
+        health: HealthReporter,
         cache: Arc<SettingsCache>,
         history: Arc<HistoryStore>,
         setup: DictationSetup,
@@ -260,13 +261,13 @@ impl DictationRuntime {
             setup,
             &context.home,
             Arc::clone(&history),
-            ModelLoading::Eager,
+            ModelFiles::Checked,
             Arc::clone(&microphone),
             context.sound_muting(),
         )?;
         let runtime = Self {
             emitter: event_emitter(context, &cache, subscriptions),
-            settings,
+            settings: Arc::new(SettingsStore::new(Arc::clone(&cache))),
             coordinator: CoordinatorState::Ready(ReadyDictation {
                 coordinator,
                 slot: slot.clone(),
@@ -283,7 +284,8 @@ impl DictationRuntime {
             history,
             microphone: Arc::clone(&microphone),
         };
-        let follower = EngineFollower::new(slot, parts, microphone, cache, context.home.clone());
+        let follower =
+            EngineFollower::new(slot, parts, microphone, cache, context.home.clone(), health);
         Ok((
             runtime,
             monitor,
@@ -470,8 +472,8 @@ impl DictationRuntime {
     ) -> Result<Transcribed, HistoryError> {
         let running = self.ready().map(|ready| ready.slot.current());
         if let Some(engine) = running.as_ref().filter(|engine| {
-            engine.name == requested
-                || engine.name == backend::SERVER
+            engine.name() == requested
+                || engine.name() == backend::SERVER
                 || !names_an_engine(requested)
         }) {
             let transcribed = engine
@@ -1453,12 +1455,12 @@ mod history_tests {
                 },
                 &home,
                 Arc::clone(&fixture.runtime.history),
-                ModelLoading::Eager,
+                ModelFiles::Checked,
                 Arc::clone(&fixture.runtime.microphone),
                 aria_voice::dictation::SoundMuting::Never,
             )
             .unwrap();
-            assert_eq!(built.slot.current().name, backend::SERVER);
+            assert_eq!(built.slot.current().name(), backend::SERVER);
             fixture.runtime.coordinator = CoordinatorState::Ready(ReadyDictation {
                 coordinator: built.coordinator,
                 slot: built.slot,
