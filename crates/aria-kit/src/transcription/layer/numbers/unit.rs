@@ -1,5 +1,80 @@
 use super::grammar::Number;
 
+// Units a digit counts in technical text, where "5 gigabytes" reads
+// better than "five gigabytes". Seconds, minutes and hours are left out:
+// "give me two seconds" is plain talk. So are bits: "not one bit".
+const TECHNICAL_UNITS: [&str; 30] = [
+    "byte",
+    "bytes",
+    "gigabit",
+    "gigabits",
+    "gigabyte",
+    "gigabytes",
+    "gigahertz",
+    "hertz",
+    "kilobit",
+    "kilobits",
+    "kilobyte",
+    "kilobytes",
+    "kilohertz",
+    "megabit",
+    "megabits",
+    "megabyte",
+    "megabytes",
+    "megahertz",
+    "microsecond",
+    "microseconds",
+    "millisecond",
+    "milliseconds",
+    "nanosecond",
+    "nanoseconds",
+    "petabyte",
+    "petabytes",
+    "pixel",
+    "pixels",
+    "terabyte",
+    "terabytes",
+];
+
+// A technical unit as written in short, in its own case: "Ms" is no
+// millisecond. A microsecond is written with the Greek mu or the micro
+// sign, which look alike.
+const SHORT_UNITS: [&str; 19] = [
+    "GB", "GHz", "Gbps", "Hz", "KB", "MB", "MHz", "Mbps", "PB", "TB", "fps", "kB", "kHz", "kbps",
+    "ms", "ns", "px", "μs", "µs",
+];
+
+/// `heard` is in its own case, alone or as a rate: `GB`, `MB/s`.
+pub(super) fn is_short_for_a_unit(heard: &str) -> bool {
+    let unit = heard.split_once('/').map_or(heard, |(unit, _)| unit);
+    SHORT_UNITS.contains(&unit)
+}
+
+/// `word` is in small letters.
+pub(super) fn is_technical_unit(word: &str) -> bool {
+    TECHNICAL_UNITS.binary_search(&word).is_ok()
+}
+
+pub(super) fn is_sign(sign: char) -> bool {
+    matches!(sign, '%' | '‰' | '°' | '′' | '″' | '¢' | '€' | '£' | '¥')
+}
+
+/// `word` is in small letters.
+pub(super) fn names_a_unit(word: &str) -> bool {
+    Unit::named(word).is_some() || is_technical_unit(word)
+}
+
+/// Whether `word`, in small letters, is a technical unit that `number`
+/// counts: "five gigabytes", "one gigabyte".
+pub(super) fn counts_a_technical_unit(word: &str, number: &Number) -> bool {
+    is_technical_unit(word) && agrees(word, number)
+}
+
+/// A count of one takes the singular: "one dollar", not "one dollars".
+fn agrees(word: &str, number: &Number) -> bool {
+    !word.ends_with('s') || number.integer() != Some(1)
+}
+
 /// What a number counts, said right after it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unit {
@@ -9,15 +84,17 @@ pub(super) enum Unit {
 }
 
 impl Unit {
-    /// The unit `word` names after `number`. "one dollars" names none: a
-    /// count of one takes the singular.
+    /// The unit `word` names after `number`.
     pub(super) fn parse(word: &str, number: &Number) -> Option<Self> {
-        let plural = number.integer() != Some(1);
+        let unit = Self::named(word)?;
+        agrees(word, number).then_some(unit)
+    }
+
+    /// The unit `word` names, whatever the count before it.
+    fn named(word: &str) -> Option<Self> {
         match word {
-            "dollar" => Some(Self::Dollar),
-            "dollars" if plural => Some(Self::Dollar),
-            "cent" => Some(Self::Cent),
-            "cents" if plural => Some(Self::Cent),
+            "dollar" | "dollars" => Some(Self::Dollar),
+            "cent" | "cents" => Some(Self::Cent),
             "percent" => Some(Self::Percent),
             _ => None,
         }
@@ -65,4 +142,14 @@ fn dollars(amount: &str) -> String {
         written.push(digit);
     }
     written + &amount[whole..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TECHNICAL_UNITS;
+
+    #[test]
+    fn technical_units_are_sorted() {
+        assert!(TECHNICAL_UNITS.is_sorted());
+    }
 }

@@ -10,26 +10,38 @@ use self::clock::{Form, Meridiem};
 use self::date::Month;
 use self::grammar::{Number, Spoken};
 use self::unit::Unit;
-use super::claim::{Claimed, Word};
+use super::built_in_words;
+use super::claim::{self, Claimed, Parts, Word};
+use super::known_names::{self, KnownName, is_known_name, may_open_a_version, opens_a_known_name};
+use super::letter_words::{is_capital, is_spelled_letter};
 use super::number_words::{
-    Next, compound_ordinal, continues, is_digit, is_number_word, is_oh, is_ordinal, ordinal_value,
+    Next, compound_ordinal, continues, ends_on_hundred_or_scale, is_digit, is_number_word, is_oh,
+    is_ordinal, ordinal_value,
 };
 use super::symbol_words::{MAX_NAME_WORDS, is_symbol, leading_name};
+use super::vocabulary::{VocabularyMatcher, built_in};
 
 /// Claims each run of number words that has one clear written form as
 /// digits: "two point five" → `2.5`, "twenty fifteen" → `2015`, "nine five
-/// five" → `955`. Other runs stay words and are kept whole, so a stream
-/// never cuts inside them: "nine fifty five", "twenty second".
+/// five" → `955`, "two point four point zero" → `2.4.0`. Other runs stay
+/// words and are kept whole, so a stream never cuts inside them: "nine
+/// fifty five", "twenty second".
+///
+/// Digits the recognizer wrote stay as written, kept whole with what they
+/// measure: "4 dollars", "7 PM", "2 million".
 ///
 /// A time needs its meridiem after it, "nine fifty five pm" → `9:55 PM`,
-/// and a date its month before it, "March fifth" → `March 5`.
+/// and a date its month before it, "March fifth" → `March 5`. A capital
+/// said alone joins the number after it where the two make a name, "P
+/// zero" → `P0` and "V two point four" → `v2.4`. A technical unit lets a
+/// lone digit word count it, "five gigabytes" → `5 gigabytes`.
 ///
 /// Where a spoken symbol joins two words that both have a joined form
 /// (`Word::joined`), each types that form:
 ///
 /// - a number typed in digits, unless a unit follows: `20.5` in "twenty
 ///   dot five"
-/// - a lone digit word, which stays a word elsewhere: `2.5` in "two dot
+/// - a lone digit word, which stays a word in prose: `2.5` in "two dot
 ///   five", but "no one knows"
 /// - a run with no written form, read like the words after "point": `3.14`
 ///   in "three dot one four", with "o" or "oh" as a zero
@@ -38,9 +50,15 @@ use super::symbol_words::{MAX_NAME_WORDS, is_symbol, leading_name};
 /// A number the text ends on is deferred while more speech may go on with
 /// it: more number words, a "point" or "and" it ends on, cents after its
 /// dollars, or a day and year after a month.
-pub(super) fn claim(text: &str, claimed: &mut Claimed<'_>, after_typed_symbol: bool) -> bool {
+pub(super) fn claim(
+    text: &str,
+    vocabulary: &VocabularyMatcher,
+    phrases: &[Range<usize>],
+    claimed: &mut Claimed<'_>,
+    after_typed_symbol: bool,
+) -> bool {
     let words = claimed.take_words();
-    let scan = Scan::new(text, &words, after_typed_symbol);
+    let scan = Scan::new(text, &words, vocabulary, phrases, after_typed_symbol);
     let mut index = 0;
     while index < words.len() {
         let whole = |end: usize| words[index].span.start..words[end - 1].span.end;
@@ -54,7 +72,31 @@ pub(super) fn claim(text: &str, claimed: &mut Claimed<'_>, after_typed_symbol: b
                 continue;
             }
         }
+        if scan.opens_a_known_name(index) {
+            let name = scan.name_at(index);
+            if scan.ends_bare() && scan.may_go_on_after_capital(index, &name) {
+                claimed.defer_at(words[index].span.start);
+            }
+            match name {
+                Name::Known { typed, name } => {
+                    // Typed as said, "V 13" joins a symbol as its number does.
+                    let joined = (!name.names_alone()).then(|| name.number().to_owned());
+                    claimed.push(Word {
+                        joined: joined.map(Cow::Owned),
+                        known_name: Some(name),
+                        ..Word::claimed(whole(typed.end), Cow::Owned(typed.text))
+                    });
+                    index = typed.end;
+                    continue;
+                }
+                Name::MayJoin => claimed.defer_at(words[index].span.start),
+                Name::Apart => {}
+            }
+        }
         let Some(run) = scan.run_from(index) else {
+            if let Some(end) = scan.written_measured_to(index) {
+                claimed.keep_whole(whole(end));
+            }
             claimed.push(written_in_digits(text, words[index].clone()));
             index += 1;
             continue;
@@ -71,6 +113,9 @@ pub(super) fn claim(text: &str, claimed: &mut Claimed<'_>, after_typed_symbol: b
                 index = written.end;
             }
             Spelling::LoneDigit { digit } => {
+                if let Some(end) = scan.spoken_measured_to(&run) {
+                    claimed.keep_whole(whole(end));
+                }
                 claimed.push(Word {
                     joined: Some(Cow::Owned(digit)),
                     ..words[index].clone()
@@ -98,37 +143,19 @@ pub(super) fn claim(text: &str, claimed: &mut Claimed<'_>, after_typed_symbol: b
 /// `word` with itself as its joined form when it is written in digits.
 fn written_in_digits<'a>(text: &str, word: Word<'a>) -> Word<'a> {
     let typed = word.typed(text);
-    let in_digits = typed.starts_with(|c: char| c.is_ascii_digit())
-        && typed.ends_with(|c: char| c.is_ascii_digit())
-        && typed.chars().all(|c| c.is_ascii_digit() || is_symbol(c));
-    if word.joined.is_some() || !in_digits {
+    if word.joined.is_some() || !is_in_digits(typed) {
         return word;
     }
     let joined = Some(Cow::Owned(typed.to_owned()));
     Word { joined, ..word }
 }
 
-/// One word, split from the punctuation around it.
-struct Parts<'t> {
-    lead: &'t str,
-    /// In lowercase.
-    core: String,
-    trail: &'t str,
-}
-
-impl<'t> Parts<'t> {
-    fn of(word: &'t str) -> Self {
-        let start = word.find(char::is_alphanumeric).unwrap_or(word.len());
-        let end = word
-            .char_indices()
-            .rfind(|(_, c)| c.is_alphanumeric())
-            .map_or(start, |(at, c)| at + c.len_utf8());
-        Self {
-            lead: &word[..start],
-            core: word[start..end].to_lowercase(),
-            trail: &word[end..],
-        }
-    }
+/// Whether `typed` is a number the recognizer wrote, symbols inside it
+/// included: `2026`, `2.4.0`.
+fn is_in_digits(typed: &str) -> bool {
+    typed.starts_with(|c: char| c.is_ascii_digit())
+        && typed.ends_with(|c: char| c.is_ascii_digit())
+        && typed.chars().all(|c| c.is_ascii_digit() || is_symbol(c))
 }
 
 /// A number as typed, and the word just past the ones that went into it.
@@ -137,10 +164,24 @@ struct Written {
     text: String,
 }
 
+enum Name {
+    /// A capital and number the symbols step may still type apart, typed
+    /// as a name, `P0`, or as said, `V 13`, where only a version joined on
+    /// names it: `v13.5`.
+    Known {
+        typed: Written,
+        name: KnownName,
+    },
+    /// A name only if the capitals the text ends on go on to spell an
+    /// acronym: "V two A" before "P I".
+    MayJoin,
+    Apart,
+}
+
 /// How a run of number words types.
 enum Spelling {
-    /// As digits. `joins` when a spoken symbol may join it to another
-    /// number, which a unit after it rules out.
+    /// As digits. `joins` when a spoken symbol may join it: not a count of
+    /// money or percent, nor a time.
     Written { written: Written, joins: bool },
     /// As the word, though a spoken symbol joining it to another number
     /// types the digit: "one" alone, `1.2` in "one dot two".
@@ -159,23 +200,27 @@ struct Scan<'t, 'w, 'a> {
     words: &'w [Word<'a>],
     /// `None` for a word an earlier step claimed: no number takes it.
     parts: Vec<Option<Parts<'t>>>,
+    vocabulary: &'w VocabularyMatcher,
+    /// The bytes of each dictionary phrase said whole, whose words stay as
+    /// said.
+    phrases: &'w [Range<usize>],
     after_typed_symbol: bool,
 }
 
 impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
-    fn new(text: &'t str, words: &'w [Word<'a>], after_typed_symbol: bool) -> Self {
-        let parts = words
-            .iter()
-            .map(|word| {
-                word.claim
-                    .is_none()
-                    .then(|| Parts::of(&text[word.span.clone()]))
-            })
-            .collect();
+    fn new(
+        text: &'t str,
+        words: &'w [Word<'a>],
+        vocabulary: &'w VocabularyMatcher,
+        phrases: &'w [Range<usize>],
+        after_typed_symbol: bool,
+    ) -> Self {
         Self {
             text,
             words,
-            parts,
+            parts: claim::unclaimed_parts(text, words),
+            vocabulary,
+            phrases,
             after_typed_symbol,
         }
     }
@@ -183,10 +228,7 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
     /// Whether the text ends on a word no step claimed, with no punctuation
     /// after it: only then may more speech go on with a number there.
     fn ends_bare(&self) -> bool {
-        self.parts
-            .last()
-            .and_then(Option::as_ref)
-            .is_some_and(|last| last.trail.is_empty())
+        claim::ends_bare(&self.parts)
     }
 
     fn part(&self, index: usize) -> Option<&Parts<'t>> {
@@ -237,6 +279,213 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
             None if index + 1 == self.words.len() && self.ends_bare() => Next::End,
             None => Next::Stop,
         }
+    }
+
+    /// Whether the word at `index` is a capital said alone: "P" in "P
+    /// zero". Not one that ends letters said one by one, as in "T P zero",
+    /// nor a word, as "A" or "I" is.
+    fn is_lone_capital(&self, index: usize) -> bool {
+        let after_a_letter = index.checked_sub(1).is_some_and(|before| {
+            let heard = || {
+                self.following(before)?;
+                self.heard(before)
+            };
+            heard().is_some_and(is_spelled_letter) || self.reads_on_from_typed_letter(index)
+        });
+        !after_a_letter && self.heard(index).is_some_and(is_spelled_letter)
+    }
+
+    /// Whether the word at `index` reads on from a capital typed before it.
+    /// A stream may cut between letters said one by one: "C" after a typed
+    /// `E` in "T E", then "C two".
+    fn reads_on_from_typed_letter(&self, index: usize) -> bool {
+        let Some(before) = index.checked_sub(1).map(|before| &self.words[before]) else {
+            return false;
+        };
+        let between = &self.text[before.span.end..self.words[index].span.start];
+        before.claim.is_some()
+            && is_spelled_letter(before.typed(self.text))
+            && self.part(index).is_some_and(|part| part.lead.is_empty())
+            && !between.contains('\n')
+    }
+
+    fn opens_a_known_name(&self, index: usize) -> bool {
+        self.is_lone_capital(index) && self.heard(index).is_some_and(opens_a_known_name)
+    }
+
+    /// More speech may give the capital at `index` its number. It may go on
+    /// with a number that makes a `name` now, as "hundred" does after "P
+    /// four" and a unit after "P 4". And "point" may make a version of any
+    /// number said after "V". No more speech makes a name of "Q 23".
+    fn may_go_on_after_capital(&self, index: usize, name: &Name) -> bool {
+        let last = self.words.len() - 1;
+        if index == last {
+            return true;
+        }
+        let after = index + 1;
+        let said = self.following(index).is_some() && self.takes_to(after) == Some(last + 1);
+        match name {
+            Name::Known { typed, .. } => said || typed.end == last + 1,
+            Name::MayJoin | Name::Apart => said && self.heard(index) == Some("V"),
+        }
+    }
+
+    /// Only a known name joins. Any other letter and number stay apart,
+    /// since plain talk says them too: "plan B three times".
+    ///
+    /// The two read across one space, as the spoken form of a dictionary
+    /// word does. So a word the dictionary lists is typed its way first.
+    fn name_at(&self, index: usize) -> Name {
+        let Some(written) = self.number_after_capital(index) else {
+            return Name::Apart;
+        };
+        let last = written.end - 1;
+        let trail = self.part(last).map_or("", |part| part.trail);
+        let number = written.text.strip_suffix(trail).unwrap_or(&written.text);
+        let over = self.words[index].span.start..self.words[last].span.end;
+        let in_a_phrase = self
+            .phrases
+            .iter()
+            .any(|phrase| phrase.start < over.end && over.start < phrase.end);
+        let one_space_apart = (index..last)
+            .all(|at| &self.text[self.words[at].span.end..self.words[at + 1].span.start] == " ");
+        let letter = self.heard(index).unwrap_or_default();
+        let known = is_known_name(letter, number);
+        if !(known || may_open_a_version(letter, number)) || !one_space_apart || in_a_phrase {
+            return Name::Apart;
+        }
+        let spells_on =
+            |at: usize| self.following(at - 1).is_some() && self.heard(at).is_some_and(is_capital);
+        if spells_on(written.end) && self.heard(written.end) != Some("I") {
+            let to_the_end = self.ends_bare() && (written.end..self.words.len()).all(spells_on);
+            return match to_the_end && known {
+                true => Name::MayJoin,
+                false => Name::Apart,
+            };
+        }
+        let lead = self.part(index).map_or("", |part| part.lead);
+        let name = KnownName::new(lead, letter, number, trail);
+        if !known {
+            let lone_digit = self
+                .run_from(index + 1)
+                .is_some_and(|run| matches!(self.spelling(&run), Spelling::LoneDigit { .. }));
+            let typed = match lone_digit {
+                true => self.words[index + 1].typed(self.text),
+                false => &written.text,
+            };
+            let said = format!("{} {typed}", self.words[index].typed(self.text));
+            return Name::Known {
+                typed: Written {
+                    end: written.end,
+                    text: said,
+                },
+                name,
+            };
+        }
+        let written_name = known_names::written(letter, number);
+        let listed = self.vocabulary.spelling_of_name(&written_name);
+        Name::Known {
+            typed: Written {
+                end: written.end,
+                text: format!("{lead}{}{trail}", listed.unwrap_or(&written_name)),
+            },
+            name,
+        }
+    }
+
+    fn number_after_capital(&self, index: usize) -> Option<Written> {
+        self.following(index)?;
+        let start = index + 1;
+        if self.says_a_built_in_word(index) || self.says_a_built_in_word(start) {
+            return None;
+        }
+        match self.run_from(start) {
+            None => {
+                let digits = self.heard(start).filter(|digits| is_in_digits(digits))?;
+                if self.written_measured_to(start).is_some() {
+                    return None;
+                }
+                let end = start + 1;
+                Some(Written {
+                    end,
+                    text: self.punctuated(start, digits, end),
+                })
+            }
+            Some(run) if self.spoken_measured_to(&run).is_some() => None,
+            Some(run) => match self.spelling(&run) {
+                Spelling::Written {
+                    written,
+                    joins: true,
+                } => Some(written),
+                Spelling::LoneDigit { digit } => Some(Written {
+                    end: run.end,
+                    text: digit,
+                }),
+                _ => None,
+            },
+        }
+    }
+
+    /// Whether the word at `index` is in a built-in word said there. One a
+    /// capital spells on beside says none: "E two E" after "T".
+    fn says_a_built_in_word(&self, index: usize) -> bool {
+        let earliest = (index + 1).saturating_sub(built_in::longest());
+        (earliest..=index).any(|start| {
+            built_in::opening(claim::said_from(self.text, self.words, &self.parts, start))
+                .is_some_and(|(count, _)| {
+                    let over = start..start + count;
+                    over.end > index
+                        && !built_in_words::spells_on_beside(self.text, self.words, over)
+                })
+        })
+    }
+
+    /// Just past what the digits the recognizer wrote at `index` measure: a
+    /// scale they go on with, as in "2 million", or the unit, sign or
+    /// meridiem after them.
+    fn written_measured_to(&self, index: usize) -> Option<usize> {
+        let digits = self.heard(index).filter(|digits| is_in_digits(digits))?;
+        let goes_on = self.following(index).is_some_and(ends_on_hundred_or_scale);
+        match goes_on {
+            true => Some(index + 2),
+            false => self.measured_to(index, clock::is_time(digits)),
+        }
+    }
+
+    fn spoken_measured_to(&self, run: &Range<usize>) -> Option<usize> {
+        let said: Vec<&str> = run.clone().filter_map(|index| self.word(index)).collect();
+        self.measured_to(run.end - 1, grammar::clock(&said).is_some())
+    }
+
+    /// Just past what the number ending at `last` measures, where its own
+    /// spelling doesn't hold that: a unit's sign, as in "10%", "4 %" or "4
+    /// °C", or the unit or meridiem said next.
+    fn measured_to(&self, last: usize, is_a_time: bool) -> Option<usize> {
+        let trail = self.part(last)?.trail;
+        if trail.starts_with(unit::is_sign) {
+            return Some(last + 1);
+        }
+        let sign_next = trail.is_empty()
+            && self.part(last + 1).is_some_and(|next| {
+                let span = self.words[last].span.end..self.words[last + 1].span.start;
+                next.lead.starts_with(unit::is_sign) && !self.text[span].contains('\n')
+            });
+        (sign_next || self.is_measured_by_next(last, is_a_time)).then_some(last + 2)
+    }
+
+    /// "times" counts how often, as a unit counts. "am" is also a verb, so
+    /// it is a meridiem only when the number `is_a_time`: "7 am", but "P 0
+    /// am I".
+    fn is_measured_by_next(&self, last: usize, is_a_time: bool) -> bool {
+        let Some((next, heard)) = self.following(last).zip(self.heard(last + 1)) else {
+            return false;
+        };
+        let meridiem =
+            || Meridiem::parse(heard).is_some_and(|(_, form)| form != Form::AlsoAVerb || is_a_time);
+        unit::names_a_unit(next)
+            || unit::is_short_for_a_unit(heard)
+            || next == "times"
+            || meridiem()
     }
 
     /// The number words from `start` on that read on from each other, with
@@ -391,6 +640,13 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
         spelled.then(|| self.digits(run)).flatten()
     }
 
+    /// `run` as a version, with its punctuation.
+    fn dotted(&self, run: &Range<usize>) -> Option<String> {
+        let said: Vec<&str> = run.clone().filter_map(|index| self.word(index)).collect();
+        let dotted = grammar::dotted(&said)?;
+        Some(self.punctuated(run.start, &dotted, run.end))
+    }
+
     /// `run` read the way the words after "point" are, with its punctuation.
     fn digits(&self, run: &Range<usize>) -> Option<String> {
         let said: Vec<&str> = run.clone().filter_map(|index| self.word(index)).collect();
@@ -399,7 +655,7 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
     }
 
     /// How `run` types: as a time when a meridiem follows it, else as the
-    /// number it says, else digit by digit.
+    /// number it says, else as a version, else digit by digit.
     fn spelling(&self, run: &Range<usize>) -> Spelling {
         if let Some((meridiem, form)) = self.meridiem_after(run) {
             match self.time(run, meridiem, form) {
@@ -415,7 +671,7 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
             }
         }
         let Some(number) = self.number(run) else {
-            if let Some(text) = self.digit_by_digit(run) {
+            if let Some(text) = self.dotted(run).or_else(|| self.digit_by_digit(run)) {
                 let written = Written { end: run.end, text };
                 return Spelling::Written {
                     written,
@@ -439,7 +695,12 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
         }
         let text = self.punctuated(run.start, &number.to_string(), run.end);
         // "one" or "nine" alone reads as a word in prose: "no one knows".
-        if run.len() == 1 && number.integer().is_some_and(|digit| digit < 10) {
+        // Not as the count of a unit: "five gigabytes".
+        let counts_a_unit = || {
+            self.following(run.end - 1)
+                .is_some_and(|word| unit::counts_a_technical_unit(word, &number))
+        };
+        if run.len() == 1 && number.integer().is_some_and(|digit| digit < 10) && !counts_a_unit() {
             return Spelling::LoneDigit { digit: text };
         }
         Spelling::Written {
@@ -534,7 +795,9 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
 mod tests {
     use rstest::rstest;
 
-    use super::super::corrector::tests::streamed;
+    use super::super::correction::Preceding;
+    use super::super::corrector::tests::{listing, streamed};
+    use super::super::deferred::DeferredWords;
     use super::super::{VocabularyMatcher, Writing};
 
     #[rstest]
@@ -585,6 +848,68 @@ mod tests {
     #[case::digit_words_a_symbol_joins("version two dot five", "version 2.5")]
     #[case::digit_word_a_symbol_joins_to_a_number("twenty dot five", "20.5")]
     #[case::digit_words_in_a_chain("one dot two dot three", "1.2.3")]
+    #[case::points_in_a_chain("one point two point three", "1.2.3")]
+    #[case::version_said_with_points("version two point four point zero", "version 2.4.0")]
+    #[case::parts_of_two_digits_said_with_points("two point four point ten", "2.4.10")]
+    #[case::letter_before_a_digit("it is a P zero bug", "it is a P0 bug")]
+    #[case::letter_before_a_number_of_two_digits("V twelve", "V12")]
+    #[case::letter_before_a_decimal("V two point four", "v2.4")]
+    #[case::version_past_the_names_said_with_dot("V thirteen dot five", "v13.5")]
+    #[case::version_of_zero_said_with_dot("V zero dot five", "v0.5")]
+    #[case::letter_before_a_number_no_name_has("use V thirteen now", "use V 13 now")]
+    #[case::version_in_brackets("(V two dot five)", "(v2.5)")]
+    #[case::name_comes_apart_in_brackets("(P two forward slash four)", "(P 2/4)")]
+    #[case::another_letter_before_a_version("B two point four point zero", "B 2.4.0")]
+    #[case::known_name_before_a_scale("pay vendor P two million", "pay vendor P 2 million")]
+    #[case::known_name_before_spelled_letters("use the V two A P I", "use the V2 API")]
+    #[case::known_name_before_a_symbol_and_a_word("use V two hyphen beta", "use V2-beta")]
+    #[case::letter_before_numbers_a_symbol_joins(
+        "see section P two forward slash four",
+        "see section P 2/4"
+    )]
+    #[case::letter_before_a_decimal_a_symbol_joins_to_a_number(
+        "say V eight point five forward slash ten",
+        "say V 8.5/10"
+    )]
+    #[case::letter_before_a_number_said_across_two_spaces("use V one  point two", "use V 1.2")]
+    #[case::version_said_with_dot("use V two dot five", "use v2.5")]
+    #[case::letter_before_a_decimal_said_with_dot("pay P two dot five", "pay P 2.5")]
+    #[case::version_said_with_dot_before_a_number_a_symbol_joins(
+        "say V eight dot five forward slash ten",
+        "say V 8.5/10"
+    )]
+    #[case::known_name_before_a_symbol_and_a_built_in_word(
+        "save V two forward slash four K dot mov",
+        "save V2/4K.mov"
+    )]
+    #[case::known_name_before_a_symbol_name_a_comma_parts(
+        "roll V two back, slash four items",
+        "roll V2 back, slash four items"
+    )]
+    #[case::known_name_before_symbols_that_open_a_path(
+        "run V two dot forward slash 2 dot sh",
+        "run V2 ./2.sh"
+    )]
+    #[case::letter_no_name_takes_before_a_number("P ninety nine", "P 99")]
+    #[case::letter_before_digits_the_model_wrote("P 0 bug", "P0 bug")]
+    #[case::letter_before_a_version("V two point four point zero", "v2.4.0")]
+    #[case::letter_keeps_punctuation_around("(P zero).", "(P0).")]
+    #[case::letter_before_a_unit("P four percent", "P 4%")]
+    #[case::letter_before_a_number_word_and_a_unit_sign(
+        "set position V ten% higher",
+        "set position V 10% higher"
+    )]
+    #[case::letter_before_a_technical_unit("P four gigabytes", "P 4 gigabytes")]
+    #[case::letter_before_a_digit_and_the_verb_am("what P zero am I fixing", "what P0 am I fixing")]
+    #[case::letter_before_a_version_with_an_oh("V one point oh point two", "v1.0.2")]
+    #[case::decimal_a_symbol_joins_before_a_unit("five dot six gigabytes", "5.6 gigabytes")]
+    #[case::letter_before_a_decimal_the_model_wrote("V 2.5", "v2.5")]
+    #[case::letter_after_a_mark_and_a_letter("T. P zero", "T. P0")]
+    #[case::small_v_said_as_a_capital("use V one", "use V1")]
+    #[case::letter_in_prose("vitamin B twelve", "vitamin B 12")]
+    #[case::acronym_before_a_digit("H T T P two", "HTTP two")]
+    #[case::digit_before_a_technical_unit("add five gigabytes", "add 5 gigabytes")]
+    #[case::one_before_a_technical_unit("one gigabyte", "1 gigabyte")]
     #[case::o_outside_a_decimal("ten oh my", "10 oh my")]
     #[case::o_before_punctuation("ten oh, my", "10 oh, my")]
     #[case::digit_word_a_symbol_joins_to_a_word("user underscore one", "user_one")]
@@ -686,6 +1011,32 @@ mod tests {
     #[case::month_alone("the end of March")]
     #[case::digit_run_beside_a_word("user underscore one two")]
     #[case::point_without_a_number_before("point five")]
+    #[case::points_before_a_scale("one point two point three million")]
+    #[case::small_letter_before_a_digit("v one")]
+    #[case::letter_of_no_known_name("B one")]
+    #[case::number_past_a_known_name("the P five case")]
+    #[case::letter_spelled_after_the_number("H two O is water")]
+    #[case::mark_between_a_letter_and_a_digit("P. zero")]
+    #[case::letters_spelled_before_a_digit("T P zero")]
+    #[case::letter_before_a_percent_the_model_wrote("the P 4% case")]
+    #[case::letter_before_digits_and_a_unit("the P 4 percent case")]
+    #[case::letter_before_digits_and_a_time("meet at gate P 4 PM")]
+    #[case::letter_before_digits_and_a_unit_sign("rotate part P 3° clockwise")]
+    #[case::letter_before_digits_and_a_cent_sign("pay vendor P 2¢ per unit")]
+    #[case::letter_before_digits_and_a_unit_in_short("give VM P 4 GB of RAM")]
+    #[case::letter_before_digits_and_a_lowercase_meridiem("meet at gate P 4 am tomorrow")]
+    #[case::letter_before_a_digit_word_and_a_lowercase_meridiem("meet at gate P four am tomorrow")]
+    #[case::letter_before_digits_a_number_word_goes_on("pay contractor P 2 million dollars")]
+    #[case::letter_before_a_rating("I rate plan V 8.5/10")]
+    #[case::letter_before_a_temperature("keep chamber P 4 °C warmer")]
+    #[case::letter_before_a_unit_written_with_the_micro_sign("wait on node P 4 µs")]
+    #[case::letter_before_a_rate("wait on node P 4 MB/s")]
+    #[case::letter_before_a_count_of_times("press P four times")]
+    #[case::letter_before_a_number_with_a_zero_first("use Q 04 today")]
+    #[case::letter_two_spaces_before_a_number("use V  one")]
+    #[case::digit_before_seconds("give me two seconds")]
+    #[case::one_bit_in_prose("I don't care one bit")]
+    #[case::plural_unit_after_one("one gigabytes")]
     #[case::plural_after_one("one dollars")]
     #[case::comma_between("one, two")]
     #[case::line_break_between("one\ntwo")]
@@ -694,5 +1045,34 @@ mod tests {
     #[case::empty("")]
     fn leaves_unchanged(#[case] heard: &str) {
         assert_eq!(written(heard), heard);
+    }
+
+    #[rstest]
+    #[case::said_with_point("V1.2", "install V one point two", "install V1.2")]
+    #[case::said_with_dot("V1.2.3", "install V one dot two dot three", "install V1.2.3")]
+    fn a_known_name_types_the_spelling_the_dictionary_lists(
+        #[case] listed: &str,
+        #[case] heard: &str,
+        #[case] typed: &str,
+    ) {
+        let corrected = listing(&[listed]).correct_spoken(heard, Writing::Commands);
+        assert_eq!(
+            corrected.map(|corrected| corrected.text).as_deref(),
+            Some(typed)
+        );
+    }
+
+    #[rstest]
+    #[case::of_no_known_name("go with plan C")]
+    #[case::before_digits_past_the_known_names("go to room Q 23")]
+    fn a_capital_no_more_speech_gives_a_name_types_at_once(#[case] text: &str) {
+        let unheld = DeferredWords::default().hold(
+            text,
+            None,
+            |_| Preceding::Start,
+            &VocabularyMatcher::default(),
+            Writing::Commands,
+        );
+        assert_eq!(unheld.text, text);
     }
 }

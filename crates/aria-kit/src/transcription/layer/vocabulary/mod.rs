@@ -5,9 +5,11 @@ use std::ops::Range;
 
 use crate::cancel::CancelToken;
 
+pub(super) mod built_in;
 mod fuzzy;
 mod personal;
 mod table;
+mod variants;
 pub(super) use fuzzy::is_english;
 pub use personal::PersonalRules;
 use table::{Bucket, Settled};
@@ -281,8 +283,15 @@ impl VocabularyMatcher {
         self.personal().claim(text, place, claimed);
     }
 
-    pub(super) fn defer_waiting_forms(&self, text: &str, claimed: &mut Claimed<'_>) {
-        self.personal().defer_waiting_forms(text, claimed);
+    /// The first `typed_len` bytes of `text` are a word already typed.
+    pub(super) fn defer_waiting_forms(
+        &self,
+        text: &str,
+        typed_len: usize,
+        claimed: &mut Claimed<'_>,
+    ) {
+        self.personal()
+            .defer_waiting_forms(text, typed_len, claimed);
     }
 
     /// Whether `said`, the words a text ends on, stop partway through a
@@ -346,8 +355,8 @@ impl VocabularyMatcher {
         self.personal().lists_as_written(words)
     }
 
-    /// The bytes of `text` that say a whole dictionary phrase with a
-    /// symbol's name among its words. The name is a word there.
+    /// The bytes of `text` that say a whole dictionary phrase whose words
+    /// stay as said.
     pub(super) fn phrases_said(&self, text: &str) -> Vec<Range<usize>> {
         self.personal().phrases_said(text)
     }

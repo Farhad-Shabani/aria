@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! number   := whole ["point" fraction [scale]] | year
+//! dotted   := fraction "point" fraction ("point" fraction)+
 //! year     := lead (under100 | ("o" | "oh") digit)
 //! clock    := hour [under100 | ("o" | "oh") digit]
 //! whole    := "zero" | group (scale [["and"] group])*  scales descending
@@ -97,6 +98,14 @@ enum Token {
 pub(super) fn digits(words: &[&str]) -> Option<String> {
     let tokens = Token::parse_all(words)?;
     read_all(&tokens, Parser::fraction)
+}
+
+/// Reads `words`, in lowercase, as three or more parts joined by "point",
+/// as a version is said: "two point four point zero" is `2.4.0`. A single
+/// "point" says a decimal, so it reads `None`.
+pub(super) fn dotted(words: &[&str]) -> Option<String> {
+    let tokens = Token::parse_all(words)?;
+    read_all(&tokens, Parser::dotted)
 }
 
 /// Reads `words`, in lowercase, as an hour of the clock and its minutes:
@@ -225,6 +234,14 @@ impl Parser<'_> {
             scale: self.scale(),
             spoken: Spoken::Count,
         })
+    }
+
+    fn dotted(&mut self) -> Option<String> {
+        let mut parts = vec![self.fraction()?];
+        while self.take(Token::Point) {
+            parts.push(self.fraction()?);
+        }
+        (parts.len() > 2).then(|| parts.join("."))
     }
 
     /// A year said in halves: "nineteen ninety nine", "twenty oh five".

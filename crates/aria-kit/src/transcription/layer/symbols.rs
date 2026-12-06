@@ -14,7 +14,7 @@ use super::symbol_words::{
     is_one_word_name, is_suffix, is_symbol, joins_always, leading_name, opens_a_join_after,
     opens_a_name,
 };
-use super::vocabulary::{OPENING_MARKS, is_english};
+use super::vocabulary::{OPENING_MARKS, built_in, is_english};
 
 /// Claims each run of words that symbols join: "user underscore id" →
 /// `user_id`.
@@ -29,15 +29,41 @@ pub(super) fn claim<'a>(
     let (mut words, mut names) = merge_names(text, claimed.take_words(), reading.phrases);
     let glues = glues(text, &mut words, &mut names, reading).glues;
     let link = |index: usize| glues.get(index).copied().flatten().and_then(Glue::between);
+    // A known name's number is whole. Joined to numbers after it, the
+    // name comes apart, unless they make a version of it: `v2.5`, but `P
+    // 2/4` and `V 8.5/10`.
+    let name_before_more = |index: usize| {
+        let name = words[index].known_name.as_ref()?;
+        let number = |at: usize| words.get(at).and_then(|word| number_in(text, word));
+        let mut more = String::new();
+        let mut at = index + 1;
+        while let Some((symbol, number)) = link(at).zip(number(at + 1)) {
+            more.push_str(symbol);
+            more.push_str(number);
+            at += 2;
+        }
+        (!more.is_empty()).then(|| match name.typed_before(&more) {
+            Some(named) => NameBefore::Stays(named),
+            None => NameBefore::ComesApart(name.typed_apart()),
+        })
+    };
+    let comes_apart =
+        |index: usize| matches!(name_before_more(index), Some(NameBefore::ComesApart(_)));
     let in_joined_form = |index: usize| {
         let pair = |at: usize| {
-            link(at).is_some() && words[at - 1].joined.is_some() && words[at + 1].joined.is_some()
+            link(at).is_some()
+                && (words[at - 1].joined.is_some() || comes_apart(at - 1))
+                && words[at + 1].joined.is_some()
         };
         (index >= 2 && pair(index - 1)) || (index + 2 < words.len() && pair(index + 1))
     };
-    let word_typed = |index: usize| match &words[index].joined {
-        Some(joined) if in_joined_form(index) => joined.as_ref(),
-        _ => words[index].typed(text),
+    let word_typed = |index: usize| match (name_before_more(index), &words[index].joined) {
+        (Some(NameBefore::Stays(typed) | NameBefore::ComesApart(typed)), _) => Cow::Owned(typed),
+        // A name's joined form is its number alone, so a name never types it.
+        (None, Some(joined)) if words[index].known_name.is_none() && in_joined_form(index) => {
+            Cow::Borrowed(joined.as_ref())
+        }
+        _ => Cow::Borrowed(words[index].typed(text)),
     };
     let mut apart = Vec::new();
     let mut index = 0;
@@ -66,11 +92,11 @@ pub(super) fn claim<'a>(
             continue;
         }
         let mut typed_run = opening.unwrap_or_default().to_owned();
-        typed_run.push_str(word_typed(first));
+        typed_run.push_str(&word_typed(first));
         let mut name_ends = Vec::new();
         for at in (first + 1..last).step_by(2) {
             typed_run.push_str(link(at).unwrap_or_default());
-            typed_run.push_str(word_typed(at + 1));
+            typed_run.push_str(&word_typed(at + 1));
             name_ends.push(typed_run.len());
         }
         if closing {
@@ -227,6 +253,43 @@ pub(super) fn defer(text: &str, reading: JoinContext<'_>, claimed: &mut Claimed<
     ) {
         claimed.defer_at(at);
     }
+    let cut = claimed.deferred_from();
+    if let Some(at) = unsettled_name_before(text, &words, &names_a_symbol, cut) {
+        claimed.defer_at(at);
+    }
+}
+
+/// Where a known name before `cut` starts, while more speech may still
+/// change the numbers joined on to its number. Those decide whether it
+/// comes apart: "P" in "P two forward slash" before "four", which types
+/// `P 2/4`. A word that is no number, typed after the symbol, settles it.
+fn unsettled_name_before(
+    text: &str,
+    words: &[Word<'_>],
+    names_a_symbol: &[bool],
+    cut: usize,
+) -> Option<usize> {
+    let names = |index: usize| names_a_symbol.get(index).is_some_and(|names| *names);
+    let is_number = |word: &Word<'_>| number_in(text, word).is_some();
+    let types_now = |index: usize| words.get(index).is_some_and(|word| word.span.end <= cut);
+    let ends_bare = text.ends_with(char::is_alphanumeric);
+    let unsettled = |index: usize| {
+        let mut after = index + 1;
+        while names(after) && words.get(after + 1).is_some_and(is_number) {
+            after += 2;
+        }
+        if names(after) {
+            return !types_now(after + 1);
+        }
+        let joined_on = after > index + 1;
+        joined_on && (!types_now(after - 1) || (after == words.len() && ends_bare))
+    };
+    words
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| word.known_name.is_some() && word.span.start < cut)
+        .find(|(index, _)| unsettled(*index))
+        .map(|(_, word)| word.span.start)
 }
 
 /// Whether `text` opens on "dot", which joins digits typed before it as it
@@ -249,6 +312,40 @@ pub(super) fn has_joined_prefix(
         .position(|word| word.span.start == start)
         .and_then(|at| at.checked_sub(1));
     link.is_some_and(|link| glues[link].is_some_and(Glue::joins_right))
+}
+
+/// The spans of the number words that the symbols in `heard` join as
+/// digits: "three" and "five" in "three dot five", and "five" in "v2 dot
+/// five".
+pub(super) fn numbers_joined(
+    text: &str,
+    reading: JoinContext<'_>,
+    heard: &[Word<'_>],
+) -> Vec<Range<usize>> {
+    let (mut words, mut names) = merge_names(text, heard.to_vec(), reading.phrases);
+    let glues = glues(text, &mut words, &mut names, reading).glues;
+    // A dot after digits typed earlier claims the number word as digits.
+    let typed_as_digits = |word: &Word<'_>| {
+        let as_heard = heard
+            .binary_search_by_key(&word.span.start, |heard| heard.span.start)
+            .map(|at| &heard[at]);
+        as_heard.is_ok_and(|heard| {
+            heard.span == word.span && heard.joined.is_some() && heard.joined == word.claim
+        })
+    };
+    let mut joined = Vec::new();
+    for at in 1..words.len().saturating_sub(1) {
+        if glues[at].and_then(Glue::between).is_none() {
+            continue;
+        }
+        let (left, right) = (&words[at - 1], &words[at + 1]);
+        if left.joined.is_some() && right.joined.is_some() {
+            joined.extend([left.span.clone(), right.span.clone()]);
+        } else if typed_as_digits(right) {
+            joined.push(right.span.clone());
+        }
+    }
+    joined
 }
 
 /// Whether `text` ends on the name of a slash or backslash with no mark
@@ -1050,6 +1147,11 @@ fn cut_for_edge_symbol(
         if glues[index].is_some_and(Glue::joins_right) {
             return Some(words[index].span.start);
         }
+        // Held words that may still type a built-in word may join as one:
+        // "four" in "movie dot four" goes on as `4K`, a part of the name.
+        if right.claim.is_none() && built_in::may_open_with_a_word(&text[right.span.start..]) {
+            return Some(words[index].span.start);
+        }
         // A held "one one" can't join as words, but one more digit types
         // it as `112`, which joins. So the symbol may still wait with it.
         if joinable_after_a_symbol(right.typed(text))
@@ -1146,6 +1248,25 @@ fn line_break(text: &str, words: &[Word<'_>], index: usize) -> bool {
 /// "one four" types `14`.
 fn in_join<'s>(text: &'s str, word: &'s Word<'_>) -> &'s str {
     word.joined.as_deref().unwrap_or_else(|| word.typed(text))
+}
+
+/// The number `word` gives a join on to a known name's number: its joined
+/// form, or the digits it was typed in. A mark that closes the text after
+/// it is no part of it: `5)`.
+fn number_in<'s>(text: &'s str, word: &'s Word<'_>) -> Option<&'s str> {
+    let number = word.joined.as_deref().unwrap_or_else(|| word.typed(text));
+    let number = split_marks(number).0;
+    let digits = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+    (word.joined.is_some() || digits).then_some(number)
+}
+
+/// What a known name types before the numbers a spoken symbol joins on to
+/// its number.
+enum NameBefore {
+    /// They make a version of it: `v2` before `.5`.
+    Stays(String),
+    /// They make none: `P 2` before `/4`.
+    ComesApart(String),
 }
 
 /// Whether `word` can sit before a symbol in a join, punctuation before it
