@@ -315,13 +315,15 @@ impl DictationRuntime {
     ) -> DictationEventEmitter {
         DictationEventEmitter::subscribed_by(CALL_EVENT_THREAD, move |event: DictationEvent| {
             // Some callers reject unknown progress stages, or end on the
-            // terminal one. Voice feedback, queued segments and a dropped
-            // Return reach the overlay subscription instead.
+            // terminal one. Voice feedback, queued segments, vocabulary
+            // readiness and a dropped Return reach the overlay subscription
+            // instead.
             if let DictationEvent::Stage(stage) = event
                 && !matches!(
                     stage,
                     DictationStage::SpeakerChanged(_)
                         | DictationStage::Capturing { .. }
+                        | DictationStage::Vocabulary { .. }
                         | DictationStage::SegmentQueued
                         | DictationStage::ReturnDropped
                 )
@@ -843,11 +845,17 @@ mod event_tests {
             id: aria_voice::dictation::RecordingId(1),
             microphone: aria_voice::dictation::CapturedMicrophone::Prerecorded,
         };
+        let vocabulary = DictationStage::Vocabulary {
+            id: aria_voice::dictation::RecordingId(1),
+            readiness: aria_voice::dictation::VocabularyReadiness::Ready,
+        };
         operation.emit(capturing.clone());
+        operation.emit(vocabulary.clone());
         operation.emit(voice.clone());
         operation.emit(DictationStage::SegmentQueued);
         operation.emit(DictationStage::Transcribing);
         assert_eq!(received.recv().unwrap(), DictationEvent::Stage(capturing));
+        assert_eq!(received.recv().unwrap(), DictationEvent::Stage(vocabulary));
         assert_eq!(received.recv().unwrap(), DictationEvent::Stage(voice));
         assert_eq!(
             received.recv().unwrap(),

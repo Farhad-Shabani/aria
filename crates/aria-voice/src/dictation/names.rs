@@ -4,6 +4,8 @@ use std::sync::Arc;
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 use aria_platform::delivery::Destination;
 
+use super::event::VocabularyReadiness;
+
 /// One press's names, which corrections read as the press goes. Nothing
 /// here blocks: a press never waits for its project.
 pub trait PressNames {
@@ -20,6 +22,10 @@ pub trait PressNames {
 
     /// The press's project root, once known.
     fn project(&self) -> Option<PathBuf>;
+
+    /// Where the project's names stand, once the project is known. Unlike
+    /// `names`, a read queues no scan.
+    fn readiness(&self) -> Option<VocabularyReadiness>;
 }
 
 /// Names known before the press starts, with no project.
@@ -33,6 +39,10 @@ impl PressNames for FixedNames {
     }
 
     fn project(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn readiness(&self) -> Option<VocabularyReadiness> {
         None
     }
 }

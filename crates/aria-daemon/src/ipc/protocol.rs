@@ -33,7 +33,7 @@ use aria_voice::dictation::{
     CaptionSnapshot, CapturedMicrophone, Delivered, DeliveryOutcome, DictationEvent,
     DictationOutcome, DictationRequest, DictationResult, DictationRoute, DictationStage,
     EscapeRule, GhostSnapshot, HeardSpeaker, MicLevel, RecordingDevice, RecordingId,
-    RecordingOrigin, StopMode, TranscriptRoute,
+    RecordingOrigin, StopMode, TranscriptRoute, VocabularyReadiness,
 };
 use aria_voice::enrollment::{
     EnrolledSpeaker, EnrollmentRequest, EnrollmentResult, EnrollmentStage,
@@ -2840,6 +2840,29 @@ impl From<DeliveryMode> for wire::DeliveryMode {
     }
 }
 
+impl From<VocabularyReadiness> for wire::VocabularyReadiness {
+    fn from(readiness: VocabularyReadiness) -> Self {
+        match readiness {
+            VocabularyReadiness::Loading => Self::Loading,
+            VocabularyReadiness::Ready => Self::Ready,
+            VocabularyReadiness::Empty => Self::Empty,
+        }
+    }
+}
+
+impl WireEnum for wire::VocabularyReadiness {
+    type Domain = VocabularyReadiness;
+
+    fn into_domain(self) -> Option<Self::Domain> {
+        match self {
+            Self::Unspecified => None,
+            Self::Loading => Some(VocabularyReadiness::Loading),
+            Self::Ready => Some(VocabularyReadiness::Ready),
+            Self::Empty => Some(VocabularyReadiness::Empty),
+        }
+    }
+}
+
 impl From<StreamingUnavailable> for wire::StreamingUnavailable {
     fn from(reason: StreamingUnavailable) -> Self {
         match reason {
@@ -3733,6 +3756,7 @@ impl From<DictationStage> for wire::DictationEvent {
         let mut delivery_mode = wire::DeliveryMode::Unspecified;
         let mut transcript_route = wire::TranscriptRoute::Unspecified;
         let mut microphone = None;
+        let mut vocabulary_readiness = wire::VocabularyReadiness::Unspecified;
         let (code, error) = match stage {
             DictationStage::Recording {
                 id,
@@ -3769,6 +3793,11 @@ impl From<DictationStage> for wire::DictationEvent {
                     }
                 };
                 (wire::DictationStage::Capturing, 0)
+            }
+            DictationStage::Vocabulary { id, readiness } => {
+                recording = id.0;
+                vocabulary_readiness = wire::VocabularyReadiness::from(readiness);
+                (wire::DictationStage::Vocabulary, 0)
             }
             DictationStage::Transcribing => (wire::DictationStage::Transcribing, 0),
             DictationStage::Delivering => (wire::DictationStage::Delivering, 0),
@@ -3819,6 +3848,7 @@ impl From<DictationStage> for wire::DictationEvent {
             delivery_mode: delivery_mode as i32,
             route: transcript_route as i32,
             microphone,
+            readiness: vocabulary_readiness as i32,
         }
     }
 }
@@ -3852,6 +3882,10 @@ impl TryFrom<&wire::DictationEvent> for DictationStage {
                     },
                 })
             }
+            Ok(wire::DictationStage::Vocabulary) => Ok(Self::Vocabulary {
+                id: RecordingId(event.recording_id),
+                readiness: decode_enum::<wire::VocabularyReadiness>(event.readiness, "readiness")?,
+            }),
             Ok(wire::DictationStage::Transcribing) => Ok(Self::Transcribing),
             Ok(wire::DictationStage::Delivering) => Ok(Self::Delivering),
             Ok(wire::DictationStage::SegmentTranscribed) => Ok(Self::SegmentTranscribed {
@@ -4731,6 +4765,18 @@ mod tests {
             DictationStage::Capturing {
                 id: RecordingId(7),
                 microphone: CapturedMicrophone::Remote(RecordingDevice::Watch),
+            },
+            DictationStage::Vocabulary {
+                id: RecordingId(7),
+                readiness: VocabularyReadiness::Loading,
+            },
+            DictationStage::Vocabulary {
+                id: RecordingId(7),
+                readiness: VocabularyReadiness::Ready,
+            },
+            DictationStage::Vocabulary {
+                id: RecordingId(7),
+                readiness: VocabularyReadiness::Empty,
             },
             DictationStage::Transcribing,
             DictationStage::Delivering,

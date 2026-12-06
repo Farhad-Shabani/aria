@@ -45,6 +45,7 @@ impl StatusFile {
             // talking. A dropped Return comes after the terminal stage
             // published idle.
             DictationStage::Capturing { .. }
+            | DictationStage::Vocabulary { .. }
             | DictationStage::SegmentTranscribed { .. }
             | DictationStage::SegmentDelivered
             | DictationStage::SegmentQueued
