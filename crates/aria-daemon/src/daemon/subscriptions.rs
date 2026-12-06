@@ -148,6 +148,7 @@ mod tests {
     use tokio_stream::StreamExt;
 
     use aria_voice::dictation::{DictationStage, RecordingId};
+    use aria_voice::system_transcription::StopReason;
 
     use super::*;
 
@@ -247,7 +248,11 @@ mod tests {
         subscriptions.broadcast_system_transcription(lines.clone());
 
         let mut stream = subscriptions.subscribe().expect("admitted");
-        subscriptions.broadcast_system_transcription(SystemTranscriptionStage::Stopped);
+        let stopped = SystemTranscriptionStage::Stopped {
+            reason: StopReason::Asked,
+            transcript: None,
+        };
+        subscriptions.broadcast_system_transcription(stopped.clone());
 
         let mut next = async || {
             stream
@@ -259,7 +264,7 @@ mod tests {
         assert_eq!(next().await, wire::Event::from(lines));
         assert_eq!(
             next().await,
-            wire::Event::from(SystemTranscriptionStage::Stopped),
+            wire::Event::from(stopped),
             "then every stage after them"
         );
         let mut late = subscriptions.subscribe().expect("admitted");

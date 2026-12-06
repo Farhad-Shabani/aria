@@ -19,12 +19,12 @@ pub mod unsaved;
 pub use catch_up::CatchUp;
 pub use event::{EVENT_THREAD, SystemTranscriptionEventEmitter};
 pub use event::{
-    LinePlacement, ParagraphJoin, SegmentSpeaker, SpeakerModel, SystemAudioLevel,
+    LinePlacement, ParagraphJoin, SegmentSpeaker, SpeakerModel, StopReason, SystemAudioLevel,
     SystemTranscriptionEvent, SystemTranscriptionStage, TranscriptLine,
 };
 pub use folders::{FolderError, Kept, OutputError, SaveHistory, StartError, TranscriptFolders};
 pub use paragraphs::GAP_BREAK;
-pub use session::run_session;
+pub use session::{AUTO_STOP, run_session};
 pub use sink::{TranscriptFile, stamp};
 pub use tap::SystemAudioCapture;
 
@@ -65,8 +65,17 @@ pub struct SystemTranscriptionSnapshot {
     /// For the running session, or one that ended on its own, so a client
     /// that missed Started still sees it. `Installed` otherwise.
     pub speaker_model: SpeakerModel,
-    /// How the last session ended, when it failed after Start answered.
-    pub error: Option<String>,
+    /// How the last session ended, when it ended on its own after Start
+    /// answered. `None` while one runs, after Stop, and before any session.
+    pub ended: Option<Ended>,
+}
+
+/// How a session ended on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    Stopped(StopReason),
+    /// Its failure, as a message to show.
+    Failed(String),
 }
 
 #[derive(Debug, thiserror::Error)]

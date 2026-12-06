@@ -40,6 +40,10 @@ choose **Transcribe System Audio**. Choose **Live Transcript** to see the text.
 While a transcription runs, the Aria menu shows **Transcribing your Mac's
 audio**. Click the stop button beside it to end it.
 
+A transcription that hears no speech for 15 minutes stops itself, so a
+forgotten one doesn't run all day. Silence before the first word counts.
+**Live Transcript** and `aria transcribe status` then say it stopped itself.
+
 ## Transcript files
 
 With history on, Aria saves each transcript in `~/.aria/transcripts`, a folder

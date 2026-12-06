@@ -257,9 +257,9 @@ impl UnsavedSession {
         &self.path
     }
 
-    /// Removes the session's file when it heard nothing.
-    pub fn finish(self) -> Result<(), UnsavedError> {
-        remove_if_blank(&self.path)
+    /// The session's file, unless it heard nothing and the file is removed.
+    pub fn finish(self) -> Result<Option<PathBuf>, UnsavedError> {
+        Ok(remove_if_blank(&self.path)?.then_some(self.path))
     }
 }
 
@@ -324,18 +324,19 @@ impl From<ReadError> for UnsavedError {
 }
 
 /// Removes the file at `path` when it holds only whitespace.
-fn remove_if_blank(path: &Path) -> Result<(), UnsavedError> {
+/// Whether a file stays at `path`.
+fn remove_if_blank(path: &Path) -> Result<bool, UnsavedError> {
     let mut file = match transcript_file::open(path) {
         Ok(file) => file,
-        Err(OpenError::Missing) => return Ok(()),
+        Err(OpenError::Missing) => return Ok(false),
         Err(error) => return Err(error.into()),
     };
     if !transcript_file::is_blank(&mut file).map_err(UnsavedError::Io)? {
-        return Ok(());
+        return Ok(true);
     }
     drop(file);
     transcript_file::unlink(path).map_err(UnsavedError::Io)?;
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]

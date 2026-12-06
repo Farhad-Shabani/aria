@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aria_daemon::{
-    DaemonSession, ParagraphJoin, SpeakerModel, SystemTranscriptionFollow,
-    SystemTranscriptionStage, TranscriptSaving,
+    AUTO_STOP, DaemonSession, Ended, ParagraphJoin, SpeakerModel, StopReason,
+    SystemTranscriptionFollow, SystemTranscriptionStage, TranscriptSaving,
 };
 use clap::Subcommand;
 
@@ -55,12 +55,18 @@ pub(super) fn run(command: TranscribeCommand) -> anyhow::Result<()> {
         TranscribeCommand::Stop => stop(&session),
         TranscribeCommand::Status => {
             let status = session.system_transcription_status()?;
-            match status.error {
+            match status.ended {
                 _ if status.running => {
                     println!("transcribing -> {}", status.transcript.display());
                 }
-                None => println!("not transcribing"),
-                Some(failure) => {
+                Some(Ended::Stopped(StopReason::AutoStop)) => {
+                    println!(
+                        "not transcribing; the last transcription {}",
+                        auto_stopped()
+                    );
+                }
+                Some(Ended::Stopped(StopReason::Asked)) | None => println!("not transcribing"),
+                Some(Ended::Failed(failure)) => {
                     println!("not transcribing; the last transcription failed: {failure}");
                     std::process::exit(1);
                 }
@@ -106,6 +112,13 @@ fn warn_unlabeled(speaker_model: SpeakerModel) {
     }
 }
 
+fn auto_stopped() -> String {
+    format!(
+        "stopped itself after {} minutes without speech",
+        AUTO_STOP.as_secs() / 60
+    )
+}
+
 /// From a daemon that marks no paragraphs, a wait this long between
 /// segments opens a new line.
 const UNMARKED_PARAGRAPH_GAP: Duration = Duration::from_secs(3);
@@ -114,12 +127,12 @@ const UNMARKED_PARAGRAPH_GAP: Duration = Duration::from_secs(3);
 /// Ctrl-C or stop. Labels are the speaker tracker's as each segment
 /// arrives. The transcript file may settle on others.
 fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
-    let transcript_path = follow.transcript.display().to_string();
+    let writing = follow.transcript.clone();
 
     // The open paragraph's label; `None` while none is open.
     let mut open_label: Option<Option<Arc<str>>> = None;
     let mut last_segment = Instant::now();
-    let mut failure = None;
+    let mut ending = None;
     for stage in follow {
         match stage? {
             // The terminal only appends, so lines that set later stay as
@@ -181,9 +194,12 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
                 stdout.flush()?;
                 open_label = None;
             }
-            SystemTranscriptionStage::Stopped => break,
-            SystemTranscriptionStage::Failed(code) => {
-                failure = Some(code);
+            SystemTranscriptionStage::Stopped { reason, transcript } => {
+                ending = Some((Ok(reason), transcript));
+                break;
+            }
+            SystemTranscriptionStage::Failed { code, transcript } => {
+                ending = Some((Err(code), transcript));
                 break;
             }
         }
@@ -191,19 +207,37 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
     if open_label.is_some() {
         println!();
     }
-    match failure {
-        Some(code) => println!("-- failed: {}; transcript: {transcript_path}", code.label()),
-        None => println!("-- stopped; transcript: {transcript_path}"),
+    // The daemon closed the stream before the session ended.
+    let Some((outcome, transcript)) = ending else {
+        println!("-- stopped; transcript: {}", writing.display());
+        return Ok(());
+    };
+    let kept = kept(transcript.as_deref());
+    match outcome {
+        Err(code) => println!("-- failed: {}; {kept}", code.label()),
+        Ok(StopReason::AutoStop) => println!("-- {}; {kept}", auto_stopped()),
+        Ok(StopReason::Asked) => println!("-- stopped; {kept}"),
     }
     Ok(())
 }
 
+fn kept(transcript: Option<&std::path::Path>) -> String {
+    match transcript {
+        Some(path) => format!("transcript: {}", path.display()),
+        None => NOTHING_KEPT.to_owned(),
+    }
+}
+
+const NOTHING_KEPT: &str = "nothing was heard, so no transcript was kept";
+
 fn stop(session: &DaemonSession) -> anyhow::Result<()> {
     let stopped = session.system_transcription_stop()?;
-    if stopped.was_running {
-        println!("stopped -> {}", stopped.transcript.display());
-    } else {
+    if !stopped.was_running {
         println!("nothing was transcribing");
+    } else if stopped.transcript.as_os_str().is_empty() {
+        println!("stopped; {NOTHING_KEPT}");
+    } else {
+        println!("stopped -> {}", stopped.transcript.display());
     }
     Ok(())
 }

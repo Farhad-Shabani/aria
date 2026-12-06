@@ -26,8 +26,8 @@ impl CatchUp {
     pub fn apply(&mut self, stage: &SystemTranscriptionStage) {
         match stage {
             SystemTranscriptionStage::Started { .. }
-            | SystemTranscriptionStage::Stopped
-            | SystemTranscriptionStage::Failed(_) => *self = Self::default(),
+            | SystemTranscriptionStage::Stopped { .. }
+            | SystemTranscriptionStage::Failed { .. } => *self = Self::default(),
             SystemTranscriptionStage::SegmentTranscribed {
                 text,
                 speaker,
@@ -106,6 +106,7 @@ fn line_count(lines: &VecDeque<TranscriptLine>) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system_transcription::StopReason;
 
     fn segment(
         text: &str,
@@ -238,7 +239,10 @@ mod tests {
             ParagraphJoin::Starts,
         ));
 
-        catch_up.apply(&SystemTranscriptionStage::Stopped);
+        catch_up.apply(&SystemTranscriptionStage::Stopped {
+            reason: StopReason::Asked,
+            transcript: None,
+        });
 
         assert!(catch_up.revision().is_none());
     }

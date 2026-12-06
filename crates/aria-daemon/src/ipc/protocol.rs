@@ -1,6 +1,7 @@
 //! Translation between generated wire messages and domain types.
 
 use super::wire;
+use super::wire::get_system_transcription_status_response::Ending as StatusEnding;
 use crate::daemon::relay::{Invite, PairedPhone, RelayStage};
 use crate::daemon::{
     CurrentMicrophone, ExecutableState, PhoneCommand, PhoneRecordingId, PhoneRequest,
@@ -43,9 +44,9 @@ use aria_voice::speech::{SpeechOutcome, SpeechRequest, SpeechStage};
 use aria_voice::stt::LanguageCodeError;
 use aria_voice::system_transcription::unsaved::{UnsavedText, UnsavedTranscriptList};
 use aria_voice::system_transcription::{
-    LinePlacement, ParagraphJoin, SegmentSpeaker, SpeakerModel, SystemAudioLevel,
-    SystemTranscriptionSnapshot, SystemTranscriptionStage, SystemTranscriptionStarted,
-    SystemTranscriptionStopped, TranscriptLine, TranscriptSaving,
+    Ended, LinePlacement, ParagraphJoin, SegmentSpeaker, SpeakerModel, StopReason,
+    SystemAudioLevel, SystemTranscriptionSnapshot, SystemTranscriptionStage,
+    SystemTranscriptionStarted, SystemTranscriptionStopped, TranscriptLine, TranscriptSaving,
 };
 use prost::Message;
 use std::collections::BTreeMap;
@@ -1530,8 +1531,13 @@ impl From<SystemTranscriptionSnapshot> for wire::GetSystemTranscriptionStatusRes
         Self {
             running: snapshot.running,
             transcript_path: snapshot.transcript.display().to_string(),
-            error_message: snapshot.error.unwrap_or_default(),
             speaker_model_missing: speaker_model_missing(snapshot.speaker_model),
+            ending: snapshot.ended.map(|ended| match ended {
+                Ended::Stopped(reason) => {
+                    StatusEnding::StopReason(stop_reason_to_wire(reason) as i32)
+                }
+                Ended::Failed(message) => StatusEnding::ErrorMessage(message),
+            }),
         }
     }
 }
@@ -1542,8 +1548,38 @@ impl From<wire::GetSystemTranscriptionStatusResponse> for SystemTranscriptionSna
             running: response.running,
             transcript: response.transcript_path.into(),
             speaker_model: speaker_model(response.speaker_model_missing),
-            error: Some(response.error_message).filter(|message| !message.is_empty()),
+            ended: response.ending.and_then(|ending| match ending {
+                StatusEnding::StopReason(reason) => {
+                    stop_reason_from_wire(reason).map(Ended::Stopped)
+                }
+                StatusEnding::ErrorMessage(message) => Some(Ended::Failed(message)),
+            }),
         }
+    }
+}
+
+fn stop_reason_to_wire(reason: StopReason) -> wire::SystemTranscriptionStopReason {
+    match reason {
+        StopReason::Asked => wire::SystemTranscriptionStopReason::Asked,
+        StopReason::AutoStop => wire::SystemTranscriptionStopReason::AutoStop,
+    }
+}
+
+fn kept_to_wire(transcript: Option<Arc<std::path::Path>>) -> String {
+    transcript.map_or_else(String::new, |path| path.display().to_string())
+}
+
+/// An empty path means the session kept no file.
+fn kept_from_wire(path: &str) -> Option<Arc<std::path::Path>> {
+    (!path.is_empty()).then(|| Arc::from(std::path::Path::new(path)))
+}
+
+/// `None` for an unspecified or unknown reason.
+fn stop_reason_from_wire(value: i32) -> Option<StopReason> {
+    match wire::SystemTranscriptionStopReason::try_from(value) {
+        Ok(wire::SystemTranscriptionStopReason::Asked) => Some(StopReason::Asked),
+        Ok(wire::SystemTranscriptionStopReason::AutoStop) => Some(StopReason::AutoStop),
+        Ok(wire::SystemTranscriptionStopReason::Unspecified) | Err(_) => None,
     }
 }
 
@@ -1679,13 +1715,16 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 merged_from_label: from.to_string(),
                 ..Self::default()
             },
-            SystemTranscriptionStage::Stopped => Self {
+            SystemTranscriptionStage::Stopped { reason, transcript } => Self {
                 stage: wire::SystemTranscriptionStage::Stopped as i32,
+                stop_reason: stop_reason_to_wire(reason) as i32,
+                transcript_path: kept_to_wire(transcript),
                 ..Self::default()
             },
-            SystemTranscriptionStage::Failed(code) => Self {
+            SystemTranscriptionStage::Failed { code, transcript } => Self {
                 stage: wire::SystemTranscriptionStage::Failed as i32,
                 error_code: error_code_to_wire(code),
+                transcript_path: kept_to_wire(transcript),
                 ..Self::default()
             },
         }
@@ -1765,10 +1804,15 @@ impl TryFrom<&wire::SystemTranscriptionEvent> for SystemTranscriptionStage {
                 from: Arc::from(event.merged_from_label.as_str()),
                 into: Arc::from(event.speaker_label.as_str()),
             }),
-            Ok(wire::SystemTranscriptionStage::Stopped) => Ok(Self::Stopped),
-            Ok(wire::SystemTranscriptionStage::Failed) => {
-                error_code_from_wire(event.error_code).map(Self::Failed)
-            }
+            Ok(wire::SystemTranscriptionStage::Stopped) => Ok(Self::Stopped {
+                reason: stop_reason_from_wire(event.stop_reason).unwrap_or(StopReason::Asked),
+                transcript: kept_from_wire(&event.transcript_path),
+            }),
+            Ok(wire::SystemTranscriptionStage::Failed) => error_code_from_wire(event.error_code)
+                .map(|code| Self::Failed {
+                    code,
+                    transcript: kept_from_wire(&event.transcript_path),
+                }),
             Ok(wire::SystemTranscriptionStage::Unspecified) | Err(..) => {
                 Err(ProtocolError::InvalidEnum {
                     field: "stage",
@@ -4443,7 +4487,7 @@ mod tests {
                 running: true,
                 transcript: "/tmp/transcript.txt".into(),
                 speaker_model: SpeakerModel::Missing,
-                error: None,
+                ended: None,
             }),
         );
 
@@ -4452,29 +4496,26 @@ mod tests {
     }
 
     #[test]
-    fn a_system_transcription_failure_crosses_as_its_message_and_no_failure_as_none() {
-        let failed = SystemTranscriptionSnapshot::from(
-            wire::GetSystemTranscriptionStatusResponse::from(SystemTranscriptionSnapshot {
-                running: false,
-                transcript: "/tmp/transcript.txt".into(),
-                speaker_model: SpeakerModel::Installed,
-                error: Some("screen recording is not allowed".to_owned()),
-            }),
-        );
-        let running =
-            wire::GetSystemTranscriptionStatusResponse::from(SystemTranscriptionSnapshot {
-                running: true,
-                transcript: "/tmp/transcript.txt".into(),
-                speaker_model: SpeakerModel::Installed,
-                error: None,
-            });
+    fn how_a_system_transcription_ended_crosses_the_status_reply() {
+        let ended = |ended| {
+            SystemTranscriptionSnapshot::from(wire::GetSystemTranscriptionStatusResponse::from(
+                SystemTranscriptionSnapshot {
+                    running: false,
+                    transcript: "/tmp/transcript.txt".into(),
+                    speaker_model: SpeakerModel::Installed,
+                    ended,
+                },
+            ))
+            .ended
+        };
+        let failed = Ended::Failed("screen recording is not allowed".to_owned());
 
+        assert_eq!(ended(Some(failed.clone())), Some(failed));
         assert_eq!(
-            failed.error.as_deref(),
-            Some("screen recording is not allowed")
+            ended(Some(Ended::Stopped(StopReason::AutoStop))),
+            Some(Ended::Stopped(StopReason::AutoStop))
         );
-        assert_eq!(running.error_message, "");
-        assert_eq!(SystemTranscriptionSnapshot::from(running).error, None);
+        assert_eq!(ended(None), None);
     }
 
     #[test]
@@ -5633,8 +5674,18 @@ mod tests {
                 transcript: Arc::from(std::path::Path::new("/tmp/transcript.txt")),
                 speaker_model: SpeakerModel::Missing,
             },
-            SystemTranscriptionStage::Stopped,
-            SystemTranscriptionStage::Failed(RpcErrorCode::SystemTranscriptionPermissionDenied),
+            SystemTranscriptionStage::Stopped {
+                reason: StopReason::Asked,
+                transcript: Some(Arc::from(std::path::Path::new("/tmp/transcript.txt"))),
+            },
+            SystemTranscriptionStage::Stopped {
+                reason: StopReason::AutoStop,
+                transcript: None,
+            },
+            SystemTranscriptionStage::Failed {
+                code: RpcErrorCode::SystemTranscriptionPermissionDenied,
+                transcript: None,
+            },
         ];
 
         for stage in stages {

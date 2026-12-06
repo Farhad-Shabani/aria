@@ -642,7 +642,7 @@ mod tests {
     async fn a_full_queue_drops_levels_but_not_the_session() {
         use crate::daemon::subscriptions::EVENT_BUFFER;
         use crate::ipc::wire;
-        use aria_voice::system_transcription::SystemAudioLevel;
+        use aria_voice::system_transcription::{StopReason, SystemAudioLevel};
         use std::time::Duration;
         use tokio_stream::StreamExt;
 
@@ -659,7 +659,10 @@ mod tests {
                 Some(wire::event::Payload::SystemAudioLevel(_))
             ));
         }
-        events.emit(SystemTranscriptionStage::Stopped);
+        events.emit(SystemTranscriptionStage::Stopped {
+            reason: StopReason::Asked,
+            transcript: None,
+        });
         let next = tokio::time::timeout(Duration::from_secs(5), stream.next())
             .await
             .expect("the stage arrives")

@@ -197,13 +197,24 @@ impl HistoryStore {
 
     /// Like `save`, a failure is logged and kept as a warning, never returned
     /// to the session.
-    pub(super) fn finish_transcript(&self, id: u64, duration_ms: u64, failure: Option<RpcFailure>) {
+    /// Whether the transcript's file stays. One that heard nothing goes
+    /// with its entry. A failed save leaves the file be.
+    pub(super) fn finish_transcript(
+        &self,
+        id: u64,
+        duration_ms: u64,
+        failure: Option<RpcFailure>,
+    ) -> bool {
         let finished = self
             .storage()
             .and_then(|store| store.finish_transcript(id, duration_ms, failure));
-        if let Err(error) = finished {
-            tracing::warn!(error = %error_chain(&error), "system transcription history could not be saved");
-            self.warn(error.to_string());
+        match finished {
+            Ok(entry) => entry.is_some(),
+            Err(error) => {
+                tracing::warn!(error = %error_chain(&error), "system transcription history could not be saved");
+                self.warn(error.to_string());
+                true
+            }
         }
     }
 

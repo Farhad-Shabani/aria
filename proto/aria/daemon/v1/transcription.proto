@@ -115,7 +115,10 @@ message ExportUnsavedTranscriptResponse {
 message StopSystemTranscriptionRequest {}
 
 message StopSystemTranscriptionResponse {
+  // False when no session ran, or the session had already ended itself.
   bool was_running = 1;
+  // The file the session kept. Empty when it heard nothing, so its file is
+  // gone.
   string transcript_path = 2;
 }
 
@@ -123,13 +126,19 @@ message GetSystemTranscriptionStatusRequest {}
 
 message GetSystemTranscriptionStatusResponse {
   bool running = 1;
+  // The running session's file, or the file the last one kept. Empty when it
+  // heard nothing, so its file is gone.
   string transcript_path = 2;
-  // How the last system transcription ended, when it failed after Start returned — a
-  // denied recording permission surfaces here. Empty otherwise.
-  string error_message = 3;
   // The running session, or one that ended on its own, started without the
   // speaker model, so its transcript labels no speakers. False otherwise.
   bool speaker_model_missing = 4;
+  // How the last session ended, when it ended on its own after Start
+  // returned. Unset while one runs, after Stop, and before any session.
+  oneof ending {
+    // It failed. A denied recording permission surfaces here.
+    string error_message = 3;
+    SystemTranscriptionStopReason stop_reason = 5;
+  }
 }
 
 message SystemTranscriptionEvent {
@@ -150,7 +159,8 @@ message SystemTranscriptionEvent {
   // For SPEAKER_MERGED: later lines show the voice of `merged_from_label`
   // as `speaker_label`. Lines already shown keep the label they have.
   string merged_from_label = 6;
-  // The file the session writes; only for STARTED.
+  // For STARTED, the file the session writes. For STOPPED and FAILED, the
+  // file it kept: empty when it heard nothing, so its file is gone.
   string transcript_path = 7;
   // Only for STARTED: the speaker model isn't installed, so the transcript
   // labels no speakers.
@@ -174,6 +184,19 @@ message SystemTranscriptionEvent {
   uint32 revised_from = 12;
   // Only for LINES_REVISED.
   repeated TranscriptLine revised_lines = 13;
+  // Only for STOPPED. Unspecified from a daemon that does not say, which a
+  // client reads as ASKED.
+  SystemTranscriptionStopReason stop_reason = 15;
+}
+
+// Why a system transcription that did not fail ended.
+enum SystemTranscriptionStopReason {
+  SYSTEM_TRANSCRIPTION_STOP_REASON_UNSPECIFIED = 0;
+  // Stop ended it, or the daemon shutting down.
+  SYSTEM_TRANSCRIPTION_STOP_REASON_ASKED = 1;
+  // The session heard no speech for 15 minutes and ended itself. Silence
+  // before the first word counts.
+  SYSTEM_TRANSCRIPTION_STOP_REASON_AUTO_STOP = 2;
 }
 
 // One line of a live transcript: one paragraph.

@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -20,10 +20,10 @@ use aria_voice::system_transcription::unsaved::{
     UnsavedFolder, UnsavedText, UnsavedTranscriptList,
 };
 use aria_voice::system_transcription::{
-    Kept, SaveHistory, SpeakerModel, SystemAudioCapture, SystemTranscriptionError,
-    SystemTranscriptionEventEmitter, SystemTranscriptionSnapshot, SystemTranscriptionStage,
-    SystemTranscriptionStarted, SystemTranscriptionStopped, TranscriptFile, TranscriptFolders,
-    TranscriptSaving, run_session,
+    Ended, Kept, SaveHistory, SpeakerModel, StopReason, SystemAudioCapture,
+    SystemTranscriptionError, SystemTranscriptionEventEmitter, SystemTranscriptionSnapshot,
+    SystemTranscriptionStage, SystemTranscriptionStarted, SystemTranscriptionStopped,
+    TranscriptFile, TranscriptFolders, TranscriptSaving, run_session,
 };
 
 use super::history::HistoryStore;
@@ -48,12 +48,19 @@ enum Slot {
     Idle,
     Running(ActiveSystemTranscription),
     /// The session ended on its own after Start had answered. Status
-    /// reports why when it failed.
+    /// reports why.
     Ended {
-        transcript: PathBuf,
+        ending: Ending,
         speaker_model: SpeakerModel,
-        error: Option<RpcFailure>,
     },
+}
+
+/// How a session ended, as its worker published it.
+#[derive(Clone)]
+struct Ending {
+    outcome: Result<StopReason, RpcFailure>,
+    /// The file it kept. `None` when it heard nothing, so its file is gone.
+    transcript: Option<PathBuf>,
 }
 
 struct ActiveSystemTranscription {
@@ -61,7 +68,10 @@ struct ActiveSystemTranscription {
     /// Checked around a model load, so a stop during the load ends the
     /// session once it returns instead of starting transcription.
     cancel: CancelToken,
-    thread: JoinHandle<Result<(), SystemTranscriptionError>>,
+    thread: JoinHandle<()>,
+    /// Published before the session announces its end, so no status read
+    /// after that finds it running while its thread winds down.
+    ending: Arc<OnceLock<Ending>>,
     transcript: PathBuf,
     saving: TranscriptSaving,
     speaker_model: SpeakerModel,
@@ -151,15 +161,17 @@ impl SystemTranscriptionState {
         // The worker runs only a session Start sends it. A spawn that fails
         // drops the kept transcript, which ends it as interrupted.
         let (send, received) = mpsc::sync_channel::<Session>(1);
+        let ending = Arc::new(OnceLock::new());
         let thread = thread::Builder::new()
             .name("aria-transcribe".into())
             .spawn({
                 let events = self.events.clone();
                 let cancel = cancel.clone();
+                let ending = Arc::clone(&ending);
                 move || {
                     // Start ended without sending one, so no session begins.
                     let Ok(session) = received.recv() else {
-                        return Ok(());
+                        return;
                     };
                     let result = run_session(
                         &config,
@@ -172,8 +184,7 @@ impl SystemTranscriptionState {
                         session.sink,
                         &cancel,
                     );
-                    finish(&result, session.kept, &events);
-                    result
+                    finish(result, session.kept, &ending, &events);
                 }
             })
             .map_err(|error| RpcFailure::new(RpcErrorCode::Internal, error_chain(&error)))?;
@@ -201,6 +212,7 @@ impl SystemTranscriptionState {
             stopper: capture.stopper(),
             cancel,
             thread,
+            ending,
             transcript: transcript.clone(),
             saving,
             speaker_model,
@@ -228,28 +240,7 @@ impl SystemTranscriptionState {
     pub(super) fn stop(&self) -> Result<SystemTranscriptionStopped, RpcFailure> {
         // The lock is held through the join so a concurrent Start cannot
         // open a second capture while this one winds down.
-        let mut slot = self.lock();
-        let previous = std::mem::replace(&mut *slot, Slot::Idle);
-        match previous {
-            Slot::Idle => Ok(SystemTranscriptionStopped {
-                was_running: false,
-                transcript: PathBuf::new(),
-            }),
-            Slot::Ended { transcript, .. } => Ok(SystemTranscriptionStopped {
-                was_running: false,
-                transcript,
-            }),
-            Slot::Running(active) => {
-                let transcript = active.transcript.clone();
-                join(active).map(|()| {
-                    tracing::info!(transcript = %transcript.display(), "system transcription stopped");
-                    SystemTranscriptionStopped {
-                        was_running: true,
-                        transcript,
-                    }
-                })
-            }
-        }
+        stop(&mut self.lock())
     }
 
     pub(super) fn status(&self) -> SystemTranscriptionSnapshot {
@@ -260,23 +251,25 @@ impl SystemTranscriptionState {
                 running: false,
                 transcript: PathBuf::new(),
                 speaker_model: SpeakerModel::Installed,
-                error: None,
+                ended: None,
             },
             Slot::Running(active) => SystemTranscriptionSnapshot {
                 running: true,
                 transcript: active.transcript.clone(),
                 speaker_model: active.speaker_model,
-                error: None,
+                ended: None,
             },
             Slot::Ended {
-                transcript,
+                ending,
                 speaker_model,
-                error,
             } => SystemTranscriptionSnapshot {
                 running: false,
-                transcript: transcript.clone(),
+                transcript: ending.transcript.clone().unwrap_or_default(),
                 speaker_model: *speaker_model,
-                error: error.as_ref().map(ToString::to_string),
+                ended: Some(match &ending.outcome {
+                    Ok(reason) => Ended::Stopped(*reason),
+                    Err(failure) => Ended::Failed(failure.to_string()),
+                }),
             },
         }
     }
@@ -347,7 +340,7 @@ impl Drop for SystemTranscriptionState {
     fn drop(&mut self) {
         let previous = std::mem::replace(&mut *self.lock(), Slot::Idle);
         if let Slot::Running(active) = previous
-            && let Err(failure) = join(active)
+            && let Err(failure) = join(active).outcome
         {
             tracing::warn!(
                 code = failure.code.label(),
@@ -401,24 +394,29 @@ impl KeptTranscript {
         }
     }
 
-    fn finish(mut self, failure: Option<RpcFailure>) {
-        self.end(failure);
+    /// The file the session leaves: `None` once one that heard nothing is
+    /// removed.
+    fn finish(mut self, failure: Option<RpcFailure>) -> Option<PathBuf> {
+        self.end(failure)
     }
 
-    fn end(&mut self, failure: Option<RpcFailure>) {
-        match self.kept.take() {
-            Some(Kept::History { id, .. }) => self.history.finish_transcript(
+    fn end(&mut self, failure: Option<RpcFailure>) -> Option<PathBuf> {
+        let stays = match self.kept.take()? {
+            Kept::History { id, .. } => self.history.finish_transcript(
                 id,
                 self.started.elapsed().as_millis() as u64,
                 failure,
             ),
-            Some(Kept::HistoryOff(session) | Kept::HistoryFull(session)) => {
-                if let Err(error) = session.finish() {
+            Kept::HistoryOff(session) | Kept::HistoryFull(session) => match session.finish() {
+                Ok(kept) => kept.is_some(),
+                Err(error) => {
                     tracing::warn!(error = %error_chain(&error), "a blank unsaved transcript could not be removed");
+                    true
                 }
-            }
-            Some(Kept::Output(_)) | None => {}
-        }
+            },
+            Kept::Output(_) => true,
+        };
+        stays.then(|| self.path.clone())
     }
 }
 
@@ -431,18 +429,32 @@ impl Drop for KeptTranscript {
     }
 }
 
-/// Saves the session before announcing its end, so whoever reacts to the last stage finds the
-/// session already in history.
+/// Saves the session and marks it ended before announcing its end, so whoever reacts to the
+/// last stage finds it in history and no longer running.
 fn finish(
-    result: &Result<(), SystemTranscriptionError>,
+    result: Result<StopReason, SystemTranscriptionError>,
     kept: KeptTranscript,
+    ending: &OnceLock<Ending>,
     events: &SystemTranscriptionEventEmitter,
 ) {
-    kept.finish(result.as_ref().err().map(RpcFailure::from));
-    match result {
-        Ok(()) => events.emit(SystemTranscriptionStage::Stopped),
-        Err(error) => events.emit(SystemTranscriptionStage::Failed(error.into())),
-    }
+    let outcome = result.map_err(|error| RpcFailure::from(&error));
+    let transcript = kept.finish(outcome.as_ref().err().cloned());
+    let shown = transcript.as_deref().map(Arc::from);
+    let stage = match &outcome {
+        Ok(reason) => SystemTranscriptionStage::Stopped {
+            reason: *reason,
+            transcript: shown,
+        },
+        Err(failure) => SystemTranscriptionStage::Failed {
+            code: failure.code,
+            transcript: shown,
+        },
+    };
+    let _ = ending.set(Ending {
+        outcome,
+        transcript,
+    });
+    events.emit(stage);
 }
 
 fn running(slot: &Slot) -> Option<&Path> {
@@ -452,53 +464,79 @@ fn running(slot: &Slot) -> Option<&Path> {
     }
 }
 
+/// Ends the slot's session. One that ended on its own, even after the slot
+/// last looked, was not running for this stop.
+fn stop(slot: &mut Slot) -> Result<SystemTranscriptionStopped, RpcFailure> {
+    harvest(slot);
+    match std::mem::replace(slot, Slot::Idle) {
+        Slot::Idle => Ok(SystemTranscriptionStopped {
+            was_running: false,
+            transcript: PathBuf::new(),
+        }),
+        Slot::Ended { ending, .. } => Ok(SystemTranscriptionStopped {
+            was_running: false,
+            transcript: ending.transcript.unwrap_or_default(),
+        }),
+        Slot::Running(active) => {
+            let ending = join(active);
+            let reason = ending.outcome?;
+            tracing::info!(transcript = ?ending.transcript, "system transcription stopped");
+            Ok(SystemTranscriptionStopped {
+                // A session that ended itself before this stop reached it
+                // was not running for it to stop.
+                was_running: reason == StopReason::Asked,
+                transcript: ending.transcript.unwrap_or_default(),
+            })
+        }
+    }
+}
+
 /// Moves a session that ended on its own into the reportable `Ended` state.
 fn harvest(slot: &mut Slot) {
     let Slot::Running(active) = &*slot else {
         return;
     };
-    if !active.thread.is_finished() {
+    // A worker that finished without publishing an ending panicked.
+    if active.ending.get().is_none() && !active.thread.is_finished() {
         return;
     }
     let Slot::Running(active) = std::mem::replace(slot, Slot::Idle) else {
         unreachable!("the slot was just observed running");
     };
-    let (transcript, speaker_model) = (active.transcript.clone(), active.speaker_model);
-    let error = match join(active) {
-        Ok(()) => None,
-        Err(failure) => {
-            tracing::warn!(
-                code = failure.code.label(),
-                message = failure.message,
-                "system transcription ended with an error"
-            );
-            Some(failure)
-        }
-    };
+    let speaker_model = active.speaker_model;
+    let ending = join(active);
+    if let Err(failure) = &ending.outcome {
+        tracing::warn!(
+            code = failure.code.label(),
+            message = failure.message,
+            "system transcription ended with an error"
+        );
+    }
     *slot = Slot::Ended {
-        transcript,
+        ending,
         speaker_model,
-        error,
     };
 }
 
-fn join(active: ActiveSystemTranscription) -> Result<(), RpcFailure> {
+/// Ends the session, waits for its worker, and returns how it ended.
+fn join(active: ActiveSystemTranscription) -> Ending {
     active.cancel.cancel();
     active.stopper.stop();
-    match active.thread.join() {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => Err(RpcFailure::from(&error)),
-        Err(_panic) => Err(RpcFailure::new(
+    let _ = active.thread.join();
+    active.ending.get().cloned().unwrap_or_else(|| Ending {
+        outcome: Err(RpcFailure::new(
             RpcErrorCode::Internal,
             "the transcription thread panicked",
         )),
-    }
+        transcript: Some(active.transcript),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use aria_voice::history::HistoryQuery;
+    use aria_voice::system_transcription::SystemTranscriptionEvent;
 
     fn history(directory: &Path) -> Arc<HistoryStore> {
         Arc::new(HistoryStore::open(
@@ -520,6 +558,72 @@ mod tests {
             .entries
     }
 
+    /// A running slot whose worker publishes it ended for `reason`, then
+    /// exits once `release` fires.
+    fn running(reason: StopReason, release: mpsc::Receiver<()>) -> Slot {
+        let ending = Arc::new(OnceLock::new());
+        let thread = thread::spawn({
+            let ending = Arc::clone(&ending);
+            move || {
+                let _ = ending.set(Ending {
+                    outcome: Ok(reason),
+                    transcript: None,
+                });
+                let _ = release.recv();
+            }
+        });
+        Slot::Running(ActiveSystemTranscription {
+            stopper: Stopper::new(),
+            cancel: CancelToken::new(),
+            thread,
+            ending,
+            transcript: PathBuf::from("/tmp/transcript.txt"),
+            saving: TranscriptSaving::History,
+            speaker_model: SpeakerModel::Installed,
+        })
+    }
+
+    #[test]
+    fn a_session_that_announced_its_end_no_longer_reads_running() {
+        let (release, released) = mpsc::channel();
+        let mut slot = running(StopReason::AutoStop, released);
+        let Slot::Running(active) = &slot else {
+            unreachable!()
+        };
+        while active.ending.get().is_none() {
+            thread::yield_now();
+        }
+        let releasing = thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(100));
+            release.send(())
+        });
+
+        harvest(&mut slot);
+
+        assert!(matches!(
+            slot,
+            Slot::Ended {
+                ending: Ending {
+                    outcome: Ok(StopReason::AutoStop),
+                    ..
+                },
+                ..
+            }
+        ));
+        releasing.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_stop_after_the_session_stopped_itself_stopped_nothing() {
+        let (release, released) = mpsc::channel();
+        release.send(()).unwrap();
+        let mut slot = running(StopReason::AutoStop, released);
+
+        let stopped = stop(&mut slot).expect("the session ended cleanly");
+
+        assert!(!stopped.was_running);
+    }
+
     #[test]
     fn a_session_is_in_history_before_its_end_is_announced() {
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -532,7 +636,10 @@ mod tests {
             let history = Arc::clone(&history);
             let listed_at_stop = Arc::clone(&listed_at_stop);
             move |event| {
-                if event == SystemTranscriptionStage::Stopped.into() {
+                if matches!(
+                    event,
+                    SystemTranscriptionEvent::Stage(SystemTranscriptionStage::Stopped { .. })
+                ) {
                     let excerpts = listed(&history)
                         .into_iter()
                         .map(|entry| entry.text)
@@ -542,11 +649,44 @@ mod tests {
             }
         });
 
-        finish(&Ok(()), kept, &events);
+        finish(Ok(StopReason::Asked), kept, &OnceLock::new(), &events);
 
         assert_eq!(
             *listed_at_stop.lock().unwrap(),
             Some(vec!["Standup notes.".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_session_that_heard_nothing_ends_naming_no_file() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let history = history(directory.path());
+        let (sink, kept) = open_transcript(directory.path(), &history, None, SaveHistory::On)
+            .expect("the session opens");
+        drop(sink);
+        let path = kept.path.clone();
+        let announced = Arc::new(Mutex::new(None));
+        let events = SystemTranscriptionEventEmitter::forwarded_by({
+            let announced = Arc::clone(&announced);
+            move |event| {
+                if let SystemTranscriptionEvent::Stage(SystemTranscriptionStage::Stopped {
+                    transcript,
+                    ..
+                }) = event
+                {
+                    *announced.lock().unwrap() = Some(transcript);
+                }
+            }
+        });
+        let ending = OnceLock::new();
+
+        finish(Ok(StopReason::AutoStop), kept, &ending, &events);
+
+        assert!(!path.exists());
+        assert_eq!(*announced.lock().unwrap(), Some(None));
+        assert_eq!(
+            ending.get().and_then(|ending| ending.transcript.clone()),
+            None
         );
     }
 
@@ -584,8 +724,9 @@ mod tests {
         let name = kept.path.file_name().unwrap().to_str().unwrap().to_owned();
         let path = kept.path.clone();
         finish(
-            &Ok(()),
+            Ok(StopReason::Asked),
             kept,
+            &OnceLock::new(),
             &SystemTranscriptionEventEmitter::forwarded_by(|_| {}),
         );
 
