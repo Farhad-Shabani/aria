@@ -2,7 +2,7 @@ use std::io::Write;
 
 use aria_daemon::{
     ChatStage, ChatStageKind, DaemonEvent, DaemonSession, DictationStage, EnrollmentStage,
-    SpeechStage, SystemTranscriptionStage,
+    SpeechStage, StopReason, SystemTranscriptionStage,
 };
 
 use super::runtime_paths;
@@ -83,8 +83,19 @@ pub(super) fn run() -> anyhow::Result<()> {
                 SystemTranscriptionStage::SpeakerMerged { from, into } => {
                     writeln!(stdout, "transcription merged {from} -> {into}")
                 }
-                SystemTranscriptionStage::Stopped => writeln!(stdout, "transcription stopped"),
-                SystemTranscriptionStage::Failed(code) => {
+                SystemTranscriptionStage::Stopped {
+                    reason: StopReason::Asked,
+                    ..
+                } => {
+                    writeln!(stdout, "transcription stopped")
+                }
+                SystemTranscriptionStage::Stopped {
+                    reason: StopReason::AutoStop,
+                    ..
+                } => {
+                    writeln!(stdout, "transcription stopped itself: no speech")
+                }
+                SystemTranscriptionStage::Failed { code, .. } => {
                     writeln!(stdout, "transcription failed {}", code.label())
                 }
             },

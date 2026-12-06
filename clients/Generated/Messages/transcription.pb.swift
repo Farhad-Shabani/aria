@@ -82,6 +82,49 @@ public nonisolated enum Aria_Daemon_V1_TranscriptSaving: SwiftProtobuf.Enum, Swi
 
 }
 
+/// Why a system transcription that did not fail ended.
+public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStopReason: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// Stop ended it, or the daemon shutting down.
+  case asked // = 1
+
+  /// The session heard no speech for too long and ended itself.
+  case autoStop // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .asked
+    case 2: self = .autoStop
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .asked: return 1
+    case .autoStop: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_SystemTranscriptionStopReason] = [
+    .unspecified,
+    .asked,
+    .autoStop,
+  ]
+
+}
+
 /// How a transcribed segment joins the live transcript's lines.
 public nonisolated enum Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
@@ -390,8 +433,11 @@ public nonisolated struct Aria_Daemon_V1_StopSystemTranscriptionResponse: Sendab
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
+  /// False when no session ran, or the session had already ended itself.
   public var wasRunning: Bool = false
 
+  /// The file the session kept. Empty when it heard nothing, so its file is
+  /// gone.
   public var transcriptPath: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -416,17 +462,45 @@ public nonisolated struct Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: S
 
   public var running: Bool = false
 
+  /// The running session's file, or the file kept by one that ended on its
+  /// own. Empty when there is none.
   public var transcriptPath: String = String()
-
-  /// How the last system transcription ended, when it failed after Start returned — a
-  /// denied recording permission surfaces here. Empty otherwise.
-  public var errorMessage: String = String()
 
   /// The running session, or one that ended on its own, started without the
   /// speaker model, so its transcript labels no speakers. False otherwise.
   public var speakerModelMissing: Bool = false
 
+  /// How the last session ended, when it ended on its own after Start
+  /// returned. Unset while one runs, after Stop, and before any session.
+  public var ending: Aria_Daemon_V1_GetSystemTranscriptionStatusResponse.OneOf_Ending? = nil
+
+  /// It failed. A denied recording permission surfaces here.
+  public var errorMessage: String {
+    get {
+      if case .errorMessage(let v)? = ending {return v}
+      return String()
+    }
+    set {ending = .errorMessage(newValue)}
+  }
+
+  public var stopReason: Aria_Daemon_V1_SystemTranscriptionStopReason {
+    get {
+      if case .stopReason(let v)? = ending {return v}
+      return .unspecified
+    }
+    set {ending = .stopReason(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  /// How the last session ended, when it ended on its own after Start
+  /// returned. Unset while one runs, after Stop, and before any session.
+  public nonisolated enum OneOf_Ending: Equatable, Sendable {
+    /// It failed. A denied recording permission surfaces here.
+    case errorMessage(String)
+    case stopReason(Aria_Daemon_V1_SystemTranscriptionStopReason)
+
+  }
 
   public init() {}
 }
@@ -466,7 +540,8 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
   /// as `speaker_label`. Lines already shown keep the label they have.
   public var mergedFromLabel: String = String()
 
-  /// The file the session writes; only for STARTED.
+  /// For STARTED, the file the session writes. For STOPPED and FAILED, the
+  /// file it kept, or empty when it kept none.
   public var transcriptPath: String = String()
 
   /// Only for STARTED: the speaker model isn't installed, so the transcript
@@ -504,6 +579,10 @@ public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
 
   /// Only for LINES_REVISED.
   public var revisedLines: [Aria_Daemon_V1_TranscriptLine] = []
+
+  /// Only for STOPPED. Unspecified from a daemon that does not say, which a
+  /// client reads as ASKED.
+  public var stopReason: Aria_Daemon_V1_SystemTranscriptionStopReason = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -563,6 +642,10 @@ fileprivate nonisolated let _protobuf_package = "aria.daemon.v1"
 
 nonisolated extension Aria_Daemon_V1_TranscriptSaving: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TRANSCRIPT_SAVING_UNSPECIFIED\0\u{1}TRANSCRIPT_SAVING_HISTORY\0\u{1}TRANSCRIPT_SAVING_HISTORY_OFF\0\u{1}TRANSCRIPT_SAVING_HISTORY_FULL\0\u{1}TRANSCRIPT_SAVING_OUTPUT\0")
+}
+
+nonisolated extension Aria_Daemon_V1_SystemTranscriptionStopReason: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SYSTEM_TRANSCRIPTION_STOP_REASON_UNSPECIFIED\0\u{1}SYSTEM_TRANSCRIPTION_STOP_REASON_ASKED\0\u{1}SYSTEM_TRANSCRIPTION_STOP_REASON_AUTO_STOP\0")
 }
 
 nonisolated extension Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf._ProtoNameProviding {
@@ -1009,7 +1092,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusRequest: SwiftP
 
 nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetSystemTranscriptionStatusResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}transcript_path\0\u{3}error_message\0\u{3}speaker_model_missing\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}transcript_path\0\u{3}error_message\0\u{3}speaker_model_missing\0\u{3}stop_reason\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1019,34 +1102,56 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularBoolField(value: &self.running) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.transcriptPath) }()
-      case 3: try { try decoder.decodeSingularStringField(value: &self.errorMessage) }()
+      case 3: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.ending != nil {try decoder.handleConflictingOneOf()}
+          self.ending = .errorMessage(v)
+        }
+      }()
       case 4: try { try decoder.decodeSingularBoolField(value: &self.speakerModelMissing) }()
+      case 5: try {
+        var v: Aria_Daemon_V1_SystemTranscriptionStopReason?
+        try decoder.decodeSingularEnumField(value: &v)
+        if let v = v {
+          if self.ending != nil {try decoder.handleConflictingOneOf()}
+          self.ending = .stopReason(v)
+        }
+      }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.running != false {
       try visitor.visitSingularBoolField(value: self.running, fieldNumber: 1)
     }
     if !self.transcriptPath.isEmpty {
       try visitor.visitSingularStringField(value: self.transcriptPath, fieldNumber: 2)
     }
-    if !self.errorMessage.isEmpty {
-      try visitor.visitSingularStringField(value: self.errorMessage, fieldNumber: 3)
-    }
+    try { if case .errorMessage(let v)? = self.ending {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
     if self.speakerModelMissing != false {
       try visitor.visitSingularBoolField(value: self.speakerModelMissing, fieldNumber: 4)
     }
+    try { if case .stopReason(let v)? = self.ending {
+      try visitor.visitSingularEnumField(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Daemon_V1_GetSystemTranscriptionStatusResponse, rhs: Aria_Daemon_V1_GetSystemTranscriptionStatusResponse) -> Bool {
     if lhs.running != rhs.running {return false}
     if lhs.transcriptPath != rhs.transcriptPath {return false}
-    if lhs.errorMessage != rhs.errorMessage {return false}
     if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
+    if lhs.ending != rhs.ending {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1054,7 +1159,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
 
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SystemTranscriptionEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0\u{3}paragraph_join\0\u{1}line\0\u{3}tentative_speaker\0\u{3}revised_from\0\u{3}revised_lines\0\u{3}line_join\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0\u{3}paragraph_join\0\u{1}line\0\u{3}tentative_speaker\0\u{3}revised_from\0\u{3}revised_lines\0\u{3}line_join\0\u{3}stop_reason\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1076,6 +1181,7 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
       case 12: try { try decoder.decodeSingularUInt32Field(value: &self.revisedFrom) }()
       case 13: try { try decoder.decodeRepeatedMessageField(value: &self.revisedLines) }()
       case 14: try { try decoder.decodeSingularEnumField(value: &self.lineJoin) }()
+      case 15: try { try decoder.decodeSingularEnumField(value: &self.stopReason) }()
       default: break
       }
     }
@@ -1128,6 +1234,9 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
     if self.lineJoin != .unspecified {
       try visitor.visitSingularEnumField(value: self.lineJoin, fieldNumber: 14)
     }
+    if self.stopReason != .unspecified {
+      try visitor.visitSingularEnumField(value: self.stopReason, fieldNumber: 15)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1146,6 +1255,7 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
     if lhs.tentativeSpeaker != rhs.tentativeSpeaker {return false}
     if lhs.revisedFrom != rhs.revisedFrom {return false}
     if lhs.revisedLines != rhs.revisedLines {return false}
+    if lhs.stopReason != rhs.stopReason {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

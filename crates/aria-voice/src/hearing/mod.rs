@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::Scope;
 use std::time::Duration;
 
-use aria_kit::audio::{RecordingReader, canonical_samples};
+use aria_kit::audio::{RecordingReader, canonical_duration, canonical_samples};
 use aria_kit::backend::BackendError;
 use aria_kit::cancel::CancelToken;
 use aria_kit::speaker::{Admission, Gate, Released, SpeakerTracker, Timeline, TurnFeed};
@@ -393,6 +393,15 @@ impl<'scope> Hearing<'scope> {
         let snapshot = self.turns.as_ref().map(|_| self.board.snapshot());
         let speech = snapshot.as_ref().map(|snapshot| &*snapshot.speech);
         paused(speech, self.read_to, words(&self.gate, &self.events), wait)
+    }
+
+    /// The longest the recording has gone without speech, as far as the
+    /// speech detector has scored. `None` without a working speech map.
+    pub(crate) fn longest_quiet(&self) -> Option<Duration> {
+        self.turns.as_ref()?;
+        let snapshot = self.board.snapshot();
+        let speech = &*snapshot.speech;
+        (!speech.is_broken()).then(|| canonical_duration(speech.longest_quiet()))
     }
 
     /// Waits for both threads, and decides what is still held.

@@ -46,8 +46,9 @@ impl Stopper {
         Self::default()
     }
 
-    pub fn stop(&self) {
-        self.0.store(true, Ordering::Release);
+    /// Whether this call stopped it. `false` if it was already stopped.
+    pub fn stop(&self) -> bool {
+        !self.0.swap(true, Ordering::AcqRel)
     }
 
     pub fn is_stopped(&self) -> bool {

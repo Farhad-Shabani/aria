@@ -31,6 +31,13 @@ struct PaletteLivePage: View {
                     NoticeText(notice: error.message)
                 } else if let notice = history.notice {
                     Text(notice)
+                } else if systemTranscription.wasAutoStopped {
+                    HStack(spacing: 3) {
+                        Text(SystemTranscriptionStatus.autoStopNote)
+                        if let file = systemTranscription.transcriptFile {
+                            TranscriptFileNote(file: file, isRunning: false)
+                        }
+                    }
                 } else if let file = systemTranscription.transcriptFile {
                     TranscriptFileNote(file: file, isRunning: systemTranscription.isRunning)
                 } else {

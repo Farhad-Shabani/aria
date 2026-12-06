@@ -516,7 +516,8 @@ impl Iterator for SystemTranscriptionFollow {
                 Ok(DaemonEvent::SystemTranscription(stage)) => {
                     self.ended = matches!(
                         stage,
-                        SystemTranscriptionStage::Stopped | SystemTranscriptionStage::Failed(_)
+                        SystemTranscriptionStage::Stopped { .. }
+                            | SystemTranscriptionStage::Failed { .. }
                     );
                     return Some(Ok(stage));
                 }

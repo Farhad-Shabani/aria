@@ -244,6 +244,8 @@ struct PaletteCommandsPage: View {
             NoticeText(notice: SystemTranscriptionStatus.startFailure)
         } else if systemTranscription.didFailToStop {
             NoticeText(notice: SystemTranscriptionStatus.stopFailure)
+        } else if systemTranscription.wasAutoStopped {
+            Text(SystemTranscriptionStatus.autoStopNote)
         } else if let failure = controller.model.promptFailure {
             NoticeText(notice: failure.message)
         } else if let notice = controller.model.dictionaryNotice {

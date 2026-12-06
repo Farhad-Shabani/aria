@@ -7,6 +7,15 @@ struct SystemTranscriptionSnapshot: Sendable, Equatable {
     /// The running session's file, or the last one's. `nil` before any session.
     let transcriptFile: URL?
     let isUnlabeled: Bool
+    /// How the last session ended on its own. `nil` while one runs, after
+    /// Stop, and before any session.
+    let ending: SystemTranscriptionEnding?
+}
+
+enum SystemTranscriptionEnding: Sendable, Equatable {
+    case stopped
+    case autoStopped
+    case failed
 }
 
 struct SystemTranscriptionStarted: Sendable, Equatable {
@@ -38,8 +47,19 @@ enum SystemTranscriptionClient {
                     let message = try response.message
                     return SystemTranscriptionSnapshot(
                         isRunning: message.running, transcriptFile: transcriptFile(atPath: message.transcriptPath),
-                        isUnlabeled: message.speakerModelMissing)
+                        isUnlabeled: message.speakerModelMissing, ending: ending(of: message))
                 }
+        }
+    }
+
+    private static func ending(
+        of message: Aria_Daemon_V1_GetSystemTranscriptionStatusResponse
+    ) -> SystemTranscriptionEnding? {
+        switch message.ending {
+        case .stopReason(.autoStop): .autoStopped
+        case .stopReason: .stopped
+        case .errorMessage: .failed
+        case nil: nil
         }
     }
 

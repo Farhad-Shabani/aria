@@ -74,6 +74,10 @@ pub struct SpeechMap {
     forgotten_speech: u64,
     /// Kept past forgetting, so `None` only ever means no speech yet.
     first_speech: Option<u64>,
+    /// Where the silence at the map's end began. Kept past forgetting.
+    quiet_from: u64,
+    /// The longest silence followed by speech.
+    longest_ended_quiet: u64,
     progress: Progress,
 }
 
@@ -83,6 +87,7 @@ impl SpeechMap {
             frame_samples,
             from,
             reached: from,
+            quiet_from: from,
             ..Self::default()
         }
     }
@@ -200,6 +205,13 @@ impl SpeechMap {
         self.first_speech
     }
 
+    /// Samples in the longest silence scored, including the one the map ends
+    /// in. Silence before the first speech counts. Neither later speech nor
+    /// forgetting shortens it.
+    pub fn longest_quiet(&self) -> u64 {
+        self.longest_ended_quiet.max(self.reached - self.quiet_from)
+    }
+
     /// Samples of speech scored before `at`.
     pub fn speech_before(&self, at: u64) -> u64 {
         self.forgotten_speech + self.speech(&(0..at))
@@ -240,6 +252,8 @@ impl SpeechMap {
 
     fn add_speech(&mut self, frame: Range<u64>) {
         self.first_speech.get_or_insert(frame.start);
+        self.longest_ended_quiet = self.longest_ended_quiet.max(frame.start - self.quiet_from);
+        self.quiet_from = frame.end;
         match self.speech.last_mut() {
             Some(run) if run.end == frame.start => run.end = frame.end,
             _ => self.speech.push(frame),
@@ -477,6 +491,19 @@ mod tests {
         map.forget_before(3 * FRAME);
 
         assert_eq!(map.speech_from(), Some(2 * FRAME));
+    }
+
+    #[test]
+    fn the_longest_quiet_outlasts_the_speech_that_ends_it_and_forgetting() {
+        let trailing = heard(&[0.0, 0.9, 0.0, 0.0], 10, 160);
+        let mut ended = heard(&[0.0, 0.0, 0.0, 0.9, 0.0], 10, 160);
+
+        assert_eq!(trailing.longest_quiet(), 2 * FRAME);
+        assert_eq!(ended.longest_quiet(), 3 * FRAME);
+
+        ended.forget_before(ended.reached());
+
+        assert_eq!(ended.longest_quiet(), 3 * FRAME);
     }
 
     #[test]

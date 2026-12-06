@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use aria_kit::audio::canonical_duration;
 use aria_kit::cancel::CancelToken;
@@ -19,7 +20,8 @@ use aria_kit::audio::RecordingReader;
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 
 use super::event::{
-    SpeakerModel, SystemAudioLevel, SystemTranscriptionEventEmitter, SystemTranscriptionStage,
+    SpeakerModel, StopReason, SystemAudioLevel, SystemTranscriptionEventEmitter,
+    SystemTranscriptionStage,
 };
 use super::{SystemAudioCapture, SystemTranscriptionError, TranscriptFile};
 use crate::level::{Meter, Scale};
@@ -31,6 +33,12 @@ use aria_speaker::wespeaker::WeSpeaker;
 use super::live::{Live, Naming};
 use super::track::{Answer, VoiceThread, Walk};
 use super::transcript::Revised;
+
+/// How long a session may hear no speech before it ends itself. Silence
+/// before the first word counts. The session measures it on the speech map
+/// hearing already keeps, so unlike dictation's auto-stop, capture runs no
+/// detector of its own.
+pub const AUTO_STOP: Duration = Duration::from_secs(15 * 60);
 
 /// Loads the engine and transcribes until capture ends, then returns how the session ended. The
 /// transcript file is final by then. The caller announces the end with `Stopped` or `Failed`.
@@ -50,7 +58,7 @@ pub fn run_session(
     recording: RecordingReader,
     sink: TranscriptFile,
     cancel: &CancelToken,
-) -> Result<(), SystemTranscriptionError> {
+) -> Result<StopReason, SystemTranscriptionError> {
     events.emit(SystemTranscriptionStage::Started {
         transcript: Arc::from(sink.path()),
         speaker_model,
@@ -140,7 +148,7 @@ impl Session<'_> {
         capture: SystemAudioCapture,
         recording: RecordingReader,
         mut sink: TranscriptFile,
-    ) -> Result<(), SystemTranscriptionError> {
+    ) -> Result<StopReason, SystemTranscriptionError> {
         // Forked before the model loads, because loading is seconds of audio the
         // track would otherwise never hear.
         let track_audio = recording.fork();
@@ -154,14 +162,14 @@ impl Session<'_> {
                 &mut sink,
                 || capture.stopper().stop(),
             ),
-            Err(TranscriptionError::Cancelled) if cancel.is_cancelled() => Ok(()),
+            Err(TranscriptionError::Cancelled) if cancel.is_cancelled() => Ok(StopReason::Asked),
             Err(error) => Err(SystemTranscriptionError::Transcription(error)),
         };
         capture.stopper().stop();
         let finished = capture.finish();
         // After capture ends, which is what ends the meter's wait.
         drop(meter);
-        result.and(finished)
+        result.and_then(|reason| finished.map(|()| reason))
     }
 
     /// Levels for the palette from a fork of their own, so they flow while the
@@ -185,12 +193,11 @@ impl Session<'_> {
         mut listening: Listening<V>,
         track_audio: RecordingReader,
         sink: &mut TranscriptFile,
-        // Ends capture. The threads that hear the recording end with it, so
-        // a session that stopped for any other reason has to end capture
-        // before they are joined, or the join waits for audio nobody will
-        // write.
-        end_capture: impl Fn(),
-    ) -> Result<(), SystemTranscriptionError>
+        // Ends capture, and returns whether this call ended it. Hearing's
+        // threads end only with capture, so a session that stops itself must
+        // end it before joining them.
+        end_capture: impl Fn() -> bool,
+    ) -> Result<StopReason, SystemTranscriptionError>
     where
         T: Recognizer,
         V: VoiceActivityDetector + Send,
@@ -273,8 +280,10 @@ impl Session<'_> {
             }
             _ => Ok(()),
         });
-        heard_all?;
-        settled.map_err(SystemTranscriptionError::Transcript)
+        let reason = heard_all?;
+        settled
+            .map(|()| reason)
+            .map_err(SystemTranscriptionError::Transcript)
     }
 
     /// Writes what `hearing` releases until it ends. Capture ends on any
@@ -285,16 +294,20 @@ impl Session<'_> {
         mut hearing: Hearing<'_>,
         live: &mut Live<'_>,
         mut track: Option<&mut VoiceThread<'_>>,
-        end_capture: &impl Fn(),
-    ) -> Result<(), SystemTranscriptionError> {
-        let mut heard = self.follow(&mut hearing, live, track.as_deref_mut());
-        if heard.is_ok() {
+        end_capture: &impl Fn() -> bool,
+    ) -> Result<StopReason, SystemTranscriptionError> {
+        let mut heard = self.follow(&mut hearing, live, track.as_deref_mut(), end_capture);
+        if let Ok(reason) = heard {
             heard = match hearing.finish() {
-                Ok(ended) => ended.events.into_iter().try_for_each(|event| match event {
-                    Event::Released(released) => self.write(released, live, track.as_deref()),
-                    Event::Timeline(_) | Event::Preview(_) | Event::Idle => Ok(()),
-                }),
-                Err(error) => system_transcription_ended(error),
+                Ok(ended) => ended
+                    .events
+                    .into_iter()
+                    .try_for_each(|event| match event {
+                        Event::Released(released) => self.write(released, live, track.as_deref()),
+                        Event::Timeline(_) | Event::Preview(_) | Event::Idle => Ok(()),
+                    })
+                    .map(|()| reason),
+                Err(error) => system_transcription_ended(error).map(|()| reason),
             };
         }
         if heard.is_err() {
@@ -303,21 +316,39 @@ impl Session<'_> {
         heard
     }
 
-    /// Writes what the hearing releases until the decoder is done.
+    /// Writes what the hearing releases until the decoder is done. Ends
+    /// capture once the session has heard no speech for [`AUTO_STOP`].
     fn follow(
         &self,
         hearing: &mut Hearing<'_>,
         live: &mut Live<'_>,
         mut track: Option<&mut VoiceThread<'_>>,
-    ) -> Result<(), SystemTranscriptionError> {
+        end_capture: &impl Fn() -> bool,
+    ) -> Result<StopReason, SystemTranscriptionError> {
+        let mut ended_itself = None;
         loop {
             match hearing.next() {
                 Ok(Some(Event::Released(released))) => {
                     self.write(released, live, track.as_deref())?;
                 }
                 Ok(Some(Event::Timeline(_) | Event::Preview(_) | Event::Idle)) => {}
-                Ok(None) => return Ok(()),
+                Ok(None) => return Ok(ended_itself.unwrap_or(StopReason::Asked)),
                 Err(error) => return Err(system_transcription_error(error)),
+            }
+            // Silence scored after a stop ended capture can pass `AUTO_STOP`.
+            // `end_capture` then returns false, so that stop keeps its reason.
+            if ended_itself.is_none()
+                && hearing
+                    .longest_quiet()
+                    .is_some_and(|quiet| quiet >= AUTO_STOP)
+                && end_capture()
+            {
+                tracing::info!(
+                    after = ?AUTO_STOP,
+                    "the system transcription heard no speech; ended it"
+                );
+                // The decoder still holds audio from before capture ended.
+                ended_itself = Some(StopReason::AutoStop);
             }
             if let Some(track) = track.as_deref_mut() {
                 let (answers, walk) = track.answers();
@@ -394,9 +425,9 @@ impl Session<'_> {
     }
 }
 
-struct EndsCapture<F: Fn()>(F);
+struct EndsCapture<F: Fn() -> bool>(F);
 
-impl<F: Fn()> Drop for EndsCapture<F> {
+impl<F: Fn() -> bool> Drop for EndsCapture<F> {
     fn drop(&mut self) {
         (self.0)();
     }
@@ -439,6 +470,7 @@ mod tests {
     use crate::config::{SttConfig, SttDevice};
     use crate::dictation::testing::{Hypotheses, Loud};
     use crate::stt::{Cadence, Hypothesis};
+    use aria_kit::audio::{RecordingWriter, canonical_samples};
     use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term};
 
     use super::*;
@@ -448,7 +480,7 @@ mod tests {
     fn run_while_loading(
         cancelled: bool,
         capture_outcome: Result<(), SystemTranscriptionError>,
-    ) -> (Result<(), SystemTranscriptionError>, bool) {
+    ) -> (Result<StopReason, SystemTranscriptionError>, bool) {
         let directory = tempfile::tempdir().unwrap();
         let (sink, _) = TranscriptFile::create(directory.path()).unwrap();
         let (capture, recording) = SystemAudioCapture::spawn_fake(capture_outcome).unwrap();
@@ -561,11 +593,109 @@ mod tests {
                 listening,
                 track_audio,
                 &mut sink,
-                || {},
+                || true,
             )
             .expect("the session should complete");
         drop(sink);
         std::fs::read_to_string(path).expect("the transcript file is readable")
+    }
+
+    /// An `Open` recording ends only when the session ends capture.
+    fn ending(audio: Vec<f32>, recording_end: RecordingEnd) -> StopReason {
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let directory = tempfile::tempdir().expect("test directory is created");
+            let (mut sink, _) =
+                TranscriptFile::create(directory.path()).expect("the transcript file is created");
+            let (recording, mut writer) = aria_kit::audio::Recording::open();
+            let track_audio = recording.fork();
+            writer.push(&audio);
+            let writer = std::sync::Mutex::new(match recording_end {
+                RecordingEnd::Open => Some(writer),
+                RecordingEnd::Ended => {
+                    writer.finish();
+                    None
+                }
+            });
+            let transcription = Transcription::agreement(
+                Cadence::from_millis(100, 20_000),
+                Hypotheses(|_| Ok(Hypothesis::new("hello"))),
+            );
+            let session = Session {
+                vocabulary: &VocabularyMatcher::default(),
+                events: &SystemTranscriptionEventEmitter::unsubscribed(),
+                speaker_model: SpeakerModel::Missing,
+            };
+            let listening = Listening {
+                vad: Some(Loud),
+                diarizer: None,
+                track: None,
+            };
+            let ended = session.transcribe_all(
+                recording,
+                &transcription,
+                listening,
+                track_audio,
+                &mut sink,
+                || {
+                    writer
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .map(RecordingWriter::finish)
+                        .is_some()
+                },
+            );
+            let _ = sent.send(ended.expect("the session should complete"));
+        });
+        received
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the session never ended capture")
+    }
+
+    enum RecordingEnd {
+        Open,
+        Ended,
+    }
+
+    #[test]
+    fn a_session_that_hears_no_speech_for_the_auto_stop_time_ends_itself() {
+        let silence = canonical_samples(AUTO_STOP + Duration::from_secs(1));
+
+        let reason = ending(vec![0.0; silence as usize], RecordingEnd::Open);
+
+        assert_eq!(reason, StopReason::AutoStop);
+    }
+
+    #[test]
+    fn speech_after_the_auto_stop_time_does_not_undo_it() {
+        let mut audio = vec![0.0; canonical_samples(AUTO_STOP + Duration::from_secs(1)) as usize];
+        audio.resize(
+            audio.len() + canonical_samples(Duration::from_secs(2)) as usize,
+            0.5,
+        );
+
+        assert_eq!(ending(audio, RecordingEnd::Open), StopReason::AutoStop);
+    }
+
+    #[test]
+    fn a_stop_that_ended_capture_first_keeps_its_reason() {
+        let silence = canonical_samples(AUTO_STOP + Duration::from_secs(1));
+
+        let reason = ending(vec![0.0; silence as usize], RecordingEnd::Ended);
+
+        assert_eq!(reason, StopReason::Asked);
+    }
+
+    #[test]
+    fn the_auto_stop_time_runs_from_the_last_speech() {
+        let mut audio = vec![0.5; canonical_samples(Duration::from_secs(2)) as usize];
+        audio.resize(
+            (canonical_samples(Duration::from_secs(1)) + canonical_samples(AUTO_STOP)) as usize,
+            0.0,
+        );
+
+        assert_eq!(ending(audio, RecordingEnd::Ended), StopReason::Asked);
     }
 
     #[test]

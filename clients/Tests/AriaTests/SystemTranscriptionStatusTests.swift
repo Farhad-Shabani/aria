@@ -224,7 +224,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     func testAReadTellsWhetherASessionJoinedLateIsUnlabeled() async {
         let file = URL(filePath: "/tmp/standup.txt")
         let unlabeled = SystemTranscriptionStatus(readStatus: {
-            .init(isRunning: true, transcriptFile: file, isUnlabeled: true)
+            .init(isRunning: true, transcriptFile: file, isUnlabeled: true, ending: nil)
         })
         await unlabeled.catchUp()
         XCTAssertTrue(unlabeled.isUnlabeled, "its STARTED went out before Aria listened")
@@ -232,7 +232,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
         var missing = event(.started)
         missing.speakerModelMissing = true
         let labeled = SystemTranscriptionStatus(readStatus: {
-            .init(isRunning: true, transcriptFile: file, isUnlabeled: false)
+            .init(isRunning: true, transcriptFile: file, isUnlabeled: false, ending: nil)
         })
         labeled.handle(missing)
         labeled.handle(nil)
@@ -243,20 +243,65 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     func testAReadNamesTheFileOfASessionJoinedLate() async {
         let file = URL(filePath: "/tmp/standup.txt")
         let status = SystemTranscriptionStatus(readStatus: {
-            .init(isRunning: true, transcriptFile: file, isUnlabeled: false)
+            .init(isRunning: true, transcriptFile: file, isUnlabeled: false, ending: nil)
         })
         await status.catchUp()
         XCTAssertEqual(status.transcriptFile, file)
     }
 
-    func testAReadThatKnowsNoFileKeepsTheLastOne() async {
+    func testAReadThatKnowsNoSessionKeepsTheLastFile() async {
+        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        var stopped = event(.stopped)
+        stopped.transcriptPath = "/tmp/standup.txt"
+        status.handle(event(.started))
+        status.handle(stopped)
+        await status.catchUp()
+        XCTAssertEqual(status.transcriptFile, URL(filePath: "/tmp/standup.txt"))
+    }
+
+    func testOnlyASessionThatStoppedItselfSaysSoUntilTheNextRuns() {
+        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        var autoStopped = event(.stopped)
+        autoStopped.stopReason = .autoStop
+        status.handle(event(.started))
+        status.handle(autoStopped)
+        XCTAssertTrue(status.wasAutoStopped)
+        status.hear(level: 0.2)
+        XCTAssertFalse(status.wasAutoStopped, "a session Aria joined by its levels")
+        status.handle(event(.stopped))
+        XCTAssertFalse(status.wasAutoStopped)
+    }
+
+    func testASessionThatKeptNoFileNamesNone() {
         let status = SystemTranscriptionStatus(readStatus: { .idle })
         var started = event(.started)
         started.transcriptPath = "/tmp/standup.txt"
         status.handle(started)
         status.handle(event(.stopped))
+        XCTAssertNil(status.transcriptFile, "it heard nothing, so its file is gone")
+    }
+
+    func testAReadOfASessionThatKeptNoFileNamesNone() async {
+        let status = SystemTranscriptionStatus(readStatus: {
+            .init(isRunning: false, transcriptFile: nil, isUnlabeled: false, ending: .autoStopped)
+        })
+        var started = event(.started)
+        started.transcriptPath = "/tmp/standup.txt"
+        status.handle(started)
+        status.handle(nil)
         await status.catchUp()
-        XCTAssertEqual(status.transcriptFile, URL(filePath: "/tmp/standup.txt"))
+        XCTAssertNil(status.transcriptFile)
+        XCTAssertTrue(status.wasAutoStopped)
+    }
+
+    func testAReadTellsThatTheLastSessionStoppedItself() async {
+        let status = SystemTranscriptionStatus(readStatus: {
+            .init(
+                isRunning: false, transcriptFile: URL(filePath: "/tmp/standup.txt"), isUnlabeled: false,
+                ending: .autoStopped)
+        })
+        await status.catchUp()
+        XCTAssertTrue(status.wasAutoStopped, "its STOPPED went out before Aria listened")
     }
 
     func testASessionJoinedLateDatesItsStartFromTheFirstOffset() {
@@ -273,8 +318,10 @@ final class SystemTranscriptionStatusTests: XCTestCase {
 }
 
 extension SystemTranscriptionSnapshot {
-    fileprivate static let idle = Self(isRunning: false, transcriptFile: nil, isUnlabeled: false)
-    fileprivate static let running = Self(isRunning: true, transcriptFile: nil, isUnlabeled: false)
+    fileprivate static let idle = Self(
+        isRunning: false, transcriptFile: nil, isUnlabeled: false, ending: nil)
+    fileprivate static let running = Self(
+        isRunning: true, transcriptFile: nil, isUnlabeled: false, ending: nil)
 }
 
 /// Answers each read from a script, repeating the last answer once it runs out.
