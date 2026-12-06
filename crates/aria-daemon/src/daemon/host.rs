@@ -64,8 +64,8 @@ impl Daemon {
     }
 
     /// Serves until SIGINT or SIGTERM. Blocks the calling thread.
-    // Signals install before the build: a persistent build blocks on model
-    // load, and a signal during it must queue rather than kill the process.
+    // Signals install before the build: a persistent build loads models, and
+    // a signal during it must queue rather than kill the process.
     pub fn run(self) -> Result<(), DaemonError> {
         let shutdown = ShutdownSignal::install().map_err(DaemonError::Shutdown)?;
         assembly::build(&self.paths, self.lifetime, self.wake_word)?

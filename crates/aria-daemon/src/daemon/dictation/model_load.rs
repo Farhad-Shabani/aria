@@ -1,7 +1,8 @@
-//! Model readiness for eager and on-demand recognition engines.
+//! A recognition model's load: what starts it, and where it stands.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use aria_kit::cancel::CancelToken;
 use aria_kit::primitives::slot::Slot;
@@ -9,62 +10,163 @@ use aria_kit::transcription::{ChunkStream, Hypothesis, Language, Recognizer, Tra
 
 type Build<E> = dyn Fn(&CancelToken) -> Result<E, TranscriptionError> + Send + Sync;
 
-/// Loads a deferred model ahead of the first press. A press that comes first
-/// waits on the same load instead of starting its own. Once the model is in,
-/// running it again returns at once, so a stopped preload can simply rerun.
-pub(super) type Preload = Arc<dyn Fn(&CancelToken) -> Result<(), TranscriptionError> + Send + Sync>;
+type Run = dyn Fn(&CancelToken) -> Result<(), TranscriptionError> + Send + Sync;
 
-pub(super) enum ModelLoad<E> {
-    Loaded(E),
-    /// Shared with a preload, which may still be loading it.
-    Deferred(Arc<DeferredModel<E>>),
+/// Where a model's load stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoadState {
+    Unloaded,
+    Loading,
+    Loaded,
+    Failed,
 }
 
-pub(super) struct DeferredModel<E> {
+impl LoadState {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Loading,
+            2 => Self::Loaded,
+            3 => Self::Failed,
+            _ => Self::Unloaded,
+        }
+    }
+}
+
+/// Where the load stands, shared by the model and its loader.
+#[derive(Default)]
+struct Status {
+    state: AtomicU8,
+}
+
+impl Status {
+    fn state(&self) -> LoadState {
+        LoadState::from_u8(self.state.load(Ordering::Acquire))
+    }
+
+    fn set(&self, state: LoadState) -> LoadState {
+        LoadState::from_u8(self.state.swap(state as u8, Ordering::AcqRel))
+    }
+
+    /// Refuses a use once the last load failed. The refusal leaves the model
+    /// unloaded, so the next use or the loader's owner loads it again.
+    fn check_usable(&self) -> Result<(), TranscriptionError> {
+        let failed = LoadState::Failed as u8;
+        let unloaded = LoadState::Unloaded as u8;
+        match self
+            .state
+            .compare_exchange(failed, unloaded, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => Err(TranscriptionError::ModelUnavailable),
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+/// A model's load, without the model's type: it loads the model ahead of the
+/// first press, and says where the load stands.
+#[derive(Clone)]
+pub(super) struct ModelLoader {
+    run: Arc<Run>,
+    status: Arc<Status>,
+}
+
+impl ModelLoader {
+    /// Loads the model, or waits on the load already running. A failed model
+    /// stays failed until a use is refused. Once the model is in, it returns
+    /// at once, so a stopped load can simply run again.
+    pub(super) fn load(&self, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        (self.run)(cancel)
+    }
+
+    pub(super) fn state(&self) -> LoadState {
+        self.status.state()
+    }
+
+    /// Refuses a press once the last load failed, as a call on the model
+    /// does.
+    pub(super) fn check_usable(&self) -> Result<(), TranscriptionError> {
+        self.status.check_usable()
+    }
+
+    /// Whether the model waits for a load nobody has started: before the
+    /// first, after a refused use, or after a stopped first load.
+    pub(super) fn needs_load(&self) -> bool {
+        self.status.state() == LoadState::Unloaded
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_fn(
+        run: impl Fn(&CancelToken) -> Result<(), TranscriptionError> + Send + Sync + 'static,
+    ) -> Self {
+        ModelLoad::new(run).loader()
+    }
+}
+
+/// A model that loads on its loader or on the first call that needs it,
+/// whichever comes first. After a failed load, a call returns
+/// `ModelUnavailable` instead of loading again, so a press never waits on a
+/// load that already failed. The refusal leaves it unloaded, so the next
+/// call loads it.
+pub(super) struct ModelLoad<E> {
+    shared: Arc<Shared<E>>,
+}
+
+struct Shared<E> {
     build: Box<Build<E>>,
     model: Slot<E>,
+    /// Shared with the loader, which reports it.
+    status: Arc<Status>,
+}
+
+/// What a load does when the last one failed.
+#[derive(Clone, Copy)]
+enum AfterFailure {
+    /// A use: refused, which lets the next one load.
+    Refuse,
+    /// The loader: leaves the failure for a use to refuse.
+    Leave,
 }
 
 impl<E> ModelLoad<E> {
-    pub(super) fn loaded(value: E) -> Self {
-        Self::Loaded(value)
-    }
-
-    pub(super) fn deferred(
+    pub(super) fn new(
         build: impl Fn(&CancelToken) -> Result<E, TranscriptionError> + Send + Sync + 'static,
     ) -> Self {
-        Self::Deferred(Arc::new(DeferredModel {
-            build: Box::new(build),
-            model: Slot::empty(),
-        }))
+        Self {
+            shared: Arc::new(Shared {
+                build: Box::new(build),
+                model: Slot::empty(),
+                status: Arc::default(),
+            }),
+        }
     }
 
-    pub(super) fn preload(&self) -> Option<Preload>
+    pub(super) fn loader(&self) -> ModelLoader
     where
         E: Send + Sync + 'static,
     {
-        match self {
-            Self::Loaded(_) => None,
-            Self::Deferred(model) => {
-                let model = Arc::clone(model);
-                Some(Arc::new(move |cancel: &CancelToken| {
-                    model.get(cancel).map(drop)
-                }))
-            }
+        let model = Arc::clone(&self.shared);
+        ModelLoader {
+            status: Arc::clone(&self.shared.status),
+            run: Arc::new(move |cancel: &CancelToken| {
+                model.get(cancel, AfterFailure::Leave).map(drop)
+            }),
         }
     }
 
     fn get(&self, cancel: &CancelToken) -> Result<&E, TranscriptionError> {
-        match self {
-            Self::Loaded(value) => Ok(value),
-            Self::Deferred(model) => model.get(cancel),
-        }
+        self.shared.get(cancel, AfterFailure::Refuse)
     }
 }
 
-impl<E> DeferredModel<E> {
-    fn get(&self, cancel: &CancelToken) -> Result<&E, TranscriptionError> {
-        // A press's own cancel and deadline still end its wait on a preload.
+impl<E> Shared<E> {
+    /// Starts and ends a load within the slot's turn, so the state and the
+    /// slot agree for every caller that reads both.
+    fn get(
+        &self,
+        cancel: &CancelToken,
+        after_failure: AfterFailure,
+    ) -> Result<&E, TranscriptionError> {
+        // A press's own cancel and deadline still end its wait on a load.
         let stopped = || {
             cancel
                 .is_cancelled()
@@ -74,8 +176,26 @@ impl<E> DeferredModel<E> {
             if cancel.is_cancelled() {
                 return Err(TranscriptionError::Cancelled);
             }
-            catch_unwind(AssertUnwindSafe(|| (self.build)(cancel)))
-                .unwrap_or(Err(TranscriptionError::LoadPanicked))
+            // Read under the slot's turn, so a press woken by a load that
+            // just failed sees it.
+            match after_failure {
+                AfterFailure::Refuse => self.status.check_usable()?,
+                AfterFailure::Leave if self.status.state() == LoadState::Failed => {
+                    return Err(TranscriptionError::ModelUnavailable);
+                }
+                AfterFailure::Leave => {}
+            }
+            // A press made while this load runs records and waits on it.
+            let before = self.status.set(LoadState::Loading);
+            let built = catch_unwind(AssertUnwindSafe(|| (self.build)(cancel)))
+                .unwrap_or(Err(TranscriptionError::LoadPanicked));
+            self.status.set(match &built {
+                Ok(_) => LoadState::Loaded,
+                // A stopped load says nothing about the model.
+                Err(TranscriptionError::Cancelled) => before,
+                Err(_) => LoadState::Failed,
+            });
+            built
         })
     }
 }
@@ -118,34 +238,111 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_failed_load_is_retried_by_the_next_caller() {
+    fn a_refused_use_lets_the_next_use_load_again() {
         let attempts = Arc::new(AtomicUsize::new(0));
         let build_attempts = Arc::clone(&attempts);
-        let model = ModelLoad::deferred(move |_cancel| {
+        let model = ModelLoad::new(move |_cancel| {
             if build_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-                Err(TranscriptionError::NoSpeech)
+                Err(TranscriptionError::NoNativeStream)
             } else {
                 Ok(42_u32)
             }
         });
-        let first = model.get(&CancelToken::never());
-        let second = model.get(&CancelToken::never());
+        let loader = model.loader();
 
-        assert!(matches!(first, Err(TranscriptionError::NoSpeech)));
-        assert_eq!(*second.expect("the retry should succeed"), 42);
+        assert!(matches!(
+            model.get(&CancelToken::never()),
+            Err(TranscriptionError::NoNativeStream)
+        ));
+        assert_eq!(loader.state(), LoadState::Failed);
+        assert!(
+            loader.load(&CancelToken::never()).is_err(),
+            "the loader leaves a failure alone"
+        );
+        assert_eq!(loader.state(), LoadState::Failed);
+        assert!(matches!(
+            model.get(&CancelToken::never()),
+            Err(TranscriptionError::ModelUnavailable)
+        ));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert!(loader.needs_load(), "the refusal leaves it unloaded");
+
+        assert_eq!(*model.get(&CancelToken::never()).unwrap(), 42);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_caller_waiting_on_a_load_that_fails_does_not_load_again() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let build_attempts = Arc::clone(&attempts);
+        let (started, loading) = mpsc::sync_channel(1);
+        let (fail, failing) = mpsc::sync_channel::<()>(1);
+        let failing = std::sync::Mutex::new(failing);
+        let model = Arc::new(ModelLoad::<u32>::new(move |_cancel| {
+            build_attempts.fetch_add(1, Ordering::SeqCst);
+            started.send(()).ok();
+            failing.lock().unwrap().recv().ok();
+            Err(TranscriptionError::NoNativeStream)
+        }));
+        let loader = model.loader();
+        let preloading = thread::spawn(move || loader.load(&CancelToken::never()));
+        loading.recv().expect("the load should start");
+        let waiting_model = Arc::clone(&model);
+        let waiting = thread::spawn(move || waiting_model.get(&CancelToken::never()).copied());
+        thread::sleep(Duration::from_millis(50));
+
+        fail.send(()).unwrap();
+
+        assert!(preloading.join().unwrap().is_err());
+        assert!(matches!(
+            waiting.join().unwrap(),
+            Err(TranscriptionError::ModelUnavailable)
+        ));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_refused_use_lets_the_loader_load_again() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let build_attempts = Arc::clone(&attempts);
+        let (started, loading) = mpsc::sync_channel(1);
+        let (finish, finishing) = mpsc::sync_channel::<()>(1);
+        let finishing = std::sync::Mutex::new(finishing);
+        let model = ModelLoad::<u32>::new(move |_cancel| {
+            if build_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(TranscriptionError::NoNativeStream);
+            }
+            started.send(()).ok();
+            finishing.lock().unwrap().recv().ok();
+            Ok(5)
+        });
+        let loader = model.loader();
+        assert!(loader.load(&CancelToken::never()).is_err());
+        assert_eq!(loader.state(), LoadState::Failed);
+        assert!(loader.check_usable().is_err());
+        assert!(loader.needs_load());
+
+        let reloading = loader.clone();
+        let reload = thread::spawn(move || reloading.load(&CancelToken::never()));
+        loading.recv().expect("the new load should start");
+
+        assert_eq!(loader.state(), LoadState::Loading);
+        finish.send(()).unwrap();
+        reload.join().unwrap().unwrap();
+        assert_eq!(*model.get(&CancelToken::never()).unwrap(), 5);
     }
 
     #[test]
     fn a_preload_loads_the_model_the_next_caller_uses() {
         let attempts = Arc::new(AtomicUsize::new(0));
         let build_attempts = Arc::clone(&attempts);
-        let model = ModelLoad::deferred(move |_cancel| {
+        let model = ModelLoad::new(move |_cancel| {
             build_attempts.fetch_add(1, Ordering::SeqCst);
             Ok(7_u32)
         });
-        let preload = model.preload().expect("a deferred model preloads");
+        let loader = model.loader();
 
-        thread::spawn(move || preload(&CancelToken::never()))
+        thread::spawn(move || loader.load(&CancelToken::never()))
             .join()
             .expect("the preload should finish")
             .expect("the preload should load");
@@ -155,9 +352,9 @@ mod tests {
     }
 
     #[test]
-    fn request_cancellation_stops_the_load() {
+    fn a_stopped_first_load_still_needs_one() {
         let (started, loading) = mpsc::sync_channel(1);
-        let model = Arc::new(ModelLoad::<u32>::deferred(move |cancel| {
+        let model = Arc::new(ModelLoad::<u32>::new(move |cancel| {
             started.send(()).expect("the test should be listening");
             while !cancel.is_cancelled() {
                 thread::sleep(Duration::from_millis(5));
@@ -174,5 +371,7 @@ mod tests {
         let outcome = waiting.join().expect("the caller should finish");
 
         assert!(matches!(outcome, Err(TranscriptionError::Cancelled)));
+        assert_eq!(model.loader().state(), LoadState::Unloaded);
+        assert!(model.loader().needs_load());
     }
 }

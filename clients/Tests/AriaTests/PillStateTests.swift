@@ -93,6 +93,14 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(PillState.noTextField.life, .seconds(2))
     }
 
+    func testAPressAfterAFailedModelLoadSaysSo() {
+        var event = Aria_Daemon_V1_DictationEvent()
+        event.stage = .failed
+        event.errorCode = .speechModelUnavailable
+
+        XCTAssertEqual(PillState(event), .failed("speech model unavailable"))
+    }
+
     func testASegmentDoesNotChangeThePill() {
         var event = Aria_Daemon_V1_DictationEvent()
         event.stage = .segmentTranscribed

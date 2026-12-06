@@ -117,7 +117,9 @@ Aria keeps the partial files, and choosing the model again resumes it.
 
 Aria switches models between dictations, without a restart. If you're
 dictating, the switch waits until you finish. The first dictation after a
-switch may wait a moment while the new model loads.
+switch may wait a moment while the new model loads. So may the first
+dictation after Aria starts. It records right away, and Aria types its text
+once the model loads.
 
 Whisper Tiny and Parakeet (MLX) type only after recording stops. While you use
 one of them, **Deliver** stays at **After recording stops**. Your choice

@@ -9,7 +9,7 @@ use crate::audio::{WavReplayCapture, check_fallback_input_device};
 use crate::primitives::error_chain;
 use aria_daemon::RELAY_SERVICE_TYPE;
 use aria_daemon::config::{DaemonConfig, RelayConfig, WakeConfig, WakeWordOverride};
-use aria_daemon::ipc::{DaemonClient, Liveness, probe_daemon};
+use aria_daemon::ipc::{DaemonClient, Liveness, SpeechModelStatus, probe_daemon};
 use aria_daemon::ipc::{HOTKEY_HEALTH_SERVICE, WAKE_WORD_HEALTH_SERVICE};
 use aria_kit::segmentation::Engine as SegmentationEngine;
 use aria_kit::speaker::Engine as SpeakerEngine;
@@ -400,6 +400,38 @@ fn running_daemon(socket: &Path, client: &mut DaemonClient, wake: Option<&WakeCo
                 error_chain(&error)
             ),
         );
+    }
+    // An older daemon reports no model, and its load blocked startup.
+    match client.speech_model_status() {
+        Ok(Some(SpeechModelStatus::Failed)) => {
+            return Check::failed(
+                DAEMON,
+                format!(
+                    "running at {}, but its speech model isn't available; the next press starts loading it again",
+                    socket.display()
+                ),
+            );
+        }
+        Ok(Some(SpeechModelStatus::Loading)) => {
+            return Check::warning(
+                DAEMON,
+                format!(
+                    "running at {}, still loading its speech model",
+                    socket.display()
+                ),
+            );
+        }
+        Ok(Some(SpeechModelStatus::Ready) | None) => {}
+        Err(error) => {
+            return Check::warning(
+                DAEMON,
+                format!(
+                    "running at {}, but its speech model status is unreadable: {}",
+                    socket.display(),
+                    error_chain(&error)
+                ),
+            );
+        }
     }
     // A missing Accessibility grant is the expected first-run state, so an
     // unarmed hotkey warns with the fix instead of failing.

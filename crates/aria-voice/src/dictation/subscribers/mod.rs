@@ -58,6 +58,7 @@ fn message(code: RpcErrorCode) -> &'static str {
         RpcErrorCode::DeliveryInterrupted => "Focus moved, so typing stopped.",
         RpcErrorCode::ApplicationExcluded => "Aria is off in this app.",
         RpcErrorCode::NoTextField => "No text field, so nothing was typed.",
+        RpcErrorCode::SpeechModelUnavailable => "The speech model failed to load. Run aria doctor.",
         RpcErrorCode::DeliveryFailed | RpcErrorCode::DeliveryTimeout => {
             "The transcript could not be delivered."
         }

@@ -1392,6 +1392,10 @@ pub enum TranscriptionError {
     #[error("the model loader stopped unexpectedly")]
     LoadPanicked,
 
+    /// The model's last load failed, so this call doesn't load it again.
+    #[error("the model failed to load and stays unavailable until it loads again")]
+    ModelUnavailable,
+
     #[error("transcription was cancelled")]
     Cancelled,
 

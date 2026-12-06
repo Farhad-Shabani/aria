@@ -4,7 +4,9 @@ import GRPCProtobuf
 /// Subscribes to the daemon's event stream over its Unix socket.
 ///
 /// The daemon comes and goes, so a dropped stream is normal rather than an
-/// error: report the gap, wait, and subscribe again.
+/// error: report the gap, wait, and subscribe again. A new daemon binds its
+/// socket before it arms the Aria key, so subscribing as the socket appears
+/// usually sees the first press.
 @MainActor
 final class DaemonEvents {
     /// One stream, many readers: every overlay watches the same subscription.
@@ -78,19 +80,27 @@ final class DaemonEvents {
         systemTranscriptionHandlers.append(handle)
     }
 
-    /// Called each time the stream connects. It doesn't replay what it missed.
+    /// Called each time the stream connects. It doesn't replay what it
+    /// missed, apart from the system transcription's lines so far.
     func onStreamOpened(_ handle: @escaping () -> Void) {
         streamOpenedHandlers.append(handle)
     }
 
+    /// How long to wait for a change in the daemon's runtime directory before
+    /// subscribing again anyway, as for a daemon that stopped answering.
     private static let retryDelay = Duration.seconds(2)
 
     private var task: Task<Void, Never>?
+    /// The runtime directory changed since the last attempt began.
+    private var changed = false
+    private var pause: Task<Void, Never>?
 
     func start() {
         guard task == nil else { return }
+        watchRuntimeDirectory()
         task = Task { [weak self] in
             while !Task.isCancelled {
+                self?.changed = false
                 await self?.subscribeOnce()
                 self?.publish(dictation: nil)
                 self?.publish(chat: nil)
@@ -99,9 +109,36 @@ final class DaemonEvents {
                 self?.publish(ghost: nil)
                 self?.publish(settings: nil)
                 self?.publish(systemTranscription: nil)
-                try? await Task.sleep(for: Self.retryDelay)
+                await self?.awaitChange()
             }
         }
+    }
+
+    /// A watch ends when its folder moves or goes, or when a folder above a
+    /// missing one changes, so the next one looks again. One that ends
+    /// without yielding found no folder, and the retry delay is left to pace
+    /// the attempts.
+    private func watchRuntimeDirectory() {
+        let directory = RuntimeFiles.daemonSocketURL.deletingLastPathComponent()
+        Task { [weak self] in
+            var watching = true
+            while watching, !Task.isCancelled {
+                watching = false
+                for await _ in RuntimeDirectoryWatch.changes(of: directory) {
+                    watching = true
+                    self?.changed = true
+                    self?.pause?.cancel()
+                }
+            }
+        }
+    }
+
+    private func awaitChange() async {
+        guard !changed else { return }
+        let pause = Task { _ = try? await Task.sleep(for: Self.retryDelay) }
+        self.pause = pause
+        await pause.value
+        self.pause = nil
     }
 
     private func publish(dictation: Aria_Daemon_V1_DictationEvent?) {
