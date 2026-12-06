@@ -18,14 +18,17 @@ const READ_BUDGET: Duration = Duration::from_millis(100);
 const UNITS_BEFORE: cf::Index = 2;
 /// What web views report in place of an embedded object or image.
 const OBJECT_REPLACEMENT: char = '\u{FFFC}';
+/// The class of xterm.js's hidden input. VS Code and Cursor use xterm.js.
+const TERMINAL_INPUT_CLASS: &str = "xterm-helper-textarea";
 
 /// Where typed keys would land in an app: its focused element, when that
 /// element takes text.
 pub(super) struct Focus {
     pub(super) application: arc::R<ax::UiElement>,
     pub(super) element: arc::R<ax::UiElement>,
-    /// Absent where the element shows no caret, as a native document that
-    /// hides its text does. Only the element's identity can be checked then.
+    /// Absent where the element shows no caret, as in a native document that
+    /// hides its text, or a web terminal. Then only the element's identity can
+    /// be checked.
     pub(super) selection: Option<cf::Range>,
 }
 
@@ -71,6 +74,13 @@ pub(super) fn read_focus(process: u32, deadline: Instant) -> Result<Focus, Refus
     {
         return Err(NoText("a page or a list takes keys only in a text field"));
     }
+    let selection = match selection {
+        Some(selection) => {
+            let classes = element::dom_classes(&element, deadline).map_err(Unreadable)?;
+            shown_caret(selection, &classes)
+        }
+        None => None,
+    };
     // An element that lost focus still answers for itself, so focus is read
     // again once its answers are in.
     let now = element::focused_element(&application, deadline).map_err(Unreadable)?;
@@ -177,6 +187,13 @@ fn takes_keys_only_in_text(container: &str) -> bool {
     )
 }
 
+/// A web terminal rewrites its hidden input itself, so that caret never shows
+/// where typed text went.
+fn shown_caret(selection: cf::Range, classes: &[String]) -> Option<cf::Range> {
+    let is_terminal_input = classes.iter().any(|class| class == TERMINAL_INPUT_CLASS);
+    (!is_terminal_input).then_some(selection)
+}
+
 fn context(focus: &Focus, deadline: Instant) -> Result<Caret, &'static str> {
     let field = &focus.element;
     let selection = focus.selection.as_ref().ok_or("no caret shown")?;
@@ -267,6 +284,20 @@ mod tests {
         for container in ["AXSplitGroup", "AXScrollArea", "AXWindow"] {
             assert!(!takes_keys_only_in_text(container), "{container}");
         }
+    }
+
+    #[test]
+    fn a_web_terminals_hidden_input_shows_no_caret() {
+        let selection = cf::Range { loc: 6, len: 0 };
+        let shown = |classes: &[&str]| {
+            let classes: Vec<String> = classes.iter().map(ToString::to_string).collect();
+            shown_caret(selection, &classes).map(|selection| (selection.loc, selection.len))
+        };
+
+        assert_eq!(shown(&["xterm-helper-textarea"]), None);
+        // VS Code's editor, and a native field.
+        assert_eq!(shown(&["native-edit-context"]), Some((6, 0)));
+        assert_eq!(shown(&[]), Some((6, 0)));
     }
 
     #[test]

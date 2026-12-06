@@ -53,6 +53,24 @@ pub(super) fn subrole(
     }
 }
 
+/// Empty outside a web view.
+pub(super) fn dom_classes(
+    element: &ax::UiElement,
+    deadline: Instant,
+) -> Result<Vec<String>, &'static str> {
+    limit(element, deadline)?;
+    let attribute = cf::String::from_str("AXDOMClassList");
+    let classes = match element.attr_value(ax::Attr::with_string(&attribute)) {
+        Ok(classes) => classes,
+        Err(error) if is_absent(error) => return Ok(Vec::new()),
+        Err(_) => return Err("DOM classes unreadable"),
+    };
+    Ok(items(&classes)
+        .ok_or("DOM classes are not a list")?
+        .filter_map(|class| class.try_as_string().map(|class| class.to_string()))
+        .collect())
+}
+
 pub(super) fn has_ancestor(
     element: &ax::UiElement,
     application: &ax::UiElement,
@@ -194,11 +212,6 @@ pub(super) fn window_number(window: &ax::UiElement) -> Option<cidre::cg::WindowI
 }
 
 /// Accessibility lists windows front to back.
-#[allow(
-    unsafe_code,
-    reason = "cidre 0.28 has no checked cast to CFArray; the runtime type is \
-              checked before casting, and the invariants live on the SAFETY comments"
-)]
 pub(super) fn is_first_window(
     application: &ax::UiElement,
     window: &cf::Type,
@@ -208,18 +221,29 @@ pub(super) fn is_first_window(
     let windows = application
         .attr_value(ax::attr::windows())
         .map_err(|_| "window list unreadable")?;
-    if windows.get_type_id() != cf::Array::type_id() {
-        return Err("window list is not a list");
+    let first = items(&windows)
+        .ok_or("window list is not a list")?
+        .next()
+        .ok_or("no windows")?;
+    Ok(first.equal(window))
+}
+
+#[allow(
+    unsafe_code,
+    reason = "cidre 0.28 has no checked cast to CFArray; the runtime type is \
+              checked before casting, and the invariants live on the SAFETY comments"
+)]
+fn items(value: &cf::Type) -> Option<impl Iterator<Item = &cf::Type>> {
+    if value.get_type_id() != cf::Array::type_id() {
+        return None;
     }
     // SAFETY: the type ID identifies a CFArray, and the borrow retains its owner.
-    let windows = unsafe { &*std::ptr::from_ref::<cf::Type>(&windows).cast::<cf::Array>() };
-    if windows.is_empty() {
-        return Err("no windows");
-    }
-    // SAFETY: index 0 exists, and Accessibility lists only CF objects, which
-    // `windows` keeps alive for this borrow.
-    let first = unsafe { &*windows.get(0).cast::<cf::Type>() };
-    Ok(first.equal(window))
+    let list = unsafe { &*std::ptr::from_ref::<cf::Type>(value).cast::<cf::Array>() };
+    Some((0..list.len()).map(move |index| {
+        // SAFETY: `index` is in bounds, and Accessibility lists only CF
+        // objects, which `list` keeps alive for this borrow.
+        unsafe { &*list.get(index).cast::<cf::Type>() }
+    }))
 }
 
 /// Bounds the next Accessibility call by what is left of the budget.
