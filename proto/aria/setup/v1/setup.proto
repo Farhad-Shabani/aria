@@ -140,7 +140,7 @@ message Missing {
     KIND_GRANT = 5;
     // Modifier Keys in Keyboard settings turns the Aria key into another key,
     // so the hotkey listener never sees it.
-    KIND_KEY_REMAPPED = 7;
+    KIND_KEY_REMAPPED = 6;
   }
   Kind kind = 1;
   // The model ID when kind is KIND_MODEL.
@@ -286,9 +286,9 @@ enum Outcome {
 // Accessibility grant.
 enum Grant {
   GRANT_UNSPECIFIED = 0;
-  GRANT_ARMED = 2;
+  GRANT_ARMED = 1;
   // The daemon runs but the listener has not armed; the grant is owed.
-  GRANT_WAITING = 3;
+  GRANT_WAITING = 2;
 }
 
 message ServiceStatus {

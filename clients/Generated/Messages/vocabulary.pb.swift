@@ -155,11 +155,11 @@ public nonisolated enum Aria_Daemon_V1_VocabularyActivity: SwiftProtobuf.Enum, S
   case refreshing // = 2
 
   /// The last refresh exceeded a resource limit.
-  case limitReached // = 4
-  case refreshFailed // = 5
+  case limitReached // = 3
+  case refreshFailed // = 4
 
   /// The list was dropped to free memory.
-  case evicted // = 6
+  case evicted // = 5
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -171,9 +171,9 @@ public nonisolated enum Aria_Daemon_V1_VocabularyActivity: SwiftProtobuf.Enum, S
     case 0: self = .unspecified
     case 1: self = .idle
     case 2: self = .refreshing
-    case 4: self = .limitReached
-    case 5: self = .refreshFailed
-    case 6: self = .evicted
+    case 3: self = .limitReached
+    case 4: self = .refreshFailed
+    case 5: self = .evicted
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -183,9 +183,9 @@ public nonisolated enum Aria_Daemon_V1_VocabularyActivity: SwiftProtobuf.Enum, S
     case .unspecified: return 0
     case .idle: return 1
     case .refreshing: return 2
-    case .limitReached: return 4
-    case .refreshFailed: return 5
-    case .evicted: return 6
+    case .limitReached: return 3
+    case .refreshFailed: return 4
+    case .evicted: return 5
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -448,7 +448,7 @@ nonisolated extension Aria_Daemon_V1_VocabularyCompleteness: SwiftProtobuf._Prot
 }
 
 nonisolated extension Aria_Daemon_V1_VocabularyActivity: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0VOCABULARY_ACTIVITY_UNSPECIFIED\0\u{1}VOCABULARY_ACTIVITY_IDLE\0\u{1}VOCABULARY_ACTIVITY_REFRESHING\0\u{2}\u{2}VOCABULARY_ACTIVITY_LIMIT_REACHED\0\u{1}VOCABULARY_ACTIVITY_REFRESH_FAILED\0\u{1}VOCABULARY_ACTIVITY_EVICTED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0VOCABULARY_ACTIVITY_UNSPECIFIED\0\u{1}VOCABULARY_ACTIVITY_IDLE\0\u{1}VOCABULARY_ACTIVITY_REFRESHING\0\u{1}VOCABULARY_ACTIVITY_LIMIT_REACHED\0\u{1}VOCABULARY_ACTIVITY_REFRESH_FAILED\0\u{1}VOCABULARY_ACTIVITY_EVICTED\0")
 }
 
 nonisolated extension Aria_Daemon_V1_ListWordsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

@@ -398,10 +398,10 @@ public nonisolated enum Aria_Setup_V1_Outcome: SwiftProtobuf.Enum, Swift.CaseIte
 public nonisolated enum Aria_Setup_V1_Grant: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
-  case armed // = 2
+  case armed // = 1
 
   /// The daemon runs but the listener has not armed; the grant is owed.
-  case waiting // = 3
+  case waiting // = 2
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -411,8 +411,8 @@ public nonisolated enum Aria_Setup_V1_Grant: SwiftProtobuf.Enum, Swift.CaseItera
   public init?(rawValue: Int) {
     switch rawValue {
     case 0: self = .unspecified
-    case 2: self = .armed
-    case 3: self = .waiting
+    case 1: self = .armed
+    case 2: self = .waiting
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -420,8 +420,8 @@ public nonisolated enum Aria_Setup_V1_Grant: SwiftProtobuf.Enum, Swift.CaseItera
   public var rawValue: Int {
     switch self {
     case .unspecified: return 0
-    case .armed: return 2
-    case .waiting: return 3
+    case .armed: return 1
+    case .waiting: return 2
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -717,7 +717,7 @@ public nonisolated struct Aria_Setup_V1_Missing: Sendable {
 
     /// Modifier Keys in Keyboard settings turns the Aria key into another key,
     /// so the hotkey listener never sees it.
-    case keyRemapped // = 7
+    case keyRemapped // = 6
     case UNRECOGNIZED(Int)
 
     public init() {
@@ -732,7 +732,7 @@ public nonisolated struct Aria_Setup_V1_Missing: Sendable {
       case 3: self = .model
       case 4: self = .service
       case 5: self = .grant
-      case 7: self = .keyRemapped
+      case 6: self = .keyRemapped
       default: self = .UNRECOGNIZED(rawValue)
       }
     }
@@ -745,7 +745,7 @@ public nonisolated struct Aria_Setup_V1_Missing: Sendable {
       case .model: return 3
       case .service: return 4
       case .grant: return 5
-      case .keyRemapped: return 7
+      case .keyRemapped: return 6
       case .UNRECOGNIZED(let i): return i
       }
     }
@@ -1205,7 +1205,7 @@ nonisolated extension Aria_Setup_V1_Outcome: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension Aria_Setup_V1_Grant: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0GRANT_UNSPECIFIED\0\u{2}\u{2}GRANT_ARMED\0\u{1}GRANT_WAITING\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0GRANT_UNSPECIFIED\0\u{1}GRANT_ARMED\0\u{1}GRANT_WAITING\0")
 }
 
 nonisolated extension Aria_Setup_V1_Job: SwiftProtobuf._ProtoNameProviding {
@@ -1559,7 +1559,7 @@ nonisolated extension Aria_Setup_V1_Missing: SwiftProtobuf.Message, SwiftProtobu
 }
 
 nonisolated extension Aria_Setup_V1_Missing.Kind: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_UNSPECIFIED\0\u{1}KIND_SETTINGS\0\u{1}KIND_WAKEWORD\0\u{1}KIND_MODEL\0\u{1}KIND_SERVICE\0\u{1}KIND_GRANT\0\u{2}\u{2}KIND_KEY_REMAPPED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_UNSPECIFIED\0\u{1}KIND_SETTINGS\0\u{1}KIND_WAKEWORD\0\u{1}KIND_MODEL\0\u{1}KIND_SERVICE\0\u{1}KIND_GRANT\0\u{1}KIND_KEY_REMAPPED\0")
 }
 
 nonisolated extension Aria_Setup_V1_Selections: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

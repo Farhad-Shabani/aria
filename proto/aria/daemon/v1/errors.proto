@@ -52,19 +52,19 @@ enum ErrorCode {
   ERROR_CODE_NO_SPEECH = 104;
   ERROR_CODE_TRANSCRIPTION_FAILED = 105;
   ERROR_CODE_DELIVERY_FAILED = 106;
-  ERROR_CODE_DELIVERY_TARGET_CHANGED = 108;
+  ERROR_CODE_DELIVERY_TARGET_CHANGED = 107;
   // Streaming typed part of the text, then stopped because focus or the caret
   // moved.
-  ERROR_CODE_DELIVERY_INTERRUPTED = 109;
+  ERROR_CODE_DELIVERY_INTERRUPTED = 108;
   // The app in front has Aria switched off, so nothing was recorded or typed.
-  ERROR_CODE_APPLICATION_EXCLUDED = 110;
+  ERROR_CODE_APPLICATION_EXCLUDED = 109;
   // No text field has focus in the app in front, so nothing was typed.
-  ERROR_CODE_NO_TEXT_FIELD = 111;
+  ERROR_CODE_NO_TEXT_FIELD = 110;
   // The speech model failed to load. A press made after the failure is
   // refused before it records, which lets the model load again, so a later
   // press can work. One that recorded while the load ran keeps its audio in
   // history.
-  ERROR_CODE_SPEECH_MODEL_UNAVAILABLE = 112;
+  ERROR_CODE_SPEECH_MODEL_UNAVAILABLE = 111;
   ERROR_CODE_SYNTHESIS_FAILED = 200;
   ERROR_CODE_PLAYBACK_FAILED = 201;
   ERROR_CODE_SPEECH_TIMEOUT = 202;
