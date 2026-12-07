@@ -28,6 +28,8 @@ Open **Settings…** from Aria's menu. The sidebar lists these pages:
   own, or nothing.
 - **Prompts** lists Markdown files that say what to make of what you say,
   each with its own shortcut. See [Prompts](./prompts.md).
+- **Apps** gives an app its own output and delivery, or keeps Aria out of
+  it. See [Per-app settings](./macos.md#per-app-settings).
 - **Privacy** controls history, retained audio, and memory.
 - **Phone** pairs [Aria for iPhone](https://apps.apple.com/app/id6823881648) and lets
   your iPhone press **Return** on your Mac.

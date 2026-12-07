@@ -11,14 +11,15 @@ the result where you were. For example:
 
 Each prompt is a Markdown file of instructions you write.
 
-**What you say and the prompt file go to Claude Code or Codex, which may send
-them to cloud services.** Aria transcribes your speech before sending the text.
+**What you say and the prompt file go to the assistant you chose for Chat.
+Claude Code and Codex may send them to cloud services.** Aria transcribes your speech before sending the text.
 Read [Privacy](./privacy.md#prompts) before using a prompt.
 
 ## Before you start
 
-Set up Claude Code or Codex by following
-[Chat with an assistant](./chat.md#before-you-start). Prompts use the
+Set up an assistant by following
+[Chat with an assistant](./chat.md#before-you-start), or
+[set up a local model](./chat.md#use-a-local-model). Prompts use the
 same assistant and model as Chat. You can change both in
 [Assistant settings](./settings.md#assistant).
 

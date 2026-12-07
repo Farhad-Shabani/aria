@@ -59,7 +59,8 @@ The threshold must be greater than zero and at most one. A higher value
 requires a stronger match and can reduce accidental triggers; it may also
 miss intended ones. Adjust it only after checking the model and microphone.
 
-To disable wake triggers, set `wake.enabled: false` and restart the service.
+To disable wake triggers, run `aria settings set wake.enabled off` and restart
+the service.
 Ordinary dictation remains available, including after wake inference fails.
 To stop the daemon itself, use `aria service stop`.
 
