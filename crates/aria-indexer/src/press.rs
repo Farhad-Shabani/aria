@@ -453,16 +453,20 @@ mod tests {
     #[test]
     fn a_slow_capture_spends_none_of_the_lookups_time() {
         let base = tempfile::tempdir().unwrap();
-        let aria = project(base.path(), "aria");
         let (runtime, _worker) = local_runtime(base.path());
-        let _thread = runtime.spawn_finder_with(found(Some(aria.as_path())));
+        let (given, deadline) = mpsc::channel();
+        let _thread = runtime.spawn_finder_with(move |_, deadline, _| {
+            let _ = given.send(deadline);
+            None
+        });
         let budget = Duration::from_millis(150);
         let mut press = PressVocabulary::in_front_within(Arc::clone(&runtime), None, budget);
 
-        std::thread::sleep(budget + Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(10));
+        let asked = Instant::now();
         press.find(None);
 
-        assert_eq!(settled(&press), Some(canonical(&aria)));
+        assert!(deadline.recv_timeout(PLENTY).unwrap() >= asked + budget);
     }
 
     #[test]

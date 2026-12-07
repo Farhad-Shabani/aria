@@ -204,13 +204,18 @@ default. Your iPhone and Apple Watch can then ask your Mac to press
 **Return** after their text. Your Mac presses it only where that text went.
 It also sends the device the name of the app the text went to.
 
+Keep Aria for iPhone and Aria on your Mac at the same version. An older
+iPhone app can fail with a newer Mac. A newer iPhone app asks you to update
+Aria on your Mac.
+
 ## Keep Aria running
 
 Dictation needs Aria's background service. Opening the app starts it; choosing
 **Quit Aria** stops it until you open the app again. Keep Aria allowed under
 **System Settings → General → Login Items → Allow in the Background**.
 
-You can enable **Launch at login** under **Settings → General**.
+To start Aria when you log in, switch on **Open at login** under
+**Settings → General**.
 
 Once dictation works, you can [correct project names](./project-spellings.md)
 or [review its history](./history.md).

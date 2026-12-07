@@ -16,7 +16,9 @@ from the text.
 
 On your computer, Aria keeps a recording in memory while it transcribes it.
 Only history saves audio to disk. The iPhone and Apple Watch apps send audio
-to your Mac as they record, without saving it. Swap or a crash dump can still
+to your Mac as they record, without saving it. While your Mac saves history,
+your iPhone keeps the text of the last 50 dictations from your iPhone and
+Apple Watch, for its Recents list. Swap or a crash dump can still
 put audio on disk, and deletion isn't secure erasure.
 
 On a Mac, **Mute while recording** asks macOS to silence other apps, except
@@ -116,10 +118,10 @@ from `~/.aria`, and expiry doesn't either. Deleting the chat does.
 ## Prompts
 
 [Prompts](./prompts.md) send your spoken words as text, along with the prompt
-file's instructions, to Claude Code or Codex. A prompt you run on a history
+file's instructions, to the assistant you chose for Chat. A prompt you run on a history
 entry sends that entry's text instead: a chat's reply, or a transcript's
-whole text. The assistant may send that text to cloud
-services.
+whole text. Claude Code and Codex may send that text to cloud services. A
+Local Provider runs on your Mac.
 
 With history on, Aria saves the result of a prompt you run on a history entry
 under that entry. Aria deletes it with the entry.

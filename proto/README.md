@@ -8,11 +8,11 @@ The daemon serves gRPC, health, and reflection (v1 and v1alpha) over a
 per-user Unix socket protected by filesystem permissions. Setup messages are
 excluded from daemon reflection.
 
-Paired phones reach relay, settings, and health over TLS with a pinned
-client certificate. Pairing exchanges a one-time code for that pin. LAN
-settings writes are restricted to relay settings; other daemon services
-stay local. The inference host has a separate TLS service and local admin
-socket, described in `inference.proto`.
+Paired phones reach relay, settings, the phone microphone, and health over
+TLS with a pinned client certificate. Pairing, which needs no pin, exchanges
+a one-time code for that pin. LAN settings writes are restricted to relay
+settings; other daemon services stay local. The inference host has a
+separate TLS service and local admin socket, described in `inference.proto`.
 
 Run `just proto-check` for formatting and lint, and `just proto-swift` to
 regenerate Swift clients.

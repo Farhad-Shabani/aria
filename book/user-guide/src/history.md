@@ -21,7 +21,9 @@ A saved dictation also keeps the path of the project folder that
 [Project vocabulary](./project-spellings.md) found for it. While project
 vocabulary is on, a retry corrects with that project's names again. If Aria no
 longer holds those names, as after a restart, that retry uses only your
-dictionary while Aria scans the project again.
+dictionary while Aria scans the project again. If the folder was moved or
+deleted, or is on a network volume, the retry fails. To retry without it,
+turn off project vocabulary first.
 
 Aria deletes old dictations and chats on its own, so personal text doesn't
 pile up on your Mac. It deletes them after 30 days. Transcripts stay until you

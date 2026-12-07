@@ -20,6 +20,10 @@ the words.
 
 Copying replaces the clipboard.
 
+Aria types some spoken numbers and names as people write them. For example,
+“V two point four” types `v2.4`, “P zero” types `P0`, and “four K” types
+`4K`.
+
 Plain `aria dictate` uses your saved output setting. `--mode copy` chooses
 the clipboard for this recording without changing that setting.
 
@@ -60,7 +64,7 @@ segments while you speak. With Copy output or a speech model that can't
 stream, Aria delivers the whole text once you stop instead. If you switch to
 another app or field, Aria keeps recording. It types what you said once you're back in that field. Clicking or
 typing in that field stops the dictation, in apps that report their text
-cursor.
+cursor. Aria ignores the text cursor in the terminal of VS Code or Cursor.
 
 In Ghostty 1.3 or later, and in tmux in iTerm2 or Terminal.app, Aria pastes
 the text instead of typing it. A program that supports bracketed paste then

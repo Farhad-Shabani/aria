@@ -87,8 +87,8 @@ account. If you installed it after Aria started, [restart the service](#restart)
 On Linux, if it lives outside the service's saved `PATH`, run
 `aria service install` so the service can find it.
 
-On a Mac, **Settings → Assistant** marks an assistant that is not installed or
-not signed in, and shows how to fix it. After you sign in, switch back to
+On a Mac, **Settings → General → Assistant** marks an assistant that is not
+installed or not signed in, and shows how to fix it. After you sign in, switch back to
 Settings and it checks again.
 A chat that fails for either reason says so in the status pill.
 

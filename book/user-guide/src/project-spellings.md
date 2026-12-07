@@ -46,14 +46,16 @@ neither.
 
 ## Refresh the names
 
-After you add or rename files, refresh the names:
+Aria doesn't watch the folder for changes. When you dictate in a project,
+Aria reads its names again if it last read them at least 30 seconds ago.
+To read them now, as after you add or rename files, run:
 
 ```sh
-aria vocabulary refresh
-aria vocabulary status
+aria vocabulary refresh "$PWD"
+aria vocabulary status "$PWD"
 ```
 
-Refresh runs in the background. Aria doesn't watch the folder for changes.
+Refresh runs in the background.
 
 ## Which folder applies
 
@@ -99,8 +101,12 @@ may stay unchanged.
 
 ## Read the status
 
-`aria vocabulary status` prints the folder's project, then how many names Aria
-uses, out of the names it found.
+`aria vocabulary status "$PWD"` prints the folder's project, then how many
+names Aria uses, out of the names it found. For a folder that holds
+several repositories, it also shows how many parts are ready, such as
+`3 of 5 parts`. Each repository is one part, and the folder's own names are
+another.
+Without a folder, it checks the folder in `dictation.vocabulary.dir`.
 
 | Status shows | Meaning | What to do |
 |---|---|---|
@@ -108,6 +114,9 @@ uses, out of the names it found.
 | `Refreshing` | Aria is reading the folder. | Run `aria vocabulary status` again. |
 | `partial` | Aria stopped at a limit, or skipped a folder it couldn't read. It kept the names nearest the top. | To include deeper names, choose a smaller folder. |
 | `TooLarge` | The folder's names don't fit Aria's limits. | Choose a smaller folder. |
+| `Stale` | Aria corrects with names it read earlier, while it rebuilds them for your changed dictionary or after a refresh failed. | Run `aria vocabulary status "$PWD"` again. |
+| `Unavailable` | Aria holds no names for the project. It hasn't read them yet, or it dropped them to free memory. | Dictate in the folder, or run `aria vocabulary refresh "$PWD"`. |
+| `Disabled` | Project vocabulary is off, or you passed no folder and `dictation.vocabulary.dir` is empty. | Pass a folder, or turn project vocabulary on. |
 
 ## Turn off or forget
 

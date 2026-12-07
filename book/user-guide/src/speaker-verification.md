@@ -43,8 +43,9 @@ It shows each profile's name and role.
 ## Use your profile
 
 Enrollment does not turn filtering on. In the Mac app, enable
-**Settings → Recognition → Only type my voice**. It is off by default. The
-CLI cannot change it, but CLI dictation follows it.
+**Settings → Recognition → Only type my voice**. It is off by default. In a
+terminal, run `aria settings set dictation.own_voice_only on`. CLI dictation
+follows it too.
 
 Aria rejects speech judged to be another voice. When there is too little
 usable audio to identify the speaker, it keeps the words without claiming
@@ -83,8 +84,10 @@ The previous owner becomes a guest.
 
 Transcription names a voice with a profile once it is sure who is
 speaking. Other voices get numbers, such as Speaker 1.
-Labels can change as more audio arrives, so the saved transcript may differ
-from what the terminal printed first.
+A live line first shows with no speaker. It gets its label once, within
+12 seconds of audio, and keeps it. The transcript file gets the same line.
+`aria transcribe follow` prints a first guess at each speaker instead, so the
+saved transcript may differ from what it printed.
 
 ## Replace or remove
 

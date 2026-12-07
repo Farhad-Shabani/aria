@@ -40,7 +40,7 @@ const TXT_VERSION: &str = "version=1";
 /// Tells a phone when this Mac needs an update. Raise it only when the phone
 /// apps start needing something new from this daemon. A `u16`, as the phone
 /// parses one.
-const PROTOCOL: u16 = 1;
+const PROTOCOL: u16 = 2;
 
 /// Registering waits for mDNSResponder's answer. A wedged mDNSResponder must
 /// not hold up the daemon's start.

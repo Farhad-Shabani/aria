@@ -501,10 +501,14 @@ pub(super) enum Settled {
 /// Text a writer has stopped writing. An editor saving in place shows a
 /// prefix first, which can parse.
 pub(super) fn settled_text(target: &Path) -> Result<Settled, SettingsError> {
+    settled_text_with(target, thread::sleep)
+}
+
+fn settled_text_with(target: &Path, wait: impl FnOnce(Duration)) -> Result<Settled, SettingsError> {
     let text = read_text(target)?;
     let Some(stamp) = text.as_ref().map(|text| text.stamp) else {
         // An editor can save by deleting the file and creating it again.
-        thread::sleep(SETTLE);
+        wait(SETTLE);
         return Ok(match Stamp::of(target)? {
             Some(_) => Settled::Changing,
             None => Settled::Text(None),
@@ -516,7 +520,7 @@ pub(super) fn settled_text(target: &Path) -> Result<Settled, SettingsError> {
     if age >= SETTLE {
         return Ok(Settled::Text(text));
     }
-    thread::sleep(SETTLE - age);
+    wait(SETTLE - age);
     if Stamp::of(target)? != Some(stamp) {
         return Ok(Settled::Changing);
     }
@@ -973,15 +977,35 @@ mod tests {
     fn a_file_back_during_the_wait_counts_as_changing() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("settings.toml");
-        let editor_path = path.clone();
-        let editor = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            fs::write(editor_path, "[history]\nenabled = false\n").unwrap();
-        });
 
-        let settled = settled_text(&path).expect("reads");
+        let settled = settled_text_with(&path, |_| {
+            fs::write(&path, "[history]\nenabled = false\n").unwrap();
+        })
+        .expect("reads");
 
-        editor.join().unwrap();
+        assert!(matches!(settled, Settled::Changing));
+    }
+
+    /// An editor writing in place shows a prefix first. Applied, its missing
+    /// `history.enabled = false` would save the next dictation.
+    #[test]
+    fn a_save_still_landing_counts_as_changing() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "# a note\n").unwrap();
+        // A time ahead of the clock keeps the prefix inside the settle wait.
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(3600))
+            .unwrap();
+
+        let settled = settled_text_with(&path, |_| {
+            fs::write(&path, "# a note\n[history]\nenabled = false\n").unwrap();
+        })
+        .expect("reads");
+
         assert!(matches!(settled, Settled::Changing));
     }
 
