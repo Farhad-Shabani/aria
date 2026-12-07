@@ -756,7 +756,7 @@ nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsRequest: SwiftProtobu
 
 nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ListUnsavedTranscriptsResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}transcripts\0\u{3}history_full\0\u{4}\u{2}unsaved_dir\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}transcripts\0\u{3}history_full\0\u{3}unsaved_dir\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -766,7 +766,7 @@ nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsResponse: SwiftProtob
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.transcripts) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self.historyFull) }()
-      case 4: try { try decoder.decodeSingularStringField(value: &self.unsavedDir) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.unsavedDir) }()
       default: break
       }
     }
@@ -780,7 +780,7 @@ nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsResponse: SwiftProtob
       try visitor.visitSingularBoolField(value: self.historyFull, fieldNumber: 2)
     }
     if !self.unsavedDir.isEmpty {
-      try visitor.visitSingularStringField(value: self.unsavedDir, fieldNumber: 4)
+      try visitor.visitSingularStringField(value: self.unsavedDir, fieldNumber: 3)
     }
     try unknownFields.traverse(visitor: &visitor)
   }

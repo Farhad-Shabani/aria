@@ -25,15 +25,15 @@ service DictationService {
 
 message StartDictationRequest {
   // Required: no stored setting applies, so UNSPECIFIED is invalid.
-  StopMode stop_mode = 2;
+  StopMode stop_mode = 1;
   // Where the text goes besides back to the caller. Required.
   oneof route {
     // Typed or copied, and saved to history when history is on.
-    DeliverRoute deliver = 9;
+    DeliverRoute deliver = 2;
     // Handed back only: neither typed nor saved.
-    TranscriptOnlyRoute transcript_only = 10;
+    TranscriptOnlyRoute transcript_only = 3;
     // Not typed, but saved to history when history is on.
-    HistoryOnlyRoute history_only = 11;
+    HistoryOnlyRoute history_only = 4;
   }
   // Absent uses the daemon-selected project vocabulary.
   oneof project {
@@ -42,7 +42,7 @@ message StartDictationRequest {
   }
   // A bare Escape, pressed in any app, cancels this dictation. The app
   // doesn't receive that Escape.
-  bool escape_cancels = 12;
+  bool escape_cancels = 7;
 }
 
 message ProjectVocabularyDisabled {}

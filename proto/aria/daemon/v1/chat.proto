@@ -87,9 +87,9 @@ message AskRequest {
 
   // Required.
   oneof chat {
-    FolderChat folder = 11;
-    NamedChat named = 12;
-    StartChat start = 13;
+    FolderChat folder = 3;
+    NamedChat named = 4;
+    StartChat start = 5;
   }
   string text = 6;
   // The text came from a recording the own-voice gate judged as the
@@ -323,7 +323,7 @@ message RenameChatRequest {
   // Required.
   ChatKey chat = 1;
   // Under NamedChat.name's rules.
-  string name = 3;
+  string name = 2;
 }
 
 message RenameChatResponse {

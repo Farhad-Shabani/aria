@@ -1283,7 +1283,7 @@ nonisolated extension Aria_Daemon_V1_ListAssistantModelsResponse: SwiftProtobuf.
 
 nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AskRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}assistant_id\0\u{3}model_id\0\u{2}\u{4}text\0\u{3}own_voice\0\u{3}output_mode\0\u{3}tap_cancels\0\u{2}\u{2}folder\0\u{1}named\0\u{1}start\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}assistant_id\0\u{3}model_id\0\u{1}folder\0\u{1}named\0\u{1}start\0\u{1}text\0\u{3}own_voice\0\u{3}output_mode\0\u{3}tap_cancels\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1293,11 +1293,7 @@ nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftPro
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularEnumField(value: &self.assistantID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.modelID) }()
-      case 6: try { try decoder.decodeSingularStringField(value: &self.text) }()
-      case 7: try { try decoder.decodeSingularBoolField(value: &self.ownVoice) }()
-      case 8: try { try decoder.decodeSingularEnumField(value: &self._outputMode) }()
-      case 9: try { try decoder.decodeSingularBoolField(value: &self.tapCancels) }()
-      case 11: try {
+      case 3: try {
         var v: Aria_Daemon_V1_FolderChat?
         var hadOneofValue = false
         if let current = self.chat {
@@ -1310,7 +1306,7 @@ nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftPro
           self.chat = .folder(v)
         }
       }()
-      case 12: try {
+      case 4: try {
         var v: Aria_Daemon_V1_NamedChat?
         var hadOneofValue = false
         if let current = self.chat {
@@ -1323,7 +1319,7 @@ nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftPro
           self.chat = .named(v)
         }
       }()
-      case 13: try {
+      case 5: try {
         var v: Aria_Daemon_V1_StartChat?
         var hadOneofValue = false
         if let current = self.chat {
@@ -1336,6 +1332,10 @@ nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftPro
           self.chat = .start(v)
         }
       }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.text) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.ownVoice) }()
+      case 8: try { try decoder.decodeSingularEnumField(value: &self._outputMode) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.tapCancels) }()
       default: break
       }
     }
@@ -1352,6 +1352,21 @@ nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftPro
     if !self.modelID.isEmpty {
       try visitor.visitSingularStringField(value: self.modelID, fieldNumber: 2)
     }
+    switch self.chat {
+    case .folder?: try {
+      guard case .folder(let v)? = self.chat else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .named?: try {
+      guard case .named(let v)? = self.chat else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    }()
+    case .start?: try {
+      guard case .start(let v)? = self.chat else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    }()
+    case nil: break
+    }
     if !self.text.isEmpty {
       try visitor.visitSingularStringField(value: self.text, fieldNumber: 6)
     }
@@ -1363,21 +1378,6 @@ nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftPro
     } }()
     if self.tapCancels != false {
       try visitor.visitSingularBoolField(value: self.tapCancels, fieldNumber: 9)
-    }
-    switch self.chat {
-    case .folder?: try {
-      guard case .folder(let v)? = self.chat else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
-    }()
-    case .named?: try {
-      guard case .named(let v)? = self.chat else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
-    }()
-    case .start?: try {
-      guard case .start(let v)? = self.chat else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
-    }()
-    case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2305,7 +2305,7 @@ nonisolated extension Aria_Daemon_V1_DeleteChatResponse: SwiftProtobuf.Message, 
 
 nonisolated extension Aria_Daemon_V1_RenameChatRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RenameChatRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}chat\0\u{2}\u{2}name\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}chat\0\u{1}name\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2314,7 +2314,7 @@ nonisolated extension Aria_Daemon_V1_RenameChatRequest: SwiftProtobuf.Message, S
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularMessageField(value: &self._chat) }()
-      case 3: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
       default: break
       }
     }
@@ -2329,7 +2329,7 @@ nonisolated extension Aria_Daemon_V1_RenameChatRequest: SwiftProtobuf.Message, S
       try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
     } }()
     if !self.name.isEmpty {
-      try visitor.visitSingularStringField(value: self.name, fieldNumber: 3)
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
     }
     try unknownFields.traverse(visitor: &visitor)
   }

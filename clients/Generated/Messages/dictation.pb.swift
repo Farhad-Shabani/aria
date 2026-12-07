@@ -934,7 +934,7 @@ nonisolated extension Aria_Daemon_V1_DeliveryMode: SwiftProtobuf._ProtoNameProvi
 
 nonisolated extension Aria_Daemon_V1_StartDictationRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StartDictationRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{2}stop_mode\0\u{4}\u{3}project_directory\0\u{3}project_vocabulary_disabled\0\u{2}\u{3}deliver\0\u{3}transcript_only\0\u{3}history_only\0\u{3}escape_cancels\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}stop_mode\0\u{1}deliver\0\u{3}transcript_only\0\u{3}history_only\0\u{3}project_directory\0\u{3}project_vocabulary_disabled\0\u{3}escape_cancels\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -942,7 +942,46 @@ nonisolated extension Aria_Daemon_V1_StartDictationRequest: SwiftProtobuf.Messag
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 2: try { try decoder.decodeSingularEnumField(value: &self.stopMode) }()
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.stopMode) }()
+      case 2: try {
+        var v: Aria_Daemon_V1_DeliverRoute?
+        var hadOneofValue = false
+        if let current = self.route {
+          hadOneofValue = true
+          if case .deliver(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.route = .deliver(v)
+        }
+      }()
+      case 3: try {
+        var v: Aria_Daemon_V1_TranscriptOnlyRoute?
+        var hadOneofValue = false
+        if let current = self.route {
+          hadOneofValue = true
+          if case .transcriptOnly(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.route = .transcriptOnly(v)
+        }
+      }()
+      case 4: try {
+        var v: Aria_Daemon_V1_HistoryOnlyRoute?
+        var hadOneofValue = false
+        if let current = self.route {
+          hadOneofValue = true
+          if case .historyOnly(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.route = .historyOnly(v)
+        }
+      }()
       case 5: try {
         var v: String?
         try decoder.decodeSingularStringField(value: &v)
@@ -964,46 +1003,7 @@ nonisolated extension Aria_Daemon_V1_StartDictationRequest: SwiftProtobuf.Messag
           self.project = .projectVocabularyDisabled(v)
         }
       }()
-      case 9: try {
-        var v: Aria_Daemon_V1_DeliverRoute?
-        var hadOneofValue = false
-        if let current = self.route {
-          hadOneofValue = true
-          if case .deliver(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.route = .deliver(v)
-        }
-      }()
-      case 10: try {
-        var v: Aria_Daemon_V1_TranscriptOnlyRoute?
-        var hadOneofValue = false
-        if let current = self.route {
-          hadOneofValue = true
-          if case .transcriptOnly(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.route = .transcriptOnly(v)
-        }
-      }()
-      case 11: try {
-        var v: Aria_Daemon_V1_HistoryOnlyRoute?
-        var hadOneofValue = false
-        if let current = self.route {
-          hadOneofValue = true
-          if case .historyOnly(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.route = .historyOnly(v)
-        }
-      }()
-      case 12: try { try decoder.decodeSingularBoolField(value: &self.escapeCancels) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.escapeCancels) }()
       default: break
       }
     }
@@ -1015,7 +1015,22 @@ nonisolated extension Aria_Daemon_V1_StartDictationRequest: SwiftProtobuf.Messag
     // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
     // https://github.com/apple/swift-protobuf/issues/1182
     if self.stopMode != .unspecified {
-      try visitor.visitSingularEnumField(value: self.stopMode, fieldNumber: 2)
+      try visitor.visitSingularEnumField(value: self.stopMode, fieldNumber: 1)
+    }
+    switch self.route {
+    case .deliver?: try {
+      guard case .deliver(let v)? = self.route else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case .transcriptOnly?: try {
+      guard case .transcriptOnly(let v)? = self.route else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .historyOnly?: try {
+      guard case .historyOnly(let v)? = self.route else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    }()
+    case nil: break
     }
     switch self.project {
     case .projectDirectory?: try {
@@ -1028,23 +1043,8 @@ nonisolated extension Aria_Daemon_V1_StartDictationRequest: SwiftProtobuf.Messag
     }()
     case nil: break
     }
-    switch self.route {
-    case .deliver?: try {
-      guard case .deliver(let v)? = self.route else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
-    }()
-    case .transcriptOnly?: try {
-      guard case .transcriptOnly(let v)? = self.route else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
-    }()
-    case .historyOnly?: try {
-      guard case .historyOnly(let v)? = self.route else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
-    }()
-    case nil: break
-    }
     if self.escapeCancels != false {
-      try visitor.visitSingularBoolField(value: self.escapeCancels, fieldNumber: 12)
+      try visitor.visitSingularBoolField(value: self.escapeCancels, fieldNumber: 7)
     }
     try unknownFields.traverse(visitor: &visitor)
   }

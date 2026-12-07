@@ -656,7 +656,7 @@ nonisolated extension Aria_Daemon_V1_VocabularyRequest: SwiftProtobuf.Message, S
 
 nonisolated extension Aria_Daemon_V1_VocabularyStatus: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".VocabularyStatus"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\u{8}disabled\0\u{1}folder\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}disabled\0\u{1}folder\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -664,7 +664,7 @@ nonisolated extension Aria_Daemon_V1_VocabularyStatus: SwiftProtobuf.Message, Sw
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 8: try {
+      case 1: try {
         var v: Aria_Daemon_V1_VocabularyDisabled?
         var hadOneofValue = false
         if let current = self.status {
@@ -677,7 +677,7 @@ nonisolated extension Aria_Daemon_V1_VocabularyStatus: SwiftProtobuf.Message, Sw
           self.status = .disabled(v)
         }
       }()
-      case 9: try {
+      case 2: try {
         var v: Aria_Daemon_V1_VocabularyFolder?
         var hadOneofValue = false
         if let current = self.status {
@@ -703,11 +703,11 @@ nonisolated extension Aria_Daemon_V1_VocabularyStatus: SwiftProtobuf.Message, Sw
     switch self.status {
     case .disabled?: try {
       guard case .disabled(let v)? = self.status else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
     }()
     case .folder?: try {
       guard case .folder(let v)? = self.status else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
     }()
     case nil: break
     }
@@ -786,7 +786,7 @@ nonisolated extension Aria_Daemon_V1_VocabularyFolder: SwiftProtobuf.Message, Sw
 
 nonisolated extension Aria_Daemon_V1_VocabularyList: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".VocabularyList"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{2}term_count\0\u{3}found_count\0\u{1}completeness\0\u{1}stale\0\u{2}\u{3}parts\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}term_count\0\u{3}found_count\0\u{1}completeness\0\u{1}stale\0\u{1}parts\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -794,11 +794,11 @@ nonisolated extension Aria_Daemon_V1_VocabularyList: SwiftProtobuf.Message, Swif
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.termCount) }()
-      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.foundCount) }()
-      case 4: try { try decoder.decodeSingularEnumField(value: &self.completeness) }()
-      case 5: try { try decoder.decodeSingularBoolField(value: &self.stale) }()
-      case 8: try { try decoder.decodeSingularMessageField(value: &self._parts) }()
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.termCount) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.foundCount) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.completeness) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.stale) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._parts) }()
       default: break
       }
     }
@@ -810,19 +810,19 @@ nonisolated extension Aria_Daemon_V1_VocabularyList: SwiftProtobuf.Message, Swif
     // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
     // https://github.com/apple/swift-protobuf/issues/1182
     if self.termCount != 0 {
-      try visitor.visitSingularUInt64Field(value: self.termCount, fieldNumber: 2)
+      try visitor.visitSingularUInt64Field(value: self.termCount, fieldNumber: 1)
     }
     if self.foundCount != 0 {
-      try visitor.visitSingularUInt64Field(value: self.foundCount, fieldNumber: 3)
+      try visitor.visitSingularUInt64Field(value: self.foundCount, fieldNumber: 2)
     }
     if self.completeness != .unspecified {
-      try visitor.visitSingularEnumField(value: self.completeness, fieldNumber: 4)
+      try visitor.visitSingularEnumField(value: self.completeness, fieldNumber: 3)
     }
     if self.stale != false {
-      try visitor.visitSingularBoolField(value: self.stale, fieldNumber: 5)
+      try visitor.visitSingularBoolField(value: self.stale, fieldNumber: 4)
     }
     try { if let v = self._parts {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
     } }()
     try unknownFields.traverse(visitor: &visitor)
   }
