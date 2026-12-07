@@ -33,9 +33,9 @@ macOS. The scoped recipes use default features.
 - Every setting goes through `settings::modify`, and every key through the table
   in `crates/aria-settings/src/keys.rs`. Keep client-local presentation choices with the client.
   Reject unknown keys.
-- Listen transcription and voice tracking read separate
+- System transcription and voice tracking read separate
   `RecordingReader::fork()` readers. Preserve the lag and drain bounds in
-  `crates/aria-voice/src/listen/track.rs`.
+  `crates/aria-voice/src/system_transcription/track.rs`.
 - Setup, model downloads, recording, installation, and service changes have
   side effects. Validate documentation with help output and dry-runs.
 

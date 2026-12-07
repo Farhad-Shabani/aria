@@ -33,7 +33,7 @@ change, open an issue first and agree on the scope.
 - AI-assisted changes are welcome if you understand them and can explain
   them.
 
-[`.rules`](.rules) lists the commands and conventions in more detail.
+[`AGENTS.md`](AGENTS.md) lists the commands and conventions in more detail.
 
 ## License and CLA
 
