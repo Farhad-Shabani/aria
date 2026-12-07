@@ -40,7 +40,7 @@ const TXT_VERSION: &str = "version=1";
 /// Tells a phone when this Mac needs an update. Raise it only when the phone
 /// apps start needing something new from this daemon. A `u16`, as the phone
 /// parses one.
-const PROTOCOL: u16 = 1;
+const PROTOCOL: u16 = 2;
 
 /// Registering waits for mDNSResponder's answer. A wedged mDNSResponder must
 /// not hold up the daemon's start.
@@ -158,5 +158,12 @@ mod tests {
 
         assert_eq!(record, format!("id=00ab{}ff", "00".repeat(29)));
         assert_eq!(record.len(), "id=".len() + 64);
+    }
+
+    /// Phones built since the v0.13 field renumbering refuse a Mac that
+    /// advertises less, so lowering this lets them talk to a mismatched wire.
+    #[test]
+    fn the_record_advertises_protocol_2() {
+        assert!(txt_records(&[0; 32]).contains(&"protocol=2".to_owned()));
     }
 }
