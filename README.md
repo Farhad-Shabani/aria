@@ -3,53 +3,66 @@
 <p align="center"><b>A local-first voice assistant for the shortest path from thought to action.</b></p>
 
 <p align="center">
-  <strong><a href="https://github.com/Farhad-Shabani/aria/releases/latest/download/Aria.dmg" title="Download the macOS desktop app">Download</a></strong> |
+  <strong><a href="https://github.com/Farhad-Shabani/aria/releases/latest/download/Aria.dmg" title="Download the macOS desktop app">Download for Mac</a></strong> |
+  <a href="https://apps.apple.com/app/id6823881648">iPhone &amp; Apple Watch</a> |
   <a href="https://ariavoice.dev/">Website</a> |
-  <a href="https://docs.ariavoice.dev/user-guide/">Manual</a> |
+  <a href="https://docs.ariavoice.dev/user-guide/">User Guide</a> |
   <a href="https://docs.ariavoice.dev/dev-guide/">Libraries</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/Farhad-Shabani/aria/actions/workflows/check.yml"><img src="https://github.com/Farhad-Shabani/aria/actions/workflows/check.yml/badge.svg?branch=main" alt="Checks"></a>
-  <a href="https://github.com/Farhad-Shabani/aria/releases/latest"><img src="https://img.shields.io/github/v/release/Farhad-Shabani/aria" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFarhad-Shabani%2Faria%2Fmain%2Fclients%2Fproject.yml&query=%24.options.deploymentTarget.macOS&label=macOS&suffix=%2B%20%28Apple%20silicon%29&color=blue&logo=apple" alt="Minimum macOS on Apple silicon">
-  <img src="https://img.shields.io/badge/Linux-x86__64-blue?logo=linux" alt="Linux x86_64">
-</p>
+Aria is a voice assistant for macOS and Linux. On a Mac, **right Option (⌥)**
+is the default Aria key. Tap it and speak. Aria types your words at the cursor.
+Tap it again to stop. Speech recognition runs on your computer by default.
 
-Aria is a voice assistant for macOS and Linux. Press a hotkey and speak, and
-Aria types your words into the Mac app you're using. Run one of your prompts,
-and the result lands there too. Ask an AI assistant a question, and keep the
-chat going. Speech runs on your computer by default, so your assistant gets
-your words as text, never your audio.
+Dictation works without an assistant. On a Mac, you can also
+[set up an assistant](https://docs.ariavoice.dev/user-guide/chat.html#before-you-start)
+to answer questions or rewrite what you say. For example, speak a rough
+draft of an email and have Aria type the polished version into your message.
 
-A menu bar app for macOS brings setup, settings, history, and hotkeys together.
-The `aria` command does most of this in a terminal, on macOS and Linux. [Rust
-libraries](#libraries), licensed Apache-2.0, bring the speech pipeline to your
-own projects, even in the browser through WebAssembly.
+## Quick start on a Mac
+
+You need an Apple silicon Mac with macOS 15 or later.
+
+1. Open the [Mac download](https://github.com/Farhad-Shabani/aria/releases/latest/download/Aria.dmg) and drag **Aria** to **Applications**.
+2. Open **Aria** from Applications and follow the setup steps, allowing access when prompted.
+3. In **Try Dictation**, tap **right Option (⌥)**, speak, and tap again. Your words appear in the field.
+4. After setup, hold **right Option (⌥)** and tap **Command (⌘)** to search commands, prompts, and history.
+
+On Linux, [install Aria](https://docs.ariavoice.dev/user-guide/installation.html#linux), then tap **right Alt** to start dictating. Tap again to stop and see your text.
 
 ## What it does
 
-- **Dictate** into the app you're working in, on a Mac or a Linux desktop.
-- **Ask** an AI assistant by voice, and keep the chat going.
-- **Rewrite** what you say with your own prompts, such as polishing or
-  translating it.
-- **Transcribe** audio playing on your Mac, labeled by speaker.
+- **Dictate into Mac or Linux apps.** On a Mac, see your words appear as you speak.
+- **[Project vocabulary](https://docs.ariavoice.dev/user-guide/project-spellings.html#choose-a-folder):** Aria automatically uses your project’s spellings as you dictate.
+- **Dictate from your iPhone or Apple Watch** into an app on any paired Mac.
+- **Personalize dictation:** filter other voices, teach Aria your vocabulary, and set per-app rules.
+- **Ask your assistant** a question by voice, then ask a follow-up.
+- **Rewrite** or translate your words with your own prompts.
+- **Open a saved dictation** and ask your assistant to summarize or rewrite it.
+- **Transcribe Mac audio** and see who said what.
 - **Read** text aloud.
-- **Personalize** dictation to type only your voice, spell your project's
-  names, and follow rules for each app.
 
 Prompt shortcuts, app rules, phone pairing, and the voice filter need the Mac
 app.
 
-## How it works on a Mac
+## Mac shortcuts
 
-Aria sits in the menu bar. The Aria key, right Option by default, runs it:
+- **Dictate:** Tap **right Option (⌥)**, speak, then tap again. Or hold the key, speak, and release.
+- **Finish or cancel:** **Return (↩)** finishes and sends Return. **Esc** cancels. Typed words stay.
+- **Ask your assistant:** Hold **right Option (⌥)** and tap **Shift (⇧)**.
+- **Search commands, prompts, and history:** Hold **right Option (⌥)** and tap **Command (⌘)**.
 
-- **Tap it**, speak, and tap again to type into the app you're in.
-- **Hold it and tap Command** to search prompts and history.
-- **Hold it and tap Shift** to ask your assistant.
+## Privacy
 
-## Get started
+- **Audio:** Speech stays local by default. A paired phone or watch sends audio to your Mac.
+- **Speech server:** If you choose a server, its operator can hear your audio.
+- **Assistants:** Your assistant receives chat and prompt text. It may send text and, for chats, project files to its provider.
+- **Memory:** If enabled, Memory sends chats matched to your voice, saved facts, and dictionary words to Claude Code.
+- **History:** Aria saves history locally by default and encrypts it on Mac.
+
+Aria has no built-in analytics. [Read the privacy guide](https://docs.ariavoice.dev/user-guide/privacy.html).
+
+## Other ways to install
 
 On an Apple silicon Mac or on Linux x86_64, run the installer:
 
@@ -57,18 +70,13 @@ On an Apple silicon Mac or on Linux x86_64, run the installer:
 curl -fsSL https://ariavoice.dev/install.sh | bash
 ```
 
-It installs Aria and starts its guided setup.
-
 On a Mac, you can also use Homebrew:
 
 ```sh
 brew install --cask farhad-shabani/tap/aria
 ```
 
-Or download the [macOS desktop app](https://github.com/Farhad-Shabani/aria/releases/latest/download/Aria.dmg),
-drag Aria to Applications, and open it for guided setup.
-
-Then try it from a terminal:
+## Try Aria from a terminal
 
 ```sh
 aria dictate          # speak; type into a Mac app or copy the text
@@ -77,54 +85,9 @@ aria say "Done for today."
 aria transcribe start # Mac only: your Mac's audio, by speaker
 ```
 
-To dictate from your iPhone or Apple Watch, get
-[Aria for iPhone and Apple Watch](https://apps.apple.com/app/id6823881648) from the App Store.
+## For developers
 
-## What leaves your computer
-
-Speech runs on your computer. Aria sends no audio to any cloud service, and
-has no telemetry or crash reporting.
-
-**Audio**
-
-- **[iPhone and Apple Watch](https://apps.apple.com/app/id6823881648):** audio goes to
-  your Mac on your local network. It uses mutual TLS, so both devices check
-  each other's certificate. Off until you turn on phone pairing.
-- **Your own server (optional):** audio goes to a machine you set up with
-  `aria serve` and pair with, over mutual TLS too. Off until you set it up.
-  Whoever runs that server can hear the audio.
-
-**Text and files**, only when you use these features
-
-- **Chat and prompts:** your words go to the assistant you choose, with the
-  prompt if you run one. In a chat, some assistants may also read files in your
-  project and send them to their service. **Local Provider** sends your words
-  to a model server on your computer. That server decides where they go next.
-  Prompts read no files.
-- **Memory (off by default):** spoken chats go to Claude Code,
-  which picks out facts you mention. Aria saves them in `~/.aria/memory`.
-
-**Network**
-
-- **Updates:** the Mac app checks GitHub daily. GitHub sees your IP address
-  and app version. Turn it off under **Settings → About**.
-- **Setup:** downloads models over HTTPS from Hugging Face and GitHub, and
-  checks each file's checksum. One engine, Parakeet MLX, fetches its own model
-  on first use.
-
-History stays on your computer, readable only by your account. By default it
-keeps text up to 30 days, and audio only from failed transcriptions, for 24
-hours. Turn saving off under **Settings → Privacy**.
-[Privacy](https://docs.ariavoice.dev/user-guide/privacy.html) covers every case.
-
-## Engines
-
-- **Speech recognition:** Whisper (two builds), Parakeet, Moonshine, Nemotron,
-  Parakeet MLX
-- **Speech synthesis:** Kokoro, Qwen3-TTS, system voice
-- **Wake word:** openWakeWord, livekit-wakeword
-
-## Libraries
+### Libraries
 
 You can use these Rust crates in your own projects, without the Aria daemon.
 
@@ -138,8 +101,13 @@ You can use these Rust crates in your own projects, without the Aria daemon.
 - `aria-web`: the dictation pipeline in the browser, through WebAssembly
 - `aria-primitives`: process, file, and socket building blocks
 
-To transcribe a WAV file with Whisper, run
-`cargo add aria-stt --features whisper`, then:
+**Example: Transcribe a WAV file with Whisper**
+
+[Prepare the model and audio](https://docs.ariavoice.dev/dev-guide/transcription.html#model-and-audio), then add the Whisper dependency:
+
+```sh
+cargo add aria-stt --features whisper
+```
 
 ```rust,no_run
 use aria_stt::{prelude::*, whisper::Whisper};
@@ -156,7 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 The [library guide](https://docs.ariavoice.dev/dev-guide/) covers models,
 audio formats, and the other crates.
 
-## Build from source
+### Build from source
 
 ```sh
 cargo build --release --bin aria
@@ -169,13 +137,13 @@ A source build runs as `target/release/aria` in the examples above.
 `just app` builds the macOS menu bar app with the daemon inside, into
 `clients/build/mac/Build/Products/Release/`. It needs Xcode and XcodeGen.
 
-## Contributing
+### Contributing
 
 See [CONTRIBUTING.md](https://github.com/Farhad-Shabani/aria/blob/main/CONTRIBUTING.md). Contributors sign a
 [CLA](https://cla-assistant.io/Farhad-Shabani/aria) on their first pull
 request.
 
-## License
+### License
 
 - The daemon, CLI, macOS app, and `aria-bench`:
   [GPL-3.0-only](https://github.com/Farhad-Shabani/aria/blob/main/LICENSE-GPL).
