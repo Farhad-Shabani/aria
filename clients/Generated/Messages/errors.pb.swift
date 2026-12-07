@@ -61,23 +61,23 @@ public nonisolated enum Aria_Daemon_V1_ErrorCode: SwiftProtobuf.Enum, Swift.Case
   case noSpeech // = 104
   case transcriptionFailed // = 105
   case deliveryFailed // = 106
-  case deliveryTargetChanged // = 108
+  case deliveryTargetChanged // = 107
 
   /// Streaming typed part of the text, then stopped because focus or the caret
   /// moved.
-  case deliveryInterrupted // = 109
+  case deliveryInterrupted // = 108
 
   /// The app in front has Aria switched off, so nothing was recorded or typed.
-  case applicationExcluded // = 110
+  case applicationExcluded // = 109
 
   /// No text field has focus in the app in front, so nothing was typed.
-  case noTextField // = 111
+  case noTextField // = 110
 
   /// The speech model failed to load. A press made after the failure is
   /// refused before it records, which lets the model load again, so a later
   /// press can work. One that recorded while the load ran keeps its audio in
   /// history.
-  case speechModelUnavailable // = 112
+  case speechModelUnavailable // = 111
   case synthesisFailed // = 200
   case playbackFailed // = 201
   case speechTimeout // = 202
@@ -164,11 +164,11 @@ public nonisolated enum Aria_Daemon_V1_ErrorCode: SwiftProtobuf.Enum, Swift.Case
     case 104: self = .noSpeech
     case 105: self = .transcriptionFailed
     case 106: self = .deliveryFailed
-    case 108: self = .deliveryTargetChanged
-    case 109: self = .deliveryInterrupted
-    case 110: self = .applicationExcluded
-    case 111: self = .noTextField
-    case 112: self = .speechModelUnavailable
+    case 107: self = .deliveryTargetChanged
+    case 108: self = .deliveryInterrupted
+    case 109: self = .applicationExcluded
+    case 110: self = .noTextField
+    case 111: self = .speechModelUnavailable
     case 200: self = .synthesisFailed
     case 201: self = .playbackFailed
     case 202: self = .speechTimeout
@@ -224,11 +224,11 @@ public nonisolated enum Aria_Daemon_V1_ErrorCode: SwiftProtobuf.Enum, Swift.Case
     case .noSpeech: return 104
     case .transcriptionFailed: return 105
     case .deliveryFailed: return 106
-    case .deliveryTargetChanged: return 108
-    case .deliveryInterrupted: return 109
-    case .applicationExcluded: return 110
-    case .noTextField: return 111
-    case .speechModelUnavailable: return 112
+    case .deliveryTargetChanged: return 107
+    case .deliveryInterrupted: return 108
+    case .applicationExcluded: return 109
+    case .noTextField: return 110
+    case .speechModelUnavailable: return 111
     case .synthesisFailed: return 200
     case .playbackFailed: return 201
     case .speechTimeout: return 202
@@ -373,7 +373,7 @@ public nonisolated struct Aria_Daemon_V1_SettingsPosition: Sendable {
 fileprivate nonisolated let _protobuf_package = "aria.daemon.v1"
 
 nonisolated extension Aria_Daemon_V1_ErrorCode: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0ERROR_CODE_UNSPECIFIED\0\u{1}ERROR_CODE_INVALID_REQUEST\0\u{1}ERROR_CODE_BUSY\0\u{1}ERROR_CODE_INTERNAL\0\u{1}ERROR_CODE_CANCELLED\0\u{1}ERROR_CODE_UNAUTHENTICATED\0\u{1}ERROR_CODE_UNSUPPORTED\0\u{1}ERROR_CODE_SHUTTING_DOWN\0\u{1}ERROR_CODE_PAYLOAD_TOO_LARGE\0\u{1}ERROR_CODE_PERMISSION_DENIED\0\u{1}ERROR_CODE_DURABILITY_UNCONFIRMED\0\u{1}ERROR_CODE_SETTINGS_INVALID\0\u{2}Y\u{1}ERROR_CODE_OVERALL_TIMEOUT\0\u{1}ERROR_CODE_RECORDING_TIMEOUT\0\u{1}ERROR_CODE_DELIVERY_TIMEOUT\0\u{1}ERROR_CODE_CAPTURE_FAILED\0\u{1}ERROR_CODE_NO_SPEECH\0\u{1}ERROR_CODE_TRANSCRIPTION_FAILED\0\u{1}ERROR_CODE_DELIVERY_FAILED\0\u{2}\u{2}ERROR_CODE_DELIVERY_TARGET_CHANGED\0\u{1}ERROR_CODE_DELIVERY_INTERRUPTED\0\u{1}ERROR_CODE_APPLICATION_EXCLUDED\0\u{1}ERROR_CODE_NO_TEXT_FIELD\0\u{1}ERROR_CODE_SPEECH_MODEL_UNAVAILABLE\0\u{2}X\u{1}ERROR_CODE_SYNTHESIS_FAILED\0\u{1}ERROR_CODE_PLAYBACK_FAILED\0\u{1}ERROR_CODE_SPEECH_TIMEOUT\0\u{1}ERROR_CODE_VOICE_UNAVAILABLE\0\u{2}a\u{1}ERROR_CODE_ASSISTANT_UNAVAILABLE\0\u{1}ERROR_CODE_ASSISTANT_FAILED\0\u{1}ERROR_CODE_ASSISTANT_TIMEOUT\0\u{1}ERROR_CODE_ASSISTANT_SIGNED_OUT\0\u{1}ERROR_CODE_PROMPT_UNREADABLE\0\u{1}ERROR_CODE_PROMPT_MISSING\0\u{1}ERROR_CODE_PROMPTS_FULL\0\u{1}ERROR_CODE_PROMPT_WRITE_FAILED\0\u{1}ERROR_CODE_CHAT_NAME_TAKEN\0\u{2}@\u{3}ERROR_CODE_SPEAKER_MODEL_MISSING\0\u{1}ERROR_CODE_SPEAKER_ALREADY_ENROLLED\0\u{1}ERROR_CODE_SPEAKER_NOT_ENROLLED\0\u{1}ERROR_CODE_SPEAKER_INCONSISTENT_SAMPLES\0\u{1}ERROR_CODE_SPEAKER_PROFILE_WRITE_FAILED\0\u{1}ERROR_CODE_SPEAKER_NO_SPEECH\0\u{2}g\u{4}ERROR_CODE_SYSTEM_TRANSCRIPTION_UNSUPPORTED_OS\0\u{1}ERROR_CODE_SYSTEM_TRANSCRIPTION_PERMISSION_DENIED\0\u{1}ERROR_CODE_SYSTEM_TRANSCRIPTION_CAPTURE_FAILED\0\u{1}ERROR_CODE_UNSAVED_TRANSCRIPT_MISSING\0\u{2}a\u{1}ERROR_CODE_HISTORY_MISSING\0\u{1}ERROR_CODE_HISTORY_AUDIO_UNAVAILABLE\0\u{1}ERROR_CODE_HISTORY_UNAVAILABLE\0\u{1}ERROR_CODE_HISTORY_PROJECT_UNAVAILABLE\0\u{1}ERROR_CODE_HISTORY_ENTRY_EMPTY\0\u{1}ERROR_CODE_HISTORY_TRANSCRIPT_UNREADABLE\0\u{1}ERROR_CODE_HISTORY_FULL\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0ERROR_CODE_UNSPECIFIED\0\u{1}ERROR_CODE_INVALID_REQUEST\0\u{1}ERROR_CODE_BUSY\0\u{1}ERROR_CODE_INTERNAL\0\u{1}ERROR_CODE_CANCELLED\0\u{1}ERROR_CODE_UNAUTHENTICATED\0\u{1}ERROR_CODE_UNSUPPORTED\0\u{1}ERROR_CODE_SHUTTING_DOWN\0\u{1}ERROR_CODE_PAYLOAD_TOO_LARGE\0\u{1}ERROR_CODE_PERMISSION_DENIED\0\u{1}ERROR_CODE_DURABILITY_UNCONFIRMED\0\u{1}ERROR_CODE_SETTINGS_INVALID\0\u{2}Y\u{1}ERROR_CODE_OVERALL_TIMEOUT\0\u{1}ERROR_CODE_RECORDING_TIMEOUT\0\u{1}ERROR_CODE_DELIVERY_TIMEOUT\0\u{1}ERROR_CODE_CAPTURE_FAILED\0\u{1}ERROR_CODE_NO_SPEECH\0\u{1}ERROR_CODE_TRANSCRIPTION_FAILED\0\u{1}ERROR_CODE_DELIVERY_FAILED\0\u{1}ERROR_CODE_DELIVERY_TARGET_CHANGED\0\u{1}ERROR_CODE_DELIVERY_INTERRUPTED\0\u{1}ERROR_CODE_APPLICATION_EXCLUDED\0\u{1}ERROR_CODE_NO_TEXT_FIELD\0\u{1}ERROR_CODE_SPEECH_MODEL_UNAVAILABLE\0\u{2}Y\u{1}ERROR_CODE_SYNTHESIS_FAILED\0\u{1}ERROR_CODE_PLAYBACK_FAILED\0\u{1}ERROR_CODE_SPEECH_TIMEOUT\0\u{1}ERROR_CODE_VOICE_UNAVAILABLE\0\u{2}a\u{1}ERROR_CODE_ASSISTANT_UNAVAILABLE\0\u{1}ERROR_CODE_ASSISTANT_FAILED\0\u{1}ERROR_CODE_ASSISTANT_TIMEOUT\0\u{1}ERROR_CODE_ASSISTANT_SIGNED_OUT\0\u{1}ERROR_CODE_PROMPT_UNREADABLE\0\u{1}ERROR_CODE_PROMPT_MISSING\0\u{1}ERROR_CODE_PROMPTS_FULL\0\u{1}ERROR_CODE_PROMPT_WRITE_FAILED\0\u{1}ERROR_CODE_CHAT_NAME_TAKEN\0\u{2}@\u{3}ERROR_CODE_SPEAKER_MODEL_MISSING\0\u{1}ERROR_CODE_SPEAKER_ALREADY_ENROLLED\0\u{1}ERROR_CODE_SPEAKER_NOT_ENROLLED\0\u{1}ERROR_CODE_SPEAKER_INCONSISTENT_SAMPLES\0\u{1}ERROR_CODE_SPEAKER_PROFILE_WRITE_FAILED\0\u{1}ERROR_CODE_SPEAKER_NO_SPEECH\0\u{2}g\u{4}ERROR_CODE_SYSTEM_TRANSCRIPTION_UNSUPPORTED_OS\0\u{1}ERROR_CODE_SYSTEM_TRANSCRIPTION_PERMISSION_DENIED\0\u{1}ERROR_CODE_SYSTEM_TRANSCRIPTION_CAPTURE_FAILED\0\u{1}ERROR_CODE_UNSAVED_TRANSCRIPT_MISSING\0\u{2}a\u{1}ERROR_CODE_HISTORY_MISSING\0\u{1}ERROR_CODE_HISTORY_AUDIO_UNAVAILABLE\0\u{1}ERROR_CODE_HISTORY_UNAVAILABLE\0\u{1}ERROR_CODE_HISTORY_PROJECT_UNAVAILABLE\0\u{1}ERROR_CODE_HISTORY_ENTRY_EMPTY\0\u{1}ERROR_CODE_HISTORY_TRANSCRIPT_UNREADABLE\0\u{1}ERROR_CODE_HISTORY_FULL\0")
 }
 
 nonisolated extension Aria_Daemon_V1_RpcError: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

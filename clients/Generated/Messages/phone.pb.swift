@@ -1209,7 +1209,7 @@ nonisolated extension Aria_Daemon_V1_RelayRequest: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Aria_Daemon_V1_RelayStart: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RelayStart"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}format\0\u{2}\u{3}device\0\u{3}recording_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}format\0\u{1}device\0\u{3}recording_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1218,8 +1218,8 @@ nonisolated extension Aria_Daemon_V1_RelayStart: SwiftProtobuf.Message, SwiftPro
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularEnumField(value: &self.format) }()
-      case 4: try { try decoder.decodeSingularEnumField(value: &self.device) }()
-      case 5: try { try decoder.decodeSingularBytesField(value: &self._recordingID) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.device) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self._recordingID) }()
       default: break
       }
     }
@@ -1234,10 +1234,10 @@ nonisolated extension Aria_Daemon_V1_RelayStart: SwiftProtobuf.Message, SwiftPro
       try visitor.visitSingularEnumField(value: self.format, fieldNumber: 1)
     }
     if self.device != .unspecified {
-      try visitor.visitSingularEnumField(value: self.device, fieldNumber: 4)
+      try visitor.visitSingularEnumField(value: self.device, fieldNumber: 2)
     }
     try { if let v = self._recordingID {
-      try visitor.visitSingularBytesField(value: v, fieldNumber: 5)
+      try visitor.visitSingularBytesField(value: v, fieldNumber: 3)
     } }()
     try unknownFields.traverse(visitor: &visitor)
   }

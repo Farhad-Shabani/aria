@@ -73,7 +73,7 @@ message ListUnsavedTranscriptsResponse {
   // Whether Mac Audio history is full, which is why a session with history
   // on runs unsaved. False while history can't open.
   bool history_full = 2;
-  string unsaved_dir = 4;
+  string unsaved_dir = 3;
 }
 
 message UnsavedTranscript {

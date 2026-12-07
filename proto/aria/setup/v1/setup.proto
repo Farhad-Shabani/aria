@@ -25,16 +25,16 @@ message Inspection {
   repeated Choice stt_choices = 4;
   repeated Choice tts_choices = 5;
   // In the order setup offers them.
-  repeated Model models = 7;
-  bool wakeword_installed = 8;
-  ServiceStatus service = 9;
-  Grant grant = 10;
+  repeated Model models = 6;
+  bool wakeword_installed = 7;
+  ServiceStatus service = 8;
+  Grant grant = 9;
   // What a run still has to put in place; empty once setup is done.
-  repeated Missing missing = 11;
+  repeated Missing missing = 10;
   // Unset when nothing is paired.
-  PairedServer server = 12;
+  PairedServer server = 11;
   // On the server, the local engine stays configured for the way back.
-  RunsOn stt_runs_on = 13;
+  RunsOn stt_runs_on = 12;
 }
 
 // Where a model runs: on this machine, or on the paired server.
@@ -66,7 +66,7 @@ message Choice {
   // `SetSttEngineRequest` can set this engine without the rest of
   // setup: it runs on this Mac, and setup can download its model or it
   // needs none.
-  bool settable = 8;
+  bool settable = 7;
 }
 
 // Where an engine's model comes from.
@@ -101,9 +101,9 @@ message Model {
   ModelFiles files = 6;
   // Every feature whose settings load it. Empty when nothing loads it, so it
   // can be removed.
-  repeated ModelUse used_by = 8;
+  repeated ModelUse used_by = 7;
   // Display name: its engine's label, else its title.
-  string label = 9;
+  string label = 8;
 }
 
 // The settings table that loads a model.
@@ -140,7 +140,7 @@ message Missing {
     KIND_GRANT = 5;
     // Modifier Keys in Keyboard settings turns the Aria key into another key,
     // so the hotkey listener never sees it.
-    KIND_KEY_REMAPPED = 7;
+    KIND_KEY_REMAPPED = 6;
   }
   Kind kind = 1;
   // The model ID when kind is KIND_MODEL.
@@ -151,7 +151,7 @@ message Missing {
 message Selections {
   string stt_engine_id = 1;
   string tts_engine_id = 2;
-  bool wake = 4;
+  bool wake = 3;
 }
 
 message ApplyRequest {
@@ -192,14 +192,14 @@ message DownloadProgress {
 message Summary {
   SettingsWrite settings = 1;
   // Where the wake-word models went; empty when none ship beside the binary.
-  string wakeword_dir = 3;
-  repeated ModelOutcome models = 4;
+  string wakeword_dir = 2;
+  repeated ModelOutcome models = 3;
   // The removed Python-era wake agent; empty when there was none.
-  string legacy_agent_path = 5;
-  ServiceStatus service = 6;
-  Grant grant = 7;
+  string legacy_agent_path = 4;
+  ServiceStatus service = 5;
+  Grant grant = 6;
   // Whether the model a voice is recorded against is on disk.
-  bool voice_model_present = 8;
+  bool voice_model_present = 7;
 }
 
 // Sets the speech-to-text engine in place: that engine's own missing models
@@ -286,9 +286,9 @@ enum Outcome {
 // Accessibility grant.
 enum Grant {
   GRANT_UNSPECIFIED = 0;
-  GRANT_ARMED = 2;
+  GRANT_ARMED = 1;
   // The daemon runs but the listener has not armed; the grant is owed.
-  GRANT_WAITING = 3;
+  GRANT_WAITING = 2;
 }
 
 message ServiceStatus {

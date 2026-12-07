@@ -181,11 +181,11 @@ message RelayRequest {
 message RelayStart {
   AudioFormat format = 1;
   // The phone or watch that records. Unspecified for an older client.
-  RecordingDevice device = 4;
+  RecordingDevice device = 2;
   // Names the recording, so a later stream can continue it: 1 to 32 bytes
   // the client picks at random. Absent, no stream continues it, and a
   // half-close ends it as a `RelayStop` does.
-  optional bytes recording_id = 5;
+  optional bytes recording_id = 3;
 }
 
 // The opening message of a stream that continues a recording whose stream

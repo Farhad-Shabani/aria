@@ -398,10 +398,10 @@ public nonisolated enum Aria_Setup_V1_Outcome: SwiftProtobuf.Enum, Swift.CaseIte
 public nonisolated enum Aria_Setup_V1_Grant: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
-  case armed // = 2
+  case armed // = 1
 
   /// The daemon runs but the listener has not armed; the grant is owed.
-  case waiting // = 3
+  case waiting // = 2
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -411,8 +411,8 @@ public nonisolated enum Aria_Setup_V1_Grant: SwiftProtobuf.Enum, Swift.CaseItera
   public init?(rawValue: Int) {
     switch rawValue {
     case 0: self = .unspecified
-    case 2: self = .armed
-    case 3: self = .waiting
+    case 1: self = .armed
+    case 2: self = .waiting
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -420,8 +420,8 @@ public nonisolated enum Aria_Setup_V1_Grant: SwiftProtobuf.Enum, Swift.CaseItera
   public var rawValue: Int {
     switch self {
     case .unspecified: return 0
-    case .armed: return 2
-    case .waiting: return 3
+    case .armed: return 1
+    case .waiting: return 2
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -717,7 +717,7 @@ public nonisolated struct Aria_Setup_V1_Missing: Sendable {
 
     /// Modifier Keys in Keyboard settings turns the Aria key into another key,
     /// so the hotkey listener never sees it.
-    case keyRemapped // = 7
+    case keyRemapped // = 6
     case UNRECOGNIZED(Int)
 
     public init() {
@@ -732,7 +732,7 @@ public nonisolated struct Aria_Setup_V1_Missing: Sendable {
       case 3: self = .model
       case 4: self = .service
       case 5: self = .grant
-      case 7: self = .keyRemapped
+      case 6: self = .keyRemapped
       default: self = .UNRECOGNIZED(rawValue)
       }
     }
@@ -745,7 +745,7 @@ public nonisolated struct Aria_Setup_V1_Missing: Sendable {
       case .model: return 3
       case .service: return 4
       case .grant: return 5
-      case .keyRemapped: return 7
+      case .keyRemapped: return 6
       case .UNRECOGNIZED(let i): return i
       }
     }
@@ -1205,7 +1205,7 @@ nonisolated extension Aria_Setup_V1_Outcome: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension Aria_Setup_V1_Grant: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0GRANT_UNSPECIFIED\0\u{2}\u{2}GRANT_ARMED\0\u{1}GRANT_WAITING\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0GRANT_UNSPECIFIED\0\u{1}GRANT_ARMED\0\u{1}GRANT_WAITING\0")
 }
 
 nonisolated extension Aria_Setup_V1_Job: SwiftProtobuf._ProtoNameProviding {
@@ -1218,7 +1218,7 @@ nonisolated extension Aria_Setup_V1_DaemonState: SwiftProtobuf._ProtoNameProvidi
 
 nonisolated extension Aria_Setup_V1_Inspection: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Inspection"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}settings_path\0\u{1}macos\0\u{1}defaults\0\u{3}stt_choices\0\u{3}tts_choices\0\u{2}\u{2}models\0\u{3}wakeword_installed\0\u{1}service\0\u{1}grant\0\u{1}missing\0\u{1}server\0\u{3}stt_runs_on\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}settings_path\0\u{1}macos\0\u{1}defaults\0\u{3}stt_choices\0\u{3}tts_choices\0\u{1}models\0\u{3}wakeword_installed\0\u{1}service\0\u{1}grant\0\u{1}missing\0\u{1}server\0\u{3}stt_runs_on\0")
 
   fileprivate class _StorageClass {
     var _settingsPath: String = String()
@@ -1278,13 +1278,13 @@ nonisolated extension Aria_Setup_V1_Inspection: SwiftProtobuf.Message, SwiftProt
         case 3: try { try decoder.decodeSingularMessageField(value: &_storage._defaults) }()
         case 4: try { try decoder.decodeRepeatedMessageField(value: &_storage._sttChoices) }()
         case 5: try { try decoder.decodeRepeatedMessageField(value: &_storage._ttsChoices) }()
-        case 7: try { try decoder.decodeRepeatedMessageField(value: &_storage._models) }()
-        case 8: try { try decoder.decodeSingularBoolField(value: &_storage._wakewordInstalled) }()
-        case 9: try { try decoder.decodeSingularMessageField(value: &_storage._service) }()
-        case 10: try { try decoder.decodeSingularEnumField(value: &_storage._grant) }()
-        case 11: try { try decoder.decodeRepeatedMessageField(value: &_storage._missing) }()
-        case 12: try { try decoder.decodeSingularMessageField(value: &_storage._server) }()
-        case 13: try { try decoder.decodeSingularEnumField(value: &_storage._sttRunsOn) }()
+        case 6: try { try decoder.decodeRepeatedMessageField(value: &_storage._models) }()
+        case 7: try { try decoder.decodeSingularBoolField(value: &_storage._wakewordInstalled) }()
+        case 8: try { try decoder.decodeSingularMessageField(value: &_storage._service) }()
+        case 9: try { try decoder.decodeSingularEnumField(value: &_storage._grant) }()
+        case 10: try { try decoder.decodeRepeatedMessageField(value: &_storage._missing) }()
+        case 11: try { try decoder.decodeSingularMessageField(value: &_storage._server) }()
+        case 12: try { try decoder.decodeSingularEnumField(value: &_storage._sttRunsOn) }()
         default: break
         }
       }
@@ -1313,25 +1313,25 @@ nonisolated extension Aria_Setup_V1_Inspection: SwiftProtobuf.Message, SwiftProt
         try visitor.visitRepeatedMessageField(value: _storage._ttsChoices, fieldNumber: 5)
       }
       if !_storage._models.isEmpty {
-        try visitor.visitRepeatedMessageField(value: _storage._models, fieldNumber: 7)
+        try visitor.visitRepeatedMessageField(value: _storage._models, fieldNumber: 6)
       }
       if _storage._wakewordInstalled != false {
-        try visitor.visitSingularBoolField(value: _storage._wakewordInstalled, fieldNumber: 8)
+        try visitor.visitSingularBoolField(value: _storage._wakewordInstalled, fieldNumber: 7)
       }
       try { if let v = _storage._service {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
       } }()
       if _storage._grant != .unspecified {
-        try visitor.visitSingularEnumField(value: _storage._grant, fieldNumber: 10)
+        try visitor.visitSingularEnumField(value: _storage._grant, fieldNumber: 9)
       }
       if !_storage._missing.isEmpty {
-        try visitor.visitRepeatedMessageField(value: _storage._missing, fieldNumber: 11)
+        try visitor.visitRepeatedMessageField(value: _storage._missing, fieldNumber: 10)
       }
       try { if let v = _storage._server {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
       } }()
       if _storage._sttRunsOn != .unspecified {
-        try visitor.visitSingularEnumField(value: _storage._sttRunsOn, fieldNumber: 13)
+        try visitor.visitSingularEnumField(value: _storage._sttRunsOn, fieldNumber: 12)
       }
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -1400,7 +1400,7 @@ nonisolated extension Aria_Setup_V1_PairedServer: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Choice"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}label\0\u{1}availability\0\u{3}availability_detail\0\u{1}default\0\u{3}model_source\0\u{2}\u{2}settable\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}label\0\u{1}availability\0\u{3}availability_detail\0\u{1}default\0\u{3}model_source\0\u{1}settable\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1414,7 +1414,7 @@ nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf
       case 4: try { try decoder.decodeSingularStringField(value: &self.availabilityDetail) }()
       case 5: try { try decoder.decodeSingularBoolField(value: &self.`default`) }()
       case 6: try { try decoder.decodeSingularEnumField(value: &self.modelSource) }()
-      case 8: try { try decoder.decodeSingularBoolField(value: &self.settable) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.settable) }()
       default: break
       }
     }
@@ -1440,7 +1440,7 @@ nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf
       try visitor.visitSingularEnumField(value: self.modelSource, fieldNumber: 6)
     }
     if self.settable != false {
-      try visitor.visitSingularBoolField(value: self.settable, fieldNumber: 8)
+      try visitor.visitSingularBoolField(value: self.settable, fieldNumber: 7)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1460,7 +1460,7 @@ nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Model"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{3}engine_id\0\u{3}size_bytes\0\u{3}download_by_default\0\u{1}files\0\u{4}\u{2}used_by\0\u{1}label\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{3}engine_id\0\u{3}size_bytes\0\u{3}download_by_default\0\u{1}files\0\u{3}used_by\0\u{1}label\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1474,8 +1474,8 @@ nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf.
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self.sizeBytes) }()
       case 5: try { try decoder.decodeSingularBoolField(value: &self.downloadByDefault) }()
       case 6: try { try decoder.decodeSingularEnumField(value: &self.files) }()
-      case 8: try { try decoder.decodeRepeatedEnumField(value: &self.usedBy) }()
-      case 9: try { try decoder.decodeSingularStringField(value: &self.label) }()
+      case 7: try { try decoder.decodeRepeatedEnumField(value: &self.usedBy) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.label) }()
       default: break
       }
     }
@@ -1501,10 +1501,10 @@ nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf.
       try visitor.visitSingularEnumField(value: self.files, fieldNumber: 6)
     }
     if !self.usedBy.isEmpty {
-      try visitor.visitPackedEnumField(value: self.usedBy, fieldNumber: 8)
+      try visitor.visitPackedEnumField(value: self.usedBy, fieldNumber: 7)
     }
     if !self.label.isEmpty {
-      try visitor.visitSingularStringField(value: self.label, fieldNumber: 9)
+      try visitor.visitSingularStringField(value: self.label, fieldNumber: 8)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1559,12 +1559,12 @@ nonisolated extension Aria_Setup_V1_Missing: SwiftProtobuf.Message, SwiftProtobu
 }
 
 nonisolated extension Aria_Setup_V1_Missing.Kind: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_UNSPECIFIED\0\u{1}KIND_SETTINGS\0\u{1}KIND_WAKEWORD\0\u{1}KIND_MODEL\0\u{1}KIND_SERVICE\0\u{1}KIND_GRANT\0\u{2}\u{2}KIND_KEY_REMAPPED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_UNSPECIFIED\0\u{1}KIND_SETTINGS\0\u{1}KIND_WAKEWORD\0\u{1}KIND_MODEL\0\u{1}KIND_SERVICE\0\u{1}KIND_GRANT\0\u{1}KIND_KEY_REMAPPED\0")
 }
 
 nonisolated extension Aria_Setup_V1_Selections: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Selections"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}stt_engine_id\0\u{3}tts_engine_id\0\u{2}\u{2}wake\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}stt_engine_id\0\u{3}tts_engine_id\0\u{1}wake\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1574,7 +1574,7 @@ nonisolated extension Aria_Setup_V1_Selections: SwiftProtobuf.Message, SwiftProt
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.sttEngineID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.ttsEngineID) }()
-      case 4: try { try decoder.decodeSingularBoolField(value: &self.wake) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.wake) }()
       default: break
       }
     }
@@ -1588,7 +1588,7 @@ nonisolated extension Aria_Setup_V1_Selections: SwiftProtobuf.Message, SwiftProt
       try visitor.visitSingularStringField(value: self.ttsEngineID, fieldNumber: 2)
     }
     if self.wake != false {
-      try visitor.visitSingularBoolField(value: self.wake, fieldNumber: 4)
+      try visitor.visitSingularBoolField(value: self.wake, fieldNumber: 3)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1812,7 +1812,7 @@ nonisolated extension Aria_Setup_V1_DownloadProgress: SwiftProtobuf.Message, Swi
 
 nonisolated extension Aria_Setup_V1_Summary: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Summary"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}settings\0\u{4}\u{2}wakeword_dir\0\u{1}models\0\u{3}legacy_agent_path\0\u{1}service\0\u{1}grant\0\u{3}voice_model_present\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}settings\0\u{3}wakeword_dir\0\u{1}models\0\u{3}legacy_agent_path\0\u{1}service\0\u{1}grant\0\u{3}voice_model_present\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1821,12 +1821,12 @@ nonisolated extension Aria_Setup_V1_Summary: SwiftProtobuf.Message, SwiftProtobu
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularEnumField(value: &self.settings) }()
-      case 3: try { try decoder.decodeSingularStringField(value: &self.wakewordDir) }()
-      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.models) }()
-      case 5: try { try decoder.decodeSingularStringField(value: &self.legacyAgentPath) }()
-      case 6: try { try decoder.decodeSingularMessageField(value: &self._service) }()
-      case 7: try { try decoder.decodeSingularEnumField(value: &self.grant) }()
-      case 8: try { try decoder.decodeSingularBoolField(value: &self.voiceModelPresent) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.wakewordDir) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.models) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.legacyAgentPath) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._service) }()
+      case 6: try { try decoder.decodeSingularEnumField(value: &self.grant) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.voiceModelPresent) }()
       default: break
       }
     }
@@ -1841,22 +1841,22 @@ nonisolated extension Aria_Setup_V1_Summary: SwiftProtobuf.Message, SwiftProtobu
       try visitor.visitSingularEnumField(value: self.settings, fieldNumber: 1)
     }
     if !self.wakewordDir.isEmpty {
-      try visitor.visitSingularStringField(value: self.wakewordDir, fieldNumber: 3)
+      try visitor.visitSingularStringField(value: self.wakewordDir, fieldNumber: 2)
     }
     if !self.models.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.models, fieldNumber: 4)
+      try visitor.visitRepeatedMessageField(value: self.models, fieldNumber: 3)
     }
     if !self.legacyAgentPath.isEmpty {
-      try visitor.visitSingularStringField(value: self.legacyAgentPath, fieldNumber: 5)
+      try visitor.visitSingularStringField(value: self.legacyAgentPath, fieldNumber: 4)
     }
     try { if let v = self._service {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
     } }()
     if self.grant != .unspecified {
-      try visitor.visitSingularEnumField(value: self.grant, fieldNumber: 7)
+      try visitor.visitSingularEnumField(value: self.grant, fieldNumber: 6)
     }
     if self.voiceModelPresent != false {
-      try visitor.visitSingularBoolField(value: self.voiceModelPresent, fieldNumber: 8)
+      try visitor.visitSingularBoolField(value: self.voiceModelPresent, fieldNumber: 7)
     }
     try unknownFields.traverse(visitor: &visitor)
   }

@@ -64,8 +64,8 @@ message VocabularyRequest {
 message VocabularyStatus {
   oneof status {
     // Project vocabulary is off, or no folder is chosen.
-    VocabularyDisabled disabled = 8;
-    VocabularyFolder folder = 9;
+    VocabularyDisabled disabled = 1;
+    VocabularyFolder folder = 2;
   }
 }
 
@@ -83,15 +83,15 @@ message VocabularyFolder {
 // The list dictation uses now.
 message VocabularyList {
   // The distinct names a press can match, across a group's ready parts.
-  uint64 term_count = 2;
+  uint64 term_count = 1;
   // Names that passed the keep rules, before the cap left term_count.
-  uint64 found_count = 3;
+  uint64 found_count = 2;
   // The least complete of the parts' scans.
-  VocabularyCompleteness completeness = 4;
+  VocabularyCompleteness completeness = 3;
   // Personal rules changed after it was compiled.
-  bool stale = 5;
+  bool stale = 4;
   // Absent for a repo.
-  VocabularyParts parts = 8;
+  VocabularyParts parts = 5;
 }
 
 // A group's parts: its own names and each member repo's.
@@ -116,8 +116,8 @@ enum VocabularyActivity {
   VOCABULARY_ACTIVITY_IDLE = 1;
   VOCABULARY_ACTIVITY_REFRESHING = 2;
   // The last refresh exceeded a resource limit.
-  VOCABULARY_ACTIVITY_LIMIT_REACHED = 4;
-  VOCABULARY_ACTIVITY_REFRESH_FAILED = 5;
+  VOCABULARY_ACTIVITY_LIMIT_REACHED = 3;
+  VOCABULARY_ACTIVITY_REFRESH_FAILED = 4;
   // The list was dropped to free memory.
-  VOCABULARY_ACTIVITY_EVICTED = 6;
+  VOCABULARY_ACTIVITY_EVICTED = 5;
 }
