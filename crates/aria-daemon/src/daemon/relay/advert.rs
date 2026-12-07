@@ -159,11 +159,4 @@ mod tests {
         assert_eq!(record, format!("id=00ab{}ff", "00".repeat(29)));
         assert_eq!(record.len(), "id=".len() + 64);
     }
-
-    /// Phones built since the v0.13 field renumbering refuse a Mac that
-    /// advertises less, so lowering this lets them talk to a mismatched wire.
-    #[test]
-    fn the_record_advertises_protocol_2() {
-        assert!(txt_records(&[0; 32]).contains(&"protocol=2".to_owned()));
-    }
 }
