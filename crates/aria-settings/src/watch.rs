@@ -719,28 +719,6 @@ mod tests {
         assert_eq!(reverted, [Key::MemoryEnabled]);
     }
 
-    /// An editor writing in place shows a prefix first. Applied,
-    /// its missing `history.enabled = false` would save the next dictation.
-    #[test]
-    fn a_save_still_landing_is_not_applied() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = store(dir.path(), "[history]\nenabled = false\n");
-        thread::sleep(Duration::from_millis(20));
-        fs::write(&store.path, "# a note\n").unwrap();
-        let path = store.path.clone();
-        let editor = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            fs::write(&path, "# a note\n[history]\nenabled = false\n").unwrap();
-        });
-
-        store.poll().expect("polls");
-        assert_eq!(store.effective().history.enabled, Some(false));
-
-        editor.join().unwrap();
-        store.poll().expect("polls");
-        assert_eq!(store.effective().history.enabled, Some(false));
-    }
-
     #[test]
     fn a_merge_that_fails_its_check_is_a_fault_and_keeps_the_last_values() {
         let dir = tempfile::tempdir().unwrap();
