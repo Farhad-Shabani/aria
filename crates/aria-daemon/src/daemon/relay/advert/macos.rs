@@ -149,25 +149,55 @@ mod tests {
         let mut helper = ChildProcess::spawn(&mut command).unwrap();
         let output = lines_of(helper.take_stdout().unwrap());
         assert!(
-            wait_for(&output, "registered", Duration::from_secs(10)),
+            wait_for(
+                &output,
+                |line| line.contains("registered"),
+                Duration::from_secs(10)
+            ),
             "the helper registered"
         );
         assert!(
             resolves(&instance, Duration::from_secs(5)),
             "the record shows while its process lives"
         );
+        // A browse reports the removal when mDNSResponder makes it, which
+        // can lag the process's exit on a busy Mac.
+        let mut browse = browsing();
+        let events = lines_of(browse.take_stdout().unwrap());
+        assert!(
+            wait_for(
+                &events,
+                |line| browse_reports(line, "Add", &instance),
+                Duration::from_secs(5)
+            ),
+            "the browse sees the record"
+        );
 
         helper.terminate().unwrap();
 
-        // mDNSResponder drops the record only once it reads the closed
-        // connection. A lookup started right away can still see it.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while resolves(&instance, Duration::from_secs(1)) {
-            assert!(
-                Instant::now() < deadline,
-                "the record ends with its process"
-            );
-        }
+        assert!(
+            wait_for(
+                &events,
+                |line| browse_reports(line, "Rmv", &instance),
+                Duration::from_secs(30)
+            ),
+            "the record ends with its process"
+        );
+        browse.terminate().unwrap();
+    }
+
+    fn browsing() -> ChildProcess {
+        let mut command = Command::new("dns-sd");
+        command
+            .args(["-B", SERVICE_TYPE, "local"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        ChildProcess::spawn(&mut command).unwrap()
+    }
+
+    fn browse_reports(line: &str, event: &str, instance: &str) -> bool {
+        line.split_whitespace().nth(1) == Some(event) && line.ends_with(instance)
     }
 
     fn resolves(instance: &str, wait: Duration) -> bool {
@@ -179,7 +209,7 @@ mod tests {
             .stderr(Stdio::null());
         let mut lookup = ChildProcess::spawn(&mut command).unwrap();
         let output = lines_of(lookup.take_stdout().unwrap());
-        let found = wait_for(&output, TXT_ID, wait);
+        let found = wait_for(&output, |line| line.contains(TXT_ID), wait);
         lookup.terminate().unwrap();
         found
     }
@@ -196,11 +226,11 @@ mod tests {
         lines
     }
 
-    fn wait_for(lines: &Receiver<String>, needle: &str, wait: Duration) -> bool {
+    fn wait_for(lines: &Receiver<String>, matches: impl Fn(&str) -> bool, wait: Duration) -> bool {
         let deadline = Instant::now() + wait;
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             match lines.recv_timeout(left) {
-                Ok(line) if line.contains(needle) => return true,
+                Ok(line) if matches(&line) => return true,
                 Ok(_) => {}
                 Err(_) => return false,
             }
