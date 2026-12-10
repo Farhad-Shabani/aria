@@ -6,7 +6,7 @@ struct ModelTransfer: Equatable {
     /// Clamped, since `total` is the size setup expects, not the size served.
     var fraction: Double { Double(min(received, total)) / Double(max(total, 1)) }
 
-    var progress: String { "\(SetupState.size(received)) of \(SetupState.size(total))" }
+    var progress: String { "\(ModelSize.text(received)) of \(ModelSize.text(total))" }
 
     init(received: UInt64, total: UInt64) {
         self.received = received

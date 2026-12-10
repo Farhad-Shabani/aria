@@ -10,6 +10,7 @@ repository's licenses:
 - clients/Aria/Assets.xcassets/CardIcon.imageset/
 - clients/Aria/App/MenuBarMark.swift
 - clients/Aria/App/SmallMark.swift
+- clients/Aria/Setup/Wordmark.swift
 - clients/Shared/Brand/HairlineMark.swift
 - clients/Shared/Brand/HairlinePlan.swift
 - clients/Shared/Brand/Mark.swift

@@ -153,10 +153,10 @@ struct AriaApp: App {
         .commandsRemoved()
 
         Window("Aria Setup", id: WindowID.setup) {
-            SetupView(state: appDelegate.setupState, settings: settings)
+            SetupView(state: appDelegate.setupState, settings: settings, pairing: phonePairing)
                 .environmentObject(appDelegate.setupRunner)
         }
-        .sidebarWindowScene()
+        .setupWindowScene()
         .commandsRemoved()
     }
 }

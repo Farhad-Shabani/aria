@@ -7,7 +7,8 @@ import os
 
 private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "SetupClient")
 
-/// Detail for the log. Callers write their own text for the user.
+/// Detail for the log. Callers write their own text for the user, except
+/// while setup is busy or Mac Audio is transcribing.
 enum SetupClientError: Error, Equatable {
     case cancelled
     /// Another setup run holds the lock, here or in Terminal.
@@ -217,7 +218,7 @@ enum SetupClient {
 }
 
 extension SetupState.Effects {
-    @MainActor static var live: Self {
+    @MainActor static func live(openAria: @escaping () -> Void) -> Self {
         .init(
             inspect: { try await SetupClient.inspect() },
             apply: { request, onEvent in try await SetupClient.apply(request, onEvent: onEvent) },
@@ -242,7 +243,16 @@ extension SetupState.Effects {
                     log.error("aria command not installed: \(String(describing: error), privacy: .private)")
                     return (error as? CommandLineToolError)?.localizedDescription ?? CommandLineTool.notInstalled
                 }
-            }
+            },
+            hasPairedPhone: {
+                do {
+                    return try await !PairingAdminClient.listPhones().isEmpty
+                } catch {
+                    log.notice("Paired phones not counted: \(String(describing: error), privacy: .private)")
+                    return nil
+                }
+            },
+            openAria: openAria
         )
     }
 }

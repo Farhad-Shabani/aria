@@ -11,7 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let settingsPaneRequest = SettingsPaneRequest()
     let setup = WindowPresentation()
     let setupRunner = SetupRunner()
-    lazy var setupState = SetupState(effects: .live, runner: setupRunner)
+    lazy var setupState: SetupState = SetupState(
+        effects: .live(openAria: { [weak self] in self?.palette.open() }), runner: setupRunner)
     let setupStatus = SetupStatus()
     lazy var modelDownload = ModelDownload(effects: .live, runner: setupRunner)
     lazy var sttEngineChange = SttEngineChange(effects: .live, runner: setupRunner)

@@ -1,36 +1,54 @@
 import SwiftUI
 
-struct PairingCodeImage: View, Equatable {
-    /// The white tile's side, quiet zone included. Q correction packs more
-    /// modules than L, so the tile grows to keep each module as large.
-    static let side: CGFloat = 192
-    private static let quietZone: CGFloat = 14
-    private static var codeSide: CGFloat { side - 2 * quietZone }
+/// A QR code for an iPhone's camera, the logo at its center: a pairing
+/// invite or the App Store link.
+struct QRCodeImage: View, Equatable {
+    /// The tile's side, quiet zone included, when a caller doesn't set one.
+    /// Q correction packs more modules than L, so this keeps each module
+    /// large enough to read.
+    static let defaultSide: CGFloat = 192
+    /// The quiet zone's share of the tile's side.
+    private static let quietShare: CGFloat = 14 / 192
 
-    let invite: PairingInvite
+    let url: URL?
+    let label: String
+    let side: CGFloat
+
+    init(url: URL?, label: String, side: CGFloat = Self.defaultSide) {
+        self.url = url
+        self.label = label
+        self.side = side
+    }
+
+    init(invite: PairingInvite, side: CGFloat = Self.defaultSide) {
+        self.init(url: invite.url, label: "Pairing code", side: side)
+    }
+
+    private var quietZone: CGFloat { (side * Self.quietShare).rounded() }
+    private var codeSide: CGFloat { side - 2 * quietZone }
 
     var body: some View {
-        if let code = invite.url.flatMap({ PairingCode($0.absoluteString) }) {
+        if let code = url.flatMap({ PairingCode($0.absoluteString) }) {
             // White in dark mode too, so the phone's camera still reads it.
             ZStack {
-                Canvas { context, _ in Self.draw(code, in: &context) }
+                Canvas { context, _ in Self.draw(code, side: codeSide, in: &context) }
                 HairlineMark(figure: MarkMotion.resting, lines: .small)
-                    .frame(width: Self.markSide)
+                    .frame(width: markSide)
             }
             .foregroundStyle(.black)
-            .frame(width: Self.codeSide, height: Self.codeSide)
-            .padding(Self.quietZone)
-            .background(.white, in: RoundedRectangle(cornerRadius: 12))
+            .frame(width: codeSide, height: codeSide)
+            .padding(quietZone)
+            .background(.white, in: RoundedRectangle(cornerRadius: side / 16))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Pairing code")
+            .accessibilityLabel(label)
         }
     }
 
     /// An even number of points, so the centred mark starts on a whole point
     /// and its hairlines land on whole pixels.
-    private static var markSide: CGFloat { (PairingCode.markShare * codeSide / 2).rounded() * 2 }
+    private var markSide: CGFloat { (PairingCode.markShare * codeSide / 2).rounded() * 2 }
 
-    private static func draw(_ code: PairingCode, in context: inout GraphicsContext) {
+    private static func draw(_ code: PairingCode, side codeSide: CGFloat, in context: inout GraphicsContext) {
         let module = codeSide / Double(code.size)
         var dots = Path()
         for y in 0..<code.size {

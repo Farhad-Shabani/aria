@@ -5,46 +5,70 @@ struct EnginesPage: View {
 
     private var serverRecognizes: Bool { state.inspection.sttRunsOn == .server }
 
+    private static let pickerWidth: CGFloat = 210
+
     var body: some View {
-        Form {
-            Section {
-                picker(
-                    "Speech model", state.inspection.sttChoices, $state.selections.sttEngineID,
-                    note: serverRecognizes
-                        ? "Your server recognizes speech. Change this in Settings > Recognition." : nil
-                )
-                .disabled(serverRecognizes)
-                picker("Text to speech", state.inspection.ttsChoices, $state.selections.ttsEngineID)
-            }
-            DownloadsSection(state: state)
+        CardRow { GroupTitle("Engines") }
+        CardRow(isDivided: true) {
+            picker(
+                "Speech model", state.inspection.sttChoices, $state.selections.sttEngineID,
+                note: serverRecognizes
+                    ? "Your server recognizes speech. Change this in Settings > Recognition." : nil
+            )
+            .disabled(serverRecognizes)
         }
+        CardRow {
+            picker("Text to speech", state.inspection.ttsChoices, $state.selections.ttsEngineID)
+        }
+        DownloadsSection(state: state)
     }
 
     private func picker(
         _ title: String, _ engines: [Aria_Setup_V1_Choice], _ key: Binding<String>, note: String? = nil
     ) -> some View {
         let chosen = engines.first { $0.id == key.wrappedValue }
-        return Picker(selection: key) {
-            ForEach(engines, id: \.id) { engine in
-                let download = SetupState.download(of: engine, in: state.inspection)
-                Text("\(engine.label)   \(Text(download.brief).foregroundStyle(.secondary))")
-                    .accessibilityLabel("\(engine.label), \(download.note ?? download.brief)")
-                    .tag(engine.id)
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let note {
+                    Text(note).setupNote()
+                } else if let chosen, !chosen.availabilityDetail.isEmpty {
+                    Text(chosen.availabilityDetail)
+                        .font(.callout)
+                        .foregroundStyle(chosen.availability == .unsupported ? Color.failure : Color.secondary)
+                }
             }
-            // settings.toml may name an engine setup does not offer; the
-            // picker still needs a row for it.
-            if chosen == nil {
-                Text("\(key.wrappedValue) (from your settings)").tag(key.wrappedValue)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Both menus start at one width, so the choices line up, and grow with larger text.
+            Picker(title, selection: key) {
+                ForEach(engines, id: \.id) { engine in
+                    let download = EngineDownload(of: engine, in: state.inspection)
+                    Text("\(engine.label)   \(Text(download.brief).foregroundStyle(.secondary))")
+                        .accessibilityLabel("\(engine.label), \(download.note ?? download.brief)")
+                        .tag(engine.id)
+                }
+                // settings.toml may name an engine setup does not offer; the
+                // picker still needs a row for it.
+                if chosen == nil {
+                    Text("\(key.wrappedValue) (from your settings)").tag(key.wrappedValue)
+                }
             }
-        } label: {
-            Text(title)
-            if let note {
-                Text(note)
-            } else if let chosen, !chosen.availabilityDetail.isEmpty {
-                Text(chosen.availabilityDetail)
-                    .foregroundStyle(chosen.availability == .unsupported ? Color.failure : Color.secondary)
-            }
+            .labelsHidden()
+            .frame(minWidth: Self.pickerWidth, alignment: .trailing)
         }
+    }
+}
+
+private struct GroupTitle: View {
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -53,36 +77,46 @@ private struct DownloadsSection: View {
     @ObservedObject var state: SetupState
 
     var body: some View {
-        Section {
-            ForEach(SetupState.wanted(state.inspection, state.selections), id: \.id) { model in
-                row(model)
-            }
-        } header: {
-            Text("Downloads")
-        } footer: {
+        CardRow { GroupTitle("Downloads") }
+            .padding(.top, SetupMetrics.rowPadding)
+        let models = SetupState.wanted(state.inspection, state.selections)
+        ForEach(models, id: \.id) { model in
+            CardRow(isDivided: model.id != models.last?.id) { row(model) }
+        }
+        CardRow {
             DownloadFooter(total: state.downloadTotal, notes: state.selfFetchingNotes)
+                .setupNote()
         }
     }
 
     /// A downloaded or custom model keeps a disabled switch. Its status sits
-    /// in the label so VoiceOver reads it with the switch.
+    /// in the label, on the name's line, so VoiceOver reads it with the switch
+    /// and the card fits without scrolling.
     private func row(_ model: Aria_Setup_V1_Model) -> some View {
         let downloaded = model.files == .complete
         let fixed = downloaded || model.files == .external
         return Toggle(isOn: fixed ? .constant(downloaded) : toggle(model.id)) {
-            Text(model.title)
-            Text(Self.status(model)).monospacedDigit()
-            if model.files == .partial {
-                Text("Partly downloaded. Resumes where it stopped.")
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(model.title)
+                    Spacer(minLength: 0)
+                    Text(Self.status(model)).monospacedDigit().setupNote()
+                }
+                if model.files == .partial {
+                    Text("Partly downloaded. Resumes where it stopped.").setupNote()
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .toggleStyle(.switch)
+        .controlSize(.small)
         .disabled(fixed)
     }
 
     private static func status(_ model: Aria_Setup_V1_Model) -> String {
         if model.files == .complete { return "Downloaded" }
         if model.files == .external { return "Custom model" }
-        return SetupState.downloadSize(of: [model])
+        return ModelSize.download(of: [model])
     }
 
     private func toggle(_ id: String) -> Binding<Bool> {

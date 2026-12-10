@@ -60,7 +60,7 @@ struct GeneralSettings: View {
                 ItemLink(open: openStorage) {
                     Text(SettingsRow.storage.title)
                     Spacer()
-                    Text(SetupState.size(setup.downloadedModels.total)).foregroundStyle(.secondary)
+                    Text(ModelSize.text(setup.downloadedModels.total)).foregroundStyle(.secondary)
                 }
                 .settingsRow(.storage)
             }

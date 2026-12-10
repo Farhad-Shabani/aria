@@ -4,9 +4,9 @@ struct InstallingPage: View {
     @ObservedObject var state: SetupState
 
     var body: some View {
-        Form {
-            Section {
-                ForEach(state.installRows, id: \.step) { row in
+        ForEach(state.installRows, id: \.step) { row in
+            CardRow(isDivided: row.step != state.installRows.last?.step) {
+                VStack(alignment: .leading, spacing: 8) {
                     LabeledContent {
                         mark(row.progress)
                     } label: {
@@ -31,11 +31,11 @@ struct InstallingPage: View {
     @ViewBuilder private func mark(_ progress: SetupState.InstallRow.Progress) -> some View {
         switch progress {
         case .pending:
-            StatusMark(status: .upcoming)
+            StatusMark(isDone: false)
         case .running:
             ProgressView().controlSize(.small)
         case .done:
-            StatusMark(status: .done)
+            StatusMark(isDone: true)
         }
     }
 
@@ -61,12 +61,22 @@ struct InstallingPage: View {
     }
 
     private func bar(_ model: String, _ progress: Aria_Setup_V1_DownloadProgress) -> some View {
-        let received = min(progress.receivedBytes, progress.totalBytes)
-        let title = state.title(ofModel: model)
-        return ProgressView(value: Double(received), total: Double(max(progress.totalBytes, 1))) {
-            Text("\(title) · \(SetupState.size(received)) of \(SetupState.size(progress.totalBytes))")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+        let transfer = ModelTransfer(
+            received: min(progress.receivedBytes, progress.totalBytes), total: progress.totalBytes)
+        return ProgressView(value: transfer.fraction) {
+            Text("\(state.title(ofModel: model)) · \(transfer.progress)")
+                .setupNote()
         }
+    }
+}
+
+/// An install row's mark: an empty circle, then a check once it's done.
+private struct StatusMark: View {
+    let isDone: Bool
+
+    var body: some View {
+        Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
+            .foregroundStyle(isDone ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            .accessibilityHidden(true)
     }
 }

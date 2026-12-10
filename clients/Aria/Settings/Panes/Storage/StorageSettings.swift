@@ -10,7 +10,7 @@ struct StorageSettings: View {
 
     var body: some View {
         Form {
-            ItemPage(title: "Storage", subtitle: "\(SetupState.size(models.total)) on your Mac") {
+            ItemPage(title: "Storage", subtitle: "\(ModelSize.text(models.total)) on your Mac") {
                 SettingsIcon(symbol: "internaldrive", side: SettingsMetrics.headerIconSide)
             } content: {
                 Section {
@@ -38,7 +38,7 @@ struct StorageSettings: View {
             }
         } message: { model in
             if !model.isPartial {
-                Text("This frees \(SetupState.size(model.bytes)).")
+                Text("This frees \(ModelSize.text(model.bytes)).")
             }
         }
         .task { await setup.refresh() }

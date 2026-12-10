@@ -16,7 +16,7 @@ final class PairingCodeTests: XCTestCase {
             CIDetector(
                 ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]))
         for scale in [1.0, 2.0] {
-            let renderer = ImageRenderer(content: PairingCodeImage(invite: invite))
+            let renderer = ImageRenderer(content: QRCodeImage(invite: invite))
             renderer.scale = scale
             let image = try XCTUnwrap(renderer.cgImage, "@\(scale)x")
             let feature = try XCTUnwrap(

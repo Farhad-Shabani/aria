@@ -43,7 +43,7 @@ struct PalettePhonePage: View {
                 "Phone Pairing Is Off", systemImage: "iphone.slash",
                 description: Text("Turn it on to show a code your iPhone can scan."))
         case .daemonOff:
-            DaemonWaitingView(isLoading: false, description: "The pairing code shows once Aria is running.")
+            DaemonWaitingView(isLoading: false, description: LocalizedStringKey(PhonePairing.codeWaiting))
         case .failed:
             ContentUnavailableView(
                 "No Pairing Code", systemImage: "exclamationmark.triangle",

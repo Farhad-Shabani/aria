@@ -96,7 +96,7 @@ enum SpeakerModelState: Equatable {
             return
         }
         switch model.files {
-        case .absent, .partial: self = .absent(size: SetupState.downloadSize(of: [model]))
+        case .absent, .partial: self = .absent(size: ModelSize.download(of: [model]))
         case .external: self = .external
         case .complete, .unspecified, .UNRECOGNIZED: self = .onDisk
         }

@@ -15,7 +15,7 @@ final class SetupProgressTests: XCTestCase {
         XCTAssertEqual(progress.status(of: .welcome), .done)
         XCTAssertEqual(progress.status(of: .engines), .skipped)
         XCTAssertEqual(progress.status(of: .install), .current)
-        XCTAssertEqual(progress.status(of: .hotkey), .upcoming)
+        XCTAssertEqual(progress.status(of: .grant), .upcoming)
     }
 
     func testGoingBackLeavesLaterStagesUpcoming() {
@@ -30,14 +30,14 @@ final class SetupProgressTests: XCTestCase {
 
         XCTAssertEqual(progress.status(of: .engines), .done)
         XCTAssertEqual(progress.status(of: .install), .failed)
-        XCTAssertEqual(progress.status(of: .hotkey), .upcoming)
+        XCTAssertEqual(progress.status(of: .grant), .upcoming)
     }
 
     func testFinishingMarksStagesNeverReachedAsSkipped() {
         let progress = walk([.inspecting, .welcome, .applying, .tryOut, .done])
 
         XCTAssertEqual(progress.status(of: .install), .done)
-        XCTAssertEqual(progress.status(of: .hotkey), .skipped)
+        XCTAssertEqual(progress.status(of: .grant), .skipped)
         XCTAssertEqual(progress.status(of: .tryOut), .done)
     }
 
@@ -45,5 +45,13 @@ final class SetupProgressTests: XCTestCase {
         let progress = walk([.inspecting, .welcome, .choices, .failed("boom"), .inspecting, .welcome, .applying])
 
         XCTAssertEqual(progress.status(of: .engines), .skipped)
+    }
+
+    func testThePhoneStageSitsBetweenTryDictationAndTheShortcut() {
+        let progress = walk([.inspecting, .intro, .welcome, .applying, .tryOut, .phone])
+
+        XCTAssertEqual(progress.status(of: .tryOut), .done)
+        XCTAssertEqual(progress.status(of: .phone), .current)
+        XCTAssertEqual(progress.status(of: .openAria), .upcoming)
     }
 }

@@ -19,7 +19,9 @@ It installs Aria in Applications and opens it. If Homebrew already manages
 Aria, the installer stops and names the Homebrew command to run instead.
 
 Aria appears in the menu bar and opens its setup window. **Continue** uses the
-defaults. **Customize…** lets you choose engines and models.
+defaults. **Customize…** lets you choose engines and models. Near the end,
+setup offers to pair your iPhone. **Not Now** skips it, and **Settings →
+Phone** pairs one later.
 
 When setup finishes, Aria asks for your password to add the `aria` command to
 the terminal. Skip it if you only use the menu bar app. **Aria Setup** in
