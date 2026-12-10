@@ -6,7 +6,7 @@ struct SetupProgress {
         case welcome
         case engines
         case install
-        case hotkey
+        case grant
         case voice
         case tryOut
         case phone
@@ -17,7 +17,7 @@ struct SetupProgress {
             case .welcome: "Welcome"
             case .engines: "Engines"
             case .install: "Installation"
-            case .hotkey: "Access"
+            case .grant: "Access"
             case .voice: "Voice"
             case .tryOut: "Dictation"
             case .phone: "iPhone"

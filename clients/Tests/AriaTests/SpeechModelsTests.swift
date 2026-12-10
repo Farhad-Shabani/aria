@@ -51,7 +51,7 @@ final class SpeechModelsTests: XCTestCase {
 
         XCTAssertEqual(models.onMac.map(\.id), ["parakeet", "whisper-candle", "nemotron"])
         XCTAssertEqual(models.toDownload.map(\.id), ["moonshine"])
-        XCTAssertEqual(models.model("moonshine")?.size, SetupState.size(250_000_000))
+        XCTAssertEqual(models.model("moonshine")?.size, ModelSize.text(250_000_000))
     }
 
     func testAModelSetupCantFetchShowsOnlyWhileItsCurrent() {

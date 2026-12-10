@@ -200,7 +200,7 @@ final class SetupStateTests: XCTestCase {
         XCTAssertNil(state.news, "a canceled install landed nothing")
     }
 
-    func testPagesSlideForwardExceptOnBackAndCancel() async {
+    func testPagesSlideForwardExceptOnBack() async {
         let harness = Harness()
         let state = await welcome(harness)
         XCTAssertTrue(state.isMovingForward)
@@ -243,7 +243,7 @@ final class SetupStateTests: XCTestCase {
             "Open Aria and done share a page")
         XCTAssertEqual(
             walk.map(\.stage),
-            [nil, nil, .welcome, .engines, .install, .hotkey, .voice, .tryOut, .phone, .openAria, nil, nil]
+            [nil, nil, .welcome, .engines, .install, .grant, .voice, .tryOut, .phone, .openAria, nil, nil]
         )
         XCTAssertNil(SetupState.Step.failed("x").caption)
         XCTAssertEqual(SetupState.Step.welcome.title, "Welcome to Aria")
@@ -341,14 +341,6 @@ final class SetupStateTests: XCTestCase {
         await waitUntil { state.applying == .service }
         XCTAssertNil(state.runningDownload, "the download ends when the models step does")
         XCTAssertEqual(state.installFraction, 2.0 / 3, accuracy: 1e-9)
-    }
-
-    func testContinueAnywayLeavesTheGrantPage() async {
-        let harness = Harness()
-        let state = await walkToGrant(harness)
-
-        state.next()
-        await waitUntil { state.step == .voice }
     }
 
     func testCancelDuringApplyReturnsToTheChoices() async {
@@ -494,9 +486,9 @@ final class SetupStateTests: XCTestCase {
         var nemotron = Self.model("nemotron", engine: "nemotron")
         nemotron.files = .external
         inspection.models += [Self.model("moonshine", engine: "moonshine", present: true), nemotron]
-        let download = { (key: String) in SetupState.download(of: Self.engine(key), in: inspection) }
+        let download = { (key: String) in EngineDownload(of: Self.engine(key), in: inspection) }
         let source = { (model: Aria_Setup_V1_ModelSource) in
-            SetupState.download(of: Self.engine("other", model: model), in: inspection)
+            EngineDownload(of: Self.engine("other", model: model), in: inspection)
         }
 
         XCTAssertEqual(download("parakeet"), .size("10 bytes"))
@@ -580,11 +572,11 @@ final class SetupStateTests: XCTestCase {
         return event
     }
 
-    func testOnlyAnAriaKeyDictationThatTypedWordsCountsAsATry() async {
+    func testOnlyADictationThatTypedWordsCountsAsATry() async {
         let harness = Harness()
         let state = await walkToVoice(harness)
         state.dictationEvent(Self.delivered(words: 2))
-        XCTAssertNil(state.typedWordCount, "a dictation before Try It is no try")
+        XCTAssertNil(state.typedWordCount, "a dictation before Try Dictation is no try")
         state.next()
 
         state.dictationEvent(Self.delivered(words: 0))
@@ -631,7 +623,7 @@ final class SetupStateTests: XCTestCase {
         XCTAssertEqual(state.step, .done)
     }
 
-    func testAccessGrantedAfterSkipReachesTryIt() async {
+    func testAccessGrantedAfterSkipReachesTryDictation() async {
         let harness = Harness()
         let state = await walkToGrant(harness)
         state.next()
@@ -788,7 +780,7 @@ final class SetupStateTests: XCTestCase {
         XCTAssertEqual(state.step, .phone)
         XCTAssertFalse(state.canRevisit(.install))
         XCTAssertFalse(state.canRevisit(.welcome))
-        XCTAssertFalse(state.canRevisit(.hotkey), "access was on, so the walk never showed it")
+        XCTAssertFalse(state.canRevisit(.grant), "access was on, so the walk never showed it")
         XCTAssertFalse(state.canRevisit(.phone), "the current step is no place to go back to")
 
         state.revisit(.voice)
@@ -844,7 +836,7 @@ final class SetupStateTests: XCTestCase {
         state.recordVoice()
         await waitUntil { harness.enrollment != nil }
         XCTAssertFalse(state.canGoBack)
-        XCTAssertFalse(state.canRevisit(.hotkey))
+        XCTAssertFalse(state.canRevisit(.grant))
         state.back()
         XCTAssertEqual(state.step, .voice)
 

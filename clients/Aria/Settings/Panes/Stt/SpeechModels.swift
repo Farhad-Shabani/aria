@@ -21,7 +21,7 @@ struct SpeechModels: Equatable {
                 return nil
             }
             let size: String? =
-                switch SetupState.download(of: choice, in: inspection) {
+                switch EngineDownload(of: choice, in: inspection) {
                 case .size(let size): size
                 case .status: nil
                 }

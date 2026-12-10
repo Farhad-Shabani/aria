@@ -61,11 +61,22 @@ struct InstallingPage: View {
     }
 
     private func bar(_ model: String, _ progress: Aria_Setup_V1_DownloadProgress) -> some View {
-        let received = min(progress.receivedBytes, progress.totalBytes)
-        let title = state.title(ofModel: model)
-        return ProgressView(value: Double(received), total: Double(max(progress.totalBytes, 1))) {
-            Text("\(title) · \(SetupState.size(received)) of \(SetupState.size(progress.totalBytes))")
+        let transfer = ModelTransfer(
+            received: min(progress.receivedBytes, progress.totalBytes), total: progress.totalBytes)
+        return ProgressView(value: transfer.fraction) {
+            Text("\(state.title(ofModel: model)) · \(transfer.progress)")
                 .setupNote()
         }
+    }
+}
+
+/// An install row's mark: an empty circle, then a check once it's done.
+private struct StatusMark: View {
+    let isDone: Bool
+
+    var body: some View {
+        Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
+            .foregroundStyle(isDone ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            .accessibilityHidden(true)
     }
 }

@@ -7,7 +7,8 @@ import os
 
 private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "SetupClient")
 
-/// Detail for the log. Callers write their own text for the user.
+/// Detail for the log. Callers write their own text for the user, except
+/// while setup is busy or Mac Audio is transcribing.
 enum SetupClientError: Error, Equatable {
     case cancelled
     /// Another setup run holds the lock, here or in Terminal.

@@ -42,7 +42,7 @@ struct EnginesPage: View {
             // Both menus start at one width, so the choices line up, and grow with larger text.
             Picker(title, selection: key) {
                 ForEach(engines, id: \.id) { engine in
-                    let download = SetupState.download(of: engine, in: state.inspection)
+                    let download = EngineDownload(of: engine, in: state.inspection)
                     Text("\(engine.label)   \(Text(download.brief).foregroundStyle(.secondary))")
                         .accessibilityLabel("\(engine.label), \(download.note ?? download.brief)")
                         .tag(engine.id)
@@ -116,7 +116,7 @@ private struct DownloadsSection: View {
     private static func status(_ model: Aria_Setup_V1_Model) -> String {
         if model.files == .complete { return "Downloaded" }
         if model.files == .external { return "Custom model" }
-        return SetupState.downloadSize(of: [model])
+        return ModelSize.download(of: [model])
     }
 
     private func toggle(_ id: String) -> Binding<Bool> {

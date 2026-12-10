@@ -38,7 +38,7 @@ struct DownloadedModels: Equatable {
 
 extension DownloadedModels.Model {
     var detail: String {
-        let size = isPartial ? "Partly downloaded" : SetupState.size(bytes)
+        let size = isPartial ? "Partly downloaded" : ModelSize.text(bytes)
         guard !usedBy.isEmpty else { return size }
         return "\(size) · Used by \(usedBy.flatMap(Self.features).formatted(.list(type: .and)))"
     }

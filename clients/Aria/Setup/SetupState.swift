@@ -166,32 +166,7 @@ final class SetupState: ObservableObject {
     }
 
     static func total(_ models: [Aria_Setup_V1_Model]) -> String {
-        models.isEmpty ? "No downloads needed." : "Total download: \(downloadSize(of: models))"
-    }
-
-    /// Says "up to" when a download resumes: only the transfer knows how
-    /// much is left.
-    nonisolated static func downloadSize(of models: [Aria_Setup_V1_Model]) -> String {
-        let size = size(models.reduce(0) { $0 + $1.sizeBytes })
-        return models.contains { $0.files == .partial } ? "up to \(size)" : size
-    }
-
-    /// What picking `engine` downloads, for comparing engines before one
-    /// is chosen.
-    nonisolated static func download(
-        of engine: Aria_Setup_V1_Choice, in inspection: Aria_Setup_V1_Inspection
-    ) -> EngineDownload {
-        switch engine.modelSource {
-        case .downloads: break
-        case .fetchedOnFirstUse: return .status("Fetched on first use")
-        case .builtIn: return .status("Built in")
-        case .unspecified, .UNRECOGNIZED: return .status("Size unknown")
-        }
-        let models = inspection.models.filter { $0.engineID == engine.id }
-        if models.contains(where: { $0.files == .external }) { return .status("Custom model") }
-        let missing = models.filter(\.needsDownload)
-        if missing.isEmpty { return .status("Downloaded") }
-        return .size(downloadSize(of: missing))
+        models.isEmpty ? "No downloads needed." : "Total download: \(ModelSize.download(of: models))"
     }
 
     /// Why the choices cannot be applied: an engine this Mac cannot run.
@@ -316,10 +291,6 @@ final class SetupState: ObservableObject {
 
     func title(ofModel id: String) -> String {
         inspection.models.first { $0.id == id }?.title ?? id
-    }
-
-    nonisolated static func size(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
     func start() {
@@ -629,35 +600,13 @@ final class SetupState: ObservableObject {
     }
 }
 
-/// A size to compare engines by, or why an engine has none.
-enum EngineDownload: Equatable {
-    case size(String)
-    case status(String)
-
-    /// Short enough for a menu row.
-    var brief: String {
-        switch self {
-        case .size(let text), .status(let text): text
-        }
-    }
-
-    /// Under the picker, which already shows the brief form: only a bare
-    /// size needs its label spelled out.
-    var note: String? {
-        switch self {
-        case .size(let text): "Download size: \(text)"
-        case .status: nil
-        }
-    }
-}
-
 extension SetupState.Step {
     var stage: SetupProgress.Stage? {
         switch self {
         case .welcome: .welcome
         case .choices: .engines
         case .applying: .install
-        case .grant: .hotkey
+        case .grant: .grant
         case .voice: .voice
         case .tryOut: .tryOut
         case .phone: .phone

@@ -5,6 +5,8 @@ import SwiftUI
 /// sits underneath for anyone who reads it anyway. A shortcut presses both
 /// keys at once and opens Aria above them, so cause and effect read together.
 struct AriaKeySpot: View {
+    private static let nameGap: CGFloat = 8
+
     let key: AriaKey
     /// The key held with the Aria key, lit beside it.
     var combo: ShortcutCombo?
@@ -23,7 +25,7 @@ struct AriaKeySpot: View {
         // The lit keys sit on the center line, so the name below lines up with them.
         let litMidX = Cap.bounds(of: caps.filter { $0.isLit(for: combo) }).midX
         let halfWidth = max(litMidX - bounds.minX, bounds.maxX - litMidX)
-        VStack(spacing: SetupMetrics.captionSpacing) {
+        VStack(spacing: Self.nameGap) {
             keys(caps, litMidX: litMidX, bounds: bounds)
                 .frame(width: unit * halfWidth * 2, height: unit * bounds.height)
             Text(name)
@@ -281,6 +283,7 @@ private struct OpenedAria: View {
 
 private struct KeyCap: View {
     private static let litStroke: CGFloat = 1.5
+    private static let litOpacity = 0.15
 
     let cap: Cap
     let isLit: Bool
@@ -296,7 +299,7 @@ private struct KeyCap: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
                 if isLit {
-                    shape.fill(.tint.opacity(isDown ? Press.heldOpacity : SetupMetrics.highlightOpacity))
+                    shape.fill(.tint.opacity(isDown ? Press.heldOpacity : Self.litOpacity))
                 } else {
                     shape.fill(.quaternary)
                 }
