@@ -46,4 +46,12 @@ final class SetupProgressTests: XCTestCase {
 
         XCTAssertEqual(progress.status(of: .engines), .skipped)
     }
+
+    func testThePhoneStageSitsBetweenTryDictationAndTheShortcut() {
+        let progress = walk([.inspecting, .intro, .welcome, .applying, .tryOut, .phone])
+
+        XCTAssertEqual(progress.status(of: .tryOut), .done)
+        XCTAssertEqual(progress.status(of: .phone), .current)
+        XCTAssertEqual(progress.status(of: .openAria), .upcoming)
+    }
 }

@@ -4,9 +4,9 @@ struct InstallingPage: View {
     @ObservedObject var state: SetupState
 
     var body: some View {
-        Form {
-            Section {
-                ForEach(state.installRows, id: \.step) { row in
+        ForEach(state.installRows, id: \.step) { row in
+            CardRow(isDivided: row.step != state.installRows.last?.step) {
+                VStack(alignment: .leading, spacing: 8) {
                     LabeledContent {
                         mark(row.progress)
                     } label: {
@@ -31,11 +31,11 @@ struct InstallingPage: View {
     @ViewBuilder private func mark(_ progress: SetupState.InstallRow.Progress) -> some View {
         switch progress {
         case .pending:
-            StatusMark(status: .upcoming)
+            StatusMark(isDone: false)
         case .running:
             ProgressView().controlSize(.small)
         case .done:
-            StatusMark(status: .done)
+            StatusMark(isDone: true)
         }
     }
 
@@ -65,8 +65,7 @@ struct InstallingPage: View {
         let title = state.title(ofModel: model)
         return ProgressView(value: Double(received), total: Double(max(progress.totalBytes, 1))) {
             Text("\(title) · \(SetupState.size(received)) of \(SetupState.size(progress.totalBytes))")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+                .setupNote()
         }
     }
 }

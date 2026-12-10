@@ -4,30 +4,41 @@ struct GrantPage: View {
     let ariaKey: AriaKeyState
 
     var body: some View {
-        Form {
-            if ariaKey == .refused {
-                Section {
-                    Text(
+        if ariaKey == .refused {
+            CardRow {
+                Text(
+                    markdown:
                         "macOS didn’t let Aria hear the Aria key, though access is on. Run `aria doctor` in Terminal to see why."
-                    )
+                )
+            }
+        } else {
+            CardRow(isDivided: true) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Aria").fontWeight(.medium)
+                    Text(detail).foregroundStyle(.secondary)
                 }
-            } else {
-                Section {
-                    LabeledContent {
+            }
+            CardRow {
+                LabeledContent {
+                    if isAllowed {
+                        Text("Allowed")
+                    } else {
                         ProgressLabel("Waiting")
-                    } label: {
-                        Text("Privacy & Security > \(ariaKey.privacyPane)")
-                        Text(detail)
                     }
-                } header: {
-                    // A header has no box, so the window drawing stands on the page like a screenshot.
-                    AccessPicture(pane: ariaKey.privacyPane).setupPicture()
-                } footer: {
+                } label: {
+                    Text("Privacy & Security > \(ariaKey.privacyPane)").foregroundStyle(.secondary)
+                }
+            }
+            if !isAllowed {
+                CardRow {
                     Text("Setup continues when Aria is turned on.")
+                        .setupNote()
                 }
             }
         }
     }
+
+    private var isAllowed: Bool { ariaKey == .armed }
 
     private var detail: String {
         ariaKey == .needsInputMonitoring

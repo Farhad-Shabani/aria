@@ -2,15 +2,20 @@ import SwiftUI
 
 /// The Aria key in its place on the keyboard, among neighbors that fade with
 /// distance, so the person finds it without reading a key name. Its name
-/// sits underneath for anyone who reads it anyway.
+/// sits underneath for anyone who reads it anyway. A shortcut presses both
+/// keys at once and opens Aria above them, so cause and effect read together.
 struct AriaKeySpot: View {
     let key: AriaKey
     /// The key held with the Aria key, lit beside it.
     var combo: ShortcutCombo?
+    /// Off while the key can't work yet, so the drawing doesn't show a press
+    /// that would do nothing.
+    var showsPress = true
     /// One key width. The drawing is laid out in key widths, so it grows with the text size.
     @ScaledMetric(relativeTo: .body) private var unit: CGFloat = 44
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var press = Press.up
+    @State private var isPressed = false
+    @State private var isShowingAria = false
 
     var body: some View {
         let caps = Cap.layout(for: key, combo: combo)
@@ -22,26 +27,36 @@ struct AriaKeySpot: View {
             keys(caps, litMidX: litMidX, bounds: bounds)
                 .frame(width: unit * halfWidth * 2, height: unit * bounds.height)
             Text(name)
-                .font(.callout)
-                .foregroundStyle(.secondary)
+                .setupNote()
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement()
         .accessibilityLabel(combo == nil ? "Aria key, \(name)" : "Shortcut, \(name)")
         // Turning on Reduce Motion stops a press already under way.
-        .task(id: PressCue(combo: combo, isStill: reduceMotion)) { await showPress() }
+        .task(id: PressCue(combo: combo, isStill: reduceMotion || !showsPress)) { await showPress() }
     }
 
     private func keys(_ caps: [Cap], litMidX: CGFloat, bounds: CGRect) -> some View {
-        ZStack {
+        let litTop = Cap.bounds(of: caps.filter { $0.isLit(for: combo) }).minY
+        return ZStack {
             ForEach(caps) { cap in
                 let isLit = cap.isLit(for: combo)
-                KeyCap(cap: cap, isLit: isLit, isDown: press.holds(cap, isLit: isLit), unit: unit)
+                KeyCap(cap: cap, isLit: isLit, isDown: isPressed && isLit, unit: unit)
                     .frame(width: unit * cap.width, height: unit * cap.height)
-                    .opacity(isLit ? 1 : cap.opacity)
+                    // With Aria open, the neighbors step back so the lit keys and the window read alone.
+                    .opacity(isLit ? 1 : cap.opacity * (isShowingAria ? 0.3 : 1))
                     .offset(
                         x: unit * (cap.x + cap.width / 2 - litMidX),
                         y: unit * (cap.y + cap.height / 2 - bounds.midY))
+            }
+            if isShowingAria {
+                OpenedAria(unit: unit * OpenedAria.scale)
+                    .offset(y: unit * (litTop - OpenedAria.rise - bounds.midY))
+                    .transition(
+                        .asymmetric(
+                            insertion: .scale(scale: 0.94, anchor: .bottom).combined(with: .opacity)
+                                .combined(with: .offset(y: unit * 0.1)),
+                            removal: .opacity))
             }
         }
     }
@@ -51,21 +66,34 @@ struct AriaKeySpot: View {
     }
 
     /// A still drawing doesn't show the gesture: the Aria key taps alone, or
-    /// goes down first and its partner joins it, a few times over.
+    /// both keys go down together and Aria opens, a few times over. Under
+    /// Reduce Motion a shortcut shows Aria already open.
     private func showPress() async {
-        guard !reduceMotion else { return }
+        guard !reduceMotion else {
+            isShowingAria = combo != nil
+            return
+        }
+        guard showsPress else { return }
+        isShowingAria = false
         for _ in 0..<Press.runs {
             do {
                 try await Task.sleep(for: Press.rest)
-                withAnimation(Press.sink) { press = .ariaKeyDown }
-                if combo != nil {
-                    try await Task.sleep(for: Press.lead)
-                    withAnimation(Press.sink) { press = .bothDown }
+                guard combo != nil else {
+                    withAnimation(Press.sink) { isPressed = true }
+                    try await Task.sleep(for: Press.tap)
+                    withAnimation(Press.lift) { isPressed = false }
+                    continue
                 }
-                try await Task.sleep(for: combo == nil ? Press.tap : Press.hold)
-                withAnimation(Press.lift) { press = .up }
+                withAnimation(Press.sink) { isPressed = true }
+                try await Task.sleep(for: Press.answer)
+                withAnimation(Press.open) { isShowingAria = true }
+                try await Task.sleep(for: Press.hold)
+                withAnimation(Press.lift) { isPressed = false }
+                try await Task.sleep(for: Press.shown)
+                withAnimation(Press.lift) { isShowingAria = false }
             } catch {
-                press = .up
+                isPressed = false
+                isShowingAria = false
                 return
             }
         }
@@ -78,32 +106,23 @@ private struct PressCue: Equatable {
 }
 
 private enum Press {
-    case up
-    case ariaKeyDown
-    case bothDown
-
     /// Enough to show the gesture, then the drawing rests.
     static let runs = 3
     /// Before each press, so one press reads apart from the next.
     static let rest = Duration.milliseconds(1_400)
-    /// How long the Aria key leads, the way a person holds it first.
-    static let lead = Duration.milliseconds(500)
-    static let hold = Duration.milliseconds(900)
+    /// How soon Aria opens after both keys go down.
+    static let answer = Duration.milliseconds(150)
+    static let hold = Duration.milliseconds(700)
+    /// How long Aria stays open after the keys lift.
+    static let shown = Duration.milliseconds(1_100)
     static let tap = Duration.milliseconds(450)
     /// Springs without bounce settle like a real key, with no snap.
     static let sink = Animation.smooth(duration: 0.35)
     static let lift = Animation.smooth(duration: 0.55)
+    static let open = Animation.smooth(duration: 0.4)
     /// A held key sinks a little and takes a little more of the tint.
     static let heldScale: CGFloat = 0.96
     static let heldOpacity = 0.28
-
-    func holds(_ cap: Cap, isLit: Bool) -> Bool {
-        switch self {
-        case .up: false
-        case .ariaKeyDown: cap.isAriaKey
-        case .bothDown: isLit
-        }
-    }
 }
 
 private struct Cap: Identifiable {
@@ -199,6 +218,64 @@ private struct Cap: Identifiable {
                 Cap(face: .modifier(symbol: "globe", name: "fn"), x: 0, y: 0, isAriaKey: true),
             ]
         }
+    }
+}
+
+/// The palette in miniature, as the shortcut opens it.
+private struct OpenedAria: View {
+    static let size = CGSize(width: 3.6, height: 1.78)
+    /// Key widths per unit: larger than the keys, so it reads as the window they open.
+    static let scale: CGFloat = 1.25
+    /// How far above the lit keys' top edge the window's center sits, in key widths.
+    static var rise: CGFloat { size.height * scale / 2 + 0.28 }
+
+    let unit: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: unit * 0.2, style: .continuous)
+        VStack(spacing: 0) {
+            HStack(spacing: unit * 0.12) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption2)
+                    .foregroundStyle(ink(0.55))
+                line(width: 1.3, opacity: 0.25)
+            }
+            .frame(maxWidth: .infinity, minHeight: unit * 0.46, alignment: .leading)
+            .padding(.horizontal, unit * 0.16)
+            Rectangle().fill(BrandColor.hairline).frame(height: 1)
+            VStack(spacing: unit * 0.04) {
+                result(width: 1.7, isPicked: true)
+                result(width: 2.1, isPicked: false)
+                result(width: 1.3, isPicked: false)
+            }
+            .padding(unit * 0.1)
+        }
+        .frame(width: unit * Self.size.width, height: unit * Self.size.height, alignment: .top)
+        .background(BrandColor.paper.color, in: shape)
+        .overlay(shape.strokeBorder(ink(0.3)))
+        .shadow(color: .black.opacity(0.5), radius: unit * 0.25, y: unit * 0.1)
+        .accessibilityHidden(true)
+    }
+
+    private func result(width: CGFloat, isPicked: Bool) -> some View {
+        HStack(spacing: unit * 0.12) {
+            RoundedRectangle(cornerRadius: unit * 0.06, style: .continuous)
+                .strokeBorder(ink(isPicked ? 0.7 : 0.3))
+                .frame(width: unit * 0.22, height: unit * 0.22)
+            line(width: width, opacity: isPicked ? 0.7 : 0.3)
+        }
+        .frame(maxWidth: .infinity, minHeight: unit * 0.34, alignment: .leading)
+        .padding(.horizontal, unit * 0.08)
+        .background(
+            isPicked ? ink(0.07) : .clear, in: RoundedRectangle(cornerRadius: unit * 0.1, style: .continuous))
+    }
+
+    private func line(width: CGFloat, opacity: Double) -> some View {
+        Capsule().fill(ink(opacity)).frame(width: unit * width, height: 2)
+    }
+
+    private func ink(_ opacity: Double) -> Color {
+        BrandColor.ink.color.opacity(opacity)
     }
 }
 

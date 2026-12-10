@@ -2,44 +2,36 @@ import SwiftUI
 
 struct OpenAriaPage: View {
     @ObservedObject var state: SetupState
-    let ariaKey: AriaKey
     /// Nil when the daemon hasn't said what the shortcut is.
     let shortcut: Aria_Daemon_V1_Shortcut?
-    /// Nil when the Ask shortcut holds a chord or nothing.
-    let askCombo: ShortcutCombo?
 
     var body: some View {
-        Form {
-            Section {
+        // Try Dictation teaches dictation and, once the Aria key works, Ask, so this step names only the shortcut.
+        // Centered under the keys and their name, so the card reads as one caption.
+        CardRow {
+            VStack(spacing: 4) {
+                Text("Search commands, prompts, and history.")
                 switch shortcut?.storedBinding {
-                case .combo(let combo):
-                    AriaKeySpot(key: ariaKey, combo: combo).setupPicture()
+                case .combo:
                     if !state.isHotkeyReady {
-                        AriaKeyAccessNote(keyState: state.ariaKeyState)
+                        AriaKeyAccessNote(keyState: state.ariaKeyState).font(.callout)
                     }
-                case .chord(let chord):
-                    ChordLabel(chord: chord)
-                        .font(.title)
-                        .setupPicture()
+                case .chord:
+                    EmptyView()
                 case nil:
                     Text(
                         isOff
                             ? "The shortcut is off. Turn it on in Settings > Shortcuts."
                             : "Find the shortcut in Settings > Shortcuts."
                     )
-                    .foregroundStyle(.secondary)
+                    .setupNote()
                 }
-            } footer: {
-                Text("Search commands, prompts, and history.")
             }
-            Section {
-                LabeledContent("Dictate", value: state.isHotkeyReady ? ariaKey.title : "Needs permission")
-                if state.isHotkeyReady, let askCombo {
-                    LabeledContent("Ask your assistant", value: ariaKey.gesture(for: askCombo))
-                }
-            } footer: {
-                NoticeText(notice: state.installNotice)
-            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+        }
+        if let notice = state.installNotice {
+            CardRow { NoticeText(notice: notice).font(.callout) }
         }
     }
 

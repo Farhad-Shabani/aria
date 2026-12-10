@@ -24,7 +24,8 @@ final class PhonePairing: ObservableObject {
         case restarting
     }
 
-    static let codeFailure = "Aria couldn’t make a pairing code. Run `aria doctor` in Terminal to see why."
+    nonisolated static let codeWaiting = "The pairing code shows once Aria is running."
+    nonisolated static let codeFailure = "Aria couldn’t make a pairing code. Run `aria doctor` in Terminal to see why."
 
     @Published private(set) var status: Status = .loading
     @Published private(set) var phonePairedAt: Date?

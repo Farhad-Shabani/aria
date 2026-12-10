@@ -1,7 +1,7 @@
 struct SetupProgress {
-    /// The rows of the setup rail, one noun each, as Installer names its
-    /// steps. Each page's title says what the person does there. Done and
-    /// failure sit outside them.
+    /// The dots under setup's pages. Each title is a noun VoiceOver reads for
+    /// its dot; the page's own title says what the person does there. Done
+    /// and failure sit outside them.
     enum Stage: Int, CaseIterable {
         case welcome
         case engines
@@ -9,6 +9,7 @@ struct SetupProgress {
         case hotkey
         case voice
         case tryOut
+        case phone
         case openAria
 
         var title: String {
@@ -19,6 +20,7 @@ struct SetupProgress {
             case .hotkey: "Access"
             case .voice: "Voice"
             case .tryOut: "Dictation"
+            case .phone: "iPhone"
             case .openAria: "Shortcut"
             }
         }

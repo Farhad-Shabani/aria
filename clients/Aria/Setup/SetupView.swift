@@ -1,89 +1,177 @@
 import SwiftUI
 
+/// Setup's window over the sea: Welcome and failure as a centered hero page,
+/// and every other step with its words on the left and its card on the right.
 struct SetupView: View {
-    /// The rail's steps are one word each, so it needs less room than Settings' sidebar.
-    private static let railWidth: CGFloat = 170
-    /// Where the grouped form draws its boxes, so the buttons line up with them.
-    private static let boxInset: CGFloat = 20
-    /// Where the form's rows and section headers start, so the title lines up with them.
-    private static let textInset: CGFloat = 30
-    /// Keeps the header and buttons clear of a page that scrolls under them.
-    private static let scrollGap: CGFloat = 12
+    /// One size for every page, so the window never jumps between steps. A
+    /// card scrolls when large text needs more room.
+    private static let size = CGSize(width: 800, height: 520)
+    private static let columnWidth: CGFloat = 280
+    private static let columnGap: CGFloat = 44
+    private static let margin: CGFloat = 52
+    private nonisolated static let backGap: CGFloat = 12
+    private static let actionGap: CGFloat = 20
 
     @ObservedObject var state: SetupState
     @ObservedObject var settings: DaemonSettings
+    @ObservedObject var pairing: PhonePairing
     @EnvironmentObject private var runner: SetupRunner
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        SidebarWindow(sidebarWidth: Self.railWidth) {
-            SetupRail(progress: state.progress, installFraction: state.runningDownload?.fraction)
-        } detail: {
-            detail
+        ZStack {
+            SetupSea(
+                mood: seaMood, progress: seaProgress, news: horizonNews,
+                isListening: state.voiceSampling?.isListening == true)
+            VStack(spacing: 0) {
+                // Outgoing and incoming pages overlap here. Keyed by order, so Done keeps Open Aria's page.
+                ZStack {
+                    page
+                        .id(state.step.order)
+                        .transition(transition)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                StepDots(state: state)
+                    .padding(.vertical, 18)
+                    .opacity(state.step.stage == nil ? 0 : 1)
+                    .disabled(state.step.stage == nil)
+                    .accessibilityHidden(state.step.stage == nil)
+            }
         }
-        .animation(.easeInOut(duration: 0.25), value: state.step)
-        .onAppear { state.start() }
-        .onChange(of: state.step) {
-            if state.step == .done { dismiss() }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .preferredColorScheme(.dark)
+        .animation(reduceMotion ? .easeInOut(duration: 0.25) : .smooth(duration: 0.45), value: state.step)
+        .onAppear {
+            // A menu bar app is not active, so its window would open behind others.
+            NSApplication.shared.activate()
+            state.start()
+        }
+        .onChange(of: state.step) { _, new in
+            if new == .done { dismiss() }
+        }
+        .onChange(of: pairing.phonePairedAt) { _, pairedAt in
+            if pairedAt != nil { state.phonePaired() }
         }
         .onDisappear { state.stop() }
     }
 
-    @ViewBuilder private var detail: some View {
-        if #available(macOS 26, *) {
-            pages
-                .safeAreaBar(edge: .top, alignment: .leading) { header }
-                .safeAreaBar(edge: .bottom) { footer }
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                header
-                pages
-                footer
-            }
-        }
-    }
-
-    /// The outgoing and incoming pages overlap here instead of sharing the
-    /// column; the id follows the page, not the step.
-    private var pages: some View {
-        ZStack(alignment: .topLeading) {
-            page
-                .id(state.step.order)
-                .transition(transition)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .clipShape(SidesOnly())
-    }
-
-    /// Welcome draws its own title, centered over what Aria does.
-    @ViewBuilder private var header: some View {
-        if state.step.stage != .welcome { pageTitle }
-    }
-
-    private var pageTitle: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(state.step.title).font(.title2.bold())
-            if let caption = state.step.caption {
-                Text(markdown: caption).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, Self.textInset)
-        .padding(.bottom, Self.scrollGap)
+    /// Words arriving roll a crest; anything else that lands glints.
+    private var horizonNews: HorizonLine.News? {
+        state.news.map { HorizonLine.News(kind: $0.kind == .wordsTyped ? .crest : .glint, at: $0.at) }
     }
 
     @ViewBuilder private var page: some View {
         switch state.step {
-        case .inspecting, .welcome: WelcomePage(state: state)
-        case .choices: EnginesPage(state: state)
-        case .applying: InstallingPage(state: state)
-        case .grant: GrantPage(ariaKey: state.ariaKeyState)
-        case .voice: VoicePage(state: state)
-        case .tryOut: TryOutPage(state: state, ariaKey: ariaKey)
+        case .inspecting:
+            ProgressLabel("Checking your Mac…")
+        case .intro:
+            IntroPage(moveOn: state.next)
+        case .welcome:
+            hero { WelcomePage(state: state) }
+        case .failed(let message):
+            hero { FailedPage(message: message) }
+        case .choices:
+            step { EnginesPage(state: state) }
+        case .applying:
+            step { InstallingPage(state: state) }
+        case .grant:
+            step { GrantPage(ariaKey: state.ariaKeyState) }
+        case .voice:
+            step { VoicePage(state: state) }
+        case .tryOut:
+            step { TryOutPage(state: state, ariaKey: ariaKey, askCombo: askCombo) }
+        case .phone:
+            step { PhonePage(phase: phonePhase, pairing: pairing) }
         case .openAria, .done:
-            OpenAriaPage(state: state, ariaKey: ariaKey, shortcut: openAriaShortcut, askCombo: askCombo)
-        case .failed(let message): FailedPage(message: message)
+            step { OpenAriaPage(state: state, shortcut: openAriaShortcut) }
         }
+    }
+
+    private func hero(@ViewBuilder content: () -> some View) -> some View {
+        VStack(spacing: 28) {
+            content()
+            HStack(spacing: Self.actionGap) { actions }
+        }
+        .padding(.horizontal, Self.margin)
+    }
+
+    private func step(@ViewBuilder card: () -> some View) -> some View {
+        HStack(spacing: Self.columnGap) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Back floats above the title, so the words center on the card and its drawing.
+                Text(state.step.title)
+                    .setupTitle()
+                    .overlay(alignment: .topLeading) {
+                        back.alignmentGuide(.top) { $0[.bottom] + Self.backGap }
+                    }
+                if let caption = state.step.caption {
+                    Text(markdown: caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, SetupMetrics.titleGap)
+                }
+                HStack(spacing: Self.actionGap) { actions }
+                    .padding(.top, 22)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: Self.columnWidth, alignment: .leading)
+            SetupCard(drawingStandsAbove: drawsKeys) {
+                drawing
+            } content: {
+                card()
+            }
+        }
+        .padding(.horizontal, Self.margin)
+        .padding(.top, 8)
+    }
+
+    @ViewBuilder private var drawing: some View {
+        switch state.step {
+        case .choices: StepDrawing(subject: .engines)
+        case .applying: StepDrawing(subject: .install(state.installFraction))
+        case .grant:
+            AriaKeySpot(key: ariaKey, showsPress: state.isHotkeyReady)
+                .tint(state.isHotkeyReady ? BrandColor.glow.color : BrandColor.ink.color)
+        case .voice: StepDrawing(subject: .voice(isListening: state.voiceSampling?.isListening == true))
+        case .tryOut: AriaKeySpot(key: ariaKey).tint(BrandColor.ink.color)
+        case .phone: StepDrawing(subject: .phone(isPaired: state.isPhonePaired))
+        case .openAria, .done: shortcutDrawing
+        case .inspecting, .intro, .welcome, .failed: EmptyView()
+        }
+    }
+
+    @ViewBuilder private var shortcutDrawing: some View {
+        switch openAriaShortcut?.storedBinding {
+        case .combo(let combo): AriaKeySpot(key: ariaKey, combo: combo).tint(BrandColor.ink.color)
+        case .chord(let chord): ChordLabel(chord: chord).font(.title)
+        case nil: HairlineMark(figure: MarkMotion.resting).frame(width: 56, height: 56).accessibilityHidden(true)
+        }
+    }
+
+    private var drawsKeys: Bool {
+        switch state.step {
+        case .grant, .tryOut: true
+        case .openAria, .done: if case .combo = openAriaShortcut?.storedBinding { true } else { false }
+        default: false
+        }
+    }
+
+    private var phonePhase: PhoneStepPhase {
+        PhoneStepPhase(
+            status: pairing.status, isTurningOn: pairing.targetIsOn == true, isPaired: state.isPhonePaired,
+            actionError: pairing.actionError, canSwitch: pairing.canSwitch)
+    }
+
+    private var seaMood: SetupSea.Mood {
+        switch state.step {
+        case .inspecting, .intro: .arriving
+        case .openAria, .done: .returning
+        default: .resting
+        }
+    }
+
+    private var seaProgress: Double {
+        Double(max(0, state.step.order)) / Double(SetupProgress.Stage.allCases.count - 1)
     }
 
     /// The daemon's default until it answers.
@@ -103,81 +191,101 @@ struct SetupView: View {
         return snapshot.hasPromptListShortcut ? snapshot.promptListShortcut : nil
     }
 
-    private var footer: some View {
-        HStack {
-            Spacer()
-            buttons
-        }
-        .padding(.top, Self.scrollGap)
-        .padding([.horizontal, .bottom], Self.boxInset)
+    /// Every page holds its actions in the same places: the step's main
+    /// action first, then the way past it, and Back alone above the title.
+    /// Clicking through fast then never lands on Back.
+    @ViewBuilder private var actions: some View {
+        primary
+        secondary
     }
 
-    @ViewBuilder private var buttons: some View {
+    @ViewBuilder private var primary: some View {
         switch state.step {
-        case .inspecting, .welcome:
-            if state.step == .inspecting {
-                ProgressLabel("Checking your Mac…")
-            }
-            Button("Customize…") { state.next() }
-                .disabled(state.step == .inspecting)
+        case .inspecting, .intro, .applying:
+            EmptyView()
+        case .welcome:
             Button("Continue") { state.express() }
-                .primaryAction()
-                .disabled(state.step == .inspecting || state.blockedBy != nil || runner.isRunning)
-        case .choices:
-            Button("Back") { state.back() }
-            Button("Set Up") { state.next() }
-                .primaryAction()
+                .setupPrimary()
                 .disabled(state.blockedBy != nil || runner.isRunning)
+        case .choices:
+            Button("Set Up") { state.next() }
+                .setupPrimary()
+                .disabled(state.blockedBy != nil || runner.isRunning)
+        case .grant:
+            if state.isHotkeyReady {
+                Button("Continue") { state.next() }.setupPrimary()
+            } else {
+                Button("Open System Settings") { state.openPrivacySettings() }.setupPrimary()
+            }
+        case .voice:
+            Button("Record") { state.recordVoice() }
+                .setupPrimary()
+                .disabled(state.isBusy || state.voiceName.trimmingCharacters(in: .whitespaces).isEmpty)
+        case .tryOut:
+            Button("Continue") { state.next() }.setupPrimary().disabled(state.typedWordCount == nil)
+        case .phone:
+            if phonePhase.pairButton == .hidden {
+                Button("Continue") { state.next() }.setupPrimary().disabled(!state.isPhonePaired)
+            } else {
+                Button("Pair Your iPhone") { Task { await pairing.turn(on: true) } }
+                    .setupPrimary()
+                    .disabled(phonePhase.pairButton == .disabled)
+            }
+        case .openAria, .done:
+            Button("Done") { state.next() }.setupPrimary()
+        case .failed:
+            Button("Try Again") { state.retry() }.setupPrimary()
+        }
+    }
+
+    @ViewBuilder private var secondary: some View {
+        switch state.step {
+        case .welcome:
+            Button("Customize…") { state.next() }.setupQuiet()
         case .applying:
             // Only a download can be cut short cleanly; the other steps
             // are too quick to catch, and a half-installed service is not
             // something to leave behind.
-            Button("Cancel") { state.cancel() }.disabled(state.applying != .models)
+            Button("Cancel") { state.cancel() }.setupQuiet().disabled(state.applying != .models)
         case .grant:
-            Button("Skip") { state.next() }
-            Button("Open System Settings") { state.openPrivacySettings() }
-                .primaryAction()
+            if !state.isHotkeyReady {
+                Button("Skip") { state.next() }.setupQuiet()
+            }
         case .voice:
-            Button("Skip") { state.next() }.disabled(state.isBusy)
-            Button("Record") { state.recordVoice() }
-                .primaryAction()
-                .disabled(state.isBusy || state.voiceName.trimmingCharacters(in: .whitespaces).isEmpty)
+            Button("Skip") { state.next() }.setupQuiet().disabled(state.isBusy)
         case .tryOut:
             if state.typedWordCount == nil {
-                Button("Skip") { state.next() }
-            } else {
-                Button("Continue") { state.next() }
-                    .primaryAction()
+                Button("Skip") { state.next() }.setupQuiet()
             }
-        case .openAria, .done:
-            Button("Done") { state.next() }
-                .primaryAction()
+        case .phone:
+            if !state.isPhonePaired {
+                Button("Not Now") { state.next() }.setupQuiet()
+            }
         case .failed:
-            Button("Close") { dismiss() }
-            Button("Try Again") { state.retry() }
-                .primaryAction()
+            Button("Close") { dismiss() }.setupQuiet()
+        case .inspecting, .intro, .choices, .openAria, .done:
+            EmptyView()
         }
+    }
+
+    private var back: some View {
+        Button {
+            state.back()
+        } label: {
+            Label("Back", systemImage: "chevron.left").labelStyle(.titleAndIcon)
+        }
+        .setupQuiet()
+        .opacity(state.canGoBack ? 1 : 0)
+        .disabled(!state.canGoBack)
+        .accessibilityHidden(!state.canGoBack)
     }
 
     private var transition: AnyTransition {
         if reduceMotion { return .opacity }
+        let shift: CGFloat = state.isMovingForward ? 12 : -12
         return .asymmetric(
-            insertion: .move(edge: state.isMovingForward ? .trailing : .leading),
-            removal: .move(edge: state.isMovingForward ? .leading : .trailing)
+            insertion: .opacity.combined(with: .offset(x: shift)),
+            removal: .opacity.combined(with: .offset(x: -shift))
         )
-    }
-}
-
-/// Clips only the sides, so the page still scrolls under the header and footer.
-private struct SidesOnly: Shape {
-    func path(in rect: CGRect) -> Path {
-        Path(rect.insetBy(dx: 0, dy: -rect.height))
-    }
-}
-
-extension View {
-    /// The one button a page answers Return with.
-    fileprivate func primaryAction() -> some View {
-        buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
     }
 }

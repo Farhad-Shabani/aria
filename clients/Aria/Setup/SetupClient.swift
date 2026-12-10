@@ -217,7 +217,7 @@ enum SetupClient {
 }
 
 extension SetupState.Effects {
-    @MainActor static var live: Self {
+    @MainActor static func live(openAria: @escaping () -> Void) -> Self {
         .init(
             inspect: { try await SetupClient.inspect() },
             apply: { request, onEvent in try await SetupClient.apply(request, onEvent: onEvent) },
@@ -242,7 +242,16 @@ extension SetupState.Effects {
                     log.error("aria command not installed: \(String(describing: error), privacy: .private)")
                     return (error as? CommandLineToolError)?.localizedDescription ?? CommandLineTool.notInstalled
                 }
-            }
+            },
+            hasPairedPhone: {
+                do {
+                    return try await !PairingAdminClient.listPhones().isEmpty
+                } catch {
+                    log.notice("Paired phones not counted: \(String(describing: error), privacy: .private)")
+                    return nil
+                }
+            },
+            openAria: openAria
         )
     }
 }

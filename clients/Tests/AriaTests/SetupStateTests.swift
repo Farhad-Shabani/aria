@@ -18,10 +18,16 @@ final class SetupStateTests: XCTestCase {
         var speakers = [EnrolledSpeaker]()
         var enrolledNames = [String]()
         var enrollError: Error?
+        var holdsEnrollment = false
+        var enrollment: CheckedContinuation<Void, Never>?
         var launchAtLogin = 0
         var installedCommandLineTool = 0
         var commandLineToolProblem: String?
         var summary = SetupStateTests.summary(grant: .armed)
+        var hasPairedPhone: Bool? = false
+        var holdsPhoneCheck = false
+        var hasCountedPhones = false
+        var openedAria = 0
 
         var effects: SetupState.Effects {
             .init(
@@ -37,6 +43,7 @@ final class SetupStateTests: XCTestCase {
                 speakers: { self.speakers },
                 enroll: { name in
                     self.enrolledNames.append(name)
+                    if self.holdsEnrollment { await withCheckedContinuation { self.enrollment = $0 } }
                     if let error = self.enrollError { throw error }
                 },
                 launchAtLogin: {
@@ -47,6 +54,12 @@ final class SetupStateTests: XCTestCase {
                     self.installedCommandLineTool += 1
                     return self.commandLineToolProblem
                 },
+                hasPairedPhone: {
+                    if self.holdsPhoneCheck { try? await Task.sleep(for: .seconds(3600)) }
+                    self.hasCountedPhones = true
+                    return self.hasPairedPhone
+                },
+                openAria: { self.openedAria += 1 },
                 waitForGrant: { await Task.yield() }
             )
         }
@@ -126,7 +139,15 @@ final class SetupStateTests: XCTestCase {
     private func welcome(_ harness: Harness) async -> SetupState {
         let state = SetupState(effects: harness.effects, runner: SetupRunner())
         state.start()
-        await waitUntil { state.step == .welcome }
+        await waitUntil { state.step == .intro || state.step == .welcome }
+        if state.step == .intro { state.next() }
+        return state
+    }
+
+    private func walkToTryOut(_ harness: Harness) async -> SetupState {
+        let state = await walkToVoice(harness)
+        state.next()
+        XCTAssertEqual(state.step, .tryOut)
         return state
     }
 
@@ -165,7 +186,6 @@ final class SetupStateTests: XCTestCase {
     func testExpressAppliesTheDefaultsWithoutTheChoicePages() async {
         let harness = Harness()
         let state = await welcome(harness)
-        XCTAssertEqual(state.missingSummary, "Missing: settings.")
         XCTAssertEqual(state.expressTotal, "Total download: 20 bytes")
 
         state.express()
@@ -177,6 +197,7 @@ final class SetupStateTests: XCTestCase {
         state.cancel()
         harness.applyContinuation?.resume(throwing: SetupClientError.cancelled)
         await waitUntil { state.step == .welcome }
+        XCTAssertNil(state.news, "a canceled install landed nothing")
     }
 
     func testPagesSlideForwardExceptOnBackAndCancel() async {
@@ -214,14 +235,15 @@ final class SetupStateTests: XCTestCase {
 
     func testStagesAndOrderFollowTheSteps() {
         let walk: [SetupState.Step] = [
-            .inspecting, .welcome, .choices, .applying, .grant, .voice, .tryOut, .openAria, .done, .failed("x"),
+            .inspecting, .intro, .welcome, .choices, .applying, .grant, .voice, .tryOut, .phone, .openAria, .done,
+            .failed("x"),
         ]
         XCTAssertEqual(
-            walk.map(\.order), [0, 0, 1, 2, 3, 4, 5, 6, 6, 7],
-            "inspecting and welcome share a page, as do Open Aria and done")
+            walk.map(\.order), [-2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 7, 8],
+            "Open Aria and done share a page")
         XCTAssertEqual(
             walk.map(\.stage),
-            [.welcome, .welcome, .engines, .install, .hotkey, .voice, .tryOut, .openAria, nil, nil]
+            [nil, nil, .welcome, .engines, .install, .hotkey, .voice, .tryOut, .phone, .openAria, nil, nil]
         )
         XCTAssertNil(SetupState.Step.failed("x").caption)
         XCTAssertEqual(SetupState.Step.welcome.title, "Welcome to Aria")
@@ -281,6 +303,8 @@ final class SetupStateTests: XCTestCase {
 
         state.dictationEvent(Self.delivered(words: 2))
         state.next()
+        XCTAssertEqual(state.step, .phone, "a Mac that can't list phones offers to pair one")
+        state.next()
         XCTAssertEqual(state.step, .openAria)
         XCTAssertEqual(
             state.installNotice, "The aria command was not installed.", "the last page says what did not land")
@@ -309,12 +333,14 @@ final class SetupStateTests: XCTestCase {
         XCTAssertEqual(
             state.runningDownload, ModelTransfer(received: 5, total: 20),
             "the bar counts the model not started yet at its listed size")
+        XCTAssertEqual(state.installFraction, (1 + 0.25) / 3, accuracy: 1e-9, "settings done, a quarter downloaded")
 
         var service = Aria_Setup_V1_SetupEvent()
         service.started = .service
         harness.onEvent?(service)
         await waitUntil { state.applying == .service }
         XCTAssertNil(state.runningDownload, "the download ends when the models step does")
+        XCTAssertEqual(state.installFraction, 2.0 / 3, accuracy: 1e-9)
     }
 
     func testContinueAnywayLeavesTheGrantPage() async {
@@ -343,7 +369,7 @@ final class SetupStateTests: XCTestCase {
         await waitUntil { state.step == .failed(SetupState.applyFailure) }
 
         state.retry()
-        await waitUntil { state.step == .welcome }
+        await waitUntil { state.step == .intro }
     }
 
     func testGrantWaitsUntilTheHotkeyArms() async {
@@ -397,10 +423,8 @@ final class SetupStateTests: XCTestCase {
         let harness = Harness()
         harness.inspection = inspection
         let state = SetupState(effects: harness.effects, runner: SetupRunner())
-        XCTAssertNil(state.missingSummary, "nothing to say before the Mac is looked at")
         state.start()
         await waitUntil { state.step == .welcome }
-        XCTAssertNil(state.missingSummary, "a Mac with nothing missing needs no line saying so")
         XCTAssertNil(state.expressTotal, "a Mac with everything in place has nothing to download")
         state.express()
         XCTAssertEqual(state.step, .welcome, "an engine this Mac cannot run blocks Express too")
@@ -569,9 +593,12 @@ final class SetupStateTests: XCTestCase {
 
         state.dictationEvent(Self.delivered(words: 13))
         XCTAssertEqual(state.typedWordCount, 13)
+        let first = state.news
+        state.dictationEvent(Self.delivered(words: 13))
+        XCTAssertNotEqual(state.news, first, "each dictation that lands is news, even one the same length")
         XCTAssertEqual(state.step, .tryOut, "the words stay in view until the person moves on")
         state.next()
-        XCTAssertEqual(state.step, .openAria)
+        XCTAssertEqual(state.step, .phone)
     }
 
     func testOnlyOpeningAriaDuringItsStepFinishesSetup() async {
@@ -584,8 +611,23 @@ final class SetupStateTests: XCTestCase {
         XCTAssertEqual(state.step, .tryOut)
 
         state.next()
-        XCTAssertEqual(state.step, .openAria, "skipping Try It still teaches Open Aria")
+        state.next()
+        XCTAssertEqual(state.step, .openAria, "skipping Try Dictation and pairing still teaches Open Aria")
         state.shortcutOpenedAria()
+        XCTAssertEqual(state.step, .done)
+        XCTAssertEqual(harness.openedAria, 0, "the shortcut already opened it")
+    }
+
+    func testFinishingOpenAriaOpensIt() async {
+        let harness = Harness()
+        let state = await walkToTryOut(harness)
+        state.next()
+        state.next()
+        XCTAssertEqual(state.step, .openAria)
+
+        state.next()
+
+        XCTAssertEqual(harness.openedAria, 1)
         XCTAssertEqual(state.step, .done)
     }
 
@@ -604,7 +646,7 @@ final class SetupStateTests: XCTestCase {
 
     func testClosingTheLastPageEndsSetup() async {
         let harness = Harness()
-        let state = await walkToVoice(harness)
+        let state = await walkToTryOut(harness)
         state.next()
         state.next()
         XCTAssertEqual(state.step, .openAria)
@@ -625,13 +667,188 @@ final class SetupStateTests: XCTestCase {
         state.dictationEvent(Self.delivered(words: 2))
         state.next()
         state.next()
+        state.next()
         XCTAssertEqual(state.step, .done)
 
         state.start()
+        XCTAssertFalse(state.canRevisit(.voice), "a new walk has nothing to go back to")
 
         XCTAssertEqual(state.typed, "")
         XCTAssertNil(state.typedWordCount)
         XCTAssertNil(state.enrolled)
         XCTAssertEqual(state.voiceName, "")
+    }
+
+    func testAMacAlreadySetUpSkipsTheIntro() async {
+        let harness = Harness()
+        harness.inspection.missing = []
+        let state = SetupState(effects: harness.effects, runner: SetupRunner())
+        state.start()
+        await waitUntil { state.step != .inspecting }
+
+        XCTAssertEqual(state.step, .welcome)
+    }
+
+    func testTheIntroWaitsForInspectionThenLeadsToWelcome() async {
+        let harness = Harness()
+        let state = SetupState(effects: harness.effects, runner: SetupRunner())
+        state.start()
+        XCTAssertEqual(state.step, .inspecting)
+        await waitUntil { state.step == .intro }
+
+        state.next()
+
+        XCTAssertEqual(state.step, .welcome)
+        XCTAssertTrue(state.isMovingForward)
+    }
+
+    func testAPairedPhoneSkipsThePhoneStep() async {
+        let harness = Harness()
+        harness.hasPairedPhone = true
+        let state = await walkToTryOut(harness)
+        await waitUntil { harness.hasCountedPhones }
+
+        state.next()
+
+        XCTAssertEqual(state.step, .openAria)
+    }
+
+    func testAnUnknownPhoneCountStillOffersThePhoneStep() async {
+        let harness = Harness()
+        harness.hasPairedPhone = nil
+        let state = await walkToTryOut(harness)
+        await waitUntil { harness.hasCountedPhones }
+
+        state.next()
+
+        XCTAssertEqual(state.step, .phone)
+    }
+
+    func testGoingBackLeavesTheNewsOfTheStepLeftBehind() async {
+        let harness = Harness()
+        let state = await walkToTryOut(harness)
+        state.dictationEvent(Self.delivered(words: 3))
+        state.next()
+
+        state.back()
+
+        XCTAssertEqual(state.step, .tryOut)
+        XCTAssertNil(state.news, "a step returned to doesn't hear its old news again")
+        XCTAssertEqual(state.typedWordCount, 3, "it still shows what landed")
+    }
+
+    func testTheInstallDoesNotWaitToCountPhones() async {
+        let harness = Harness()
+        harness.holdsPhoneCheck = true
+        harness.hasPairedPhone = true
+        let state = await walkToTryOut(harness)
+
+        state.next()
+
+        XCTAssertEqual(state.step, .phone, "until the check answers, the step is offered")
+    }
+
+    func testBackStopsAtTheFirstStepAfterTheInstall() async {
+        let harness = Harness()
+        let state = await walkToGrant(harness)
+        XCTAssertFalse(state.canGoBack, "the install can't be undone")
+        state.next()
+        await waitUntil { state.step == .voice }
+        state.next()
+        XCTAssertEqual(state.step, .tryOut)
+
+        state.back()
+        XCTAssertEqual(state.step, .voice)
+        XCTAssertFalse(state.isMovingForward)
+        state.back()
+        XCTAssertEqual(state.step, .grant)
+        XCTAssertFalse(state.canGoBack)
+        state.back()
+        XCTAssertEqual(state.step, .grant)
+    }
+
+    func testAccessRevisitedAfterItLandedStaysOnItsPage() async {
+        let harness = Harness()
+        let state = await walkToGrant(harness)
+        harness.ariaKey = .armed
+        await waitUntil { state.step == .voice }
+
+        state.back()
+        for _ in 0..<50 { await Task.yield() }
+
+        XCTAssertEqual(state.step, .grant, "access already on doesn't move the page on")
+        state.next()
+        await waitUntil { state.step == .voice }
+    }
+
+    func testTheDotsReturnOnlyToStepsWalkedSinceTheInstall() async {
+        let harness = Harness()
+        let state = await walkToTryOut(harness)
+        state.next()
+        XCTAssertEqual(state.step, .phone)
+        XCTAssertFalse(state.canRevisit(.install))
+        XCTAssertFalse(state.canRevisit(.welcome))
+        XCTAssertFalse(state.canRevisit(.hotkey), "access was on, so the walk never showed it")
+        XCTAssertFalse(state.canRevisit(.phone), "the current step is no place to go back to")
+
+        state.revisit(.voice)
+
+        XCTAssertEqual(state.step, .voice)
+        XCTAssertFalse(state.canRevisit(.tryOut), "going back drops the steps after it")
+        state.next()
+        state.next()
+        XCTAssertEqual(state.step, .phone, "the walk goes forward again from there")
+    }
+
+    func testWhatLandsDuringTheWalkIsNews() async {
+        let harness = Harness()
+        let state = await walkToGrant(harness)
+        XCTAssertEqual(state.news?.kind, .installed)
+
+        harness.ariaKey = .armed
+        await waitUntil { state.step == .voice }
+        XCTAssertEqual(state.news?.kind, .accessAllowed)
+
+        state.next()
+        state.dictationEvent(Self.delivered(words: 3))
+        XCTAssertEqual(state.news?.kind, .wordsTyped)
+    }
+
+    func testAPhonePairedDuringTheStepStaysPairedWhenReturnedTo() async {
+        let harness = Harness()
+        let state = await walkToTryOut(harness)
+        state.phonePaired()
+        XCTAssertFalse(state.isPhonePaired, "a phone paired before the step isn't its news")
+        state.next()
+        XCTAssertEqual(state.step, .phone)
+
+        state.phonePaired()
+        XCTAssertTrue(state.isPhonePaired)
+        XCTAssertEqual(state.news?.kind, .phonePaired)
+
+        state.next()
+        state.back()
+        XCTAssertEqual(state.step, .phone)
+        XCTAssertTrue(state.isPhonePaired)
+    }
+
+    func testARecordingHoldsThePageUntilItEnds() async {
+        let harness = Harness()
+        harness.holdsEnrollment = true
+        let state = await walkToGrant(harness)
+        state.next()
+        await waitUntil { state.step == .voice }
+        XCTAssertTrue(state.canGoBack)
+
+        state.voiceName = "Ada"
+        state.recordVoice()
+        await waitUntil { harness.enrollment != nil }
+        XCTAssertFalse(state.canGoBack)
+        XCTAssertFalse(state.canRevisit(.hotkey))
+        state.back()
+        XCTAssertEqual(state.step, .voice)
+
+        harness.enrollment?.resume()
+        await waitUntil { state.step == .tryOut }
     }
 }

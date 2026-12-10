@@ -21,21 +21,42 @@ final class SetupState: ObservableObject {
         /// Asks for an administrator's password. Returns what to tell the
         /// user when the command did not land.
         var installCommandLineTool: () -> String?
+        /// Nil when unknown, as while pairing is off.
+        var hasPairedPhone: () async -> Bool?
+        var openAria: () -> Void
         var waitForGrant: () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }
     }
 
     enum Step: Hashable {
         case inspecting
+        case intro
         case welcome
         case choices
         case applying
         case grant
         case voice
         case tryOut
+        case phone
         case openAria
         case done
         case failed(String)
     }
+
+    /// Something that landed during the walk, which the sea answers.
+    struct News: Equatable {
+        enum Kind {
+            case installed
+            case accessAllowed
+            case wordsTyped
+            case phonePaired
+        }
+
+        let kind: Kind
+        let at: Date
+    }
+
+    /// The steps after the install, which Back and the dots can return to.
+    private static let revisitable: Set<Step> = [.grant, .voice, .tryOut, .phone, .openAria]
 
     struct InstallRow: Equatable {
         enum Progress: Equatable {
@@ -58,7 +79,8 @@ final class SetupState: ObservableObject {
             isMovingForward = step.order >= oldValue.order
             progress.record(step)
             if step == .inspecting { forgetLastWalk() }
-            // Access granted after Skip on Allow Access still reaches Try It and Open Aria.
+            retrace(step)
+            // Access granted after Skip on Allow Access still reaches Try Dictation and Open Aria.
             if step == .tryOut, !isHotkeyReady { watchGrant() }
         }
     }
@@ -83,10 +105,10 @@ final class SetupState: ObservableObject {
     /// Nil until the daemon starts recording the voice.
     @Published private(set) var voiceSampling: VoiceSampling?
     @Published private(set) var enrolled: String?
-    /// What the Aria key typed into Try It's field.
+    /// Try Dictation’s field, where dictated words land.
     @Published var typed = ""
-    /// What the last Aria key dictation typed during Try It, which stays on
-    /// the page so the person sees their words land.
+    /// What the last dictation typed during Try Dictation, which stays on the
+    /// page so the person sees their words land.
     @Published private(set) var typedWordCount: Int?
     @Published private(set) var ariaKeyState = AriaKeyState.needsAccessibility
     /// Whether the Aria key answers, so the last pages can teach it.
@@ -96,6 +118,15 @@ final class SetupState: ObservableObject {
     /// What install couldn't set up, which the last page names.
     @Published private(set) var installNotice: String?
     @Published private(set) var isBusy = false
+    /// The steps walked since the install, in order. Going back cuts it at the step returned to.
+    private var trail: [Step] = []
+    /// Read once the install is in, without holding it up. Until it answers, the step is offered.
+    /// Unknown counts as none: a Mac with pairing off may still have phones, and the step then
+    /// offers to pair one more.
+    private var hasPairedPhone = false
+    private var phoneCheck: Task<Void, Never>?
+    @Published private(set) var isPhonePaired = false
+    @Published private(set) var news: News?
 
     private let effects: Effects
     private let runner: SetupRunner
@@ -203,26 +234,13 @@ final class SetupState: ObservableObject {
         speakers.isEmpty && summary.voiceModelPresent
     }
 
-    var blockedBy: String? { Self.blocked(selections, in: inspection) }
-
-    /// What the wizard still has to do on this Mac, as one line. Nil before
-    /// the Mac has been looked at, and when nothing is missing.
-    var missingSummary: String? {
-        guard step != .inspecting else { return nil }
-        let names = Self.wizardWork(in: inspection).map { missing in
-            switch missing.kind {
-            case .settings: "settings"
-            case .wakeword: "wake-word models"
-            case .model: "models"
-            case .service: "background service"
-            case .grant: "Aria key permission"
-            case .keyRemapped, .unspecified, .UNRECOGNIZED: "unknown"
-            }
-        }
-        var seen = Set<String>()
-        let unique = names.filter { seen.insert($0).inserted }
-        return unique.isEmpty ? nil : "Missing: \(unique.joined(separator: ", "))."
+    /// The intro greets a Mac Aria has never been set up on: one with no
+    /// settings file yet. A walk opened later goes straight to Welcome.
+    static func opensWithIntro(_ inspection: Aria_Setup_V1_Inspection) -> Bool {
+        inspection.missing.contains { $0.kind == .settings }
     }
+
+    var blockedBy: String? { Self.blocked(selections, in: inspection) }
 
     /// What Continue downloads. Nil when it downloads nothing.
     var expressTotal: String? {
@@ -247,6 +265,15 @@ final class SetupState: ObservableObject {
             engines.first { $0.id == key && $0.modelSource == .fetchedOnFirstUse }
                 .map { "\($0.label) downloads its model on first use." }
         }
+    }
+
+    /// How far the install has come, 0 to 1: each step done is a share, and
+    /// the download fills its share as it runs.
+    var installFraction: Double {
+        let rows = installRows
+        let done = rows.filter { $0.progress == .done }.count
+        let running = rows.contains { $0.progress == .running } ? runningDownload?.fraction ?? 0 : 0
+        return (Double(done) + running) / Double(rows.count)
     }
 
     var installRows: [InstallRow] {
@@ -297,7 +324,7 @@ final class SetupState: ObservableObject {
 
     func start() {
         switch step {
-        case .inspecting, .welcome, .done, .failed:
+        case .inspecting, .intro, .welcome, .done, .failed:
             step = .inspecting
             Task { await inspectNow() }
         case .grant:
@@ -324,6 +351,25 @@ final class SetupState: ObservableObject {
         typed = ""
         typedWordCount = nil
         notice = nil
+        trail = []
+        phoneCheck?.cancel()
+        phoneCheck = nil
+        hasPairedPhone = false
+        isPhonePaired = false
+        news = nil
+    }
+
+    private func tell(_ kind: News.Kind) {
+        news = News(kind: kind, at: .now)
+    }
+
+    private func retrace(_ step: Step) {
+        guard Self.revisitable.contains(step) else { return }
+        if let index = trail.firstIndex(of: step) {
+            trail.removeSubrange(trail.index(after: index)...)
+        } else {
+            trail.append(step)
+        }
     }
 
     func express() {
@@ -334,6 +380,8 @@ final class SetupState: ObservableObject {
 
     func next() {
         switch step {
+        case .intro:
+            step = .welcome
         case .welcome:
             downloads = defaultDownloads
             step = .choices
@@ -346,19 +394,48 @@ final class SetupState: ObservableObject {
         case .voice:
             step = .tryOut
         case .tryOut:
+            step = hasPairedPhone ? .openAria : .phone
+        case .phone:
             step = .openAria
         case .openAria:
+            effects.openAria()
             step = .done
         default:
             break
         }
     }
 
+    /// The install can't be undone, so Back stops at the first step after it.
+    /// A recording in progress holds the page until it ends.
+    var canGoBack: Bool {
+        !isBusy && (step == .choices || (trail.count > 1 && trail.last == step))
+    }
+
     func back() {
-        switch step {
-        case .choices: step = .welcome
-        default: break
+        guard canGoBack else { return }
+        if step == .choices {
+            step = .welcome
+        } else {
+            revisit(trail[trail.count - 2])
         }
+    }
+
+    func canRevisit(_ stage: SetupProgress.Stage) -> Bool {
+        !isBusy && stage != step.stage && trail.contains { $0.stage == stage }
+    }
+
+    /// A step returned to keeps what it showed. Access already granted stays
+    /// on its page, rather than moving on as a fresh grant does.
+    func revisit(_ stage: SetupProgress.Stage) {
+        guard canRevisit(stage), let earlier = trail.first(where: { $0.stage == stage }) else { return }
+        revisit(earlier)
+    }
+
+    private func revisit(_ earlier: Step) {
+        grantTask?.cancel()
+        news = nil
+        step = earlier
+        if step == .grant, !isHotkeyReady { watchGrant() }
     }
 
     private var defaultDownloads: Set<String> {
@@ -403,11 +480,21 @@ final class SetupState: ObservableObject {
         voiceSampling?.hear(event)
     }
 
-    /// Try It counts only an Aria key dictation that typed words, here or anywhere.
+    /// Try Dictation counts any dictation that typed words, here
+    /// or anywhere. Each one that lands is news.
     func dictationEvent(_ event: Aria_Daemon_V1_DictationEvent) {
         guard step == .tryOut, event.stage == .delivered, event.outcome == .inserted, event.wordCount > 0
         else { return }
+        tell(.wordsTyped)
         typedWordCount = Int(event.wordCount)
+    }
+
+    /// Phone pairing saw a phone pair. Kept for the walk, so the step
+    /// returned to still shows it.
+    func phonePaired() {
+        guard step == .phone, !isPhonePaired else { return }
+        isPhonePaired = true
+        tell(.phonePaired)
     }
 
     /// Setup ends once the shortcut it teaches opened Aria.
@@ -422,7 +509,7 @@ final class SetupState: ObservableObject {
             self.inspection = inspection
             selections = inspection.defaults
             notice = nil
-            step = .welcome
+            step = Self.opensWithIntro(inspection) ? .intro : .welcome
         } catch {
             step = .failed(Self.message(for: error, during: "inspect", otherwise: Self.inspectFailure))
         }
@@ -471,9 +558,14 @@ final class SetupState: ObservableObject {
     /// watches it, so the password prompt never lands over another app.
     private func finishApply(_ summary: Aria_Setup_V1_Summary) async {
         self.summary = summary
+        phoneCheck = Task {
+            let hasPhone = await effects.hasPairedPhone()
+            if !Task.isCancelled { hasPairedPhone = hasPhone == true }
+        }
         let problems = [effects.launchAtLogin(), effects.installCommandLineTool()].compactMap { $0 }
         installNotice = problems.isEmpty ? nil : problems.joined(separator: " ")
         ariaKeyState = summary.grant == .armed ? .armed : .needsAccessibility
+        tell(.installed)
         if summary.grant != .armed {
             step = .grant
             watchGrant()
@@ -491,7 +583,10 @@ final class SetupState: ObservableObject {
                 guard !Task.isCancelled else { return }
                 ariaKeyState = state
                 if state == .armed {
-                    if step == .grant { await enterVoice() }
+                    if step == .grant {
+                        tell(.accessAllowed)
+                        await enterVoice()
+                    }
                     return
                 }
                 try? await effects.waitForGrant()
@@ -559,21 +654,23 @@ enum EngineDownload: Equatable {
 extension SetupState.Step {
     var stage: SetupProgress.Stage? {
         switch self {
-        case .inspecting, .welcome: .welcome
+        case .welcome: .welcome
         case .choices: .engines
         case .applying: .install
         case .grant: .hotkey
         case .voice: .voice
         case .tryOut: .tryOut
+        case .phone: .phone
         case .openAria: .openAria
-        case .done, .failed: nil
+        case .inspecting, .intro, .done, .failed: nil
         }
     }
 
     /// Where the step sits in the walk, so pages slide the right way.
-    /// Inspecting and welcome share a page, so they share a slot. Done
-    /// closes the window over the last page, so it keeps that page's slot.
+    /// Done closes the window over the last page, so it keeps that page's slot.
     var order: Int {
+        if self == .inspecting { return -2 }
+        if self == .intro { return -1 }
         if let stage { return stage.rawValue }
         if self == .done { return SetupProgress.Stage.openAria.rawValue }
         return SetupProgress.Stage.allCases.count
@@ -581,12 +678,14 @@ extension SetupState.Step {
 
     var title: String {
         switch self {
-        case .inspecting, .welcome: "Welcome to Aria"
+        case .inspecting, .intro: "Aria"
+        case .welcome: "Welcome to Aria"
         case .choices: "Choose Your Engines"
         case .applying: "Installing…"
         case .grant: "Allow Access"
         case .voice: "Set Up Your Voice"
         case .tryOut: "Try Dictation"
+        case .phone: "Use Your iPhone and Apple Watch"
         case .openAria, .done: "Open Aria"
         case .failed: "Setup Didn’t Finish"
         }
@@ -594,14 +693,15 @@ extension SetupState.Step {
 
     var caption: String? {
         switch self {
-        case .inspecting, .welcome: "Dictation stays on your Mac. Chat uses your selected assistant."
+        case .welcome: "Dictation stays on your Mac. Chat uses your selected assistant."
         case .choices: "Speech stays on your Mac. You can change these later."
         case .applying: "This takes a moment. Downloads can be canceled."
         case .grant: "Aria needs permission to hear the Aria key and type for you."
         case .voice: "Aria can tell who is speaking once it knows your voice."
         case .tryOut: "Tap the Aria key and say a few words."
-        case .openAria, .done: "Try the shortcut now, or click **Done**."
-        case .failed: nil
+        case .phone: "Get the app, then pair your iPhone. Your words land on your Mac."
+        case .openAria, .done: "Try the shortcut now. It works in any app."
+        case .inspecting, .intro, .failed: nil
         }
     }
 }
