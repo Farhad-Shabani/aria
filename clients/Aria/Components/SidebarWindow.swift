@@ -2,7 +2,7 @@ import SwiftUI
 
 private enum Layout {
     static let width: CGFloat = 700
-    static let minimumHeight: CGFloat = 440
+    static let minimumHeight: CGFloat = 540
     static let sidebarWidth: CGFloat = 200
 }
 
@@ -12,6 +12,7 @@ struct SidebarWindow<Sidebar: View, Detail: View>: View {
     var sidebarWidth = Layout.sidebarWidth
     @ViewBuilder let sidebar: Sidebar
     @ViewBuilder let detail: Detail
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         // Always both columns, as System Settings shows them.
@@ -19,9 +20,11 @@ struct SidebarWindow<Sidebar: View, Detail: View>: View {
             sidebar
                 .frame(minWidth: sidebarWidth)
                 .toolbar(removing: .sidebarToggle)
+                .night(BrandColor.haze, isOn: colorScheme == .dark)
         } detail: {
             detail
                 .formStyle(.grouped)
+                .night(BrandColor.deep, isOn: colorScheme == .dark)
                 .toolbar(removing: .title)
                 .softToolbarEdge()
         }
@@ -33,6 +36,12 @@ struct SidebarWindow<Sidebar: View, Detail: View>: View {
 }
 
 extension View {
+    /// Setup's graphite under a dark window, so Settings sits in the same night. Light stays system.
+    fileprivate func night(_ ground: BrandColor, isOn: Bool) -> some View {
+        scrollContentBackground(isOn ? .hidden : .automatic)
+            .background(isOn ? AnyShapeStyle(ground) : AnyShapeStyle(.clear))
+    }
+
     @ViewBuilder
     fileprivate func softToolbarEdge() -> some View {
         if #available(macOS 26, *) {

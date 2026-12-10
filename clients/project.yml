@@ -72,6 +72,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.farhad-shabani.aria.mac
         GENERATE_INFOPLIST_FILE: false
         INFOPLIST_FILE: Aria/Info.plist
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         MARKETING_VERSION: "0.0.0"
         CURRENT_PROJECT_VERSION: "0"
 
