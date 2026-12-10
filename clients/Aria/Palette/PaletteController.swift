@@ -46,6 +46,7 @@ final class PaletteController: ObservableObject {
     private var assistantChange: AnyCancellable?
     private var systemTranscriptionChange: AnyCancellable?
     private var transcriptFileChange: AnyCancellable?
+    private var visitChange: AnyCancellable?
     private var transcriptChange: AnyCancellable?
     private var unsavedChange: AnyCancellable?
     private var entriesChange: AnyCancellable?
@@ -60,15 +61,14 @@ final class PaletteController: ObservableObject {
     /// The prompts that are on, in Settings order, as the settings last said.
     private var enabledPrompts: [Aria_Daemon_V1_Prompt] = []
     private var savingDraft: Task<Void, Never>?
-    /// Fetches an entry's text to type. Closing the palette cancels it.
+    /// Fetches an entry's text to type.
     private var typing: Task<Void, Never>?
-    /// The chat a follow-up on a text is starting. Closing the palette cancels it.
+    /// The chat a follow-up on a text is starting.
     private var starting: Task<Void, Never>?
+    /// Reads the prompt Edit Prompt opens.
+    private var editing: Task<Void, Never>?
     private var namingAssistants: Task<Void, Never>?
     @Published private var dictionaryEdit: Task<Void, Never>?
-    /// Counts the times the palette opened, so work that outlives one opening
-    /// leaves the next alone.
-    private var openings = 0
 
     init(
         prompts: PromptHotkeys, ask: PressController, systemTranscription: SystemTranscriptionStatus,
@@ -116,6 +116,11 @@ final class PaletteController: ObservableObject {
             .map(\.page)
             .removeDuplicates()
             .sink { [weak self] _ in self?.history.forgetCopied() }
+        visitChange =
+            $model
+            .map(\.visit)
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.cancelPageWork() }
         systemTranscriptionChange = systemTranscription.$isRunning
             .removeDuplicates()
             .sink { [weak self] isRunning in self?.model.isSystemTranscriptionRunning = isRunning }
@@ -333,7 +338,6 @@ final class PaletteController: ObservableObject {
             starting = Task {
                 defer { starting = nil }
                 await chats.startNew(question, quoting: quote, from: entry)
-                // The palette closed while the folder resolved, so nothing was asked.
                 guard !Task.isCancelled else { return }
                 showChat()
             }
@@ -699,21 +703,21 @@ final class PaletteController: ObservableObject {
         }
     }
 
-    /// Opens the draft once the daemon has read the file, unless the palette opened again since. A
-    /// failed read says why on the row that asked.
+    /// Opens the draft once the daemon has read the file. A failed read says why on the row that
+    /// asked.
     func editPrompt(_ id: String) {
         guard let entry = settings?.snapshot?.prompts.entries.first(where: { $0.id == id }),
             let row = model.selected?.id
         else { return }
-        let opening = openings
-        Task {
+        editing?.cancel()
+        editing = Task {
             do {
                 let contents = try await ChatClient.getPrompt(id: id)
-                guard opening == openings else { return }
+                guard !Task.isCancelled else { return }
                 model.open(PromptDraft(editing: entry, contents: contents))
             } catch {
                 log.error("Reading a prompt failed: \(String(describing: error), privacy: .private)")
-                guard opening == openings else { return }
+                guard !Task.isCancelled else { return }
                 model.failToEdit(on: row, PromptDraft.Failure(error))
             }
         }
@@ -777,8 +781,7 @@ final class PaletteController: ObservableObject {
     }
 
     private func close() {
-        typing?.cancel()
-        starting?.cancel()
+        cancelPageWork()
         promptRun.release()
         model.closeMenu()
         deletion = nil
@@ -788,11 +791,18 @@ final class PaletteController: ObservableObject {
         history.close()
     }
 
+    /// Closing the palette or leaving the page cancels these, so a follow-up asks nothing.
+    private func cancelPageWork() {
+        typing?.cancel()
+        starting?.cancel()
+        editing?.cancel()
+    }
+
     private func startTranscription() {
-        let opening = openings
+        let visit = model.visit
         Task {
             await systemTranscription.start()
-            if opening == openings { model.showStartedTranscription() }
+            model.showStartedTranscription(from: visit)
         }
     }
 
@@ -800,7 +810,6 @@ final class PaletteController: ObservableObject {
     /// what the person was doing.
     func open() {
         guard !panel.isVisible else { return }
-        openings += 1
         let front = NSWorkspace.shared.frontmostApplication
         frontApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front
         model.reset(prompts: enabledPrompts, isSystemTranscriptionRunning: systemTranscription.isRunning)
@@ -832,7 +841,7 @@ final class PaletteController: ObservableObject {
 
     private func editDictionary(_ change: @escaping @MainActor () async throws -> DictionaryEdit) {
         guard dictionaryEdit == nil else { return }
-        let opening = openings
+        let visit = model.visit
         dictionaryEdit = Task {
             defer { dictionaryEdit = nil }
             let notice: PaletteModel.DictionaryNotice
@@ -844,7 +853,7 @@ final class PaletteController: ObservableObject {
                 log.error("Editing the dictionary failed: \(String(describing: error), privacy: .private)")
                 notice = .failed(VocabularyClient.failureMessage(for: error))
             }
-            if opening == openings { model.dictionaryNotice = notice }
+            model.note(notice, from: visit)
         }
     }
 

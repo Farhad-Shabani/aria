@@ -246,6 +246,7 @@ final class HistoryState: ObservableObject {
         do {
             return try await effects.get(id).copyText
         } catch {
+            guard !Task.isCancelled else { return nil }
             self.error = error as? HistoryFailure ?? .failed
             return nil
         }

@@ -34,8 +34,17 @@ struct PaletteModel: Equatable {
 
     /// The ⌘K list belongs to the page, row and search it opened on.
     private(set) var page = PalettePage.commands {
-        didSet { menuIndex = nil }
+        didSet {
+            menuIndex = nil
+            visit.number += 1
+        }
     }
+    /// One showing of a page. Showing any page, even the same one again,
+    /// starts a new visit, so work begun on the last one leaves this one be.
+    struct Visit: Equatable {
+        fileprivate var number = 0
+    }
+    private(set) var visit = Visit()
     /// Typing moves the selection back to the first match. A field ending its
     /// edit writes back the same text, which leaves the selection be.
     var query = "" {
@@ -76,7 +85,7 @@ struct PaletteModel: Equatable {
     }
     private var dictionaryReadState: DictionaryReadState?
     /// Shown until the search changes.
-    var dictionaryNotice: DictionaryNotice?
+    private(set) var dictionaryNotice: DictionaryNotice?
     var isConfirmingClear = false
     enum Renaming: Equatable {
         case entry(UInt64)
@@ -330,7 +339,7 @@ struct PaletteModel: Equatable {
         isConfirmingDiscard = false
         draft = waitingDraft
         waitingDraft = nil
-        if draft == nil { page = .commands }
+        if draft == nil, page == .prompt { page = .commands }
     }
 
     mutating func keepDraft() {
@@ -349,9 +358,8 @@ struct PaletteModel: Equatable {
         editFailure = EditFailure(failure: failure, rowID: rowID)
     }
 
-    /// Applies how the save of `saved` ended. An unchanged draft closes. One
-    /// changed meanwhile stays, now editing the prompt saved. A draft opened
-    /// in its place is left alone.
+    /// Applies how the save of `saved` ended. An unchanged draft closes. One changed meanwhile
+    /// stays, now editing the saved prompt. A draft opened in its place is left alone.
     mutating func finishSave(
         of saved: PromptDraft, with outcome: Result<Aria_Daemon_V1_SavePromptResponse, PromptDraft.Failure>
     ) {
@@ -669,11 +677,16 @@ struct PaletteModel: Equatable {
         if page == .liveTranscript { lineSelection = LineSelection() }
     }
 
-    /// Stays on the commands page until a session runs, since that page
+    /// Shows the live page only if a session runs, since the commands page
     /// notes a failed start.
-    mutating func showStartedTranscription() {
-        guard isSystemTranscriptionRunning, page == .commands else { return }
+    mutating func showStartedTranscription(from visit: Visit) {
+        guard isSystemTranscriptionRunning, visit == self.visit else { return }
         show(.liveTranscript)
+    }
+
+    mutating func note(_ notice: DictionaryNotice, from visit: Visit) {
+        guard visit == self.visit else { return }
+        dictionaryNotice = notice
     }
 
     /// Opens `entry`'s page on its own text, and asks for its thread, which

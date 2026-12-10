@@ -500,6 +500,25 @@ final class HistoryStateTests: XCTestCase {
         state.close()
     }
 
+    func testACancelledTypingFetchSaysNothing() async {
+        let harness = Harness()
+        var effects = harness.effects
+        let get = effects.get
+        effects.get = { id in
+            guard !Task.isCancelled else { throw HistoryFailure.cancelled }
+            return try await get(id)
+        }
+        let state = await refreshed(effects)
+
+        let typing = Task { await state.typingText(of: 1) }
+        typing.cancel()
+
+        let text = await typing.value
+        XCTAssertNil(text)
+        XCTAssertNil(state.error)
+        state.close()
+    }
+
     func testAChatStillReplyingSaysWhyItWasNotDeleted() async {
         let harness = Harness()
         harness.entries[0].chat = Self.chat

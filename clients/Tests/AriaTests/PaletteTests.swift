@@ -504,23 +504,55 @@ final class PaletteTests: XCTestCase {
         XCTAssertFalse(model.commands.contains { $0.action == .startTranscription })
     }
 
+    func testShowingAnyPageStartsANewVisitButSearchingDoesNot() {
+        var model = openModel(history: [Self.entry(1, at: 1), Self.entry(2, at: 2)])
+        let opened = model.visit
+        model.query = "Text"
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.visit, opened)
+
+        model.open(entry: 1)
+        let first = model.visit
+        XCTAssertNotEqual(first, opened)
+        model.open(entry: 2)
+        XCTAssertNotEqual(model.visit, first, "another entry is another visit")
+
+        let shown = model.visit
+        model.reset(prompts: prompts, isSystemTranscriptionRunning: false)
+        XCTAssertNotEqual(model.visit, shown, "each opening is a new visit")
+    }
+
+    func testADictionaryNoticeShowsOnlyOnTheVisitItsEditBegan() {
+        var model = openModel()
+        let edited = model.visit
+        model.show(.phonePairing)
+        model.show(.commands)
+
+        model.note(.failed("Couldn’t add it."), from: edited)
+        XCTAssertNil(model.dictionaryNotice)
+
+        model.note(.failed("Couldn’t add it."), from: model.visit)
+        XCTAssertEqual(model.dictionaryNotice, .failed("Couldn’t add it."))
+    }
+
     func testAStartThatIsNotRunningStaysOnTheCommandsPage() {
         var model = openModel()
 
-        model.showStartedTranscription()
+        model.showStartedTranscription(from: model.visit)
 
         XCTAssertEqual(model.page, .commands)
     }
 
-    func testAStartedSessionShowsItsLivePageOnlyFromTheCommandsPage() {
+    func testAStartedSessionShowsItsLivePageOnlyOnTheVisitItStartedFrom() {
         var model = openModel(isSystemTranscriptionRunning: true)
+        let chosen = model.visit
         model.show(.phonePairing)
-
-        model.showStartedTranscription()
-        XCTAssertEqual(model.page, .phonePairing)
-
         model.show(.commands)
-        model.showStartedTranscription()
+
+        model.showStartedTranscription(from: chosen)
+        XCTAssertEqual(model.page, .commands, "a trip away and back is another visit")
+
+        model.showStartedTranscription(from: model.visit)
         XCTAssertEqual(model.page, .liveTranscript)
     }
 
@@ -828,6 +860,32 @@ final class PaletteTests: XCTestCase {
         let second = model.draft!
         model.finishSave(of: second, with: .success(response))
         XCTAssertNil(model.draft, "an unchanged draft closes once saved")
+        XCTAssertEqual(model.page, .commands)
+    }
+
+    func testASaveThatEndsAfterThePageChangedClosesTheDraftButKeepsThePage() {
+        var model = openModel()
+        model.open(PromptDraft(instructions: "List them.", kind: .compose))
+        let saving = model.draft!
+        model.show(.phonePairing)
+
+        model.finishSave(of: saving, with: .success(Aria_Daemon_V1_SavePromptResponse()))
+
+        XCTAssertNil(model.draft)
+        XCTAssertEqual(model.page, .phonePairing)
+    }
+
+    func testASaveThatEndsOnAReopenedPromptPageLeavesIt() {
+        var model = openModel()
+        model.open(PromptDraft())
+        let saving = model.draft!
+        model.reset(prompts: prompts, isSystemTranscriptionRunning: false)
+        model.open(PromptDraft())
+
+        model.finishSave(of: saving, with: .success(Aria_Daemon_V1_SavePromptResponse()))
+
+        XCTAssertNil(model.draft)
+        XCTAssertEqual(model.page, .commands, "the prompt page never shows without a draft")
     }
 
     func testOpeningAnotherDraftOverAChangedOneAsksFirst() {
@@ -946,7 +1004,7 @@ final class PaletteTests: XCTestCase {
         var model = openModel()
         model.query = "Adzviser"
         model.record(.added("Adzviser"))
-        model.dictionaryNotice = .done(.added("Adzviser"))
+        model.note(.done(.added("Adzviser")), from: model.visit)
         XCTAssertNil(addAction(model))
 
         model.record(.removed("Adzviser"))
