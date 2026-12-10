@@ -160,8 +160,8 @@ mod tests {
             resolves(&instance, Duration::from_secs(5)),
             "the record shows while its process lives"
         );
-        // A browse reports the removal when mDNSResponder makes it, which
-        // can lag the process's exit on a busy Mac.
+        // On a busy Mac, mDNSResponder can remove the record a while after
+        // its process exits. A browse reports the removal when it happens.
         let mut browsing = Command::new("dns-sd");
         browsing
             .args(["-B", SERVICE_TYPE, "local"])

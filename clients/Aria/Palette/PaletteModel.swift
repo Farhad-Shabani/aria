@@ -697,7 +697,7 @@ struct PaletteModel: Equatable {
         requestThread(of: entry, opens: false)
     }
 
-    /// The entry page shows the selected entry.
+    /// The entry page shows the selection, which a deletion moves to a neighbor.
     mutating func selectedEntryDeleted() {
         guard page == .entry else { return }
         show(.commands)
