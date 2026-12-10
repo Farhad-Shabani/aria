@@ -162,7 +162,13 @@ mod tests {
         );
         // A browse reports the removal when mDNSResponder makes it, which
         // can lag the process's exit on a busy Mac.
-        let mut browse = browsing();
+        let mut browsing = Command::new("dns-sd");
+        browsing
+            .args(["-B", SERVICE_TYPE, "local"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut browse = ChildProcess::spawn(&mut browsing).unwrap();
         let events = lines_of(browse.take_stdout().unwrap());
         assert!(
             wait_for(
@@ -184,16 +190,6 @@ mod tests {
             "the record ends with its process"
         );
         browse.terminate().unwrap();
-    }
-
-    fn browsing() -> ChildProcess {
-        let mut command = Command::new("dns-sd");
-        command
-            .args(["-B", SERVICE_TYPE, "local"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        ChildProcess::spawn(&mut command).unwrap()
     }
 
     fn browse_reports(line: &str, event: &str, instance: &str) -> bool {
