@@ -504,6 +504,26 @@ final class PaletteTests: XCTestCase {
         XCTAssertFalse(model.commands.contains { $0.action == .startTranscription })
     }
 
+    func testAStartThatIsNotRunningStaysOnTheCommandsPage() {
+        var model = openModel()
+
+        model.showStartedTranscription()
+
+        XCTAssertEqual(model.page, .commands)
+    }
+
+    func testAStartedSessionShowsItsLivePageOnlyFromTheCommandsPage() {
+        var model = openModel(isSystemTranscriptionRunning: true)
+        model.show(.phonePairing)
+
+        model.showStartedTranscription()
+        XCTAssertEqual(model.page, .phonePairing)
+
+        model.show(.commands)
+        model.showStartedTranscription()
+        XCTAssertEqual(model.page, .liveTranscript)
+    }
+
     func testADigitRunsItsPromptOnlyOnTheCommandsPageWithNothingTyped() {
         var model = openModel(isSystemTranscriptionRunning: true)
         XCTAssertEqual(model.command(forNumber: 2)?.action, .runPrompt(id: prompts[1].id))

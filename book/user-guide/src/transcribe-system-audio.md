@@ -36,7 +36,8 @@ You need two terminals: one shows the transcript, the other stops it.
 `aria transcribe stop`. To show live text again, run `aria transcribe follow`.
 
 To start from the app, [open Aria](./prompts.md#pick-a-prompt-in-aria) and
-choose **Transcribe System Audio**. Choose **Live Transcript** to see the text.
+choose **Transcribe System Audio**. Aria then shows the live transcript. To
+return to it, choose **Live Transcript**.
 While a transcription runs, the Aria menu shows **Transcribing your Mac's
 audio**. Click the stop button beside it to end it.
 

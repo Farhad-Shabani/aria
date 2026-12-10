@@ -669,6 +669,13 @@ struct PaletteModel: Equatable {
         if page == .liveTranscript { lineSelection = LineSelection() }
     }
 
+    /// Stays on the commands page until a session runs, since that page
+    /// notes a failed start.
+    mutating func showStartedTranscription() {
+        guard isSystemTranscriptionRunning, page == .commands else { return }
+        show(.liveTranscript)
+    }
+
     /// Opens `entry`'s page on its own text, and asks for its thread, which
     /// the page reads without opening it in the list.
     mutating func open(entry: UInt64) {

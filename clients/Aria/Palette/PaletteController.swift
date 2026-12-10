@@ -788,13 +788,11 @@ final class PaletteController: ObservableObject {
         history.close()
     }
 
-    /// The palette stays open until the session is accepted, so a refusal
-    /// can say so where the user asked.
     private func startTranscription() {
         let opening = openings
         Task {
             await systemTranscription.start()
-            if !systemTranscription.didFailToStart, opening == openings { close() }
+            if opening == openings { model.showStartedTranscription() }
         }
     }
 
