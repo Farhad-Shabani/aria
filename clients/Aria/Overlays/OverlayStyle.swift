@@ -2,9 +2,9 @@ import SwiftUI
 
 /// How the overlays look, and where they sit at the bottom of the screen.
 enum OverlayStyle {
-    static let fill = Color.black.opacity(0.75)
-    static let ink = Color.white
-    static let dimInk = Color.white.opacity(0.5)
+    static let fill = BrandColor.deep.color.opacity(0.75)
+    static let ink = BrandColor.ink.color
+    static let dimInk = BrandColor.ink.color.opacity(0.5)
     static let cardCornerRadius: CGFloat = 12
     static let labelFont = Font.system(size: 12, weight: .medium)
     static let captionFont = Font.system(size: 13, weight: .medium)
@@ -22,24 +22,24 @@ enum OverlayStyle {
 
     /// Frosted glass, dark enough that white text and a colored glow read
     /// over any window.
-    static let frost = Color(red: 0.055, green: 0.055, blue: 0.067).opacity(0.85)
+    static let frost = BrandColor.deep.color.opacity(0.85)
     /// How much of the blur shows. AppKit fixes the radius, so a lighter blur
     /// mixes in the sharp windows behind.
     static let frostBlur = 0.5
-    /// The glow of Aria's own work: Chat's color, used nowhere else.
-    static let chatGlow = Color(red: 0.75, green: 0.35, blue: 0.95)
-    /// How opaque that glow is at rest.
-    static let chatGlowOpacity = 0.45
+    /// Aria answering a chat counts as alive, so it glows mint.
+    static let chatGlow = BrandColor.glow.color
+    /// How opaque that glow is at rest. Faint, since mint is bright.
+    static let chatGlowOpacity = 0.3
     /// A faint top light and lit edge, so the pane looks slightly raised.
-    static let frostSheen = Color.white.opacity(0.05)
+    static let frostSheen = BrandColor.ink.color.opacity(0.05)
     static let frostEdge = LinearGradient(
-        colors: [.white.opacity(0.2), .white.opacity(0.06)],
+        colors: [BrandColor.ink.color.opacity(0.2), BrandColor.ink.color.opacity(0.06)],
         startPoint: .top,
         endPoint: .bottom
     )
     static let frostEdgeWidth: CGFloat = 0.75
-    /// Cool, so the rim reads apart from the neutral edge, and far from
-    /// the chat glow's purple. As bright as the status tints.
+    /// Cool, so the rim reads apart from the neutral edge. As bright as the
+    /// status tints.
     static let vocabularyTint = Color(red: 0.56, green: 0.70, blue: 0.90)
     /// A step brighter once ready, so the finished line reads as settled.
     static let vocabularyLoadingOpacity = 0.45
@@ -49,7 +49,7 @@ enum OverlayStyle {
     /// Recording, and a press that ended without its result.
     static let alertTint = Color(red: 0.88, green: 0.42, blue: 0.45)
     static let workingTint = Color(red: 0.90, green: 0.75, blue: 0.48)
-    static let doneTint = Color(red: 0.48, green: 0.80, blue: 0.59)
+    static let doneTint = BrandColor.glow.color
     /// Stopped on purpose, not failed.
     static let quietTint = Color(white: 0.72)
 
