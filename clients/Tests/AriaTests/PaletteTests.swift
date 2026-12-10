@@ -888,6 +888,17 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.page, .commands, "the prompt page never shows without a draft")
     }
 
+    func testDeletingTheSelectedEntryLeavesOnlyTheEntryPage() {
+        var model = openModel(history: [Self.entry(1, at: 1)])
+        let visit = model.visit
+        model.selectedEntryDeleted()
+        XCTAssertEqual(model.visit, visit, "the commands page stays as it is")
+
+        model.open(entry: 1)
+        model.selectedEntryDeleted()
+        XCTAssertEqual(model.page, .commands)
+    }
+
     func testOpeningAnotherDraftOverAChangedOneAsksFirst() {
         var model = openModel()
         model.open(PromptDraft(instructions: "List them.", kind: .compose))

@@ -697,6 +697,12 @@ struct PaletteModel: Equatable {
         requestThread(of: entry, opens: false)
     }
 
+    /// The entry page shows the selected entry.
+    mutating func selectedEntryDeleted() {
+        guard page == .entry else { return }
+        show(.commands)
+    }
+
     mutating func openChat() {
         show(.chat)
         input = nil

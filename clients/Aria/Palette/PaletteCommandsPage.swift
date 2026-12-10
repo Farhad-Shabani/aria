@@ -20,7 +20,7 @@ struct PaletteCommandsPage: View {
             }
         } content: {
             commandList
-                .confirmingDeletion(of: $controller.deletion, from: history)
+                .confirmingDeletion(of: $controller.deletion, perform: controller.delete)
                 .confirmingDeletion(of: $controller.chatDeletion, perform: controller.deleteChat)
         } bottom: {
             PaletteFooter {

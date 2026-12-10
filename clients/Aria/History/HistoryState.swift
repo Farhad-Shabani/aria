@@ -363,7 +363,7 @@ final class HistoryState: ObservableObject {
         }
     }
 
-    func delete(_ id: UInt64) {
+    func delete(_ id: UInt64, deleted: @escaping (_ wasSelected: Bool) -> Void = { _ in }) {
         guard !isClearing, deletingID == nil, regeneratingID != id else { return }
         deletingID = id
         deleteTask = Task {
@@ -373,10 +373,12 @@ final class HistoryState: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let index = items.firstIndex { $0.id == id }
                 items.removeAll { $0.id == id }
-                if selectedID == id {
+                let wasSelected = selectedID == id
+                if wasSelected {
                     let neighbor = index.flatMap { items.isEmpty ? nil : items[min($0, items.count - 1)].id }
                     select(neighbor)
                 }
+                deleted(wasSelected)
                 refresh()
             } catch {
                 guard !Task.isCancelled else { return }

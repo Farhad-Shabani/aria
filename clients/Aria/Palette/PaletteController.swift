@@ -357,6 +357,12 @@ final class PaletteController: ObservableObject {
         }
     }
 
+    func delete(_ entry: HistoryItem) {
+        history.delete(entry.id) { [weak self] wasSelected in
+            if wasSelected { self?.model.selectedEntryDeleted() }
+        }
+    }
+
     func deleteChat(_ chat: ChatKey) {
         history.deleteChat(chat) { [weak self] in self?.chats.deleted(chat) }
         guard chats.shown?.key == chat else { return }
