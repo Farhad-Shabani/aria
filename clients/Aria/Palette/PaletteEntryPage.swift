@@ -23,7 +23,7 @@ struct PaletteEntryPage: View {
             if id == nil { controller.model.show(.commands) }
         }
         .overlay(alignment: .bottomTrailing) { PaletteActionsMenu(controller: controller, history: history) }
-        .confirmingDeletion(of: $controller.deletion, from: history)
+        .confirmingDeletion(of: $controller.deletion, perform: controller.delete)
         .announcingNotes(of: history)
     }
 

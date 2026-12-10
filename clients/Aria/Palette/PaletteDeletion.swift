@@ -2,7 +2,9 @@ import SwiftUI
 
 extension View {
     /// Asks before deleting `entry` from history, since it can’t be undone.
-    func confirmingDeletion(of entry: Binding<HistoryItem?>, from history: HistoryState) -> some View {
+    func confirmingDeletion(
+        of entry: Binding<HistoryItem?>, perform delete: @escaping (HistoryItem) -> Void
+    ) -> some View {
         confirmationDialog(
             PaletteDeletion.title(entry.wrappedValue?.kind),
             isPresented: Binding(get: { entry.wrappedValue != nil }, set: { if !$0 { entry.wrappedValue = nil } }),
@@ -10,7 +12,7 @@ extension View {
             presenting: entry.wrappedValue
         ) { entry in
             // Return confirms, so ⌘⌫ then Return deletes, as in Finder.
-            Button("Delete", role: .destructive) { history.delete(entry.id) }
+            Button("Delete", role: .destructive) { delete(entry) }
                 .keyboardShortcut(.defaultAction)
             Button("Cancel", role: .cancel) {}
         } message: { entry in

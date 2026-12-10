@@ -294,7 +294,7 @@ final class HistoryStateTests: XCTestCase {
         let harness = Harness()
         harness.deletionFails = true
         let state = await refreshed(harness.effects)
-        state.delete(2)
+        state.delete(2) { _ in XCTFail("a failed delete reports no deletion") }
         await waitUntil { state.error == .storage }
         XCTAssertEqual(state.items.map(\.id), [2, 1])
         XCTAssertEqual(state.selectedID, 2)
@@ -497,6 +497,40 @@ final class HistoryStateTests: XCTestCase {
         await waitUntil { state.items.map(\.id) == [1] && state.deletingID == nil }
         XCTAssertEqual(harness.entries.map(\.id), [1])
         XCTAssertTrue(wasDeleted, "the chat's copies go too")
+        state.close()
+    }
+
+    func testADeletedEntryReportsWhetherItWasSelected() async {
+        let harness = Harness()
+        let state = await refreshed(harness.effects)
+        XCTAssertEqual(state.selectedID, 2)
+
+        var reports: [Bool] = []
+        state.delete(1) { reports.append($0) }
+        await waitUntil { state.items.map(\.id) == [2] && state.deletingID == nil }
+        state.delete(2) { reports.append($0) }
+        await waitUntil { state.items.isEmpty && state.deletingID == nil }
+
+        XCTAssertEqual(reports, [false, true])
+        state.close()
+    }
+
+    func testACancelledTypingFetchSaysNothing() async {
+        let harness = Harness()
+        var effects = harness.effects
+        let get = effects.get
+        effects.get = { id in
+            guard !Task.isCancelled else { throw HistoryFailure.cancelled }
+            return try await get(id)
+        }
+        let state = await refreshed(effects)
+
+        let typing = Task { await state.typingText(of: 1) }
+        typing.cancel()
+
+        let text = await typing.value
+        XCTAssertNil(text)
+        XCTAssertNil(state.error)
         state.close()
     }
 
