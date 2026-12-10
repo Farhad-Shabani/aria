@@ -42,12 +42,14 @@ extension View {
             .background(isOn ? AnyShapeStyle(ground) : AnyShapeStyle(.clear))
     }
 
+    /// A pane that doesn't scroll, as a list of items, would otherwise get the toolbar's own gray.
     @ViewBuilder
     fileprivate func softToolbarEdge() -> some View {
+        let bare = toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         if #available(macOS 26, *) {
-            scrollEdgeEffectStyle(.soft, for: .vertical)
+            bare.scrollEdgeEffectStyle(.soft, for: .vertical)
         } else {
-            toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            bare
         }
     }
 }
