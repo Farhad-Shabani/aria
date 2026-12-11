@@ -1,114 +1,71 @@
 {{#title Set up voice profiles on Mac - Aria User Guide}}
 
-# Voice profiles (Mac)
+# Voice profiles
 
-This chapter is for Mac users. Enabling dictation filtering needs the Mac app,
-and Transcription, which uses speaker labels, runs only on a Mac.
+Available on Mac.
 
-A voice profile gives Aria a name for a speaker. An **owner** profile can also
-help it select your speech during dictation. A **guest** supplies labels for
-[transcripts](./transcribe-system-audio.md).
+A voice profile learns your voice, so dictation can skip people talking near
+you. Profiles also name speakers in [transcripts](./transcribe-system-audio.md).
 
-This is a recognition aid, not authentication. Filtering can allow other
-voices through when it cannot make a confident match.
+**A voice profile helps pick voices. It doesn't prove who's speaking.** Short
+replies from other people can still get through, and some of your words can be
+missed. A profile stays on your Mac, as numbers that describe the voice.
 
-## Enroll
+## Set up your voice
 
-Complete [setup](./installation.md#setup), accept the speaker-model download,
-and keep the background service running. Allow microphone access when asked.
+If **Speakers** shows a **Speaker recognition** download, download it first.
 
-In the Mac app, open **Settings → Recognition** and click **Set Up…** under
-**Speakers**. Enter your name, click **Start**, and read each sentence aloud.
-Pause after each one; the pause tells Aria the sentence is done. A voice
-added while there is no owner becomes the owner. Other voices are guests; add
-one with **Add Voice…**.
+1. Open **Settings → Recognition** and click **Set Up…** under **Speakers**.
+2. Enter your name and click **Start**.
+3. Read each sentence aloud, then pause. The pause moves you to the next one.
 
-In the terminal, to create an owner profile named `alex`:
+A voice you add while there's no owner becomes the owner. **Only type my voice**
+types only the owner's words. Allow the microphone if macOS asks.
 
-```sh
-aria speaker enroll alex \
-  --role owner
-```
+## Type only your voice
 
-Follow the prompts and provide clear recordings from one speaker. Enrollment
-asks for five utterances by default and checks that they agree before saving.
-After it succeeds, run:
-
-```sh
-aria speaker list
-```
-
-It shows each profile's name and role.
-
-## Use your profile
-
-Enrollment does not turn filtering on. In the Mac app, enable
-**Settings → Recognition → Only type my voice**. It is off by default. In a
-terminal, run `aria settings set dictation.own_voice_only on`. CLI dictation
-follows it too.
-
-Aria rejects speech judged to be another voice. When there is too little
-usable audio to identify the speaker, it keeps the words without claiming
-an owner match. Without an enrolled owner, dictation fails instead of
-typing every voice.
-
-Filtering is not a privacy guard. Short replies from other people can pass,
-and recognition can still miss words. Recordings kept for
-[retry](./history.md#retry) still hold every voice.
-
-## See who is speaking
-
-While you dictate, the waves in the status pill show whether Aria is typing
-the voice it hears. They brighten for a voice it types and fade for one it
-excludes. Until Aria matches a voice, including short speech it keeps
-without an identity match, the waves stay at their usual red. A lost
-connection returns them to red until fresh voice information arrives.
-
-## Other speakers
-
-To add a guest:
-
-```sh
-aria speaker enroll partner \
-  --role guest
-```
-
-To make a guest the owner, choose **Make Owner** from its menu in
+Setting up a voice doesn't turn on **Only type my voice**. Turn it on in
 **Settings → Recognition**, or run:
 
 ```sh
-aria speaker owner partner
+aria settings set dictation.own_voice_only on
 ```
 
-The previous owner becomes a guest.
+You should see the status pill's waves stay red until it's clear who's speaking.
+Then they brighten for your voice and fade for other voices.
 
-Transcription names a voice with a profile once it is sure who is
-speaking. Other voices get numbers, such as Speaker 1.
-A live line first shows with no speaker. It gets its label once, within
-12 seconds of audio, and keeps it. The transcript file gets the same line.
-`aria transcribe follow` prints a first guess at each speaker instead, so the
-saved transcript may differ from what it printed.
+When there's too little speech to tell, Aria types the words anyway. Without an
+owner, dictation fails rather than type every voice. A recording kept for
+[transcribing again](./history.md#retry) still holds every voice.
 
-## Replace or remove
+## Add speakers
 
-In the Mac app, each voice in **Settings → Recognition** has a menu with
-**Set Up Again…** and **Remove…**.
+Click **Add Voice…** to add a guest, such as a colleague. A guest's words aren't
+typed while **Only type my voice** is on, but transcripts show their name. Other
+voices get numbers, such as Speaker 1.
 
-In the terminal, to replace `alex` with new recordings:
+Each voice in **Settings → Recognition** has a menu. Choose **Make Owner** to
+swap owners, **Set Up Again…** to record a voice again, or **Remove…** to delete
+it.
+
+## Use a terminal
+
+To set up an owner named `alex`:
 
 ```sh
-aria speaker enroll alex \
-  --replace
+aria speaker enroll alex --role owner
 ```
 
-A replaced profile keeps its role.
+It asks for five sentences by default, and checks that they agree before saving.
+You should see `alex` in `aria speaker list`.
 
-To remove a profile, use its name from the list:
+| Command | Does |
+|---|---|
+| `aria speaker enroll sam --role guest` | Adds a guest |
+| `aria speaker owner sam` | Makes `sam` the owner, and the old owner a guest |
+| `aria speaker enroll alex --replace` | Records `alex` again. The role stays |
+| `aria speaker remove sam` | Removes a voice |
 
-```sh
-aria speaker remove partner
-```
-
-Profiles are stored locally and contain a numeric representation of the voice.
-If enrollment fails, check the speaker-model path with `aria doctor` and use
-[Troubleshooting](./troubleshooting.md).
+If setup fails, run `aria doctor` to check the speaker model, then see
+[Troubleshooting](./troubleshooting.md). Next, run the speech model on your own
+[speech server](./server.md).

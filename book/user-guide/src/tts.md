@@ -1,69 +1,70 @@
 {{#title Read text aloud with aria say - Aria User Guide}}
 
-# Read text aloud
+# Read aloud
 
-Use `aria say` to play text through your chosen voice. Complete
-[setup](./installation.md#setup) first. On Linux, keep the registered
-background service running.
+`aria say` reads text aloud on your computer, in a voice you choose. On Linux,
+Aria's background service must be running.
+[Setup](./quick-start.md#run-setup-again) starts it.
 
-## Try it
+## Read a sentence
+
+Run:
 
 ```sh
 aria say "Hello from Aria."
 ```
 
-You should hear the sentence from your speakers. The command finishes when
-playback ends. A new utterance replaces the one playing.
+You should hear the sentence from your speakers. The command ends when the
+sentence does. Running `aria say` again cuts off the sentence playing. To stop
+reading, run `aria say --stop` in another terminal.
 
-To stop speech, run this in another terminal:
-
-```sh
-aria say \
-  --stop
-```
-
-## Speed and voice
-
-For a faster voice on one request:
+To keep private text off the command line, where other users of your computer
+could see it, read it from a file instead:
 
 ```sh
-aria say \
-  --rate 1.2 \
-  "A little faster."
+aria say < note.txt
 ```
 
-The rate is a multiplier between 0.25 and 4. Use `--voice` for a voice supported
-by the selected engine. To list installed system voices on macOS:
+## Change the speed
+
+To read faster or slower once, add `--rate`, a multiplier from 0.25 to 4:
 
 ```sh
-say \
-  -v '?'
+aria say --rate 1.2 "A little faster."
 ```
 
-Use a name from that list. For example, if Samantha is available:
+To change the usual speed, use **Speaking rate** in **Settings → General**, or
+run:
 
 ```sh
-aria say \
-  --voice Samantha \
-  "Hello."
+aria settings set tts.rate 1.2
 ```
 
-These options affect one utterance. To change the default rate, use
-[Settings](./settings.md#voice-speed).
+## Choose a voice
 
-## System voice
+By default, Aria reads with your Mac's own voices, or with `espeak-ng` or
+`espeak` on Linux. To list your Mac's voices:
 
-The system engine uses macOS's installed voices, or `/usr/bin/espeak-ng` or
-`/usr/bin/espeak` on Linux. It needs no downloaded model. If a Linux system
-voice is unavailable, setup can offer Kokoro instead.
+```sh
+say -v '?'
+```
 
-## Kokoro
+To read with one of them once, add `--voice`:
 
-Kokoro generates speech locally from a model and voices file. Run `aria setup`
-and select Kokoro to download both. It uses English text processing.
+```sh
+aria say --voice Samantha "Hello."
+```
 
-If you already have the model and voices file, edit the existing `tts` section
-in `~/.aria/settings.toml`, using their actual paths. Setup's default paths are:
+With Kokoro, `--voice` takes a Kokoro voice instead.
+
+## Use Kokoro
+
+Kokoro is a voice model that runs on your computer. To download it, run `aria
+setup` and choose Kokoro. It reads English only. On Linux, setup offers Kokoro
+when it finds no system voice.
+
+If you already have the model and voices file, set their paths in your settings
+file:
 
 ```toml
 [tts]
@@ -75,11 +76,11 @@ voices = "~/.aria/models/kokoro/voices.bin"
 voice = "af_heart"
 ```
 
-[Restart the service](./settings.md#apply-changes), then try the first
-sentence again. Voice names must exist in the downloaded voices file.
+The voice must exist in the voices file. Then
+[restart Aria](./settings.md#apply-changes) and read a sentence again.
 
-If you want the system voice when Kokoro can't initialize, add
-`fallback = "system"` to the `[tts]` section. Fallback is off by default and
-applies when the engine or output can't start.
+To fall back to the system voice when Kokoro or audio output can't start, add
+`fallback = "system"` under `[tts]`, then restart Aria.
 
-If nothing plays, follow [speech troubleshooting](./troubleshooting.md#no-speech-output).
+If nothing plays, see [No speech output](./troubleshooting.md#no-speech-output).
+Next, start dictation from [Raycast](./raycast.md).

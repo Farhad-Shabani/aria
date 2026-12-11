@@ -1,0 +1,212 @@
+/* The guide's look: the landing page's paper, ink, and mint, its Jost and DM
+   Mono, over mdBook's layout. Navy is the dark theme and Light the light one.
+   The picker hides mdBook's other themes, but a visitor may have saved one, so
+   Coal and Ayu take Navy's colors and Rust takes Light's. */
+
+@font-face { font-family: "Jost"; font-weight: 400 500; font-display: swap; src: url("../assets/fonts/jost.woff2") format("woff2"); }
+@font-face { font-family: "DM Mono"; font-weight: 400; font-display: swap; src: url("../assets/fonts/dm-mono-400.woff2") format("woff2"); }
+
+:root {
+  --sans: "Jost", ui-sans-serif, system-ui, sans-serif;
+  --mono-font: "DM Mono", ui-monospace, Menlo, monospace;
+  --content-max-width: 72rem;
+  --sidebar-target-width: 272px;
+  /* mdBook lets a drag shrink the sidebar to 20 px. Below 200 px, the ellipsis cuts titles too short to read. */
+  --sidebar-width: min(max(var(--sidebar-target-width), 200px), 80vw);
+  --menu-bar-height: 56px;
+  --code-font-size: 0.86em;
+  --page-padding: 24px;
+}
+
+.navy, .coal, .ayu {
+  --paper: #111214;
+  --ink: #ecebe7;
+  --accent: #96f0d7;
+  --raised: #18181a;
+  --bg: var(--paper);
+  --fg: color-mix(in oklab, var(--ink) 86%, var(--paper));
+  --soft: color-mix(in oklab, var(--ink) 70%, var(--paper));
+  --muted: color-mix(in oklab, var(--ink) 56%, var(--paper));
+  --rule: color-mix(in oklab, var(--ink) 11%, var(--paper));
+  --sidebar-bg: #0e0e0f;
+  --sidebar-fg: var(--soft);
+  --sidebar-active: var(--accent);
+  --sidebar-spacer: var(--rule);
+  --sidebar-header-border-color: var(--accent);
+  --scrollbar: var(--rule);
+  --icons: var(--muted);
+  --icons-hover: var(--ink);
+  --links: var(--ink);
+  --inline-code-color: var(--ink);
+  --theme-popup-bg: var(--raised);
+  --theme-popup-border: var(--rule);
+  --theme-hover: color-mix(in oklab, var(--ink) 8%, var(--paper));
+  --table-border-color: var(--rule);
+  --table-header-bg: transparent;
+  --table-alternate-bg: transparent;
+  --searchbar-border-color: var(--rule);
+  --searchbar-bg: var(--raised);
+  --searchbar-fg: var(--ink);
+  --searchbar-shadow-color: transparent;
+  --searchresults-header-fg: var(--muted);
+  --searchresults-border-color: var(--rule);
+  --searchresults-li-bg: var(--raised);
+  --search-mark-bg: color-mix(in oklab, var(--accent) 45%, transparent);
+  --footnote-highlight: var(--accent);
+  --overlay-bg: rgb(0 0 0 / 0.5);
+  --copy-button-filter: invert(48%);
+  --copy-button-filter-hover: invert(92%);
+}
+
+.light, .rust {
+  --paper: #f6f5f1;
+  --ink: #17181a;
+  --accent: #147862;
+  --raised: #eeede8;
+  --bg: var(--paper);
+  --fg: color-mix(in oklab, var(--ink) 88%, var(--paper));
+  --soft: color-mix(in oklab, var(--ink) 72%, var(--paper));
+  --muted: color-mix(in oklab, var(--ink) 58%, var(--paper));
+  --rule: color-mix(in oklab, var(--ink) 12%, var(--paper));
+  --sidebar-bg: #efeee9;
+  --sidebar-fg: var(--soft);
+  --sidebar-active: var(--accent);
+  --sidebar-spacer: var(--rule);
+  --sidebar-header-border-color: var(--accent);
+  --scrollbar: var(--rule);
+  --icons: var(--muted);
+  --icons-hover: var(--ink);
+  --links: var(--ink);
+  --inline-code-color: var(--ink);
+  --theme-popup-bg: var(--paper);
+  --theme-popup-border: var(--rule);
+  --theme-hover: var(--raised);
+  --table-border-color: var(--rule);
+  --table-header-bg: transparent;
+  --table-alternate-bg: transparent;
+  --searchbar-border-color: var(--rule);
+  --searchbar-bg: var(--paper);
+  --searchbar-fg: var(--ink);
+  --searchbar-shadow-color: transparent;
+  --searchresults-header-fg: var(--muted);
+  --searchresults-border-color: var(--rule);
+  --searchresults-li-bg: var(--raised);
+  --search-mark-bg: color-mix(in oklab, var(--accent) 30%, transparent);
+  --copy-button-filter: invert(50%);
+  --copy-button-filter-hover: invert(10%);
+}
+
+#mdbook-theme-rust, #mdbook-theme-coal, #mdbook-theme-ayu { display: none; }
+
+/* ------------------------------------------------------------ type */
+
+html { font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+body { font-size: 1.7rem; line-height: 1.65; }
+::selection { background: var(--ink); color: var(--paper); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+
+.content main { padding-block-end: 4rem; }
+.content p, .content li { text-wrap: pretty; }
+.content p, .content ol, .content ul { line-height: 1.65; }
+
+.content h1, .content h2, .content h3 { color: var(--ink); font-weight: 500; letter-spacing: -0.02em; text-wrap: balance; }
+.content h1 { font-size: clamp(3.2rem, 5vw, 4.4rem); line-height: 1.04; letter-spacing: -0.028em; margin: 3.2rem 0 1.6rem; }
+.content h1::after { content: ""; display: block; width: 2.8rem; height: 2px; margin-top: 1.4rem; border-radius: 2px; background: var(--accent); }
+.content h2 { font-size: 2.6rem; line-height: 1.15; margin-block-start: 2.4em; }
+.content h3 { font-size: 2rem; margin-block-start: 2em; }
+.content h1 + p { font-size: 1.9rem; color: var(--soft); }
+
+.content a { color: var(--links); text-decoration: underline; text-decoration-color: color-mix(in oklab, var(--accent) 55%, transparent);
+  text-decoration-thickness: 1px; text-underline-offset: 0.22em; transition: color 0.15s, text-decoration-color 0.15s; }
+.content a:hover { color: var(--accent); text-decoration-color: currentColor; }
+.content .header:link, .content .header:visited { color: inherit; text-decoration: none; }
+
+.content strong { font-weight: 500; color: var(--ink); }
+
+/* ------------------------------------------------------------ code */
+
+code { font-family: var(--mono-font) !important; }
+:not(pre) > code { -webkit-box-decoration-break: clone; box-decoration-break: clone; padding: 0.12em 0.38em; border-radius: 5px; background: var(--raised); border: 1px solid var(--rule); font-size: 0.84em; }
+pre { position: relative; padding: 0; border-radius: 12px; border: 1px solid var(--rule); background: var(--raised); }
+pre > code.hljs, pre > code { overflow-x: auto; padding: 1.5rem 1.8rem !important; background: transparent !important; line-height: 1.6; font-size: 0.82em; }
+/* Three colors over ink: names and keys in mint, values in amber, comments muted. */
+.navy, .coal, .ayu { --code-value: #e6bf7a; }
+.light, .rust { --code-value: #956008; }
+.hljs, .hljs-subst, .hljs-params { color: var(--ink); }
+.hljs-built_in, .hljs-keyword, .hljs-name, .hljs-attr, .hljs-attribute, .hljs-variable, .hljs-section,
+.hljs-selector-tag, .hljs-tag, .hljs-title, .hljs-type, .hljs-property { color: var(--accent); font-weight: 400; }
+.hljs-string, .hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-template-variable { color: var(--code-value); }
+.hljs-comment, .hljs-meta, .hljs-quote { color: var(--muted); font-style: normal; }
+pre > .buttons { top: 0.8rem; right: 0.8rem; }
+
+kbd { display: inline-block; min-width: 1.6em; padding: 0.06em 0.45em; border-radius: 6px; font: 400 0.82em/1.6 var(--sans); text-align: center;
+  color: var(--ink); background: var(--raised); box-shadow: inset 0 -1px 0 var(--rule), 0 0 0 1px var(--rule); }
+
+/* ------------------------------------------------------------ steps */
+
+/* A numbered list is a sequence of steps: each number sits in a small
+   mint ring, joined to the next by a hairline. */
+.content main ol { list-style: none; margin: 1.8rem 0; padding-inline-start: 0; counter-reset: step; }
+.content main ol > li { position: relative; counter-increment: step; padding: 0 0 1.4rem 3.8rem; margin: 0; }
+.content main ol > li:last-child { padding-bottom: 0; }
+.content main ol > li > p:first-child { margin-top: 0; }
+.content main ol > li::before { content: counter(step); position: absolute; left: 0; top: 0.2rem; width: 2.4rem; height: 2.4rem;
+  display: grid; place-items: center; border-radius: 50%; font: 400 1.25rem/1 var(--mono-font);
+  color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 55%, transparent); }
+.content main ol > li:not(:last-child)::after { content: ""; position: absolute; left: 1.2rem; top: 3rem; bottom: 0.2rem; width: 1px; background: var(--rule); }
+.content main ol > li > pre { margin-block: 1rem; }
+
+.content main ul { list-style: none; margin: 1.8rem 0; padding-inline-start: 0; }
+.content main ul > li { position: relative; padding-inline-start: 2.2rem; }
+.content main ul > li + li { margin-top: 1rem; }
+.content main ul > li > p:first-child { margin-top: 0; }
+.content main ul > li::before { content: ""; position: absolute; left: 0; top: 0.82em; width: 1rem;
+  border-top: 1.5px solid color-mix(in oklab, var(--accent) 60%, transparent); }
+.content main li > ul { margin: 0.7rem 0 0; }
+.content main li > ul > li::before { width: 4px; height: 4px; top: 0.72em; border: 0;
+  border-radius: 50%; background: var(--muted); }
+
+/* ------------------------------------------------------------ tables */
+
+table { width: 100%; border-collapse: collapse; margin: 2rem 0; font-size: 0.95em; }
+table thead th { font: 400 1.15rem var(--mono-font); text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); text-align: left; }
+table td, table thead th { padding: 1rem 1.6rem 1rem 0; border: 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+table thead tr { border-bottom: 1px solid var(--rule); }
+
+/* ------------------------------------------------------------ chrome */
+
+#mdbook-menu-bar { border-bottom: 1px solid transparent; }
+#mdbook-menu-bar.bordered { border-bottom-color: var(--rule); }
+.menu-title { font: 400 1.3rem/var(--menu-bar-height) var(--mono-font); letter-spacing: 0.04em; color: var(--muted); }
+
+.sidebar { border-inline-end: 1px solid var(--rule); font-size: 1.5rem; container-type: inline-size; }
+.sidebar .sidebar-scrollbox { padding: 2.4rem 1.6rem 3rem 2rem; }
+.chapter li.chapter-item { margin-block-start: 0.35em; line-height: 1.45; }
+.chapter li a { color: var(--sidebar-fg); transition: color 0.15s; }
+/* One line per title, cut short with an ellipsis, so a narrow sidebar keeps its rhythm. */
+.chapter .chapter-link-wrapper { min-width: 0; }
+.chapter .chapter-link-wrapper > a, .chapter li.part-title {
+  display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chapter li a:hover { color: var(--ink); text-decoration: none; }
+.chapter li a.active { color: var(--ink); }
+/* On the wrapper, since the link clips its overflow for the ellipsis. */
+.chapter .chapter-link-wrapper:has(> a.active) { position: relative; }
+.chapter .chapter-link-wrapper:has(> a.active)::before { content: ""; position: absolute; left: -1.1rem; top: 50%; width: 5px; height: 5px; margin-top: -2.5px;
+  border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+.chapter li.part-title { margin: 2.6rem 0 0.6rem; font: 400 1.1rem var(--mono-font); text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); }
+.chapter li.chapter-item:first-child { margin-block-start: 0; }
+@container (max-width: 250px) {
+  .sidebar .sidebar-scrollbox { padding-inline: 1.6rem 1.2rem; }
+  .chapter li.part-title { letter-spacing: 0.08em; }
+}
+
+.nav-chapters { opacity: 0.5; transition: opacity 0.15s, color 0.15s; }
+.nav-chapters:hover { opacity: 1; color: var(--accent); background: none; }
+.mobile-nav-chapters { background: none; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--rule); color: var(--muted); }
+.mobile-nav-chapters:hover { color: var(--accent); }
+
+.navy .theme-popup .theme, .light .theme-popup .theme { font-family: var(--sans); }
+
+@media print {
+  .content h1::after, .content main ol > li::after { display: none; }
+}

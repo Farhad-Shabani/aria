@@ -1,22 +1,35 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://docs.ariavoice.dev/user-guide/introduction.html</loc></url>
-  <url><loc>https://docs.ariavoice.dev/user-guide/installation.html</loc></url>
-  <url><loc>https://docs.ariavoice.dev/user-guide/macos.html</loc></url>
-  <url><loc>https://docs.ariavoice.dev/user-guide/linux.html</loc></url>
-  <url><loc>https://docs.ariavoice.dev/user-guide/terminal-dictation.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/quick-start.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/use-aria.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/connect-devices.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/status-pill.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/search-bar.html</loc></url>
   <url><loc>https://docs.ariavoice.dev/user-guide/history.html</loc></url>
-  <url><loc>https://docs.ariavoice.dev/user-guide/tts.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/menu-bar.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/settings.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/macos.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/terminal-dictation.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/cleanup.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/wake-word.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/speech-model.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/microphone.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/project-spellings.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/speaker-verification.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/server.html</loc></url>
   <url><loc>https://docs.ariavoice.dev/user-guide/chat.html</loc></url>
   <url><loc>https://docs.ariavoice.dev/user-guide/prompts.html</loc></url>
-  <url><loc>https://docs.ariavoice.dev/user-guide/project-spellings.html</loc></url>
-  <url><loc>https://docs.ariavoice.dev/user-guide/wake-word.html</loc></url>
-  <url><loc>https://docs.ariavoice.dev/user-guide/speaker-verification.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/memory.html</loc></url>
   <url><loc>https://docs.ariavoice.dev/user-guide/transcribe-system-audio.html</loc></url>
-  <url><loc>https://docs.ariavoice.dev/user-guide/integrations.html</loc></url>
-  <url><loc>https://docs.ariavoice.dev/user-guide/settings.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/tts.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/raycast.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/tmux.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/permissions.html</loc></url>
   <url><loc>https://docs.ariavoice.dev/user-guide/privacy.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/cli.html</loc></url>
   <url><loc>https://docs.ariavoice.dev/user-guide/troubleshooting.html</loc></url>
+  <url><loc>https://docs.ariavoice.dev/user-guide/changelog.html</loc></url>
   <url><loc>https://docs.ariavoice.dev/dev-guide/introduction.html</loc></url>
   <url><loc>https://docs.ariavoice.dev/dev-guide/workflow.html</loc></url>
   <url><loc>https://docs.ariavoice.dev/dev-guide/transcription.html</loc></url>

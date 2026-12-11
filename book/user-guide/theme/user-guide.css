@@ -1,0 +1,46 @@
+/* User Guide rules on top of the shared look in book/theme/aria.css. */
+
+/* A section's key, drawn as a small keycap at the end of its heading. */
+kbd.keycap { min-width: 1.5em; height: 1.5em; margin-left: 0.3em; padding: 0 0.35em; box-sizing: border-box; vertical-align: 0.12em;
+  border-radius: 0.28em; font: 400 0.5em/1.5 var(--sans); color: var(--muted); }
+
+.platform-tabs .tab-list { display: flex; align-items: baseline; gap: 1.8rem; margin: 2.4rem 0 1.6rem; border-bottom: 1px solid var(--rule); }
+.platform-tabs [role="tab"] { appearance: none; margin: 0 0 -1px; padding: 0.7rem 0; border: 0; border-bottom: 2px solid transparent; background: none; font: inherit; font-weight: 500; color: var(--muted); cursor: pointer; }
+.platform-tabs [role="tab"]:hover { color: var(--fg); }
+.platform-tabs [role="tab"][aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+.platform-tabs [role="tab"]:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; border-radius: 4px; }
+.platform-tabs.ready .tab-panel > h3:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media print {
+  .platform-tabs .tab-list { display: none; }
+  .platform-tabs .tab-panel[hidden] { display: block; }
+  .platform-tabs.ready .tab-panel > h3:first-child { position: static; width: auto; height: auto; clip-path: none; }
+}
+
+.download-button { display: inline-flex; align-items: baseline; gap: 0.6rem; margin: 0.4rem 0 1.2rem; padding: 0.85rem 1.5rem; border-radius: 12px; background: var(--ink); color: var(--paper) !important; font-weight: 500; text-decoration: none !important; transition: opacity 0.15s; }
+.download-button:hover { opacity: 0.88; }
+.download-button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.download-button span { font-size: 0.82em; font-weight: 400; opacity: 0.62; }
+@media (prefers-reduced-motion: reduce) { .download-button { transition: none; } }
+.platform-tabs .tab-meta { margin-left: auto; font-size: 0.86em; color: var(--muted); text-align: right; }
+.platform-tabs .requires { color: var(--muted); }
+.platform-tabs.ready .requires { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media print { .platform-tabs .requires { position: static; width: auto; height: auto; clip-path: none; } }
+@media (max-width: 520px) {
+  .platform-tabs .tab-list { flex-wrap: wrap; }
+  .platform-tabs .tab-meta { order: -1; flex-basis: 100%; margin: 0 0 0.2rem; text-align: left; font-size: 0.8em; }
+}
+
+/* A live pill in a table cell: actual size, kept on one line. */
+td aria-pill { --pill-zoom: 1; }
+td:has(> aria-pill) { width: 15.5em; white-space: nowrap; padding-block: 10px; }
+@media (max-width: 560px) {
+  table:has(td > aria-pill) thead { display: none; }
+  table:has(td > aria-pill) tr { display: block; padding: 10px 0; }
+  table:has(td > aria-pill) td { display: block; width: auto; padding: 0; border: 0; }
+  table:has(td > aria-pill) td + td { margin-top: 6px; }
+}
+
+aria-menubar-icon { display: inline-block; width: 18px; height: 18px; vertical-align: middle; }
+aria-menubar-icon svg { display: block; width: 100%; height: 100%; }
+td aria-menubar-icon { width: 22px; height: 22px; }
+td:has(> aria-menubar-icon) { width: 5em; }
