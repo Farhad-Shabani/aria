@@ -103,7 +103,7 @@ You can use these Rust crates in your own projects, without the Aria daemon.
 
 **Example: Transcribe a WAV file with Whisper**
 
-[Prepare the model and audio](https://docs.ariavoice.dev/dev-guide/transcription.html#model-and-audio), then add the Whisper dependency:
+[Download a model and make a recording](https://docs.ariavoice.dev/dev-guide/quick-start.html), then add the Whisper dependency:
 
 ```sh
 cargo add aria-stt --features whisper

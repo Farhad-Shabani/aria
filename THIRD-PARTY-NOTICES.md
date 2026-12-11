@@ -78,16 +78,16 @@ Source: <https://github.com/snakers4/silero-vad>
 
 ## Jost
 
-`book/user-guide/src/assets/fonts/jost.woff2` is a copy of Jost, copyright
-2020 The Jost Project Authors, under the
+`book/theme/fonts/jost.woff2` is a copy of Jost, copyright 2020 The Jost
+Project Authors, under the
 [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/).
 
 Source: <https://github.com/indestructible-type/Jost>
 
 ## DM Mono
 
-`book/user-guide/src/assets/fonts/dm-mono-400.woff2` is a copy of DM Mono
-Regular, copyright 2020 The DM Mono Project Authors, under the
+`book/theme/fonts/dm-mono-400.woff2` is a copy of DM Mono Regular, copyright
+2020 The DM Mono Project Authors, under the
 [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/).
 
 Source: <https://github.com/googlefonts/dm-mono>

@@ -2,37 +2,46 @@
 
 # Welcome to Aria
 
-Aria's Rust libraries turn speech into text and text into spoken audio. Use
-them to add microphone input, transcription, or speech playback to your
-application. They also power the Aria voice assistant.
+Aria's Rust crates add on-device speech recognition, synthesis, and speaker
+analysis to your application. The same crates power the Aria app.
 
-This guide assumes you know Rust and Cargo.
+This guide assumes you know Rust and Cargo. Downloading crates and models needs
+network access. Read [Privacy](./privacy.md) before you process personal
+recordings. For the app itself, read the
+[Aria User Guide](../user-guide/introduction.html).
 
-## Start here
+## What you can build
 
-First, [add Aria to your project](./workflow.md). Then choose a task:
+Start with the [Quickstart](./quick-start.md), which transcribes a WAV file
+with Whisper. Then:
 
-- [Transcribe a WAV file](./transcription.md) with Whisper.
-- [Record and transcribe microphone input](./recording.md).
-- [Read text aloud](./synthesis.md#system-voice) with the system voice.
-- [Generate audio samples](./synthesis.md#kokoro-audio) with Kokoro.
+- [Transcribe a file](./transcription.md), [live audio](./recording.md), or
+  [your own audio](./own-audio.md).
+- [Generate speech](./synthesis.md), or read text aloud.
+- [Detect speech](./voice-activity.md) in a recording or a stream.
+- [Tell voices apart](./speakers.md), and find who speaks when.
 
-For a first transcription, start with a short WAV file. That lets you check
-the model and its output before adding microphone capture.
+## The crates
 
-Whisper and Kokoro run on your machine. Downloading models and build dependencies
-needs network access. Read [Privacy](./privacy.md) before
-processing personal recordings.
+| Crate | Does |
+|---|---|
+| `aria-stt` | Speech to text |
+| `aria-tts` | Text to speech |
+| `aria-kit` | Audio types, engine contracts, and speech detection |
+| `aria-speaker` | Voice embeddings |
+| `aria-segmentation` | Who speaks when |
+| `aria-wake` | Wake-word detection |
+| `aria-web` | Whisper in WebAssembly |
 
-For everyday use of the voice assistant, read the
-[User Guide](https://github.com/Farhad-Shabani/aria/blob/main/book/user-guide/src/introduction.md).
+The other crates depend on `aria-kit`. [Engines and models](./engines.md) lists
+every engine with its Cargo feature, model files, and platforms. To learn how
+the pieces fit, read [Engines and sessions](./architecture.md).
 
 ## Licensing
 
-The library crates used here are Apache-2.0. The Aria application, CLI, and
-macOS app are GPL-3.0-only. Depending on `aria-stt`, `aria-tts`, or `aria-kit`
-does not require a dependency on the application crate, `aria`.
+The crates in this guide are Apache-2.0. The Aria app and its own crates are
+GPL-3.0-only. None of the crates in this guide depends on them.
 
-Engine dependencies and model weights have their own licenses. Review those
-before distributing your application. The repository records bundled third-party material in
+Engine dependencies and model weights have their own licenses. Check them before
+you ship. The repository lists bundled third-party material in
 [THIRD-PARTY-NOTICES.md](https://github.com/Farhad-Shabani/aria/blob/main/THIRD-PARTY-NOTICES.md).

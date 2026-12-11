@@ -1,0 +1,9 @@
+/* Developer Guide rules on top of the shared look in book/theme/aria.css. */
+
+/* A drawn figure: inline SVG, not an image, so currentColor and these classes follow the theme. */
+.figure { margin: 2.4rem 0; }
+.figure svg { display: block; width: 100%; height: auto; max-width: 680px; margin: 0 auto; color: var(--ink); font-family: var(--sans); }
+.figure .rule { stroke: var(--rule); }
+.figure .muted { fill: var(--muted); }
+.figure .accent { stroke: var(--accent); fill: var(--accent); }
+.figure figcaption { margin-top: 0.8rem; text-align: center; font-size: 0.88em; color: var(--muted); }
