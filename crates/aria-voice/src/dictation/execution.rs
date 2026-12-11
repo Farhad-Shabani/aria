@@ -446,12 +446,12 @@ impl ExecutionControl {
         ))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn for_test(stop_mode: StopMode) -> Arc<Self> {
         Self::for_test_with_cancellation(stop_mode, CancelToken::new())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn for_test_with_cancellation(
         stop_mode: StopMode,
         cancellation: CancelToken,
@@ -464,7 +464,7 @@ impl ExecutionControl {
         )
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn for_test_lasting(
         stop_mode: StopMode,
         escape: EscapeRule,
@@ -508,7 +508,7 @@ impl ExecutionControl {
         self.stop_mode
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn escape(&self) -> EscapeRule {
         self.escape
     }

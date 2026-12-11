@@ -80,7 +80,7 @@ impl SettingsStore {
     }
 
     /// A store over its own settings file at `path`, for tests.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn open(path: impl Into<std::path::PathBuf>) -> Result<Self, StoreError> {
         let path = path.into();
         let home = path

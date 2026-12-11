@@ -19,7 +19,7 @@ mod prompts;
 pub mod rpc;
 mod session;
 mod store;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 mod view;
 mod watch;

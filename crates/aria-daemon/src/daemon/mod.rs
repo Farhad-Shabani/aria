@@ -68,7 +68,7 @@ pub use shutdown::ShutdownError;
 pub use storage::load_storage_key;
 
 pub use inference::Paths as InferencePaths;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-util"))]
 pub use inference::pair_server_for_tests;
 pub use inference::pairing::forget as forget_paired_server;
 pub use inference::{PairedServer, paired_server};

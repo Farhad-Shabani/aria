@@ -347,7 +347,7 @@ pub struct TapRefusal {
 }
 
 impl TapRefusal {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn for_test(listen_access: bool, post_access: bool) -> Self {
         Self {
             step: "listener tap",

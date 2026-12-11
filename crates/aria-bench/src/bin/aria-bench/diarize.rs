@@ -134,7 +134,7 @@ pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
             let cache = cli.chunk_cache.as_deref().map(expand).transpose()?;
             let executable_sha256 = match &cache {
                 Some(_) => Some(
-                    aria_harness::artifact::fingerprint(&std::env::current_exe()?)
+                    aria_testkit::artifact::fingerprint(&std::env::current_exe()?)
                         .context("fingerprinting this executable for the chunk cache")?,
                 ),
                 None => None,

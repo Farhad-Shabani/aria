@@ -21,7 +21,7 @@ mod pipeline;
 mod resolve;
 mod rewrites;
 pub mod subscribers;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 mod transcripts;
 

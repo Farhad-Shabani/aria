@@ -51,7 +51,7 @@ whisper-rs = { version = "0.16", features = [ "metal", "tracing_backend" ], opti
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 anyhow       = { workspace = true }
-aria-harness = { workspace = true }
+aria-testkit = { workspace = true }
 # The doctests open the microphone.
 aria-kit = { workspace = true, features = [ "microphone" ] }
 tempfile = { workspace = true }

@@ -18,7 +18,7 @@ mod score;
 mod stats;
 pub mod vocabulary;
 
-use aria_harness::artifact::{Provenance, fingerprint, fingerprint_value, write_json};
+use aria_testkit::artifact::{Provenance, fingerprint, fingerprint_value, write_json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -172,7 +172,7 @@ pub fn run(request: &Request) -> Result<Report, BenchError> {
         None => {
             let directory = PathBuf::from("build/bench-stt").join(&provenance.run_id);
             std::fs::create_dir_all(&directory)
-                .map_err(aria_harness::artifact::ArtifactError::from)?;
+                .map_err(aria_testkit::artifact::ArtifactError::from)?;
             directory.join("results.jsonl")
         }
     };
@@ -442,7 +442,7 @@ pub enum BenchError {
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]
-    Artifact(#[from] aria_harness::artifact::ArtifactError),
+    Artifact(#[from] aria_testkit::artifact::ArtifactError),
     #[error(transparent)]
     Analysis(#[from] analysis::AnalysisError),
     #[error(transparent)]

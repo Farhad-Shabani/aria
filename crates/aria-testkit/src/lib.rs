@@ -1,9 +1,10 @@
-//! Black-box acceptance harness for the Aria daemon and CLI.
+//! Test and bench support for the Aria daemon and CLI.
 //!
-//! Runs the `aria` binary against a scenario catalog, one test per case, each
-//! in a sandbox with its own home. Cases only speak the product's public
-//! contract: settings file, CLI, exit status, stdout, stderr. The case format is
-//! documented beside the catalog, in `crates/aria/tests/cases/README.md`.
+//! `run_catalog` runs the `aria` binary against a scenario catalog, one test
+//! per case, each in a sandbox with its own home. Cases only speak the
+//! product's public contract: settings file, CLI, exit status, stdout, stderr.
+//! The case format is documented beside the catalog, in
+//! `crates/aria/tests/cases/README.md`.
 //!
 //! `artifact` and `stats` spawn nothing. Benches use them to record and
 //! summarize a run.

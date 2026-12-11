@@ -2,7 +2,7 @@ use std::path::Path;
 
 fn main() {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    aria_harness::run_catalog(
+    aria_testkit::run_catalog(
         Path::new(env!("CARGO_BIN_EXE_aria")),
         &tests.join("cases"),
         &tests.join("fixtures"),

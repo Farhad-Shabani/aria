@@ -409,7 +409,7 @@ impl Selection {
         &self,
         realtime: bool,
         provisional: bool,
-    ) -> Result<super::analysis::Engine, aria_harness::artifact::ArtifactError> {
+    ) -> Result<super::analysis::Engine, aria_testkit::artifact::ArtifactError> {
         let model = match &self.config {
             SttConfig::Whisper { model } => Some(model),
             SttConfig::WhisperCandle { model_directory }
@@ -421,7 +421,7 @@ impl Selection {
             SttConfig::ParakeetMlx { .. } => None,
         };
         let model_sha256 = model
-            .map(|model| aria_harness::artifact::fingerprint(model))
+            .map(|model| aria_testkit::artifact::fingerprint(model))
             .transpose()?;
         Ok(super::analysis::Engine {
             name: self.descriptor.name.to_owned(),

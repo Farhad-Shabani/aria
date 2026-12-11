@@ -3282,9 +3282,9 @@ mod tests {
                 }
             }
         }
-        aria_harness::artifact::write_json(std::path::Path::new(&output), &json!({
+        aria_testkit::artifact::write_json(std::path::Path::new(&output), &json!({
             "schema": 1,
-            "provenance": aria_harness::artifact::Provenance::capture().unwrap(),
+            "provenance": aria_testkit::artifact::Provenance::capture().unwrap(),
             "measurement": "production streaming pipeline and owned sink; immediate WAV replay, deterministic recognizer; not real-ASR or platform insertion latency",
             "rows": rows,
         })).unwrap();

@@ -18,9 +18,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use aria_harness::{inputs, stats};
 use aria_kit::audio::{CANONICAL_SAMPLE_RATE, CHANNELS, read_wav};
 use aria_kit::backend::onnx::environment;
+use aria_testkit::{inputs, stats};
 use parakeet_rs::{ExecutionConfig, ParakeetTDT, Transcriber};
 
 const BENCH: &str = "parakeet decode";

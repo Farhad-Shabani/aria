@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use aria_harness::{
+use aria_settings::config::backend;
+use aria_testkit::{
     artifact::{self, Provenance, TextFingerprint},
     inputs, stats,
 };
-use aria_settings::config::backend;
 use aria_voice::config::{SttConfig, SttDevice};
 use aria_voice::stt::{Cadence, Stream, StreamingEngine as _, WindowOpening};
 use serde::{Deserialize, Serialize};
@@ -774,7 +774,7 @@ pub(crate) fn stream_description(stream: Stream) -> String {
 #[allow(dead_code, unused_imports)]
 mod tests {
     use super::*;
-    use aria_harness::artifact::text_fingerprint;
+    use aria_testkit::artifact::text_fingerprint;
 
     fn run(samples: &[u64]) -> Run {
         Run {

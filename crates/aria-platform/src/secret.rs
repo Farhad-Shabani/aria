@@ -2,19 +2,19 @@
 //! default Keychain, elsewhere in a private file of its own.
 
 use std::path::PathBuf;
-#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+#[cfg(all(target_os = "macos", any(test, feature = "test-util")))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
+#[cfg(any(not(target_os = "macos"), test, feature = "test-util"))]
 use aria_primitives::private_document::{DocumentError, PrivateDocument};
 
 #[cfg(target_os = "macos")]
 mod keychain;
 
-#[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
+#[cfg(any(not(target_os = "macos"), test, feature = "test-util"))]
 const MAX_FILE_BYTES: u64 = 16 * 1024;
 
-#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+#[cfg(all(target_os = "macos", any(test, feature = "test-util")))]
 static IN_FILES: AtomicBool = AtomicBool::new(false);
 
 pub struct Secret {
@@ -24,7 +24,7 @@ pub struct Secret {
 enum Store {
     #[cfg(target_os = "macos")]
     Keychain(keychain::Item),
-    #[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
+    #[cfg(any(not(target_os = "macos"), test, feature = "test-util"))]
     File(PrivateDocument),
 }
 
@@ -36,7 +36,7 @@ pub enum SecretError {
     #[cfg(target_os = "macos")]
     #[error("the secret in the Keychain is not text")]
     Malformed,
-    #[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
+    #[cfg(any(not(target_os = "macos"), test, feature = "test-util"))]
     #[error("the secret's file is not usable")]
     File(#[from] DocumentError),
 }
@@ -56,7 +56,7 @@ impl Secret {
         match &self.store {
             #[cfg(target_os = "macos")]
             Store::Keychain(item) => item.read(),
-            #[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
+            #[cfg(any(not(target_os = "macos"), test, feature = "test-util"))]
             Store::File(document) => Ok(document.read::<String>()?),
         }
     }
@@ -65,7 +65,7 @@ impl Secret {
         match &self.store {
             #[cfg(target_os = "macos")]
             Store::Keychain(item) => item.write(value),
-            #[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
+            #[cfg(any(not(target_os = "macos"), test, feature = "test-util"))]
             Store::File(document) => {
                 Ok(document.prepare(&value)?.commit()?.confirm_durability()?)
             }
@@ -76,7 +76,7 @@ impl Secret {
         match &self.store {
             #[cfg(target_os = "macos")]
             Store::Keychain(item) => item.remove(),
-            #[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
+            #[cfg(any(not(target_os = "macos"), test, feature = "test-util"))]
             Store::File(document) => Ok(document.remove()?),
         }
     }
@@ -86,7 +86,7 @@ impl Secret {
 /// in temporary homes by the hundred, and this keeps them out of the
 /// developer's Keychain. A switch set at run time, unlike a build feature,
 /// leaves every binary that never calls it on the Keychain.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-util"))]
 pub fn keep_in_files_for_tests() {
     #[cfg(target_os = "macos")]
     IN_FILES.store(true, Ordering::Relaxed);
@@ -94,11 +94,11 @@ pub fn keep_in_files_for_tests() {
 
 #[cfg(target_os = "macos")]
 fn platform_store(service: &'static str, account: &'static str, file: PathBuf) -> Store {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     if IN_FILES.load(Ordering::Relaxed) {
         return Store::File(PrivateDocument::new(file, MAX_FILE_BYTES));
     }
-    #[cfg(not(any(test, feature = "test-support")))]
+    #[cfg(not(any(test, feature = "test-util")))]
     let _ = file;
     Store::Keychain(keychain::Item::new(service, account))
 }

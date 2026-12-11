@@ -17,7 +17,7 @@ aria-settings      = { workspace = true }
 aria-voice         = { workspace = true }
 aria-platform      = { workspace = true }
 aria-bench-speaker = { path = "../aria-bench-speaker" }
-aria-harness       = { workspace = true }
+aria-testkit       = { workspace = true }
 aria-kit           = { workspace = true, features = [ "silero" ] }
 aria-speaker       = { workspace = true }
 aria-stt           = { workspace = true, features = [ "moonshine", "nemotron", "parakeet", "parakeet-mlx", "whisper", "whisper-candle" ] }
@@ -48,6 +48,6 @@ aria-tts = { workspace = true, features = [ "qwen-accelerate" ] }
 toml_edit = { version = "=0.25.13", default-features = false, features = [ "parse" ] }
 
 [dev-dependencies]
-aria-kit  = { workspace = true, features = [ "test-support" ] }
+aria-kit  = { workspace = true, features = [ "test-util" ] }
 hound     = { workspace = true }
 toml_edit = { version = "=0.25.13", default-features = false, features = [ "parse" ] }

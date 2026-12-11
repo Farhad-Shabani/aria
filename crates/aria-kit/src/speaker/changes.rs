@@ -215,10 +215,10 @@ fn invalid(reason: &str) -> SegmentationError {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-util"))]
 pub struct LevelSegmenter;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-util"))]
 impl Segmenter for LevelSegmenter {
     fn shape(&self) -> ChunkShape {
         ChunkShape {

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use aria_harness::artifact::{fingerprint, write_json};
-use aria_harness::stats::paired_mean_ci95;
+use aria_testkit::artifact::{fingerprint, write_json};
+use aria_testkit::stats::paired_mean_ci95;
 use serde_json::{Value, json};
 
 use super::{index_rows, metadata_path, read_json, read_jsonl, text};
