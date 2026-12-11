@@ -1,0 +1,24 @@
+<figure class="figure">
+<svg viewBox="0 0 680 200" role="img" aria-label="An engine, the loaded model, sits inside a Transcription or Synthesis that your program keeps. It starts many short sessions, one for each recording or each text spoken." font-size="13">
+<rect x="20" y="30" width="300" height="150" rx="12" fill="none" stroke="currentColor" stroke-opacity="0.5"/>
+<text x="40" y="58" fill="currentColor" font-weight="500">Transcription or Synthesis</text>
+<text class="muted" x="40" y="78" font-size="12">Load once. Keep for your program's life.</text>
+<rect class="accent" x="40" y="96" width="260" height="62" rx="9" fill-opacity="0.12"/>
+<text x="60" y="122" fill="currentColor" font-weight="500">Engine</text>
+<text class="muted" x="60" y="142" font-size="12">The loaded model, such as Whisper</text>
+<g stroke="currentColor" stroke-opacity="0.45" fill="none">
+<path d="M320 105 C 380 105, 380 50, 440 50"/>
+<path d="M320 105 L 440 105"/>
+<path d="M320 105 C 380 105, 380 160, 440 160"/>
+</g>
+<g fill="none" stroke="currentColor" stroke-opacity="0.5">
+<rect x="440" y="32" width="220" height="36" rx="8"/>
+<rect x="440" y="87" width="220" height="36" rx="8"/>
+<rect x="440" y="142" width="220" height="36" rx="8"/>
+</g>
+<text x="456" y="55" fill="currentColor">Session <tspan class="muted">· one recording</tspan></text>
+<text x="456" y="110" fill="currentColor">Session <tspan class="muted">· one recording</tspan></text>
+<text x="456" y="165" fill="currentColor">Session <tspan class="muted">· one text spoken</tspan></text>
+</svg>
+<figcaption>Keep the transcription or synthesis. Start a short session for each job.</figcaption>
+</figure>

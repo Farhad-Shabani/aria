@@ -1,0 +1,19 @@
+<figure class="figure">
+<svg viewBox="0 0 680 206" role="img" aria-label="A timeline of one recording. While the speaker talks, finalized segments arrive one by one. After 1.5 seconds of silence the recording ends, and finish returns the whole transcript, which repeats the segments." font-size="15">
+<text class="muted" x="20" y="22" font-size="12" letter-spacing="1">SPEECH</text>
+<line class="rule" x1="20" y1="44" x2="660" y2="44"/>
+<rect class="accent" x="20" y="36" width="190" height="16" rx="8" fill-opacity="0.25" stroke="none"/>
+<rect class="accent" x="250" y="36" width="170" height="16" rx="8" fill-opacity="0.25" stroke="none"/>
+<path class="rule" d="M424 30v8M424 34h96M520 30v8" fill="none" stroke-width="1.5"/>
+<text class="muted" x="472" y="22" font-size="12" text-anchor="middle">1.5 s silence</text>
+<text class="muted" x="20" y="88" font-size="12" letter-spacing="1">next_finalized</text>
+<rect x="90" y="98" width="170" height="34" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.5"/>
+<text x="175" y="120" text-anchor="middle" fill="currentColor">Turn on the lights.</text>
+<rect x="300" y="98" width="170" height="34" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.5"/>
+<text x="385" y="120" text-anchor="middle" fill="currentColor">Then lock the door.</text>
+<text class="muted" x="20" y="162" font-size="12" letter-spacing="1">finish</text>
+<rect class="accent" x="360" y="170" width="300" height="34" rx="8" fill-opacity="0.12"/>
+<text x="510" y="192" text-anchor="middle" fill="currentColor">Turn on the lights. Then lock the door.</text>
+</svg>
+<figcaption>Segments arrive while the speaker talks. The transcript from <code>finish</code> repeats them.</figcaption>
+</figure>

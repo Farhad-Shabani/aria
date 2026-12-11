@@ -68,3 +68,19 @@ required-features = [ "parakeet-mlx" ]
 [[example]]
 name              = "transcribe"
 required-features = [ "whisper" ]
+
+[[example]]
+name              = "transcribe_file"
+required-features = [ "whisper" ]
+
+[[example]]
+name              = "record"
+required-features = [ "microphone", "whisper" ]
+
+[[example]]
+name              = "live"
+required-features = [ "microphone", "whisper" ]
+
+[[example]]
+name              = "continuous"
+required-features = [ "microphone", "whisper" ]

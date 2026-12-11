@@ -1,0 +1,2 @@
+/* Empty on purpose: it stops mdBook loading Open Sans and Source Code Pro.
+   theme/aria.css loads the guide's own fonts from src/assets/fonts. */

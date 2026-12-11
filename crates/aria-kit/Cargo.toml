@@ -62,3 +62,7 @@ required-features = [ "silero" ]
 [[test]]
 name              = "host_environment"
 required-features = [ "silero" ]
+
+[[example]]
+name              = "speech_regions"
+required-features = [ "silero" ]

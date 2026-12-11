@@ -50,6 +50,14 @@ name              = "qwen_parity"
 required-features = [ "qwen" ]
 
 [[example]]
+name              = "say"
+required-features = [ "system" ]
+
+[[example]]
+name              = "kokoro_wav"
+required-features = [ "kokoro" ]
+
+[[example]]
 name              = "qwen_generate_wav"
 required-features = [ "qwen" ]
 

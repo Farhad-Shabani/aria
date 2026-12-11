@@ -10,8 +10,14 @@ build-dir = "../../build/dev-guide"
 [output.html]
 default-theme = "navy"
 preferred-dark-theme = "navy"
+additional-css = ["theme/aria.css", "theme/dev-guide.css"]
+no-section-label = true
+sidebar-header-nav = false
 git-repository-url = "https://github.com/Farhad-Shabani/aria"
 site-url = "/dev-guide/"
 
 [output.html.playground]
 runnable = false
+
+[output.html.redirect]
+"/wake-word.html" = "engines.html"

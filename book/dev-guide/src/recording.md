@@ -1,165 +1,108 @@
 {{#title Transcribe microphone input in Rust - Using Aria Libraries}}
 
-# Microphone transcription
+# Live audio
 
-With a Whisper model ready, you can transcribe microphone input using the
-same engine. Enable the [`whisper` and `microphone` features](./workflow.md#transcription)
-of `aria-stt`.
-If you still need a model, follow [Model and audio](./transcription.md#model-and-audio).
+Record from the default microphone and turn the speech into text, either when
+the speaker stops or segment by segment as they talk.
 
-On macOS, grant microphone access to the application running the example.
-On Linux, install ALSA development headers and pkg-config before building.
-Start with a short utterance and a working default input device.
+**A recording holds everything the microphone hears, including other people's
+voices.** It stays in memory until your code drops it. By default, it can
+include up to one second of audio from before your code starts it. While your
+code holds a
+[`Microphone`](https://docs.rs/aria-kit/latest/aria_kit/audio/struct.Microphone.html),
+the input device stays in use by default.
+
+## Before you start
+
+Add the `microphone` feature:
+
+```sh
+cargo add aria-stt --features whisper,microphone
+```
+
+On a Mac, allow microphone access for the app that runs your program, such as
+Terminal, in **System Settings → Privacy & Security → Microphone**. On Linux,
+install the ALSA headers from [Add engines](./workflow.md#install-build-tools).
 
 ## Stop with Enter
 
-Start with a recording you stop yourself. This program records until you
-press Enter, then transcribes the recording and prints the completed text.
-
-Replace `src/main.rs` with this program, using the absolute path to your
-Whisper model:
+Replace `src/main.rs` with
+[`record.rs`](https://github.com/Farhad-Shabani/aria/blob/main/crates/aria-stt/examples/record.rs).
+It uses the Whisper model from the [Quickstart](./quick-start.md):
 
 ```rust,no_run
-use aria_stt::{prelude::*, whisper::Whisper};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let engine = Whisper::load("/absolute/path/ggml-base.en.bin")?;
-    let transcription = Transcription::streaming(engine);
-    let session = Session::microphone(&transcription, &Language::Automatic)?;
-
-    println!("Speak, then press Enter to finish.");
-    std::io::stdin().read_line(&mut String::new())?;
-
-    println!("{}", session.finish()?.as_str());
-    Ok(())
-}
+{{#include ../../../crates/aria-stt/examples/record.rs}}
 ```
 
-Run with `cargo run --release`, speak a sentence, and press Enter within a
-minute. The default microphone limit is 60 seconds; exceeding it produces an
-error rather than a successful transcript.
+To run it, pass the model's absolute path:
 
-`finish()` ends capture, processes the remaining audio, and returns the
-transcript. Dropping the session without calling `finish()` requests a stop
-without returning a transcript.
+```sh
+cargo run --release -- "$PWD/ggml-base.en.bin"
+```
 
-## Live text
+Speak, then press Enter. You should see what you said.
 
-The first example prints the transcript after you stop recording. To show
-text as it becomes available, read finalized segments: pieces of recognized
-text that will not change. This version also stops recording automatically
-after silence. Replace `src/main.rs` with the following, keeping your model path:
+[`Session::microphone`](https://docs.rs/aria-kit/latest/aria_kit/transcription/struct.Session.html)
+opens the default input and records. `finish` stops the recording, decodes
+what's left, and returns the transcript. By default, a recording stops with an
+error after 60 seconds. Dropping the session stops the recording and discards
+it.
+
+## Show text as you speak
+
+To print text while the speaker talks, read finalized segments, the pieces of
+text that won't change. This is
+[`live.rs`](https://github.com/Farhad-Shabani/aria/blob/main/crates/aria-stt/examples/live.rs):
 
 ```rust,no_run
-use aria_stt::{prelude::*, whisper::Whisper};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let engine = Whisper::load("/absolute/path/ggml-base.en.bin")?;
-    let transcription = Transcription::streaming(engine);
-    let mut microphone = Microphone::open()?;
-    let (recording, _stopper) = microphone.record(RecordingMode::StopOnSilence {
-        trailing_silence: Default::default(),
-    })?;
-    let mut session = Session::over(&transcription, &Language::Automatic, recording)?;
-
-    while let Some(segment) = session.next_finalized()? {
-        println!("{}", segment.as_str());
-    }
-
-    println!("Complete: {}", session.finish()?.as_str());
-    Ok(())
-}
+{{#include ../../../crates/aria-stt/examples/live.rs}}
 ```
 
-`record` also returns a `Stopper`. Call its `stop()` from another thread or
-a UI control to end the recording early; here, silence ends it.
+`Microphone::record` with `StopOnSilence` ends the recording after 1.5 seconds
+of silence that follows speech, by default. If no speech starts within 10
+seconds, the recording stops with an error. The 60-second limit applies here
+too. To end the recording sooner, call `stop` on the
+[`Stopper`](https://docs.rs/aria-kit/latest/aria_kit/audio/struct.Stopper.html)
+that `record` returns, from another thread or a button. `finish` waits for the
+recording to end, without stopping it.
 
-Speak soon after starting the program, then pause. The default stop condition
-is 1.5 seconds of silence after speech. If no speech starts within ten seconds,
-capture returns an error. The 60-second recording limit still applies.
+{{#include figures/live-timeline.svg}}
 
-Append finalized segments to your displayed text. The complete transcript
-contains those segments too; replace the display with it, or use it elsewhere,
-without appending it a second time. A short utterance may finish before any
-intermediate text appears.
+The transcript from `finish` holds every segment again. Show it in place of the
+segments, never after them. For a short utterance, the first segment may arrive
+only after the recording ends.
 
-Here, silence ends the recording. Calling `finish()` on `Session::over` waits
-for that end before completing transcription. It doesn't stop capture itself.
+## Keep transcribing
 
-## Continuous dictation
+`StopOnSilence` records one utterance. To transcribe every utterance of a long
+recording, record `UntilStopped`, and let an
+[`Endpointer`](https://docs.rs/aria-kit/latest/aria_kit/voice_activity/struct.Endpointer.html)
+find where each utterance ends. Add `aria-kit` for it. `aria-stt`'s `microphone`
+feature already turns on `aria-kit`'s `silero` feature:
 
-`StopOnSilence` records one utterance. To print every utterance from one long
-recording, record `UntilStopped` and cut it yourself with an `Endpointer`.
-Add `aria-kit` for the endpointer types with
-`cargo add aria-kit --features silero`, then
-replace `src/main.rs` with:
+```sh
+cargo add aria-kit
+```
+
+Each utterance is already cut, so
+[`Transcription::complete`](https://docs.rs/aria-kit/latest/aria_kit/transcription/struct.Transcription.html)
+decodes it in one pass. This is
+[`continuous.rs`](https://github.com/Farhad-Shabani/aria/blob/main/crates/aria-stt/examples/continuous.rs):
 
 ```rust,no_run
-use std::time::Duration;
-
-use aria_kit::audio::{SilenceDuration, pcm16_from_f32};
-use aria_kit::voice_activity::{
-    Boundary, Endpointer, LEAD_IN_FRAMES, SileroVad, VoiceActivityDetector,
-};
-use aria_stt::{prelude::*, whisper::Whisper};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let engine = Whisper::load("/absolute/path/ggml-base.en.bin")?;
-    let transcription = Transcription::complete(engine);
-    let mut microphone = Microphone::builder()
-        .maximum_duration(Duration::from_secs(60 * 60))
-        .open()?;
-    let (mut recording, _stopper) = microphone.record(RecordingMode::UntilStopped)?;
-    let mut endpointer = Endpointer::new(SileroVad::load()?, SilenceDuration::default());
-    let frame = SileroVad::FRAME_SAMPLES as u64;
-    let lead_in = LEAD_IN_FRAMES as u64 * frame;
-    let (mut heard, mut opened) = (0, None);
-
-    while recording.fill_through(heard + 1)? {
-        let batch: Vec<i16> = recording
-            .span(heard..recording.held_to())
-            .iter()
-            .copied()
-            .map(pcm16_from_f32)
-            .collect();
-        heard = recording.held_to();
-        for boundary in endpointer.push(&batch)? {
-            match boundary {
-                Boundary::Start(at) => opened = Some(at.saturating_sub(lead_in)),
-                Boundary::End(at) => {
-                    let from = opened.take().expect("an utterance ends after it starts");
-                    let mut utterance = RecordingReader::from_samples(recording.span(from..at));
-                    match transcription.transcribe(&mut utterance, &Language::Automatic) {
-                        Ok(text) => println!("{}", text.as_str()),
-                        Err(TranscriptionError::NoSpeech) => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-            }
-        }
-        // Keep the open utterance, and enough audio for one that starts next.
-        recording.release_before(opened.unwrap_or(heard.saturating_sub(lead_in + frame)));
-    }
-    Ok(())
-}
+{{#include ../../../crates/aria-stt/examples/continuous.rs}}
 ```
 
-Positions count from the endpointer's first push, which here is the start of
-the recording. Each utterance opens `LEAD_IN_FRAMES` frames before its
-`Start`, the same lead-in `StopOnSilence` keeps. An utterance still open when
-capture ends gets no `End`: transcribe `opened..held_to()` yourself if you
-need it. Each utterance is already cut, so it decodes in one pass. Sound that never pauses, such as music, keeps one utterance open and
-growing; cut it at a fixed length if your input can do that.
+- The endpointer counts positions from its first `push`, which here is the
+  recording's start.
+- Each utterance opens `LEAD_IN_FRAMES` frames before its `Start`, so its first
+  word stays whole.
+- `release_before` frees the audio the program no longer needs. Without it,
+  memory grows by about 230 MB an hour.
+- An utterance still open when the recording ends gets no `End`. Transcribe
+  `opened..held_to()` yourself if you need it.
 
-The loop runs until the maximum duration, which ends capture with an error.
-Call `stop()` on the `Stopper` to end it sooner.
+After the hour set by `maximum_duration`, the recording stops with an error.
 
-## Recording lifetime
-
-`Microphone::open` keeps capture open while the microphone object lives.
-A recording stays in memory and can contain background speech.
-It starts with up to about one second of audio from before `record()`.
-Dropping the recording objects frees it.
-
-For how to reuse the model and manage sessions, read
-[Engines and sessions](./architecture.md).
+Next, transcribe audio your application captures itself with
+[Your own audio](./own-audio.md).

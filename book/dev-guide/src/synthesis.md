@@ -2,138 +2,164 @@
 
 # Generate speech
 
-Use the system voice when you want text read aloud without downloading a model.
-Use Kokoro when your application needs audio samples for its own player or file
-writer. Start with the example that matches the output you need.
-Both examples use the [synthesis dependencies](./workflow.md#speech-output).
+Read text aloud with the system voice, or generate audio with Kokoro to save,
+play, or stream to your own player.
 
-## System voice
+## Read text aloud
 
-Enable the `system` feature of `aria-tts`, as shown in setup.
-On macOS, this uses `say`. On Linux, install `espeak-ng` or `espeak` at its
-standard `/usr/bin` location.
-
-Replace `src/main.rs` with:
-
-```rust,no_run
-use aria_tts::{prelude::*, system::SystemVoice};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let voice = SystemVoice::new()?;
-    voice.speak(
-        &SpeechText::new("Hello from Aria.")?,
-        None,
-        SpeakingRate::standard(),
-        &CancelToken::never(),
-    )?;
-    Ok(())
-}
-```
-
-Run `cargo run --release`. You should hear the sentence through the system
-voice. The call returns after playback finishes or fails. `None` selects the
-platform's default voice; `SpeakingRate::standard()` speaks at 175 words per
-minute.
-`CancelToken::never()` lets this example run without a cancellation signal.
-
-The system voice runs in a child process. It needs no `playback` feature and
-provides no raw audio samples (PCM), so it cannot generate an audio file.
-
-## Kokoro audio
-
-Enable `kokoro` instead of `system` in the `aria-tts` dependency. Download the
-model and voices from
-[Kokoro's model-files release](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0):
+The system voice needs no model. It speaks through macOS's `say`, or through
+`espeak-ng` or `espeak` in `/usr/bin` on Linux. Add it:
 
 ```sh
-curl -fLO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
-curl -fLO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+cargo add aria-tts --features system
 ```
 
-The voices file is a NumPy archive despite its `.bin` extension.
-
-This example collects generated samples and prints their count. Replace
-`src/main.rs` with the following, using the absolute paths to your two files:
+Replace `src/main.rs` with
+[`say.rs`](https://github.com/Farhad-Shabani/aria/blob/main/crates/aria-tts/examples/say.rs):
 
 ```rust,no_run
-use aria_tts::{kokoro::Kokoro, prelude::*};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let engine = Kokoro::load(
-        "/absolute/path/kokoro-v1.0.onnx",
-        "/absolute/path/voices-v1.0.bin",
-    )?;
-    let speech = Synthesis::new(engine);
-    let mut session = speech.start(&SpeechText::new("Hello from Aria.")?)?;
-    let sample_rate = session.sample_rate();
-    let mut samples = Vec::new();
-    let mut buffer = [0.0; 1024];
-
-    loop {
-        let count = session.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        samples.extend_from_slice(&buffer[..count]);
-    }
-
-    println!("Generated {} samples at {sample_rate} Hz", samples.len());
-    Ok(())
-}
+{{#include ../../../crates/aria-tts/examples/say.rs}}
 ```
 
-Run `cargo run --release`. This prints the sample count and sample rate; it
-does not play the audio. Kokoro supplies mono `f32` PCM at 24 kHz and uses
-US English text processing. Its standard voices archive includes the default
-`af_heart` voice.
+To run it:
 
-`read()` waits for samples, completion, or an error. A zero count
-means successful completion; an error means generation failed. Consume only
-`buffer[..count]`. To avoid storing the whole utterance, send each block to
-your player or file writer.
+```sh
+cargo run --release
+```
 
-To save the utterance instead, read it as one clip and write it at its own
-rate. `write_wav` comes from `aria-kit`; add it with `cargo add aria-kit`.
+You should hear “Hello from Aria.” from your speakers.
+
+[`SystemVoice::speak`](https://docs.rs/aria-tts/latest/aria_tts/system/struct.SystemVoice.html)
+returns once the voice finishes. `None` chooses the platform's default voice.
+`SpeakingRate::standard()` is the voice's natural pace. The voice runs as a
+child process and plays the audio itself, so it gives you no samples to save.
+
+## Save audio with Kokoro
+
+Kokoro generates mono audio at 24 kHz, in US English. Add it with `aria-kit`,
+which writes the WAV file:
+
+```sh
+cargo add aria-tts --features kokoro
+cargo add aria-kit
+```
+
+Download the model and its voices, about 354 MB together:
+
+```sh
+curl \
+  --fail \
+  --location \
+  --remote-name \
+  https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
+curl \
+  --fail \
+  --location \
+  --remote-name \
+  https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+```
+
+Replace `src/main.rs` with
+[`kokoro_wav.rs`](https://github.com/Farhad-Shabani/aria/blob/main/crates/aria-tts/examples/kokoro_wav.rs):
+
+```rust,no_run
+{{#include ../../../crates/aria-tts/examples/kokoro_wav.rs}}
+```
+
+Run it with the two files' absolute paths:
+
+```sh
+cargo run --release -- "$PWD/kokoro-v1.0.onnx" "$PWD/voices-v1.0.bin"
+```
+
+You should see `Wrote hello.wav`, and the file holds the sentence.
+
+[`Kokoro::load`](https://docs.rs/aria-tts/latest/aria_tts/kokoro/struct.Kokoro.html)
+reads both files once.
+[`Synthesis`](https://docs.rs/aria-kit/latest/aria_kit/synthesis/struct.Synthesis.html)
+holds the engine, so keep it and call `start` for each text.
+[`SpeechText`](https://docs.rs/aria-kit/latest/aria_kit/synthesis/struct.SpeechText.html)
+holds the text to speak. `into_clip` waits for the audio of the whole text.
+
+## Stream the samples
+
+To pass audio to your player as Kokoro makes it, read the session in blocks.
+`read` waits for samples and returns how many it wrote, or `0` once the text is
+done:
 
 ```rust,no_run
 # use aria_tts::{kokoro::Kokoro, prelude::*};
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let speech = Synthesis::new(Kokoro::load("/m.onnx", "/v.bin")?);
-let clip = speech.start(&SpeechText::new("Hello from Aria.")?)?.into_clip()?;
-aria_kit::audio::write_wav("hello.wav", &clip)?;
+# let speech = Synthesis::new(Kokoro::load("/ABSOLUTE/PATH/kokoro-v1.0.onnx", "/ABSOLUTE/PATH/voices-v1.0.bin")?);
+let mut session = speech.start(&SpeechText::new("Hello from Aria.")?)?;
+let mut buffer = [0.0; 1024];
+loop {
+    let count = session.read(&mut buffer)?;
+    if count == 0 {
+        break;
+    }
+    // Send buffer[..count] to a player, at session.sample_rate() Hz.
+}
 # Ok(())
 # }
 ```
 
-Dropping the session requests cancellation and waits for its thread to stop.
-The engine may take time to stop, so keep that cleanup off the UI thread.
+Dropping a session cancels it and waits for its thread to stop. That can take a
+moment, so drop it off your UI thread.
 
-## Kokoro playback
+## Play through the speakers
 
-Run `cargo add aria-kit --features playback`. It adds `aria-kit`, or enables
-the feature on an existing entry.
-Keep the Kokoro-loading and `Synthesis::new` lines from the previous example.
-Replace the sample-reading code, from `let mut session` through `println!`, with:
+To let Aria play the audio, turn on `aria-kit`'s `playback` feature:
+
+```sh
+cargo add aria-kit --features playback
+```
+
+Then `speak` plays the text through the default output and returns when it ends:
 
 ```rust,no_run
 # use aria_tts::{kokoro::Kokoro, prelude::*};
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let engine = Kokoro::load("/absolute/path/kokoro-v1.0.onnx", "/absolute/path/voices-v1.0.bin")?;
-# let speech = Synthesis::new(engine);
+# let speech = Synthesis::new(Kokoro::load("/ABSOLUTE/PATH/kokoro-v1.0.onnx", "/ABSOLUTE/PATH/voices-v1.0.bin")?);
 speech.speak(&SpeechText::new("Hello from Aria.")?)?;
 # Ok(())
 # }
 ```
 
-This plays through the default output device and returns when the utterance
-finishes. Linux playback also needs ALSA headers and pkg-config at build time.
+On Linux, playback needs the ALSA headers from
+[Add engines](./workflow.md#install-build-tools).
 
-## Text and voices
+## Choose a voice and speed
 
-`SpeechText::new` trims input and rejects empty text or text over 8 KiB.
-`Voice::new` validates a name's form; whether it exists depends on the engine.
-`SpeakingRate::new` accepts a finite multiplier from 0.25 to 4.0.
+`start_with` takes a voice, a speaking rate, and a
+[`CancelToken`](https://docs.rs/aria-kit/latest/aria_kit/cancel/struct.CancelToken.html):
 
-For Kokoro, `start_with` lets you choose a voice and speaking rate and supply a
-cancellation token. Use names from your voices archive. Keep model loading
-separate from each utterance, as explained in [Engines and sessions](./architecture.md).
+```rust,no_run
+# use aria_tts::{kokoro::Kokoro, prelude::*};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let speech = Synthesis::new(Kokoro::load("/ABSOLUTE/PATH/kokoro-v1.0.onnx", "/ABSOLUTE/PATH/voices-v1.0.bin")?);
+let voice = Voice::new("af_bella")?;
+let rate = SpeakingRate::new(1.2)?;
+let text = SpeechText::new("A little faster.")?;
+let session = speech.start_with(&text, Some(&voice), rate, &CancelToken::never())?;
+# let _ = session;
+# Ok(())
+# }
+```
+
+- A
+  [`Voice`](https://docs.rs/aria-kit/latest/aria_kit/synthesis/struct.Voice.html)
+  must be in your voices file. Kokoro's default is `af_heart`.
+- A
+  [`SpeakingRate`](https://docs.rs/aria-kit/latest/aria_kit/synthesis/struct.SpeakingRate.html)
+  is a multiplier from 0.25 to 4.0 on the voice's natural pace.
+- `SpeechText` trims the text. What's left must be 1 byte to 8 KiB.
+
+To stop speech early, cancel the token, as in
+[Blocking and cancellation](./architecture.md#blocking-and-cancellation).
+
+To use the Qwen engine instead, find its feature and model files in
+[Engines and models](./engines.md).
+
+Next, find where speech starts and stops with
+[Detect speech](./voice-activity.md).
