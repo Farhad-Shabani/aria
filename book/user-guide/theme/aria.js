@@ -1,0 +1,970 @@
+// Live copies of the Mac app's status pill, search bar, menu bar, and Settings
+// window, for the guide's pages. Their sizes, tints, and labels come from the
+// Swift source under clients/Aria and clients/Shared/Brand, so update both
+// together. The glyphs and the scenes around them are drawn here.
+//
+//   <aria-pill state="recording" names="loading" clock="0"></aria-pill>
+//   <aria-pill-run script="dictation"></aria-pill-run>
+//   <aria-window view="home"></aria-window>
+(() => {
+  "use strict";
+
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+  // OverlayStyle.swift
+  const TINT = {
+    alert: "rgb(224 107 115)",
+    working: "rgb(230 191 122)",
+    done: "rgb(150 240 215)",
+    quiet: "rgb(184 184 184)",
+    names: "rgb(143 179 230)",
+  };
+
+  // ---------------------------------------------------------------- ribbon
+  // A port of clients/Shared/Brand/RibbonMotion.swift.
+  const R = {
+    width: 26, middle: 6, spread: 3.2, maxHeight: 3.4, periods: 1.5,
+    phaseGap: 0.9, segments: 28, lineWidth: 1.6,
+    attack: 0.015, release: 0.12, stiffness: 550, dampingRatio: 0.72, heightCap: 1.08,
+    breathFloor: 0.06, breathSwing: 0.06, breathPeriod: 4, baseSpeed: 3.2, energySpeed: 3.2,
+    simStep: 1 / 240, maxFrameGap: 0.1,
+    sweepPeriod: 1.05, sweepSoftness: 0.18, sweepHeight: 0.8, sweepEnergy: 0.6, handOff: 0.35,
+    sweepRegrow: 0.25,
+  };
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+  const smoothstep = (a, b, x) => { const k = clamp((x - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
+  const mix = (a, b, k) => a + (b - a) * k;
+
+  class RibbonMotion {
+    constructor() { this.level = 0; this.height = 0; this.velocity = 0; this.phase = 0; this.clock = 0; this.handOffHeight = 0; this.sweptFor = null; }
+    static breath(t) { return R.breathFloor + R.breathSwing * (0.5 + 0.5 * Math.sin((2 * Math.PI * t) / R.breathPeriod)); }
+    listen(input, dt) {
+      this.sweptFor = null;
+      let remaining = clamp(dt, 0, R.maxFrameGap);
+      const damping = 2 * R.dampingRatio * Math.sqrt(R.stiffness);
+      while (remaining > 0) {
+        const step = Math.min(R.simStep, remaining);
+        const settle = input > this.level ? R.attack : R.release;
+        this.level += (input - this.level) * (1 - Math.exp(-step / settle));
+        const goal = Math.max(this.level, RibbonMotion.breath(this.clock));
+        this.velocity += (R.stiffness * (goal - this.height) - damping * this.velocity) * step;
+        this.height += this.velocity * step;
+        this.phase -= (R.baseSpeed + R.energySpeed * clamp(this.height, 0, 1)) * step;
+        this.clock += step;
+        remaining -= step;
+      }
+    }
+    transcribe(dt) {
+      const elapsed = clamp(dt, 0, R.maxFrameGap);
+      if (this.sweptFor === null) { this.handOffHeight = clamp(this.height, 0, R.heightCap); this.sweptFor = 0; }
+      this.sweptFor += elapsed;
+      this.phase -= (R.baseSpeed + R.energySpeed * R.sweepEnergy) * elapsed;
+    }
+    share(p) {
+      if (this.sweptFor === null) return clamp(this.height, 0, R.heightCap);
+      return mix(this.handOffHeight, RibbonMotion.sweepShare(p, this.sweptFor), smoothstep(0, R.handOff, this.sweptFor));
+    }
+    static sweepShare(p, elapsed) {
+      const s = R.sweepSoftness;
+      const lap = (elapsed / R.sweepPeriod) % 1;
+      const edge = lap * (1 + 2 * s) - s;
+      return R.sweepHeight * smoothstep(0, R.sweepRegrow, lap) * smoothstep(edge - s, edge + s, p);
+    }
+    outline() {
+      const pts = [0, 1].map((i) => {
+        const baseline = R.middle + (i === 0 ? -1 : 1) * (R.spread / 2);
+        const out = [];
+        for (let k = 0; k <= R.segments; k++) {
+          const p = k / R.segments;
+          const wave = Math.sin(2 * Math.PI * R.periods * p + this.phase + i * R.phaseGap);
+          out.push([R.width * p, baseline - R.maxHeight * this.share(p) * Math.sin(Math.PI * p) * wave]);
+        }
+        return out;
+      });
+      return pts[0].concat(pts[1].reverse());
+    }
+  }
+
+  // A made-up voice: syllables at about 4 per second, in phrases with pauses.
+  function speech(t) {
+    const inPhrase = t % 3.1 < 2.3 ? 1 : 0;
+    const syllable = Math.max(0, Math.sin(t * 2 * Math.PI * 4.2)) ** 2;
+    return inPhrase * syllable * (0.5 + 0.5 * Math.abs(Math.sin(t * 1.9 + 0.7))) * 0.9;
+  }
+
+  // ---------------------------------------------------------------- glyphs
+  // Stand-ins for the SF Symbols the app names, on a 12 pt grid.
+  const S = 'fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"';
+  const GLYPH = {
+    checkmark: `<path ${S} d="M2.6 6.4 5 8.8l4.5-5.4"/>`,
+    xmark: `<path ${S} d="M3.2 3.2l5.6 5.6M8.8 3.2 3.2 8.8"/>`,
+    clipboard: `<rect ${S} x="2.2" y="3.4" width="5.6" height="7" rx="1"/><path ${S} d="M4.6 1.6h4.2a1 1 0 0 1 1 1v5.8"/>`,
+    history: `<path ${S} d="M2.4 6a3.8 3.8 0 1 0 1.1-2.7"/><path ${S} d="M2.2 1.9v1.8H4M6 4v2.2l1.5 1"/>`,
+    notTyped: `<path ${S} d="M1.8 3h6M1.8 6h3.6M1.8 9h2.4M7.4 7.2l3 3M10.4 7.2l-3 3"/>`,
+    hand: `<path ${S} d="M4 6.2V2.6a.8.8 0 0 1 1.6 0v3M5.6 5.4V1.9a.8.8 0 0 1 1.6 0v3.5M7.2 5V2.6a.8.8 0 0 1 1.6 0v4.6c0 2-1.3 3.4-3.2 3.4-1.4 0-2.2-.7-2.9-1.9L1.6 6.6a.8.8 0 0 1 1.3-.9L4 7"/>`,
+    nosign: `<circle ${S} cx="6" cy="6" r="4.4"/><path ${S} d="M2.9 9.1l6.2-6.2"/>`,
+    ibeam: `<path ${S} d="M4.2 1.8c1 0 1.8.4 1.8 1.2v6c0 .8.8 1.2 1.8 1.2M7.8 1.8C6.8 1.8 6 2.2 6 3M4.2 10.2c1 0 1.8-.4 1.8-1.2M4.6 6h2.8"/>`,
+    return: `<path ${S} d="M9.8 2.4v3.4a1.6 1.6 0 0 1-1.6 1.6H2.4M4.6 5.2 2.4 7.4l2.2 2.2"/>`,
+    sparkles: `<path fill="currentColor" d="M5 1.2l1 2.8 2.8 1-2.8 1L5 8.8 4 6 1.2 5 4 4zM9.4 7.2l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5z"/>`,
+    iphone: `<rect ${S} x="3.4" y="1.2" width="5.2" height="9.6" rx="1.3"/>`,
+    applewatch: `<rect ${S} x="3" y="2.8" width="6" height="6.4" rx="1.6"/><path ${S} d="M4.4 2.8V1.2h3.2v1.6M4.4 9.2v1.6h3.2V9.2"/>`,
+  };
+  const glyph = (name, tint) =>
+    `<svg class="glyph" viewBox="0 0 12 12" style="color:${tint}" aria-hidden="true">${GLYPH[name]}</svg>`;
+
+  // Icons on a 16 pt grid.
+  const P = 'fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"';
+  const ICON = {
+    search: `<circle ${P} cx="7" cy="7" r="4.6"/><path ${P} d="M10.4 10.4 14 14"/>`,
+    mic: `<rect ${P} x="5.6" y="1.6" width="4.8" height="8" rx="2.4"/><path ${P} d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.2"/>`,
+    waveform: `<path ${P} d="M2 8h.01M4.6 5.6v4.8M7.2 3v10M9.8 5v6M12.4 6.6v2.8M14.8 8h.01"/>`,
+    bubble: `<path ${P} d="M2.4 3.6a1.6 1.6 0 0 1 1.6-1.6h8a1.6 1.6 0 0 1 1.6 1.6v5.6a1.6 1.6 0 0 1-1.6 1.6H6.4L3.2 13.6v-2.8a1.6 1.6 0 0 1-.8-1.4z"/>`,
+    bubbles: `<path ${P} d="M1.8 3.2A1.4 1.4 0 0 1 3.2 1.8h6a1.4 1.4 0 0 1 1.4 1.4v4a1.4 1.4 0 0 1-1.4 1.4H5.4L3 10.6V8.6a1.4 1.4 0 0 1-1.2-1.4z"/><path ${P} d="M12.6 6.4h.2a1.4 1.4 0 0 1 1.4 1.4v3.6a1.4 1.4 0 0 1-1.2 1.4v2l-2.4-2H7.8a1.4 1.4 0 0 1-1.4-1.4v-.6"/>`,
+    textBubble: `<path ${P} d="M2.4 3.6a1.6 1.6 0 0 1 1.6-1.6h8a1.6 1.6 0 0 1 1.6 1.6v5.6a1.6 1.6 0 0 1-1.6 1.6H6.4L3.2 13.6v-2.8a1.6 1.6 0 0 1-.8-1.4z"/><path ${P} d="M5.2 5.2h5.6M5.2 7.6h3.6"/>`,
+    followUp: `<path ${P} d="M4 2.6v5.6a1.8 1.8 0 0 0 1.8 1.8h7M10.4 7.4 13 10l-2.6 2.6"/>`,
+  };
+  const icon = (name) => `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">${ICON[name]}</svg>`;
+
+  // ---------------------------------------------------------------- clock
+  // One timer drives every component on the page, and only those on screen.
+  const live = new Set();
+  let last = 0;
+  let running = false;
+  function frame(now) {
+    if (!live.size) { running = false; last = 0; return; }
+    const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
+    last = now;
+    for (const c of live) c.tick(dt);
+    requestAnimationFrame(frame);
+  }
+  const seen = new IntersectionObserver((entries) => {
+    for (const e of entries) e.isIntersecting ? live.add(e.target) : live.delete(e.target);
+    if (live.size && !running) { running = true; requestAnimationFrame(frame); }
+  });
+
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const timer = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+  // ---------------------------------------------------------------- pill
+  // PillState.swift: each state's tint and words. StatusPillView.swift: its mark.
+  const words = (n) => (n === 1 ? "1 word" : `${n} words`);
+  const STATES = {
+    recording: { tint: TINT.alert, mark: "ribbon", detail: () => null },
+    transcribing: { tint: TINT.working, mark: "ribbon", detail: () => "transcribing" },
+    typing: { tint: TINT.working, mark: "bar", detail: () => "typing" },
+    done: { tint: TINT.done, mark: "checkmark", detail: (a) => words(a.words) },
+    copied: { tint: TINT.done, mark: "clipboard", detail: (a) => `copied · ${words(a.words)}` },
+    history: { tint: TINT.quiet, mark: "history", detail: (a) => `saved to history · ${words(a.words)}` },
+    "not-typed": { tint: TINT.quiet, mark: "notTyped", detail: (a) => `not typed · ${words(a.words)}` },
+    canceled: { tint: TINT.alert, mark: "xmark", detail: () => "canceled" },
+    interrupted: { tint: TINT.quiet, mark: "hand", detail: () => "stopped · focus moved" },
+    excluded: { tint: TINT.quiet, mark: "nosign", detail: (a) => `off in ${a.appName || "this app"}` },
+    "no-field": { tint: TINT.quiet, mark: "ibeam", detail: () => "no text field" },
+    "return-dropped": { tint: TINT.quiet, mark: "return", detail: (a) => `${words(a.words)} · return not sent` },
+    asking: { tint: TINT.working, mark: "sparkles", detail: (a) => a.step || "thinking" },
+    replied: { tint: TINT.done, mark: "checkmark", detail: () => "replied" },
+    "no-reply": { tint: TINT.alert, mark: "dot", detail: () => "no reply" },
+    failed: { tint: TINT.alert, mark: "dot", detail: (a) => a.message || "couldn't type" },
+  };
+  const TIMED = new Set(["recording", "asking"]);
+
+  const PILL_CSS = `
+    :host { display: inline-block; zoom: var(--pill-zoom, 1.4); vertical-align: middle; line-height: 0; }
+    .pill { position: relative; display: inline-flex; align-items: center; gap: 7px; height: 30px; box-sizing: border-box;
+      padding: 9px; border-radius: 15px; background: rgba(14,14,15,.85); overflow: hidden; isolation: isolate;
+      font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font-variant-numeric: tabular-nums; color: #ecebe7; -webkit-font-smoothing: antialiased;
+      transition: opacity .3s ease; }
+    .pill.app { padding: 5px 9px 5px 5px; }
+    .pill::before { content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+      background: linear-gradient(rgba(236,235,231,.05), transparent 50%); }
+    .pill::after { content: ""; position: absolute; inset: 0; z-index: 3; border-radius: inherit; padding: .75px; pointer-events: none;
+      background: linear-gradient(rgba(236,235,231,.2), rgba(236,235,231,.06));
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+    .floor { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+    .glow { position: absolute; inset: 0; opacity: 0; transform-origin: 50% 100%;
+      background: radial-gradient(ellipse 62% 76% at 50% 100%, color-mix(in srgb, ${TINT.done} 30%, transparent), transparent); }
+    .glow.lit { animation: rise 2.6s forwards; }
+    @keyframes rise { 0% { opacity: 0; transform: scaleY(0); } 23% { opacity: 1; filter: brightness(1.35); transform: scaleY(1.15); } 100% { opacity: 1; filter: none; transform: scaleY(1); } }
+    .rim { position: absolute; inset: 0; overflow: visible; }
+    .rim path { fill: none; stroke: ${TINT.names}; stroke-width: 1; stroke-linecap: round; stroke-dasharray: 1 1; }
+    .mark, .label { position: relative; z-index: 1; display: inline-flex; align-items: center; }
+    .mark { gap: 6px; height: 12px; }
+    .pill.app .mark { height: 20px; }
+    .label { gap: 4px; padding-right: 4px; white-space: nowrap; }
+    canvas { width: 38px; height: 24px; margin: -6px; }
+    .glyph { width: 12px; height: 12px; }
+    .breathe { animation: breathe 1.4s ease-in-out infinite alternate; }
+    @keyframes breathe { to { transform: scale(1.25); } }
+    .dot { width: 10px; height: 10px; margin: 1px; border-radius: 50%; }
+    .bar { position: relative; width: 26px; height: 3px; border-radius: 2px; background: rgba(236,235,231,.18); overflow: hidden; }
+    .bar i { position: absolute; inset: 0; border-radius: 2px; transform-origin: left; animation: fill 1.2s ease-out infinite; }
+    @keyframes fill { from { transform: scaleX(.001); } to { transform: scaleX(1); } }
+    .appicon { position: relative; width: 20px; height: 20px; }
+    .appicon::before { content: ""; position: absolute; inset: calc(20px * 100 / 1024); border-radius: calc(20px * 185 / 1024);
+      background: linear-gradient(#fbe27a, #f2c230 45%, #fff 46%, #f7f5ef); box-shadow: inset 0 0 0 .5px rgba(0,0,0,.25); }
+    @media (prefers-reduced-motion: reduce) {
+      .breathe, .glow.lit { animation: none; } .glow.lit { opacity: 1; }
+      .bar i { animation: none; }
+    }
+  `;
+
+  class AriaPill extends HTMLElement {
+    static observedAttributes = ["state", "words", "step", "prompt", "app", "app-name", "device", "names", "glow", "message", "clock"];
+
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML = `<style>${PILL_CSS}</style><span class="pill"></span>`;
+      this.pill = this.shadowRoot.querySelector(".pill");
+      this.motion = new RibbonMotion();
+      this.t = 0;
+    }
+
+    connectedCallback() { this.render(); seen.observe(this); }
+    disconnectedCallback() { seen.unobserve(this); live.delete(this); }
+    attributeChangedCallback(name, before, after) {
+      if (before === after || !this.isConnected) return;
+      if (name === "state" && after === "recording") this.motion = new RibbonMotion();
+      if (name === "clock") this.clockStart = this.t - Number(after || 0);
+      this.render();
+    }
+
+    get attrs() {
+      const a = (n) => this.getAttribute(n);
+      return {
+        state: a("state") || "recording", words: Number(a("words") || 8), step: a("step"), prompt: a("prompt"),
+        app: a("app"), appName: a("app-name"), device: a("device"), names: a("names"),
+        glow: this.hasAttribute("glow"), message: a("message"), clock: a("clock"),
+      };
+    }
+
+    render() {
+      const a = this.attrs;
+      const spec = STATES[a.state] || STATES.recording;
+      const ribbon = spec.mark === "ribbon";
+      const showsApp = a.state === "recording" && a.app;
+      let mark = "";
+      if (ribbon) {
+        if (showsApp) mark += `<span class="appicon" role="img" aria-label="${esc(a.appName || "app")}"></span>`;
+        if (a.state === "recording" && a.device) mark += glyph(a.device, "rgba(236,235,231,.5)");
+        mark += "<canvas></canvas>";
+      } else if (spec.mark === "bar") mark = `<span class="bar"><i style="background:${spec.tint}"></i></span>`;
+      else if (spec.mark === "dot") mark = `<span class="dot" style="background:${spec.tint}"></span>`;
+      else mark = glyph(spec.mark, spec.tint).replace('class="glyph"', `class="glyph${a.state === "asking" ? " breathe" : ""}"`);
+
+      const label = [a.prompt, spec.detail(a)].filter(Boolean).join(" · ");
+      const timed = TIMED.has(a.state) && a.clock !== null;
+      if (timed && this.clockStart === undefined) this.clockStart = this.t - Number(a.clock);
+      const text = [label && `<span>${esc(label)}</span>`, label && timed && "<span>·</span>", timed && `<span class="clock">${timer(this.t - this.clockStart)}</span>`]
+        .filter(Boolean).join("");
+
+      const rim = (a.names === "loading" || a.names === "ready") && (a.state === "recording" || a.state === "transcribing");
+      this.pill.className = `pill${showsApp ? " app" : ""}`;
+      this.pill.innerHTML =
+        `<span class="floor"><span class="glow${a.glow ? " lit" : ""}"></span>${rim ? `<svg class="rim"><path pathLength="1"/></svg>` : ""}</span>` +
+        `<span class="mark">${mark}</span>${text ? `<span class="label">${text}</span>` : ""}`;
+      this.canvas = this.pill.querySelector("canvas");
+      this.clockEl = this.pill.querySelector(".clock");
+      this.rimPath = this.pill.querySelector(".rim path");
+      this.spec = spec;
+      this.state = a.state;
+      if (this.rimPath) this.drawRim(a.names);
+      this.setAttribute("role", "img");
+      this.setAttribute("aria-label", `Status pill: ${label || a.state}`);
+      this.paint();
+    }
+
+    // StatusPillView.swift: VocabularyRim. Loading draws to 85% over 4 s and
+    // waits; ready finishes in 0.2 s and turns a step brighter.
+    drawRim(names) {
+      const path = this.rimPath;
+      requestAnimationFrame(() => {
+        const w = this.pill.offsetWidth, h = this.pill.offsetHeight, i = 0.5, r = h / 2 - i;
+        path.setAttribute("d", `M${i} ${h / 2}A${r} ${r} 0 0 0 ${i + r} ${h - i}H${w - i - r}A${r} ${r} 0 0 0 ${w - i} ${h / 2}`);
+        const ready = names === "ready";
+        path.style.opacity = ready ? 0.67 : 0.45;
+        if (reduceMotion.matches) { path.style.strokeDashoffset = 0; return; }
+        path.style.transition = "none";
+        path.style.strokeDashoffset = ready && this.rimWasLoading ? 0.15 : 1;
+        path.getBoundingClientRect();
+        path.style.transition = ready
+          ? "stroke-dashoffset .2s ease-out, opacity .2s ease-out"
+          : "stroke-dashoffset 4s cubic-bezier(.15,.7,.3,1)";
+        path.style.strokeDashoffset = ready ? 0 : 0.15;
+        this.rimWasLoading = !ready;
+      });
+    }
+
+    tick(dt) {
+      if (this.paused) return;
+      this.t += dt;
+      if (this.clockEl) this.clockEl.textContent = timer(this.t - this.clockStart);
+      if (reduceMotion.matches) return;
+      if (this.state === "recording") this.motion.listen(speech(this.t), dt);
+      else if (this.state === "transcribing") this.motion.transcribe(dt);
+      this.paint();
+    }
+
+    paint() {
+      const c = this.canvas;
+      if (!c) return;
+      const scale = (devicePixelRatio || 1) * (parseFloat(getComputedStyle(this).zoom) || 1);
+      if (c.width !== Math.round(38 * scale)) { c.width = Math.round(38 * scale); c.height = Math.round(24 * scale); }
+      const g = c.getContext("2d");
+      g.setTransform(scale, 0, 0, scale, 6 * scale, 6 * scale);
+      g.clearRect(-6, -6, 38, 24);
+      g.globalAlpha = this.state === "recording" ? 0.85 : 1;
+      g.beginPath();
+      this.motion.outline().forEach(([x, y], k) => (k ? g.lineTo(x, y) : g.moveTo(x, y)));
+      g.closePath();
+      g.fillStyle = g.strokeStyle = this.spec.tint;
+      g.lineWidth = R.lineWidth;
+      g.lineJoin = "round";
+      g.fill();
+      g.stroke();
+    }
+  }
+  customElements.define("aria-pill", AriaPill);
+
+  // ---------------------------------------------------------------- scenes
+  // The done and replied pills stay 1.2 s, as PillState.life keeps them. Other
+  // steps are timed by hand.
+  const ENTRY = "Let's merge the aria-stt fix before the release.";
+  const POLISHED = "Let's merge the aria-stt fix before we cut the release.";
+  const SPOKEN = ENTRY.split(" ");
+  const SCENES = {
+    search: {
+      app: "Mail",
+      text: POLISHED,
+      steps: [
+        { at: 0, caption: "In Mail, hold the Aria key and tap Command." },
+        { at: 0.8, cast: [["⌥", "option"], ["⌘", "command"]], window: true, caption: "Type to find a past dictation." },
+        { at: 1.8, cast: [["R"]], query: "r" },
+        { at: 2.1, cast: [["E"]], query: "re" },
+        { at: 2.4, cast: [["L"]], query: "rel" },
+        { at: 3.6, cast: [["⌘", "command"], ["K"]], menu: true, caption: "Press Command-K to see what you can do with it." },
+        { at: 6.0, cast: [["⇥", "tab"]], menu: false, view: "prompts", caption: "Press Tab to run a prompt on it." },
+        { at: 7.8, cast: [["↩", "return"]], view: "result", caption: "Press Return. The result opens here." },
+        { at: 10.0, cast: [["↩", "return"]], window: false, typed: 99, caption: "Press Return again to type it into Mail." },
+        { at: 12.4, end: true },
+      ],
+    },
+    palette: {
+      app: "Notes",
+      hideApp: true,
+      steps: [
+        { at: 0, caption: "In any app, hold the Aria key and tap Command." },
+        { at: 0.8, key: "opt+cmd", window: true, caption: "The search bar opens over the app you're in." },
+        { at: 2.6, caption: "Search commands, prompts, and history." },
+        { at: 4.6, window: false, caption: "Press Esc to close it." },
+        { at: 6.0, end: true },
+      ],
+    },
+    dictation: {
+      app: "Notes",
+      steps: [
+        { at: 0, caption: "Click where the text goes, then tap the Aria key." },
+        { at: 0.7, key: "opt", pill: { state: "recording", names: "loading", clock: "0" }, caption: "Speak. The lower rim fills while Aria loads your project's names." },
+        { at: 1.5, pill: { names: "ready" } },
+        { at: 1.6, heard: 1, caption: "Faint words are heard, not typed yet." },
+        { at: 1.82, heard: 2 },
+        { at: 2.04, heard: 3 },
+        { at: 2.26, heard: 4, typed: 3, caption: "Aria types each part as you finish saying it." },
+        { at: 2.48, heard: 5 },
+        { at: 2.7, heard: 6 },
+        { at: 2.92, heard: 7, typed: 6 },
+        { at: 3.14, heard: 8 },
+        { at: 3.6, key: "opt", pill: { state: "transcribing" }, caption: "Tap the Aria key again to stop." },
+        { at: 4.0, pill: { state: "typing" } },
+        { at: 4.25, typed: 8, pill: { state: "done", words: "8" }, caption: "Done: 8 words typed." },
+        { at: 5.45, pill: null },
+        { at: 6.8, end: true },
+      ],
+    },
+    ask: {
+      app: "Notes",
+      steps: [
+        { at: 0, caption: "Hold the Aria key and tap Shift to ask your assistant." },
+        { at: 0.8, key: "opt+shift", pill: { state: "recording", glow: "", clock: "0" }, caption: "Ask your question. A mint glow marks Aria's own work." },
+        { at: 3.2, key: "opt", pill: { state: "transcribing", glow: "" }, caption: "Tap the Aria key to send." },
+        { at: 3.8, window: true, view: "chat", chat: "Thinking…", pill: { state: "asking", step: "thinking", glow: "", clock: "0" }, caption: "The chat opens in the search bar." },
+        { at: 5.4, chat: "Reading…", pill: { state: "asking", step: "reading", glow: "", clock: "1" }, caption: "Each step your assistant takes shows as it works." },
+        { at: 7.0, chat: "", pill: { state: "replied" }, caption: "The reply arrives under your question." },
+        { at: 8.2, pill: null },
+        { at: 9.6, window: false, caption: "Press Esc to close the search bar." },
+        { at: 11.0, end: true },
+      ],
+    },
+    prompt: {
+      app: "Mail",
+      steps: [
+        { at: 0, caption: "Press a prompt's shortcut and speak." },
+        { at: 0.8, cast: [["⌃", "control"], ["⌥", "option"], ["P"]], pill: { state: "recording", prompt: "Polish", clock: "0" }, caption: "The prompt's name leads the pill." },
+        { at: 3.4, cast: [["⌥", "option"]], pill: { state: "transcribing", prompt: "Polish" }, caption: "Tap the Aria key to stop." },
+        { at: 4.0, cast: [], pill: { state: "asking", prompt: "Polish", step: "thinking", clock: "0" }, caption: "Your assistant rewrites it. Prompts don't glow." },
+        { at: 5.6, pill: { state: "typing", prompt: "Polish" } },
+        { at: 6.0, typed: 8, pill: { state: "done", prompt: "Polish", words: "8" }, caption: "The result types where you were." },
+        { at: 7.2, pill: null },
+        { at: 8.6, end: true },
+      ],
+    },
+  };
+
+  const SCENE_CSS = `
+    :host { display: block; margin: 1.6em 0; container-type: inline-size; }
+    .scene { position: relative; border-radius: 14px; overflow: hidden; color: #1d1d1f;
+      background: radial-gradient(120% 90% at 20% 0%, #3e3e42 0%, #18181a 55%, #0e0e0f 100%);
+      padding: 12px 26px 24px; aspect-ratio: 4 / 3; display: flex; flex-direction: column; box-sizing: border-box; font: 13px/1.45 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+    .main { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    .palette { position: absolute; left: 50%; top: 0; width: 760px; transform: translateX(-50%) scale(calc(var(--k, .7) * .97)); transform-origin: top center;
+      opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none; }
+    .palette.on { opacity: 1; transform: translateX(-50%) scale(var(--k, .7)); }
+    .tall .window { display: none; }
+    .covered .window { opacity: 0; }
+    .cast { grid-column: 3; justify-self: end; align-self: end; display: flex; gap: 6px; min-height: 44px; margin-bottom: -4px; }
+    .kc { box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; min-width: 44px; height: 44px; padding: 5px 6px;
+      border-radius: 7px; font-size: 10px; line-height: 1; white-space: nowrap; color: rgba(236,235,231,.6); background: rgba(236,235,231,.09);
+      box-shadow: inset 0 -1px 0 rgba(0,0,0,.4), inset 0 0 0 .5px rgba(236,235,231,.12); transition: transform .35s, background .35s, color .35s, box-shadow .35s; }
+    .kc b { font-size: 15.5px; font-weight: 500; }
+    .kc b.solo { margin: auto; font-size: 16.5px; }
+    .kc.down, .cast .kc { color: #4986d4; background: rgba(73,134,212,.15); box-shadow: inset 0 0 0 1.5px #4986d4; }
+    .kc.down { background: rgba(73,134,212,.28); transform: scale(.96); transition-duration: .15s; }
+    .cast .kc { animation: kc .3s ease-out; }
+    @keyframes kc { from { transform: scale(.9); opacity: .4; } }
+    @media (prefers-reduced-motion: reduce) { .kc { animation: none; } }
+    .window { width: 88%; height: 70%; display: flex; flex-direction: column; box-sizing: border-box; border-radius: 10px; background: #fbfbfa; overflow: hidden;
+      box-shadow: 0 18px 50px rgba(0,0,0,.45), 0 0 0 .5px rgba(0,0,0,.4); transition: opacity .25s; }
+    .bar { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; background: #ecebe9; border-bottom: 1px solid #dcdad7; }
+    .bar i { width: 11px; height: 11px; border-radius: 50%; background: #d9d6d2; }
+    .bar b { margin-left: auto; margin-right: auto; font-weight: 600; font-size: 12px; color: #6e6d6a; transform: translateX(-20px); }
+    .doc { flex: 1 1 auto; min-height: 0; padding: 16px 20px; font-size: 15px; }
+    .ghost { color: rgba(29,29,31,.4); }
+    .caret { display: inline-block; width: 1.5px; height: 1.1em; margin: 0 1px -0.18em; background: #2a7bf6; }
+    .keys { display: flex; gap: 6px; }
+    .stage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; min-height: 58px; margin-top: 14px; }
+    .stage aria-pill { grid-column: 2; justify-self: center; align-self: end; margin-bottom: -4px; transition: opacity .3s; }
+    .stage .keys { grid-column: 3; justify-self: end; align-self: end; margin: 0 0 -4px; }
+    @container (max-width: 560px) { .stage { grid-template-columns: 1fr; justify-items: center; gap: 16px; } .stage aria-pill, .stage .keys { grid-column: 1; justify-self: center; } .stage aria-pill { margin-bottom: 0; } .stage .keys { grid-row: 1; } .stage .keys, .stage .cast { zoom: .72; } .stage .cast { grid-column: 1; justify-self: center; grid-row: 1; } .scene { aspect-ratio: 3 / 4; } .window { width: 100%; height: 80%; } .scene .caption { justify-content: flex-start; padding: 0 72px 0 0; text-align: left; } }
+    .caption { display: flex; align-items: center; justify-content: center; min-height: 2.9em; margin: 0 0 12px; padding: 0 76px; text-align: center; color: rgba(236,235,231,.82); font-size: 13px; }
+    button { position: absolute; top: 10px; right: 10px; border: 0; border-radius: 6px; padding: 4px 9px; cursor: pointer;
+      font: 12px -apple-system, system-ui, sans-serif; color: rgba(236,235,231,.75); background: rgba(236,235,231,.1); }
+    button:hover { background: rgba(236,235,231,.18); }
+  `;
+  // Keycap faces, and widths in key units, as AriaKeySpot.swift draws them in
+  // clients/Aria/Setup/Pages. Listed in Apple's modifier order.
+  const KEYS = {
+    opt: { sym: "⌥", name: "option" },
+    shift: { sym: "⇧", name: "shift", w: 2.3 },
+    cmd: { sym: "⌘", name: "command", w: 1.25 },
+  };
+  const keycap = ([sym, name], attrs = "") =>
+    `<span class="kc"${attrs}>${name ? `<b>${sym}</b><span>${name}</span>` : `<b class="solo">${sym}</b>`}</span>`;
+  const keyRow = (keyset) => `<div class="keys" aria-hidden="true">${keyset.map((k) =>
+    keycap([KEYS[k].sym, KEYS[k].name], ` data-k="${k}" style="width:${(KEYS[k].w || 1) * 44}px"`)).join("")}</div>`;
+
+  class AriaPillRun extends HTMLElement {
+    connectedCallback() {
+      const scene = SCENES[this.getAttribute("script")] || SCENES.dictation;
+      this.scene = scene;
+      const keyset = [...new Set(scene.steps.flatMap((s) => (s.key ? s.key.split("+") : [])))];
+      const order = Object.keys(KEYS);
+      keyset.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+      this.attachShadow({ mode: "open" }).innerHTML = `<style>${SCENE_CSS}</style>
+        <div class="scene${scene.hideApp ? " tall" : ""}">
+          <button type="button" aria-label="Pause">Pause</button>
+          <div class="caption"></div>
+          <div class="main"><div class="window"><div class="bar"><i></i><i></i><i></i><b>${esc(scene.app)}</b></div>
+            <div class="doc" aria-live="off"></div></div>${scene.steps.some((s) => s.window) ? `<div class="palette"><aria-window view="home" app="${esc(scene.app)}" bare></aria-window></div>` : ""}</div>
+          <div class="stage"><aria-pill style="opacity:0"></aria-pill>${scene.steps.some((s) => s.cast) ? '<div class="cast" aria-hidden="true"></div>' : keyRow(keyset)}</div>
+        </div>`;
+      const $ = (s) => this.shadowRoot.querySelector(s);
+      this.palette = $(".palette");
+      if (this.palette) {
+        const main = $(".main");
+        new ResizeObserver(() => {
+          const k = Math.min(1, main.clientWidth / 760, main.clientHeight / 480);
+          const spare = main.clientHeight - 480 * k;
+          this.palette.style.setProperty("--k", k);
+          this.palette.style.top = `${(spare / 2) * (1 - 0.35)}px`;
+        }).observe(main);
+      }
+      this.words = scene.text ? scene.text.split(" ") : SPOKEN;
+      this.cast = $(".cast"); this.window = $("aria-window"); this.main = $(".main");
+      this.doc = $(".doc"); this.pill = $("aria-pill"); this.caption = $(".caption");
+      this.keys = [...this.shadowRoot.querySelectorAll(".kc[data-k]")];
+      this.button = $("button");
+      this.playing = !reduceMotion.matches;
+      this.button.addEventListener("click", () => this.toggle());
+      this.t = 0; this.index = -1; this.state = {};
+      this.apply(0);
+      this.syncPlaying();
+      seen.observe(this);
+    }
+    disconnectedCallback() { seen.unobserve(this); live.delete(this); }
+    toggle() { this.playing = !this.playing; this.syncPlaying(); }
+    syncPlaying() {
+      this.button.textContent = this.playing ? "Pause" : "Play";
+      this.button.setAttribute("aria-label", this.playing ? "Pause" : "Play");
+      this.pill.paused = !this.playing;
+    }
+    showPill(shown) {
+      this.pill.style.opacity = shown ? 1 : 0;
+      if (shown) this.pill.removeAttribute("aria-hidden");
+      else this.pill.setAttribute("aria-hidden", "true");
+    }
+
+    tick(dt) {
+      if (!this.playing) return;
+      this.t += dt;
+      const steps = this.scene.steps;
+      while (this.index + 1 < steps.length && steps[this.index + 1].at <= this.t) this.apply(this.index + 1);
+      const held = this.pressAt !== undefined && this.t - this.pressAt < 0.45;
+      for (const k of this.keys) k.classList.toggle("down", held && this.pressed.includes(k.dataset.k));
+    }
+
+    apply(i) {
+      const step = this.scene.steps[i];
+      this.index = i;
+      if (step.end) { this.t = 0; this.index = -1; this.state = {}; this.apply(0); return; }
+      if (i === 0) {
+        this.state = { typed: 0, heard: 0 };
+        this.pressAt = undefined;
+        this.showPill(false);
+        if (this.palette) { this.palette.classList.remove("on"); this.main.classList.remove("covered"); }
+        if (this.window) { this.window.setAttribute("view", "home"); this.window.setAttribute("query", ""); this.window.removeAttribute("menu"); this.window.removeAttribute("step"); }
+      }
+      if (step.key) { this.pressAt = this.t; this.pressed = step.key.split("+"); }
+      if ("typed" in step) this.state.typed = step.typed;
+      if ("heard" in step) this.state.heard = step.heard;
+      if (step.caption) this.caption.textContent = step.caption;
+      if ("chat" in step) this.window.setAttribute("step", step.chat);
+      if ("window" in step) { this.palette.classList.toggle("on", step.window); this.main.classList.toggle("covered", step.window); }
+      if ("query" in step) this.window.setAttribute("query", step.query);
+      if ("view" in step) this.window.setAttribute("view", step.view);
+      if ("menu" in step) this.window.toggleAttribute("menu", step.menu);
+      if (this.cast && (step.cast || i === 0)) {
+        this.cast.innerHTML = (step.cast || []).map((cap) => keycap(cap)).join("");
+      }
+      if (step.pill === null) this.showPill(false);
+      else if (step.pill) {
+        const keep = step.pill.state ? {} : this.pillAttrs || {};
+        this.pillAttrs = { ...keep, ...step.pill };
+        for (const n of AriaPill.observedAttributes) if (!(n in this.pillAttrs)) this.pill.removeAttribute(n);
+        if (step.pill.clock !== undefined) this.pill.removeAttribute("clock");
+        for (const [n, v] of Object.entries(this.pillAttrs)) this.pill.setAttribute(n, v);
+        this.showPill(true);
+      }
+      const typed = this.words.slice(0, this.state.typed).join(" ");
+      const ghost = this.words.slice(this.state.typed, Math.max(this.state.typed, this.state.heard)).join(" ");
+      this.doc.innerHTML = `${esc(typed)}${typed && ghost ? " " : ""}<span class="ghost">${esc(ghost)}</span><span class="caret"></span>`;
+    }
+  }
+  customElements.define("aria-pill-run", AriaPillRun);
+
+  // ---------------------------------------------------------------- window
+  // Sizes from Palette/PalettePanel.swift and its rows. Font sizes are macOS
+  // text styles: title3 15, body 13, headline 13 bold, callout 12, caption 10.
+  const WINDOW_CSS = `
+    :host { display: block; margin: 1.6em 0; }
+    .backdrop { border-radius: 14px; padding: 28px; overflow: hidden;
+      background: radial-gradient(120% 90% at 80% 0%, #3e3e42 0%, #18181a 55%, #0e0e0f 100%); }
+    .bare { padding: 0; background: none; border-radius: 0; overflow: visible; }
+    .bare .panel { background: #131314; }
+    :host([bare]) { margin: 0; }
+    .panel { position: relative; max-width: 760px; height: 480px; display: flex; flex-direction: column; margin: 0 auto; border-radius: 14px; overflow: hidden; color: #ecebe7;
+      background: rgba(19,19,20,.9); box-shadow: 0 24px 60px rgba(0,0,0,.5), inset 0 0 0 1px rgba(236,235,231,.1);
+      font: 13px/1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+    .search { flex: none; display: flex; align-items: center; gap: 8px; height: 50px; padding: 0 18px; font-size: 15px; }
+    .search .icon { width: 18px; height: 18px; color: rgba(236,235,231,.5); }
+    .placeholder { color: rgba(236,235,231,.38); }
+    .search .caret { width: 1.5px; height: 18px; margin-left: -6px; background: #4986d4; }
+    .chip { display: inline-flex; align-items: center; gap: 5px; max-width: 160px; padding: 3px 9px; border-radius: 99px;
+      background: rgba(236,235,231,.1); font-size: 12px; color: rgba(236,235,231,.85); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chip .icon { width: 12px; height: 12px; flex: none; }
+    .pills { flex: none; display: flex; align-items: flex-start; gap: 6px; height: 34px; padding: 0 8px; box-sizing: border-box; }
+    .pills span { display: inline-flex; align-items: center; height: 23px; padding: 0 10px; box-sizing: border-box; border-radius: 99px; font-size: 12px;
+      background: rgba(236,235,231,.07); color: rgba(236,235,231,.6); }
+    .pills span.on { background: #ecebe7; color: #111214; }
+    .pills .icon { width: 14px; height: 14px; }
+    .list { flex: 1; min-height: 0; overflow: hidden; padding: 0 8px; }
+    .day { padding: 10px 10px 4px; font-size: 10px; font-weight: 600; color: rgba(236,235,231,.5); }
+    .row { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 8px; }
+    .row.sel { background: rgba(236,235,231,.1); }
+    .row .icon { width: 16px; height: 16px; flex: none; color: rgba(236,235,231,.55); margin: 0 2px; }
+    .row .text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row .detail { font-size: 10px; color: rgba(236,235,231,.5); white-space: nowrap; }
+    .cap { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; box-sizing: border-box; border-radius: 4px;
+      background: rgba(236,235,231,.08); font-size: 10px; font-weight: 600; color: rgba(236,235,231,.6); font-variant-numeric: tabular-nums; }
+    .footer { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 14px; height: 38px; padding: 0 10px 0 18px; box-sizing: border-box;
+      border-top: .5px solid rgba(236,235,231,.08); font-size: 10px; color: rgba(236,235,231,.55); }
+    .footer span { display: inline-flex; align-items: center; gap: 6px; }
+    .footer .rule { width: .5px; height: 16px; background: rgba(236,235,231,.15); }
+    .footer .cap { font-weight: 500; }
+    .menu { position: absolute; right: 10px; bottom: 42px; width: 260px; padding: 6px; box-sizing: border-box; border-radius: 14px; font-size: 13px;
+      background: rgba(44,44,46,.97); box-shadow: 0 8px 24px rgba(0,0,0,.45), inset 0 0 0 .5px rgba(236,235,231,.16); }
+    .menu .item { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 0 8px; border-radius: 8px; }
+    .menu .item.sel { background: rgba(236,235,231,.12); }
+    .menu .note { padding: 6px 8px 2px; font-size: 10px; color: rgba(236,235,231,.5); }
+    .head { flex: none; display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 18px 0 15px; box-sizing: border-box; }
+    .back { display: grid; place-items: center; width: 26px; height: 26px; color: rgba(236,235,231,.55); font-size: 17px; }
+    .head .name { flex: 1; font-size: 13px; font-weight: 700; }
+    .head .from { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 12px; color: rgba(236,235,231,.55);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .head .from .icon { width: 12px; height: 12px; flex: none; }
+    .body { flex: 1; min-height: 0; padding: 16px 28px; font-size: 13px; line-height: 1.45; box-sizing: border-box; }
+    .head .clock { font-size: 12px; color: rgba(236,235,231,.55); font-variant-numeric: tabular-nums; }
+    .chat { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; padding: 12px 18px 12px 48px; }
+    .bubble { align-self: flex-end; max-width: calc(100% - 160px); padding: 7px 12px; border-radius: 12px; background: rgba(236,235,231,.1); }
+    .answer { margin-top: 6px; line-height: 1.6; }
+    .answer code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .working { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(236,235,231,.55); }
+    .spin { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid rgba(236,235,231,.18); border-top-color: rgba(236,235,231,.65); box-sizing: border-box; }
+    .when { margin-top: 6px; font-size: 10px; color: rgba(236,235,231,.35); }
+    .follow { flex: none; display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 18px; color: rgba(236,235,231,.38); }
+    .follow .icon { width: 16px; height: 16px; flex: none; color: rgba(236,235,231,.55); margin: 0 2px; }
+    .lines { flex: 1; min-height: 0; overflow: hidden; padding: 12px 28px; }
+    .line { display: flex; gap: 12px; align-items: baseline; }
+    .line + .line.new { margin-top: 12px; }
+    .stamp { flex: none; width: 52px; font-size: 12px; color: rgba(236,235,231,.35); font-variant-numeric: tabular-nums; }
+    .who { font-size: 12px; font-weight: 600; color: rgba(236,235,231,.6); margin-bottom: 2px; }
+    .said { font-size: 15px; line-height: 1.45; }
+    .footer .note { margin-right: auto; display: inline-flex; gap: 3px; min-width: 0; white-space: nowrap; }
+    .footer .note a { color: #6aa5ec; text-decoration: none; overflow: hidden; text-overflow: ellipsis; }
+  `;
+
+  const HISTORY = [
+    { day: "Today", symbol: "mic", text: ENTRY, detail: "Notes · 9:41 AM" },
+    { day: "Today", symbol: "bubbles", text: "What changed in the release notes?", detail: "aria · 9:30 AM" },
+    { day: "Today", symbol: "waveform", text: "Release planning call", detail: "32 min, 10 sec · 9:00 AM" },
+    { day: "Yesterday", symbol: "mic", text: "Thanks, I'll send the draft tonight.", detail: "Mail · 6:12 PM" },
+    { day: "Yesterday", symbol: "mic", text: "Book the room for Thursday at 3.", detail: "Slack · 2:47 PM" },
+  ];
+  // PaletteSectionPills: All, then one symbol per history section.
+  const SECTION_ICONS = ["mic", "waveform", "bubble"];
+  // A dictation row's actions: the order from PaletteActions, the keys from PaletteKey.
+  const ROW_ACTIONS = [["Copy", "⌘C"], ["Run Prompt", "⇥"], ["Rename", "⌘E"], ["Delete…", "⌘⌫"], ["Open", "⌘↩"]];
+  const QUESTION = "What changed since the last release?";
+  const ANSWER = "Two fixes: <code>aria-stt</code> no longer drops words after a long pause, and models load faster.";
+  // SystemTranscriptView: a stamp column, the label where a speaker starts, the words in title3.
+  const LIVE = [
+    ["0:04", "Speaker 1", "Morning. Let's go through the release checklist."],
+    ["0:11", "", "The model download fix is in. It needs one more test."],
+    ["0:19", "Speaker 2", "I can run that today, after lunch."],
+    ["0:24", "Speaker 1", "Great. Then we tag it on Thursday."],
+  ];
+  const cap = (key) => `<b class="cap">${key}</b>`;
+  const RULE = "rule";
+  const footer = (items, note = "") =>
+    `<div class="footer">${note}${items.map((item) => (item === RULE ? '<i class="rule"></i>' : `<span>${item[0]} ${cap(item[1])}</span>`)).join("")}</div>`;
+  const row = (symbol, text, trailing, selected) =>
+    `<div class="row${selected ? " sel" : ""}">${icon(symbol)}<span class="text">${esc(text)}</span><span class="detail">${trailing}</span></div>`;
+  const VIEWS = {
+    home: ({ query = "", app = "Notes", menu = false }) => {
+      const rows = HISTORY.filter((r) => r.text.toLowerCase().includes(query.toLowerCase()));
+      let day = null;
+      const list = rows.map((r, i) => `${r.day !== day ? `<div class="day">${(day = r.day)}</div>` : ""}${row(r.symbol, r.text, esc(r.detail), i === 0)}`).join("");
+      const field = query ? `<span>${esc(query)}</span><i class="caret"></i>` : '<span class="placeholder">Search commands and history</span>';
+      const pills = `<span class="on">All</span>${SECTION_ICONS.map((name) => `<span>${icon(name)}</span>`).join("")}`;
+      return `
+      <div class="search">${icon("search")}${field}</div>
+      <div class="pills">${pills}</div>
+      <div class="list">${list}</div>
+      ${footer([["Run Prompt", "⇥"], ["Actions", "⌘K"], RULE, [`Type into ${esc(app)}`, "↩"]])}
+      ${menu ? `<div class="menu">${ROW_ACTIONS.map(([t, k], i) => `<div class="item${i ? "" : " sel"}"><span>${t}</span>${cap(k)}</div>`).join("")}<div class="note">⌘1–9 runs that prompt on this.</div></div>` : ""}`;
+    },
+    result: ({ app = "Notes" }) => `
+      <div class="head"><span class="back">‹</span><span class="name">Polish</span><span class="from">${icon("mic")}${esc(ENTRY)}</span></div>
+      <div class="body">${esc(POLISHED)}</div>
+      ${footer([["Copy", "⌘C"], ["Actions", "⌘K"], RULE, [`Type into ${esc(app)}`, "↩"]])}`,
+    prompts: () => `
+      <div class="search">${icon("search")}<span class="chip">${icon("mic")}${esc(ENTRY)}</span><span class="placeholder">Search prompts</span></div>
+      <div class="list">
+        ${row("textBubble", "Polish", cap(1), true)}
+        ${row("textBubble", "Summarize", cap(2))}
+        ${row("textBubble", "Reply", cap(3))}
+        ${row("textBubble", "Translate to French", cap(4))}
+      </div>
+      ${footer([["Edit Prompt", "⌘E"], ["Actions", "⌘K"], RULE, ["Run Prompt", "↩"]])}`,
+    chat: ({ step = "", app = "Notes" }) => `
+      <div class="head"><span class="back">‹</span><span class="name">${esc(QUESTION)}</span><span class="from">Claude Code · aria</span></div>
+      <div class="chat">
+        <div class="bubble">${esc(QUESTION)}</div>
+        ${step ? `<div class="answer working"><i class="spin"></i>${esc(step)}</div>` : `<div class="answer">${ANSWER}</div><div class="when">9:41 AM</div>`}
+      </div>
+      <div class="follow">${icon("followUp")}<span>${step ? "Replying…" : "Ask a follow-up"}</span></div>
+      ${step
+        ? footer([["Stop", "⌘."], ["Actions", "⌘K"]])
+        : footer([["Copy", "⌘C"], ["Actions", "⌘K"], RULE, [`Type into ${esc(app)}`, "↩"]])}`,
+    live: () => `
+      <div class="head"><span class="back">‹</span><span class="name">Live Transcript</span><span class="clock">12:48</span></div>
+      <div class="lines">${LIVE.map(([t, who, text]) => `<div class="line${who ? " new" : ""}"><span class="stamp">${t}</span><div>${who ? `<div class="who">${who}</div>` : ""}<div class="said">${esc(text)}</div></div></div>`).join("")}</div>
+      ${footer([["Copy", "⌘C"], ["Stop", "⌘."]], '<span class="note">Saving to <a>2026-12-10T09-00-00Z-1a2b3c4d.txt</a></span>')}`,
+  };
+
+  class AriaWindow extends HTMLElement {
+    static observedAttributes = ["query", "app", "view", "menu", "step"];
+    connectedCallback() { this.render(); }
+    attributeChangedCallback() { if (this.shadowRoot) this.render(); }
+    render() {
+      const view = VIEWS[this.getAttribute("view")] || VIEWS.home;
+      const bare = this.hasAttribute("bare") ? " bare" : "";
+      const state = { query: this.getAttribute("query") || "", app: this.getAttribute("app") || "Notes", menu: this.hasAttribute("menu"), step: this.getAttribute("step") || "" };
+      const root = this.shadowRoot || this.attachShadow({ mode: "open" });
+      root.innerHTML = `<style>${WINDOW_CSS}</style><div class="backdrop${bare}"><div class="panel" role="img" aria-label="${esc(this.getAttribute("label") || "The search bar")}">${view(state)}</div></div>`;
+    }
+  }
+  customElements.define("aria-window", AriaWindow);
+
+  // ---------------------------------------------------------------- menu bar
+  // The menu the icon opens, from App/AriaApp.swift.
+  class AriaMenu extends HTMLElement {
+    connectedCallback() {
+      this.attachShadow({ mode: "open" }).innerHTML = `<style>
+        :host { display: block; margin: 1.6em 0; }
+        .backdrop { display: flex; justify-content: flex-end; padding: 0; border-radius: 14px; overflow: hidden;
+          background: radial-gradient(120% 90% at 80% 0%, #3e3e42 0%, #18181a 55%, #0e0e0f 100%); }
+        .bar { position: absolute; left: 0; right: 0; top: 0; height: 26px; display: flex; justify-content: flex-end; align-items: center; gap: 16px;
+          padding: 0 18px; background: rgba(30,30,32,.75); color: #ecebe7; font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+        .wrap { position: relative; width: 100%; padding: 34px 28px 28px; display: flex; justify-content: flex-end; }
+        .icon { display: grid; place-items: center; width: 28px; height: 22px; border-radius: 5px; background: rgba(236,235,231,.18); }
+        aria-menubar-icon { width: 18px; height: 18px; }
+        .menu { width: 280px; padding: 8px; box-sizing: border-box; border-radius: 12px; color: #ecebe7;
+          background: rgba(40,40,42,.96); box-shadow: 0 18px 50px rgba(0,0,0,.5), inset 0 0 0 .5px rgba(236,235,231,.18);
+          font: 13px/1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; margin-right: 52px; }
+        .head { display: flex; align-items: center; justify-content: space-between; padding: 8px; }
+        .title { font-weight: 600; }
+        .status { display: flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 12px; color: rgba(236,235,231,.6); }
+        .dot { width: 7px; height: 7px; border-radius: 50%; background: #34c759; }
+        .switch { width: 26px; height: 15px; border-radius: 8px; background: #4986d4; position: relative; }
+        .switch::after { content: ""; position: absolute; right: 1.5px; top: 1.5px; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
+        hr { border: 0; height: .5px; margin: 5px 8px; background: rgba(236,235,231,.14); }
+        .item { display: flex; justify-content: space-between; align-items: center; padding: 3px 8px; border-radius: 5px; }
+        .key { color: rgba(236,235,231,.5); }
+        @media (max-width: 560px) { .wrap { padding: 34px 12px 20px; justify-content: center; } .menu { margin-right: 0; } }
+      </style>
+      <div class="backdrop" role="img" aria-label="The Aria menu: a switch showing Aria is running, Settings, Check for Updates, and Quit Aria.">
+        <div class="wrap"><div class="bar"><span class="icon"><aria-menubar-icon state="ready"></aria-menubar-icon></span><span>Tue 9:41 AM</span></div>
+        <div class="menu">
+          <div class="head"><div><div class="title">Aria</div><div class="status"><i class="dot"></i>Running</div></div><span class="switch"></span></div>
+          <hr>
+          <div class="item"><span>Settings…</span><span class="key">⌘,</span></div>
+          <div class="item"><span>Check for Updates…</span></div>
+          <hr>
+          <div class="item"><span>Quit Aria</span><span class="key">⌘Q</span></div>
+        </div></div>
+      </div>`;
+    }
+  }
+  customElements.define("aria-menu", AriaMenu);
+
+  // ---------------------------------------------------------------- settings
+  // The Settings window, from Settings/SettingsPane.swift and its Panes/:
+  // General open, or Terminal under Apps for pane="apps".
+  const chevron = (d, off) => `<span${off ? ' class="off"' : ""}><svg viewBox="0 0 9 14" aria-hidden="true"><path ${S} d="${d}"/></svg></span>`;
+  const PANE_ICON = {
+    gear: `<circle ${P} cx="8" cy="8" r="2.2"/><path ${P} d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/>`,
+    mic: ICON.mic,
+    waveform: ICON.waveform,
+    keyboard: `<rect ${P} x="1.6" y="4" width="12.8" height="8" rx="1.6"/><path ${P} d="M4 6.6h.01M6.6 6.6h.01M9.4 6.6h.01M12 6.6h.01M5 9.4h6"/>`,
+    star: `<path ${P} d="M2 4h7M2 7.4h5M2 10.8h4"/><path ${P} d="M11.6 7.6l.9 1.8 2 .3-1.45 1.4.35 2-1.8-.95-1.8.95.35-2-1.45-1.4 2-.3z"/>`,
+    grid: `<rect ${P} x="2" y="2" width="5" height="5" rx="1.2"/><rect ${P} x="9" y="2" width="5" height="5" rx="1.2"/><rect ${P} x="2" y="9" width="5" height="5" rx="1.2"/><rect ${P} x="9" y="9" width="5" height="5" rx="1.2"/>`,
+    hand: `<path ${P} d="M5.2 8V3.4a1 1 0 0 1 2 0V7.4M7.2 7V2.6a1 1 0 0 1 2 0V7.2M9.2 7.4V3.6a1 1 0 0 1 2 0v5.2c0 2.8-1.7 4.8-4.2 4.8-1.8 0-2.9-.9-3.8-2.4L1.9 8.9a1 1 0 0 1 1.6-1.1L5.2 9.6"/>`,
+    iphone: `<rect ${P} x="4.4" y="1.6" width="7.2" height="12.8" rx="1.8"/><path ${P} d="M7.2 3.4h1.6"/>`,
+    info: `<circle ${P} cx="8" cy="8" r="6.2"/><path ${P} d="M8 7.4v3.6M8 5h.01"/>`,
+  };
+  const SETTINGS_GROUPS = [
+    [["General", "gear"]],
+    [["Dictation", "mic"], ["Recognition", "waveform"], ["Shortcuts", "keyboard"], ["Prompts", "star"], ["Apps", "grid"]],
+    [["Privacy", "hand"], ["Phone", "iphone"]],
+    [["About", "info"]],
+  ];
+  const SETTINGS_CSS = `
+    :host { display: block; margin: 1.6em 0; }
+    .win { display: grid; grid-template-columns: 200px 1fr; max-width: 700px; margin: 0 auto; border-radius: 12px; overflow: hidden;
+      color: #ecebe7; font: 13px/1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased;
+      box-shadow: 0 18px 50px rgba(0,0,0,.35), inset 0 0 0 .5px rgba(236,235,231,.18); }
+    .side { background: #18181a; padding: 12px 10px 14px; border-right: .5px solid rgba(236,235,231,.1); }
+    .lights { display: flex; gap: 8px; padding: 2px 4px 14px; }
+    .lights i { width: 12px; height: 12px; border-radius: 50%; background: rgba(236,235,231,.22); }
+    .search { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border-radius: 7px;
+      background: rgba(236,235,231,.08); color: rgba(236,235,231,.45); }
+    .search svg { width: 13px; height: 13px; }
+    .card { display: flex; align-items: center; gap: 9px; padding: 14px 6px 8px; }
+    .app { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px;
+      background: linear-gradient(160deg, #2c2c30, #0e0e0f); box-shadow: inset 0 0 0 .5px rgba(236,235,231,.2); }
+    .app aria-menubar-icon { width: 18px; height: 18px; color: #ecebe7; }
+    .name { font-weight: 600; }
+    .status { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: rgba(236,235,231,.6); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: #34c759; }
+    .group { padding: 6px 0; }
+    .group + .group { border-top: .5px solid rgba(236,235,231,.08); }
+    .row { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-radius: 6px; }
+    .row svg { width: 15px; height: 15px; color: rgba(236,235,231,.6); }
+    .row.on { background: #4986d4; color: #fff; }
+    .row.on svg { color: #fff; }
+    .detail { background: #0e0e0f; padding: 16px 22px 20px; }
+    h4 { margin: 14px 4px 6px; font-size: 11.5px; font-weight: 600; color: rgba(236,235,231,.55); }
+    .form { border-radius: 9px; background: rgba(236,235,231,.05); box-shadow: inset 0 0 0 .5px rgba(236,235,231,.1); }
+    .form + .form { margin-top: 10px; }
+    .item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; }
+    .item + .item { border-top: .5px solid rgba(236,235,231,.09); }
+    .sub { font-size: 11.5px; color: rgba(236,235,231,.5); margin-top: 2px; }
+    .value { color: rgba(236,235,231,.55); white-space: nowrap; }
+    .switch { flex: none; width: 26px; height: 15px; border-radius: 8px; background: rgba(236,235,231,.22); position: relative; }
+    .switch::after { content: ""; position: absolute; left: 1.5px; top: 1.5px; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
+    .switch.on { background: #4986d4; }
+    .switch.on::after { left: auto; right: 1.5px; }
+    .nav { display: flex; gap: 14px; height: 18px; margin: -4px 0 10px; color: rgba(236,235,231,.75); }
+    .nav svg { width: 9px; height: 14px; }
+    .nav .off { opacity: .3; }
+    .page { display: flex; align-items: center; gap: 10px; padding: 9px 12px; margin-bottom: 10px; }
+    .page b { flex: 1; font-weight: 600; }
+    .appicon { width: 32px; height: 32px; border-radius: 8px; background: linear-gradient(160deg, #3a3a3e, #111); box-shadow: inset 0 0 0 .5px rgba(236,235,231,.25);
+      display: grid; place-items: center; font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: #ecebe7; }
+    .pick { color: rgba(236,235,231,.55); white-space: nowrap; }
+    @media (max-width: 560px) {
+      .win { grid-template-columns: 1fr; }
+      .side { border-right: 0; border-bottom: .5px solid rgba(236,235,231,.1); }
+      .groups { display: grid; grid-template-columns: 1fr 1fr; column-gap: 6px; }
+      .group, .group + .group { padding: 0; border-top: 0; display: contents; }
+      .detail { padding: 14px 14px 18px; }
+    }`;
+  class AriaSettings extends HTMLElement {
+    connectedCallback() {
+      const apps = this.getAttribute("pane") === "apps";
+      const open = apps ? "Apps" : "General";
+      const pane = (name, glyph) =>
+        `<div class="row${name === open ? " on" : ""}"><svg viewBox="0 0 16 16" aria-hidden="true">${PANE_ICON[glyph]}</svg>${name}</div>`;
+      const picker = `<svg viewBox="0 0 8 12" width="7" height="10" aria-hidden="true" style="margin-left:6px;vertical-align:-1px"><path ${P} d="M1.5 4.5 4 2l2.5 2.5M1.5 7.5 4 10l2.5-2.5"/></svg>`;
+      const toggle = (title, on, sub) =>
+        `<div class="item"><div>${title}${sub ? `<div class="sub">${sub}</div>` : ""}</div><span class="switch${on ? " on" : ""}"></span></div>`;
+      this.attachShadow({ mode: "open" }).innerHTML = `<style>${SETTINGS_CSS}</style>
+      <div class="win" role="img" aria-label="${apps
+        ? "The Settings window with Terminal open under Apps. Aria in Terminal is on. Output is Insert, then press Return. Deliver is While speaking, the default."
+        : "The Settings window. The sidebar has Search, then General, Dictation, Recognition, Shortcuts, Prompts, Apps, Privacy, Phone, and About. General is open."}">
+        <div class="side">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <div class="search"><svg viewBox="0 0 16 16" aria-hidden="true">${ICON.search}</svg>Search</div>
+          <div class="card"><span class="app"><aria-menubar-icon state="ready"></aria-menubar-icon></span>
+            <div><div class="name">Aria</div><div class="status"><i class="dot"></i>Running</div></div></div>
+          <div class="groups">${SETTINGS_GROUPS.map((g) => `<div class="group">${g.map(([n, i]) => pane(n, i)).join("")}</div>`).join("")}</div>
+        </div>
+        <div class="detail">
+          <div class="nav">${chevron("M7 1.5 1.8 7 7 12.5", !apps)}${chevron("M2 1.5 7.2 7 2 12.5", true)}</div>${apps ? `
+          <div class="page form"><span class="appicon">&gt;_</span><b>Terminal</b><span class="switch on"></span></div>
+          <div class="form">
+            <div class="item"><div>Output</div><span class="pick">Insert, then press Return${picker}</span></div>
+            <div class="item"><div>Deliver</div><span class="pick">While speaking (Default)${picker}</span></div>
+          </div>` : `
+          <h4>Startup</h4>
+          <div class="form">${toggle("Open at login", true)}</div>
+          <div class="form" style="margin-top:10px"><div class="item"><div>Assistant</div><span class="value">Claude Code ›</span></div></div>
+          <h4>On Screen</h4>
+          <div class="form">
+            ${toggle("Show status pill", true)}
+            ${toggle("Show inline preview", true, "Words Aria hasn’t typed yet appear faintly at the cursor.")}
+            ${toggle("Show captions", false, "What Aria hears appears in a panel while you speak.")}
+          </div>`}
+        </div>
+      </div>`;
+    }
+  }
+  customElements.define("aria-settings", AriaSettings);
+
+  // ------------------------------------------------------- system settings
+  // System Settings > Privacy & Security > Device Control and Data Access on
+  // macOS 27. Sizes come from its accessibility frames, in points.
+  const SYS_CSS = `
+    :host { display: block; margin: 1.6em 0; }
+    .win { position: relative; display: grid; grid-template-columns: 232px 1fr; grid-template-rows: 52px auto; max-width: 740px; margin: 0 auto;
+      border-radius: 16px; overflow: hidden; background: #1e1e20; color: #ecebe7;
+      font: 13px/1.25 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased;
+      box-shadow: 0 18px 50px rgba(0,0,0,.35), inset 0 0 0 .5px rgba(236,235,231,.18); }
+    .side { grid-row: 1 / 3; margin: 6px 0 6px 6px; border-radius: 12px; background: rgba(236,235,231,.06);
+      box-shadow: inset 0 0 0 .5px rgba(236,235,231,.1); padding: 0 4px 10px; position: relative; }
+    .lights { position: absolute; top: 13px; left: 12px; display: flex; gap: 9px; }
+    .lights i { width: 14px; height: 14px; border-radius: 50%; background: rgba(236,235,231,.22); }
+    .search { margin: 55px 0 9px; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px;
+      background: rgba(236,235,231,.08); color: rgba(236,235,231,.45); }
+    .search svg { width: 13px; height: 13px; }
+    .row { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 7px; border-radius: 8px; white-space: nowrap; overflow: hidden; }
+    .row.on { background: #4986d4; color: #fff; }
+    .account { height: 46px; }
+    .avatar { width: 30px; height: 30px; border-radius: 50%; background: rgba(236,235,231,.25); flex: none; }
+    .account small { display: block; font-size: 11px; color: rgba(236,235,231,.55); }
+    .gap { height: 13px; }
+    .tile { width: 22px; height: 22px; border-radius: 6px; flex: none; display: grid; place-items: center; }
+    .tile svg { width: 13px; height: 13px; color: #fff; }
+    .bar { display: flex; align-items: center; gap: 4px; padding-left: 8px; }
+    .nav { display: flex; height: 36px; border-radius: 18px; background: rgba(236,235,231,.08); box-shadow: inset 0 0 0 .5px rgba(236,235,231,.12); }
+    .nav span { display: grid; place-items: center; width: 36px; color: rgba(236,235,231,.8); }
+    .nav span.off { color: rgba(236,235,231,.3); }
+    .nav svg { width: 9px; height: 14px; }
+    .title { margin-left: 4px; font-size: 15px; font-weight: 700; }
+    .detail { padding: 12px 20px 24px; }
+    .card { border-radius: 12px; background: rgba(236,235,231,.05); box-shadow: inset 0 0 0 .5px rgba(236,235,231,.1); padding-bottom: 8px; }
+    .item { display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 10px 0 8px; }
+    .item + .item { box-shadow: inset 0 .5px rgba(236,235,231,.09); }
+    .who { display: flex; align-items: center; gap: 8px; }
+    .app { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px;
+      background: linear-gradient(160deg, #2c2c30, #0e0e0f); box-shadow: inset 0 0 0 .5px rgba(236,235,231,.25); }
+    .app aria-menubar-icon { width: 14px; height: 14px; color: #ecebe7; }
+    .app.term { font: 600 8px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .switch { flex: none; width: 36px; height: 16px; border-radius: 8px; background: rgba(236,235,231,.22); position: relative; }
+    .switch::after { content: ""; position: absolute; left: 2px; top: 2px; width: 20px; height: 12px; border-radius: 6px; background: #fff; }
+    .switch.on { background: #4986d4; }
+    .switch.on::after { left: auto; right: 2px; }
+    .tools { display: flex; align-items: center; gap: 12px; height: 24px; padding-left: 4px; color: rgba(236,235,231,.85); font-size: 17px; }
+    .tools span { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; }
+    .tools .mark { box-shadow: 0 0 0 2px #4986d4; }
+    .tools .dim { color: rgba(236,235,231,.3); }
+    @media (max-width: 560px) {
+      .win { grid-template-columns: 1fr; grid-template-rows: auto 52px auto; }
+      .side { grid-row: auto; margin: 6px 6px 0; }
+      .groups { display: grid; grid-template-columns: 1fr 1fr; column-gap: 4px; font-size: 12px; }
+      .groups .gap, .groups .account { display: none; }
+      .detail { padding: 8px 10px 18px; }
+    }`;
+  const T = 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"';
+  const SYS_GLYPH = {
+    wifi: `<path ${T} d="M2.2 6.4a8.2 8.2 0 0 1 11.6 0M4.4 8.8a5 5 0 0 1 7.2 0M6.6 11.2a1.9 1.9 0 0 1 2.8 0"/>`,
+    bluetooth: `<path ${T} d="M5 4.6l6 5.2-3 2.6V3.6l3 2.6-6 5.2"/>`,
+    globe: `<circle ${T} cx="8" cy="8" r="5.6"/><path ${T} d="M2.4 8h11.2M8 2.4c-2.6 3-2.6 8.2 0 11.2M8 2.4c2.6 3 2.6 8.2 0 11.2"/>`,
+    gear: PANE_ICON.gear,
+    person: `<circle ${T} cx="8" cy="3.6" r="1.4"/><path ${T} d="M3.4 6.2h9.2M8 6.2v3.4l-2.2 4.2M8 9.6l2.2 4.2"/>`,
+    halfCircle: `<circle ${T} cx="8" cy="8" r="5.4"/><path fill="currentColor" d="M8 2.6a5.4 5.4 0 0 1 0 10.8z"/>`,
+    hand: PANE_ICON.hand,
+    dock: `<rect ${T} x="2.2" y="3" width="11.6" height="10" rx="1.6"/><path ${T} d="M4.6 10.6h6.8"/>`,
+  };
+  const SYS_PANES = [
+    [["Wi‑Fi", "#2f7cf6", "wifi"], ["Bluetooth", "#2f7cf6", "bluetooth"], ["Network", "#2f7cf6", "globe"]],
+    [["General", "#8e8e93", "gear"], ["Accessibility", "#2f7cf6", "person"], ["Appearance", "#3a3a3c", "halfCircle"],
+      ["Privacy & Security", "#2f7cf6", "hand", true], ["Desktop & Dock", "#3a3a3c", "dock"]],
+  ];
+  class AriaSystemSettings extends HTMLElement {
+    connectedCallback() {
+      const pane = ([name, color, glyph, on]) =>
+        `<div class="row${on ? " on" : ""}"><span class="tile" style="background:${color}"><svg viewBox="0 0 16 16" aria-hidden="true">${SYS_GLYPH[glyph]}</svg></span>${esc(name)}</div>`;
+      this.attachShadow({ mode: "open" }).innerHTML = `<style>${SYS_CSS}</style>
+      <div class="win" role="img" aria-label="System Settings with Privacy & Security selected and Device Control and Data Access open. Aria is in the list with its switch on. Below the list are the + and − buttons.">
+        <div class="side">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <div class="search"><svg viewBox="0 0 16 16" aria-hidden="true">${ICON.search}</svg>Search</div>
+          <div class="groups">
+            <div class="row account"><span class="avatar"></span><span>Your Name<small>Apple Account</small></span></div>
+            ${SYS_PANES.map((g) => `<div class="gap"></div>${g.map(pane).join("")}`).join("")}
+          </div>
+        </div>
+        <div class="bar"><div class="nav">${chevron("M7 1.5 1.8 7 7 12.5")}${chevron("M2 1.5 7.2 7 2 12.5", true)}</div><span class="title">Device Control and Data Access</span></div>
+        <div class="detail">
+          <div class="card">
+            <div class="item"><span class="who"><span class="app"><aria-menubar-icon state="ready"></aria-menubar-icon></span>Aria</span><span class="switch on"></span></div>
+            <div class="item"><span class="who"><span class="app term">&gt;_</span>Terminal</span><span class="switch"></span></div>
+            <div class="tools"><span class="mark">+</span><span class="dim">−</span></div>
+          </div>
+        </div>
+      </div>`;
+    }
+  }
+  customElements.define("aria-system-settings", AriaSystemSettings);
+})();

@@ -19,7 +19,7 @@ Dictation works without an assistant. On a Mac, you can also
 to answer questions or rewrite what you say. For example, speak a rough
 draft of an email and have Aria type the polished version into your message.
 
-## Quick start on a Mac
+## Quickstart on a Mac
 
 You need an Apple silicon Mac with macOS 15 or later.
 
@@ -28,7 +28,7 @@ You need an Apple silicon Mac with macOS 15 or later.
 3. In **Try Dictation**, tap **right Option (⌥)**, speak, and tap again. Your words appear in the field.
 4. After setup, hold **right Option (⌥)** and tap **Command (⌘)** to search commands, prompts, and history.
 
-On Linux, [install Aria](https://docs.ariavoice.dev/user-guide/installation.html#linux), then tap **right Alt** to start dictating. Tap again to stop and see your text.
+On Linux, [install Aria](https://docs.ariavoice.dev/user-guide/quick-start.html#linux), then tap **right Alt** to start dictating. Tap again to stop and see your text.
 
 ## What it does
 

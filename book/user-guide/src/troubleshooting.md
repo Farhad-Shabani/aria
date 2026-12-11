@@ -2,112 +2,114 @@
 
 # Troubleshooting
 
-Start with the symptom you see.
+Run `aria doctor` first to check settings, models, permissions, and the
+background service. It doesn't record, so it can't prove microphone access.
 
 ## Command not found
 
-On a Mac, finish **Aria Setup** in **Settings → General**; it installs the
-command (see [installation](./installation.md#mac)). On Linux, make sure
-`~/.local/bin` is on your `PATH`. Then open a new terminal and try `aria --help`.
+On a Mac, open **Settings → General**, click **Open…** beside **Aria Setup**,
+and finish setup to add the `aria` command. If you can't enter an administrator
+password, add this line to `~/.zshrc`:
 
-## Service unavailable
+```sh
+export PATH="/Applications/Aria.app/Contents/Helpers:$PATH"
+```
+
+On Linux, add `~/.local/bin` to your `PATH` in your shell's startup file. Then
+open a new terminal and run `aria --help`.
+
+## Aria won't start
+
+To see whether Aria's background service runs:
 
 ```sh
 aria service status
 ```
 
-If registered but stopped, run `aria service start`. If not registered, complete
-`aria setup`. For the Mac app, opening Aria starts its background service;
-choosing **Quit Aria** stops it.
+If it's stopped, run `aria service start`. If it isn't installed, run `aria
+setup`. On a Mac, open Aria to start the service.
 
-The background service can't start without the speech model your settings
-choose, or Parakeet if they choose none. On a Mac, open Settings and click
-**Download** in **Finish Setting Up Aria**. On Linux, run `aria setup`. Setup
-reuses models you already downloaded.
+The service can't start without its speech model. On a Mac, click **Download**
+in **Finish Setting Up Aria** in Settings. On Linux, run `aria setup`. Setup
+reuses models you already have.
+
+On Linux, GNOME and KDE Plasma start the service with your desktop. On another
+desktop, add these lines to your session's autostart:
+
+```sh
+systemctl --user import-environment DISPLAY WAYLAND_DISPLAY
+systemctl --user start aria-daemon
+```
+
+## The Aria key does nothing
+
+On a Mac, check **Device Control and Data Access** (**Accessibility** before
+macOS 27) in [Permissions](./permissions.md). If it's on, turn on **Input
+Monitoring** too. `aria doctor` names the permission the Aria key still needs.
+
+On Linux, run `aria doctor`. It shows how to give Aria
+[keyboard access](./permissions.md#on-linux).
 
 ## No recording
 
-Run `aria doctor` for model-path and input-device problems. It doesn't record
-to prove microphone access, and it checks only the system's default input.
+Check that your microphone is connected, and see what
+[**Settings → Dictation → Microphone**](./microphone.md#choose-a-microphone)
+uses. In a terminal, run `aria settings show` and check `dictation.microphone`.
 
-Make sure the intended microphone is connected. On a Mac, check
-**Settings → Dictation → Microphone**. With **Automatic**, Aria records with
-the system's default input. Elsewhere, `dictation.microphone` in
-`~/.aria/settings.toml` holds the same choice.
+On a Mac, open **System Settings → Privacy & Security → Microphone**. Turn on
+Aria, or the app you ran `aria` from, then try again.
 
-On a Mac, check **System Settings → Privacy & Security → Microphone** for the
-app or executable requesting access. Grant permission, then retry. A model
-file that is missing or unreadable needs to be corrected in setup or
-[Settings](./settings.md).
+## No text appears {#no-inserted-text}
 
-## No inserted text
+Keep the app and its text field in front until the text arrives.
 
-If recording works but text does not appear, keep the target app and editable
-field focused. Check [Accessibility permission](./macos.md#permissions). For a
-terminal recording, try `aria dictate --mode copy` and paste to separate
-insertion from recognition.
-
-If the status pill says **no text field**, click into a text field and dictate
-again. If the app still takes no text, choose **Insert, or copy if that fails**
-for it in **Settings → Apps**, then paste.
-
-On a Mac, if the Aria key does nothing though Accessibility is on, turn on
-[Input Monitoring](./macos.md#permissions). `aria doctor` names the permission
-the Aria key still needs.
-
-On Linux, run `aria doctor` if the hotkey does nothing; it shows how to grant
-[keyboard access](./linux.md#permissions). If text is copied but not pasted,
-your desktop may lack a remote desktop portal, or you declined its dialog;
-restart the service to be asked again. Keep the background service running so
-clipboard text remains available. If the service started outside your desktop,
-such as over SSH, restart it from the desktop so it can reach the display.
-
-## Restart
-
-After changing a speech output engine or another key marked `restart`,
-[restart the service](./settings.md#apply-changes). Reopening the Mac app
-also starts it.
+- **On a Mac:** Check **Device Control and Data Access** (**Accessibility**
+  before macOS 27) in [Permissions](./permissions.md). If the status pill says
+  **no text field**, click into a text field and try again. If a password field
+  or Terminal's **Secure Keyboard Entry** is active, macOS blocks typed text.
+- **Apps that block typing:** In **Settings → Apps**, set that app's **Output**
+  to **Insert, or copy if that fails**, then paste.
+- **Test recognition alone:** Run `aria dictate --mode copy` and paste to tell
+  typing issues from recognition issues.
+- **On Linux:** If Aria copies without pasting, your desktop may lack a remote
+  desktop portal, or you declined its dialog. Restart the background service to
+  be asked again. If you started the service outside your desktop (such as over
+  SSH), restart it from the desktop. Keep it running, or copied text disappears.
 
 ## No speech output
 
-Check your output device and volume. Then use `aria service status` and
-`aria settings show` to inspect the voice and model paths. Engine and model
-changes need a restart. `aria doctor` doesn't check text-to-speech files.
+Check your output device and volume, then run `aria settings show` to check your
+`tts.*` settings (`aria doctor` doesn't check them). Changing `tts.backend` or
+model paths needs a [restart](./settings.md#apply-changes).
 
-Linux system speech needs `/usr/bin/espeak-ng` or `/usr/bin/espeak`. For Kokoro,
-rerun setup to obtain its model and voices file, or correct their paths.
-Dictation keeps working while the Kokoro or Qwen model is missing. With fallback
-off, the next `aria say` loads a model you restore at the same path. If you
-change the path, or the system voice is standing in, [restart](#restart) Aria.
+On Linux, the system voice needs `/usr/bin/espeak-ng` or `/usr/bin/espeak`. For
+Kokoro, run `aria setup` again to download its files, or fix their paths, then
+[restart Aria](./settings.md#apply-changes).
 
 ## Chat can't start
 
-Check that your chosen `claude` or `codex` command works directly with your
-account. If you installed it after Aria started, [restart the service](#restart).
-On Linux, if it lives outside the service's saved `PATH`, run
-`aria service install` so the service can find it.
-
-On a Mac, **Settings → General → Assistant** marks an assistant that is not
-installed or not signed in, and shows how to fix it. After you sign in, switch back to
-Settings and it checks again.
-A chat that fails for either reason says so in the status pill.
-
-Try [a typed request](./chat.md#type-a-request) before a spoken one.
-If typing works but speech doesn't, check the microphone and speech model.
+- **Claude Code or Codex:** Check that `claude` or `codex` runs in your
+  terminal. If you installed it after Aria started,
+  [restart Aria](./settings.md#apply-changes). On a Mac, **Settings → General →
+  Assistant** flags a missing install or sign-in and rechecks when you return.
+- **Local Provider:** Check that your local model server is running and
+  `provider.endpoint` is set in `~/.aria/settings.toml`.
+- **Voice vs. text:** Try [a typed request](./chat.md#ask-in-a-terminal) first.
+  If typing works but speaking doesn't, check your microphone and speech model.
 
 ## Transcription fails
 
-In **System Settings → Privacy & Security → Screen & System Audio Recording**,
-check permission for the requesting app or executable. Microphone permission
-doesn't grant access to your Mac's audio.
+On a Mac, open **System Settings → Privacy & Security → Screen & System Audio
+Recording**. Turn on Aria, or the app you ran `aria` from. Microphone permission
+doesn't cover your Mac's audio.
 
-If Transcription can't run your speech model, it uses Parakeet. Without
-Parakeet, set up the [Moonshine model](./transcribe-system-audio.md#model). For a
-failure after a transcription starts, run `aria transcribe status`. Confirm
-that audio is playing through your Mac.
+Check the model transcription uses in
+[Speakers and model](./transcribe-system-audio.md#speakers-and-model). If a
+transcription stops after it starts, run `aria transcribe status` and check that
+audio plays through your Mac.
 
-## Read the error
+## Check the log
 
-`aria wake log` shows recent background-service errors, even when wake-word
-monitoring is off. Look for the failure associated with the operation you tried.
-After fixing a settings error, [apply the change](./settings.md#apply-changes).
+Run `aria wake log` to see the background service's latest log entries. It works
+with the wake word off too. To check `~/.aria/settings.toml` offline, run
+`aria settings check`, then [apply any changes](./settings.md#apply-changes).

@@ -1,115 +1,122 @@
 {{#title Chat with Claude Code, Codex, or a local model by voice - Aria User Guide}}
 
-# Chat with an assistant
+# Chat
 
-Chat sends what you type or say to Claude Code, Codex, or a model on your
-Mac. The reply appears in your terminal, or in Aria on a Mac. To keep your
-requests on your Mac, see [Use a local model](#use-a-local-model).
+Ask Claude Code, Codex, or a local model a question by voice. Your assistant can
+work in your project folder, so you can ask about your code.
 
-**Your request, and project files the assistant reads, may go to cloud
-services.** Aria sends the assistant text, never audio. The assistant keeps
-its own conversation records. Read [Privacy](./privacy.md#chats) before you
-use private project content.
+**Your request, and project files your assistant reads, may go to cloud
+services.** Only text goes, never audio. Your assistant keeps its own records of
+each chat. See [Privacy](./privacy.md#chats). To keep requests on your computer,
+[use a local model](#use-a-local-model).
 
 ## Before you start
 
-1. Complete [Aria setup](./installation.md#setup).
-2. Install Claude Code or Codex and sign in. Follow the
+1. Install Claude Code or Codex and sign in, following the
    [Claude Code quickstart](https://code.claude.com/docs/en/quickstart) or
-   [Codex CLI setup](https://learn.chatgpt.com/docs/codex/cli), then check that
-   `claude` or `codex` works in your terminal.
-3. Choose that assistant in **Settings → General → Assistant**, or run
-   `aria settings set assistant.id claude-code` or
-   `aria settings set assistant.id codex`.
+   [Codex CLI setup](https://learn.chatgpt.com/docs/codex/cli).
+2. Check that `claude` or `codex` runs in your terminal.
+3. [Choose it](#choose-an-assistant) in **Settings → General → Assistant** (or
+   via CLI on Linux).
 
-Keep Aria's background service running. If you installed the assistant after
-Aria setup, follow the [service restart steps](./settings.md#apply-changes)
-so Aria can find its command.
+If you installed it after Aria started,
+[restart Aria](./settings.md#apply-changes) so it can find the assistant.
 
-## Type a request
+## Ask by voice
 
-Open a terminal in a project you are comfortable sharing, then run:
+On a Mac:
 
-```sh
-aria ask \
-  --project "$PWD" \
-  "What does this project do?"
-```
+1. Hold the Aria key and tap **Shift**, then let go.
+2. Ask your question.
+3. Tap the Aria key to send.
 
-The reply appears in your terminal. `--project` gives the assistant a folder
-to work in. Aria runs it with read-only settings to limit file changes. The
-assistant can still read files and send their content to its service.
+You should see the chat open in the search bar, with the reply arriving under
+your question. To cancel while your assistant thinks, tap the Aria key once
+more.
 
-To continue the chat, ask again from the same folder with the same
-assistant:
+<aria-pill-run script="ask"></aria-pill-run>
 
-```sh
-aria ask \
-  --project "$PWD" \
-  "Where should I start reading?"
-```
+Once the reply arrives, your next ask continues the same chat. This works while
+the search bar shows the chat. Close the search bar, and the next ask starts a
+new chat.
 
-## Speak a request
+## Continue a chat
 
-Once a typed request works, leave out the text:
+On a Mac:
 
-```sh
-aria ask \
-  --project "$PWD"
-```
+1. Open the search bar, select a chat under **Chat History**, and press **⌘↩**.
+2. Type a follow-up in the field at the bottom, then press **Return**.
 
-Speak, then pause. Silence ends the recording.
-The reply appears in the terminal. If a spoken request fails, try a typed
-one. If that works, the problem is the recording.
+The follow-up goes to the same assistant, in the same folder. In the chat:
 
-## Ask on a Mac
+| Press | To |
+|---|---|
+| **↑** or **↓** | Select a question or reply |
+| **⇧↑** or **⇧↓** | Select more |
+| **⌘C** | Copy the selection |
+| **Return**, with nothing typed | Type the selection into the app you came from |
+| **⌘.** | Stop a reply |
+| **⌘E** | Rename the chat |
 
-The Ask shortcut opens Aria on a chat with your assistant. To set it up,
-follow [Ask or pick a prompt](./macos.md#ask-or-pick-a-prompt). To follow up
-later, see [Continue a chat](./history.md#continue-a-chat). To ask about a
-saved text, see
-[Ask about an entry or a result](./history.md#ask-about-an-entry-or-a-result).
-A chat started on a Mac is separate from the one `aria ask` continues in the
-same folder.
+## Ask about an entry {#ask-about-an-entry-or-a-result}
 
-## Cancel
+You can ask about a dictation, a transcript, or a prompt result. This starts a
+new chat that quotes it.
 
-To cancel, press **Esc** when the terminal shows its cancel prompt.
+1. In the search bar, select an entry and press **⌘↩**.
+2. Press **↑** or **↓** to choose its text or one of its prompt results.
+3. Type a question in the field at the bottom, then press **Return**.
 
-## Start fresh
+## Use a terminal {#ask-in-a-terminal}
 
-Each request continues the chat for that folder and assistant.
-Use `--new` to have the assistant start fresh:
+`aria ask` works on a Mac and on Linux. Open a terminal in a project you're
+comfortable sharing, then run:
 
 ```sh
-aria ask \
-  --project "$PWD" \
-  --new \
-  "Explain the tests."
+aria ask --project "$PWD" "What does this project do?"
 ```
 
-Starting fresh does not delete the assistant's earlier conversation records.
-Use `--chat` with a name to keep separate chats in one folder.
-A name can't start with `/`, and each assistant's chats have different
-names. A named chat runs in the folder where it started, even when you ask
-from another folder or with `--project`.
+You should see the reply in your terminal. `--project` gives your assistant a
+folder to work in. Your assistant runs with read-only settings to limit file
+changes. It can still read files and send their content to its service.
 
-## Use a different assistant or model
+Leave out the question to speak it instead. Silence ends the recording. Press
+**Esc** or **Ctrl-C** to cancel.
 
-Add `--assistant codex`, `--assistant claude-code`, or `--assistant local-model` to
-use a different assistant for one request. Add `--model "MODEL_ID"` to choose
-a model for that request. Neither option changes your saved settings.
+Each request continues the chat for that folder and assistant. This chat is
+separate from your chats in the search bar. To start fresh, add `--new`. To keep
+separate chats in one folder, add `--chat NAME`. See the
+[CLI reference](./cli.md#ask-and-assistants) for all `aria ask` options.
 
-To see or change your usual assistant and model, follow
-[Assistant settings](./settings.md#assistant).
+## Choose an assistant
+
+On a Mac, open **Settings → General → Assistant** to choose an **Assistant** and
+a **Model**. Claude Code is the default. A change applies to the next chat or
+prompt.
+
+**Default** lets the assistant choose a model, and **Other…** takes a model ID.
+[Local Provider](#use-a-local-model) has no default, so it needs a model.
+
+To choose them in a terminal:
+
+```sh
+aria settings set assistant.id codex
+aria assistant models
+aria settings set assistant.models.codex "MODEL_ID"
+```
+
+`assistant.id` takes `claude-code`, `codex`, or `local-model`. `aria assistant
+models` lists the model IDs your assistant offers. For one request only, add
+`--assistant codex` or `--model "MODEL_ID"`.
 
 ## Use a local model
 
 The **Local Provider** assistant sends your request to a model server on your
-Mac, such as [Ollama](https://ollama.com). It can't read your project.
+computer, such as [Ollama](https://ollama.com). It can't read your project, and
+it remembers a chat only while **Save history** is on.
 
-**A cloud model sends your request off your Mac.** Pick a model that runs on
-your Mac.
+**A cloud model sends your request off your computer.** Choose a model that runs
+on your computer.
 
 1. Download a model:
 
@@ -127,16 +134,10 @@ your Mac.
    local-model = "qwen2.5:3b"
    ```
 
-3. Follow the [service restart steps](./settings.md#apply-changes).
-4. Choose **Local Provider** in **Settings → General → Assistant**, or run
-   `aria settings set assistant.id local-model`.
+3. [Restart Aria](./settings.md#apply-changes).
+4. On a Mac, choose **Local Provider** in **Settings → General → Assistant**. On
+   Linux, run `aria settings set assistant.id local-model`.
 
-Send a request as in [Type a request](#type-a-request). The reply should
-appear in your terminal.
-
-The local model remembers the chat only while history is on.
-
-If a chat can't start its assistant, check
-[Troubleshooting](./troubleshooting.md#chat-cant-start).
-For names in spoken requests, [Project vocabulary](./project-spellings.md)
-explains how to prepare the folder's spellings.
+If a chat can't start its assistant, see
+[Troubleshooting](./troubleshooting.md#chat-cant-start). Next, turn what you say
+into finished text with a [prompt](./prompts.md).

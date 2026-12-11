@@ -1,0 +1,62 @@
+{{#title Choose a speech model - Aria User Guide}}
+
+# Speech model
+
+A speech model turns what you say into text, on your computer. Parakeet is the
+default.
+
+## Supported models
+
+| Model | Languages | Types text | Download |
+|---|---|---|---|
+| **Parakeet** | 25 European languages | As you speak | 2.5 GB |
+| **Whisper Turbo** | Many languages | As you speak | 875 MB |
+| **Nemotron** | English | As you speak | 2.5 GB |
+| **Moonshine** | English | As you speak | 67 MB |
+| **Whisper Tiny** | English | After recording stops | 154 MB |
+| **Parakeet (MLX)** | 25 European languages | After recording stops | On first use |
+
+Parakeet detects the language you speak. Whisper Turbo follows **Language** in
+**Settings → Recognition**.
+
+Parakeet (MLX) runs only on a Mac. Set `stt.interpreter` to a Python that has
+`parakeet-mlx` installed.
+
+## Choose a model
+
+On a Mac, open **Settings → Dictation → Speech model**. Models on your Mac come
+first. The rest sit under **Download**, with their size.
+
+Choosing a model that isn't on your Mac downloads it. Your current model works
+until the download finishes. **Cancel** stops the download.
+
+Changing models needs no restart. The first dictation after it may wait while
+the model loads. Recording starts right away, and typing starts once the model
+is ready.
+
+A model that types after recording stops keeps
+[**Deliver**](./macos.md#output-and-delivery) at **After recording stops**. Your
+own choice comes back when you switch models. While a
+[speech server](./server.md) is on, the server picks the model.
+
+To choose a model in a terminal:
+
+```sh
+aria setup --stt moonshine
+```
+
+Setup keeps your other choices. `aria models list` shows each model, its size,
+and what uses it.
+
+## Free disk space
+
+A model stays on disk after you switch away from it. To delete it, click its
+trash button in **Settings → General → Storage**, or run `aria models remove
+parakeet`. A model your settings use has no trash button and can't be removed.
+Choose a deleted model again to download it.
+
+Parakeet keeps its trash button even when
+[Mac Audio](./transcribe-system-audio.md#speakers-and-model) uses it. If you
+delete it then, the next transcription fails.
+
+Next, [choose a microphone](./microphone.md).

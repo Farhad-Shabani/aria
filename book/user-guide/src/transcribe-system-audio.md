@@ -1,108 +1,92 @@
 {{#title Transcribe system audio on your Mac - Aria User Guide}}
 
-# Transcribe system audio (Mac)
+# Mac Audio
 
-Transcription saves a transcript of audio playing on your Mac, such as a
-meeting or video. It records what your Mac plays, not your microphone, and
-writes to a file.
+Available on Mac.
 
-Transcription needs System Audio Recording permission. First set up
-[Mac dictation](./macos.md) or [terminal dictation](./terminal-dictation.md),
-depending on how you installed Aria.
+Write down what your Mac plays, such as a meeting or a video, with a label for
+each speaker. Aria records your Mac's audio, not your microphone.
 
-## Record
+**Aria saves each transcript as a plain text file, which it doesn't encrypt.**
+Delete transcripts you no longer need.
 
-You need two terminals: one shows the transcript, the other stops it.
+## Transcribe a meeting
 
-1. Start the audio you want to transcribe, then run:
+1. Start the audio you want to transcribe.
+2. Open [the search bar](./search-bar.md) and choose **Transcribe System
+   Audio**.
+3. If macOS asks, allow Aria to record your Mac's audio.
 
-   ```sh
-   aria transcribe start --follow
-   ```
+Aria then shows the live transcript. To return to it later, choose **Live
+Transcript** in the search bar. While it runs, the Aria menu in the menu bar
+shows **Transcribing your Mac's audio**.
 
-2. Allow **System Audio Recording** if macOS asks. The terminal prints
-   `transcribing ->` and the file's path. You should see text appear as the
-   audio plays.
-3. When you're done, stop it in a second terminal:
+<aria-window view="live" label="The Live Transcript page. Each line has a time, a speaker label where a new speaker starts, and the words. The footer shows the transcript file it saves to, Copy, and Stop."></aria-window>
 
-   ```sh
-   aria transcribe stop
-   aria transcribe status
-   ```
-
-4. Check that status says `not transcribing`, then open the file.
-
-**Ctrl-C stops the display, not the recording.** Always end with
-`aria transcribe stop`. To show live text again, run `aria transcribe follow`.
-
-To start from the app, [open Aria](./prompts.md#pick-a-prompt-in-aria) and
-choose **Transcribe System Audio**. Aria then shows the live transcript. To
-return to it, choose **Live Transcript**.
-While a transcription runs, the Aria menu shows **Transcribing your Mac's
-audio**. Click the stop button beside it to end it.
-
-A transcription that hears no speech for 15 minutes stops itself, so a
-forgotten one doesn't run all day. Silence before the first word counts.
-**Live Transcript** and `aria transcribe status` then say it stopped itself.
+To stop, click the stop button beside **Transcribing your Mac's audio** in the
+menu bar menu. After 15 minutes without speech, transcription stops on its own,
+even before the first word.
 
 ## Transcript files
 
-With history on, Aria saves each transcript in `~/.aria/transcripts`, a folder
-only Aria writes to. The transcript appears in [history](./history.md) as soon
-as it starts, and stays until you delete it. Deleting that entry, or clearing
-history, deletes its file.
+With history on, Aria saves each transcript in `~/.aria/transcripts`, and
+[history](./history.md) lists it as soon as it starts. It stays until you delete
+it. Deleting its entry, or clearing history, deletes its file.
 
-To open the folder, choose **Settings → Privacy → Transcripts folder**, then
-click **Open**. Don't move or edit the files there. To keep a copy of a saved
-transcript elsewhere, choose **Show in Finder** on its history entry, then
-copy the file. A transcript saved in another folder stays where it is, and
-history keeps it.
+Don't move or edit the files there. To keep a copy, choose **Show in Finder** on
+the transcript's history entry, then copy the file.
 
-With history off, or with history full, a transcript waits unsaved in
-`~/.aria/unsaved`. When it ends, Aria lists it as **Unsaved Transcript**, with
-these choices:
+With history off, or once history holds 10,000 transcripts, a transcript waits
+unsaved. When it ends, Aria lists it as **Unsaved Transcript**:
 
-- **Save…** (**⌘S**) saves it where you choose, outside `~/.aria`, as your
-  own file. History doesn't list it.
+- **Save…** (**⌘S**) saves it as your own file, outside `~/.aria`. History
+  doesn't list it.
 - **Discard…** deletes it, once you confirm.
 
-While history can't open, Aria can't save or discard it. Try again later.
+## Use a terminal
 
-To save to a file of your own instead:
+To start and watch the text as it arrives:
 
 ```sh
-aria transcribe start \
-  --output "$PWD/meeting.txt"
+aria transcribe start --follow
 ```
 
-If the file exists, Transcription adds to its end and leaves the rest as it is.
-Speaker labels stay as Aria gave them while listening, since Aria never
-corrects them in this file. If another app writes to the file during a
-session, Aria keeps that text. Run one transcription at a time. Your file never
-appears in history, and Aria never moves or deletes it.
+The terminal prints `transcribing ->` and the file's path, then the text.
+**Ctrl-C stops the display, not the transcription.** To stop it, run `aria
+transcribe stop`. To watch again, run `aria transcribe follow`.
 
-Transcript files are plain text. Aria doesn't encrypt them as it does history,
-so delete them when you no longer need them.
+To write to a file of your own:
 
-## Model
+```sh
+aria transcribe start --output "$PWD/meeting.txt"
+```
 
-Transcription uses your speech model. If it can't run that model, it uses
-Parakeet. If Parakeet isn't on your Mac either, add the Moonshine Base model
-for English audio. Setup doesn't download it for you.
+If the file exists, Aria adds to its end. History never lists this file, and
+Aria never moves or deletes it. Run one transcription at a time.
 
-1. Download the model's three files:
+## Speakers and model
+
+Speaker labels need the **Speaker recognition** model. Without it, the live
+transcript says **Speakers aren't labeled**. Click **Download Speaker
+Recognition…** there, or run `aria models download speaker`. To label speakers
+by name, add [voice profiles](./speaker-verification.md).
+
+A live transcript line gets its speaker label within 12 seconds of audio, and
+keeps it. `aria transcribe follow` prints a first guess instead, so the saved
+transcript may differ.
+
+Transcription uses your [speech model](./speech-model.md) if that model types as
+you speak and runs on your Mac. Otherwise, it uses Parakeet. Without Parakeet,
+you can use Moonshine for English audio:
+
+1. Download it:
 
    ```sh
-   mkdir -p ~/.aria/models/moonshine/base
-   cd ~/.aria/models/moonshine/base
-   base=https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/b1e9b6aae3c3c7298f10c3798393fdf38e8fbbad
-   curl -fLO "$base/onnx/encoder_model.onnx"
-   curl -fLO "$base/onnx/decoder_model_merged.onnx"
-   curl -fLO "$base/tokenizer.json"
+   aria models download moonshine
    ```
 
-2. Add this section to `~/.aria/settings.toml`, or edit the `transcription`
-   section there:
+2. Add this section to your settings file, or edit its `[transcription]` section
+   if it has one:
 
    ```toml
    [transcription]
@@ -113,10 +97,6 @@ for English audio. Setup doesn't download it for you.
 3. Run `aria settings check`. The next transcription uses the model, with no
    restart.
 
-Speaker labels need the **Speaker recognition** model. Without it, the live
-transcript says so. Download it from that note, or run
-`aria models download speaker`.
-
-[Voice profiles](./speaker-verification.md) can name the speakers. For
-permission or model failures, see
-[Troubleshooting](./troubleshooting.md#transcription-fails).
+If transcription won't start, see
+[Transcription fails](./troubleshooting.md#transcription-fails). Next, have Aria
+[read text aloud](./tts.md).

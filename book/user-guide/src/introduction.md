@@ -2,38 +2,42 @@
 
 # Welcome to Aria
 
-Aria lets you type by speaking, hear text read aloud, and ask an assistant for
-help with a project. On a Mac or a Linux desktop, you can dictate into other apps with a
-hotkey.
+Aria types what you say into any app, at the cursor. Speech recognition runs on
+your computer by default, on Apple silicon Macs and 64-bit Intel or AMD Linux.
 
-## Start here
+Tap **right Option** (Mac) or **right Alt** (Linux), speak, and tap again.
+Start with the [Quickstart](./quick-start.md) to install Aria, or see
+[Use Aria](./use-aria.md) for the shortcuts.
 
-[Install Aria](./installation.md), then try [Mac dictation](./macos.md),
-[Linux dictation](./linux.md), or
-[terminal dictation](./terminal-dictation.md). Start with one short sentence so
-you can check the microphone, recognition, and output together.
+## What you can do
 
-Once that works, choose what you need next:
-
-- [Review or delete saved dictations](./history.md).
-- [Read text aloud](./tts.md).
-- [Chat with an assistant](./chat.md).
-- [Correct project names](./project-spellings.md).
-- [Create voice profiles](./speaker-verification.md).
-- [Transcribe audio playing on your Mac](./transcribe-system-audio.md).
-
-If setup or recording fails, start with [Troubleshooting](./troubleshooting.md).
+| Task | Guide |
+|---|---|
+| Dictate into any app, or from a terminal | [Any app](./macos.md), [Terminal](./terminal-dictation.md) |
+| Dictate from your iPhone or Apple Watch | [Connect devices](./connect-devices.md) (Mac) |
+| Match your project's spellings | [Project vocabulary](./project-spellings.md) |
+| Skip nearby voices while you dictate | [Voice profiles](./speaker-verification.md) (Mac) |
+| Find a past dictation, transcript, or chat | [History](./history.md), [Search bar](./search-bar.md) (Mac) |
+| Turn speech into finished text with a prompt | [Prompts](./prompts.md) |
+| Ask an assistant a question by voice | [Chat](./chat.md) |
+| Transcribe audio your Mac plays | [Mac Audio](./transcribe-system-audio.md) (Mac) |
+| Hear text read aloud | [Read aloud](./tts.md) |
 
 ## Your data
 
-Dictation and speech generation run locally by default. You can move
-speech recognition to a [personal server](./settings.md#server-inference).
-Downloading models needs network access. Chat uses an external assistant,
-which may send your request and project content to cloud services.
+- **Speech:** Aria recognizes speech and reads text aloud on your computer.
+  Your audio leaves only when you choose a [speech server](./server.md).
+- **Assistants and downloads:** Downloading models needs network access. An
+  assistant you ask may send your request, and project files in chats, to cloud
+  services.
+- **History:** Aria saves your dictations on your computer by default.
 
-History is on by default. Read [Privacy](./privacy.md) before
-recording sensitive material; [history controls](./history.md#saving) explain
-what you can change.
+See [Privacy](./privacy.md) for what Aria keeps, where it goes, and how to
+delete it.
 
-For adding speech to your own Rust application, read
-[Using Aria Libraries](../dev-guide/introduction.html).
+## References and libraries
+
+- Look up every command and flag in the [CLI reference](./cli.md).
+- If setup or recording fails, see [Troubleshooting](./troubleshooting.md).
+- To add speech to your own Rust app, read
+  [Using Aria Libraries](../dev-guide/introduction.html).

@@ -12,3 +12,7 @@ default-theme = "navy"
 preferred-dark-theme = "navy"
 git-repository-url = "https://github.com/Farhad-Shabani/aria"
 site-url = "/user-guide/"
+additional-css = ["theme/aria.css", "theme/user-guide.css"]
+additional-js = ["theme/menubar-icon.js", "theme/aria.js", "theme/tabs.js"]
+no-section-label = true
+sidebar-header-nav = false

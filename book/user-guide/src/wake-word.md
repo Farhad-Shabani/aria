@@ -2,87 +2,80 @@
 
 # Wake word
 
-Wake-word monitoring starts dictation when a local model detects its trained
-phrase. The recording stops on silence and delivers the completed text using
-your output setting. It doesn't send anything to an assistant.
+Say a phrase to start dictating, with no key. A model on your computer listens
+for it. Then Aria records your sentence, stops when you pause, and types it. The
+wake word starts dictation only, never an ask.
 
-This keeps microphone monitoring active while the daemon runs. Wake-triggered
-dictation follows the same [history setting](./history.md)
-as other dictation. Turning wake monitoring off does not close a microphone
-stream already used by the daemon; stop the daemon to stop its capture.
+**While the wake word is on, your microphone stays open.** Nothing leaves your
+computer to detect the phrase. Dictations it starts follow your
+[history](./history.md) setting.
 
-## Setup
+## Before you start
 
-First make [ordinary dictation](./terminal-dictation.md) work. You need a persistent
-daemon using microphone capture and a compatible wake-word model.
-Aria ships no wake-word model. Place an openWakeWord classifier in
-`~/.aria/models/wakeword` as `aria.onnx`, beside `melspectrogram.onnx` and
-`embedding_model.onnx`.
+Aria ships no wake word model. You need an openWakeWord model trained on your
+phrase, plus its `melspectrogram.onnx` and `embedding_model.onnx` files.
 
-Turn on monitoring in `~/.aria/settings.toml`:
+## Turn it on
 
-```toml
-[wake]
-enabled = true
-backend = "openwakeword"
-model = "~/.aria/models/wakeword/aria.onnx"
-threshold = 0.5
-```
+1. Put the three files in `~/.aria/models/wakeword`, with your model named
+   `aria.onnx`. The model sets the phrase, not its file name.
+2. Add these lines to `~/.aria/settings.toml`:
 
-Restart the registered service and check monitoring:
+   ```toml
+   [wake]
+   enabled = true
+   backend = "openwakeword"
+   model = "~/.aria/models/wakeword/aria.onnx"
+   threshold = 0.5
+   ```
 
-```sh
-aria service stop
-aria service start
-aria wake status
-```
+3. Restart Aria's background service, then check the wake word:
 
-Status must report `listening` before you try the phrase. On macOS, leave an
-editable field focused and ensure [Accessibility access](./macos.md#permissions)
-is granted for insertion. On Linux, Aria [pastes](./linux.md#how-text-arrives)
-into the focused app.
+   ```sh
+   aria service stop
+   aria service start
+   aria wake status
+   ```
 
-Speak the phrase trained into your classifier, then the sentence you want to
-dictate, and pause. The resulting text should arrive after recording stops.
-The model defines the phrase; changing the filename does not change what it
-recognizes. If you received a custom model, obtain its exact phrase from its
-builder.
+You should see `listening`. Click into a text field, say your phrase, then your
+sentence, and pause. The text arrives once recording stops, as your
+[**Output**](./macos.md#output-and-delivery) setting says. On a Mac, typing
+needs [**Device Control and Data Access**](./permissions.md) (**Accessibility**
+before macOS 27).
 
-## Troubleshooting and stopping
+## Tune it
 
-`aria wake status` distinguishes `listening`, `degraded`, `disabled`, and
-`stopped`; only `listening` returns success. If it is degraded, inspect
-`aria wake log` and use `aria doctor` to check the model files. If it is disabled,
-check the settings and restart after changing it.
+`threshold` takes a value above 0 and up to 1. A higher value needs a closer
+match, so it triggers by accident less often, but may miss you. Change it only
+after the model and microphone work.
 
-The threshold must be greater than zero and at most one. A higher value
-requires a stronger match and can reduce accidental triggers; it may also
-miss intended ones. Adjust it only after checking the model and microphone.
+The `livekit` backend works too. Set `backend = "livekit"` and point `model` at
+a livekit-wakeword model, such as `hey_livekit.onnx`, which hears “hey livekit”.
+Its folder needs `melspectrogram.onnx` and `embedding_model.onnx` too. A model
+must match its backend.
 
-To disable wake triggers, run `aria settings set wake.enabled off` and restart
-the service.
-Ordinary dictation remains available, including after wake inference fails.
-To stop the daemon itself, use `aria service stop`.
+## When it fails
 
-## Models
+`aria wake status` says `listening`, `degraded`, `disabled`, or `stopped`.
 
-Supported backends are `openwakeword` and `livekit`. `wake.model` names one
-classifier file. Its directory must also contain `melspectrogram.onnx` and
-`embedding_model.onnx`.
+- **`degraded`:** run `aria wake log` to see why, and `aria doctor` to check the
+  model files.
+- **`disabled`:** check `[wake]` in `~/.aria/settings.toml`, then restart the
+  service.
 
-The `livekit` backend needs its own classifier and an explicit `wake.model`
-path. livekit-wakeword's `hey_livekit.onnx` model recognizes “hey livekit”.
-A classifier must match its selected backend.
-
-## Foreground operation
-
-For troubleshooting, you can run the daemon in the terminal with monitoring
-forced on. This is an alternative to the registered service:
+To find the problem, run the wake word in the foreground instead of the service:
 
 ```sh
 aria service stop
 aria wake run
 ```
 
-Stop the foreground process with Ctrl-C before running `aria service start`
-to restore the registered service.
+Press **Ctrl-C** to stop it, then run `aria service start`. The Aria key keeps
+working, even when the wake word fails.
+
+To turn the wake word off, run `aria settings set wake.enabled off` and restart
+the service. That doesn't close a microphone that's already open. To close it,
+run `aria service stop`.
+
+Next, tune how Aria hears you, starting with the
+[speech model](./speech-model.md).
