@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use aria::primitives::cancel::CancelToken;
 use aria::primitives::process::{self, Bounds, Capture, ChildProcess, WaitOutcome};
 use aria_daemon::{Daemon, DaemonSession, DictationOutcome, DictationRequest, StopMode};
-use aria_harness::{Sandbox, wait_until_ready};
+use aria_testkit::{Sandbox, wait_until_ready};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -36,7 +36,7 @@ fn run(sandbox: &Sandbox, command: &mut Command, input: &[u8]) -> Vec<u8> {
 fn desktop_dictates_through_a_server_without_local_stt() {
     let model = std::env::var_os("ARIA_TEST_WHISPER_MODEL")
         .expect("set ARIA_TEST_WHISPER_MODEL to the test model");
-    let model = aria_harness::toml_string(&Path::new(&model).display().to_string()).unwrap();
+    let model = aria_testkit::toml_string(&Path::new(&model).display().to_string()).unwrap();
     let server =
         Sandbox::create(&format!("[stt]\nbackend = \"whisper\"\nmodel = {model}\n")).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -74,7 +74,7 @@ fn desktop_dictates_through_a_server_without_local_stt() {
     );
     let audio =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../aria-wake/tests/fixtures/negative.wav");
-    let audio = aria_harness::toml_string(&audio.display().to_string()).unwrap();
+    let audio = aria_testkit::toml_string(&audio.display().to_string()).unwrap();
     let device = Sandbox::create(&format!(
         "[capture]\nbackend = \"wav_file\"\npath = {audio}\n[wake]\nenabled = false\n"
     ))

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use aria::primitives::process::{ChildProcess, WaitOutcome};
 use aria_daemon::{Daemon, DaemonLifetime, DaemonSession};
-use aria_harness::{Sandbox, wait_until_ready};
+use aria_testkit::{Sandbox, wait_until_ready};
 use signal_hook::consts::SIGINT;
 
 const CHILD_TIMEOUT: Duration = Duration::from_secs(20);

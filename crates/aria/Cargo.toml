@@ -57,11 +57,11 @@ cidre            = { workspace = true, features = [ "ax", "core_audio", "dispatc
 
 [dev-dependencies]
 tonic         = { version = "0.14", features = [ "tls-ring" ] }
-aria-daemon   = { workspace = true, features = [ "test-support" ] }
+aria-daemon   = { workspace = true, features = [ "test-util" ] }
 aria-voice    = { workspace = true }
-aria-settings = { workspace = true, features = [ "test-support" ] }
-aria-kit      = { workspace = true, features = [ "test-support" ] }
-aria-harness  = { workspace = true }
+aria-settings = { workspace = true, features = [ "test-util" ] }
+aria-kit      = { workspace = true, features = [ "test-util" ] }
+aria-testkit  = { workspace = true }
 tokio         = { workspace = true, features = [ "io-util", "macros", "net", "rt-multi-thread", "sync", "time" ] }
 serde         = { workspace = true }
 

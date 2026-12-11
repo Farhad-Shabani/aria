@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use crate::backend::{BackendError, ModelDownload, ModelError};
 
 #[cfg(all(
-    any(test, feature = "test-support"),
+    any(test, feature = "test-util"),
     feature = "silero",
     not(target_family = "wasm")
 ))]
@@ -37,7 +37,7 @@ pub use diarizer::{CLUSTER_THRESHOLD, Diarizer, ENROLLED_THRESHOLD, OWN_VOICE_TH
 pub use enrollment::{Enrolled, Enrollment, EnrollmentError, MIN_SAMPLES, centroid, consistency};
 pub(crate) use label::AnonymousNumbering;
 pub use label::Label;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-util"))]
 pub use profile::enrolled_voice;
 pub use profile::{Profile, Role, SpeakerName, SpeakerNameError};
 #[cfg(not(target_family = "wasm"))]

@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
-use aria_harness::{Sandbox, inputs, log, start_service, stats, toml_string};
 use aria_settings::config::backend;
+use aria_testkit::{Sandbox, inputs, log, start_service, stats, toml_string};
 use aria_voice::config::{SttConfig, SttDevice};
 
 mod dictation_delivery;
@@ -42,7 +42,7 @@ fn main() -> anyhow::Result<()> {
             .collect(),
         &options,
     )?;
-    run.daemon_sha256 = Some(aria_harness::artifact::fingerprint(&binary)?);
+    run.daemon_sha256 = Some(aria_testkit::artifact::fingerprint(&binary)?);
     let outcome: anyhow::Result<()> = (|| {
         options.preflight(&run)?;
         let mut target = streaming
@@ -144,13 +144,13 @@ impl BenchInputs {
             return Ok("disabled".into());
         };
         let segmentation = match &speaker.segmentation {
-            Some(model) => aria_harness::artifact::fingerprint(model)?,
+            Some(model) => aria_testkit::artifact::fingerprint(model)?,
             None => "none".into(),
         };
         Ok(format!(
             "{}:{}:{segmentation}",
-            aria_harness::artifact::fingerprint(&speaker.model)?,
-            aria_harness::artifact::fingerprint(&speaker.profiles_dir)?
+            aria_testkit::artifact::fingerprint(&speaker.model)?,
+            aria_testkit::artifact::fingerprint(&speaker.profiles_dir)?
         ))
     }
 }

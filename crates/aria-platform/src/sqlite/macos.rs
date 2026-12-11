@@ -70,12 +70,12 @@ impl AtRest {
         create()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn for_tests() -> Self {
         Self::from_key([7; KEY_BYTES])
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     fn from_key(key: [u8; KEY_BYTES]) -> Self {
         Self { key }
     }
@@ -191,7 +191,7 @@ impl AtRest {
     }
 
     /// Keys a connection a test opened past [`super::Database::open`].
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn unlock_for_tests(&self, connection: &Connection) {
         self.unlock(connection)
             .expect("the test key opens the database");

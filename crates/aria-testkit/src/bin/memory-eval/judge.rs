@@ -8,9 +8,9 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use aria_harness::artifact::{fingerprint, write_json};
 use aria_primitives::cancel::CancelToken;
 use aria_primitives::process::{self, Bounds, Capture};
+use aria_testkit::artifact::{fingerprint, write_json};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;

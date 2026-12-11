@@ -263,7 +263,7 @@ impl Snapshot {
             "request_to_first_receipt_ms": (first.uptime_ns - started_ns) / 1_000_000,
             "request_to_final_receipt_ms": (last.uptime_ns - started_ns) / 1_000_000,
             "receipts": receipts,
-            "text_fingerprint": aria_harness::artifact::text_fingerprint(&self.text)?,
+            "text_fingerprint": aria_testkit::artifact::text_fingerprint(&self.text)?,
         }))
     }
 }

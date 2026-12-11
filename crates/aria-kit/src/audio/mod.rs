@@ -16,7 +16,7 @@ mod capture;
 mod limit;
 #[cfg(not(target_family = "wasm"))]
 mod resample;
-#[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "test-util")))]
 pub(crate) mod testing;
 #[cfg(not(target_family = "wasm"))]
 mod wav;
@@ -46,7 +46,7 @@ pub use capture::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub use limit::LengthError;
-#[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "test-util")))]
 pub use testing::{canonical_fixture, fixture_of};
 #[cfg(not(target_family = "wasm"))]
 pub use wav::{WavError, encode_wav, read_wav, write_wav};

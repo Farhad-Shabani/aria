@@ -18,5 +18,5 @@ aria-speaker = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-aria-kit = { workspace = true, features = [ "test-support" ] }
+aria-kit = { workspace = true, features = [ "test-util" ] }
 tempfile = { workspace = true }

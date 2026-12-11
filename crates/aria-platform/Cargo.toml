@@ -12,9 +12,9 @@ publish              = false
 workspace = true
 
 [features]
-secret       = [ "dep:security-framework", "dep:security-framework-sys" ]
-sqlite       = [ "dep:core-foundation", "dep:rusqlite", "dep:security-framework", "dep:security-framework-sys" ]
-test-support = [  ]
+secret    = [ "dep:security-framework", "dep:security-framework-sys" ]
+sqlite    = [ "dep:core-foundation", "dep:rusqlite", "dep:security-framework", "dep:security-framework-sys" ]
+test-util = [  ]
 
 [dependencies]
 aria-kit        = { workspace = true, features = [ "playback" ] }

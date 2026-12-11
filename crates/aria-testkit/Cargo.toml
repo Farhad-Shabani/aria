@@ -1,12 +1,12 @@
 [package]
-name                 = "aria-harness"
+name                 = "aria-testkit"
 version.workspace    = true
 edition.workspace    = true
-description          = "Acceptance harness that runs the aria binary against a scenario catalog"
+description          = "Test and bench support for Aria: a black-box acceptance runner, sandboxed daemons, and run artifacts"
 license              = "Apache-2.0"
 repository.workspace = true
 readme.workspace     = true
-keywords             = [ "testing", "acceptance", "harness", "cli" ]
+keywords             = [ "testing", "acceptance", "benchmark", "cli" ]
 
 [lints]
 workspace = true

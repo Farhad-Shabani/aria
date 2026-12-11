@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use aria_harness::artifact::{fingerprint, write_json, write_jsonl};
+use aria_testkit::artifact::{fingerprint, write_json, write_jsonl};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use time::{PrimitiveDateTime, macros::format_description};

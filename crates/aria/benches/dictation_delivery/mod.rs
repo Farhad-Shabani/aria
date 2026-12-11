@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
-use aria_harness::{Sandbox, artifact, inputs};
 use aria_indexer::dictionary::Dictionary;
+use aria_testkit::{Sandbox, artifact, inputs};
 use serde_json::{Value, json};
 use tonic::transport::{Channel, Endpoint};
 

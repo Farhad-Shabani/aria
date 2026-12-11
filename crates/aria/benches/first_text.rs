@@ -5,8 +5,8 @@ use anyhow::{Context, ensure};
 use aria::audio::{
     AudioCapture, Inputs, RecordingMode, ReplayPace, Source, StopSignal, Stopper, WavReplayCapture,
 };
-use aria_harness::{inputs, stats};
 use aria_stt::{CancelToken, EngineConfig};
+use aria_testkit::{inputs, stats};
 use aria_voice::stt::{Language, LanguageCode, Recognizer, Stream, Streaming, Transcription};
 
 mod engines;

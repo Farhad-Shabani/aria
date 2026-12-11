@@ -15,10 +15,10 @@ use aria_bench_speaker::{
     Scored, equal_error_rate, rates_at, similarity, threshold_for_false_accept,
     threshold_for_false_reject,
 };
-use aria_harness::artifact::{Provenance, fingerprint, write_json};
 use aria_kit::audio::canonical_samples;
 use aria_kit::speaker::{Embedder, EnrollmentError};
 use aria_kit::voice_activity::SileroVad;
+use aria_testkit::artifact::{Provenance, fingerprint, write_json};
 use serde::Serialize;
 
 use super::{Archive, OwnVoiceError, enroll, length};

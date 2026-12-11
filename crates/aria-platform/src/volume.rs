@@ -59,7 +59,7 @@ impl Mounts {
     }
 
     /// A table of a local `/` with a network volume at each of `points`.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn from_network(points: impl IntoIterator<Item = PathBuf>) -> Self {
         let network = points.into_iter().map(|point| (point, Kind::Network));
         Self::from_points(std::iter::once((PathBuf::from("/"), Kind::Local)).chain(network))

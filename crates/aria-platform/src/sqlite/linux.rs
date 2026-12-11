@@ -19,12 +19,12 @@ impl AtRest {
         Ok(Self(()))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn for_tests() -> Self {
         Self(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn unlock_for_tests(&self, _connection: &Connection) {}
 
     pub(super) fn is_plaintext(&self, _directory: &File, _name: &OsStr) -> Result<bool, Error> {

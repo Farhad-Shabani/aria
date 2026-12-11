@@ -105,7 +105,7 @@ pub(crate) fn pairing_id_of(
 
 /// Stores a client identity pinned to `endpoint`, as pairing would, and
 /// returns its fingerprint.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-util"))]
 ///
 /// Also keeps this process's secrets in files, so the tests that call it
 /// never reach the developer's Keychain.

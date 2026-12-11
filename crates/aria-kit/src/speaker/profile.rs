@@ -92,7 +92,7 @@ pub struct Profile {
 
 /// A profile carrying one voice. The engine and the moment it was recorded
 /// do not change what a diarizer decides, so they take fixed values.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-util"))]
 pub fn enrolled_voice(name: &str, role: Role, vector: Vec<f32>) -> Profile {
     Profile {
         name: SpeakerName::new(name).expect("a test name is usable"),

@@ -438,7 +438,7 @@ bench-speaker trials model="":
 # Check memory scoring and data adapters without model calls
 test-memory:
     cargo test --release --locked -p aria-assistant --lib memory::eval
-    cargo test --release --locked -p aria-harness
+    cargo test --release --locked -p aria-testkit
 
 # Memory effectiveness; live mode invokes the Claude CLI
 bench-memory mode="offline" model="sonnet" repeats="3":

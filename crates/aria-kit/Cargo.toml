@@ -20,7 +20,7 @@ playback   = [ "dep:cpal" ]
 onnx       = [ "dep:ort" ]
 silero     = [ "onnx" ]
 # Exposes test fixtures to downstream crates' tests.
-test-support = [  ]
+test-util = [  ]
 
 [dependencies]
 aria-primitives = { workspace = true }

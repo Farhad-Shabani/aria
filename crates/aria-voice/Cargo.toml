@@ -12,7 +12,7 @@ publish              = false
 workspace = true
 
 [features]
-test-support = [ "aria-kit/test-support" ]
+test-util = [ "aria-kit/test-util" ]
 
 [dependencies]
 aria-kit              = { workspace = true, features = [ "microphone", "playback" ] }
@@ -46,9 +46,9 @@ cidre    = { workspace = true, features = [ "ax", "core_audio", "dispatch", "mac
 rtrb     = "0.4"
 
 [dev-dependencies]
-aria-platform      = { workspace = true, features = [ "sqlite", "test-support" ] }
+aria-platform      = { workspace = true, features = [ "sqlite", "test-util" ] }
 tracing-subscriber = { workspace = true }
-aria-harness       = { workspace = true }
+aria-testkit       = { workspace = true }
 sha2               = { workspace = true }
-aria-kit           = { workspace = true, features = [ "test-support" ] }
-aria-settings      = { workspace = true, features = [ "test-support" ] }
+aria-kit           = { workspace = true, features = [ "test-util" ] }
+aria-settings      = { workspace = true, features = [ "test-util" ] }

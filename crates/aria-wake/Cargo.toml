@@ -27,7 +27,7 @@ ort       = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-aria-kit = { workspace = true, features = [ "test-support" ] }
+aria-kit = { workspace = true, features = [ "test-util" ] }
 tempfile = { workspace = true }
 hound    = { workspace = true }
 

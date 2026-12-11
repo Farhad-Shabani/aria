@@ -13,7 +13,6 @@ use super::{
 use crate::config::SpeakerConfig;
 use crate::speaker::Diarizer;
 use crate::stt::Transcription;
-use aria_harness::own_voice::{ArtifactKind, Placed, SPEAKERS_DIR, Truth};
 use aria_kit::audio::{
     AudioCapture, CaptureError, RecordingMode, RecordingReader, ReplayPace, Source, StopSignal,
     WavReplayCapture,
@@ -28,6 +27,7 @@ use aria_platform::delivery::{DeliveryError, DeliveryOutcome, Finished, OutputMo
 use aria_segmentation::pyannote::Pyannote;
 use aria_speaker::wespeaker::WeSpeaker;
 use aria_stt::parakeet::{Device, Parakeet};
+use aria_testkit::own_voice::{ArtifactKind, Placed, SPEAKERS_DIR, Truth};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -227,7 +227,7 @@ impl Recognizer for ReplayParakeet {
 }
 
 fn required(variable: &str) -> PathBuf {
-    aria_harness::inputs::path_input(variable)
+    aria_testkit::inputs::path_input(variable)
         .expect("the path reads")
         .unwrap_or_else(|| panic!("set {variable}"))
 }
@@ -417,19 +417,19 @@ fn the_tracker_keeps_the_owner_and_drops_other_voices() {
         interval_text(admitted),
     );
     if let Some(output) = std::env::var_os("ARIA_OWN_VOICE_TRACKING_RESULTS") {
-        aria_harness::artifact::write_json(
+        aria_testkit::artifact::write_json(
             Path::new(&output),
             &json!({
                 "schema": 1,
                 "inputs": {
-                    "corpus_sha256": aria_harness::artifact::fingerprint(&required("ARIA_OWN_VOICE_CORPUS")).unwrap(),
-                    "speaker_model_sha256": aria_harness::artifact::fingerprint(&required("ARIA_TEST_SPEAKER_MODEL")).unwrap(),
-                    "segmentation_model_sha256": aria_harness::artifact::fingerprint(&required("ARIA_TEST_SEGMENTATION_MODEL")).unwrap(),
+                    "corpus_sha256": aria_testkit::artifact::fingerprint(&required("ARIA_OWN_VOICE_CORPUS")).unwrap(),
+                    "speaker_model_sha256": aria_testkit::artifact::fingerprint(&required("ARIA_TEST_SPEAKER_MODEL")).unwrap(),
+                    "segmentation_model_sha256": aria_testkit::artifact::fingerprint(&required("ARIA_TEST_SEGMENTATION_MODEL")).unwrap(),
                 },
                 "pooled": pooled,
                 "owner_kept_ci95": kept,
                 "other_admitted_ci95": admitted,
-                "provenance": aria_harness::artifact::Provenance::capture().unwrap(),
+                "provenance": aria_testkit::artifact::Provenance::capture().unwrap(),
                 "rows": rows,
             }),
         )
@@ -582,15 +582,15 @@ fn the_own_voice_corpus_passes_acceptance() {
             .iter()
             .map(|case| format!("{}/{}", case.owner, case.scenario))
             .collect();
-        aria_harness::artifact::write_json(
+        aria_testkit::artifact::write_json(
             Path::new(&output),
             &json!({
                 "schema": 7,
                 "inputs": {
-                    "corpus_sha256": aria_harness::artifact::fingerprint(&required("ARIA_OWN_VOICE_CORPUS")).unwrap(),
-                    "speaker_model_sha256": aria_harness::artifact::fingerprint(&required("ARIA_TEST_SPEAKER_MODEL")).unwrap(),
-                    "segmentation_model_sha256": aria_harness::artifact::fingerprint(&required("ARIA_TEST_SEGMENTATION_MODEL")).unwrap(),
-                    "transcription_model_sha256": aria_harness::artifact::fingerprint(&parakeet_path).unwrap(),
+                    "corpus_sha256": aria_testkit::artifact::fingerprint(&required("ARIA_OWN_VOICE_CORPUS")).unwrap(),
+                    "speaker_model_sha256": aria_testkit::artifact::fingerprint(&required("ARIA_TEST_SPEAKER_MODEL")).unwrap(),
+                    "segmentation_model_sha256": aria_testkit::artifact::fingerprint(&required("ARIA_TEST_SEGMENTATION_MODEL")).unwrap(),
+                    "transcription_model_sha256": aria_testkit::artifact::fingerprint(&parakeet_path).unwrap(),
                 },
                 "jobs": jobs,
                 "policy": POLICY,
@@ -598,7 +598,7 @@ fn the_own_voice_corpus_passes_acceptance() {
                 "presses": selected_presses,
                 "pooled": pooled,
                 "acceptance_failures": failures,
-                "provenance": aria_harness::artifact::Provenance::capture().unwrap(),
+                "provenance": aria_testkit::artifact::Provenance::capture().unwrap(),
                 "rows": rows,
             }),
         )
@@ -719,7 +719,7 @@ type Interval = Option<(f64, f64)>;
 /// Where a pooled share plausibly lies, at 95%, resampling owners: turns of
 /// one owner share a voice, so they are not independent.
 fn owner_interval<T: Copy>(owners: &[T], share: impl Fn(&T) -> (f64, f64)) -> Interval {
-    aria_harness::stats::bootstrap(owners, |owners| {
+    aria_testkit::stats::bootstrap(owners, |owners| {
         let (part, whole) = owners
             .iter()
             .map(&share)

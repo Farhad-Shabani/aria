@@ -24,9 +24,9 @@ tracing               = { workspace = true }
 unicode-normalization = "0.1"
 
 [dev-dependencies]
-aria-kit           = { workspace = true, features = [ "test-support" ] }
-aria-platform      = { workspace = true, features = [ "sqlite", "test-support" ] }
-aria-settings      = { workspace = true, features = [ "test-support" ] }
+aria-kit           = { workspace = true, features = [ "test-util" ] }
+aria-platform      = { workspace = true, features = [ "sqlite", "test-util" ] }
+aria-settings      = { workspace = true, features = [ "test-util" ] }
 rusqlite           = { workspace = true }
 serde_json         = { workspace = true }
 tracing-subscriber = { workspace = true }

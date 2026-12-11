@@ -1,6 +1,6 @@
 //! Percentile-bootstrap confidence interval over per-utterance error counts.
 
-use aria_harness::stats::bootstrap;
+use aria_testkit::stats::bootstrap;
 
 /// Where the corpus-level word error rate plausibly lies, at 95%, from one
 /// `(reference_words, errors)` pair per utterance.

@@ -3,8 +3,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use aria_harness::artifact::{ArtifactError, Provenance, fingerprint, fingerprint_value};
-use aria_harness::stats::{Decision, bootstrap, summarize};
+use aria_testkit::artifact::{ArtifactError, Provenance, fingerprint, fingerprint_value};
+use aria_testkit::stats::{Decision, bootstrap, summarize};
 use serde::{Deserialize, Serialize};
 
 use super::conditions::{Conditions, Replay};
@@ -484,7 +484,7 @@ pub enum AnalysisError {
 mod tests {
     use super::*;
     use crate::stt::conditions::Decoding;
-    use aria_harness::artifact::write_json;
+    use aria_testkit::artifact::write_json;
     use serde_json::json;
 
     fn artifact(directory: &Path, name: &str, passes: u32, errors: &[usize]) -> PathBuf {

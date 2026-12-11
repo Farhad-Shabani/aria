@@ -110,7 +110,7 @@ impl Group {
         let before = mean(0);
         let after = mean(1);
         let delta = before.zip(after).map(|(before, after)| after - before);
-        let interval = delta.and_then(|delta| aria_harness::stats::paired_mean_ci95(delta, n));
+        let interval = delta.and_then(|delta| aria_testkit::stats::paired_mean_ci95(delta, n));
         json!({
             "independent_cases": n,
             "trials": self.improved + self.harmed + self.both_correct + self.neither,

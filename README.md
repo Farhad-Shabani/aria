@@ -147,6 +147,6 @@ request.
 
 - The daemon, CLI, macOS app, and `aria-bench`:
   [GPL-3.0-only](https://github.com/Farhad-Shabani/aria/blob/main/LICENSE-GPL).
-- The library crates, `aria-harness`, `aria-bench-speaker`, and the protocol in
+- The library crates, `aria-testkit`, `aria-bench-speaker`, and the protocol in
   `proto/`: [Apache-2.0](https://github.com/Farhad-Shabani/aria/blob/main/LICENSE-APACHE).
 - Copied third-party material: [THIRD-PARTY-NOTICES.md](https://github.com/Farhad-Shabani/aria/blob/main/THIRD-PARTY-NOTICES.md).

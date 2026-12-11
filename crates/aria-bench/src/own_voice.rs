@@ -16,10 +16,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aria_bench_speaker::similarity;
-use aria_harness::artifact::{ArtifactError, Provenance, fingerprint, write_json};
-use aria_harness::own_voice::{
-    ArtifactKind, OverlapControls, OverlapProbe, Placed, SPEAKERS_DIR, Truth,
-};
 use aria_kit::audio::{
     CANONICAL_SAMPLE_RATE, Clip, WavError, canonical_samples, read_wav, write_wav,
 };
@@ -28,6 +24,10 @@ use aria_kit::speaker::{
     SpeakerError, SpeakerName,
 };
 use aria_speaker::wespeaker::{Config as SpeakerConfig, WeSpeaker};
+use aria_testkit::artifact::{ArtifactError, Provenance, fingerprint, write_json};
+use aria_testkit::own_voice::{
+    ArtifactKind, OverlapControls, OverlapProbe, Placed, SPEAKERS_DIR, Truth,
+};
 use serde::Serialize;
 
 use crate::diarize::{BenchError, embedder};
