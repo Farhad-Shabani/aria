@@ -30,7 +30,8 @@ for path in Cargo.lock crates/aria-platform/src/delivery/mod.rs crates/aria-benc
     crates/aria-bench/src/speech/score.rs crates/aria-bench-driver/src/job.rs \
     crates/aria-stt/src/parakeet/mod.rs crates/aria-indexer/src/dictionary.rs \
     crates/aria-kit/src/transcription/layer/vocabulary/english.fst \
-    crates/aria-voice/src/dictation/pipeline.rs; do
+    crates/aria-bench/src/new_module.rs crates/aria-kit/src/new_module/mod.rs \
+    crates/aria-voice/src/history.rs crates/aria-voice/src/dictation/pipeline.rs; do
     add_input "$path"
     current=$(fingerprint)
     if [ "$current" = "$previous" ]; then
