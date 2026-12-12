@@ -535,19 +535,44 @@ fn dry_run(matrix: &Matrix, cache: &CachePreview) -> Result<Exit, Failure> {
 }
 
 fn progress(event: &Event<'_>) -> String {
-    match event {
-        Event::Started { cell } => format!("{}: started", cell.name()),
-        Event::Entry { cell, id } => format!("{}: {id}", cell.name()),
-        Event::Finished { cell, outcome } => match outcome {
-            JobOutcome::Scored { failures, hit, .. } => format!(
-                "{}: scored, {failures} failed{}",
-                cell.name(),
-                if *hit { ", from the cache" } else { "" }
-            ),
-            JobOutcome::Unsupported(reason) => format!("{}: unsupported: {reason}", cell.name()),
-            JobOutcome::Failed(reason) => format!("{}: failed: {reason}", cell.name()),
-        },
+    let (cell, status) = match event {
+        Event::Started { cell } => (cell, "started".to_owned()),
+        Event::Entry { cell, id } => (cell, (*id).to_owned()),
+        Event::Finished { cell, outcome } => {
+            let status = match outcome {
+                JobOutcome::Scored { failures, hit, .. } => {
+                    scored_status(cell.corpus().entries().len(), *failures, *hit)
+                }
+                JobOutcome::Unsupported(reason) => format!("unsupported: {reason}"),
+                JobOutcome::Failed(reason) => format!("failed: {reason}"),
+            };
+            (cell, status)
+        }
+    };
+    let mut backend = cell.engine().backend.clone();
+    if let Some(first) = backend.get_mut(..1) {
+        first.make_ascii_uppercase();
     }
+    let mut label = vec![backend.as_str(), cell.depth().name()];
+    if let Some(delivery) = cell.depth().delivery() {
+        label.push(delivery.name());
+    }
+    label.push(cell.corpus().name());
+    if cell.driver().label() != "HEAD" {
+        label.push(cell.driver().label());
+    }
+    format!("{} — {status}", label.join(" · "))
+}
+
+fn scored_status(total: usize, failures: usize, hit: bool) -> String {
+    let mut status = format!("{}/{total} scored", total - failures);
+    if failures != 0 {
+        status.push_str(&format!(", {failures} failed"));
+    }
+    if hit {
+        status.push_str(" (cached)");
+    }
+    status
 }
 
 fn score_run(cli: &ScoreCli) -> Result<Ended, Failure> {
@@ -908,6 +933,15 @@ mod tests {
             python: None,
         };
         ("HEAD".to_owned(), engine)
+    }
+
+    #[test]
+    fn progress_counts_successful_recordings_even_on_cache_hits() {
+        assert_eq!(scored_status(14, 0, false), "14/14 scored");
+        assert_eq!(
+            scored_status(14, 1, true),
+            "13/14 scored, 1 failed (cached)"
+        );
     }
 
     #[test]
