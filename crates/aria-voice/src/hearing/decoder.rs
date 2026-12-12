@@ -284,7 +284,9 @@ mod tests {
     use aria_kit::audio::Recording;
     use aria_kit::speaker::{TurnFeed, VoiceprintTracker};
     use aria_kit::transcription::{Cadence, Hypothesis, Recognizer, Streaming, TimedWord};
-    use aria_kit::voice_activity::{SpeechDetector, VoiceActivityDetector, VoiceActivityError};
+    use aria_kit::voice_activity::{
+        LEAD_IN_FRAMES, SpeechDetector, VoiceActivityDetector, VoiceActivityError,
+    };
 
     use super::*;
     use crate::dictation::testing::{Hypotheses, Loud};
@@ -306,7 +308,7 @@ mod tests {
         }
     }
 
-    const LEAD_IN: u64 = 4 * Voiced::FRAME_SAMPLES as u64;
+    const LEAD_IN: u64 = (LEAD_IN_FRAMES * Voiced::FRAME_SAMPLES) as u64;
 
     const SAID: [(f32, &str); 3] = [(0.9, "one"), (0.1, "ghost"), (0.95, "two")];
 

@@ -342,19 +342,30 @@ struct Sim {
     truth: Vec<usize>,
 }
 
-const OPENINGS: [WindowOpening; 2] = [WindowOpening::Anywhere, WindowOpening::OnLeadIn];
+const STREAMS: [(WindowOpening, Horizon); 3] = [
+    (WindowOpening::Anywhere, Horizon::Unbounded),
+    (WindowOpening::OnLeadIn, BOUNDED),
+    (WindowOpening::OnLeadIn, Horizon::Unbounded),
+];
 
 /// One seeded run to completion. Windows respect the cap, and
 /// retention holds after every step. Untimed runs get no repeated
 /// phrases: without timings, two copies of a phrase look the same.
-fn simulate(seed: u64, noise: &Noise, arrival: Arrival, opening: WindowOpening) -> Sim {
+fn simulate(
+    seed: u64,
+    noise: &Noise,
+    arrival: Arrival,
+    (opening, horizon): (WindowOpening, Horizon),
+) -> Sim {
     let mut rng = Rng::new(seed);
     let speech = Speech::random(&mut rng, noise.timed);
     let truth = speech.names.clone();
     let max_buffer_ms = [1_500, 3_000, 20_000][rng.below(3) as usize];
     let lookback = opening.longest_lookback();
-    let max_window =
-        max_buffer_ms * CANONICAL_SAMPLE_RATE as usize / 1000 + 2 * STRIDE + lookback as usize;
+    let max_window = max_buffer_ms * CANONICAL_SAMPLE_RATE as usize / 1000
+        + 2 * STRIDE
+        + lookback as usize
+        + opening.closing_pad();
     let (mut recording, pace) = match arrival {
         Arrival::Live => {
             let (recording, pace) = paced(speech.batches);
@@ -365,11 +376,6 @@ fn simulate(seed: u64, noise: &Noise, arrival: Arrival, opening: WindowOpening) 
     let mut injected = Vec::new();
     let mut last_retained = 0;
 
-    // A buffer opens on a lead-in only within a horizon.
-    let horizon = match opening {
-        WindowOpening::Anywhere => Horizon::Unbounded,
-        WindowOpening::OnLeadIn => BOUNDED,
-    };
     let run = run_within(
         horizon,
         AgreementState::new(cadence(max_buffer_ms), opening),
@@ -421,20 +427,20 @@ fn retention_holds(seed: u64, state: &AgreementState, last_retained: &mut u64) {
 
 #[test]
 fn a_noiseless_simulated_decoder_delivers_the_truth_exactly() {
-    for opening in OPENINGS {
+    for stream in STREAMS {
         for arrival in [Arrival::Live, Arrival::Finished] {
             for seed in 0..25 {
-                let sim = simulate(seed, &NOISELESS, arrival, opening);
+                let sim = simulate(seed, &NOISELESS, arrival, stream);
                 let truth: Vec<String> = sim.truth.iter().copied().map(word_name).collect();
                 assert_eq!(
                     sim.run.transcript(),
                     truth.join(" "),
-                    "seed {seed}, {arrival:?}, {opening:?}: the transcript strayed from the truth"
+                    "seed {seed}, {arrival:?}, {stream:?}: the transcript strayed from the truth"
                 );
                 assert_eq!(
                     sim.run.segments.join(" "),
                     sim.run.transcript(),
-                    "seed {seed}, {arrival:?}, {opening:?}: delivery and the final transcript disagree"
+                    "seed {seed}, {arrival:?}, {stream:?}: delivery and the final transcript disagree"
                 );
             }
         }
@@ -445,21 +451,18 @@ fn a_noiseless_simulated_decoder_delivers_the_truth_exactly() {
 // empty decode loses that window.
 #[test]
 fn noisy_decodes_keep_every_agreement_invariant_across_seeds() {
-    for opening in OPENINGS {
+    for stream in STREAMS {
         for seed in 0..200 {
-            invariants_hold(seed, &simulate(seed, &NOISY, Arrival::Live, opening));
+            invariants_hold(seed, &simulate(seed, &NOISY, Arrival::Live, stream));
         }
     }
 }
 
 #[test]
 fn an_untimed_decoder_keeps_the_invariants_too() {
-    for opening in OPENINGS {
+    for stream in STREAMS {
         for seed in 0..100 {
-            invariants_hold(
-                seed,
-                &simulate(seed, &NOISY_UNTIMED, Arrival::Live, opening),
-            );
+            invariants_hold(seed, &simulate(seed, &NOISY_UNTIMED, Arrival::Live, stream));
         }
     }
 }

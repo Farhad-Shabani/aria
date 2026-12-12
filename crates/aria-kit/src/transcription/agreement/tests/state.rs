@@ -398,26 +398,28 @@ fn segments_carry_absolute_sample_spans_from_word_timings() {
 
 #[test]
 fn a_decode_with_impossible_timings_is_heard_untimed() {
-    let mut recording = RecordingReader::from_samples(&[0.5; 16_000]);
-    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
+    for opening in [WindowOpening::Anywhere, WindowOpening::OnLeadIn] {
+        let mut recording = RecordingReader::from_samples(&[0.5; 16_000]);
+        let mut state = AgreementState::new(cadence(5_000), opening);
 
-    let step = state
-        .next_finalized_with(&mut recording, &CancelToken::never(), |_| {
-            Ok(Hypothesis::with_words(
-                "hello",
-                vec![TimedWord {
-                    start: f32::NAN,
-                    end: 0.5,
-                }],
-            ))
-        })
-        .expect("an impossible timing does not fail the decode")
-        .expect("the tail is delivered");
-    let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
-        panic!("the tail is delivered");
-    };
-    assert_eq!(segment.as_str(), "hello");
-    assert!(segment.word_spans().is_none());
+        let step = state
+            .next_finalized_with(&mut recording, &CancelToken::never(), |_| {
+                Ok(Hypothesis::with_words(
+                    "hello",
+                    vec![TimedWord {
+                        start: f32::NAN,
+                        end: 0.5,
+                    }],
+                ))
+            })
+            .expect("an impossible timing does not fail the decode")
+            .expect("the tail is delivered");
+        let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
+            panic!("the tail is delivered");
+        };
+        assert_eq!(segment.as_str(), "hello", "{opening:?}");
+        assert!(segment.word_spans().is_none(), "{opening:?}");
+    }
 }
 
 #[test]
@@ -510,5 +512,37 @@ fn delivered_segments_concatenate_into_the_final_transcript_across_both_trims() 
         delivered,
         "one two three four five six seven eight nine ten eleven twelve thirteen \
          fourteen fifteen sixteen seventeen eighteen nineteen"
+    );
+}
+
+#[test]
+fn a_decode_after_silence_times_its_words_in_the_audio_and_drops_those_in_the_silence() {
+    let silence = CLOSING_PAD_SAMPLES as usize;
+    let mut decode = |window: &[f32]| {
+        assert_eq!(window.len(), silence + 8_000);
+        Ok(Hypothesis::with_words(
+            "hm one",
+            vec![
+                TimedWord {
+                    start: 0.25,
+                    end: 0.5,
+                },
+                TimedWord {
+                    start: 1.25,
+                    end: 1.5,
+                },
+            ],
+        ))
+    };
+
+    let hypothesis = decode_after_silence(&[0.5; 8_000], silence, &mut decode).unwrap();
+
+    assert_eq!(hypothesis.as_str(), "one");
+    assert_eq!(
+        hypothesis.words(),
+        [TimedWord {
+            start: 0.25,
+            end: 0.5
+        }]
     );
 }

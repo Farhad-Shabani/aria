@@ -12,6 +12,9 @@ pub(super) const LOOKBACK_MAX_SAMPLES: u64 = canonical_samples(Duration::from_se
 /// How much quiet a lead-in after a cut holds. Measured against 300 and
 /// 400 ms, it leaves the fewest empty decodes.
 pub(super) const LEAD_IN_SAMPLES: u64 = canonical_samples(Duration::from_millis(200));
+/// The closing pad: silence before the closing decode of a model that opens
+/// on a lead-in. Measured on Parakeet against no pad.
+pub(super) const CLOSING_PAD_SAMPLES: u64 = canonical_samples(Duration::from_secs(1));
 
 /// Where a model needs the windows agreement hands it to open.
 ///
@@ -29,6 +32,8 @@ pub enum WindowOpening {
     /// Agreement then opens a lookback on the lead-in after an earlier
     /// pause, where one is in reach. A buffer cut in a pause opens on the
     /// lead-in to its own speech only where a [`Horizon`] bounds the pull.
+    /// A stream's closing decode, which releases its unconfirmed words,
+    /// opens on the closing pad.
     OnLeadIn,
 }
 
@@ -71,6 +76,17 @@ impl WindowOpening {
             && horizon != Horizon::Unbounded;
         let speech = loudness.speech_start().filter(|_| leads_in);
         speech.map_or(0, lead_in_before)
+    }
+
+    /// The closing pad for this opening. No later decode checks the closing
+    /// decode's words. A model that opens on a lead-in, given little quiet
+    /// before its speech, adds a word past the last one spoken. The pad is
+    /// silence, not earlier audio, which may hold sound the model would name.
+    pub(super) fn closing_pad(self) -> usize {
+        match self {
+            Self::OnLeadIn => CLOSING_PAD_SAMPLES as usize,
+            Self::Anywhere => 0,
+        }
     }
 }
 

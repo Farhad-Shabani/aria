@@ -10,8 +10,8 @@ use crate::primitives::error_chain;
 use super::layer::SpokenParts;
 use super::sentences::ends_sentence;
 use super::{
-    ChunkStep, Horizon, Hypothesis, Pull, Pulled, SILENCE_FLOOR, Transcript, TranscriptSegment,
-    TranscriptUpdate, TranscriptionError, check_cancelled,
+    ChunkStep, Horizon, Hypothesis, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
+    TranscriptSegment, TranscriptUpdate, TranscriptionError, check_cancelled,
 };
 
 mod loudness;
@@ -180,6 +180,49 @@ impl Buffer {
     }
 }
 
+/// Decodes `audio` with `silence` samples of silence before it. Word timings
+/// count from the start of `audio`. A word timed wholly in the silence is
+/// dropped, since nobody spoke there.
+fn decode_after_silence(
+    audio: &[f32],
+    silence: usize,
+    decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
+) -> Result<Hypothesis, TranscriptionError> {
+    if silence == 0 {
+        return decode(audio);
+    }
+    let mut window = vec![0.0; silence];
+    window.extend_from_slice(audio);
+    let hypothesis = decode(&window)?;
+    let texts: Vec<&str> = hypothesis.as_str().split_whitespace().collect();
+    // Unpaired or impossible timings make the decode untimed. It keeps all
+    // its text.
+    let whole = 0..window.len() as u64;
+    let timed = texts.len() == hypothesis.words().len()
+        && hypothesis
+            .words()
+            .iter()
+            .all(|word| word.span_in(whole.clone()).is_ok());
+    if !timed {
+        return Ok(hypothesis);
+    }
+    let shift = canonical_duration(silence as u64).as_secs_f32();
+    let back = |at: f32| (at - shift).max(0.0);
+    let (texts, words): (Vec<&str>, Vec<TimedWord>) = texts
+        .into_iter()
+        .zip(hypothesis.words())
+        .filter(|(_, word)| word.end > shift)
+        .map(|(text, word)| {
+            let timing = TimedWord {
+                start: back(word.start),
+                end: back(word.end),
+            };
+            (text, timing)
+        })
+        .unzip();
+    Ok(Hypothesis::with_words(texts.join(" "), words))
+}
+
 /// The pause a buffer was cut in.
 #[derive(Clone, Copy)]
 enum BufferPause {
@@ -345,8 +388,27 @@ impl AgreementState {
         loop {
             let step = match self.await_stride(recording, cancel, pull.horizon)? {
                 Stride::Through(available) => {
-                    self.step(recording, available, pull.horizon, cancel, &mut decode)?
+                    let closing = recording.reached_end() && available == recording.held_to();
+                    self.step(
+                        recording,
+                        available,
+                        closing,
+                        pull.horizon,
+                        cancel,
+                        &mut decode,
+                    )?
                 }
+                // The last decode ran before capture ended, without the pad.
+                // Decode once more, with it.
+                Stride::Tail if self.opening.closing_pad() > 0 && self.has_waiting_words() => self
+                    .step(
+                        recording,
+                        self.decoded_end,
+                        true,
+                        pull.horizon,
+                        cancel,
+                        &mut decode,
+                    )?,
                 Stride::Tail => self.finish_after(None)?,
                 Stride::Bounded => return Ok(Some(Pulled::AtHorizon)),
                 Stride::Ended(at) => self.end(at),
@@ -417,12 +479,13 @@ impl AgreementState {
         Ok(Stride::Through(available))
     }
 
-    /// One decode of the buffer up to `available`. `None` when it delivered
-    /// nothing and capture goes on, so the caller waits for the next stride.
+    /// One decode of the buffer up to `available`. A `closing` decode
+    /// releases every word still waiting. `None` when it delivered nothing.
     fn step(
         &mut self,
         recording: &RecordingReader,
         available: u64,
+        closing: bool,
         horizon: Horizon,
         cancel: &CancelToken,
         decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
@@ -447,7 +510,15 @@ impl AgreementState {
         // the buffer on.
         let decoded = available - decode_from;
 
-        let (hypothesis, decode_ms) = timed(|| decode(recording.span(decode_from..available)));
+        // Only the closing decode gets the pad. Padding every stride would
+        // add a second of audio to each decode.
+        let silence = if closing {
+            self.opening.closing_pad()
+        } else {
+            0
+        };
+        let (hypothesis, decode_ms) =
+            timed(|| decode_after_silence(recording.span(decode_from..available), silence, decode));
         let hypothesis = hypothesis?;
         check_cancelled(cancel)?;
         if hypothesis.words().is_empty() && !hypothesis.as_str().trim().is_empty() {
@@ -461,7 +532,7 @@ impl AgreementState {
         // Relative to this decode's window, so it is read before the trim
         // moves the window on.
         let skipped_in_window = skipped.map(|at| at - self.buffer.start());
-        let step = if recording.reached_end() && available == recording.held_to() {
+        let step = if closing {
             self.finish_after(confirmed)?
         } else {
             let tail = self.trim_when_due(recording, &loudness, pause, available, standing);
@@ -824,6 +895,10 @@ impl AgreementState {
             update: Some(TranscriptUpdate::Finalized(segment)),
             transcript: None,
         })
+    }
+
+    fn has_waiting_words(&self) -> bool {
+        !self.buffer.agreement.tail_range(None).is_empty()
     }
 
     /// Delivers whatever was never confirmed by a second decode, plus the
