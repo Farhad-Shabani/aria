@@ -78,6 +78,13 @@ impl PressVocabulary {
         press
     }
 
+    pub fn for_project(runtime: Arc<Runtime>, project: Project) -> Self {
+        runtime.queue_due(&project);
+        let mut press = Self::asking(runtime, None);
+        press.answer.project = OnceCell::from(Some(project));
+        press
+    }
+
     /// Personal words only, with no project.
     pub fn off(runtime: Arc<Runtime>) -> Self {
         Self::asking(runtime, None)
@@ -175,6 +182,7 @@ mod tests {
     use crate::registry::tests::{
         edit_dictionary, local_runtime, project, refresh_once, was_woken,
     };
+    use aria_kit::cancel::Deadline;
 
     const PLENTY: Duration = Duration::from_secs(5);
 
@@ -331,6 +339,27 @@ mod tests {
         settled(&press);
 
         assert!(was_woken(&worker));
+    }
+
+    #[test]
+    fn a_press_for_a_resolved_project_queues_its_scan_and_follows_its_readiness() {
+        let base = tempfile::tempdir().unwrap();
+        let aria = project(base.path(), "aria");
+        let (runtime, mut worker) = local_runtime(base.path());
+        let resolved = runtime
+            .resolve_root(&aria, Deadline::never(), &CancelToken::never())
+            .unwrap()
+            .unwrap();
+
+        let mut press = PressVocabulary::for_project(Arc::clone(&runtime), resolved);
+
+        assert!(was_woken(&worker));
+        assert_eq!(press.project(), Some(canonical(&aria)));
+        assert_eq!(press.readiness(), Some(Readiness::Loading));
+        assert!(Arc::ptr_eq(&press.names(), &runtime.names(None)));
+        refresh_once(&runtime, &mut worker, &aria).unwrap();
+        assert_eq!(press.readiness(), Some(Readiness::Ready));
+        assert!(!Arc::ptr_eq(&press.names(), &runtime.names(None)));
     }
 
     #[test]

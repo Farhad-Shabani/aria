@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::stt::{Alignment, word_errors, words};
+use crate::word_errors::{Alignment, word_errors, words};
 use aria_kit::audio::{Clip, ClipError, RecordingReader, ResampleError, pcm16_from_f32};
 use aria_kit::cancel::CancelToken;
 use aria_kit::primitives::error_chain;

@@ -15,8 +15,9 @@ use aria_voice::stt::{
     Language, Recognizer, Stream, Streaming, StreamingEngine, Transcription, TranscriptionError,
 };
 
+use super::audio;
 use crate::diarize::BenchError;
-use crate::replay::{Step, Stepped};
+use aria_bench_driver::stepped::{Step, Stepped};
 
 /// Streaming transcription whose finished decodes release the replay's
 /// strides.
@@ -93,10 +94,9 @@ pub(crate) fn hear<T: Recognizer>(
     longest: Duration,
     diarizer: Option<&mut Diarizer<WeSpeaker>>,
 ) -> Result<(Vec<Segment>, Dropped), BenchError> {
-    let (mut recording, _armed) = stepped
-        .step
-        .replay(wav, longest, stepped.stride)
-        .map_err(|source| BenchError::Replay { scenario, source })?;
+    let samples =
+        audio::samples(wav, longest).map_err(|source| BenchError::Replay { scenario, source })?;
+    let (mut recording, _armed) = stepped.step.replay(samples, stepped.stride);
     let transcription = &stepped.transcription;
     let transcribing = |source| BenchError::Transcription { scenario, source };
     let from = recording.held_from();

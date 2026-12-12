@@ -30,12 +30,8 @@ recordings you kept separate from development.
 
 ## Replay your recordings
 
-Use the same Cargo command with one of these argument lists after `--`.
-
-| Arguments | Input |
-|---|---|
-| `evaluate SUITE OUTPUT` | A JSON suite in the format of `crates/aria-bench/src/stt/vocabulary-cases.json`. |
-| `replay TRACES ANNOTATIONS BACKEND OUTPUT` | A completed speech-to-text JSONL file and a suite covering every utterance for the chosen backend. Keep `TRACES.manifest.json` beside `TRACES`. Each spoken reference must match the trace. |
+Use `evaluate SUITE OUTPUT` after `--`. Follow the JSON format in
+`crates/aria-bench/src/vocabulary-cases.json` for `SUITE`.
 
 Keep each dataset's published split. Give overlapping clips and repetitions
 from the same source the same `group`. If you take vocabulary from reference
@@ -46,7 +42,7 @@ transcripts, disclose that the matcher had access to the answers.
   recognition.
 - For streaming, you can supply one `sentence_ended_before` value per segment.
   Use `true` for a sentence break, `false` for a continuation and `null` for
-  unknown. Trace replay reads these values from the recording's results.
+  unknown.
 - Mark each target in both references. `written_words` counts exact tokens
   separated by whitespace. `spoken_words` counts normalized spoken words.
   Start at zero, exclude the end index and keep ranges in order without overlap.
@@ -73,8 +69,8 @@ joins the original segments, or saved legacy segments, with spaces.
 | `changed_case_exact_precision` | Share of changed cases with entirely correct output. |
 | `spoken_reference_wer` | Word error rate against the spoken reference. Correct written forms such as `aria-stt` can count as errors here. |
 
-The report includes counts, denominators, failures and a grouped interval for
-the change in spoken word error rate when the data permit one. The scorer
+The report gives counts, denominators and, where possible, a grouped
+interval for the change in spoken word error rate. The scorer
 assigns insertions to the following reference word, or the last word at the end.
 
 ## Measure delivery latency

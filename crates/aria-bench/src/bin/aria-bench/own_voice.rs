@@ -5,12 +5,13 @@
 use std::num::NonZeroUsize;
 
 use anyhow::Context;
+use aria_bench::interrupt::Interrupt;
+use aria_bench::librispeech::Subset;
 use aria_bench::own_voice::scores::{self, measure};
 use aria_bench::own_voice::{Request, write_corpus};
-use aria_bench::stt::librispeech::Subset;
 use clap::Parser;
 
-use crate::flag_path::expand;
+use crate::flag_path::{LIBRISPEECH, expand};
 
 const EXAMPLES: &str = "\
 Examples:
@@ -24,7 +25,7 @@ Examples:
 )]
 pub(crate) struct Cli {
     /// LibriSpeech cache; test-clean is downloaded here when missing
-    #[arg(long, default_value = "build/corpus/librispeech")]
+    #[arg(long, default_value = LIBRISPEECH)]
     librispeech: String,
     /// wespeaker speaker-embedding ONNX model
     #[arg(long, default_value = "~/.aria/models/wespeaker/en/model.onnx")]
@@ -45,7 +46,8 @@ pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
         speaker_model: expand(&cli.speaker_model)?,
         owners: cli.owners.get(),
     };
-    let owners = write_corpus(&request, &out)?;
+    let interrupt = Interrupt::arm().context("failed to catch Ctrl-C")?;
+    let owners = write_corpus(&request, &out, &interrupt.token())?;
     let owners: Vec<String> = owners.iter().map(u32::to_string).collect();
     println!("wrote owners {} to {}", owners.join(", "), out.display());
     Ok(())
@@ -61,7 +63,7 @@ pub(crate) struct ScoresCli {
     #[arg(long = "subset", value_enum, default_values_t = [Subset::DevClean, Subset::DevOther])]
     subsets: Vec<Subset>,
     /// LibriSpeech cache; each subset is downloaded here when missing
-    #[arg(long, default_value = "build/corpus/librispeech")]
+    #[arg(long, default_value = LIBRISPEECH)]
     librispeech: String,
     /// wespeaker speaker-embedding ONNX model
     #[arg(long, default_value = "~/.aria/models/wespeaker/en/model.onnx")]
@@ -74,11 +76,13 @@ pub(crate) struct ScoresCli {
 pub(crate) fn run_scores(cli: &ScoresCli) -> anyhow::Result<()> {
     let librispeech = expand(&cli.librispeech)?;
     std::fs::create_dir_all(&librispeech).context("creating the LibriSpeech cache")?;
-    measure(&scores::Request {
+    let request = scores::Request {
         librispeech,
         subsets: cli.subsets.clone(),
         speaker_model: expand(&cli.speaker_model)?,
         out: expand(&cli.out)?,
-    })?;
+    };
+    let interrupt = Interrupt::arm().context("failed to catch Ctrl-C")?;
+    measure(&request, &interrupt.token())?;
     Ok(())
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::{
     CANONICAL_SAMPLE_RATE, CHANNELS, CaptureError, Clip, ClipError, MAX_RECORDING_DURATION,
-    RecordingReader, canonical_samples, pcm16_from_f32,
+    RecordingReader, canonical_duration, canonical_samples, pcm16_from_f32,
 };
 
 const BITS_PER_SAMPLE: u16 = 16;
@@ -61,6 +61,14 @@ impl RecordingReader {
         writer.finish();
         Ok(recording)
     }
+}
+
+/// Reads only the header. The sample data may still be incomplete.
+pub fn canonical_wav_duration(path: impl AsRef<Path>) -> Result<Duration> {
+    let path = path.as_ref();
+    let reader = open_canonical_wav(path)?;
+    check_declared_length(&reader, path, MAX_RECORDING_DURATION)?;
+    Ok(canonical_duration(u64::from(reader.len())))
 }
 
 /// Reads a PCM WAV, 8- to 32-bit integer or 32-bit float, at any rate a
@@ -386,6 +394,10 @@ mod tests {
             outcome,
             Err(CaptureError::Wav(WavError::Empty { .. }))
         ));
+        assert!(matches!(
+            canonical_wav_duration(&fixture),
+            Err(WavError::Empty { .. })
+        ));
     }
 
     /// The header alone declares the length, so a file over the limit is
@@ -419,6 +431,10 @@ mod tests {
         assert!(matches!(
             outcome,
             Err(CaptureError::Wav(WavError::TooLong { .. }))
+        ));
+        assert!(matches!(
+            canonical_wav_duration(&path),
+            Err(WavError::TooLong { .. })
         ));
     }
 

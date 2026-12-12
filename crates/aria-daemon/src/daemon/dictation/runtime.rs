@@ -1443,9 +1443,6 @@ mod history_tests {
                 SpeakerConfig::load(&aria_settings::SettingsFile::default().speaker, &home_dir);
             let (vocabulary, _worker) = VocabularyRuntime::new(
                 false,
-                crate::daemon::vocabulary::storage_key(&Arc::new(
-                    crate::daemon::storage::StorageKey::for_tests(),
-                )),
                 crate::daemon::vocabulary::personal_sources_in(&home.join("vocabulary")),
                 Arc::clone(&fixture.runtime.settings),
                 home.to_path_buf(),

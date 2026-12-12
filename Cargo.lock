@@ -174,7 +174,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2",
  "signal-hook",
  "tempfile",
  "thiserror 2.0.21",
@@ -215,9 +214,10 @@ version = "0.13.0"
 dependencies = [
  "anyhow",
  "aria-assistant",
+ "aria-bench-driver",
  "aria-bench-speaker",
+ "aria-indexer",
  "aria-kit",
- "aria-platform",
  "aria-settings",
  "aria-speaker",
  "aria-stt",
@@ -227,11 +227,13 @@ dependencies = [
  "clap",
  "hound",
  "ort",
+ "proc-macro2",
+ "quote",
  "regex",
- "rustix",
  "serde",
  "serde_json",
  "signal-hook",
+ "syn 2.0.119",
  "tempfile",
  "thiserror 2.0.21",
  "toml_edit",
@@ -239,6 +241,24 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "unicode-properties",
+]
+
+[[package]]
+name = "aria-bench-driver"
+version = "0.13.0"
+dependencies = [
+ "anyhow",
+ "aria-indexer",
+ "aria-kit",
+ "aria-platform",
+ "aria-settings",
+ "aria-stt",
+ "aria-voice",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -26,7 +26,7 @@ fn chosen_system_transcription_engine(
     home: &Path,
 ) -> Option<SttConfig> {
     match settings.choices().system_transcription {
-        Some(engine) => Some(local(
+        Some(engine) => Some(SttConfig::local(
             engine,
             settings.system_transcription.model.as_deref(),
             system_transcription_device(settings.system_transcription.device),
@@ -47,7 +47,7 @@ impl SystemTranscriptionConfig {
     /// changing dictation's model never turns system transcription off.
     pub fn load(settings: &CheckedSettings, home: &Path) -> Result<Self, ConfigError> {
         let transcription = chosen_system_transcription_engine(settings, home)
-            .unwrap_or_else(|| local(LocalStt::Parakeet, None, SttDevice::Cpu, home));
+            .unwrap_or_else(|| SttConfig::local(LocalStt::Parakeet, None, SttDevice::Cpu, home));
         Ok(Self {
             engine: SystemTranscriptionEngine::new(transcription)?,
         })
@@ -269,12 +269,37 @@ impl SttConfig {
                     .unwrap_or_else(|| DEFAULT_PARAKEET_MLX_MODEL.to_owned()),
                 interpreter: interpreter.clone(),
             },
-            SttChoice::Local(engine) => local(
+            SttChoice::Local(engine) => Self::local(
                 *engine,
                 stt.model.as_deref().map(Path::new),
                 stt_device(stt.device, auto),
                 home,
             ),
+        }
+    }
+
+    pub fn local(engine: LocalStt, model: Option<&Path>, device: SttDevice, home: &Path) -> Self {
+        match engine {
+            LocalStt::Whisper => Self::Whisper {
+                model: model_location(
+                    model,
+                    model_file(model_folder::WHISPER, &aria_stt::whisper::MODEL[0]),
+                    home,
+                ),
+            },
+            LocalStt::WhisperCandle => Self::WhisperCandle {
+                model_directory: model_location(model, model_folder::WHISPER_CANDLE, home),
+            },
+            LocalStt::Parakeet => Self::Parakeet {
+                model_directory: model_location(model, model_folder::PARAKEET, home),
+                device,
+            },
+            LocalStt::Moonshine => Self::Moonshine {
+                model_directory: model_location(model, model_folder::MOONSHINE, home),
+            },
+            LocalStt::Nemotron => Self::Nemotron {
+                model_directory: model_location(model, model_folder::NEMOTRON, home),
+            },
         }
     }
 }
@@ -283,7 +308,7 @@ impl SttConfig {
 pub(super) fn stt_defaults(backend: &str, home: &Path) -> Result<SttConfig, ConfigError> {
     match LocalStt::named(backend) {
         // A retry loads the engine for one use, which the CPU loads fastest.
-        Some(engine) => Ok(local(engine, None, SttDevice::Cpu, home)),
+        Some(engine) => Ok(SttConfig::local(engine, None, SttDevice::Cpu, home)),
         None if backend == backend::PARAKEET_MLX => Err(ConfigError::Invalid {
             key: Key::SttInterpreter,
             source: InvalidValue::Required {
@@ -297,31 +322,6 @@ pub(super) fn stt_defaults(backend: &str, home: &Path) -> Result<SttConfig, Conf
                 supported: backend::LOCAL.join(", "),
             },
         }),
-    }
-}
-
-fn local(engine: LocalStt, model: Option<&Path>, device: SttDevice, home: &Path) -> SttConfig {
-    match engine {
-        LocalStt::Whisper => SttConfig::Whisper {
-            model: model_location(
-                model,
-                model_file(model_folder::WHISPER, &aria_stt::whisper::MODEL[0]),
-                home,
-            ),
-        },
-        LocalStt::WhisperCandle => SttConfig::WhisperCandle {
-            model_directory: model_location(model, model_folder::WHISPER_CANDLE, home),
-        },
-        LocalStt::Parakeet => SttConfig::Parakeet {
-            model_directory: model_location(model, model_folder::PARAKEET, home),
-            device,
-        },
-        LocalStt::Moonshine => SttConfig::Moonshine {
-            model_directory: model_location(model, model_folder::MOONSHINE, home),
-        },
-        LocalStt::Nemotron => SttConfig::Nemotron {
-            model_directory: model_location(model, model_folder::NEMOTRON, home),
-        },
     }
 }
 

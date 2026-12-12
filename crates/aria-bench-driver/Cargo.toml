@@ -1,0 +1,30 @@
+[package]
+name                 = "aria-bench-driver"
+version.workspace    = true
+edition.workspace    = true
+description          = "The speech bench job and readout files, and the driver that runs a job"
+license              = "GPL-3.0-only"
+repository.workspace = true
+readme.workspace     = true
+publish              = false
+
+[lints]
+workspace = true
+
+[dependencies]
+aria-indexer  = { workspace = true }
+aria-kit      = { workspace = true, features = [ "silero" ] }
+aria-platform = { workspace = true }
+aria-settings = { workspace = true }
+aria-stt      = { workspace = true, features = [ "moonshine", "nemotron", "parakeet", "parakeet-mlx", "whisper", "whisper-candle" ] }
+aria-voice    = { workspace = true }
+
+anyhow     = { workspace = true }
+serde      = { workspace = true }
+serde_json = { workspace = true }
+sha2       = { workspace = true }
+tempfile   = { workspace = true }
+thiserror  = { workspace = true }
+
+[dev-dependencies]
+aria-kit = { workspace = true, features = [ "test-util" ] }

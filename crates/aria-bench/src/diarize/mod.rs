@@ -10,6 +10,7 @@
 //! those and hands them in. The scenario scripts speak in kokoro voice
 //! names, so another TTS must know them.
 
+mod audio;
 mod cache;
 mod cluster;
 mod journal;
@@ -490,7 +491,7 @@ pub enum BenchError {
     Replay {
         scenario: &'static str,
         #[source]
-        source: crate::replay::ReplayError,
+        source: audio::AudioError,
     },
 
     #[error("stepped replay needs an engine that streams by agreement")]

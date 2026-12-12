@@ -20,6 +20,7 @@ pub fn summarize(samples: &[u64]) -> Option<Summary> {
 }
 
 const RESAMPLES: usize = 1000;
+const MAX_DRAWS: usize = 100 * RESAMPLES;
 
 pub fn paired_mean_ci95(mean: f64, independent_groups: usize) -> Option<[f64; 2]> {
     if independent_groups == 0 || !(-1.0..=1.0).contains(&mean) {
@@ -35,19 +36,34 @@ pub fn paired_mean_ci95(mean: f64, independent_groups: usize) -> Option<[f64; 2]
 /// The interval is deterministic: the same rows always produce the same
 /// bounds, so two runs over one input stay comparable.
 pub fn bootstrap<T: Copy>(rows: &[T], statistic: impl Fn(&[T]) -> f64) -> Option<(f64, f64)> {
+    bootstrap_where_defined(rows, |rows| Some(statistic(rows)))
+}
+
+/// Redraws samples with an undefined statistic. Returns None if the original statistic
+/// is undefined or too few draws succeed.
+pub fn bootstrap_where_defined<T: Copy>(
+    rows: &[T],
+    statistic: impl Fn(&[T]) -> Option<f64>,
+) -> Option<(f64, f64)> {
     if rows.len() < 2 {
         return None;
     }
+    statistic(rows)?;
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut resample = vec![rows[0]; rows.len()];
     let mut estimates = Vec::with_capacity(RESAMPLES);
-    for _ in 0..RESAMPLES {
+    for _ in 0..MAX_DRAWS {
         for slot in &mut resample {
             *slot = rows[splitmix64(&mut state) as usize % rows.len()];
         }
-        estimates.push(statistic(&resample));
+        if let Some(estimate) = statistic(&resample) {
+            estimates.push(estimate);
+            if estimates.len() == RESAMPLES {
+                return Some(central_95(estimates));
+            }
+        }
     }
-    Some(central_95(estimates))
+    None
 }
 
 /// The middle 95% of `RESAMPLES` bootstrap estimates.

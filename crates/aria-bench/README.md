@@ -9,83 +9,108 @@ respond. Run them from the repository root. They build in release mode.
 just accuracy-check
 ```
 
-This runs Whisper tiny.en on 100 recordings. It fails if accuracy dropped
-against the committed reference. CI runs it on macOS.
+The check runs Parakeet on LibriSpeech at the `model` and `pipeline` depths.
+Without a baseline, it skips the comparison.
+
+Open `candidate/` under the printed folder for your results.
+If you supply a baseline, the check writes its scores to `base/`.
 
 ## The test audio
 
-`just corpus` builds 100 short recordings from LibriSpeech, a free set of
-read audiobooks, into `build/corpus`. It tests whether an engine hears the
-words, not how it handles dictation.
+Run `target/release/aria-bench stt corpus build KIND` to create
+`build/corpora/NAME` with a manifest and WAV files.
 
-[`corpus/librispeech-test-clean.tsv`](corpus/librispeech-test-clean.tsv)
-lists each recording, what was said, and a hash of its audio. The first
-build downloads 346 MB and needs ffmpeg. Audio that doesn't match its hash
-fails the build, so every machine tests the same audio.
+| Kind | Builds |
+|---|---|
+| `librispeech` | The pinned LibriSpeech test-clean recordings the accuracy check runs |
+| `noisy --from NAME --snr DB` | A copy of corpus `NAME` under room noise, as `noisy-DBdb` |
+| `short` | Every test-clean utterance of five words or fewer |
+| `long` | Test-clean utterances joined into 90 to 115 s recordings, at most one per speaker |
+| `pause` | As `long`, with 3 s of silence between utterances |
 
-## Room noise
+Use `--name NAME` to choose another folder. Only `librispeech` accepts an
+existing folder. It reuses audio that matches the
+[recording hashes](corpus/librispeech-test-clean.tsv) and rejects unrelated files.
 
-`just noise` fetches six rooms from DEMAND, real recordings under
-CC BY-SA 3.0, into `build/noise`. Each one is pinned by hash in
-[`corpus/demand-noise.tsv`](corpus/demand-noise.tsv). The first fetch
-downloads about 600 MB and needs unzip.
+Install ffmpeg to decode LibriSpeech. The first build downloads the archive
+to `build/corpus/librispeech`. For `noisy`, install unzip to extract the
+[DEMAND recordings](corpus/demand-noise.tsv) (CC BY-SA 3.0) into `build/noise`.
 
-`just corpus-noisy 10` mixes them into the long corpus at 10 dB
-signal-to-noise, so a streaming run can be measured under noise.
+## Use an existing corpus
+
+In `manifest.tsv`, put the absolute WAV path and spoken reference on each
+line, separated by a tab. For written scoring, append two tab-separated
+fields, the written reference and comma-separated tags. Leave the last
+field empty if you have no tags.
+
+The spoken score normalizes words. The written score counts word, case
+and punctuation errors separately. End each written reference with a period,
+question mark, exclamation point or ellipsis. Aria scores the last two as
+periods. Omit commas between words.
 
 ## Word error rate
 
-Word error rate is the share of words an engine gets wrong.
+Run `just driver` to build the bench in `target/release` and the driver in
+`build/drivers/HEAD`.
 
 ```sh
-just accuracy --model whisper=/absolute/path/ggml-base.en.bin
+target/release/aria-bench stt run \
+    --driver HEAD \
+    --depth model,stream \
+    --backend whisper,parakeet \
+    --corpus librispeech,short
 ```
 
-Each `--model <engine>=<path>` adds one engine. Without it, the
-`ARIA_TEST_*_MODEL` variables choose. The run prints a rate per engine. It
-also saves one JSON row per recording, plus a `.manifest.json` of the run's
-settings. Keep the two files together.
-
-Two runs compare only if they used the same audio, models, device, settings,
-and build. Otherwise the comparison refuses.
+The bench prints word error rates and saves results under `build/bench/runs`.
+It reuses valid readouts from `build/bench/cache`.
 
 | Recipe | Measures |
 |---|---|
-| `just bench-quality` | Accuracy while streaming |
-| `just bench-realtime` | Accuracy while streaming at real-time speed |
+| `just bench-smoke` | Streaming accuracy of Whisper, Parakeet and Nemotron on `librispeech` |
 | `just bench-first-text` | Time to the first text |
 | `just bench-latency` | Wait from the end of the recording until the text is copied, or typed with `ARIA_BENCH_STREAMING=1` |
 
-## Updating the reference
+## How CI gates accuracy
 
-`just accuracy-check` compares against
-[`baselines/stt-whisper-tiny-en.jsonl`](baselines/stt-whisper-tiny-en.jsonl).
-It lists every recording whose transcript changed. It fails unless it is
-confident accuracy did not drop.
+CI caches successful runs on main by commit and runner image.
+Pull requests compare each depth against the base commit using the same
+scorer for both runs. Review the transcripts that changed.
 
-When a change is meant to alter results, replace the reference. Then review
-the listed transcripts in the pull request.
+If the cache misses, CI builds and runs the base driver. If the commit
+predates the driver, CI warns and skips the comparison.
+
+To check locally, pass the base run folder from the `accuracy-check` artifact.
 
 ```sh
-just accuracy-rebaseline /absolute/path/results.jsonl
+just accuracy-check /absolute/path/to/base-run
 ```
 
-Use the `results.jsonl` from the `accuracy-check` artifact CI uploads. A
-reference from CI's own machine avoids GPU differences. Without a path, the
-recipe records a local run instead. Either way, a run with failures or
-different settings is refused, and the old reference stays.
+To measure the base driver, pass a nonexistent folder and the commit.
+The check saves that run under `measured/`.
+
+```sh
+just accuracy-check \
+    /absolute/path/to/new-folder \
+    COMMIT
+```
 
 ## Comparing two saved runs
 
+Use the matching bench version to read older files. To regenerate a
+baseline, rerun the same jobs with the base commit's driver.
+
 ```sh
-just bench-compare /absolute/path/candidate.jsonl \
+target/release/aria-bench stt compare RUN_FOLDER OTHER_RUN_FOLDER
+target/release/aria-bench stt check /absolute/path/candidate.jsonl \
     --baseline /absolute/path/baseline.jsonl \
     --max-wer-increase 0
 ```
 
-No model loads. It passes only if it is 95% confident the error rate rose by
-at most `--max-wer-increase`, a fraction: `0.001` is 0.1 percentage points.
-A failed recording, or too few recordings, never passes.
+`stt compare` shows runs side by side without loading a model.
+`stt check` requires the upper bound of the 95% confidence interval for
+the increase in word error rate to stay within `--max-wer-increase`.
+Use `0.001` for 0.1 percentage points. Failed recordings or too few pairs
+prevent a pass.
 
 ## Latency
 

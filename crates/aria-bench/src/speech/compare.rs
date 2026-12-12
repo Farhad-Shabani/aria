@@ -1,0 +1,857 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::path::Path;
+
+use aria_bench_driver::{Delivery, Outcome, Writing};
+use aria_testkit::artifact::ArtifactError;
+use aria_testkit::stats::{Decision, bootstrap_where_defined};
+use serde::Serialize;
+
+use super::results::{NameScore, Results, ResultsError, Row};
+use super::score;
+use aria_bench_driver::{DepthKind, fingerprint_files};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Conditions {
+    pub corpus_sha256: String,
+    pub device: &'static str,
+    pub language: String,
+    pub delivery: Option<&'static str>,
+    pub stride_ms: Option<u32>,
+    pub scorer_sha256: String,
+    pub backend: Option<String>,
+    /// Build comparisons require the same checkpoint.
+    pub model_sha256: Option<String>,
+    pub writing: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Table {
+    pub conditions: Conditions,
+    /// Each column pairs with the first.
+    pub columns: Vec<String>,
+    pub rows: Vec<TableRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TableRow {
+    pub depth: String,
+    pub corpus: String,
+    pub tag: Option<String>,
+    pub cells: Vec<Option<Cell>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Cell {
+    pub entries: usize,
+    /// Wordless references have no error rate.
+    pub spoken_wer: Option<f64>,
+    /// The paired interval measures WER relative to the first column. Failed entries or
+    /// fewer than two pairs prevent an interval.
+    pub interval: Option<(f64, f64)>,
+    pub written: Option<WrittenRates>,
+    pub names: Option<NameScore>,
+    pub failures: usize,
+    /// Excludes loading time. Tags share a job timer, so they have no separate speed
+    /// measurement.
+    pub rtfx: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct WrittenRates {
+    pub words: f64,
+    pub punctuation: f64,
+    pub case: f64,
+}
+
+pub fn tables(results: &[Results], by_tag: bool) -> Result<Vec<Table>, CompareError> {
+    let (builds, build_places) = first_seen(results.iter().map(build_label));
+    let by_build = builds.len() > 1;
+    let (columns, places) = if by_build {
+        (builds, build_places)
+    } else {
+        first_seen(
+            results
+                .iter()
+                .map(|result| result.header().job.backend.clone()),
+        )
+    };
+    type Cells<'r> = BTreeMap<usize, &'r Results>;
+    let mut grouped: BTreeMap<Conditions, BTreeMap<(DepthKind, String), Cells<'_>>> =
+        BTreeMap::new();
+    for (result, &index) in results.iter().zip(&places) {
+        let header = result.header();
+        let depth = header.job.depth;
+        let cells = grouped
+            .entry(conditions(result, by_build))
+            .or_default()
+            .entry((depth, header.corpus.clone()))
+            .or_default();
+        if cells.insert(index, result).is_some() {
+            return Err(CompareError::Repeated {
+                column: columns[index].clone(),
+                depth: depth.name(),
+                corpus: header.corpus.clone(),
+            });
+        }
+    }
+    Ok(grouped
+        .into_iter()
+        .map(|(conditions, rows)| {
+            let used: Vec<usize> = (0..columns.len())
+                .filter(|index| rows.values().any(|cells| cells.contains_key(index)))
+                .collect();
+            let mut table_rows = Vec::new();
+            for ((_, corpus), cells) in rows {
+                let ordered: Vec<Option<&Results>> =
+                    used.iter().map(|index| cells.get(index).copied()).collect();
+                let first = ordered.first().copied().flatten();
+                let depth = ordered
+                    .iter()
+                    .flatten()
+                    .map(|result| result.header().job.depth.name())
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                let row = |tag: Option<&str>| TableRow {
+                    depth: depth.clone(),
+                    corpus: corpus.clone(),
+                    tag: tag.map(str::to_owned),
+                    cells: ordered
+                        .iter()
+                        .enumerate()
+                        .map(|(position, result)| {
+                            let baseline = first.filter(|_| position > 0);
+                            result.map(|result| cell(result, baseline, tag))
+                        })
+                        .collect(),
+                };
+                table_rows.push(row(None));
+                if by_tag {
+                    let mut tags: Vec<&str> = ordered
+                        .iter()
+                        .flatten()
+                        .flat_map(|result| result.rows())
+                        .flat_map(|row| row.tags.iter().map(String::as_str))
+                        .collect();
+                    tags.sort_unstable();
+                    tags.dedup();
+                    table_rows.extend(tags.into_iter().map(|tag| row(Some(tag))));
+                }
+            }
+            Table {
+                conditions,
+                columns: used.iter().map(|index| columns[*index].clone()).collect(),
+                rows: table_rows,
+            }
+        })
+        .collect())
+}
+
+fn first_seen(given: impl Iterator<Item = String>) -> (Vec<String>, Vec<usize>) {
+    let mut names: Vec<String> = Vec::new();
+    let places = given
+        .map(|name| match names.iter().position(|known| *known == name) {
+            Some(place) => place,
+            None => {
+                names.push(name);
+                names.len() - 1
+            }
+        })
+        .collect();
+    (names, places)
+}
+
+fn build_label(results: &Results) -> String {
+    let build = &results.header().readout.build;
+    format!(
+        "{} {}",
+        build.label.as_deref().unwrap_or("unlabeled"),
+        build.commit.as_deref().unwrap_or("uncommitted")
+    )
+}
+
+fn conditions(results: &Results, by_build: bool) -> Conditions {
+    let header = results.header();
+    Conditions {
+        corpus_sha256: header.corpus_sha256.clone(),
+        device: header.readout.device.name(),
+        language: header.readout.language.clone(),
+        delivery: header.job.delivery.map(Delivery::name),
+        stride_ms: header.readout.stride_ms,
+        scorer_sha256: header.scorer_sha256.clone(),
+        backend: by_build.then(|| header.job.backend.clone()),
+        model_sha256: by_build.then(|| fingerprint_files(&header.readout.model.files)),
+        writing: header.readout.writing.map(Writing::name),
+    }
+}
+
+fn holds(row: &Row, tag: Option<&str>) -> bool {
+    tag.is_none_or(|tag| row.tags.iter().any(|held| held == tag))
+}
+
+fn cell(results: &Results, baseline: Option<&Results>, tag: Option<&str>) -> Cell {
+    let rows: Vec<&Row> = results
+        .rows()
+        .iter()
+        .filter(|row| holds(row, tag))
+        .collect();
+    let spoken: Vec<Counts> = rows.iter().map(|row| Counts::from(*row)).collect();
+    let interval = baseline.and_then(|baseline| {
+        let baseline: Vec<&Row> = baseline
+            .rows()
+            .iter()
+            .filter(|row| holds(row, tag))
+            .collect();
+        paired_interval(&rows, &baseline)
+    });
+    let written: Vec<_> = rows.iter().filter_map(|row| row.written_errors).collect();
+    let written = (!written.is_empty()).then(|| {
+        let words: usize = written.iter().map(|score| score.reference_words).sum();
+        let marks: usize = written.iter().map(|score| score.reference_marks).sum();
+        WrittenRates {
+            words: ratio(written.iter().map(|score| score.words.total()).sum(), words),
+            punctuation: ratio(
+                written.iter().map(|score| score.punctuation.total()).sum(),
+                marks,
+            ),
+            case: ratio(written.iter().map(|score| score.case).sum(), words),
+        }
+    });
+    let names: Vec<NameScore> = rows.iter().filter_map(|row| row.names).collect();
+    let names = (!names.is_empty()).then(|| NameScore {
+        expected: names.iter().map(|score| score.expected).sum(),
+        found: names.iter().map(|score| score.found).sum(),
+    });
+    let header = results.header();
+    let decoding_ms = header.driver_wall_ms.saturating_sub(header.readout.load_ms);
+    Cell {
+        entries: rows.len(),
+        spoken_wer: rate(spoken.iter().copied()),
+        interval,
+        written,
+        names,
+        failures: rows.iter().filter(|row| is_failed(row)).count(),
+        rtfx: (tag.is_none() && decoding_ms > 0)
+            .then(|| header.audio_ms as f64 / decoding_ms as f64),
+    }
+}
+
+fn ratio(errors: usize, total: usize) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        errors as f64 / total as f64
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Counts {
+    reference_words: usize,
+    errors: usize,
+}
+
+impl From<&Row> for Counts {
+    fn from(row: &Row) -> Self {
+        Self {
+            reference_words: row.spoken_errors.reference_words,
+            errors: row.spoken_errors.words.total(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Pair {
+    candidate: Counts,
+    baseline: Counts,
+}
+
+/// Normalization can remove every word in a reference.
+fn rate(rows: impl Iterator<Item = Counts> + Clone) -> Option<f64> {
+    let words: usize = rows.clone().map(|counts| counts.reference_words).sum();
+    (words > 0).then(|| ratio(rows.map(|counts| counts.errors).sum(), words))
+}
+
+fn paired_interval(candidate: &[&Row], baseline: &[&Row]) -> Option<(f64, f64)> {
+    let baseline: HashMap<&str, &Row> =
+        baseline.iter().map(|row| (row.id.as_str(), *row)).collect();
+    let mut pairs = Vec::new();
+    for row in candidate {
+        let Some(other) = baseline.get(row.id.as_str()) else {
+            continue;
+        };
+        if is_failed(row) || is_failed(other) {
+            return None;
+        }
+        pairs.push(Pair {
+            candidate: Counts::from(*row),
+            baseline: Counts::from(*other),
+        });
+    }
+    bootstrap_where_defined(&pairs, |pairs| {
+        Some(
+            rate(pairs.iter().map(|pair| pair.candidate))?
+                - rate(pairs.iter().map(|pair| pair.baseline))?,
+        )
+    })
+}
+
+fn is_failed(row: &Row) -> bool {
+    matches!(row.outcome, Outcome::Failed(_))
+}
+
+impl fmt::Display for Table {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let conditions = &self.conditions;
+        write!(
+            f,
+            "corpus {} · device {} · language {} · scorer {}",
+            short(&conditions.corpus_sha256),
+            conditions.device,
+            conditions.language,
+            short(&conditions.scorer_sha256)
+        )?;
+        if let Some(delivery) = conditions.delivery {
+            write!(f, " · delivery {delivery}")?;
+        }
+        if let Some(stride_ms) = conditions.stride_ms {
+            write!(f, " · stride {stride_ms} ms")?;
+        }
+        if let Some(backend) = &conditions.backend {
+            write!(f, " · backend {backend}")?;
+        }
+        if let Some(model_sha256) = &conditions.model_sha256 {
+            write!(f, " · model {}", short(model_sha256))?;
+        }
+        if let Some(writing) = conditions.writing {
+            write!(f, " · writing {writing}")?;
+        }
+        writeln!(f)?;
+        let mut lines: Vec<Vec<String>> = vec![
+            std::iter::once("depth · corpus".to_owned())
+                .chain(self.columns.iter().cloned())
+                .collect(),
+        ];
+        for row in &self.rows {
+            let label = match &row.tag {
+                None => format!("{} · {}", row.depth, row.corpus),
+                Some(tag) => format!("  {tag}"),
+            };
+            lines.push(
+                std::iter::once(label)
+                    .chain(
+                        row.cells.iter().map(|cell| {
+                            cell.as_ref().map_or_else(|| "-".to_owned(), Cell::summary)
+                        }),
+                    )
+                    .collect(),
+            );
+        }
+        let widths: Vec<usize> = (0..=self.columns.len())
+            .map(|column| {
+                lines
+                    .iter()
+                    .map(|line| line[column].chars().count())
+                    .max()
+                    .unwrap_or_default()
+            })
+            .collect();
+        for line in lines {
+            let padded: Vec<String> = line
+                .iter()
+                .zip(&widths)
+                .map(|(text, width)| format!("{text:<width$}"))
+                .collect();
+            writeln!(f, "{}", padded.join(" | ").trim_end())?;
+        }
+        Ok(())
+    }
+}
+
+impl Cell {
+    fn summary(&self) -> String {
+        let mut text = format!("WER {}", percent(self.spoken_wer));
+        if let Some((lower, upper)) = self.interval {
+            text.push_str(&format!(" [{:+.2}, {:+.2}]", lower * 100.0, upper * 100.0));
+        }
+        if let Some(written) = self.written {
+            text.push_str(&format!(
+                " written {:.1}/{:.1}/{:.1}%",
+                written.words * 100.0,
+                written.punctuation * 100.0,
+                written.case * 100.0
+            ));
+        }
+        if let Some(names) = self.names {
+            text.push_str(&format!(" names {}/{}", names.found, names.expected));
+        }
+        if self.failures > 0 {
+            text.push_str(&format!(" failed {}", self.failures));
+        }
+        if let Some(rtfx) = self.rtfx {
+            text.push_str(&format!(" RTFx {rtfx:.1}"));
+        }
+        text
+    }
+}
+
+pub fn percent(rate: Option<f64>) -> String {
+    rate.map_or_else(|| "n/a".to_owned(), |rate| format!("{:.2}%", rate * 100.0))
+}
+
+fn short(sha256: &str) -> &str {
+    sha256.get(..8).unwrap_or(sha256)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comparison {
+    pub baseline_wer: Option<f64>,
+    pub candidate_wer: Option<f64>,
+    /// No verdict is possible if an entry failed, fewer than two pairs remain or the
+    /// references contain no words in total.
+    pub difference_interval: Option<(f64, f64)>,
+    pub decision: Decision,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub id: String,
+    pub spoken: String,
+    pub baseline: String,
+    pub candidate: String,
+}
+
+/// The margin is a fraction in the range [0, 1).
+pub fn check(
+    baseline: &Results,
+    candidate: &Results,
+    margin: f64,
+) -> Result<Comparison, CompareError> {
+    if !(0.0..1.0).contains(&margin) {
+        return Err(CompareError::Margin(margin));
+    }
+    validate_comparable(baseline, candidate)?;
+    let candidate_rows: Vec<&Row> = candidate.rows().iter().collect();
+    let baseline_rows: Vec<&Row> = baseline.rows().iter().collect();
+    let interval = paired_interval(&candidate_rows, &baseline_rows);
+    Ok(Comparison {
+        baseline_wer: rate(baseline.rows().iter().map(Counts::from)),
+        candidate_wer: rate(candidate.rows().iter().map(Counts::from)),
+        difference_interval: interval,
+        decision: Decision::of(interval, margin),
+        changes: candidate
+            .rows()
+            .iter()
+            .zip(baseline.rows())
+            .filter(|(candidate, baseline)| candidate.text != baseline.text)
+            .map(|(candidate, baseline)| Change {
+                id: candidate.id.clone(),
+                spoken: candidate.spoken.clone(),
+                baseline: baseline.text.clone(),
+                candidate: candidate.text.clone(),
+            })
+            .collect(),
+    })
+}
+
+fn validate_comparable(baseline: &Results, candidate: &Results) -> Result<(), CompareError> {
+    validate_known_model(baseline)?;
+    validate_known_model(candidate)?;
+    // Named whole, so a condition added later can't be left out here.
+    let Conditions {
+        corpus_sha256,
+        device,
+        language,
+        delivery,
+        stride_ms,
+        scorer_sha256,
+        backend,
+        model_sha256,
+        writing,
+    } = conditions(baseline, true);
+    let new = conditions(candidate, true);
+    let depth = baseline.header().job.depth != candidate.header().job.depth;
+    let differences: Vec<&'static str> = [
+        ("corpus", corpus_sha256 != new.corpus_sha256),
+        ("scorer", scorer_sha256 != new.scorer_sha256),
+        ("depth", depth || delivery != new.delivery),
+        ("backend", backend != new.backend),
+        ("model files", model_sha256 != new.model_sha256),
+        ("device", device != new.device),
+        ("language", language != new.language),
+        ("stride", stride_ms != new.stride_ms),
+        ("writing mode", writing != new.writing),
+    ]
+    .into_iter()
+    .filter_map(|(name, differs)| differs.then_some(name))
+    .collect();
+    if !differences.is_empty() {
+        return Err(CompareError::Incomparable(differences));
+    }
+    Ok(())
+}
+
+/// A readout that listed no model files can't show the model unchanged.
+fn validate_known_model(results: &Results) -> Result<(), CompareError> {
+    if results.header().readout.model.files.is_empty() {
+        return Err(CompareError::UnknownModel);
+    }
+    Ok(())
+}
+
+/// A shared baseline must use the current scorer, identify its model and contain no
+/// failed entries.
+pub fn save_baseline(results: &Path, baseline: &Path) -> Result<(), CompareError> {
+    let results = Results::load(results)?;
+    if results.header().scorer_sha256 != score::fingerprint().map_err(CompareError::Scorer)? {
+        return Err(CompareError::StaleScorer);
+    }
+    validate_known_model(&results)?;
+    let failed = results.failures();
+    if failed > 0 {
+        return Err(CompareError::Failed(failed));
+    }
+    results.without_host().replace(baseline)?;
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CompareError {
+    #[error("the WER margin {0} must be a fraction from 0 to below 1: 0.005 is half a point")]
+    Margin(f64),
+    #[error("incomparable results: the {} differ", .0.join(", "))]
+    Incomparable(Vec<&'static str>),
+    #[error("the model's files are unknown, so the comparison is inconclusive")]
+    UnknownModel,
+    #[error("{0} entries failed; every check against them would be inconclusive")]
+    Failed(usize),
+    #[error(
+        "the results were scored by another scorer than this build's; rescore them first with `aria-bench stt score <run folder>`"
+    )]
+    StaleScorer,
+    #[error("failed to fingerprint this build's scorer")]
+    Scorer(#[source] ArtifactError),
+    #[error("{column} has two results for {depth} on {corpus}")]
+    Repeated {
+        column: String,
+        depth: &'static str,
+        corpus: String,
+    },
+    #[error(transparent)]
+    Results(#[from] ResultsError),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use aria_bench_driver::Device;
+
+    use super::*;
+    use crate::speech::results::{Header, Row, fixture};
+
+    fn results(label: &str, backend: &str, errors: [usize; 10]) -> Results {
+        let ids: Vec<String> = (0..10).map(|index| format!("e{index}")).collect();
+        let rows: Vec<(&str, usize)> = ids.iter().map(String::as_str).zip(errors).collect();
+        fixture(label, backend, &rows)
+    }
+
+    fn edited(results: Results, edit: impl FnOnce(&mut Header, &mut [Row])) -> Results {
+        let mut header = results.header().clone();
+        let mut rows = results.rows().to_vec();
+        edit(&mut header, &mut rows);
+        Results::new(header, rows).unwrap()
+    }
+
+    fn first_failed(results: Results) -> Results {
+        edited(results, |_, rows| {
+            rows[0].outcome = Outcome::Failed("decode".to_owned());
+        })
+    }
+
+    #[test]
+    fn builds_become_columns_paired_against_the_first() {
+        let measured = |results| {
+            edited(results, |header, rows| {
+                header.audio_ms = 20_000;
+                header.driver_wall_ms = 3_000;
+                header.readout.load_ms = 1_000;
+                for row in rows {
+                    row.spoken_errors.reference_words = 10;
+                }
+            })
+        };
+        let tables = tables(
+            &[
+                measured(results("v0.13.0", "whisper", [1; 10])),
+                measured(results("HEAD", "whisper", [2; 10])),
+            ],
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(tables.len(), 1);
+        let table = &tables[0];
+        assert_eq!(
+            table.columns,
+            ["v0.13.0 v0.13.0-commit", "HEAD HEAD-commit"]
+        );
+        assert_eq!(table.conditions.backend.as_deref(), Some("whisper"));
+        let [Some(first), Some(second)] = &table.rows[0].cells[..] else {
+            panic!("both columns have a cell");
+        };
+        assert_eq!(first.spoken_wer, Some(0.1));
+        assert_eq!(first.interval, None);
+        assert_eq!(second.spoken_wer, Some(0.2));
+        assert_eq!(second.interval, Some((0.1, 0.1)));
+        assert_eq!(first.rtfx, Some(10.0));
+    }
+
+    #[test]
+    fn builds_on_different_checkpoints_are_never_paired() {
+        let retrained = edited(results("HEAD", "whisper", [2; 10]), |header, _| {
+            header.readout.model.files[0].sha256 = "retrained".to_owned();
+        });
+
+        let tables = tables(&[results("v0.13.0", "whisper", [1; 10]), retrained], false).unwrap();
+
+        assert_eq!(tables.len(), 2);
+        assert_ne!(
+            tables[0].conditions.model_sha256,
+            tables[1].conditions.model_sha256
+        );
+        assert!(tables.iter().all(|table| table.columns.len() == 1));
+    }
+
+    #[test]
+    fn builds_in_different_writing_modes_are_never_paired() {
+        let in_mode = |label, writing| {
+            edited(results(label, "whisper", [1; 10]), |header, _| {
+                header.readout.writing = Some(writing);
+            })
+        };
+        let (commands, prose) = (
+            in_mode("v0.13.0", Writing::Commands),
+            in_mode("HEAD", Writing::Prose),
+        );
+
+        let tables = tables(&[commands.clone(), prose.clone()], false).unwrap();
+        let checked = check(&commands, &prose, 0.0);
+
+        assert_eq!(tables.len(), 2);
+        assert!(
+            matches!(&checked, Err(CompareError::Incomparable(names)) if names == &["writing mode"]),
+            "{checked:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_entry_leaves_no_interval_or_conclusive_verdict() {
+        let baseline = results("v0.13.0", "whisper", [1; 10]);
+        let candidate = first_failed(results("HEAD", "whisper", [2; 10]));
+
+        let comparison = check(&baseline, &candidate, 0.0).unwrap();
+        assert_eq!(comparison.decision, Decision::Inconclusive);
+        let tables = tables(&[baseline, candidate], false).unwrap();
+
+        let [_, Some(failed)] = &tables[0].rows[0].cells[..] else {
+            panic!("both columns have a cell");
+        };
+        assert_eq!(failed.failures, 1);
+        assert_eq!(failed.interval, None);
+    }
+
+    #[test]
+    fn one_build_puts_backends_in_columns() {
+        let tables = tables(
+            &[
+                results("HEAD", "whisper", [1; 10]),
+                results("HEAD", "parakeet", [0; 10]),
+            ],
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(tables[0].columns, ["whisper", "parakeet"]);
+        assert_eq!(tables[0].conditions.backend, None);
+    }
+
+    #[test]
+    fn results_that_differ_in_a_condition_never_share_a_table() {
+        let gpu = edited(results("HEAD", "whisper", [1; 10]), |header, _| {
+            header.readout.device = Device::Gpu;
+        });
+        let other_corpus = edited(results("HEAD", "whisper", [1; 10]), |header, _| {
+            header.corpus_sha256 = "other".to_owned();
+        });
+
+        let tables = tables(
+            &[results("v0.13.0", "whisper", [1; 10]), gpu, other_corpus],
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(tables.len(), 3);
+        assert!(tables.iter().all(|table| table.columns.len() == 1));
+    }
+
+    #[test]
+    fn by_tag_adds_a_line_per_tag_without_a_real_time_factor() {
+        let tagged = edited(results("HEAD", "whisper", [1; 10]), |header, rows| {
+            header.audio_ms = 20_000;
+            header.driver_wall_ms = 3_000;
+            header.readout.load_ms = 1_000;
+            for row in rows {
+                row.tags = vec!["short".to_owned()];
+                row.spoken_errors.reference_words = 10;
+            }
+        });
+
+        let tables = tables(&[tagged], true).unwrap();
+
+        let rows = &tables[0].rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].tag.as_deref(), Some("short"));
+        assert_eq!(rows[1].cells[0].as_ref().unwrap().rtfx, None);
+        assert!(tables[0].to_string().contains("WER 10.00%"));
+    }
+
+    #[test]
+    fn the_same_cell_twice_is_refused() {
+        let twice = [
+            results("HEAD", "whisper", [1; 10]),
+            results("HEAD", "whisper", [1; 10]),
+        ];
+
+        assert!(matches!(
+            tables(&twice, false),
+            Err(CompareError::Repeated { .. })
+        ));
+    }
+
+    #[test]
+    fn a_worse_candidate_regresses_and_lists_what_changed() {
+        let baseline = results("v0.13.0", "whisper", [1, 4, 2, 3, 1, 4, 2, 3, 1, 4]);
+        let candidate = results("HEAD", "whisper", [3, 6, 4, 5, 3, 6, 4, 5, 3, 6]);
+
+        let regressed = check(&baseline, &candidate, 0.0).unwrap();
+        let same = check(&baseline, &baseline, 0.0).unwrap();
+
+        assert_eq!(regressed.decision, Decision::Regressed);
+        assert_eq!(regressed.changes.len(), 10);
+        assert_eq!(regressed.changes[0].candidate, "heard with 3 errors");
+        assert_eq!(same.decision, Decision::Accepted);
+        assert!(same.changes.is_empty());
+    }
+
+    #[test]
+    fn references_with_no_words_leave_no_rate_and_no_verdict() {
+        let wordless = |label| {
+            edited(results(label, "whisper", [0; 10]), |_, rows| {
+                for row in rows {
+                    row.spoken_errors.reference_words = 0;
+                    row.spoken_errors.words.insertions = 5;
+                }
+            })
+        };
+
+        let comparison = check(&wordless("v0.13.0"), &wordless("HEAD"), 0.01).unwrap();
+
+        assert_eq!(
+            (comparison.baseline_wer, comparison.candidate_wer),
+            (None, None)
+        );
+        assert_eq!(comparison.decision, Decision::Inconclusive);
+    }
+
+    #[test]
+    fn a_draw_of_only_wordless_entries_leaves_the_interval() {
+        let one_word = |label, errors| {
+            edited(results(label, "whisper", [0; 10]), |_, rows| {
+                for row in rows.iter_mut() {
+                    row.spoken_errors.reference_words = 0;
+                }
+                rows[0].spoken_errors.reference_words = 1;
+                rows[0].spoken_errors.words.substitutions = errors;
+            })
+        };
+
+        let comparison = check(&one_word("v0.13.0", 0), &one_word("HEAD", 1), 0.01).unwrap();
+
+        assert_eq!(comparison.difference_interval, Some((1.0, 1.0)));
+        assert_eq!(comparison.decision, Decision::Regressed);
+    }
+
+    #[test]
+    fn results_that_measured_something_else_are_incomparable() {
+        let baseline = results("v0.13.0", "whisper", [1; 10]);
+        type Edit = fn(&mut Header);
+        let cases: [(&str, Edit); 3] = [
+            ("scorer", |header| header.scorer_sha256 = "new".to_owned()),
+            ("device", |header| header.readout.device = Device::Gpu),
+            ("model files", |header| {
+                header.readout.model.files[0].sha256 = "other weights".to_owned();
+            }),
+        ];
+        for (differs, edit) in cases {
+            let candidate = edited(results("HEAD", "whisper", [1; 10]), |header, _| {
+                edit(header);
+            });
+
+            let refused = check(&baseline, &candidate, 0.0);
+
+            assert!(
+                matches!(&refused, Err(CompareError::Incomparable(names)) if names == &[differs]),
+                "{differs}: {refused:?}"
+            );
+        }
+        for margin in [f64::NAN, -0.001, 1.0] {
+            assert!(
+                matches!(
+                    check(&baseline, &baseline, margin),
+                    Err(CompareError::Margin(_))
+                ),
+                "{margin}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_baseline_omits_the_host_and_survives_failed_or_stale_updates() {
+        let directory = tempfile::tempdir().unwrap();
+        let run = directory.path().join("run.jsonl");
+        let destination = directory.path().join("baselines/stt.jsonl");
+        edited(results("HEAD", "whisper", [1; 10]), |header, _| {
+            header.scorer_sha256 = score::fingerprint().unwrap();
+        })
+        .write(&run)
+        .unwrap();
+
+        save_baseline(&run, &destination).unwrap();
+
+        let saved = Results::load(&destination).unwrap();
+        assert_eq!(saved.header().provenance.host, None);
+        let kept = fs::read(&destination).unwrap();
+        let failing = directory.path().join("failing.jsonl");
+        first_failed(saved).write(&failing).unwrap();
+
+        assert!(matches!(
+            save_baseline(&failing, &destination),
+            Err(CompareError::Failed(1))
+        ));
+        assert_eq!(fs::read(&destination).unwrap(), kept);
+
+        let stale = directory.path().join("stale.jsonl");
+        edited(results("HEAD", "whisper", [1; 10]), |header, _| {
+            header.scorer_sha256 = "an older scorer".to_owned();
+        })
+        .write(&stale)
+        .unwrap();
+
+        let saved = save_baseline(&stale, &destination);
+
+        assert!(matches!(saved, Err(CompareError::StaleScorer)), "{saved:?}");
+        assert_eq!(fs::read(&destination).unwrap(), kept);
+    }
+}

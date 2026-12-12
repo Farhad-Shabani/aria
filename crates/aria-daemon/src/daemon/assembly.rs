@@ -167,8 +167,7 @@ fn compose(
     let dictionary = Arc::new(Dictionary::new(vocabulary_directory.join(dictionary::FILE)));
     let (vocabulary, mut vocabulary_worker) = Runtime::new(
         matches!(context.lifetime, DaemonLifetime::Persistent),
-        super::vocabulary::storage_key(&key),
-        super::vocabulary::personal_sources(dictionary, memory),
+        super::vocabulary::personal_sources(&key, dictionary, memory),
         Arc::clone(&settings),
         context.home.clone(),
     );

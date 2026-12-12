@@ -4,19 +4,41 @@ use std::path::PathBuf;
 
 use toml_edit::{ArrayOfTables, DocumentMut, Table};
 
+#[path = "src/word_errors/scoring_tokens.rs"]
+mod scoring_tokens;
+
 const NORMALIZER_DEPENDENCIES: [&str; 3] = ["regex", "unicode-normalization", "unicode-properties"];
+
+const SCORER_SOURCES: &[(&str, &str)] = &[
+    ("src/word_errors/mod.rs", "word-exports"),
+    ("src/word_errors/score.rs", "word-score"),
+    ("src/word_errors/normalize/mod.rs", "normalize"),
+    ("src/word_errors/normalize/lexicon.rs", "lexicon"),
+    ("src/word_errors/normalize/numbers.rs", "numbers"),
+    ("src/word_errors/normalize/spelling.rs", "spelling"),
+    ("src/word_errors/normalize/symbols.rs", "symbols"),
+    ("src/speech/score.rs", "speech-score"),
+    ("../aria-indexer/src/dictionary.rs", "dictionary"),
+];
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=../../Cargo.lock");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/word_errors/scoring_tokens.rs");
     let lock = std::fs::read_to_string("../../Cargo.lock")?;
     let output = PathBuf::from(std::env::var_os("OUT_DIR").ok_or("OUT_DIR is missing")?);
     std::fs::write(
         output.join("scorer-dependencies.txt"),
         dependency_identity(&lock)?,
     )?;
+    for (source, name) in SCORER_SOURCES {
+        println!("cargo:rerun-if-changed={source}");
+        let tokens = scoring_tokens::scoring_tokens(&std::fs::read_to_string(source)?)
+            .map_err(|error| format!("{source}: {error}"))?;
+        std::fs::write(output.join(format!("{name}.tokens")), tokens)?;
+    }
     Ok(())
 }
 

@@ -32,7 +32,6 @@ prost             = "0.14"
 
 rustix             = { workspace = true, features = [ "fs", "process", "system", "termios" ] }
 serde_json         = { workspace = true }
-sha2               = { workspace = true }
 signal-hook        = { version = "0.4", default-features = false }
 tempfile           = { workspace = true }
 thiserror          = { workspace = true }
