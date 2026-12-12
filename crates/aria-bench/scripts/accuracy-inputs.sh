@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-lists=(crates/aria-bench/corpus/librispeech-{pr.txt,short.tsv,test-clean.tsv})
+lists=(crates/aria-bench/corpus/librispeech-{small.txt,short.tsv,test-clean.tsv})
 if [[ "${1:-}" == --lists ]]; then
     shasum -a 256 "${lists[@]}" | shasum -a 256 | cut -d ' ' -f 1
     exit

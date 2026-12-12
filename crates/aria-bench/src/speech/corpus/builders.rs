@@ -24,7 +24,7 @@ use super::{Corpus, CorpusError, DICTIONARY, EntryError, Line, MANIFEST, PROJECT
 const AUDIO: &str = "wav";
 const MANIFEST_PART_PREFIX: &str = ".manifest-";
 const SHORT_WORDS: usize = 5;
-const PR: &str = include_str!("../../../corpus/librispeech-pr.txt");
+const SMALL: &str = include_str!("../../../corpus/librispeech-small.txt");
 const SHORT: &str = include_str!("../../../corpus/librispeech-short.tsv");
 const LONG: &str = include_str!("../../../corpus/librispeech-long.tsv");
 const PAUSE: &str = include_str!("../../../corpus/librispeech-pause.tsv");
@@ -34,7 +34,7 @@ pub enum Kind {
     Librispeech {
         archive: PathBuf,
     },
-    LibrispeechPr {
+    LibrispeechSmall {
         archive: PathBuf,
         full: PathBuf,
     },
@@ -69,7 +69,7 @@ impl Kind {
     pub fn name(&self) -> String {
         match self {
             Self::Librispeech { .. } => "librispeech".to_owned(),
-            Self::LibrispeechPr { .. } => "librispeech-pr".to_owned(),
+            Self::LibrispeechSmall { .. } => "librispeech-small".to_owned(),
             Self::Prose { .. } => "prose".to_owned(),
             Self::Dictation { .. } => "dictation".to_owned(),
             Self::Noisy { snr_db, .. } => format!("noisy-{snr_db}db"),
@@ -99,9 +99,9 @@ pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus,
     };
     match kind {
         Kind::Librispeech { archive } => librispeech(archive, folder),
-        Kind::LibrispeechPr { archive, full } => {
+        Kind::LibrispeechSmall { archive, full } => {
             let corpus = librispeech(archive, &destination(full)?)?;
-            let (shared, extra) = sample(&corpus, PR, SHORT)?;
+            let (shared, extra) = sample(&corpus, SMALL, SHORT)?;
             listed(archive, folder, shared, &extra)
         }
         Kind::Prose { fixtures } => {
@@ -489,7 +489,7 @@ pub enum BuildError {
     #[error(transparent)]
     Hash(#[from] ArtifactError),
 
-    #[error("the LibriSpeech PR sample needs unique recording IDs from the full or short corpus")]
+    #[error("librispeech-small needs unique recording IDs from the full or short corpus")]
     InvalidSample,
 
     #[error("the build made no entries")]
@@ -659,9 +659,9 @@ mod tests {
     }
 
     #[test]
-    fn the_pr_sample_reuses_full_recordings_and_caches_only_extra_short_ones() {
+    fn the_small_sample_reuses_full_recordings_and_caches_only_extra_short_ones() {
         let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("librispeech-pr");
+        let folder = root.path().join("librispeech-small");
         let (list, bytes) = listed_corpus();
         let rows = pins::parse(&list).unwrap();
         let write = writing(&bytes);
@@ -692,10 +692,10 @@ mod tests {
     }
 
     #[test]
-    fn the_pr_sample_covers_distinct_speakers_and_every_short_length() {
+    fn the_small_sample_covers_distinct_speakers_and_every_short_length() {
         let full = pins::parse(test_clean::LIST).unwrap();
         let short = pins::parse(SHORT).unwrap();
-        let ids: Vec<_> = PR.lines().collect();
+        let ids: Vec<_> = SMALL.lines().collect();
         let speakers: HashSet<_> = ids.iter().map(|id| id.split_once('-').unwrap().0).collect();
         assert_eq!(speakers.len(), ids.len());
         assert!(

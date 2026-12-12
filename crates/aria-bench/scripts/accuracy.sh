@@ -46,10 +46,10 @@ case "$suite" in
         "$bench" stt corpus build librispeech
         corpora=("$full")
         ;;
-    pr|both)
+    small|both)
         lists=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists)
-        sample="$root/build/accuracy-corpora/$lists/librispeech-pr"
-        "$bench" stt corpus build librispeech-pr --out "$sample"
+        sample="$root/build/accuracy-corpora/$lists/librispeech-small"
+        "$bench" stt corpus build librispeech-small --out "$sample"
         corpora=("$sample")
         if [ "$suite" = both ]; then corpora=("$full" "$sample"); fi
         ;;
@@ -72,8 +72,9 @@ record_time() {
 }
 
 run_driver() {
-    "$bench" "${common[@]}" --depth model,pipeline --corpus "$corpus_list" --out "$1"
-    "$bench" "${common[@]}" --depth pipeline,vocabulary,cleaned --corpus "$dictation" --out "$1/dictation"
+    local -a args=("${common[@]}" --progress-label "$1")
+    "$bench" "${args[@]}" --depth model,pipeline --corpus "$corpus_list" --out "$2"
+    "$bench" "${args[@]}" --depth pipeline,vocabulary,cleaned --corpus "$dictation" --out "$2/dictation"
 }
 
 run_base() (
@@ -94,16 +95,18 @@ run_base() (
     bash "$root/crates/aria-bench/scripts/build-driver.sh"
     record_time "Base build" "$start"
     start=$SECONDS
-    run_driver "$run/measured"
+    run_driver Base "$run/measured"
     record_time "Base benchmark" "$start"
 )
 
 if [ "$measure_base" = true ]; then
     run_base
     base="$run/measured"
+elif [ -n "$base" ]; then
+    echo "Base · reusing saved results from $base" >&2
 fi
 start=$SECONDS
-run_driver "$run/candidate"
+run_driver Candidate "$run/candidate"
 spoken=("$run"/candidate/*.jsonl)
 written=("$run"/candidate/dictation/*.jsonl)
 if [ "${#spoken[@]}" -ne "$((2 * ${#corpora[@]}))" ] || [ "${#written[@]}" -ne 3 ]; then
@@ -112,7 +115,7 @@ if [ "${#spoken[@]}" -ne "$((2 * ${#corpora[@]}))" ] || [ "${#written[@]}" -ne 3
 fi
 prose="$run/prose"
 "$bench" stt corpus build prose --out "$prose"
-"$bench" "${common[@]}" --depth pipeline --application com.apple.Notes --corpus "$prose" --out "$run/candidate/prose"
+"$bench" "${common[@]}" --progress-label Candidate --depth pipeline --application com.apple.Notes --corpus "$prose" --out "$run/candidate/prose"
 record_time "Candidate benchmark" "$start"
 prose_results=("$run"/candidate/prose/*.jsonl)
 if [ "${#prose_results[@]}" -ne 1 ] || [ ! -f "${prose_results[0]}" ]; then

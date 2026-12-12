@@ -13,10 +13,10 @@ Only prose requires an exact match (`Read and/or write.`). The driver applies No
 
 | Goal | Command |
 |---|---|
-| Run the pull request sample | `just accuracy-check "" "" pr` |
+| Run the small sample | `just accuracy-check "" "" small` |
 | Compare with a Git commit | `just accuracy-check "" COMMIT` |
 | Compare with a saved run from `main` | `just accuracy-check /absolute/path/to/base-run` |
-| Compare with a saved pull request run | `just accuracy-check /absolute/path/to/base-run "" pr` |
+| Compare with a saved pull request run | `just accuracy-check /absolute/path/to/base-run "" small` |
 
 For saved runs, use the folder from the `accuracy-check` artifact.
 
@@ -25,7 +25,7 @@ Find baseline scores in `base/`. For a Git commit, `measured/` holds the base ru
 
 ## What fails the accuracy check
 
-CI checks each depth separately. Pull requests use a [LibriSpeech sample](corpus/librispeech-pr.txt) with short phrases.
+CI checks each depth separately. Pull requests use [`librispeech-small`](corpus/librispeech-small.txt).
 On `main`, CI also checks the full list.
 
 | Recordings | Depths | Failure |
@@ -34,7 +34,7 @@ On `main`, CI also checks the full list.
 | [Dictation](corpus/dictation/dictation.tsv) | `pipeline`, `vocabulary`, `cleaned` | More word, sentence ending or capitalization errors, or fewer exact name matches. |
 | [Prose](corpus/dictation/prose.tsv) | `pipeline` | The Notes transcript differs from the expected text. |
 
-Inconclusive comparisons fail. One extra word error can make the pull request sample inconclusive.
+Inconclusive comparisons fail. One extra word error can make the small sample inconclusive.
 CI compares totals for each written metric. Removing a repeated word can improve the text while raising spoken WER.
 
 CI skips the macOS benchmark when the [speech inputs](scripts/accuracy-inputs.sh) match the base commit.
@@ -92,7 +92,7 @@ Use `--name NAME` to change the name or `--out PATH` to choose a folder.
 | Kind | Recordings |
 |---|---|
 | `librispeech` | The [full test-clean list](corpus/librispeech-test-clean.tsv) for accuracy checks |
-| `librispeech-pr` | The pull request sample from `librispeech` and [short phrases](corpus/librispeech-short.tsv) |
+| `librispeech-small` | A sample from `librispeech` and [short phrases](corpus/librispeech-short.tsv) |
 | `prose` | A spoken slash for Notes formatting |
 | `dictation` | Short clips with spoken and written references, a dictionary and a sample project |
 | `short` | Every test-clean utterance of five words or fewer |
@@ -101,7 +101,7 @@ Use `--name NAME` to change the name or `--out PATH` to choose a folder.
 | `noisy --from NAME --snr DB` | A copy of `NAME` with room noise, named `noisy-DBdb` |
 
 The first LibriSpeech build downloads the archive to `build/corpus/librispeech`.
-Only `librispeech` and `librispeech-pr` accept existing folders.
+Only `librispeech` and `librispeech-small` accept existing folders.
 They share overlapping WAVs, check recording hashes and reject unrelated files.
 
 The human dictation clips share one speaker from [Streaming Dictation ASR](../../THIRD-PARTY-NOTICES.md#streaming-dictation-asr).

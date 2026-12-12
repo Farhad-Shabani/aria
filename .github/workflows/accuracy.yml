@@ -82,7 +82,7 @@ jobs:
         with:
           path: |
             build/corpora/librispeech/wav
-            build/accuracy-corpora/*/librispeech-pr/wav
+            build/accuracy-corpora/*/librispeech-small/wav
           key: corpora-librispeech-${{ steps.inputs.outputs.lists }}
       - name: Build the driver and prepare LibriSpeech
         id: build
@@ -114,7 +114,7 @@ jobs:
       - name: Check speech accuracy against the base commit
         id: check
         env:
-          SUITE: ${{ github.event_name == 'pull_request' && 'pr' || 'both' }}
+          SUITE: ${{ github.event_name == 'pull_request' && 'small' || 'both' }}
           BASE: ${{ steps.base.outputs.cache-hit == 'true' && 'build/stored-results' || '' }}
         run: bash crates/aria-bench/scripts/accuracy.sh "$BASE" "$BASE_SHA" "$SUITE" --report "$RUN_DIR"
       - name: Summarize accuracy

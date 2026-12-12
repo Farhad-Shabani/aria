@@ -88,8 +88,8 @@ pub(crate) struct BuildCli {
 enum KindArg {
     /// The pinned LibriSpeech test-clean utterances the accuracy check runs.
     Librispeech,
-    /// The LibriSpeech pull request sample, including short phrases.
-    LibrispeechPr,
+    /// A small LibriSpeech sample that includes short phrases.
+    LibrispeechSmall,
     /// A spoken slash for testing Notes formatting.
     Prose,
     /// Dictation clips with written references and vocabulary.
@@ -160,6 +160,10 @@ pub(crate) struct RunCli {
     /// results files record.
     #[arg(long)]
     out: Option<PathBuf>,
+
+    /// Prefix progress lines without changing result filenames.
+    #[arg(long)]
+    progress_label: Option<String>,
 
     /// Run every driver, and replace the cached readouts.
     #[arg(long)]
@@ -356,7 +360,7 @@ fn build_corpus(cli: &BuildCli) -> Result<Exit, Failure> {
     let fixtures = root.join("crates/aria-bench/corpus/dictation");
     let kind = match &cli.kind {
         KindArg::Librispeech => Kind::Librispeech { archive },
-        KindArg::LibrispeechPr => Kind::LibrispeechPr {
+        KindArg::LibrispeechSmall => Kind::LibrispeechSmall {
             archive,
             full: root.join(CORPORA).join("librispeech"),
         },
@@ -490,7 +494,14 @@ fn prepare_run(cli: &RunCli) -> Result<Ended, Failure> {
     let dir = RunDir::create(&folder).map_err(run_failure)?;
     Ok(Ended {
         folder: Some(folder),
-        result: run_jobs(&matrix, &cache, policy, &dir, provenance),
+        result: run_jobs(
+            &matrix,
+            &cache,
+            policy,
+            &dir,
+            provenance,
+            cli.progress_label.as_deref(),
+        ),
     })
 }
 
@@ -500,6 +511,7 @@ fn run_jobs(
     policy: CachePolicy,
     dir: &RunDir,
     provenance: Provenance,
+    progress_label: Option<&str>,
 ) -> Result<Exit, Failure> {
     let interrupt = arm_interrupt()?;
     let summary = run::run(
@@ -508,7 +520,7 @@ fn run_jobs(
         policy,
         dir,
         provenance,
-        |event| eprintln!("{}", progress(event)),
+        |event| eprintln!("{}", progress(event, progress_label)),
         &interrupt.token(),
     )
     .map_err(run_failure)?;
@@ -575,7 +587,7 @@ fn dry_run(matrix: &Matrix, cache: &CachePreview, policy: CachePolicy) -> Result
     Ok(Exit::Clean)
 }
 
-fn progress(event: &Event<'_>) -> String {
+fn progress(event: &Event<'_>, prefix: Option<&str>) -> String {
     let (cell, status) = match event {
         Event::Started { cell } => (cell, "started".to_owned()),
         Event::Entry { cell, id } => (cell, (*id).to_owned()),
@@ -594,7 +606,9 @@ fn progress(event: &Event<'_>) -> String {
     if let Some(first) = backend.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    let mut label = vec![backend.as_str(), cell.depth().name()];
+    let mut label = Vec::new();
+    label.extend(prefix);
+    label.extend([backend.as_str(), cell.depth().name()]);
     if let Some(delivery) = cell.depth().delivery() {
         label.push(delivery.name());
     }
