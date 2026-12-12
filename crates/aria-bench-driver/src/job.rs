@@ -388,19 +388,16 @@ mod tests {
     }
 
     #[test]
-    fn entries_whose_ids_repeat_are_refused() {
-        let directory = tempfile::tempdir().unwrap();
-        let readout = directory.path().join("readout.jsonl");
-
-        let repeated = job(directory.path()).with_entries(
-            vec![
-                directory.path().join("a.wav"),
-                directory.path().join("x/a.wav"),
-            ],
-            readout,
-        );
-
-        assert!(matches!(repeated, Err(JobError::Invalid(_))));
+    fn entries_require_absolute_paths_and_unique_ids() {
+        let root = Path::new("/jobs");
+        let job = job(root);
+        for entries in [
+            vec![root.join("a.wav"), root.join("x/a.wav")],
+            vec![PathBuf::from("a.wav")],
+        ] {
+            let result = job.with_entries(entries, root.join("readout.jsonl"));
+            assert!(matches!(result, Err(JobError::Invalid(_))));
+        }
     }
 
     #[test]
@@ -428,18 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_path_is_refused() {
-        let directory = tempfile::tempdir().unwrap();
-
-        let relative = job(directory.path()).with_entries(
-            vec![PathBuf::from("a.wav")],
-            directory.path().join("r.jsonl"),
-        );
-
-        assert!(matches!(relative, Err(JobError::Invalid(_))));
-    }
-
-    #[test]
     fn a_job_deserialized_from_anywhere_is_checked() {
         let directory = tempfile::tempdir().unwrap();
         let mut value = serde_json::to_value(job(directory.path())).unwrap();
@@ -448,10 +433,5 @@ mod tests {
         let relative = serde_json::from_value::<Job>(value);
 
         assert!(relative.is_err());
-    }
-
-    #[test]
-    fn a_path_without_a_file_stem_has_no_entry_id() {
-        assert_eq!(entry_id(Path::new("/")), None);
     }
 }

@@ -61,26 +61,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stt_takes_subcommands_and_no_flags_of_its_own() {
-        let run = Cli::try_parse_from([
-            "aria-bench",
-            "stt",
-            "run",
-            "--driver",
-            "HEAD",
-            "--depth",
-            "model",
-            "--corpus",
-            "short",
-        ]);
-        let flat = Cli::try_parse_from(["aria-bench", "stt", "--corpus", "manifest.tsv"]);
-
-        assert!(matches!(run, Ok(Cli::Stt(stt::Command::Run(_)))));
-        assert!(flat.is_err());
-    }
-
-    #[test]
-    fn stt_given_nothing_prints_help_rather_than_reaching_main() {
+    fn stt_requires_a_subcommand_and_shows_help_when_bare() {
+        assert!(Cli::try_parse_from(["aria-bench", "stt", "--corpus", "manifest.tsv"]).is_err());
         let Err(bare) = Cli::try_parse_from(["aria-bench", "stt"]) else {
             panic!("a bare stt names no subcommand");
         };

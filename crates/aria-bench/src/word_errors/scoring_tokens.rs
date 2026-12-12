@@ -103,33 +103,19 @@ mod tests {
     }
 
     #[test]
-    fn switching_the_alignment_behind_an_import_changes_the_scorer() {
-        let exact = "use scoring::exact as align; fn score() { align() }";
-        let merged = exact.replace("exact", "compounds");
-        assert_ne!(
-            scoring_tokens(exact).unwrap(),
-            scoring_tokens(&merged).unwrap()
-        );
-    }
-
-    #[test]
-    fn exported_scorers_affect_other_modules_even_without_local_calls() {
-        let exact = "pub(crate) use score::exact as align;";
-        let merged = exact.replace("exact", "compounds");
-        assert_ne!(
-            scoring_tokens(exact).unwrap(),
-            scoring_tokens(&merged).unwrap()
-        );
-    }
-
-    #[test]
-    fn trait_imports_can_change_method_dispatch() {
-        let original = "use a::Normalize; fn score(s: &str) { s.normalize() }";
-        let changed = original.replace("a::", "b::");
-        assert_ne!(
-            scoring_tokens(original).unwrap(),
-            scoring_tokens(&changed).unwrap()
-        );
+    fn production_imports_change_the_scorer() {
+        for source in [
+            "use a::exact as align; fn score() { align() }",
+            "pub(crate) use a::exact as align;",
+            "use a::Normalize; fn score(s: &str) { s.normalize() }",
+        ] {
+            let changed = source.replace("a::", "b::");
+            assert_ne!(
+                scoring_tokens(source).unwrap(),
+                scoring_tokens(&changed).unwrap(),
+                "{source}"
+            );
+        }
     }
 
     #[test]

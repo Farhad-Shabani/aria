@@ -481,6 +481,13 @@ mod tests {
         fs::read_to_string(folder.join(MANIFEST)).unwrap()
     }
 
+    fn listed_corpus() -> (String, Vec<u8>) {
+        let bytes = encode_wav(&speech(1)).unwrap();
+        let pin = sha256(&bytes);
+        let list = format!("1089-1-0000\t{pin}\tHE HOPED\n1188-2-0000\t{pin}\tYOU WILL\n");
+        (list, bytes)
+    }
+
     fn writing(bytes: &[u8]) -> impl Fn(&str, &Path) -> Result<(), BuildError> + Copy + '_ {
         move |_, wav| {
             fs::write(wav, bytes).unwrap();
@@ -496,9 +503,7 @@ mod tests {
     fn the_listed_corpus_keeps_pinned_audio_and_loads_with_four_columns() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("librispeech");
-        let bytes = encode_wav(&speech(1)).unwrap();
-        let pin = sha256(&bytes);
-        let list = format!("1089-1-0000\t{pin}\tHE HOPED\n1188-2-0000\t{pin}\tYOU WILL\n");
+        let (list, bytes) = listed_corpus();
         let write = writing(&bytes);
 
         let downloads = Cell::new(0);
@@ -535,9 +540,7 @@ mod tests {
     #[test]
     fn the_listed_corpus_builds_only_into_a_folder_it_could_have_written() {
         let root = tempfile::tempdir().unwrap();
-        let bytes = encode_wav(&speech(1)).unwrap();
-        let pin = sha256(&bytes);
-        let list = format!("1089-1-0000\t{pin}\tHE HOPED\n1188-2-0000\t{pin}\tYOU WILL\n");
+        let (list, bytes) = listed_corpus();
         let write = writing(&bytes);
         let cached = root.path().join("cached");
         fs::create_dir_all(cached.join(AUDIO)).unwrap();
@@ -559,31 +562,14 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_manifest_edited_since_its_build_is_kept() {
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("librispeech");
-        let bytes = encode_wav(&speech(1)).unwrap();
-        let list = format!("1089-1-0000\t{}\tHE HOPED\n", sha256(&bytes));
-        let write = writing(&bytes);
-        build_listed(&list, &folder, || Ok(()), write, &never()).unwrap();
-        let mut tagged = Line::new(folder.join(AUDIO).join("1089-1-0000.wav"), "HE HOPED");
-        tagged.tags = vec!["accent".to_owned()];
-        let tagged = tagged.encode().unwrap();
-        fs::write(folder.join(MANIFEST), &tagged).unwrap();
-
-        let again = build_listed(&list, &folder, || Ok(()), write, &never());
-
-        assert!(matches!(again, Err(BuildError::Exists { .. })));
-        assert_eq!(manifest(&folder), tagged);
-    }
-
-    #[test]
     fn a_folder_holding_what_the_build_never_writes_is_kept() {
-        let bytes = encode_wav(&speech(1)).unwrap();
-        let pin = sha256(&bytes);
-        let list = format!("1089-1-0000\t{pin}\tHE HOPED\n1188-2-0000\t{pin}\tYOU WILL\n");
+        let (list, bytes) = listed_corpus();
         type Plant = fn(&Path, &Path);
-        let cases: [(&str, Plant); 3] = [
+        let cases: [(&str, Plant); 4] = [
+            ("a tagged manifest", |folder, _| {
+                let tagged = manifest(folder).replacen("\t\t\n", "\t\taccent\n", 1);
+                fs::write(folder.join(MANIFEST), tagged).unwrap();
+            }),
             ("a linked WAV", |folder, sentinel| {
                 let wav = folder.join(AUDIO).join("1089-1-0000.wav");
                 fs::remove_file(&wav).unwrap();
@@ -642,9 +628,7 @@ mod tests {
     fn a_cancelled_listed_build_publishes_no_manifest() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("librispeech");
-        let bytes = encode_wav(&speech(1)).unwrap();
-        let pin = sha256(&bytes);
-        let list = format!("1089-1-0000\t{pin}\tHE HOPED\n1188-2-0000\t{pin}\tYOU WILL\n");
+        let (list, bytes) = listed_corpus();
         let cancel = CancelToken::new();
         let write_then_cancel = |_: &str, wav: &Path| {
             fs::write(wav, &bytes).unwrap();

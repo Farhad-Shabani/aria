@@ -373,10 +373,6 @@ mod tests {
         text.split_whitespace().map(str::to_owned).collect()
     }
 
-    fn aligned(reference: &str, hypothesis: &str) -> Alignment {
-        align(&words(reference), &words(hypothesis))
-    }
-
     #[test]
     fn tied_paths_prefer_deletion_before_insertion() {
         let alignment = exact_alignment("a b", "b a");
@@ -405,66 +401,11 @@ mod tests {
     }
 
     #[test]
-    fn an_exact_transcript_has_no_errors() {
-        assert_eq!(
-            aligned("the socket closes", "the socket closes"),
-            Alignment::default()
-        );
-    }
-
-    #[test]
-    fn each_kind_of_error_is_counted_separately() {
-        assert_eq!(
-            aligned("a b c", "a x c"),
-            Alignment {
-                substitutions: 1,
-                ..Alignment::default()
-            }
-        );
-        assert_eq!(
-            aligned("a b c", "a c"),
-            Alignment {
-                deletions: 1,
-                ..Alignment::default()
-            }
-        );
-        assert_eq!(
-            aligned("a b c", "a b z c"),
-            Alignment {
-                insertions: 1,
-                ..Alignment::default()
-            }
-        );
-    }
-
-    #[test]
-    fn an_empty_transcript_loses_every_reference_word() {
-        assert_eq!(
-            aligned("a b c", ""),
-            Alignment {
-                deletions: 3,
-                ..Alignment::default()
-            }
-        );
-    }
-
-    #[test]
-    fn a_transcript_of_nothing_is_all_insertions() {
-        assert_eq!(
-            aligned("", "a b c"),
-            Alignment {
-                insertions: 3,
-                ..Alignment::default()
-            }
-        );
-    }
-
-    #[test]
     fn every_case_matches_an_independent_scorer() {
         let mut differences = Vec::new();
         for case in SCORER_CASES.lines() {
             let case: ScorerCase = serde_json::from_str(case).expect("the case should parse");
-            let alignment = aligned(&case.reference, &case.hypothesis);
+            let alignment = align(&words(&case.reference), &words(&case.hypothesis));
             let expected = Alignment {
                 substitutions: case.substitutions,
                 deletions: case.deletions,

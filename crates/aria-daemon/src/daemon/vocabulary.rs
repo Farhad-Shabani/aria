@@ -146,10 +146,6 @@ mod tests {
         Worker::new(Arc::clone(runtime), worker, watch::channel(None).1)
     }
 
-    fn test_key() -> Arc<StorageKey> {
-        Arc::new(StorageKey::for_tests())
-    }
-
     struct Running {
         shutdown: CancellationToken,
         task: tokio::task::JoinHandle<()>,
@@ -266,7 +262,11 @@ mod tests {
         dictionary.add("Adzviser").unwrap();
         let (runtime, inner) = Runtime::new_with(
             true,
-            personal_sources(&test_key(), dictionary, root.path().join("memory")),
+            personal_sources(
+                &Arc::new(StorageKey::for_tests()),
+                dictionary,
+                root.path().join("memory"),
+            ),
             settings(root.path()),
             ProjectResolver::new(home(root.path())),
             LocalCollector::new(LocalExtractor, home(root.path())),

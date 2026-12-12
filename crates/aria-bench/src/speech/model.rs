@@ -59,21 +59,17 @@ mod tests {
 
     use super::*;
 
-    fn weights(url: &'static str) -> ModelDownload {
-        ModelDownload {
-            file_name: "weights.bin",
-            url,
-            bytes: 7,
-            sha256: "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c",
-            unpack: Unpack::Plain,
-        }
-    }
-
     #[test]
     fn a_pinned_file_stays_and_any_other_is_downloaded_again() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("weights.bin");
-        let unreachable = weights("https://127.0.0.1:1/weights.bin");
+        let unreachable = ModelDownload {
+            file_name: "weights.bin",
+            url: "https://127.0.0.1:1/weights.bin",
+            bytes: 7,
+            sha256: "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c",
+            unpack: Unpack::Plain,
+        };
         fs::write(&path, "weights").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 

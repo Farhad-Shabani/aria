@@ -480,25 +480,11 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_written_column_means_no_written_reference() {
-        let (_directory, dir) = corpus_dir();
-        let audio = silent_wav(&dir, "a", CANONICAL_SAMPLE_RATE, CANONICAL_SAMPLE_RATE / 2);
-        fs::write(
-            dir.join(MANIFEST),
-            format!("{}\twords\t\t\n", audio.display()),
-        )
-        .unwrap();
-
-        let corpus = Corpus::load(&dir).unwrap();
-
-        assert_eq!(corpus.entries()[0].written, None);
-        assert!(corpus.entries()[0].tags.is_empty());
-    }
-
-    #[test]
     fn a_two_column_manifest_matches_a_run_without_written_references_or_tags() {
         let (_directory, dir) = corpus_dir();
         let corpus = fixture(&dir, &["a"]);
+        assert_eq!(corpus.entries()[0].written, None);
+        assert!(corpus.entries()[0].tags.is_empty());
         let audio = &corpus.entries()[0].path;
         fs::write(
             dir.join(MANIFEST),

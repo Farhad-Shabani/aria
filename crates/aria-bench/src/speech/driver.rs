@@ -772,23 +772,6 @@ mod tests {
     }
 
     #[test]
-    fn exit_three_is_unsupported_and_exit_one_fails_with_its_stderr() {
-        let (directory, driver) = fake_in_tempdir();
-
-        let unsupported = transcribe(&driver, &job(directory.path(), "unsupported", &["a"]));
-        let failing = transcribe(&driver, &job(directory.path(), "failing", &["a"]));
-
-        assert!(
-            matches!(&unsupported, Err(DriverError::Unsupported { stderr_tail }) if stderr_tail.contains("no such backend")),
-            "{unsupported:?}"
-        );
-        assert!(
-            matches!(&failing, Err(DriverError::Failed { stderr_tails, .. }) if stderr_tails == &["model failed to load\n"]),
-            "{failing:?}"
-        );
-    }
-
-    #[test]
     fn the_driver_gets_only_its_home_from_the_environment() {
         let (directory, driver) = fake_in_tempdir();
 

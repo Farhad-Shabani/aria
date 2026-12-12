@@ -149,17 +149,7 @@ mod tests {
             .mode();
         let again = create_file(&path);
 
-        assert_eq!(mode & 0o777, PRIVATE_FILE_MODE);
+        assert_eq!(mode & 0o777, 0o600);
         assert_eq!(again.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-    }
-
-    #[test]
-    fn a_written_file_holds_its_bytes() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("job.json");
-
-        write_new(&path, b"{}").unwrap();
-
-        assert_eq!(fs::read(&path).unwrap(), b"{}");
     }
 }

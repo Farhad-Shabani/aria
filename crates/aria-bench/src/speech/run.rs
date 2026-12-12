@@ -549,6 +549,9 @@ mod tests {
         assert!(!named.is_clean());
         assert_eq!(depths.jobs.len(), 5);
         assert!(depths.is_clean());
+        assert!(
+            matches!(&engine.jobs[0].outcome, JobOutcome::Unsupported(reason) if reason == "no such backend")
+        );
         assert!(!engine.is_clean());
     }
 
@@ -792,20 +795,21 @@ mod tests {
     }
 
     #[test]
-    fn a_readout_other_than_the_one_its_results_scored_is_refused() {
+    fn mismatched_results_are_refused_even_when_the_readout_digest_matches() {
         let harness = Harness::new();
         let matrix = harness.matrix(Depths::Named(vec![DepthKind::Model]), "whisper", &["a"]);
         harness
             .run(&matrix, "first", |_| {}, &CancelToken::never())
             .unwrap();
         let first = harness.directory.path().join("runs/first");
-        let readout = first.join("readouts/HEAD-model-short-whisper.jsonl");
-        let text = fs::read_to_string(&readout).unwrap();
-        let (header, lines) = text.split_once('\n').unwrap();
-        let mut header: serde_json::Value = serde_json::from_str(header).unwrap();
-        header["load_ms"] = 1.into();
-        fs::remove_file(&readout).unwrap();
-        fs::write(&readout, format!("{header}\n{lines}")).unwrap();
+        let results = first.join("HEAD-model-short-whisper.jsonl");
+        let scored = Results::load(&results).unwrap();
+        let mut header = scored.header().clone();
+        header.readout.load_ms += 1;
+        Results::new(header, scored.rows().to_vec())
+            .unwrap()
+            .replace(&results)
+            .unwrap();
         let to = harness.directory.path().join("runs/again");
 
         let refused = rescore(

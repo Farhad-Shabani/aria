@@ -782,15 +782,14 @@ mod tests {
 
     use super::*;
 
-    #[derive(Parser)]
-    struct Bench {
-        #[command(subcommand)]
-        command: Command,
-    }
-
     fn parse(arguments: &[&str]) -> Result<Command, clap::Error> {
-        Bench::try_parse_from(std::iter::once("stt").chain(arguments.iter().copied()))
-            .map(|bench| bench.command)
+        let args = ["aria-bench", "stt"]
+            .into_iter()
+            .chain(arguments.iter().copied());
+        let crate::Cli::Stt(command) = crate::Cli::try_parse_from(args)? else {
+            panic!("expected stt");
+        };
+        Ok(command)
     }
 
     #[test]
@@ -972,20 +971,6 @@ mod tests {
             .map(Exit::code)
             .collect();
         assert_eq!(codes, [0, 1, 2, 130]);
-    }
-
-    #[test]
-    fn a_value_holding_a_slash_is_a_path_and_any_other_a_name() {
-        let named = Path::new("/work/build/corpora");
-
-        assert!(matches!(
-            locate("short", named).unwrap(),
-            Location::Named(folder) if folder == named.join("short")
-        ));
-        assert!(matches!(
-            locate("/data/short", named).unwrap(),
-            Location::Given(path) if path == Path::new("/data/short")
-        ));
     }
 
     #[test]

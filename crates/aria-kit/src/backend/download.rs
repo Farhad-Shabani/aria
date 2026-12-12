@@ -391,6 +391,7 @@ mod tests {
         fs::write(&dest, b"earlier").unwrap();
         finish(&part, &WEIGHTS, &dest).unwrap();
 
+        assert!(!part.exists());
         assert_eq!(fs::read(&dest).unwrap(), b"weights");
     }
 
@@ -407,16 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn promote_renames_the_part_into_place() {
-        let (_dir, dest, part) = part_holding(b"weights");
-
-        promote(&part, &dest).unwrap();
-
-        assert!(!part.exists());
-        assert_eq!(fs::read(&dest).unwrap(), b"weights");
-    }
-
-    #[test]
     fn promote_tightens_a_part_others_could_write() {
         let (_dir, dest, part) = part_holding(b"weights");
         fs::set_permissions(&part, fs::Permissions::from_mode(0o666)).unwrap();
@@ -424,7 +415,7 @@ mod tests {
         promote(&part, &dest).unwrap();
 
         let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, MODEL_FILE_MODE);
+        assert_eq!(mode, 0o644);
     }
 
     #[test]

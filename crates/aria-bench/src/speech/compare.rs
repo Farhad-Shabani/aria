@@ -647,10 +647,12 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_entry_leaves_a_table_cell_with_no_interval() {
+    fn a_failed_entry_leaves_no_interval_or_conclusive_verdict() {
         let baseline = results("v0.13.0", "whisper", [1; 10]);
         let candidate = first_failed(results("HEAD", "whisper", [2; 10]));
 
+        let comparison = check(&baseline, &candidate, 0.0).unwrap();
+        assert_eq!(comparison.decision, Decision::Inconclusive);
         let tables = tables(&[baseline, candidate], false).unwrap();
 
         let [_, Some(failed)] = &tables[0].rows[0].cells[..] else {
@@ -816,17 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_entry_leaves_the_check_inconclusive() {
-        let baseline = results("v0.13.0", "whisper", [1; 10]);
-        let candidate = first_failed(baseline.clone());
-
-        let comparison = check(&baseline, &candidate, 0.0).unwrap();
-
-        assert_eq!(comparison.decision, Decision::Inconclusive);
-    }
-
-    #[test]
-    fn a_baseline_names_no_host_and_refuses_failed_entries() {
+    fn a_baseline_omits_the_host_and_survives_failed_or_stale_updates() {
         let directory = tempfile::tempdir().unwrap();
         let run = directory.path().join("run.jsonl");
         let destination = directory.path().join("baselines/stt.jsonl");
@@ -849,21 +841,8 @@ mod tests {
             Err(CompareError::Failed(1))
         ));
         assert_eq!(fs::read(&destination).unwrap(), kept);
-    }
 
-    #[test]
-    fn a_baseline_scored_by_another_scorer_is_refused_and_the_old_one_kept() {
-        let directory = tempfile::tempdir().unwrap();
-        let destination = directory.path().join("stt.jsonl");
-        let current = directory.path().join("current.jsonl");
         let stale = directory.path().join("stale.jsonl");
-        edited(results("HEAD", "whisper", [1; 10]), |header, _| {
-            header.scorer_sha256 = score::fingerprint().unwrap();
-        })
-        .write(&current)
-        .unwrap();
-        save_baseline(&current, &destination).unwrap();
-        let kept = fs::read(&destination).unwrap();
         edited(results("HEAD", "whisper", [1; 10]), |header, _| {
             header.scorer_sha256 = "an older scorer".to_owned();
         })

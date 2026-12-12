@@ -319,17 +319,16 @@ mod tests {
     }
 
     #[test]
-    fn a_compound_written_as_one_word_matches_two_spoken_words() {
-        let errors = spoken_errors("read the white paper", "read the whitepaper");
+    fn compounds_match_in_either_direction_and_keep_the_spoken_word_count() {
+        let separate = "read the white paper";
+        let joined = "read the whitepaper";
+        let merged = spoken_errors(separate, joined);
+        let split = spoken_errors(joined, separate);
+        let apart = spoken_errors(separate, "read a white paper");
 
-        assert_eq!(errors.words, Alignment::default());
-    }
-
-    #[test]
-    fn a_compound_said_as_one_word_matches_two_written_words() {
-        let errors = spoken_errors("read the whitepaper", "read the white paper");
-
-        assert_eq!(errors.words, Alignment::default());
+        assert_eq!(merged.words, Alignment::default());
+        assert_eq!(split.words, Alignment::default());
+        assert_eq!((merged.reference_words, apart.reference_words), (4, 4));
     }
 
     #[test]
@@ -343,14 +342,6 @@ mod tests {
                 ..Alignment::default()
             }
         );
-    }
-
-    #[test]
-    fn a_reference_counts_the_words_said_whatever_the_text_merged() {
-        let merged = spoken_errors("read the white paper", "read the whitepaper");
-        let apart = spoken_errors("read the white paper", "read a white paper");
-
-        assert_eq!((merged.reference_words, apart.reference_words), (4, 4));
     }
 
     #[test]

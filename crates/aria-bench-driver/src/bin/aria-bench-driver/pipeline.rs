@@ -304,40 +304,24 @@ mod tests {
         );
 
         for delivery in [Delivery::Streaming, Delivery::Complete] {
-            let mut presser = presser(
-                Scripted::hearing(NAMED),
-                delivery,
-                Cleanup::default(),
-                NameSource::None,
-            );
+            for stream in [Some(plan().stream), None] {
+                let mut presser = Presser::load(
+                    Scripted::hearing(NAMED),
+                    stream,
+                    Language::Automatic,
+                    delivery,
+                    Cleanup::default(),
+                    NameSource::None,
+                )
+                .unwrap();
 
-            let heard = presser.press(&audio);
-            let unheard = presser.press(&silence);
-
-            assert_eq!(heard, (NAMED.to_owned(), Outcome::Heard), "{delivery:?}");
-            assert_eq!(unheard, (String::new(), Outcome::NoSpeech), "{delivery:?}");
-        }
-    }
-
-    #[test]
-    fn an_engine_that_decodes_only_whole_recordings_presses_by_either_delivery() {
-        let directory = tempfile::tempdir().unwrap();
-        let audio = speech(directory.path());
-
-        for delivery in [Delivery::Streaming, Delivery::Complete] {
-            let mut presser = Presser::load(
-                Scripted::hearing(NAMED),
-                None,
-                Language::Automatic,
-                delivery,
-                Cleanup::default(),
-                NameSource::None,
-            )
-            .unwrap();
-
-            let heard = presser.press(&audio);
-
-            assert_eq!(heard, (NAMED.to_owned(), Outcome::Heard), "{delivery:?}");
+                let heard = presser.press(&audio);
+                assert_eq!(heard, (NAMED.to_owned(), Outcome::Heard), "{delivery:?}");
+                if stream.is_some() {
+                    let unheard = presser.press(&silence);
+                    assert_eq!(unheard, (String::new(), Outcome::NoSpeech), "{delivery:?}");
+                }
+            }
         }
     }
 

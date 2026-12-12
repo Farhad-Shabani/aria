@@ -309,24 +309,11 @@ fn read_header(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Depth, Engine, Job};
 
-    fn job(directory: &Path, ids: &[&str]) -> Job {
-        Job::new(
-            Depth::Model,
-            Engine {
-                backend: "whisper".to_owned(),
-                model: None,
-                device: None,
-                language: None,
-                python: None,
-            },
-            ids.iter()
-                .map(|id| directory.join(format!("{id}.wav")))
-                .collect(),
-            directory.join("readout.jsonl"),
-        )
-        .unwrap()
+    fn readout() -> (tempfile::TempDir, PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("readout.jsonl");
+        (directory, path)
     }
 
     fn header() -> ReadoutHeader {
@@ -357,35 +344,14 @@ mod tests {
         }
     }
 
-    fn started(job: &Job) -> ReadoutWriter {
-        ReadoutFile::create(job.readout())
-            .unwrap()
-            .start(&header())
-            .unwrap()
-    }
-
-    fn finished(job: &Job, ids: &[&str]) {
-        let mut writer = ReadoutFile::create(job.readout())
-            .unwrap()
-            .start(&header())
-            .unwrap();
-        for id in ids {
-            writer
-                .push(&ReadoutLine {
-                    id: (*id).to_owned(),
-                    text: format!("text of {id}"),
-                    outcome: Outcome::Heard,
-                })
-                .unwrap();
-        }
-        writer.finish().unwrap();
+    fn started(path: &Path, header: &ReadoutHeader) -> ReadoutWriter {
+        ReadoutFile::create(path).unwrap().start(header).unwrap()
     }
 
     #[test]
     fn a_finished_readout_reads_back_in_entry_order() {
-        let directory = tempfile::tempdir().unwrap();
-        let job = job(directory.path(), &["a", "b"]);
-        let mut writer = started(&job);
+        let (_directory, path) = readout();
+        let mut writer = started(&path, &header());
         writer.push(&line("a", Outcome::Heard)).unwrap();
         writer
             .push(&line("b", Outcome::Failed("decode".to_owned())))
@@ -393,61 +359,56 @@ mod tests {
 
         writer.finish().unwrap();
 
-        let readout = read_readout_for(job.readout(), job.ids()).unwrap();
+        let readout = read_readout_for(&path, ["a", "b"]).unwrap();
         assert_eq!(readout.header, header());
         assert_eq!(
             readout.lines[1].outcome,
             Outcome::Failed("decode".to_owned())
         );
-        assert!(!part_path(job.readout()).exists());
+        assert!(!part_path(&path).exists());
     }
 
     #[test]
     fn an_unfinished_readout_keeps_only_its_part_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let job = job(directory.path(), &["a", "b"]);
-        let mut writer = started(&job);
+        let (_directory, path) = readout();
+        let mut writer = started(&path, &header());
         writer.push(&line("a", Outcome::NoSpeech)).unwrap();
 
         drop(writer);
 
-        assert!(!job.readout().exists());
-        let partial = read_partial(&part_path(job.readout())).unwrap();
+        assert!(!path.exists());
+        let partial = read_partial(&part_path(&path)).unwrap();
         assert_eq!(partial.lines, [line("a", Outcome::NoSpeech)]);
     }
 
     #[test]
     fn an_unstarted_readout_leaves_no_part_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let job = job(directory.path(), &["a"]);
+        let (_directory, path) = readout();
 
-        drop(ReadoutFile::create(job.readout()).unwrap());
+        drop(ReadoutFile::create(&path).unwrap());
 
-        assert!(!part_path(job.readout()).exists());
+        assert!(!part_path(&path).exists());
     }
 
     #[test]
     fn a_readout_that_appears_meanwhile_is_not_replaced() {
-        let directory = tempfile::tempdir().unwrap();
-        let job = job(directory.path(), &["a"]);
-        let mut writer = started(&job);
+        let (_directory, path) = readout();
+        let mut writer = started(&path, &header());
         writer.push(&line("a", Outcome::Heard)).unwrap();
-        std::fs::write(job.readout(), "someone else's").unwrap();
+        std::fs::write(&path, "someone else's").unwrap();
 
         assert!(writer.finish().is_err());
-        assert_eq!(
-            std::fs::read_to_string(job.readout()).unwrap(),
-            "someone else's"
-        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's");
     }
 
     #[test]
     fn a_line_cut_off_inside_a_character_is_left_out_of_a_partial_readout() {
-        let directory = tempfile::tempdir().unwrap();
-        let job = job(directory.path(), &["a", "b"]);
-        finished(&job, &["a"]);
-        let part = part_path(job.readout());
-        let mut bytes = std::fs::read(job.readout()).unwrap();
+        let (_directory, path) = readout();
+        let mut writer = started(&path, &header());
+        writer.push(&line("a", Outcome::Heard)).unwrap();
+        writer.finish().unwrap();
+        let part = part_path(&path);
+        let mut bytes = std::fs::read(&path).unwrap();
         // Cut between the two bytes of "é".
         bytes.extend_from_slice(b"{\"id\":\"b\",\"text\":\"caf\xc3");
         std::fs::write(&part, bytes).unwrap();
@@ -458,55 +419,51 @@ mod tests {
     }
 
     #[test]
-    fn a_readout_that_skips_an_entry_does_not_answer_its_job() {
-        let directory = tempfile::tempdir().unwrap();
-        let job = job(directory.path(), &["a", "b"]);
-        finished(&job, &["a"]);
+    fn a_readout_must_answer_each_entry_once() {
+        for ids in [&["a"][..], &["a", "a"]] {
+            let (_directory, path) = readout();
+            let mut writer = started(&path, &header());
+            for id in ids {
+                writer.push(&line(id, Outcome::Heard)).unwrap();
+            }
+            writer.finish().unwrap();
 
-        assert!(matches!(
-            read_readout_for(job.readout(), job.ids()),
-            Err(ReadoutError::Mismatch { .. })
-        ));
-    }
-
-    #[test]
-    fn a_readout_that_repeats_an_entry_does_not_answer_its_job() {
-        let directory = tempfile::tempdir().unwrap();
-        let job = job(directory.path(), &["a", "b"]);
-        finished(&job, &["a", "a"]);
-
-        assert!(matches!(
-            read_readout_for(job.readout(), job.ids()),
-            Err(ReadoutError::Mismatch { .. })
-        ));
+            assert!(
+                matches!(
+                    read_readout_for(&path, ["a", "b"]),
+                    Err(ReadoutError::Mismatch { .. })
+                ),
+                "{ids:?}"
+            );
+        }
     }
 
     #[test]
     fn a_readout_of_another_format_is_unsupported() {
-        let directory = tempfile::tempdir().unwrap();
-        let job = job(directory.path(), &["a"]);
+        let (_directory, path) = readout();
         let other = crate::READOUT_SCHEMA + 1;
-        std::fs::write(job.readout(), format!("{{\"schema\":{other}}}\n")).unwrap();
+        std::fs::write(&path, format!("{{\"schema\":{other}}}\n")).unwrap();
 
         assert!(matches!(
-            read_readout_for(job.readout(), job.ids()),
+            read_readout_for(&path, ["a"]),
             Err(ReadoutError::Unsupported { found }) if found == other
         ));
     }
 
     #[test]
     fn a_complete_readout_refuses_a_torn_line_and_a_missing_header() {
-        let directory = tempfile::tempdir().unwrap();
-        let job = job(directory.path(), &["a", "b"]);
-        finished(&job, &["a", "b"]);
-        let mut bytes = std::fs::read(job.readout()).unwrap();
+        let (directory, path) = readout();
+        let mut writer = started(&path, &header());
+        writer.push(&line("a", Outcome::Heard)).unwrap();
+        writer.push(&line("b", Outcome::Heard)).unwrap();
+        writer.finish().unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
         bytes.pop();
         let torn = directory.path().join("torn.jsonl");
         std::fs::write(&torn, bytes).unwrap();
         let headless = directory.path().join("headless.jsonl");
         std::fs::write(&headless, "").unwrap();
 
-        assert!(read_readout_for(job.readout(), ["a", "b"]).is_ok());
         assert!(matches!(
             read_readout_for(&torn, ["a", "b"]),
             Err(ReadoutError::Torn { line: 3, .. })

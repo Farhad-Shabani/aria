@@ -229,27 +229,20 @@ mod tests {
         assert!(!directory.path().join("readout.jsonl.part").exists());
     }
 
-    fn model(directory: &Path) -> std::path::PathBuf {
+    fn speech_job(directory: &Path, depth: Depth) -> (Job, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
 
         let model = directory.join("model");
         std::fs::create_dir(&model).unwrap();
         std::fs::set_permissions(&model, std::fs::Permissions::from_mode(0o755)).unwrap();
         crate::write_entry(&model.join("vocab.txt"), "");
-        model
-    }
-
-    #[test]
-    fn the_load_time_covers_hashing_the_model() {
-        let directory = tempfile::tempdir().unwrap();
-        let model = model(directory.path());
-        let audio = directory.path().join("speech.wav");
+        let audio = directory.join("speech.wav");
         crate::write_entry(
             &audio,
             include_bytes!("../../../../aria-kit/tests/fixtures/speech.wav"),
         );
         let job = Job::new(
-            Depth::Model,
+            depth,
             Engine {
                 backend: "parakeet".to_owned(),
                 model: Some(model),
@@ -258,11 +251,18 @@ mod tests {
                 python: None,
             },
             vec![audio],
-            directory.path().join("readout.jsonl"),
+            directory.join("readout.jsonl"),
         )
         .unwrap();
-        let path = directory.path().join("job.json");
+        let path = directory.join("job.json");
         write_job(&path, &job).unwrap();
+        (job, path)
+    }
+
+    #[test]
+    fn the_load_time_covers_hashing_the_model() {
+        let directory = tempfile::tempdir().unwrap();
+        let (job, path) = speech_job(directory.path(), Depth::Model);
 
         let slow_hashing = |model: &Path| {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -284,29 +284,12 @@ mod tests {
     #[test]
     fn a_pipeline_job_writes_its_header_and_a_line_per_entry() {
         let directory = tempfile::tempdir().unwrap();
-        let model = model(directory.path());
-        let audio = directory.path().join("speech.wav");
-        crate::write_entry(
-            &audio,
-            include_bytes!("../../../../aria-kit/tests/fixtures/speech.wav"),
-        );
-        let job = Job::new(
+        let (job, path) = speech_job(
+            directory.path(),
             Depth::Pipeline {
                 delivery: Delivery::Streaming,
             },
-            Engine {
-                backend: "parakeet".to_owned(),
-                model: Some(model),
-                device: Some(Device::Cpu),
-                language: None,
-                python: None,
-            },
-            vec![audio],
-            directory.path().join("readout.jsonl"),
-        )
-        .unwrap();
-        let path = directory.path().join("job.json");
-        write_job(&path, &job).unwrap();
+        );
 
         run_with(
             &path,

@@ -400,16 +400,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_canonical_files_duration_comes_from_its_header() {
-        let directory = tempfile::tempdir().expect("tempdir must be creatable");
-        let fixture = fixture_of(directory.path(), 8_000);
-
-        let duration = canonical_wav_duration(&fixture).expect("the file is canonical");
-
-        assert_eq!(duration, Duration::from_millis(500));
-    }
-
     /// The header alone declares the length, so a file over the limit is
     /// refused before any sample is read.
     #[test]

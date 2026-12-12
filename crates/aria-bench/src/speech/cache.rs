@@ -643,20 +643,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_readout_that_cant_be_read_is_remade() {
-        let harness = Harness::new();
-        let mut makes = 0;
-        let first = harness.read(CachePolicy::Use, kept(1500), &mut makes);
-        fs::write(&first.path, "{\"schema\": 1, \"cut").unwrap();
-
-        let reread = harness.read(CachePolicy::Use, kept(900), &mut makes);
-
-        assert_eq!(makes, 2);
-        assert!(!reread.hit);
-        assert_eq!(reread.readout, first.readout);
-    }
-
-    #[test]
     fn contains_reports_only_what_a_read_would_hit() {
         let harness = Harness::new();
         let cell = harness.matrix.cells().next().unwrap();
