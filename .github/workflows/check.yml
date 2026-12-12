@@ -97,6 +97,8 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: just@1.58.0
+      - name: Test accuracy run isolation
+        run: bash crates/aria-bench/tests/accuracy.sh
       # The acceptance cases that start a daemon need a transcription model.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
