@@ -71,9 +71,13 @@ impl CacheKey {
         let depth = match *cell.depth() {
             Depth::Model => DepthPart::Model,
             Depth::Stream => DepthPart::Stream,
-            Depth::Pipeline { delivery } => DepthPart::Pipeline { delivery },
+            Depth::Pipeline {
+                delivery,
+                application: _,
+            } => DepthPart::Pipeline { delivery },
             Depth::Vocabulary {
                 delivery,
+                application: _,
                 names:
                     VocabularyFiles {
                         project: _,
@@ -82,6 +86,7 @@ impl CacheKey {
             } => DepthPart::Vocabulary { delivery, inputs },
             Depth::Cleaned {
                 delivery,
+                application: _,
                 names:
                     VocabularyFiles {
                         project: _,
@@ -90,6 +95,7 @@ impl CacheKey {
             } => DepthPart::Cleaned { delivery, inputs },
         };
         let parts = Parts {
+            application: cell.depth().application(),
             job_schema: JOB_SCHEMA,
             readout_schema: READOUT_SCHEMA,
             driver: cell.driver().sha256(),
@@ -123,6 +129,8 @@ impl CacheKey {
 
 #[derive(Serialize)]
 struct Parts<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    application: Option<&'a str>,
     job_schema: u32,
     readout_schema: u32,
     driver: &'a str,
@@ -844,25 +852,30 @@ mod tests {
     }
 
     #[test]
-    fn the_os_build_joins_the_key() {
+    fn the_os_build_and_target_app_join_the_key() {
         let directory = tempfile::tempdir().unwrap();
         let corpus_dir = directory.path().join("short");
         fs::create_dir(&corpus_dir).unwrap();
-        let key = |system: &str| {
+        let key = |system: &str, application: Option<&str>| {
             let driver = driver::fake(&directory.path().join("HEAD")).on_system(system);
             let matrix = Matrix::new(
                 vec![driver],
-                Depths::Named(vec![DepthKind::Model]),
+                Depths::Named(vec![DepthKind::Pipeline]),
                 vec![corpus::fixture(&corpus_dir, &["a"])],
                 vec!["whisper".to_owned()],
                 vec![Delivery::Streaming],
-                Shared::default(),
+                Shared {
+                    application: application.map(str::to_owned),
+                    ..Shared::default()
+                },
             )
             .unwrap();
             CacheKey::hash(&matrix.cells().next().unwrap()).unwrap()
         };
 
-        assert_ne!(key("macOS 27.2"), key("macOS 27.2.1"));
+        let original = key("macOS 27.2", None);
+        assert_ne!(original, key("macOS 27.2.1", None));
+        assert_ne!(original, key("macOS 27.2", Some("com.apple.Notes")));
     }
 
     #[test]

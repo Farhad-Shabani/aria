@@ -348,7 +348,7 @@ test-model directory=(cache_directory() / "aria-test-models"):
 
 # Build the speech bench and HEAD's driver into build/drivers/HEAD
 driver:
-    bash crates/aria-bench/scripts/build-driver.sh target -p aria-bench
+    bash crates/aria-bench/scripts/build-driver.sh --bin aria-bench
 
 # Compare accuracy with a saved run or measure a missing baseline from a commit
 accuracy-check base="" commit="" suite="full": driver

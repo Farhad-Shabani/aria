@@ -4,22 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths:
-      - ".cargo/**"
-      - ".github/workflows/accuracy.yml"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "justfile"
-      - "rust-toolchain.toml"
-      - "crates/aria-bench/**"
-      - "crates/aria-bench-driver/**"
-      - "crates/aria-indexer/src/dictionary.rs"
-      - "crates/aria-kit/**"
-      - "crates/aria-primitives/**"
-      - "crates/aria-settings/**"
-      - "crates/aria-stt/**"
-      - "crates/aria-testkit/**"
-      - "crates/aria-voice/**"
 
 permissions:
   contents: read
@@ -32,16 +16,41 @@ env:
   RUN_DIR: ${{ github.workspace }}/build/accuracy-${{ github.run_id }}-${{ github.run_attempt }}
   BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Cancelling a main run would leave the next commit without a cached baseline.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
+  scope:
+    name: Accuracy inputs
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.inputs.outputs.base }}
+      head: ${{ steps.inputs.outputs.head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test accuracy scope
+        run: bash crates/aria-bench/tests/accuracy-inputs.sh
+      - name: Compare speech inputs
+        id: inputs
+        run: |
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth 1 origin "$BASE_SHA"
+          fi
+          base=$(bash crates/aria-bench/scripts/accuracy-inputs.sh "$BASE_SHA")
+          head=$(bash crates/aria-bench/scripts/accuracy-inputs.sh HEAD)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+
   accuracy:
     name: Accuracy
+    needs: scope
+    if: needs.scope.outputs.base != needs.scope.outputs.head
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: macos-26
-    timeout-minutes: 60
+    # A cache miss on main can require two full runs.
+    timeout-minutes: ${{ github.event_name == 'push' && 120 || 60 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,18 +68,32 @@ jobs:
         with:
           path: build/models/parakeet
           key: ${{ env.MODEL_KEY }}
+      # The runner image can affect the scores.
+      - name: Identify the runner image and corpus inputs
+        id: inputs
+        env:
+          DICTATION: ${{ hashFiles('crates/aria-bench/corpus/dictation/**', 'crates/aria-bench/scripts/accuracy.sh') }}
+        run: |
+          LISTS=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists)
+          echo "lists=$LISTS" >> "$GITHUB_OUTPUT"
+          echo "results=${ImageOS:-unknown}-${ImageVersion:-unknown}-$LISTS-$DICTATION" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: corpus
         with:
-          path: build/corpora/librispeech/wav
-          key: corpora-librispeech-${{ hashFiles('crates/aria-bench/corpus/librispeech-test-clean.tsv') }}
-      - name: Test accuracy run isolation
-        run: bash crates/aria-bench/tests/accuracy.sh
+          path: |
+            build/corpora/librispeech/wav
+            build/accuracy-corpora/*/librispeech-small/wav
+          key: corpora-librispeech-${{ steps.inputs.outputs.lists }}
       - name: Build the driver and prepare LibriSpeech
+        id: build
         env:
           CORPUS_HIT: ${{ steps.corpus.outputs.cache-hit }}
         run: |
-          just driver &
+          (
+            start=$SECONDS
+            just driver
+            echo "seconds=$((SECONDS - start))" >> "$GITHUB_OUTPUT"
+          ) &
           build=$!
           if [ "$CORPUS_HIT" != true ]; then
               mkdir -p build/corpus/librispeech
@@ -80,58 +103,84 @@ jobs:
               tar -xzf "$RUNNER_TEMP/test-clean.tar.gz" -C build/corpus/librispeech
           fi
           wait "$build"
-      # The runner image can affect the scores.
-      - name: Identify the runner image and recording lists
-        id: image
-        env:
-          LISTS: ${{ hashFiles('crates/aria-bench/corpus/librispeech-test-clean.tsv', 'crates/aria-bench/corpus/librispeech-pr.txt') }}
-        run: echo "name=${ImageOS:-unknown}-${ImageVersion:-unknown}-$LISTS" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: base
         with:
           path: build/stored-results
-          key: stt-results-${{ steps.image.outputs.name }}-${{ env.BASE_SHA }}
+          key: stt-results-${{ steps.inputs.outputs.results }}-${{ needs.scope.outputs.base }}
       - name: Note a base commit with no stored results
         if: steps.base.outputs.cache-hit != 'true'
         run: echo "::notice::No matching baseline for $BASE_SHA. This run measures the base driver if the commit has one."
-      - name: Check word error rate against the base commit
+      - name: Check speech accuracy against the base commit
+        id: check
         env:
-          SUITE: ${{ github.event_name == 'pull_request' && 'pr' || 'both' }}
+          SUITE: ${{ github.event_name == 'pull_request' && 'small' || 'both' }}
           BASE: ${{ steps.base.outputs.cache-hit == 'true' && 'build/stored-results' || '' }}
         run: bash crates/aria-bench/scripts/accuracy.sh "$BASE" "$BASE_SHA" "$SUITE" --report "$RUN_DIR"
-      - name: Summarize
-        if: ${{ !cancelled() }}
-        continue-on-error: true
+      - name: Summarize accuracy
+        if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
+        env:
+          BUILD_SECONDS: ${{ steps.build.outputs.seconds }}
+          OUTCOME: ${{ steps.check.outcome }}
         run: |
-          [ -d "$RUN_DIR/candidate" ] || exit 0
-          echo "### Speech accuracy" >> "$GITHUB_STEP_SUMMARY"
-          if [ ! -d "$RUN_DIR/base" ] && [ -f "$RUN_DIR/verdicts.txt" ]; then
-              echo "::notice::$(cat "$RUN_DIR/verdicts.txt")"
-          fi
           {
+            echo "### Parakeet accuracy on CPU"
+            echo
+            if [ "$OUTCOME" != success ]; then
+              echo "**Accuracy check failed.** See the comparison log for details."
+            elif [ ! -d "$RUN_DIR/base" ]; then
+              head -n 1 "$RUN_DIR/verdicts.txt"
+            elif [ -d "$RUN_DIR/measured" ]; then
+              echo "**All checks passed.** This run measured the base commit."
+            else
+              echo "**All checks passed.** This run reused the saved baseline."
+            fi
+            echo
+            echo '| Phase | Duration |'
+            echo '|---|---:|'
+            echo "| Candidate build | $BUILD_SECONDS s |"
+            if [ -f "$RUN_DIR/timings.md" ]; then cat "$RUN_DIR/timings.md"; fi
+            echo
+            if [ -f "$RUN_DIR/verdicts.txt" ]; then
+              echo '<details><summary>Individual checks</summary>'
+              echo
               echo '```'
-              if [ -f "$RUN_DIR/verdicts.txt" ]; then
-                  cat "$RUN_DIR/verdicts.txt"
-              fi
-              target/release/aria-bench stt compare "$RUN_DIR/candidate"
+              cat "$RUN_DIR/verdicts.txt"
               echo '```'
+              echo '</details>'
+              echo
+              target/release/aria-bench stt compare --markdown \
+                "$RUN_DIR/candidate" "$RUN_DIR/candidate/dictation" "$RUN_DIR/candidate/prose"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'push' && steps.model.outputs.cache-hit != 'true'
         with:
           path: build/models/parakeet
           key: ${{ env.MODEL_KEY }}
-      - name: Keep this commit's results
-        if: github.event_name == 'push'
+      - name: Select results to reuse
+        id: results
+        env:
+          HEAD_INPUTS: ${{ needs.scope.outputs.head }}
+          BASE_INPUTS: ${{ needs.scope.outputs.base }}
         run: |
-          test -d "$RUN_DIR/candidate"
-          rm -rf build/stored-results
-          cp -R "$RUN_DIR/candidate" build/stored-results
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            results=candidate
+            inputs=$HEAD_INPUTS
+          elif [ -d "$RUN_DIR/measured" ]; then
+            results=measured
+            inputs=$BASE_INPUTS
+          else
+            exit 0
+          fi
+          if [ -d build/stored-results ]; then mv build/stored-results "$RUN_DIR/restored"; fi
+          cp -R "$RUN_DIR/$results" build/stored-results
+          echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'push'
+        if: steps.results.outputs.inputs != ''
         with:
           path: build/stored-results
-          key: stt-results-${{ steps.image.outputs.name }}-${{ github.sha }}
+          key: stt-results-${{ steps.inputs.outputs.results }}-${{ steps.results.outputs.inputs }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

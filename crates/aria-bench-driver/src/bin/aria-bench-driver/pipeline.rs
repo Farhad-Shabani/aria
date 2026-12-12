@@ -56,11 +56,12 @@ impl Presser {
         delivery: Delivery,
         cleanup: Cleanup,
         names: NameSource,
+        application: Option<&str>,
     ) -> Result<Self, VoiceActivityError> {
         Ok(Self {
             recognizer: Arc::from(recognizer),
             stream,
-            settings: settings(language, delivery, cleanup),
+            settings: settings(language, delivery, cleanup, application),
             vad: SileroVad::load()?,
             names,
         })
@@ -150,7 +151,12 @@ pub(crate) fn stride_ms() -> u32 {
 
 /// The daemon resolves project names before a press. The benchmark supplies them
 /// directly.
-fn settings(language: Language, delivery: Delivery, cleanup: Cleanup) -> DictationSettings {
+fn settings(
+    language: Language,
+    delivery: Delivery,
+    cleanup: Cleanup,
+    application: Option<&str>,
+) -> DictationSettings {
     DictationSettings {
         history_enabled: false,
         history_keep_audio: false,
@@ -170,7 +176,10 @@ fn settings(language: Language, delivery: Delivery, cleanup: Cleanup) -> Dictati
         cleanup,
         route: TranscriptRoute::Deliver,
         project: ProjectLookup::Off,
-        application: None,
+        application: application.map(|bundle_id| Application {
+            name: bundle_id.to_owned(),
+            bundle_id: Some(bundle_id.to_owned()),
+        }),
         target: TargetPolicy::default(),
         source: HistorySource::Local,
     }
@@ -267,6 +276,7 @@ mod tests {
             delivery,
             cleanup,
             names,
+            None,
         )
         .unwrap()
     }
@@ -312,6 +322,7 @@ mod tests {
                     delivery,
                     Cleanup::default(),
                     NameSource::None,
+                    None,
                 )
                 .unwrap();
 

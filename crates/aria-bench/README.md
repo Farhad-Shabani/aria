@@ -1,7 +1,6 @@
 # Speech benchmarks
 
-These recipes measure how well Aria's speech engines hear, and how fast they
-respond. Run them from the repository root. They build in release mode.
+Run these commands from the repository root. The recipes build in release mode.
 
 ## Quick start
 
@@ -9,111 +8,66 @@ respond. Run them from the repository root. They build in release mode.
 just accuracy-check
 ```
 
-The check runs Parakeet on LibriSpeech at the `model` and `pipeline` depths.
-Without a baseline, it skips the comparison.
+Without a baseline, the bench reports Parakeet scores for LibriSpeech and dictation.
+Only prose requires an exact match (`Read and/or write.`). The driver applies Notes formatting without opening the app.
 
-Open `candidate/` under the printed folder for your results.
-If you supply a baseline, the check writes its scores to `base/`.
-
-## The test audio
-
-Run `target/release/aria-bench stt corpus build KIND` to create
-`build/corpora/NAME` with a manifest that points to WAV files.
-
-| Kind | Builds |
+| Goal | Command |
 |---|---|
-| `librispeech` | The pinned LibriSpeech test-clean recordings the accuracy check runs |
-| `librispeech-pr` | The [14 pull request recordings](corpus/librispeech-pr.txt) from `librispeech` |
-| `noisy --from NAME --snr DB` | A copy of corpus `NAME` under room noise, as `noisy-DBdb` |
-| `short` | Every test-clean utterance of five words or fewer |
-| `long` | Test-clean utterances joined into 90 to 115 s recordings, at most one per speaker |
-| `pause` | As `long`, with 3 s of silence between utterances |
+| Run the small sample | `just accuracy-check "" "" small` |
+| Compare with a Git commit | `just accuracy-check "" COMMIT` |
+| Compare with a saved run from `main` | `just accuracy-check /absolute/path/to/base-run` |
+| Compare with a saved pull request run | `just accuracy-check /absolute/path/to/base-run "" small` |
 
-Use `--name NAME` to choose a name or `--out PATH` to choose a folder.
-Only `librispeech` and `librispeech-pr` accept existing folders.
-They share WAV files that match the [recording hashes](corpus/librispeech-test-clean.tsv)
-and reject unrelated files.
+For saved runs, use the folder from the `accuracy-check` artifact.
 
-The first build downloads the LibriSpeech archive to `build/corpus/librispeech`.
-For `noisy`, install unzip to extract the
-[DEMAND recordings](corpus/demand-noise.tsv) (CC BY-SA 3.0) into `build/noise`.
+Open `candidate/` under the printed path for LibriSpeech scores and the `dictation/` and `prose/` subfolders.
+Find baseline scores in `base/`. For a Git commit, `measured/` holds the base run.
 
-## Use an existing corpus
+## What fails the accuracy check
 
-In `manifest.tsv`, put the absolute WAV path and spoken reference on each
-line, separated by a tab. For written scoring, append two tab-separated
-fields, the written reference and comma-separated tags. Leave the last
-field empty if you have no tags.
+CI checks each depth separately. Pull requests use [`librispeech-small`](corpus/librispeech-small.txt).
+On `main`, CI also checks the full list.
 
-The spoken score normalizes words. The written score counts word, case
-and punctuation errors separately. End each written reference with a period,
-question mark, exclamation point or ellipsis. Aria scores the last two as
-periods. Omit commas between words.
+| Recordings | Depths | Failure |
+|---|---|---|
+| LibriSpeech | `model`, `pipeline` | The upper bound of the paired 95% confidence interval for the increase in word error rate (WER) exceeds 0.5 percentage points. |
+| [Dictation](corpus/dictation/dictation.tsv) | `pipeline`, `vocabulary`, `cleaned` | More word, sentence ending or capitalization errors, or fewer exact name matches. |
+| [Prose](corpus/dictation/prose.tsv) | `pipeline` | The Notes transcript differs from the expected text. |
 
-## Word error rate
+Inconclusive comparisons fail. One extra word error can make the small sample inconclusive.
+CI compares totals for each written metric. Removing a repeated word can improve the text while raising spoken WER.
 
-Run `just driver` to build the bench in `target/release` and the driver in
-`build/drivers/HEAD`.
+CI skips the macOS benchmark when the [speech inputs](scripts/accuracy-inputs.sh) match the base commit.
+Include new dependencies that affect accuracy in that list.
+
+CI reuses a baseline from `main` or the same pull request when the inputs, runner image and corpus match.
+Otherwise, CI measures the base first. The same scorer evaluates both runs.
+If the base predates the driver, CI warns and skips the comparison.
+
+## Measure WER
+
+Run `just bench-smoke` for streaming WER on LibriSpeech with Whisper, Parakeet and Nemotron.
+`just driver` builds the bench in `target/release` and the driver in `build/drivers/HEAD`.
+This example uses the [LibriSpeech corpus](#build-a-corpus) from the accuracy check.
 
 ```sh
 target/release/aria-bench stt run \
     --driver HEAD \
     --depth model,stream \
     --backend whisper,parakeet \
-    --corpus librispeech,short
+    --corpus librispeech
 ```
 
-The bench prints word error rates and saves results under `build/bench/runs`.
-It reuses valid readouts from `build/bench/cache`.
+The bench saves results in `build/bench/runs` and reuses valid readouts from `build/bench/cache`.
+RTFx equals audio duration divided by processing time, excluding startup.
+At 0.5 RTFx, processing takes twice the audio duration.
 
-| Recipe | Measures |
-|---|---|
-| `just bench-smoke` | Streaming accuracy of Whisper, Parakeet and Nemotron on `librispeech` |
-| `just bench-first-text` | Time to the first text |
-| `just bench-latency` | Wait from the end of the recording until the text is copied, or typed with `ARIA_BENCH_STREAMING=1` |
+For pipeline depths, `--application com.apple.Notes` selects Notes formatting.
 
-## How CI gates accuracy
+## Compare saved runs
 
-Pull requests run both depths on [14 recordings](corpus/librispeech-pr.txt)
-from 14 speakers. This sample can miss small regressions. On main, CI runs
-the sample and the full 100 recordings.
-
-CI saves both baselines by commit, runner image and recording lists.
-It compares each depth with the same recordings from the base commit,
-using the current scorer for both runs. CI computes a paired 95% confidence
-interval for the change in word error rate. The check fails if the upper
-bound exceeds 0.5 percentage points or the result is inconclusive.
-One extra error can make the small sample inconclusive.
-
-On a cache miss, CI measures the base driver alongside the candidate.
-If the commit predates the driver, CI warns and skips the comparison.
-
-To run the pull request sample locally, leave the baseline and commit empty.
-
-```sh
-just accuracy-check "" "" pr
-```
-
-For the full check, pass the base run folder from a main `accuracy-check`
-artifact. To compare with a pull request artifact, append `"" pr`.
-
-```sh
-just accuracy-check /absolute/path/to/base-run
-```
-
-To measure the base driver, pass a nonexistent folder and the commit.
-The check saves that run under `measured/`.
-
-```sh
-just accuracy-check \
-    /absolute/path/to/new-folder \
-    COMMIT
-```
-
-## Comparing two saved runs
-
-Use the matching bench version to read older files. To regenerate a
-baseline, rerun the same jobs with the base commit's driver.
+Use the matching bench version for older files.
+To regenerate a baseline, rerun the same jobs with the base commit's driver.
 
 ```sh
 target/release/aria-bench stt compare RUN_FOLDER OTHER_RUN_FOLDER
@@ -123,30 +77,67 @@ target/release/aria-bench stt check /absolute/path/candidate.jsonl \
 ```
 
 `stt compare` shows runs side by side without loading a model.
-`stt check` requires the upper bound of the 95% confidence interval for
-the increase in word error rate to stay within `--max-wer-increase`.
-Use `0.001` for 0.1 percentage points. Failed recordings or too few pairs
-prevent a pass.
+For one driver and backend, `stt compare --markdown RUN_FOLDER` separates scores from timings.
+
+`stt check` applies `--max-wer-increase` to the upper confidence bound.
+Use `0.001` for 0.1 percentage points. Failed recordings or too few pairs prevent a pass.
+For written accuracy, replace `--max-wer-increase 0` with `--check-written`.
+Every recording needs a written reference.
+
+## Build a corpus
+
+`target/release/aria-bench stt corpus build KIND` creates a WAV manifest in `build/corpora/NAME`.
+Use `--name NAME` to change the name or `--out PATH` to choose a folder.
+
+| Kind | Recordings |
+|---|---|
+| `librispeech` | The [full test-clean list](corpus/librispeech-test-clean.tsv) for accuracy checks |
+| `librispeech-small` | A sample from `librispeech` and [short phrases](corpus/librispeech-short.tsv) |
+| `prose` | A spoken slash for Notes formatting |
+| `dictation` | Short clips with spoken and written references, a dictionary and a sample project |
+| `short` | Every test-clean utterance of five words or fewer |
+| `long` | Test-clean utterances joined into 90 to 115 s recordings, at most one per speaker |
+| `pause` | Like `long`, with 3 s of silence between utterances |
+| `noisy --from NAME --snr DB` | A copy of `NAME` with room noise, named `noisy-DBdb` |
+
+The first LibriSpeech build downloads the archive to `build/corpus/librispeech`.
+Only `librispeech` and `librispeech-small` accept existing folders.
+They share overlapping WAVs, check recording hashes and reject unrelated files.
+
+The human dictation clips share one speaker from [Streaming Dictation ASR](../../THIRD-PARTY-NOTICES.md#streaming-dictation-asr).
+The synthetic clips use eSpeak NG (US English) to isolate specific corrections.
+
+For `noisy`, install unzip to extract the [DEMAND recordings](corpus/demand-noise.tsv) (CC BY-SA 3.0) into `build/noise`.
+
+## Use an existing corpus
+
+Use one line per recording in `manifest.tsv`. Separate the absolute WAV path and spoken reference with a tab.
+For written scoring, append two tab-separated fields for the written reference and comma-separated tags.
+Leave the last field empty if you have no tags.
+
+The scorer normalizes spoken words. End each written reference with `.`, `?`, `!` or `…`.
+The scorer treats `!` and `…` as periods. Omit commas between words.
+Keep meaningful symbols, such as the slash in `/docs` or the minus sign in `-15`.
 
 ## Latency
 
-Latency varies by machine, so none is committed. Compare two runs from the
-same machine, back to back, with nothing else heavy running. Fix the run
-count first. Rerunning until a comparison passes proves nothing.
+| Recipe | Measures |
+|---|---|
+| `just bench-first-text` | Time to the first text |
+| `just bench-latency` | Time from the end of the recording until Aria copies the text or types it with `ARIA_BENCH_STREAMING=1` |
 
-`just bench-latency` gates the daemon's wait after the recording ends
-(`release->delivered`) and the client's `capture->delivered`; with
-streaming, also the first and last text the target app received. The
-client series include the fixture's playback, so a nonzero margin is loose
-on them. A verdict needs at least 6 runs per side; with fewer it reads
-inconclusive, which fails.
+Compare runs back to back on the same idle machine. Choose the run count in advance.
+Fewer than six runs per side make the comparison inconclusive, which fails.
 
-`ARIA_BENCH_BASELINE` names a saved latency JSON to compare against.
-`ARIA_BENCH_MAX_REGRESSION` allows a slowdown, as a fraction of the
-baseline's median. It defaults to 0, which an unchanged build fails: two
-runs of one build differ by noise, so the comparison reads inconclusive.
-Compare a build against itself first, then set the margin above that
-spread. To recompare saved runs without the daemon:
+`just bench-latency` checks the daemon's `release->delivered` and the client's `capture->delivered`.
+Streaming also checks when the target app receives the first and last text.
+Client timings include playback, so a percentage margin allows more delay.
+
+Set `ARIA_BENCH_BASELINE` to a saved latency JSON file.
+`ARIA_BENCH_MAX_REGRESSION` sets the allowed slowdown as a fraction of the baseline median.
+The default of zero can fail on timing noise. Compare a build against itself to choose a margin above that noise.
+
+To compare saved runs without the daemon, use `0.1` to allow a 10% slower median.
 
 ```sh
 just bench-latency-compare \
@@ -154,5 +145,3 @@ just bench-latency-compare \
     /absolute/path/candidate.json \
     0.1
 ```
-
-Here `0.1` allows a 10% slower median.

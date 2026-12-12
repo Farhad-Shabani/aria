@@ -128,6 +128,10 @@ impl From<&ReadoutHeader> for ScoredReadout {
 }
 
 impl Header {
+    pub(super) fn processing_ms(&self) -> u64 {
+        self.driver_wall_ms.saturating_sub(self.readout.load_ms)
+    }
+
     pub fn records(&self, readout: &ReadoutHeader) -> bool {
         self.readout == ScoredReadout::from(readout)
     }
@@ -169,7 +173,13 @@ pub struct Edits {
 
 impl Edits {
     pub fn total(&self) -> usize {
-        self.substitutions + self.deletions + self.insertions
+        self.checked_total().expect("edit count overflow")
+    }
+
+    fn checked_total(&self) -> Option<usize> {
+        self.substitutions
+            .checked_add(self.deletions)?
+            .checked_add(self.insertions)
     }
 }
 
@@ -291,6 +301,17 @@ impl Results {
                     "row {} where {} was due",
                     row.id,
                     entry.display()
+                )));
+            }
+            if row.spoken_errors.words.checked_total().is_none()
+                || row.written_errors.is_some_and(|score| {
+                    score.words.checked_total().is_none()
+                        || score.punctuation.checked_total().is_none()
+                })
+            {
+                return Err(ResultsError::Mismatch(format!(
+                    "edit count overflow for {}",
+                    row.id
                 )));
             }
             if !seen.insert(&row.id) {
@@ -566,6 +587,23 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_edit_total_cannot_wrap_to_zero() {
+        let mut results = fixture("HEAD", "whisper", &[("a", 0)]);
+        results.rows[0].written_errors = Some(WrittenScore {
+            words: Edits {
+                substitutions: 1,
+                insertions: usize::MAX,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert!(matches!(
+            Results::new(results.header, results.rows),
+            Err(ResultsError::Mismatch(_))
+        ));
+    }
+
+    #[test]
     fn a_saved_corpus_name_cannot_redirect_rescoring() {
         let mut results = fixture("HEAD", "whisper", &[("a", 1)]);
         results.header.corpus = "../other".to_owned();
@@ -639,6 +677,7 @@ mod tests {
             vec!["parakeet-mlx".to_owned()],
             vec![Delivery::Streaming],
             Shared {
+                application: None,
                 model: Some(directory.path().join("parakeet")),
                 device: None,
                 python: Some(python),

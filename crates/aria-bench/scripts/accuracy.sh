@@ -6,7 +6,7 @@ commit=${2:-}
 suite=${3:-full}
 root=$PWD
 bench="$root/target/release/aria-bench"
-measure=false
+measure_base=false
 if [ ! -d "$base" ] && { [ -n "$base" ] || [ -n "$commit" ]; }; then
     if [ -e "$base" ] || [ -L "$base" ] || [ -z "$commit" ]; then
         echo "error: no run folder at $base" >&2
@@ -17,7 +17,7 @@ if [ ! -d "$base" ] && { [ -n "$base" ] || [ -n "$commit" ]; }; then
     fi
     manifest="$(git ls-tree --name-only "$commit" -- crates/aria-bench-driver/Cargo.toml)"
     if [ -n "$manifest" ]; then
-        measure=true
+        measure_base=true
     else
         echo "warning: $commit predates the speech bench" >&2
         base=
@@ -41,68 +41,116 @@ fi
 echo "Accuracy results in $run" >&2
 
 full="$root/build/corpora/librispeech"
-sample="$run/librispeech-pr"
 case "$suite" in
-    full) corpora=("$full") ;;
-    pr) corpora=("$sample") ;;
-    both) corpora=("$full" "$sample") ;;
+    full)
+        "$bench" stt corpus build librispeech
+        corpora=("$full")
+        ;;
+    small|both)
+        lists=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists)
+        sample="$root/build/accuracy-corpora/$lists/librispeech-small"
+        "$bench" stt corpus build librispeech-small --out "$sample"
+        corpora=("$sample")
+        if [ "$suite" = both ]; then corpora=("$full" "$sample"); fi
+        ;;
     *) echo "unknown accuracy suite: $suite" >&2; exit 1 ;;
 esac
 
-# A stored main run contains both corpora. Rescoring checks every readout.
-"$bench" stt corpus build librispeech-pr --out "$sample"
+corpus_list=$(IFS=,; echo "${corpora[*]}")
+dictation="$run/dictation"
+"$bench" stt corpus build dictation --out "$dictation"
 model="$("$bench" stt model fetch parakeet)"
 
-run_driver() {
-    local IFS=,
-    "$bench" stt run --driver HEAD --depth model,pipeline --backend parakeet \
-        --model "$model" --device cpu --corpus "${corpora[*]}" --out "$1"
+common=(stt run --driver HEAD --backend parakeet --model "$model" --device cpu)
+
+record_time() {
+    local elapsed=$((SECONDS - $2))
+    echo "$1 took ${elapsed}s" >&2
+    if [ -n "$report" ]; then
+        echo "| $1 | ${elapsed} s |" >> "$run/timings.md"
+    fi
 }
 
-# Each checkout owns its build and its exclusive readout cache.
+run_driver() {
+    local -a args=("${common[@]}" --progress-label "$1")
+    "$bench" "${args[@]}" --depth model,pipeline --corpus "$corpus_list" --out "$2"
+    "$bench" "${args[@]}" --depth pipeline,vocabulary,cleaned --corpus "$dictation" --out "$2/dictation"
+}
+
 run_base() (
-    source="$(mktemp -d)"
-    git worktree add --quiet --detach "$source" "$commit"
-    trap 'git -C "$root" worktree remove --force "$source"' EXIT
-    cd "$source"
-    bash "$root/crates/aria-bench/scripts/build-driver.sh" "$root/target/base-driver"
-    run_driver "$run/measured"
+    checkout="$(mktemp -d)"
+    git worktree add --quiet --detach "$checkout" "$commit"
+    trap 'git -C "$root" worktree remove --force "$checkout"' EXIT
+
+    start=$SECONDS
+    # Clean before switching checkouts so Cargo can identify every candidate workspace crate.
+    if [ -f target/CACHEDIR.TAG ]; then
+        mkdir "$checkout/target"
+        cp -Rp target/CACHEDIR.TAG target/release "$checkout/target/"
+        cargo clean --locked --workspace --release --target-dir "$checkout/target"
+    else
+        echo "No Cargo cache tag. Building the base from scratch." >&2
+    fi
+    cd "$checkout"
+    bash "$root/crates/aria-bench/scripts/build-driver.sh"
+    record_time "Base build" "$start"
+    start=$SECONDS
+    run_driver Base "$run/measured"
+    record_time "Base benchmark" "$start"
 )
 
-if [ "$measure" = true ]; then
-    run_base &
-    pid=$!
-    status=0
-    run_driver "$run/candidate" || status=$?
-    wait "$pid" || status=$?
-    if [ "$status" -ne 0 ]; then exit "$status"; fi
+if [ "$measure_base" = true ]; then
+    run_base
     base="$run/measured"
-else
-    run_driver "$run/candidate"
+elif [ -n "$base" ]; then
+    echo "Base · reusing saved results from $base" >&2
 fi
-results=("$run"/candidate/*.jsonl)
-if [ "${#results[@]}" -ne "$((2 * ${#corpora[@]}))" ]; then
-    echo "error: expected model and pipeline results for every corpus" >&2
+start=$SECONDS
+run_driver Candidate "$run/candidate"
+spoken=("$run"/candidate/*.jsonl)
+written=("$run"/candidate/dictation/*.jsonl)
+if [ "${#spoken[@]}" -ne "$((2 * ${#corpora[@]}))" ] || [ "${#written[@]}" -ne 3 ]; then
+    echo "error: missing accuracy results" >&2
     exit 1
 fi
+prose="$run/prose"
+"$bench" stt corpus build prose --out "$prose"
+"$bench" "${common[@]}" --progress-label Candidate --depth pipeline --application com.apple.Notes --corpus "$prose" --out "$run/candidate/prose"
+record_time "Candidate benchmark" "$start"
+prose_results=("$run"/candidate/prose/*.jsonl)
+if [ "${#prose_results[@]}" -ne 1 ] || [ ! -f "${prose_results[0]}" ]; then
+    echo "error: expected one prose result" >&2
+    exit 1
+fi
+
+status=0
 if [ -z "$base" ]; then
-    message="Measured only. No baseline was available for the accuracy check."
+    message="Measured only for LibriSpeech and dictation. The prose check still runs."
     echo "warning: $message" >&2
     if [ -n "$report" ]; then
         echo "$message" > "$report"
     fi
-    exit 0
+else
+    "$bench" stt score "$base" --corpus "$corpus_list" --out "$run/base"
+    "$bench" stt score "$base/dictation" --corpus "$dictation" --out "$run/base/dictation"
 fi
-"$bench" stt score "$base" --corpus "$sample" --out "$run/base"
 
-status=0
-for result in "${results[@]}"; do
-    args=("$result" --baseline "$run/base/${result##*/}" --max-wer-increase 0.005)
+check() {
+    local result=$1 verdict
     if [ -n "$report" ]; then
-        verdict=$("$bench" stt check "${args[@]}" --summary) || status=$?
+        verdict=$("$bench" stt check "$@" --summary) || status=$?
         echo "${result##*/} ${verdict:-comparison failed}" | tee -a "$report"
     else
-        "$bench" stt check "${args[@]}" || status=$?
+        "$bench" stt check "$@" || status=$?
     fi
-done
+}
+check "${prose_results[0]}" --exact-written
+if [ -n "$base" ]; then
+    for result in "${spoken[@]}"; do
+        check "$result" --baseline "$run/base/${result##*/}" --max-wer-increase 0.005
+    done
+    for result in "${written[@]}"; do
+        check "$result" --baseline "$run/base/dictation/${result##*/}" --check-written
+    done
+fi
 exit "$status"

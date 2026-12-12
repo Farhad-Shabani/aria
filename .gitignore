@@ -1,5 +1,6 @@
 # Temporary files
 *.wav
+!crates/aria-bench/corpus/dictation/*.wav
 !crates/**/tests/fixtures/*.wav
 *.mp3
 *.log

@@ -174,20 +174,28 @@ pub struct Rescored {
 /// Rescoring checks every input before creating the output folder.
 pub fn rescore(
     from: &Path,
-    mut corpus: impl FnMut(&str) -> Result<Corpus, CorpusError>,
+    root: &Path,
+    selected: Vec<Corpus>,
     to: &Path,
 ) -> Result<Vec<Rescored>, RunError> {
     let scorer_sha256 = score::fingerprint().map_err(RunError::Scorer)?;
+    let all = selected.is_empty();
     let mut corpora = BTreeMap::new();
+    for corpus in selected {
+        if let Some(previous) = corpora.insert(corpus.name().to_owned(), corpus) {
+            return Err(RunError::DuplicateCorpus(previous.name().to_owned()));
+        }
+    }
     let mut scored = Vec::new();
     for path in results_files(from)? {
         let name = path.file_name().unwrap_or_default().to_owned();
         let mut header = Results::load(&path)?.header().clone();
         let corpus = match corpora.entry(header.corpus.clone()) {
             Entry::Occupied(found) => found.into_mut(),
+            Entry::Vacant(_) if !all => continue,
             Entry::Vacant(missing) => {
                 let name = missing.key();
-                let loaded = corpus(name).map_err(|source| RunError::Corpus {
+                let loaded = Corpus::load(&root.join(name)).map_err(|source| RunError::Corpus {
                     name: name.clone(),
                     source,
                 })?;
@@ -221,6 +229,14 @@ pub fn rescore(
             Results::score(header, corpus, &readout)?,
             readout_path,
         ));
+    }
+    for name in corpora.keys() {
+        if !scored
+            .iter()
+            .any(|(_, results, _)| results.header().corpus == *name)
+        {
+            return Err(RunError::MissingCorpus(name.clone()));
+        }
     }
     let dir = RunDir::create(to)?;
     let mut written = Vec::new();
@@ -378,6 +394,10 @@ pub enum RunError {
         #[source]
         source: CorpusError,
     },
+    #[error("corpus {0} is named twice")]
+    DuplicateCorpus(String),
+    #[error("run contains no results for corpus {0}")]
+    MissingCorpus(String),
     #[error("corpus {name} changed since the run scored it")]
     CorpusChanged { name: String },
     #[error("readout {} is not the one its results file scored", path.display())]
@@ -608,28 +628,16 @@ mod tests {
             .unwrap();
         let runs = harness.directory.path().join("runs");
         let first = runs.join("first");
-        let mut asked = Vec::new();
-
         let written = rescore(
             &first,
-            |name| {
-                asked.push(name.to_owned());
-                Ok(corpus::fixture(
-                    &harness.directory.path().join("short"),
-                    &["a", "b"],
-                ))
-            },
+            harness.directory.path(),
+            vec![],
             &runs.join("again"),
         )
         .unwrap();
-        let unknown = rescore(
-            &first,
-            |name| Corpus::load(&runs.join(name)),
-            &runs.join("unknown"),
-        );
+        let unknown = rescore(&first, &runs, vec![], &runs.join("unknown"));
 
         let name = "HEAD-model-short-whisper.jsonl";
-        assert_eq!(asked, ["short"]);
         assert_eq!(
             written,
             [Rescored {
@@ -699,12 +707,8 @@ mod tests {
 
         let refused = rescore(
             &runs.join("first"),
-            |_| {
-                Ok(corpus::fixture(
-                    &harness.directory.path().join("short"),
-                    &["a"],
-                ))
-            },
+            harness.directory.path(),
+            vec![],
             &runs.join("again"),
         );
         let repeat = harness
@@ -752,14 +756,20 @@ mod tests {
             .unwrap();
         let to = root.join("runs/again");
 
-        let refused = rescore(
-            &root.join("runs/first"),
-            |name| {
-                let ids: &[&str] = if name == "short" { &["a", "b"] } else { &["a"] };
-                Ok(corpus_at(name, ids))
-            },
-            &to,
-        );
+        let first = root.join("runs/first");
+        let long = corpus_at("long", &["a"]);
+        let changed = corpus_at("short", &["a", "b"]);
+        let only = rescore(&first, root, vec![long.clone()], &root.join("runs/only")).unwrap();
+        assert_eq!(only.len(), 1);
+        assert!(matches!(
+            rescore(&first, root, vec![long.clone(), long], &to),
+            Err(RunError::DuplicateCorpus(_))
+        ));
+        assert!(matches!(
+            rescore(&first, root, vec![corpus_at("other", &["a"])], &to),
+            Err(RunError::MissingCorpus(_))
+        ));
+        let refused = rescore(&first, root, vec![changed], &to);
 
         assert!(
             matches!(&refused, Err(RunError::CorpusChanged { name }) if name == "short"),
@@ -786,16 +796,7 @@ mod tests {
             .unwrap();
         let to = harness.directory.path().join("runs/again");
 
-        let refused = rescore(
-            &first,
-            |_| {
-                Ok(corpus::fixture(
-                    &harness.directory.path().join("short"),
-                    &["a"],
-                ))
-            },
-            &to,
-        );
+        let refused = rescore(&first, harness.directory.path(), vec![], &to);
 
         assert!(
             matches!(refused, Err(RunError::ReadoutChanged { .. })),
@@ -812,7 +813,7 @@ mod tests {
         let to = directory.path().join("again");
 
         let listed = results_files(&empty);
-        let rescored = rescore(&empty, |name| Corpus::load(&empty.join(name)), &to);
+        let rescored = rescore(&empty, &empty, vec![], &to);
 
         assert!(
             matches!(listed, Err(RunError::NoResults { .. })),
