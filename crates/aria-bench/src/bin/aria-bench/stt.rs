@@ -7,7 +7,7 @@ use aria_bench::interrupt::Interrupt;
 use aria_bench::speech::cache::{Cache, CachePolicy, CachePreview};
 use aria_bench::speech::compare::{self, CompareError, Comparison, percent};
 use aria_bench::speech::corpus::builders::{self, BuildError, Kind};
-use aria_bench::speech::corpus::{Corpus, CorpusError};
+use aria_bench::speech::corpus::{self, Corpus, CorpusError};
 use aria_bench::speech::driver::Driver;
 use aria_bench::speech::matrix::{Depths, Matrix, Shared};
 use aria_bench::speech::model::{self, ModelError};
@@ -354,12 +354,13 @@ fn build_corpus(cli: &BuildCli) -> Result<Exit, Failure> {
         KindArg::Long => Kind::Long { archive },
         KindArg::Pause => Kind::Pause { archive },
     };
-    let name = cli.name.clone().unwrap_or_else(|| kind.name());
-    validate_name(&name).map_err(usage)?;
-    let folder = cli
-        .out
-        .clone()
-        .unwrap_or_else(|| root.join(CORPORA).join(name));
+    let folder = match &cli.out {
+        Some(path) => path.clone(),
+        None => {
+            let name = cli.name.clone().unwrap_or_else(|| kind.name());
+            named_corpus_folder(&root, &name).map_err(usage)?
+        }
+    };
     let interrupt = arm_interrupt()?;
     let corpus = builders::build(&kind, &folder, &interrupt.token()).map_err(build_failure)?;
     let audio: std::time::Duration = corpus.entries().iter().map(|entry| entry.duration).sum();
@@ -389,20 +390,13 @@ fn fetch_model(backend: ModelArg) -> Result<Exit, Failure> {
     Ok(Exit::Clean)
 }
 
-fn validate_name(name: &str) -> anyhow::Result<()> {
-    if Path::new(name).file_name() != Some(name.as_ref()) {
-        anyhow::bail!("--name {name:?} must name one folder under {CORPORA}");
-    }
-    Ok(())
-}
-
 fn build_failure(error: BuildError) -> Failure {
     match error {
         BuildError::Cancelled => Failure {
             exit: Exit::Interrupted,
             error: anyhow::Error::new(error).context("interrupted"),
         },
-        BuildError::Exists { .. } => usage(error),
+        BuildError::Exists { .. } | BuildError::Destination(_) => usage(error),
         _ => failed(error),
     }
 }
@@ -596,11 +590,7 @@ fn scored_status(total: usize, failures: usize, hit: bool) -> String {
 
 fn score_run(cli: &ScoreCli) -> Result<Ended, Failure> {
     let root = workspace_root().map_err(usage)?;
-    let given: BTreeMap<String, Corpus> = load_corpora(&cli.corpus, &root)
-        .map_err(usage)?
-        .into_iter()
-        .map(|corpus| (corpus.name().to_owned(), corpus))
-        .collect();
+    let given = load_overrides(&cli.corpus, &root).map_err(usage)?;
     let to = run_folder(cli.out.as_deref(), &root, &capture_provenance()?.run_id);
     let rescored = run::rescore(
         &cli.run,
@@ -614,6 +604,17 @@ fn score_run(cli: &ScoreCli) -> Result<Ended, Failure> {
         folder: Some(to),
         result: Ok(score_exit(&rescored)),
     })
+}
+
+fn load_overrides(values: &[String], root: &Path) -> anyhow::Result<BTreeMap<String, Corpus>> {
+    let mut given = BTreeMap::new();
+    for value in values {
+        let corpus = load_corpus(value, root)?;
+        if let Some(previous) = given.insert(corpus.name().to_owned(), corpus) {
+            anyhow::bail!("corpus {:?} is named twice", previous.name());
+        }
+    }
+    Ok(given)
 }
 
 fn corpus_for(
@@ -749,8 +750,16 @@ fn depths(values: &[DepthArg]) -> anyhow::Result<Depths> {
     }
 }
 
+fn named_corpus_folder(root: &Path, name: &str) -> Result<PathBuf, CorpusError> {
+    corpus::validate_name(name)?;
+    Ok(root.join(CORPORA).join(name))
+}
+
 fn load_corpus(value: &str, root: &Path) -> anyhow::Result<Corpus> {
-    let (Location::Given(folder) | Location::Named(folder)) = locate(value, &root.join(CORPORA))?;
+    let folder = match locate(value)? {
+        Location::Given(path) => path,
+        Location::Named(name) => named_corpus_folder(root, name)?,
+    };
     Corpus::load(&folder).with_context(|| format!("corpus {value}"))
 }
 
@@ -762,26 +771,28 @@ fn load_corpora(values: &[String], root: &Path) -> anyhow::Result<Vec<Corpus>> {
 }
 
 fn open_driver(value: &str, drivers: &Path, home: &Path) -> anyhow::Result<Driver> {
-    match locate(value, drivers)? {
+    match locate(value)? {
         Location::Given(path) => {
             Driver::open(&path, home).with_context(|| format!("driver {}", path.display()))
         }
-        Location::Named(folder) => Driver::open(&folder.join(DRIVER), home).with_context(|| {
-            format!("driver {value} is missing or unusable; `just driver` builds HEAD's")
-        }),
+        Location::Named(name) => {
+            Driver::open(&drivers.join(name).join(DRIVER), home).with_context(|| {
+                format!("driver {value} is missing or unusable; `just driver` builds HEAD's")
+            })
+        }
     }
 }
 
-enum Location {
+enum Location<'a> {
     Given(PathBuf),
-    Named(PathBuf),
+    Named(&'a str),
 }
 
-fn locate(value: &str, named: &Path) -> anyhow::Result<Location> {
+fn locate(value: &str) -> anyhow::Result<Location<'_>> {
     if value.contains('/') {
         absolute(value).map(Location::Given)
     } else {
-        Ok(Location::Named(named.join(value)))
+        Ok(Location::Named(value))
     }
 }
 
@@ -900,9 +911,13 @@ mod tests {
         assert_eq!(noisy.name.as_deref(), Some("quiet"));
         assert_eq!(short.name.as_deref(), Some("tiny"));
         assert!(parse(&["corpus", "build", "noisy", "--snr", "10"]).is_err());
-        assert!(validate_name("noisy-10db").is_ok());
-        for refused in ["", ".", "..", "a/b", "/tmp/x"] {
-            assert!(validate_name(refused).is_err(), "{refused:?}");
+        let root = Path::new("/workspace");
+        assert_eq!(
+            named_corpus_folder(root, "noisy--2.5db").unwrap(),
+            root.join("build/corpora/noisy--2.5db")
+        );
+        for refused in ["", ".", "..", "a/b", "/tmp/x", "two words", "café"] {
+            assert!(named_corpus_folder(root, refused).is_err(), "{refused:?}");
         }
     }
 
@@ -1104,8 +1119,12 @@ mod tests {
         let corpora = directory.path().join("build/corpora");
         let built = corpus_at(&corpora.join("short"), "as built");
         let long = corpus_at(&corpora.join("long"), "long");
-        let elsewhere = corpus_at(&directory.path().join("elsewhere/short"), "elsewhere");
-        let given = BTreeMap::from([("short".to_owned(), elsewhere.clone())]);
+        let path = directory.path().join("other corpora/short");
+        let elsewhere = corpus_at(&path, "elsewhere");
+        let value = path.to_str().unwrap().to_owned();
+        let given = load_overrides(std::slice::from_ref(&value), directory.path()).unwrap();
+        let duplicate = load_overrides(&["short".to_owned(), value], directory.path());
+        assert!(duplicate.unwrap_err().to_string().contains("named twice"));
 
         let short = corpus_for("short", &given, &corpora).unwrap();
         let other = corpus_for("long", &given, &corpora).unwrap();

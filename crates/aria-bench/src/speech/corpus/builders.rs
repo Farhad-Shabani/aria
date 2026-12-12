@@ -75,7 +75,7 @@ impl Kind {
 /// Only LibriSpeech accepts an existing output folder. It preserves WAVs that match
 /// their pins.
 pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus, BuildError> {
-    let folder = &std::path::absolute(folder).map_err(io_error(folder))?;
+    let folder = &destination(folder)?;
     let librispeech = |archive: &Path, to: &Path| {
         build_listed(
             test_clean::LIST,
@@ -88,8 +88,7 @@ pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus,
     match kind {
         Kind::Librispeech { archive } => librispeech(archive, folder),
         Kind::LibrispeechPr { archive, full } => {
-            let full = std::path::absolute(full).map_err(io_error(full))?;
-            let corpus = librispeech(archive, &full)?;
+            let corpus = librispeech(archive, &destination(full)?)?;
             build_sample(&corpus, PR, folder, cancel)
         }
         Kind::Noisy {
@@ -116,6 +115,12 @@ pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus,
             joined::build(PAUSE, &speakers, Spacing::Long, folder, decode, cancel)
         }
     }
+}
+
+fn destination(path: &Path) -> Result<PathBuf, BuildError> {
+    let folder = std::path::absolute(path).map_err(io_error(path))?;
+    super::folder_name(&folder).map_err(BuildError::Destination)?;
+    Ok(folder)
 }
 
 fn test_clean(archive: &Path, cancel: &CancelToken) -> Result<Vec<Speaker>, BuildError> {
@@ -398,6 +403,9 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> BuildError + '_ {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
+    #[error(transparent)]
+    Destination(CorpusError),
+
     #[error("{} already exists; remove it to build it again", path.display())]
     Exists { path: PathBuf },
 
@@ -695,6 +703,22 @@ mod tests {
             );
             assert_eq!(manifest(&folder), before, "{planted}");
         }
+    }
+
+    #[test]
+    fn an_unusable_corpus_name_is_refused_before_building() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("bad name");
+        let kind = Kind::Librispeech {
+            archive: root.path().join("archive"),
+        };
+        let cancel = CancelToken::new();
+        cancel.cancel();
+
+        let built = build(&kind, &folder, &cancel);
+
+        assert!(!folder.exists());
+        assert!(matches!(built, Err(BuildError::Destination(_))));
     }
 
     #[test]

@@ -53,6 +53,26 @@ pub struct Pinned {
     pub sha256: String,
 }
 
+pub fn validate_name(name: &str) -> Result<(), CorpusError> {
+    if matches!(name, "." | "..") || !super::valid_label(name) {
+        return Err(CorpusError::InvalidName {
+            name: name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn folder_name(dir: &Path) -> Result<&str, CorpusError> {
+    let name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| CorpusError::Unnamed {
+            path: dir.to_owned(),
+        })?;
+    validate_name(name)?;
+    Ok(name)
+}
+
 impl Corpus {
     pub fn load(dir: &Path) -> Result<Self, CorpusError> {
         if !dir.is_absolute() {
@@ -60,13 +80,7 @@ impl Corpus {
                 path: dir.to_owned(),
             });
         }
-        let name = dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| CorpusError::Unnamed {
-                path: dir.to_owned(),
-            })?
-            .to_owned();
+        let name = folder_name(dir)?.to_owned();
         let manifest = dir.join(MANIFEST);
         let text = fs::read_to_string(&manifest).map_err(|source| CorpusError::Read {
             path: manifest.clone(),
@@ -345,6 +359,11 @@ pub enum CorpusError {
 
     #[error("{} has no UTF-8 name", path.display())]
     Unnamed { path: PathBuf },
+
+    #[error(
+        "invalid corpus name {name:?}: use ASCII letters, digits, `-`, `_`, or `.`, except `.` and `..`"
+    )]
+    InvalidName { name: String },
 
     #[error("failed to read {}", path.display())]
     Read {

@@ -110,7 +110,7 @@ impl Matrix {
             }
         }
         validate_labels("driver", drivers.iter().map(Driver::label))?;
-        validate_labels("corpus", corpora.iter().map(Corpus::name))?;
+        unique("corpus", corpora.iter().map(Corpus::name))?;
         validate_labels("backend", backends.iter().map(String::as_str))?;
         unique("depth", depths.iter())?;
         unique(
@@ -167,12 +167,7 @@ fn validate_labels<'a>(
     what: &'static str,
     values: impl Iterator<Item = &'a str> + Clone,
 ) -> Result<(), MatrixError> {
-    if let Some(value) = values.clone().find(|value| {
-        value.is_empty()
-            || !value
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    }) {
+    if let Some(value) = values.clone().find(|value| !super::valid_label(value)) {
         return Err(MatrixError::Label {
             what,
             value: value.to_owned(),

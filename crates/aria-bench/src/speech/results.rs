@@ -274,6 +274,8 @@ impl Results {
     }
 
     pub fn new(header: Header, rows: Vec<Row>) -> Result<Self, ResultsError> {
+        super::corpus::validate_name(&header.corpus)
+            .map_err(|error| ResultsError::Mismatch(error.to_string()))?;
         let entries = &header.job.entries;
         if rows.len() != entries.len() {
             return Err(ResultsError::Mismatch(format!(
@@ -560,6 +562,17 @@ mod tests {
         assert!(matches!(
             Results::load(&path),
             Err(ResultsError::Unsupported { found: Some(9), .. })
+        ));
+    }
+
+    #[test]
+    fn a_saved_corpus_name_cannot_redirect_rescoring() {
+        let mut results = fixture("HEAD", "whisper", &[("a", 1)]);
+        results.header.corpus = "../other".to_owned();
+
+        assert!(matches!(
+            Results::new(results.header, results.rows),
+            Err(ResultsError::Mismatch(_))
         ));
     }
 
