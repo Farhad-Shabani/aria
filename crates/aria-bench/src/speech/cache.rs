@@ -13,6 +13,7 @@ use aria_kit::primitives::private_fs::{PrivateDirectoryError, prepare_directory}
 use aria_testkit::artifact::{ArtifactError, fingerprint, fingerprint_value};
 use serde::{Deserialize, Serialize};
 
+use super::driver::TimedJob;
 use super::matrix::Cell;
 use super::results::millis;
 
@@ -289,11 +290,11 @@ impl Cache {
         Ok(self.hit(&self.dir.join(&key.0), cell)?.is_some())
     }
 
-    pub fn readout<E: From<CacheError>>(
+    pub(super) fn readout<E: From<CacheError>>(
         &self,
         cell: &Cell<'_>,
         policy: CachePolicy,
-        make: impl FnOnce(&aria_bench_driver::Job) -> Result<Made, E>,
+        make: impl FnOnce(&TimedJob) -> Result<Made, E>,
     ) -> Result<Cached, E> {
         let key = CacheKey::hash(cell)?;
         let entry = self.dir.join(&key.0);
@@ -309,10 +310,11 @@ impl Cache {
                 path: self.dir.clone(),
                 source,
             })?;
-        let job = cell
+        let timed = cell
             .job(pending.path().join(READOUT))
             .map_err(CacheError::Job)?;
-        let Made { wall, keep } = make(&job)?;
+        let Made { wall, keep } = make(&timed)?;
+        let job = timed.request();
         let keep = keep && !holds_refused_entry(cell);
         let readout = read_readout_for(job.readout(), job.ids()).map_err(CacheError::Fresh)?;
         let sha256 = fingerprint_file(job.readout())?;
@@ -370,8 +372,12 @@ impl Cache {
             tracing::info!(readout = %path.display(), "cached readout changed since it was stored");
             return Ok(None);
         }
-        let job = cell.job(path.clone()).map_err(CacheError::Job)?;
-        let readout = match read_readout_for(&path, job.ids()) {
+        let ids = cell
+            .corpus()
+            .entries()
+            .iter()
+            .map(|entry| entry.id.as_str());
+        let readout = match read_readout_for(&path, ids) {
             Ok(readout) => readout,
             Err(error @ ReadoutError::Io { .. }) => return Err(CacheError::Stored(error)),
             Err(error) => {
@@ -535,7 +541,8 @@ mod tests {
         fn read(&self, policy: CachePolicy, made: Made, makes: &mut usize) -> Cached {
             let cell = self.matrix.cells().next().unwrap();
             self.cache
-                .readout(&cell, policy, |job| {
+                .readout(&cell, policy, |timed| {
+                    let job = timed.request();
                     *makes += 1;
                     let header = ReadoutHeader {
                         build: Build {

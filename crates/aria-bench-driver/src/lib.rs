@@ -14,8 +14,8 @@ pub use job::{
 };
 pub use model::{ModelFile, ModelIdentity, fingerprint_files};
 pub use readout::{
-    Build, Outcome, Partial, Readout, ReadoutError, ReadoutFile, ReadoutHeader, ReadoutLine,
-    ReadoutWriter, Writing, part_path, read_partial, read_readout_for,
+    Build, Outcome, Readout, ReadoutError, ReadoutFile, ReadoutHeader, ReadoutLine, ReadoutWriter,
+    Writing, read_partial_for, read_readout_for,
 };
 
 /// Bump this when a field changes meaning. Drivers can reject unknown fields without a

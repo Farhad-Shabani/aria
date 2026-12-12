@@ -3,7 +3,6 @@ use std::collections::btree_map::Entry;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use aria_bench_driver::{Engine, ReadoutError, read_readout_for};
 use aria_kit::primitives::cancel::CancelToken;
@@ -294,22 +293,11 @@ impl Runner<'_> {
         } = self;
         let name = cell.name();
         let log = dir.log(&name);
-        let audio: Vec<Duration> = cell
-            .corpus()
-            .entries()
-            .iter()
-            .map(|entry| entry.duration)
-            .collect();
         let mut stderr_tails = None;
         let cached = cache.readout(cell, *policy, |job| {
             let transcribed = cell
                 .driver()
-                .transcribe(
-                    job,
-                    &audio,
-                    |id| progress(&Event::Entry { cell, id }),
-                    cancel,
-                )
+                .transcribe(job, |id| progress(&Event::Entry { cell, id }), cancel)
                 .map_err(Missed::Driver)?;
             stderr_tails = Some(transcribed.stderr_tails);
             Ok::<_, Missed>(Made {

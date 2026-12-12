@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use aria_bench_driver::progress::ProgressReader;
 use aria_bench_driver::{
-    DriverExit, Job, JobError, Outcome, Partial, ReadoutError, ReadoutFile, ReadoutHeader,
-    ReadoutLine, part_path, read_partial, read_readout_for, write_job,
+    Depth, DriverExit, Engine, Job, JobError, Outcome, ReadoutError, ReadoutFile, ReadoutHeader,
+    ReadoutLine, read_partial_for, read_readout_for, write_job,
 };
 use aria_kit::primitives::cancel::CancelToken;
 use aria_kit::primitives::process::{Bounds, Capture, RunError, WaitOutcome, run_until};
@@ -45,8 +45,32 @@ struct Identity {
     system: String,
 }
 
+pub(super) struct TimedJob {
+    request: Job,
+    durations: Vec<Duration>,
+}
+
+impl TimedJob {
+    pub(super) fn new(
+        depth: Depth,
+        engine: Engine,
+        entries: impl Iterator<Item = (PathBuf, Duration)>,
+        readout: PathBuf,
+    ) -> Result<Self, JobError> {
+        let (paths, durations) = entries.unzip();
+        Ok(Self {
+            request: Job::new(depth, engine, paths, readout)?,
+            durations,
+        })
+    }
+
+    pub(super) fn request(&self) -> &Job {
+        &self.request
+    }
+}
+
 #[derive(Debug)]
-pub struct Transcribed {
+pub(super) struct Transcribed {
     /// Includes model loading and restarts.
     pub wall: Duration,
     pub stalls: usize,
@@ -120,21 +144,13 @@ impl Driver {
         &self.home
     }
 
-    /// Supply durations in entry order. Recovery skips the interrupted entry and marks
-    /// it as failed.
-    pub fn transcribe(
+    pub(super) fn transcribe(
         &self,
-        job: &Job,
-        audio: &[Duration],
+        timed: &TimedJob,
         mut progress: impl FnMut(&str) + Send,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DriverError> {
-        if audio.len() != job.entries().len() {
-            return Err(DriverError::AudioLengths {
-                entries: job.entries().len(),
-                lengths: audio.len(),
-            });
-        }
+        let job = timed.request();
         let started = Instant::now();
         let folder = job.readout().parent().ok_or_else(|| DriverError::Io {
             path: job.readout().to_owned(),
@@ -161,7 +177,13 @@ impl Driver {
             let job_file = scratch.path().join(format!("job-{restarts}.json"));
             write_job(&job_file, &attempt)?;
             let ids: Vec<&str> = attempt.ids().collect();
-            let ended = self.attempt(&job_file, &ids, &audio[done..], &mut progress, cancel)?;
+            let ended = self.attempt(
+                &job_file,
+                &ids,
+                &timed.durations[done..],
+                &mut progress,
+                cancel,
+            )?;
             let ending = match ended.verdict {
                 Verdict::Unsupported => {
                     return Err(DriverError::Unsupported {
@@ -185,29 +207,27 @@ impl Driver {
                     ending
                 }
             };
-            let partial = partial_readout(&attempt, &ids)?;
-            // A crash before the header cannot identify a failed entry.
-            let Some(header) = partial.header else {
+            let interrupted = read_partial_for(&attempt)?.and_then(|partial| {
+                let pending = ids.get(partial.lines.len())?;
+                Some((partial, *pending))
+            });
+            let Some((partial, stopped_on)) = interrupted else {
                 return Err(DriverError::Failed {
                     ending,
                     stderr_tails,
                 });
             };
-            let answered = partial.lines.len();
-            let mut joined = Merged::join(merged.take(), header, partial.lines)?;
-            let Some(stopped_on) = ids.get(answered) else {
-                break joined;
-            };
+            done += partial.lines.len() + 1;
+            let mut joined = Merged::join(merged.take(), partial.header, partial.lines)?;
             tracing::warn!(entry = stopped_on, %ending, restarts, "driver attempt stopped");
             joined.lines.push(ReadoutLine {
-                id: (*stopped_on).to_owned(),
+                id: stopped_on.to_owned(),
                 text: String::new(),
                 outcome: Outcome::Failed(ending.to_string()),
             });
             if matches!(ending, Ending::Stalled(_)) {
                 stalls += 1;
             }
-            done += answered + 1;
             if done == job.entries().len() {
                 break joined;
             }
@@ -345,41 +365,6 @@ impl Identity {
     }
 }
 
-fn partial_readout(attempt: &Job, ids: &[&str]) -> Result<Partial, DriverError> {
-    let path = part_path(attempt.readout());
-    let partial = match read_partial(&path) {
-        Ok(partial) => partial,
-        Err(ReadoutError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            return Ok(Partial {
-                header: None,
-                lines: Vec::new(),
-            });
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let mismatch = |reason: String| ReadoutError::Mismatch {
-        path: path.clone(),
-        reason,
-    };
-    if partial.lines.len() > ids.len() {
-        return Err(mismatch(format!(
-            "{} lines for {} entries",
-            partial.lines.len(),
-            ids.len()
-        ))
-        .into());
-    }
-    if let Some((line, id)) = partial
-        .lines
-        .iter()
-        .zip(ids)
-        .find(|(line, id)| line.id != **id)
-    {
-        return Err(mismatch(format!("{} where {id} was due", line.id)).into());
-    }
-    Ok(partial)
-}
-
 struct Attempt {
     verdict: Verdict,
     stderr: String,
@@ -437,9 +422,6 @@ pub enum DriverError {
 
     #[error("driver {} or a library beside it changed during the run; run again", path.display())]
     Changed { path: PathBuf },
-
-    #[error("{lengths} audio lengths for {entries} entries")]
-    AudioLengths { entries: usize, lengths: usize },
 
     #[error("the driver does not support this job: {}", stderr_tail.trim())]
     Unsupported { stderr_tail: String },
@@ -520,6 +502,10 @@ for entry in $entries; do
   printf '{"id":"%s","text":"words of %s","outcome":"heard"}\n' "$id" "$id" >> "$part"
   echo "$id"
 done
+if [ "$backend" = stuck-publishing ]; then
+  echo "publishing" >&2
+  sleep 30
+fi
 ln "$part" "$readout" && rm "$part"
 "#;
     fs::create_dir_all(folder).unwrap();
@@ -535,12 +521,10 @@ ln "$part" "$readout" && rm "$part"
 
 #[cfg(test)]
 mod tests {
-    use aria_bench_driver::{Depth, Engine};
-
     use super::*;
 
-    fn job(directory: &Path, backend: &str, ids: &[&str]) -> Job {
-        Job::new(
+    fn job(directory: &Path, backend: &str, ids: &[&str]) -> TimedJob {
+        TimedJob::new(
             Depth::Model,
             Engine {
                 backend: backend.to_owned(),
@@ -550,16 +534,14 @@ mod tests {
                 python: None,
             },
             ids.iter()
-                .map(|id| directory.join(format!("{id}.wav")))
-                .collect(),
+                .map(|id| (directory.join(format!("{id}.wav")), Duration::ZERO)),
             directory.join("readout.jsonl"),
         )
         .unwrap()
     }
 
-    fn transcribe(driver: &Driver, job: &Job) -> Result<Transcribed, DriverError> {
-        let silent = vec![Duration::ZERO; job.entries().len()];
-        driver.transcribe(job, &silent, |_| {}, &CancelToken::never())
+    fn transcribe(driver: &Driver, job: &TimedJob) -> Result<Transcribed, DriverError> {
+        driver.transcribe(job, |_| {}, &CancelToken::never())
     }
 
     fn fake_in_tempdir() -> (tempfile::TempDir, Driver) {
@@ -575,8 +557,8 @@ mod tests {
         (directory, driver)
     }
 
-    fn outcomes(job: &Job) -> Vec<(String, Outcome)> {
-        read_readout_for(job.readout(), job.ids())
+    fn outcomes(job: &TimedJob) -> Vec<(String, Outcome)> {
+        read_readout_for(job.request.readout(), job.request.ids())
             .unwrap()
             .lines
             .into_iter()
@@ -599,12 +581,7 @@ mod tests {
         let mut seen = Vec::new();
 
         let transcribed = driver
-            .transcribe(
-                &job,
-                &[Duration::ZERO; 2],
-                |id| seen.push(id.to_owned()),
-                &CancelToken::never(),
-            )
+            .transcribe(&job, |id| seen.push(id.to_owned()), &CancelToken::never())
             .unwrap();
 
         assert_eq!(seen, ["a", "b"]);
@@ -620,7 +597,7 @@ mod tests {
 
         let transcribed = transcribe(&driver, &job).unwrap();
 
-        let readout = read_readout_for(job.readout(), job.ids()).unwrap();
+        let readout = read_readout_for(job.request.readout(), job.request.ids()).unwrap();
         assert_eq!(transcribed.stderr_tails.len(), 2, "two attempts");
         assert_eq!(readout.header.load_ms, 2 * 5, "two attempts loaded");
         assert_eq!(readout.lines[2].text, "words of c");
@@ -643,15 +620,13 @@ mod tests {
     fn a_late_stall_gets_only_the_pending_entrys_budget_and_keeps_its_stderr() {
         let (directory, mut driver) = impatient(Duration::from_millis(500));
         driver.load_allowance = Duration::from_secs(2);
-        let job = job(directory.path(), "fake", &["a", "stall-b", "c"]);
-        let audio = [
+        let mut job = job(directory.path(), "fake", &["a", "stall-b", "c"]);
+        job.durations.copy_from_slice(&[
             Duration::from_secs(10),
             Duration::from_millis(25),
             Duration::from_secs(20),
-        ];
-        let transcribed = driver
-            .transcribe(&job, &audio, |_| {}, &CancelToken::never())
-            .unwrap();
+        ]);
+        let transcribed = transcribe(&driver, &job).unwrap();
 
         assert_eq!(
             outcomes(&job),
@@ -666,21 +641,31 @@ mod tests {
     }
 
     #[test]
+    fn a_stall_after_the_final_row_fails_the_job_without_publishing() {
+        let (directory, mut driver) = fake_in_tempdir();
+        driver.entry_overhead = Duration::from_millis(500);
+        let job = job(directory.path(), "stuck-publishing", &["a"]);
+
+        let result = transcribe(&driver, &job);
+
+        assert!(
+            matches!(&result, Err(DriverError::Failed { ending: Ending::Stalled(_), stderr_tails })
+                if stderr_tails == &["publishing\n"]),
+            "{result:?}"
+        );
+        assert!(!job.request.readout().exists());
+    }
+
+    #[test]
     fn the_first_window_covers_loading_and_the_first_entry() {
         let (directory, driver) = impatient(Duration::from_millis(500));
-        let job = job(directory.path(), "fake", &["nap-a"]);
+        let mut job = job(directory.path(), "fake", &["nap-a"]);
 
         transcribe(&driver, &job).unwrap();
         let rushed = outcomes(&job);
-        fs::remove_file(job.readout()).unwrap();
-        driver
-            .transcribe(
-                &job,
-                &[Duration::from_millis(200)],
-                |_| {},
-                &CancelToken::never(),
-            )
-            .unwrap();
+        fs::remove_file(job.request.readout()).unwrap();
+        job.durations[0] = Duration::from_millis(200);
+        transcribe(&driver, &job).unwrap();
 
         assert_eq!(
             rushed,
@@ -696,12 +681,7 @@ mod tests {
         let mut seen = Vec::new();
 
         driver
-            .transcribe(
-                &job,
-                &[Duration::ZERO; 2],
-                |id| seen.push(id.to_owned()),
-                &CancelToken::never(),
-            )
+            .transcribe(&job, |id| seen.push(id.to_owned()), &CancelToken::never())
             .unwrap();
 
         assert_eq!(seen, ["b"]);
@@ -726,7 +706,7 @@ mod tests {
                 if status.code() == Some(101) && stderr_tails == &["panicked while loading\n"]),
             "{failed:?}"
         );
-        assert!(!job.readout().exists());
+        assert!(!job.request.readout().exists());
     }
 
     #[test]
@@ -768,7 +748,7 @@ mod tests {
             .map(|id| format!("panicked at {id}\n"))
             .collect();
         assert_eq!(stderr_tails, &expected);
-        assert!(!job.readout().exists());
+        assert!(!job.request.readout().exists());
     }
 
     #[test]
@@ -816,13 +796,13 @@ mod tests {
         let job = job(directory.path(), "fake", &["a", "stall-b"]);
         let cancel = CancelToken::new();
 
-        let cancelled = driver.transcribe(&job, &[Duration::ZERO; 2], |_| cancel.cancel(), &cancel);
+        let cancelled = driver.transcribe(&job, |_| cancel.cancel(), &cancel);
 
         assert!(
             matches!(cancelled, Err(DriverError::Cancelled)),
             "{cancelled:?}"
         );
-        assert!(!job.readout().exists());
+        assert!(!job.request.readout().exists());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use aria_bench_driver::{Delivery, Depth, DepthKind, Device, Engine, JobError};
 use aria_settings::config::backend::PARAKEET_MLX;
 
 use super::corpus::Corpus;
-use super::driver::Driver;
+use super::driver::{Driver, TimedJob};
 
 fn depths(kind: DepthKind, deliveries: &[Delivery], corpus: &Corpus) -> Vec<Depth> {
     match kind {
@@ -231,15 +231,14 @@ impl Cell<'_> {
         name
     }
 
-    pub fn job(&self, readout: PathBuf) -> Result<aria_bench_driver::Job, JobError> {
-        aria_bench_driver::Job::new(
+    pub(super) fn job(&self, readout: PathBuf) -> Result<TimedJob, JobError> {
+        TimedJob::new(
             self.depth.clone(),
             self.engine.clone(),
             self.corpus
                 .entries()
                 .iter()
-                .map(|entry| entry.path.clone())
-                .collect(),
+                .map(|entry| (entry.path.clone(), entry.duration)),
             readout,
         )
     }
@@ -528,9 +527,9 @@ mod tests {
 
         let job = cell.job(directory.path().join("readout.jsonl")).unwrap();
 
-        assert_eq!(job.entries(), [entry]);
+        assert_eq!(job.request().entries(), [entry]);
         assert!(matches!(
-            job.depth(),
+            job.request().depth(),
             Depth::Vocabulary {
                 delivery: Delivery::Streaming,
                 names

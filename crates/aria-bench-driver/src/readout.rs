@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Device, ModelIdentity, READOUT_SCHEMA, Schema};
+use crate::{Device, Job, ModelIdentity, READOUT_SCHEMA, Schema};
 use aria_kit::primitives::private_fs;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,7 +202,7 @@ impl ReadoutWriter {
     }
 }
 
-pub fn part_path(path: &Path) -> PathBuf {
+fn part_path(path: &Path) -> PathBuf {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     PathBuf::from(part)
@@ -212,53 +212,46 @@ pub fn read_readout_for<'a>(
     path: &Path,
     ids: impl IntoIterator<Item = &'a str>,
 ) -> Result<Readout, ReadoutError> {
-    let Partial { header, lines } = read_lines(path, TornLine::Refused)?;
-    let mismatch = |reason: String| ReadoutError::Mismatch {
+    read_lines(path, ids, Coverage::Complete)?.ok_or_else(|| ReadoutError::Mismatch {
         path: path.to_owned(),
-        reason,
-    };
-    let header = header.ok_or_else(|| mismatch("it has no header".to_owned()))?;
-    let ids: Vec<&str> = ids.into_iter().collect();
-    if lines.len() != ids.len() {
-        return Err(mismatch(format!(
-            "{} lines for {} entries",
-            lines.len(),
-            ids.len()
-        )));
-    }
-    if let Some((line, id)) = lines.iter().zip(&ids).find(|(line, id)| line.id != **id) {
-        return Err(mismatch(format!("{} where {id} was due", line.id)));
-    }
-    Ok(Readout { header, lines })
+        reason: "it has no header".to_owned(),
+    })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Partial {
-    pub header: Option<ReadoutHeader>,
-    pub lines: Vec<ReadoutLine>,
-}
-
-/// Only the last line may be incomplete.
-pub fn read_partial(part: &Path) -> Result<Partial, ReadoutError> {
-    read_lines(part, TornLine::Dropped)
+pub fn read_partial_for(job: &Job) -> Result<Option<Readout>, ReadoutError> {
+    read_lines(&part_path(job.readout()), job.ids(), Coverage::Prefix)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TornLine {
-    Refused,
-    Dropped,
+enum Coverage {
+    Complete,
+    Prefix,
 }
 
-fn read_lines(path: &Path, torn: TornLine) -> Result<Partial, ReadoutError> {
+fn read_lines<'a>(
+    path: &Path,
+    ids: impl IntoIterator<Item = &'a str>,
+    coverage: Coverage,
+) -> Result<Option<Readout>, ReadoutError> {
     let io = |source| ReadoutError::Io {
         path: path.to_owned(),
         source,
     };
-    let mut reader = BufReader::new(File::open(path).map_err(io)?);
-    let mut partial = Partial {
-        header: None,
-        lines: Vec::new(),
+    let mismatch = |reason| ReadoutError::Mismatch {
+        path: path.to_owned(),
+        reason,
     };
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if coverage == Coverage::Prefix && error.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(error) => return Err(io(error)),
+    };
+    let mut reader = BufReader::new(file);
+    let mut ids = ids.into_iter();
+    let mut header = None;
+    let mut lines = Vec::new();
     // A crash can split a UTF-8 character.
     let mut buffer = Vec::new();
     for number in 1.. {
@@ -267,7 +260,7 @@ fn read_lines(path: &Path, torn: TornLine) -> Result<Partial, ReadoutError> {
             break;
         }
         let Some(line) = buffer.strip_suffix(b"\n") else {
-            if torn == TornLine::Dropped {
+            if coverage == Coverage::Prefix {
                 break;
             }
             return Err(ReadoutError::Torn {
@@ -281,14 +274,27 @@ fn read_lines(path: &Path, torn: TornLine) -> Result<Partial, ReadoutError> {
             source,
         };
         if number == 1 {
-            partial.header = Some(read_header(line, malformed)?);
+            header = Some(read_header(line, malformed)?);
         } else {
-            partial
-                .lines
-                .push(serde_json::from_slice(line).map_err(malformed)?);
+            let row: ReadoutLine = serde_json::from_slice(line).map_err(malformed)?;
+            let id = ids
+                .next()
+                .ok_or_else(|| mismatch(format!("unexpected entry {}", row.id)))?;
+            if row.id != id {
+                return Err(mismatch(format!("{} where {id} was due", row.id)));
+            }
+            lines.push(row);
         }
     }
-    Ok(partial)
+    let Some(header) = header else {
+        return Ok(None);
+    };
+    if coverage == Coverage::Complete
+        && let Some(id) = ids.next()
+    {
+        return Err(mismatch(format!("missing entry {id}")));
+    }
+    Ok(Some(Readout { header, lines }))
 }
 
 fn read_header(
@@ -314,6 +320,22 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("readout.jsonl");
         (directory, path)
+    }
+
+    fn job(path: &Path) -> Job {
+        Job::new(
+            crate::Depth::Model,
+            crate::Engine {
+                backend: "whisper".to_owned(),
+                model: None,
+                device: None,
+                language: None,
+                python: None,
+            },
+            vec![path.with_file_name("a.wav"), path.with_file_name("b.wav")],
+            path.to_owned(),
+        )
+        .unwrap()
     }
 
     fn header() -> ReadoutHeader {
@@ -377,7 +399,7 @@ mod tests {
         drop(writer);
 
         assert!(!path.exists());
-        let partial = read_partial(&part_path(&path)).unwrap();
+        let partial = read_partial_for(&job(&path)).unwrap().unwrap();
         assert_eq!(partial.lines, [line("a", Outcome::NoSpeech)]);
     }
 
@@ -385,9 +407,11 @@ mod tests {
     fn an_unstarted_readout_leaves_no_part_file() {
         let (_directory, path) = readout();
 
-        drop(ReadoutFile::create(&path).unwrap());
-
+        let reserved = ReadoutFile::create(&path).unwrap();
+        assert!(read_partial_for(&job(&path)).unwrap().is_none());
+        drop(reserved);
         assert!(!part_path(&path).exists());
+        assert!(read_partial_for(&job(&path)).unwrap().is_none());
     }
 
     #[test]
@@ -413,9 +437,25 @@ mod tests {
         bytes.extend_from_slice(b"{\"id\":\"b\",\"text\":\"caf\xc3");
         std::fs::write(&part, bytes).unwrap();
 
-        let partial = read_partial(&part).unwrap();
+        let partial = read_partial_for(&job(&path)).unwrap().unwrap();
 
         assert_eq!(partial.lines, [line("a", Outcome::Heard)]);
+    }
+
+    #[test]
+    fn a_partial_readout_must_be_an_ordered_prefix_of_its_job() {
+        let (_directory, path) = readout();
+        let job = job(&path);
+        let mut writer = started(&path, &header());
+        for id in job.ids() {
+            writer.push(&line(id, Outcome::Heard)).unwrap();
+        }
+        assert_eq!(read_partial_for(&job).unwrap().unwrap().lines.len(), 2);
+        writer.push(&line("extra", Outcome::Heard)).unwrap();
+        assert!(matches!(
+            read_partial_for(&job),
+            Err(ReadoutError::Mismatch { .. })
+        ));
     }
 
     #[test]
