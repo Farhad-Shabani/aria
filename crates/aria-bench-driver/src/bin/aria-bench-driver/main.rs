@@ -32,6 +32,8 @@ fn main() -> ExitCode {
         eprintln!("usage: aria-bench-driver JOB");
         return DriverExit::Usage.into();
     };
+    // The bench reads stderr as the reason a job failed or was refused.
+    aria_stt::whisper::install_logging_hooks();
     let home = match aria_kit::primitives::user_home::resolve() {
         Ok(home) => home,
         Err(error) => {
