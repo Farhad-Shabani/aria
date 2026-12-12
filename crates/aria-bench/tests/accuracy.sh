@@ -38,11 +38,25 @@ STUB
 cat > bin/cargo <<'STUB'
 #!/usr/bin/env bash
 set -eu
+if [[ $1 == clean ]]; then
+    [[ "$*" == *--workspace* && "$*" == *--release* ]] || exit 1
+    while [[ $1 != --target-dir ]]; do shift; done
+    [[ -f "$2/../base-checkout" && -f "$2/release/aria-bench-driver" ]] || exit 1
+    echo cleaned > "$2/release/aria-bench-driver"
+    exit
+fi
+[[ " $* " == *" -p aria-bench "* && " $* " == *" -p aria-bench-driver "* ]] || exit 1
 target=${CARGO_TARGET_DIR:-target}
 mkdir -p "$target/release"
 if [ -f base-checkout ]; then
+    if [ -f "$TMPDIR/target/CACHEDIR.TAG" ]; then
+        [[ -f "$target/release/dependency" && $(cat "$target/release/aria-bench-driver") == cleaned ]] || exit 1
+    else
+        test ! -e "$target/release/aria-bench-driver"
+    fi
     echo measured > "$target/release/aria-bench-driver"
 else
+    touch "$target/CACHEDIR.TAG" "$target/release/dependency"
     echo candidate > "$target/release/aria-bench-driver"
 fi
 STUB
@@ -70,11 +84,12 @@ case "$2" in
             [[ $application == com.apple.Notes && $depths == pipeline ]] || exit 1
         fi
         driver=$(cat build/drivers/HEAD/aria-bench-driver)
+        echo "$driver" >> "$TMPDIR/order"
         mkdir "$out"
         IFS=, read -ra folders <<< "$corpora"
-        IFS=, read -ra stages <<< "$depths"
+        IFS=, read -ra depth_list <<< "$depths"
         for corpus in "${folders[@]}"; do
-            for depth in "${stages[@]}"; do
+            for depth in "${depth_list[@]}"; do
                 echo "$driver" > "$out/$depth-${corpus##*/}.jsonl"
             done
         done
@@ -98,19 +113,22 @@ case "$2" in
             *) [[ "$6" == --max-wer-increase && "$7" == 0.005 ]] || exit 1 ;;
         esac
         echo "${DECISION:-accepted}"
-        [[ "${DECISION:-accepted}" == accepted ]]
+        [[ "${DECISION:-accepted}" == accepted ]] || exit 1
         ;;
     *) exit 1 ;;
 esac
 STUB
 chmod +x bin/* target/release/aria-bench
 EXPECTED=original just accuracy-check build/Accuracy revision
-[[ "$(cat built)" == $'librispeech\ndictation\nprose' ]]
+[[ "$(cat built)" == $'librispeech\ndictation\nprose' ]] || exit 1
 EXPECTED=original just accuracy-check build/Accuracy revision pr
 echo 'additional-id' >> crates/aria-bench/corpus/librispeech-pr.txt
+: > order
 EXPECTED=measured just accuracy-check "" revision pr
+[[ $(cat order) == $'measured\nmeasured\ncandidate\ncandidate\ncandidate' ]] || exit 1
+[[ $(cat target/release/aria-bench-driver) == candidate ]] || exit 1
 test "$(sort -u samples | wc -l)" -eq 2
-[[ "$(cat build/accuracy/model-librispeech.jsonl)" == original ]]
+[[ "$(cat build/accuracy/model-librispeech.jsonl)" == original ]] || exit 1
 
 for failed in candidate measured; do
     if EXPECTED=measured FAIL_DRIVER="$failed" just accuracy-check build/missing revision pr > failure.log 2>&1; then
@@ -120,9 +138,11 @@ for failed in candidate measured; do
 done
 
 script=crates/aria-bench/scripts/accuracy.sh
+mv target/CACHEDIR.TAG target/unmarked
+EXPECTED=measured bash "$script" "" revision pr
 bash "$script" "" "" pr --report "$fixture/sample"
-[[ -f sample/candidate/model-librispeech-pr.jsonl && ! -d sample/base ]]
-[[ ! -e sample/candidate/model-librispeech.jsonl ]]
+[[ -f sample/candidate/model-librispeech-pr.jsonl && ! -d sample/base ]] || exit 1
+[[ ! -e sample/candidate/model-librispeech.jsonl ]] || exit 1
 grep -q 'Measured only' sample/verdicts.txt
 grep -q 'exact written matches 1/1' sample/verdicts.txt
 if EXPECTED=original DECISION=inconclusive bash "$script" build/Accuracy revision both --report "$fixture/main"; then

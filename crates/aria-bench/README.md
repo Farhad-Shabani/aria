@@ -70,6 +70,7 @@ target/release/aria-bench stt run \
 
 The bench prints word error rates and saves results under `build/bench/runs`.
 It reuses valid readouts from `build/bench/cache`.
+Speed excludes startup. At 0.5× real time, processing takes twice the audio duration.
 Pass `--application com.apple.Notes` to select Notes formatting for pipeline depths.
 The driver captures text in memory without opening the app.
 
@@ -86,7 +87,8 @@ On pull requests and pushes to main, CI compares the
 CI skips the macOS benchmark when the inputs match.
 Otherwise, CI checks each depth separately and rescores the baseline with the current scorer.
 
-CI reuses main results when the speech inputs, runner image and corpus match.
+CI reuses results when the speech inputs, runner image and corpus match.
+CI saves candidate results on `main`. A pull request can reuse its own measured baseline on later runs.
 If you add a dependency that affects speech accuracy, include it in the input list.
 
 | Recordings | Depths | What fails the check |
@@ -104,7 +106,9 @@ Removing a repeated word can improve the text while raising the spoken error rat
 The human dictation clips share one speaker from [Streaming Dictation ASR](../../THIRD-PARTY-NOTICES.md#streaming-dictation-asr).
 The synthetic clips use eSpeak NG (US English) to isolate specific corrections.
 
-On a cache miss, CI measures the base driver alongside the candidate.
+On a cache miss, CI builds the base driver in a separate checkout.
+When Cargo marks the build folder as a cache, CI copies it and removes the candidate’s workspace artifacts from the copy.
+CI runs the base first to avoid CPU contention.
 If the commit predates the driver, CI warns and skips the comparison.
 
 To run the pull request sample locally, leave the baseline and commit empty.
@@ -142,6 +146,7 @@ target/release/aria-bench stt check /absolute/path/candidate.jsonl \
 ```
 
 `stt compare` shows runs side by side without loading a model.
+For one driver and backend, use `stt compare --markdown RUN_FOLDER` to separate accuracy from timing details.
 By default, `stt check` requires the upper bound of the 95% confidence interval for
 the increase in word error rate to stay within `--max-wer-increase`.
 Use `0.001` for 0.1 percentage points. Failed recordings or too few pairs

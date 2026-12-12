@@ -6,7 +6,7 @@ commit=${2:-}
 suite=${3:-full}
 root=$PWD
 bench="$root/target/release/aria-bench"
-measure=false
+measure_base=false
 if [ ! -d "$base" ] && { [ -n "$base" ] || [ -n "$commit" ]; }; then
     if [ -e "$base" ] || [ -L "$base" ] || [ -z "$commit" ]; then
         echo "error: no run folder at $base" >&2
@@ -17,7 +17,7 @@ if [ ! -d "$base" ] && { [ -n "$base" ] || [ -n "$commit" ]; }; then
     fi
     manifest="$(git ls-tree --name-only "$commit" -- crates/aria-bench-driver/Cargo.toml)"
     if [ -n "$manifest" ]; then
-        measure=true
+        measure_base=true
     else
         echo "warning: $commit predates the speech bench" >&2
         base=
@@ -63,32 +63,47 @@ model="$("$bench" stt model fetch parakeet)"
 
 common=(stt run --driver HEAD --backend parakeet --model "$model" --device cpu)
 
+record_time() {
+    local elapsed=$((SECONDS - $2))
+    echo "$1 took ${elapsed}s" >&2
+    if [ -n "$report" ]; then
+        echo "| $1 | ${elapsed} s |" >> "$run/timings.md"
+    fi
+}
+
 run_driver() {
-    "$bench" "${common[@]}" --depth model,pipeline --corpus "$corpus_list" --out "$1" || return
+    "$bench" "${common[@]}" --depth model,pipeline --corpus "$corpus_list" --out "$1"
     "$bench" "${common[@]}" --depth pipeline,vocabulary,cleaned --corpus "$dictation" --out "$1/dictation"
 }
 
-# Each checkout owns its build and its exclusive readout cache.
 run_base() (
-    source="$(mktemp -d)"
-    git worktree add --quiet --detach "$source" "$commit"
-    trap 'git -C "$root" worktree remove --force "$source"' EXIT
-    cd "$source"
-    bash "$root/crates/aria-bench/scripts/build-driver.sh" "$root/target/base-driver"
+    checkout="$(mktemp -d)"
+    git worktree add --quiet --detach "$checkout" "$commit"
+    trap 'git -C "$root" worktree remove --force "$checkout"' EXIT
+
+    start=$SECONDS
+    # Only seed from a Cargo cache. Clean the copy with the candidate's manifest.
+    if [ -f target/CACHEDIR.TAG ]; then
+        mkdir "$checkout/target"
+        cp -Rp target/CACHEDIR.TAG target/release "$checkout/target/"
+        cargo clean --locked --workspace --release --target-dir "$checkout/target"
+    else
+        echo "No Cargo cache tag. Building the base from scratch." >&2
+    fi
+    cd "$checkout"
+    bash "$root/crates/aria-bench/scripts/build-driver.sh"
+    record_time "Base build" "$start"
+    start=$SECONDS
     run_driver "$run/measured"
+    record_time "Base benchmark" "$start"
 )
 
-if [ "$measure" = true ]; then
-    run_base &
-    pid=$!
-    status=0
-    run_driver "$run/candidate" || status=$?
-    wait "$pid" || status=$?
-    if [ "$status" -ne 0 ]; then exit "$status"; fi
+if [ "$measure_base" = true ]; then
+    run_base
     base="$run/measured"
-else
-    run_driver "$run/candidate"
 fi
+start=$SECONDS
+run_driver "$run/candidate"
 spoken=("$run"/candidate/*.jsonl)
 written=("$run"/candidate/dictation/*.jsonl)
 if [ "${#spoken[@]}" -ne "$((2 * ${#corpora[@]}))" ] || [ "${#written[@]}" -ne 3 ]; then
@@ -98,6 +113,7 @@ fi
 prose="$run/prose"
 "$bench" stt corpus build prose --out "$prose"
 "$bench" "${common[@]}" --depth pipeline --application com.apple.Notes --corpus "$prose" --out "$run/candidate/prose"
+record_time "Candidate benchmark" "$start"
 prose_results=("$run"/candidate/prose/*.jsonl)
 if [ "${#prose_results[@]}" -ne 1 ] || [ ! -f "${prose_results[0]}" ]; then
     echo "error: expected one prose result" >&2
