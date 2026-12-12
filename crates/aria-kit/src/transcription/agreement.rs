@@ -586,7 +586,7 @@ impl AgreementState {
         let spans: Result<Vec<_>, TranscriptionError> = hypothesis
             .words()
             .iter()
-            .map(|word| super::bounded_span(word.span_from(from)?, self.decoded_end))
+            .map(|word| word.span_in(from..self.decoded_end))
             .collect();
         spans
             .inspect_err(|error| {

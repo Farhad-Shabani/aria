@@ -246,7 +246,7 @@ fn chunk_windows(
     let windows: Result<Vec<_>, TranscriptionError> = heard
         .words()
         .iter()
-        .map(|timing| super::bounded_span(timing.span_from(at)?, at + chunk))
+        .map(|timing| timing.span_in(at..at + chunk))
         .collect();
     windows
         .inspect_err(|error| {

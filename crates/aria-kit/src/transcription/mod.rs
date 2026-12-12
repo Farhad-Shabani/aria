@@ -266,6 +266,20 @@ impl TimedWord {
         };
         Ok(position(self.start)?..position(self.end)?)
     }
+
+    /// Where the word sits in `window`, the stream range its decode read.
+    /// Recognizers estimate times, so a word can run past the audio they
+    /// read. Its end stops at the window's end, and a word that starts past
+    /// it sits on the window's last sample.
+    pub fn span_in(
+        &self,
+        window: std::ops::Range<u64>,
+    ) -> Result<std::ops::Range<u64>, TranscriptionError> {
+        let span = self.span_from(window.start)?;
+        let last = window.end.saturating_sub(1).max(window.start);
+        let start = span.start.min(last);
+        Ok(start..span.end.min(window.end).max(start))
+    }
 }
 
 /// Text decoded from one bounded audio input. Silence is empty.
@@ -998,7 +1012,7 @@ fn recognize_complete<T: Recognizer>(
     let words = hypothesis
         .words()
         .iter()
-        .map(|timing| bounded_span(timing.span_from(origin)?, source_window.end))
+        .map(|timing| timing.span_in(source_window.clone()))
         .collect::<Result<Vec<_>, _>>()?;
     let span = envelope(words.iter().cloned());
     let mut segment = TranscriptSegment::new(hypothesis.into_text(), span)?;
@@ -2402,32 +2416,39 @@ mod coordinator_tests {
     }
 
     #[test]
-    fn complete_rejects_malformed_or_unavailable_word_timings() {
-        for timing in [
-            TimedWord {
-                start: f32::NAN,
-                end: 0.2,
-            },
-            TimedWord {
-                start: 1.1,
-                end: 1.2,
-            },
-            TimedWord {
-                start: 1.0,
-                end: 1.2,
-            },
-        ] {
+    fn complete_rejects_malformed_word_timings() {
+        let timing = TimedWord {
+            start: f32::NAN,
+            end: 0.2,
+        };
+        let mut recording = RecordingReader::from_samples(&[0.5; 16_000]);
+        let transcription =
+            Transcription::complete(FakeRecognizer::answering("hello").with_words(vec![timing]));
+        let mut operation = transcription.start(&Language::Automatic).unwrap();
+
+        assert!(matches!(
+            operation.next_finalized(&mut recording),
+            Err(TranscriptionError::InvalidSegment)
+        ));
+        assert!(operation.completed().is_none());
+    }
+
+    #[test]
+    fn complete_places_a_word_timed_past_the_audio_on_its_last_sample() {
+        for (start, end) in [(1.1, 1.2), (1.0, 1.2)] {
             let mut recording = RecordingReader::from_samples(&[0.5; 16_000]);
             let transcription = Transcription::complete(
-                FakeRecognizer::answering("hello").with_words(vec![timing]),
+                FakeRecognizer::answering("hello").with_words(vec![TimedWord { start, end }]),
             );
             let mut operation = transcription.start(&Language::Automatic).unwrap();
 
-            assert!(matches!(
-                operation.next_finalized(&mut recording),
-                Err(TranscriptionError::InvalidSegment)
-            ));
-            assert!(operation.completed().is_none());
+            let segment = operation.next_finalized(&mut recording).unwrap().unwrap();
+
+            assert_eq!(segment.span(), Some(15_999..16_000));
+            assert_eq!(
+                segment.word_spans(),
+                Some(std::slice::from_ref(&(15_999..16_000)))
+            );
         }
     }
 
