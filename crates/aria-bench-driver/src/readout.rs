@@ -443,34 +443,25 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_readout_must_be_an_ordered_prefix_of_its_job() {
-        let (_directory, path) = readout();
-        let job = job(&path);
-        let mut writer = started(&path, &header());
-        for id in job.ids() {
-            writer.push(&line(id, Outcome::Heard)).unwrap();
-        }
-        assert_eq!(read_partial_for(&job).unwrap().unwrap().lines.len(), 2);
-        writer.push(&line("extra", Outcome::Heard)).unwrap();
-        assert!(matches!(
-            read_partial_for(&job),
-            Err(ReadoutError::Mismatch { .. })
-        ));
-    }
-
-    #[test]
     fn a_readout_must_answer_each_entry_once() {
-        for ids in [&["a"][..], &["a", "a"]] {
+        for (ids, valid_prefix) in [
+            (&["a"][..], true),
+            (&["a", "a"], false),
+            (&["a", "b", "extra"], false),
+        ] {
             let (_directory, path) = readout();
+            let job = job(&path);
             let mut writer = started(&path, &header());
             for id in ids {
                 writer.push(&line(id, Outcome::Heard)).unwrap();
             }
+
+            assert_eq!(read_partial_for(&job).is_ok(), valid_prefix, "{ids:?}");
             writer.finish().unwrap();
 
             assert!(
                 matches!(
-                    read_readout_for(&path, ["a", "b"]),
+                    read_readout_for(&path, job.ids()),
                     Err(ReadoutError::Mismatch { .. })
                 ),
                 "{ids:?}"
