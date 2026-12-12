@@ -241,6 +241,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "aria-bench-driver"
+version = "0.13.0"
+dependencies = [
+ "anyhow",
+ "aria-indexer",
+ "aria-kit",
+ "aria-platform",
+ "aria-settings",
+ "aria-stt",
+ "aria-voice",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aria-bench-speaker"
 version = "0.13.0"
 dependencies = [
