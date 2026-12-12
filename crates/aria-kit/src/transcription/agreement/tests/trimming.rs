@@ -987,7 +987,8 @@ fn windows_on_the_lead_in() -> [usize; 3] {
     [
         24 * STRIDE - lead_in,
         25 * STRIDE - lead_in,
-        26 * STRIDE - lead_in,
+        // The closing decode opens on the pad.
+        26 * STRIDE - lead_in + CLOSING_PAD_SAMPLES as usize,
     ]
 }
 
@@ -1008,10 +1009,64 @@ fn a_breath_in_the_pause_is_not_the_speech_a_buffer_opens_before() {
 #[test]
 fn an_unbounded_stream_decodes_a_buffer_from_its_cut_whatever_the_engine_asks() {
     let anywhere = windows_across_a_long_pause(WindowOpening::Anywhere, BOUNDED, 0);
+    let unbounded = |opening| windows_across_a_long_pause(opening, Horizon::Unbounded, 0);
 
-    for opening in [WindowOpening::Anywhere, WindowOpening::OnLeadIn] {
-        let windows = windows_across_a_long_pause(opening, Horizon::Unbounded, 0);
-        assert_eq!(windows, anywhere, "{opening:?}");
+    assert_eq!(unbounded(WindowOpening::Anywhere), anywhere);
+    // Only the closing decode opens on the pad.
+    let (last, during) = anywhere.split_last().unwrap();
+    let on_lead_in = unbounded(WindowOpening::OnLeadIn);
+    assert_eq!(on_lead_in[..during.len()], *during);
+    assert_eq!(
+        on_lead_in[during.len()..],
+        [last + CLOSING_PAD_SAMPLES as usize]
+    );
+}
+
+#[test]
+fn a_stream_that_opens_on_a_lead_in_types_no_word_past_its_speech_however_it_ends() {
+    for horizon in [Horizon::Unbounded, BOUNDED] {
+        for live in [true, false] {
+            // Six words, each a batch at its own level.
+            let mut batches = vec![quiet_batch(); 2];
+            batches.extend((1..=6).map(|word| vec![word * 4_096; STRIDE]));
+            let (mut recording, pace) = if live {
+                // Capture ends after the last decode, with no audio left.
+                batches.push(Vec::new());
+                let (recording, pace) = paced(batches);
+                (recording, Some(pace))
+            } else {
+                (recorded(&batches.concat()), None)
+            };
+            let run = run_within(
+                horizon,
+                AgreementState::new(cadence(20_000), WindowOpening::OnLeadIn),
+                &mut recording,
+                pace.as_ref(),
+                // Like a model that opens on a lead-in, it adds a word past
+                // the speech unless half a second of quiet comes first.
+                |window| {
+                    let quiet = window
+                        .iter()
+                        .take_while(|sample| sample.abs() < 0.01)
+                        .count();
+                    let mut words: Vec<String> = window[quiet..]
+                        .chunk_by(|a, b| a == b)
+                        .map(|run| format!("w{}", (run[0] * 8.0).round()))
+                        .collect();
+                    if quiet < 8_000 && !words.is_empty() {
+                        words.push("said".into());
+                    }
+                    Hypothesis::new(words.join(" "))
+                },
+                |_| {},
+            );
+
+            assert_eq!(
+                run.transcript(),
+                "w1 w2 w3 w4 w5 w6",
+                "{horizon:?}, live: {live}"
+            );
+        }
     }
 }
 
