@@ -32,7 +32,7 @@ fn normalize(text: &str) -> String {
 }
 
 /// The words a transcript is scored on.
-pub fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     normalize(text)
         .split_whitespace()
         .map(str::to_owned)

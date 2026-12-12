@@ -1,0 +1,899 @@
+mod demand;
+mod joined;
+mod noise;
+mod pins;
+mod test_clean;
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use aria_kit::audio::{ResampleError, WavError};
+use aria_kit::primitives::cancel::CancelToken;
+use aria_testkit::artifact::ArtifactError;
+
+use crate::fetch::FetchError;
+use crate::librispeech::{self, LibrispeechError, Speaker, Subset};
+use joined::Spacing;
+use noise::Mixer;
+
+use super::{Corpus, CorpusError, DICTIONARY, EntryError, Line, MANIFEST, PROJECT};
+
+const AUDIO: &str = "wav";
+const MANIFEST_PART_PREFIX: &str = ".manifest-";
+const SHORT_WORDS: usize = 5;
+const SHORT: &str = include_str!("../../../corpus/librispeech-short.tsv");
+const LONG: &str = include_str!("../../../corpus/librispeech-long.tsv");
+const PAUSE: &str = include_str!("../../../corpus/librispeech-pause.tsv");
+
+pub enum Kind {
+    /// Reuses pinned test-clean recordings.
+    Librispeech { archive: PathBuf },
+    /// Mixes DEMAND noise into a source corpus.
+    Noisy {
+        from: Corpus,
+        noise: PathBuf,
+        /// Speech-to-noise ratio in decibels.
+        snr_db: f64,
+    },
+    /// Limits utterances to five words.
+    Short { archive: PathBuf },
+    /// Joins utterances from one speaker.
+    Long { archive: PathBuf },
+    /// Inserts silence between joined utterances.
+    Pause { archive: PathBuf },
+}
+
+impl Kind {
+    pub fn name(&self) -> String {
+        match self {
+            Self::Librispeech { .. } => "librispeech".to_owned(),
+            Self::Noisy { snr_db, .. } => format!("noisy-{snr_db}db"),
+            Self::Short { .. } => "short".to_owned(),
+            Self::Long { .. } => "long".to_owned(),
+            Self::Pause { .. } => "pause".to_owned(),
+        }
+    }
+}
+
+/// Only LibriSpeech accepts an existing output folder. It preserves WAVs that match
+/// their pins.
+pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus, BuildError> {
+    let folder = &std::path::absolute(folder).map_err(io_error(folder))?;
+    match kind {
+        Kind::Librispeech { archive } => build_listed(
+            test_clean::LIST,
+            folder,
+            || Ok(librispeech::download(archive, Subset::TestClean, cancel)?),
+            test_clean::decoder(archive, cancel),
+            cancel,
+        ),
+        Kind::Noisy {
+            from,
+            noise,
+            snr_db,
+        } => {
+            let mixer = Mixer::load(demand::fetch(noise, cancel)?, *snr_db)?;
+            build_noisy(from, &mixer, folder, cancel)
+        }
+        Kind::Short { archive } => {
+            let speakers = test_clean(archive, cancel)?;
+            let decode = test_clean::decoder(archive, cancel);
+            build_short(SHORT, &speakers, folder, decode, cancel)
+        }
+        Kind::Long { archive } => {
+            let speakers = test_clean(archive, cancel)?;
+            let decode = test_clean::decoder(archive, cancel);
+            joined::build(LONG, &speakers, Spacing::Normal, folder, decode, cancel)
+        }
+        Kind::Pause { archive } => {
+            let speakers = test_clean(archive, cancel)?;
+            let decode = test_clean::decoder(archive, cancel);
+            joined::build(PAUSE, &speakers, Spacing::Long, folder, decode, cancel)
+        }
+    }
+}
+
+fn test_clean(archive: &Path, cancel: &CancelToken) -> Result<Vec<Speaker>, BuildError> {
+    librispeech::download(archive, Subset::TestClean, cancel)?;
+    Ok(librispeech::speakers(archive, Subset::TestClean)?)
+}
+
+/// CI caches the WAV folder separately from the manifest.
+fn build_listed(
+    list: &str,
+    folder: &Path,
+    download: impl FnOnce() -> Result<(), BuildError>,
+    mut decode: impl FnMut(&str, &Path) -> Result<(), BuildError>,
+    cancel: &CancelToken,
+) -> Result<Corpus, BuildError> {
+    let rows = pins::parse(list)?;
+    let audio = folder.join(AUDIO);
+    let lines: Vec<Line> = rows
+        .iter()
+        .map(|row| Line::new(audio.join(format!("{}.wav", row.id)), row.text))
+        .collect();
+    check_in_place(folder, &audio, &lines)?;
+    create_dir(&audio)?;
+    let mut download = Some(download);
+    for (row, line) in rows.iter().zip(&lines) {
+        check_cancel(cancel)?;
+        pins::ensure(row, &line.path, |wav| {
+            if let Some(download) = download.take() {
+                download()?;
+            }
+            decode(row.id, wav)
+        })?;
+    }
+    check_cancel(cancel)?;
+    write_manifest(folder, &lines)?;
+    Corpus::load(folder).map_err(BuildError::Load)
+}
+
+/// Rebuilding through a link could overwrite unrelated files.
+fn check_in_place(folder: &Path, audio: &Path, built: &[Line]) -> Result<(), BuildError> {
+    if !folder.try_exists().map_err(io_error(folder))? {
+        return Ok(());
+    }
+    let pinned: HashSet<&Path> = built.iter().map(|line| line.path.as_path()).collect();
+    let foreign = || BuildError::Exists {
+        path: folder.to_owned(),
+    };
+    for (path, kind) in folder_entries(folder)? {
+        if path == audio && kind.is_dir() {
+            for (wav, kind) in folder_entries(audio)? {
+                if !kind.is_file() || !pinned.contains(wav.as_path()) {
+                    return Err(foreign());
+                }
+            }
+        } else if path == folder.join(MANIFEST) && kind.is_file() {
+            let text = fs::read_to_string(&path).map_err(io_error(&path))?;
+            if text != manifest_text(built)? {
+                return Err(foreign());
+            }
+        } else if !(kind.is_file() && is_manifest_part(&path)) {
+            return Err(foreign());
+        }
+    }
+    Ok(())
+}
+
+fn folder_entries(folder: &Path) -> Result<Vec<(PathBuf, fs::FileType)>, BuildError> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(folder).map_err(io_error(folder))? {
+        let entry = entry.map_err(io_error(folder))?;
+        let kind = entry.file_type().map_err(io_error(&entry.path()))?;
+        entries.push((entry.path(), kind));
+    }
+    Ok(entries)
+}
+
+fn is_manifest_part(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(MANIFEST_PART_PREFIX))
+}
+
+fn build_noisy(
+    from: &Corpus,
+    mixer: &Mixer,
+    folder: &Path,
+    cancel: &CancelToken,
+) -> Result<Corpus, BuildError> {
+    let staging = Staging::create(folder)?;
+    let mut lines = Vec::with_capacity(from.entries().len());
+    for (position, entry) in from.entries().iter().enumerate() {
+        check_cancel(cancel)?;
+        let audio = staging.audio(&entry.id);
+        mixer.mix(position, &entry.path, &audio.staged)?;
+        lines.push(Line {
+            path: audio.path,
+            spoken: entry.spoken.clone(),
+            written: entry.written.clone(),
+            tags: entry.tags.clone(),
+        });
+    }
+    if let Some(project) = from.vocabulary().project() {
+        copy_tree(&project.path, &staging.dir.path().join(PROJECT))?;
+    }
+    if let Some(dictionary) = from.vocabulary().dictionary() {
+        let to = staging.dir.path().join(DICTIONARY);
+        fs::copy(&dictionary.path, &to).map_err(io_error(&to))?;
+    }
+    staging.finish(&lines, cancel)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), BuildError> {
+    fs::create_dir(to).map_err(io_error(to))?;
+    for entry in fs::read_dir(from).map_err(io_error(from))? {
+        let entry = entry.map_err(io_error(from))?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type().map_err(io_error(&source))?;
+        if kind.is_dir() {
+            copy_tree(&source, &target)?;
+        } else if kind.is_symlink() {
+            let link = fs::read_link(&source).map_err(io_error(&source))?;
+            std::os::unix::fs::symlink(link, &target).map_err(io_error(&target))?;
+        } else {
+            fs::copy(&source, &target).map_err(io_error(&target))?;
+        }
+    }
+    Ok(())
+}
+
+fn build_short(
+    list: &str,
+    speakers: &[Speaker],
+    folder: &Path,
+    mut decode: impl FnMut(&str, &Path) -> Result<(), BuildError>,
+    cancel: &CancelToken,
+) -> Result<Corpus, BuildError> {
+    let mut pins = pins::List::parse(list)?;
+    let staging = Staging::create(folder)?;
+    let mut lines = Vec::new();
+    for (id, spoken) in short_utterances(speakers) {
+        check_cancel(cancel)?;
+        let audio = staging.audio(id);
+        pins.ensure(id, spoken, &audio.staged, |wav| decode(id, wav))?;
+        lines.push(Line::new(audio.path, spoken));
+    }
+    pins.finish()?;
+    staging.finish(&lines, cancel)
+}
+
+fn short_utterances(speakers: &[Speaker]) -> impl Iterator<Item = (&str, &str)> {
+    speakers
+        .iter()
+        .flat_map(|speaker| &speaker.chapters)
+        .flat_map(|chapter| &chapter.utterances)
+        .filter(|(_, spoken)| spoken.split_whitespace().count() <= SHORT_WORDS)
+        .map(|(id, spoken)| (id.as_str(), spoken.as_str()))
+}
+
+fn check_cancel(cancel: &CancelToken) -> Result<(), BuildError> {
+    if cancel.is_cancelled() {
+        return Err(BuildError::Cancelled);
+    }
+    Ok(())
+}
+
+fn write_manifest(folder: &Path, lines: &[Line]) -> Result<(), BuildError> {
+    let text = manifest_text(lines)?;
+    let manifest = folder.join(MANIFEST);
+    let mut part = tempfile::Builder::new()
+        .prefix(MANIFEST_PART_PREFIX)
+        .tempfile_in(folder)
+        .map_err(io_error(folder))?;
+    part.write_all(text.as_bytes())
+        .map_err(io_error(part.path()))?;
+    part.persist(&manifest)
+        .map_err(|error| io_error(&manifest)(error.error))?;
+    Ok(())
+}
+
+fn manifest_text(lines: &[Line]) -> Result<String, BuildError> {
+    if lines.is_empty() {
+        return Err(BuildError::Empty);
+    }
+    lines
+        .iter()
+        .map(|line| {
+            line.encode().map_err(|reason| BuildError::Line {
+                path: line.path.clone(),
+                reason,
+            })
+        })
+        .collect()
+}
+
+struct Staging {
+    folder: PathBuf,
+    dir: tempfile::TempDir,
+}
+
+struct StagedAudio {
+    staged: PathBuf,
+    path: PathBuf,
+}
+
+impl Staging {
+    fn create(folder: &Path) -> Result<Self, BuildError> {
+        if folder.try_exists().map_err(io_error(folder))? {
+            return Err(BuildError::Exists {
+                path: folder.to_owned(),
+            });
+        }
+        let parent = folder.parent().unwrap_or(Path::new("/"));
+        fs::create_dir_all(parent).map_err(io_error(parent))?;
+        // Same parent, so the final rename never crosses a filesystem.
+        let dir = tempfile::Builder::new()
+            .prefix(".corpus-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(parent)
+            .map_err(io_error(parent))?;
+        let audio = dir.path().join(AUDIO);
+        fs::create_dir(&audio).map_err(io_error(&audio))?;
+        Ok(Self {
+            folder: folder.to_owned(),
+            dir,
+        })
+    }
+
+    fn audio(&self, id: &str) -> StagedAudio {
+        let name = format!("{id}.wav");
+        StagedAudio {
+            staged: self.dir.path().join(AUDIO).join(&name),
+            path: self.folder.join(AUDIO).join(name),
+        }
+    }
+
+    fn finish(self, lines: &[Line], cancel: &CancelToken) -> Result<Corpus, BuildError> {
+        check_cancel(cancel)?;
+        write_manifest(self.dir.path(), lines)?;
+        check_cancel(cancel)?;
+        fs::rename(self.dir.path(), &self.folder).map_err(io_error(&self.folder))?;
+        let _moved = self.dir.keep();
+        Corpus::load(&self.folder).map_err(BuildError::Load)
+    }
+}
+
+fn create_dir(path: &Path) -> Result<(), BuildError> {
+    fs::create_dir_all(path).map_err(io_error(path))
+}
+
+fn io_error(path: &Path) -> impl FnOnce(io::Error) -> BuildError + '_ {
+    move |source| BuildError::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BuildError {
+    #[error("{} already exists; remove it to build it again", path.display())]
+    Exists { path: PathBuf },
+
+    #[error("line {line} of the pin list needs an id, a sha256, and a text")]
+    MalformedList { line: usize },
+
+    #[error("the pin list doesn't list {id} next, with the words it says")]
+    Unlisted { id: String },
+
+    #[error("{id} produced bytes the pin list does not pin")]
+    Unpinned { id: String },
+
+    #[error("the pin list's {id} wasn't built")]
+    Unbuilt { id: String },
+
+    #[error(transparent)]
+    Fetch(FetchError),
+
+    #[error(transparent)]
+    Librispeech(LibrispeechError),
+
+    #[error("no noise recordings to mix")]
+    NoNoise,
+
+    #[error("{} is empty or silent where it was drawn; it cannot be scaled to any SNR", path.display())]
+    SilentNoise { path: PathBuf },
+
+    #[error(transparent)]
+    Wav(#[from] WavError),
+
+    #[error(transparent)]
+    Resample(#[from] ResampleError),
+
+    #[error(transparent)]
+    Hash(#[from] ArtifactError),
+
+    #[error("the build made no entries")]
+    Empty,
+
+    #[error("the manifest line for {} can't be written", path.display())]
+    Line {
+        path: PathBuf,
+        #[source]
+        reason: EntryError,
+    },
+
+    #[error("failed to access {}", path.display())]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("the corpus built doesn't load")]
+    Load(#[source] CorpusError),
+
+    #[error("cancelled")]
+    Cancelled,
+}
+
+impl From<FetchError> for BuildError {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Cancelled => Self::Cancelled,
+            error => Self::Fetch(error),
+        }
+    }
+}
+
+impl From<LibrispeechError> for BuildError {
+    fn from(error: LibrispeechError) -> Self {
+        match error {
+            LibrispeechError::Fetch(error) => error.into(),
+            error => Self::Librispeech(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use aria_kit::audio::{Clip, canonical_samples, encode_wav, read_wav, write_wav};
+
+    use std::cell::Cell;
+
+    use super::pins::tests::sha256;
+    use super::*;
+    use crate::librispeech::{Chapter, Gender};
+
+    const SPEECH: f32 = 0.25;
+
+    fn speech(seconds: u64) -> Vec<f32> {
+        vec![SPEECH; samples(seconds)]
+    }
+
+    fn samples(seconds: u64) -> usize {
+        canonical_samples(Duration::from_secs(seconds)) as usize
+    }
+
+    fn pin(samples: &[f32]) -> String {
+        sha256(&encode_wav(samples).unwrap())
+    }
+
+    fn speaker(id: u32, chapter: u32, utterances: &[(&str, &str)]) -> Speaker {
+        Speaker {
+            id,
+            gender: Gender::Female,
+            chapters: vec![Chapter {
+                id: chapter,
+                utterances: utterances
+                    .iter()
+                    .map(|(id, spoken)| ((*id).to_owned(), (*spoken).to_owned()))
+                    .collect(),
+            }],
+        }
+    }
+
+    fn decoding(length: impl Fn(&str) -> u64) -> impl FnMut(&str, &Path) -> Result<(), BuildError> {
+        move |id, wav| {
+            write_wav(wav, &Clip::canonical(vec![SPEECH; samples(length(id))])).unwrap();
+            Ok(())
+        }
+    }
+
+    fn manifest(folder: &Path) -> String {
+        fs::read_to_string(folder.join(MANIFEST)).unwrap()
+    }
+
+    fn writing(bytes: &[u8]) -> impl Fn(&str, &Path) -> Result<(), BuildError> + Copy + '_ {
+        move |_, wav| {
+            fs::write(wav, bytes).unwrap();
+            Ok(())
+        }
+    }
+
+    fn never() -> CancelToken {
+        CancelToken::never()
+    }
+
+    #[test]
+    fn the_listed_corpus_keeps_pinned_audio_and_loads_with_four_columns() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("librispeech");
+        let bytes = encode_wav(&speech(1)).unwrap();
+        let pin = sha256(&bytes);
+        let list = format!("1089-1-0000\t{pin}\tHE HOPED\n1188-2-0000\t{pin}\tYOU WILL\n");
+        let write = writing(&bytes);
+
+        let downloads = Cell::new(0);
+        let download = || {
+            downloads.set(downloads.get() + 1);
+            Ok(())
+        };
+        let cached = || panic!("a cached corpus needs no archive");
+
+        let built = build_listed(&list, &folder, download, write, &never()).unwrap();
+        let again = build_listed(
+            &list,
+            &folder,
+            cached,
+            |id, _| panic!("{id} is pinned"),
+            &never(),
+        )
+        .unwrap();
+
+        let audio = folder.join(AUDIO);
+        assert_eq!(
+            manifest(&folder),
+            format!(
+                "{}\tHE HOPED\t\t\n{}\tYOU WILL\t\t\n",
+                audio.join("1089-1-0000.wav").display(),
+                audio.join("1188-2-0000.wav").display()
+            )
+        );
+        assert_eq!(built.entries()[1].spoken, "YOU WILL");
+        assert_eq!(downloads.get(), 1, "downloaded once, for the first WAV");
+        assert_eq!(again.sha256(), built.sha256());
+    }
+
+    #[test]
+    fn the_listed_corpus_builds_only_into_a_folder_it_could_have_written() {
+        let root = tempfile::tempdir().unwrap();
+        let bytes = encode_wav(&speech(1)).unwrap();
+        let pin = sha256(&bytes);
+        let list = format!("1089-1-0000\t{pin}\tHE HOPED\n1188-2-0000\t{pin}\tYOU WILL\n");
+        let write = writing(&bytes);
+        let cached = root.path().join("cached");
+        fs::create_dir_all(cached.join(AUDIO)).unwrap();
+        fs::write(cached.join(AUDIO).join("1089-1-0000.wav"), &bytes).unwrap();
+        let mine = root.path().join("mine");
+        fs::create_dir(&mine).unwrap();
+        let other = mine.join("other.wav");
+        write_wav(&other, &Clip::canonical(speech(1))).unwrap();
+        let hand_made = Line::new(other, "my own words").encode().unwrap();
+        fs::write(mine.join(MANIFEST), &hand_made).unwrap();
+
+        let from_cache = build_listed(&list, &cached, || Ok(()), write, &never());
+        let over_mine = build_listed(&list, &mine, || Ok(()), write, &never());
+
+        assert_eq!(from_cache.unwrap().entries().len(), 2);
+        assert!(matches!(over_mine, Err(BuildError::Exists { .. })));
+        assert_eq!(manifest(&mine), hand_made);
+        assert!(!mine.join(AUDIO).exists());
+    }
+
+    #[test]
+    fn a_listed_manifest_edited_since_its_build_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("librispeech");
+        let bytes = encode_wav(&speech(1)).unwrap();
+        let list = format!("1089-1-0000\t{}\tHE HOPED\n", sha256(&bytes));
+        let write = writing(&bytes);
+        build_listed(&list, &folder, || Ok(()), write, &never()).unwrap();
+        let mut tagged = Line::new(folder.join(AUDIO).join("1089-1-0000.wav"), "HE HOPED");
+        tagged.tags = vec!["accent".to_owned()];
+        let tagged = tagged.encode().unwrap();
+        fs::write(folder.join(MANIFEST), &tagged).unwrap();
+
+        let again = build_listed(&list, &folder, || Ok(()), write, &never());
+
+        assert!(matches!(again, Err(BuildError::Exists { .. })));
+        assert_eq!(manifest(&folder), tagged);
+    }
+
+    #[test]
+    fn a_folder_holding_what_the_build_never_writes_is_kept() {
+        let bytes = encode_wav(&speech(1)).unwrap();
+        let pin = sha256(&bytes);
+        let list = format!("1089-1-0000\t{pin}\tHE HOPED\n1188-2-0000\t{pin}\tYOU WILL\n");
+        type Plant = fn(&Path, &Path);
+        let cases: [(&str, Plant); 3] = [
+            ("a linked WAV", |folder, sentinel| {
+                let wav = folder.join(AUDIO).join("1089-1-0000.wav");
+                fs::remove_file(&wav).unwrap();
+                std::os::unix::fs::symlink(sentinel, wav).unwrap();
+            }),
+            ("a linked manifest part", |folder, sentinel| {
+                let part = folder.join(format!("{MANIFEST_PART_PREFIX}left"));
+                std::os::unix::fs::symlink(sentinel, part).unwrap();
+            }),
+            ("a manifest missing a row", |folder, _| {
+                let manifest = fs::read_to_string(folder.join(MANIFEST)).unwrap();
+                let first = manifest.lines().next().unwrap();
+                fs::write(folder.join(MANIFEST), format!("{first}\n")).unwrap();
+            }),
+        ];
+        for (planted, plant) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join("librispeech");
+            let sentinel = root.path().join("sentinel");
+            fs::write(&sentinel, "keep me").unwrap();
+            build_listed(&list, &folder, || Ok(()), writing(&bytes), &never()).unwrap();
+            plant(&folder, &sentinel);
+            let before = manifest(&folder);
+
+            let again = build_listed(&list, &folder, || Ok(()), writing(&bytes), &never());
+
+            assert!(
+                matches!(again, Err(BuildError::Exists { .. })),
+                "{planted}: {again:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(&sentinel).unwrap(),
+                "keep me",
+                "{planted}"
+            );
+            assert_eq!(manifest(&folder), before, "{planted}");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_download_is_a_cancelled_build() {
+        let root = tempfile::tempdir().unwrap();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let fetch =
+            || crate::fetch::download("https://127.0.0.1:1/a", &root.path().join("a"), &cancel);
+
+        let fetched = fetch().map_err(BuildError::from);
+        let read = fetch().map_err(|error| BuildError::from(LibrispeechError::from(error)));
+
+        assert!(matches!(fetched, Err(BuildError::Cancelled)), "{fetched:?}");
+        assert!(matches!(read, Err(BuildError::Cancelled)), "{read:?}");
+    }
+
+    #[test]
+    fn a_cancelled_listed_build_publishes_no_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("librispeech");
+        let bytes = encode_wav(&speech(1)).unwrap();
+        let pin = sha256(&bytes);
+        let list = format!("1089-1-0000\t{pin}\tHE HOPED\n1188-2-0000\t{pin}\tYOU WILL\n");
+        let cancel = CancelToken::new();
+        let write_then_cancel = |_: &str, wav: &Path| {
+            fs::write(wav, &bytes).unwrap();
+            cancel.cancel();
+            Ok(())
+        };
+
+        let built = build_listed(&list, &folder, || Ok(()), write_then_cancel, &cancel);
+
+        assert!(matches!(built, Err(BuildError::Cancelled)), "{built:?}");
+        assert!(!folder.join(MANIFEST).exists());
+    }
+
+    #[test]
+    fn short_keeps_only_pinned_utterances_of_five_words_or_fewer() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("short");
+        let speakers = [
+            speaker(
+                61,
+                70968,
+                &[
+                    ("61-70968-0000", "ONE TWO THREE FOUR FIVE"),
+                    ("61-70968-0001", "ONE TWO THREE FOUR FIVE SIX"),
+                ],
+            ),
+            speaker(121, 121726, &[("121-121726-0000", "HELLO")]),
+        ];
+        let pin = pin(&speech(1));
+        let list = format!(
+            "61-70968-0000\t{pin}\tONE TWO THREE FOUR FIVE\n121-121726-0000\t{pin}\tHELLO\n"
+        );
+
+        let corpus = build_short(&list, &speakers, &folder, decoding(|_| 1), &never()).unwrap();
+
+        let ids: Vec<&str> = corpus.entries().iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["61-70968-0000", "121-121726-0000"]);
+        assert_eq!(
+            manifest(&folder).lines().next().unwrap(),
+            format!(
+                "{}\tONE TWO THREE FOUR FIVE\t\t",
+                folder.join(AUDIO).join("61-70968-0000.wav").display()
+            )
+        );
+    }
+
+    #[test]
+    fn audio_its_pin_list_doesnt_pin_publishes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let corpora = root.path().join("corpora");
+        let speakers = [speaker(121, 121726, &[("121-121726-0000", "HELLO")])];
+        let list = format!("121-121726-0000\t{}\tHELLO\n", pin(&speech(2)));
+
+        let built = build_short(
+            &list,
+            &speakers,
+            &corpora.join("short"),
+            decoding(|_| 1),
+            &never(),
+        );
+
+        assert!(
+            matches!(
+                built,
+                Err(BuildError::Unpinned { ref id }) if id == "121-121726-0000"
+            ),
+            "{built:?}"
+        );
+        assert_eq!(fs::read_dir(&corpora).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_short_build_cancelled_between_entries_publishes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let corpora = root.path().join("corpora");
+        let speakers = [speaker(
+            121,
+            121726,
+            &[("121-121726-0000", "HELLO"), ("121-121726-0001", "AGAIN")],
+        )];
+        let pin = pin(&speech(1));
+        let list = format!("121-121726-0000\t{pin}\tHELLO\n121-121726-0001\t{pin}\tAGAIN\n");
+        let cancel = CancelToken::new();
+        let mut decode = decoding(|_| 1);
+        let decode_then_cancel = |id: &str, wav: &Path| {
+            decode(id, wav)?;
+            cancel.cancel();
+            Ok(())
+        };
+
+        let built = build_short(
+            &list,
+            &speakers,
+            &corpora.join("short"),
+            decode_then_cancel,
+            &cancel,
+        );
+
+        assert!(matches!(built, Err(BuildError::Cancelled)), "{built:?}");
+        assert_eq!(fs::read_dir(&corpora).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn long_and_pause_join_one_chapter_per_speaker_within_the_window() {
+        let root = tempfile::tempdir().unwrap();
+        let speakers = [
+            speaker(121, 5, &[("121-5-0000", "TOO SHORT")]),
+            speaker(237, 9, &[("237-9-0000", "ALONE")]),
+            speaker(2094, 1, &[("2094-1-0000", "TOO"), ("2094-1-0001", "LONG")]),
+            speaker(
+                1089,
+                134686,
+                &[
+                    ("1089-134686-0000", "FIRST"),
+                    ("1089-134686-0001", "SECOND"),
+                    ("1089-134686-0002", "UNHEARD"),
+                ],
+            ),
+        ];
+        let seconds = |id: &str| match id {
+            "121-5-0000" => 30,
+            "237-9-0000" => 95,
+            "2094-1-0000" | "2094-1-0001" => 60,
+            _ => 50,
+        };
+        let paused = [speech(50), vec![0.0; samples(3)], speech(50)].concat();
+        let list = |first: &[f32]| {
+            format!(
+                "1089-134686\t{}\tFIRST SECOND\n237-9\t{}\tALONE\n",
+                pin(first),
+                pin(&speech(95))
+            )
+        };
+        let recording = |corpus: &Corpus, index: usize| {
+            read_wav(&corpus.entries()[index].path)
+                .unwrap()
+                .into_samples()
+        };
+
+        let long = joined::build(
+            &list(&speech(100)),
+            &speakers,
+            Spacing::Normal,
+            &root.path().join("long"),
+            decoding(seconds),
+            &never(),
+        )
+        .unwrap();
+        let pause = joined::build(
+            &list(&paused),
+            &speakers,
+            Spacing::Long,
+            &root.path().join("pause"),
+            decoding(seconds),
+            &never(),
+        )
+        .unwrap();
+
+        for corpus in [&long, &pause] {
+            let ids: Vec<&str> = corpus.entries().iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(ids, ["1089-134686", "237-9"], "speaker IDs sort as text");
+            assert_eq!(corpus.entries()[0].spoken, "FIRST SECOND");
+        }
+        assert_eq!(recording(&long, 0), speech(100));
+        assert_eq!(recording(&pause, 0), paused);
+    }
+
+    #[test]
+    fn a_noisy_corpus_keeps_each_entrys_references_tags_and_vocabulary() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("dictation");
+        fs::create_dir(&source).unwrap();
+        let mut lines = String::new();
+        for id in ["a", "b"] {
+            let path = source.join(format!("{id}.wav"));
+            write_wav(&path, &Clip::canonical(speech(1))).unwrap();
+            let line = Line {
+                path,
+                spoken: "open the file".to_owned(),
+                written: Some("Open the file.".to_owned()),
+                tags: vec!["short".to_owned(), "command".to_owned()],
+            };
+            lines.push_str(&line.encode().unwrap());
+        }
+        fs::write(source.join(MANIFEST), lines).unwrap();
+        fs::create_dir_all(source.join(PROJECT).join("aria-kit")).unwrap();
+        fs::write(
+            source.join(PROJECT).join("aria-kit/lib.rs"),
+            "pub fn x() {}",
+        )
+        .unwrap();
+        fs::write(source.join(DICTIONARY), "Adzviser\n").unwrap();
+        let from = Corpus::load(&source).unwrap();
+        let noise = root.path().join("noise");
+        fs::create_dir(&noise).unwrap();
+        let hum: Vec<f32> = (0..8_000).map(|i| (i as f32 / 7.0).sin() * 0.1).collect();
+        write_wav(noise.join("hum.wav"), &Clip::canonical(hum)).unwrap();
+        let mixer = Mixer::load(vec![noise.join("hum.wav")], 10.0).unwrap();
+        let folder = root.path().join("noisy-10db");
+
+        let noisy_corpus = build_noisy(&from, &mixer, &folder, &never()).unwrap();
+        assert_eq!(
+            fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let again = build_noisy(&from, &mixer, &folder, &never());
+
+        for (mixed, clean) in noisy_corpus.entries().iter().zip(from.entries()) {
+            assert_eq!(mixed.id, clean.id);
+            assert_eq!(
+                (&mixed.spoken, &mixed.written, &mixed.tags),
+                (&clean.spoken, &clean.written, &clean.tags)
+            );
+            assert_ne!(mixed.audio_sha256, clean.audio_sha256);
+            assert!(mixed.path.starts_with(&folder));
+        }
+        let (mixed, clean) = (noisy_corpus.vocabulary(), from.vocabulary());
+        assert_eq!(mixed.names(), clean.names());
+        assert_eq!(
+            mixed.project().map(|pinned| &pinned.sha256),
+            clean.project().map(|pinned| &pinned.sha256)
+        );
+        assert_eq!(
+            mixed.dictionary().map(|pinned| &pinned.sha256),
+            clean.dictionary().map(|pinned| &pinned.sha256)
+        );
+        assert!(matches!(again, Err(BuildError::Exists { .. })));
+    }
+
+    #[test]
+    fn a_line_the_manifest_cant_carry_publishes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let corpora = root.path().join("corpora");
+        let staging = Staging::create(&corpora.join("short")).unwrap();
+        let audio = staging.audio("a");
+        write_wav(&audio.staged, &Clip::canonical(speech(1))).unwrap();
+
+        let built = staging.finish(&[Line::new(audio.path, "two\twords")], &never());
+
+        assert!(
+            matches!(
+                built,
+                Err(BuildError::Line {
+                    reason: EntryError::Unencodable,
+                    ..
+                })
+            ),
+            "{built:?}"
+        );
+        assert_eq!(fs::read_dir(&corpora).unwrap().count(), 0);
+    }
+}

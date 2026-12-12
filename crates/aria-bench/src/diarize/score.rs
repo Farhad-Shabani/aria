@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use aria_voice::speaker::Label;
 
-use crate::stt::words;
+use crate::word_errors::words;
 
 use crate::diarize::replay::{Dropped, Segment};
 use crate::diarize::synth::Scenario;

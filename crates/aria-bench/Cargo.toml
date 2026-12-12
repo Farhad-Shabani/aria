@@ -15,18 +15,18 @@ workspace = true
 aria-assistant     = { workspace = true }
 aria-settings      = { workspace = true }
 aria-voice         = { workspace = true }
-aria-platform      = { workspace = true }
+aria-bench-driver  = { path = "../aria-bench-driver" }
 aria-bench-speaker = { path = "../aria-bench-speaker" }
 aria-testkit       = { workspace = true }
+aria-indexer       = { workspace = true }
 aria-kit           = { workspace = true, features = [ "silero" ] }
 aria-speaker       = { workspace = true }
-aria-stt           = { workspace = true, features = [ "moonshine", "nemotron", "parakeet", "parakeet-mlx", "whisper", "whisper-candle" ] }
+aria-stt           = { workspace = true, features = [ "parakeet", "whisper", "whisper-candle" ] }
 aria-tts           = { workspace = true, features = [ "kokoro", "qwen" ] }
 
 anyhow             = { workspace = true }
 clap               = { workspace = true }
 ort                = { workspace = true }
-rustix             = { workspace = true, features = [ "fs" ] }
 signal-hook        = { version = "0.4", default-features = false }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
@@ -45,9 +45,15 @@ unicode-properties    = { version = "0.1", features = [ "general-category" ] }
 aria-tts = { workspace = true, features = [ "qwen-accelerate" ] }
 
 [build-dependencies]
-toml_edit = { version = "=0.25.13", default-features = false, features = [ "parse" ] }
+proc-macro2 = { version = "1", default-features = false }
+quote       = { version = "1", default-features = false }
+syn         = { version = "2", default-features = false, features = [ "full", "parsing", "printing" ] }
+toml_edit   = { version = "=0.25.13", default-features = false, features = [ "parse" ] }
 
 [dev-dependencies]
-aria-kit  = { workspace = true, features = [ "test-util" ] }
-hound     = { workspace = true }
-toml_edit = { version = "=0.25.13", default-features = false, features = [ "parse" ] }
+aria-kit    = { workspace = true, features = [ "test-util" ] }
+hound       = { workspace = true }
+proc-macro2 = { version = "1", default-features = false }
+quote       = { version = "1", default-features = false }
+syn         = { version = "2", default-features = false, features = [ "full", "parsing", "printing" ] }
+toml_edit   = { version = "=0.25.13", default-features = false, features = [ "parse" ] }

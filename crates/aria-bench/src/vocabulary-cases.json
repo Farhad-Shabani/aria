@@ -31,8 +31,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "spelled_letters",
@@ -63,8 +62,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "manifest",
@@ -95,8 +93,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "underscore",
@@ -127,8 +124,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "scoped_package",
@@ -159,8 +155,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "already_correct",
@@ -191,8 +186,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "wrong_project",
@@ -223,8 +217,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "acoustic_error",
@@ -255,8 +248,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "ordinary_dash",
@@ -273,8 +265,7 @@
       ],
       "targets": [],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "ordinary_cargo",
@@ -291,8 +282,7 @@
       ],
       "targets": [],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "prefix_only",
@@ -309,8 +299,7 @@
       ],
       "targets": [],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "prefix_continuation",
@@ -327,8 +316,7 @@
       ],
       "targets": [],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "word_boundary",
@@ -345,8 +333,7 @@
       ],
       "targets": [],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "unrelated",
@@ -364,8 +351,7 @@
       ],
       "targets": [],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "split_1",
@@ -397,8 +383,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "split_2",
@@ -430,8 +415,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "split_3",
@@ -463,8 +447,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "split_4",
@@ -496,8 +479,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "three_segments",
@@ -530,8 +512,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     },
     {
       "id": "repeat",
@@ -575,8 +556,7 @@
         }
       ],
       "legacy_whole": null,
-      "legacy_segments": null,
-      "error": null
+      "legacy_segments": null
     }
   ]
 }

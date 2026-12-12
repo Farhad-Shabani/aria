@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provenance {
     pub run_id: String,
     /// Absent on a run kept as a shared reference.
@@ -27,16 +27,38 @@ impl Provenance {
         Ok(Self {
             run_id: format!("{}-{}", now.as_nanos(), std::process::id()),
             host: Some(system.nodename().to_string_lossy().into_owned()),
-            os: format!(
-                "{} {}",
-                system.sysname().to_string_lossy(),
-                system.release().to_string_lossy()
-            ),
+            os: os(&system),
             arch: system.machine().to_string_lossy().into_owned(),
             debug_assertions: cfg!(debug_assertions),
             executable_sha256: fingerprint(&std::env::current_exe()?)?,
         })
     }
+}
+
+fn os(system: &rustix::system::Uname) -> String {
+    format!(
+        "{} {}",
+        system.sysname().to_string_lossy(),
+        system.release().to_string_lossy()
+    )
+}
+
+/// macOS point releases can share a kernel version.
+#[cfg(target_os = "macos")]
+pub fn system_build() -> Result<String, ArtifactError> {
+    fingerprint(Path::new(
+        "/System/Library/CoreServices/SystemVersion.plist",
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn system_build() -> Result<String, ArtifactError> {
+    let system = rustix::system::uname();
+    Ok(format!(
+        "{} {}",
+        os(&system),
+        system.version().to_string_lossy()
+    ))
 }
 
 pub fn fingerprint(path: &Path) -> Result<String, ArtifactError> {

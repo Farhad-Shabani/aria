@@ -28,27 +28,24 @@ pub struct Alignment {
 }
 
 /// Aligns two word sequences, both already normalized.
-pub(super) fn align(reference: &[String], hypothesis: &[String]) -> Alignment {
-    Table::fill(reference, hypothesis).trace()
+pub(crate) fn align(reference: &[String], hypothesis: &[String]) -> Alignment {
+    Table::words(reference, hypothesis, false).trace()
 }
 
-/// Counts how a hypothesis differs from its reference, both normalized with
-/// the corpus scorer's own rules. This is the entry point for scorers outside
-/// this benchmark — a round-trip TTS check, say — so every WER this repo
-/// reports shares one normalization and one alignment policy.
-pub fn word_errors(reference: &str, hypothesis: &str) -> Alignment {
+/// A compound can match two adjacent words at no cost.
+pub(crate) fn align_compounds(reference: &[String], hypothesis: &[String]) -> Alignment {
+    Table::words(reference, hypothesis, true).trace()
+}
+
+fn concatenates(first: &str, second: &str, whole: &str) -> bool {
+    first.len() + second.len() == whole.len() && whole.starts_with(first) && whole.ends_with(second)
+}
+
+pub(crate) fn word_errors(reference: &str, hypothesis: &str) -> Alignment {
     align(
-        &crate::stt::normalize::words(reference),
-        &crate::stt::normalize::words(hypothesis),
+        &super::normalize::words(reference),
+        &super::normalize::words(hypothesis),
     )
-}
-
-pub fn reference_matches(reference: &str, hypothesis: &str) -> Vec<bool> {
-    Table::fill(
-        &crate::stt::normalize::words(reference),
-        &crate::stt::normalize::words(hypothesis),
-    )
-    .reference_matches()
 }
 
 pub(crate) struct ExactAlignment {
@@ -92,16 +89,14 @@ fn contiguous(positions: &[Option<usize>]) -> bool {
 pub(crate) fn exact_alignment(reference: &str, hypothesis: &str) -> ExactAlignment {
     let reference: Vec<_> = reference.split_whitespace().map(str::to_owned).collect();
     let hypothesis: Vec<_> = hypothesis.split_whitespace().map(str::to_owned).collect();
-    let table = Table::fill(&reference, &hypothesis);
+    let table = Table::words(&reference, &hypothesis, false);
     let mut alignment = ExactAlignment {
         reference: vec![None; reference.len()],
         hypothesis: vec![None; hypothesis.len()],
         anchors: vec![0; hypothesis.len()],
         errors: HashMap::new(),
     };
-    let (mut row, mut column) = (reference.len(), hypothesis.len());
-    while row > 0 || column > 0 {
-        let edit = table.edit(row, column);
+    for PathStep { edit, row, column } in table.path() {
         let anchor = if edit == Edit::Insertion {
             row
         } else {
@@ -110,23 +105,12 @@ pub(crate) fn exact_alignment(reference: &str, hypothesis: &str) -> ExactAlignme
         if edit != Edit::Deletion {
             alignment.anchors[column - 1] = anchor;
         }
-        if edit != Edit::Correct {
+        if edit == Edit::Correct {
+            alignment.reference[row - 1] = Some(column - 1);
+            alignment.hypothesis[column - 1] = Some(row - 1);
+        } else {
             let actual = (edit != Edit::Deletion).then(|| hypothesis[column - 1].clone());
             *alignment.errors.entry((edit, anchor, actual)).or_default() += 1;
-        }
-        match edit {
-            Edit::Correct => {
-                alignment.reference[row - 1] = Some(column - 1);
-                alignment.hypothesis[column - 1] = Some(row - 1);
-                row -= 1;
-                column -= 1;
-            }
-            Edit::Substitution => {
-                row -= 1;
-                column -= 1;
-            }
-            Edit::Deletion => row -= 1,
-            Edit::Insertion => column -= 1,
         }
     }
     alignment
@@ -137,47 +121,37 @@ pub(crate) fn partitioned_errors(
     hypothesis: &str,
     targets: &[bool],
 ) -> (Alignment, Alignment) {
-    let reference = crate::stt::normalize::words(reference);
+    let reference = super::normalize::words(reference);
     assert_eq!(reference.len(), targets.len());
-    let table = Table::fill(&reference, &crate::stt::normalize::words(hypothesis));
-    let (mut row, mut column) = (table.reference_words, table.hypothesis_words);
+    let table = Table::words(&reference, &super::normalize::words(hypothesis), false);
     let mut counts = [Alignment::default(), Alignment::default()];
-    while row > 0 || column > 0 {
-        let edit = table.edit(row, column);
+    for PathStep { edit, row, .. } in table.path() {
         // Insertions belong to the following reference word, or the last word at EOF.
-        let anchor = if matches!(edit, Edit::Insertion) {
+        let anchor = if edit == Edit::Insertion {
             row.min(reference.len().saturating_sub(1))
         } else {
             row - 1
         };
         let target = targets.get(anchor).copied().unwrap_or(false);
-        let count = &mut counts[usize::from(target)];
-        match edit {
-            Edit::Correct => {
-                row -= 1;
-                column -= 1;
-            }
-            Edit::Substitution => {
-                count.substitutions += 1;
-                row -= 1;
-                column -= 1;
-            }
-            Edit::Deletion => {
-                count.deletions += 1;
-                row -= 1;
-            }
-            Edit::Insertion => {
-                count.insertions += 1;
-                column -= 1;
-            }
-        }
+        counts[usize::from(target)].count(edit);
     }
     (counts[1], counts[0])
 }
 
+impl Alignment {
+    pub(crate) fn count(&mut self, edit: Edit) {
+        match edit {
+            Edit::Correct => {}
+            Edit::Substitution => self.substitutions += 1,
+            Edit::Deletion => self.deletions += 1,
+            Edit::Insertion => self.insertions += 1,
+        }
+    }
+}
+
 /// One edit on the path from the reference to the hypothesis.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Edit {
+pub(crate) enum Edit {
     /// The words agree.
     Correct,
     /// A reference word was heard as a different word.
@@ -186,6 +160,29 @@ enum Edit {
     Deletion,
     /// A word was heard that the reference does not contain.
     Insertion,
+}
+
+/// Both indices include the tokens consumed by this edit.
+#[derive(Clone, Copy)]
+pub(crate) struct PathStep {
+    pub(crate) edit: Edit,
+    pub(crate) row: usize,
+    pub(crate) column: usize,
+}
+
+pub(crate) enum Pairing {
+    Equal,
+    Unequal,
+    Apart,
+}
+
+/// Returns edits in reverse order. The pairing callback uses zero-based indices.
+pub(crate) fn cheapest_path(
+    reference: usize,
+    hypothesis: usize,
+    pairing: impl Fn(usize, usize) -> Pairing,
+) -> impl Iterator<Item = PathStep> {
+    Table::fill_with(reference, hypothesis, pairing, None).path()
 }
 
 /// What a path through the table costs: its edit count, then its weight.
@@ -205,139 +202,151 @@ impl Cost {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Step {
+    Single(Edit),
+    JoinReference,
+    JoinHypothesis,
+}
+
+impl Step {
+    fn parts(self) -> (Edit, usize, usize) {
+        match self {
+            Self::Single(Edit::Deletion) => (Edit::Deletion, 1, 0),
+            Self::Single(Edit::Insertion) => (Edit::Insertion, 0, 1),
+            Self::Single(edit) => (edit, 1, 1),
+            Self::JoinReference => (Edit::Correct, 2, 1),
+            Self::JoinHypothesis => (Edit::Correct, 1, 2),
+        }
+    }
+}
+
 /// The edit-distance table, row per reference word, column per hypothesis word.
 struct Table {
     reference_words: usize,
     hypothesis_words: usize,
-    costs: Vec<Cost>,
-    edits: Vec<Edit>,
+    cells: Vec<(Cost, Step)>,
 }
 
 impl Table {
-    fn fill(reference: &[String], hypothesis: &[String]) -> Self {
-        let mut table = Self::empty(reference.len(), hypothesis.len());
+    fn words(reference: &[String], hypothesis: &[String], compounds: bool) -> Self {
+        Self::fill_with(
+            reference.len(),
+            hypothesis.len(),
+            |row, column| {
+                if reference[row] == hypothesis[column] {
+                    Pairing::Equal
+                } else {
+                    Pairing::Unequal
+                }
+            },
+            compounds.then_some((reference, hypothesis)),
+        )
+    }
+
+    fn fill_with(
+        reference_words: usize,
+        hypothesis_words: usize,
+        pairing: impl Fn(usize, usize) -> Pairing,
+        compounds: Option<(&[String], &[String])>,
+    ) -> Self {
+        let mut table = Self {
+            reference_words,
+            hypothesis_words,
+            cells: vec![
+                (Cost::default(), Step::Single(Edit::Correct));
+                (reference_words + 1) * (hypothesis_words + 1)
+            ],
+        };
         table.fill_borders();
 
-        for (row, expected) in reference.iter().enumerate() {
-            for (column, actual) in hypothesis.iter().enumerate() {
-                let (row, column) = (row + 1, column + 1);
-                let diagonal = if expected == actual {
-                    (table.cost(row - 1, column - 1), Edit::Correct)
-                } else {
-                    (
-                        table
-                            .cost(row - 1, column - 1)
-                            .with_edit(SUBSTITUTION_WEIGHT),
-                        Edit::Substitution,
-                    )
+        for row in 1..=reference_words {
+            for column in 1..=hypothesis_words {
+                let diagonal = match pairing(row - 1, column - 1) {
+                    Pairing::Equal => Some(Step::Single(Edit::Correct)),
+                    Pairing::Unequal => Some(Step::Single(Edit::Substitution)),
+                    Pairing::Apart => None,
                 };
-                let deletion = (
-                    table.cost(row - 1, column).with_edit(DELETION_WEIGHT),
-                    Edit::Deletion,
-                );
-                let insertion = (
-                    table.cost(row, column - 1).with_edit(INSERTION_WEIGHT),
-                    Edit::Insertion,
-                );
+                let join_reference = compounds.and_then(|(r, h)| {
+                    (row >= 2 && concatenates(&r[row - 2], &r[row - 1], &h[column - 1]))
+                        .then_some(Step::JoinReference)
+                });
+                let join_hypothesis = compounds.and_then(|(r, h)| {
+                    (column >= 2 && concatenates(&h[column - 2], &h[column - 1], &r[row - 1]))
+                        .then_some(Step::JoinHypothesis)
+                });
 
-                // Ties keep the first candidate: diagonal, then deletion, then
-                // insertion.
-                let cheapest = [diagonal, deletion, insertion]
+                // Equal costs keep the first candidate, which fixes the error split.
+                let cheapest = diagonal
                     .into_iter()
-                    .min_by_key(|(cost, _edit)| *cost)
-                    .expect("the candidate edits are never empty");
+                    .chain(join_reference)
+                    .chain(join_hypothesis)
+                    .chain([Step::Single(Edit::Deletion), Step::Single(Edit::Insertion)])
+                    .map(|step| table.candidate(row, column, step))
+                    .min_by_key(|&(cost, _)| cost)
+                    .expect("deletion and insertion are always available");
                 table.set(row, column, cheapest);
             }
         }
         table
     }
 
-    fn empty(reference_words: usize, hypothesis_words: usize) -> Self {
-        let cells = (reference_words + 1) * (hypothesis_words + 1);
-        Self {
-            reference_words,
-            hypothesis_words,
-            costs: vec![Cost::default(); cells],
-            edits: vec![Edit::Correct; cells],
-        }
+    fn candidate(&self, row: usize, column: usize, step: Step) -> (Cost, Step) {
+        let (edit, up, left) = step.parts();
+        let previous = self.cells[self.cell(row - up, column - left)].0;
+        let cost = match edit {
+            Edit::Correct => previous,
+            Edit::Substitution => previous.with_edit(SUBSTITUTION_WEIGHT),
+            Edit::Deletion => previous.with_edit(DELETION_WEIGHT),
+            Edit::Insertion => previous.with_edit(INSERTION_WEIGHT),
+        };
+        (cost, step)
     }
 
     /// An empty hypothesis deletes every reference word; an empty reference
     /// makes every hypothesis word an insertion.
     fn fill_borders(&mut self) {
         for row in 1..=self.reference_words {
-            let cost = self.cost(row - 1, 0).with_edit(DELETION_WEIGHT);
-            self.set(row, 0, (cost, Edit::Deletion));
+            self.set(row, 0, self.candidate(row, 0, Step::Single(Edit::Deletion)));
         }
         for column in 1..=self.hypothesis_words {
-            let cost = self.cost(0, column - 1).with_edit(INSERTION_WEIGHT);
-            self.set(0, column, (cost, Edit::Insertion));
+            self.set(
+                0,
+                column,
+                self.candidate(0, column, Step::Single(Edit::Insertion)),
+            );
         }
     }
 
-    /// Walks the cheapest path back to the origin, counting what it crosses.
-    fn trace(&self) -> Alignment {
-        let mut alignment = Alignment::default();
-        let (mut row, mut column) = (self.reference_words, self.hypothesis_words);
-
-        while row > 0 || column > 0 {
-            match self.edit(row, column) {
-                Edit::Correct => {
-                    row -= 1;
-                    column -= 1;
-                }
-                Edit::Substitution => {
-                    alignment.substitutions += 1;
-                    row -= 1;
-                    column -= 1;
-                }
-                Edit::Deletion => {
-                    alignment.deletions += 1;
-                    row -= 1;
-                }
-                Edit::Insertion => {
-                    alignment.insertions += 1;
-                    column -= 1;
-                }
+    fn path(self) -> impl Iterator<Item = PathStep> {
+        let mut at = (self.reference_words, self.hypothesis_words);
+        std::iter::from_fn(move || {
+            let (row, column) = at;
+            if row == 0 && column == 0 {
+                return None;
             }
+            let cell = self.cell(row, column);
+            let (edit, up, left) = self.cells[cell].1.parts();
+            at = (row - up, column - left);
+            Some(PathStep { edit, row, column })
+        })
+    }
+
+    fn trace(self) -> Alignment {
+        let mut alignment = Alignment::default();
+        for step in self.path() {
+            alignment.count(step.edit);
         }
         alignment
-    }
-
-    fn reference_matches(&self) -> Vec<bool> {
-        let mut matches = vec![false; self.reference_words];
-        let (mut row, mut column) = (self.reference_words, self.hypothesis_words);
-
-        while row > 0 || column > 0 {
-            match self.edit(row, column) {
-                Edit::Correct | Edit::Substitution => {
-                    matches[row - 1] = matches!(self.edit(row, column), Edit::Correct);
-                    row -= 1;
-                    column -= 1;
-                }
-                Edit::Deletion => row -= 1,
-                Edit::Insertion => column -= 1,
-            }
-        }
-        matches
     }
 
     fn cell(&self, row: usize, column: usize) -> usize {
         row * (self.hypothesis_words + 1) + column
     }
 
-    fn cost(&self, row: usize, column: usize) -> Cost {
-        self.costs[self.cell(row, column)]
-    }
-
-    fn edit(&self, row: usize, column: usize) -> Edit {
-        self.edits[self.cell(row, column)]
-    }
-
-    fn set(&mut self, row: usize, column: usize, (cost, edit): (Cost, Edit)) {
+    fn set(&mut self, row: usize, column: usize, value: (Cost, Step)) {
         let cell = self.cell(row, column);
-        self.costs[cell] = cost;
-        self.edits[cell] = edit;
+        self.cells[cell] = value;
     }
 }
 
@@ -366,6 +375,33 @@ mod tests {
 
     fn aligned(reference: &str, hypothesis: &str) -> Alignment {
         align(&words(reference), &words(hypothesis))
+    }
+
+    #[test]
+    fn tied_paths_prefer_deletion_before_insertion() {
+        let alignment = exact_alignment("a b", "b a");
+        assert_eq!(alignment.anchor(1), 0);
+    }
+
+    #[test]
+    fn compound_matches_break_ties_with_substitutions_in_both_directions() {
+        let separate = words("white paper");
+        let joined = words("whitepaper paper");
+        assert_eq!(
+            align_compounds(&separate, &joined),
+            Alignment {
+                insertions: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            align_compounds(&joined, &separate),
+            Alignment {
+                deletions: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(align(&separate, &joined).substitutions, 1);
     }
 
     #[test]
@@ -421,25 +457,6 @@ mod tests {
                 ..Alignment::default()
             }
         );
-    }
-
-    #[test]
-    fn reference_matches_preserve_reference_positions() {
-        for (reference, hypothesis, expected) in [
-            ("a a", "a", vec![false, true]),
-            ("a b c", "a extra b c", vec![true, true, true]),
-            ("a b c", "a c", vec![true, false, true]),
-            ("a b c d", "a x c", vec![true, false, true, false]),
-            ("Hello, WORLD!", "hello world", vec![true, true]),
-            ("a b", "", vec![false, false]),
-            ("", "extra words", vec![]),
-        ] {
-            assert_eq!(
-                reference_matches(reference, hypothesis),
-                expected,
-                "{reference:?} -> {hypothesis:?}"
-            );
-        }
     }
 
     #[test]

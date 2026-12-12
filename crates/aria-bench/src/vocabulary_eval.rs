@@ -55,7 +55,6 @@ pub struct Case {
     pub targets: Vec<Target>,
     pub legacy_whole: Option<String>,
     pub legacy_segments: Option<Vec<String>>,
-    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -110,7 +109,7 @@ impl Suite {
             if case.whole_input.is_none() && case.segments.is_none() {
                 return Err(format!("no whole or segment observation: {}", case.id).into());
             }
-            let spoken = crate::stt::words(&case.spoken_reference).len();
+            let spoken = crate::word_errors::words(&case.spoken_reference).len();
             let written = case.written_reference.split_whitespace().count();
             let mut previous_written = 0;
             let mut previous_spoken = 0;
@@ -130,8 +129,7 @@ impl Suite {
                 previous_spoken = target.spoken_words.end;
             }
             if let Some(segments) = &case.segments
-                && (segments.is_empty()
-                    || (case.error.is_none() && segments.iter().any(|text| text.trim().is_empty())))
+                && (segments.is_empty() || segments.iter().any(|text| text.trim().is_empty()))
             {
                 return Err(format!("empty finalized segment: {}", case.id).into());
             }
@@ -153,7 +151,6 @@ impl Suite {
 #[derive(Default, Clone, Copy, Serialize)]
 struct Counts {
     cases: usize,
-    failures: usize,
     exact_cases: usize,
     changed_cases: usize,
     changed_exact_cases: usize,
@@ -180,7 +177,6 @@ struct Counts {
 impl Counts {
     fn add(&mut self, other: &Self) {
         self.cases += other.cases;
-        self.failures += other.failures;
         self.exact_cases += other.exact_cases;
         self.changed_cases += other.changed_cases;
         self.changed_exact_cases += other.changed_exact_cases;
@@ -224,13 +220,13 @@ fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
     (denominator > 0).then(|| numerator as f64 / denominator as f64)
 }
 
-fn errors(alignment: crate::stt::Alignment) -> usize {
+fn errors(alignment: crate::word_errors::Alignment) -> usize {
     alignment.substitutions + alignment.deletions + alignment.insertions
 }
 
 fn score(case: &Case, baseline: &str, output: &str, streaming: bool) -> Counts {
-    let before = crate::stt::score::exact_alignment(&case.written_reference, baseline);
-    let after = crate::stt::score::exact_alignment(&case.written_reference, output);
+    let before = crate::word_errors::exact_alignment(&case.written_reference, baseline);
+    let after = crate::word_errors::exact_alignment(&case.written_reference, output);
     let introduced_errors = after.introduced_errors(&before);
     let baseline_vocabulary = incorrect_vocabulary_spans(baseline, &before, &case.project_terms);
     let candidate_vocabulary = incorrect_vocabulary_spans(output, &after, &case.project_terms);
@@ -238,15 +234,14 @@ fn score(case: &Case, baseline: &str, output: &str, streaming: bool) -> Counts {
         .iter()
         .map(|(span, count)| count.saturating_sub(*baseline_vocabulary.get(span).unwrap_or(&0)))
         .sum();
-    let mut mask = vec![false; crate::stt::words(&case.spoken_reference).len()];
+    let mut mask = vec![false; crate::word_errors::words(&case.spoken_reference).len()];
     for target in &case.targets {
         mask[target.spoken_words.clone()].fill(true);
     }
     let (target, background) =
-        crate::stt::score::partitioned_errors(&case.spoken_reference, output, &mask);
+        crate::word_errors::partitioned_errors(&case.spoken_reference, output, &mask);
     let mut counts = Counts {
         cases: 1,
-        failures: usize::from(case.error.is_some()),
         exact_cases: usize::from(output == case.written_reference),
         changed_cases: usize::from(output != baseline),
         changed_exact_cases: usize::from(output != baseline && output == case.written_reference),
@@ -259,7 +254,10 @@ fn score(case: &Case, baseline: &str, output: &str, streaming: bool) -> Counts {
         target_errors: errors(target),
         background_words: mask.iter().filter(|value| !**value).count(),
         background_errors: errors(background),
-        baseline_errors: errors(crate::stt::word_errors(&case.spoken_reference, baseline)),
+        baseline_errors: errors(crate::word_errors::word_errors(
+            &case.spoken_reference,
+            baseline,
+        )),
         ..Counts::default()
     };
     for target in &case.targets {
@@ -288,7 +286,7 @@ fn score(case: &Case, baseline: &str, output: &str, streaming: bool) -> Counts {
 
 fn incorrect_vocabulary_spans(
     text: &str,
-    alignment: &crate::stt::score::ExactAlignment,
+    alignment: &crate::word_errors::ExactAlignment,
     terms: &[String],
 ) -> BTreeMap<(String, usize), usize> {
     let mut offset = 0;
@@ -454,7 +452,7 @@ pub fn evaluate(suite: &Suite, output: &Path) -> Result<()> {
                 } else {
                     &[]
                 };
-                rows.push(json!({"id": case.id, "group": case.group, "category": case.category, "mode": mode, "condition": name, "baseline_kind": baseline_kind, "input": inputs, "sentence_ended_before": readings, "baseline": baseline, "output": text, "output_segments": corrected, "error": case.error, "correction_ns": correction_ns, "metrics": counts.report()}));
+                rows.push(json!({"id": case.id, "group": case.group, "category": case.category, "mode": mode, "condition": name, "baseline_kind": baseline_kind, "input": inputs, "sentence_ended_before": readings, "baseline": baseline, "output": text, "output_segments": corrected, "correction_ns": correction_ns, "metrics": counts.report()}));
             }
         }
     }
@@ -466,14 +464,14 @@ pub fn evaluate(suite: &Suite, output: &Path) -> Result<()> {
             (sum.target_errors + sum.background_errors) as f64 / (sum.target_words + sum.background_words) as f64
                 - sum.baseline_errors as f64 / (sum.target_words + sum.background_words) as f64
         };
-        let interval = if counts.failures == 0 && clusters.iter().all(|row| row.target_words + row.background_words > 0) { bootstrap(&clusters, difference) } else { None };
+        let interval = if clusters.iter().all(|row| row.target_words + row.background_words > 0) { bootstrap(&clusters, difference) } else { None };
         (key, json!({"metrics": counts.report(), "groups": clusters.len(), "paired_spoken_wer_delta_95_interval": interval}))
     }).collect();
     write_json(
         output,
         &json!({
             "schema": 2, "kind": "vocabulary_replay", "provenance": Provenance::capture()?,
-            "suite_sha256": fingerprint_value(suite)?, "scorer_sha256": fingerprint_value(&(super::analysis::scorer_fingerprint()?, include_str!("vocabulary.rs")))?,
+            "suite_sha256": fingerprint_value(suite)?, "scorer_sha256": fingerprint_value(&(crate::word_errors::fingerprint()?, include_str!("vocabulary_eval.rs")))?,
             "evidence": suite.evidence, "measurement": "in-memory text replay; not real-time capture or delivery latency",
             "scoring": "canonical spans use exact whitespace-token alignment; insertion errors belong to following reference word (last word at EOF); changed-case precision is not edit-level precision",
             "summaries": summaries, "rows": rows,
@@ -526,7 +524,6 @@ pub fn fixtures() -> Result<Suite> {
             targets: Vec::new(),
             legacy_whole: None,
             legacy_segments: None,
-            error: None,
         });
     }
     suite.validate()?;
@@ -579,83 +576,6 @@ pub fn apply_legacy_report(suite: &mut Suite, path: &Path) -> Result<()> {
         fingerprint(path)?
     ));
     Ok(())
-}
-
-pub fn replay(path: &Path, annotations: &Suite, backend: &str, output: &Path) -> Result<()> {
-    #[derive(Deserialize)]
-    struct Segment {
-        text: String,
-        sentence_ended_before: Option<bool>,
-    }
-    super::analysis::Artifact::load(path)?;
-    annotations.validate()?;
-    let mut cases = Vec::new();
-    let mut seen = BTreeSet::new();
-    for line in std::fs::read_to_string(path)?.lines() {
-        let row: Value = serde_json::from_str(line)?;
-        if row["backend"]["name"] != backend {
-            continue;
-        }
-        let id = row["utterance"].as_str().ok_or("trace has no utterance")?;
-        let mut case = annotations
-            .cases
-            .iter()
-            .find(|case| case.id == id)
-            .ok_or("trace has no vocabulary annotation")?
-            .clone();
-        if row["reference"] != case.spoken_reference {
-            return Err(format!("reference differs for {id}").into());
-        }
-        seen.insert(id.to_owned());
-        case.id = format!("{id}/pass-{}", row["pass"]);
-        case.error = row["error"].as_str().map(str::to_owned);
-        case.legacy_whole = None;
-        case.legacy_segments = None;
-        let hypothesis = row["hypothesis"]
-            .as_str()
-            .ok_or("trace has no hypothesis")?
-            .to_owned();
-        let observed = Vec::<Segment>::deserialize(&row["segments"])?;
-        let (segments, readings): (Vec<_>, Vec<_>) = observed
-            .into_iter()
-            .map(|segment| (segment.text, segment.sentence_ended_before))
-            .unzip();
-        case.sentence_ended_before = readings;
-        if row["conditions"]["decoding"]["mode"] == "whole"
-            || row["conditions"]["decoding"]["mode"] == "chunked_file"
-        {
-            if !segments.is_empty() {
-                return Err("whole trace unexpectedly contains streaming segments".into());
-            }
-            case.whole_input = Some(hypothesis);
-            case.segments = None;
-        } else {
-            if case.error.is_none() && segments.join(" ") != hypothesis {
-                return Err(format!("segments do not reproduce trace: {id}").into());
-            }
-            case.whole_input = None;
-            case.segments = Some(if segments.is_empty() {
-                vec![String::new()]
-            } else {
-                segments
-            });
-        }
-        cases.push(case);
-    }
-    if seen.len() != annotations.cases.len() {
-        return Err("trace/annotation coverage differs, or backend is absent".into());
-    }
-    let suite = Suite {
-        schema: 1,
-        evidence: format!(
-            "Frozen ASR text replay: artifact sha256={}, annotations sha256={}; {}",
-            fingerprint(path)?,
-            fingerprint_value(annotations)?,
-            annotations.evidence
-        ),
-        cases,
-    };
-    evaluate(&suite, output)
 }
 
 pub fn microbench(output: &Path) -> Result<()> {
