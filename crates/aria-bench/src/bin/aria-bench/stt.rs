@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use anyhow::Context;
 use aria_bench::interrupt::Interrupt;
 use aria_bench::speech::cache::{Cache, CachePolicy, CachePreview};
-use aria_bench::speech::compare::{self, CompareError, Comparison, percent};
+use aria_bench::speech::compare::{self, CompareError, Comparison, Gate};
 use aria_bench::speech::corpus::builders::{self, BuildError, Kind};
 use aria_bench::speech::corpus::{self, Corpus, CorpusError};
 use aria_bench::speech::driver::Driver;
@@ -206,6 +206,13 @@ pub(crate) struct CheckCli {
     /// 0.005 is half a point.
     #[arg(long, default_value_t = 0.0)]
     max_wer_increase: f64,
+
+    #[arg(
+        long,
+        conflicts_with_all = ["update", "max_wer_increase"],
+        help = "Gate on written word, punctuation and case errors and name hits instead of spoken WER"
+    )]
+    check_written: bool,
 
     #[arg(
         long,
@@ -683,9 +690,15 @@ fn check(cli: &CheckCli) -> Result<Exit, Failure> {
     }
     let load = |path: &Path| Results::load(path).map_err(usage);
     let (candidate, baseline) = (load(&cli.results)?, load(&cli.baseline)?);
-    let comparison =
-        compare::check(&baseline, &candidate, cli.max_wer_increase).map_err(compare_failure)?;
-    print_comparison(&comparison, cli.max_wer_increase, cli.summary);
+    let gate = if cli.check_written {
+        Gate::Written
+    } else {
+        Gate::Spoken {
+            max_wer_increase: cli.max_wer_increase,
+        }
+    };
+    let comparison = compare::check(&baseline, &candidate, gate).map_err(compare_failure)?;
+    print_comparison(&comparison, cli.summary);
     Ok(check_exit(comparison.decision))
 }
 
@@ -696,24 +709,14 @@ fn check_exit(decision: Decision) -> Exit {
     }
 }
 
-fn print_comparison(comparison: &Comparison, margin: f64, summary: bool) {
-    println!(
-        "WER {} -> {}; paired difference 95% CI {}; allowed increase {:.2} points; {}",
-        percent(comparison.baseline_wer),
-        percent(comparison.candidate_wer),
-        comparison.difference_interval.map_or_else(
-            || "none".to_owned(),
-            |(lower, upper)| format!("{:.2} to {:.2} points", lower * 100.0, upper * 100.0)
-        ),
-        margin * 100.0,
-        comparison.decision.label()
-    );
+fn print_comparison(comparison: &Comparison, summary: bool) {
+    println!("{comparison}");
     if summary {
         return;
     }
     for change in &comparison.changes {
         println!("  {} changed", change.id);
-        println!("    spoken:    {}", change.spoken);
+        println!("    reference: {}", change.reference);
         println!("    baseline:  {}", change.baseline);
         println!("    candidate: {}", change.candidate);
     }
@@ -722,7 +725,8 @@ fn print_comparison(comparison: &Comparison, margin: f64, summary: bool) {
 fn compare_failure(error: CompareError) -> Failure {
     match error {
         CompareError::Failed(_) | CompareError::Scorer(_) => failed(error),
-        CompareError::Margin(_)
+        CompareError::MissingWritten(_)
+        | CompareError::Margin(_)
         | CompareError::Incomparable(_)
         | CompareError::StaleScorer
         | CompareError::UnknownModel

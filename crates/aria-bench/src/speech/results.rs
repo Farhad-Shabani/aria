@@ -169,7 +169,13 @@ pub struct Edits {
 
 impl Edits {
     pub fn total(&self) -> usize {
-        self.substitutions + self.deletions + self.insertions
+        self.checked_total().expect("edit count overflow")
+    }
+
+    fn checked_total(&self) -> Option<usize> {
+        self.substitutions
+            .checked_add(self.deletions)?
+            .checked_add(self.insertions)
     }
 }
 
@@ -291,6 +297,17 @@ impl Results {
                     "row {} where {} was due",
                     row.id,
                     entry.display()
+                )));
+            }
+            if row.spoken_errors.words.checked_total().is_none()
+                || row.written_errors.is_some_and(|score| {
+                    score.words.checked_total().is_none()
+                        || score.punctuation.checked_total().is_none()
+                })
+            {
+                return Err(ResultsError::Mismatch(format!(
+                    "edit count overflow for {}",
+                    row.id
                 )));
             }
             if !seen.insert(&row.id) {
@@ -562,6 +579,23 @@ mod tests {
         assert!(matches!(
             Results::load(&path),
             Err(ResultsError::Unsupported { found: Some(9), .. })
+        ));
+    }
+
+    #[test]
+    fn a_saved_edit_total_cannot_wrap_to_zero() {
+        let mut results = fixture("HEAD", "whisper", &[("a", 0)]);
+        results.rows[0].written_errors = Some(WrittenScore {
+            words: Edits {
+                substitutions: 1,
+                insertions: usize::MAX,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert!(matches!(
+            Results::new(results.header, results.rows),
+            Err(ResultsError::Mismatch(_))
         ));
     }
 

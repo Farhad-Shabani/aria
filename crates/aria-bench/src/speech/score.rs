@@ -202,14 +202,12 @@ fn written_tokens(text: &str) -> Vec<Written<'_>> {
 }
 
 fn split_word(piece: &str) -> (&str, &str) {
-    let Some(start) = piece.find(char::is_alphanumeric) else {
-        return ("", piece);
-    };
-    let mut end = piece
-        .char_indices()
-        .rfind(|(_, character)| character.is_alphanumeric())
-        .map_or(start, |(last, character)| last + character.len_utf8());
-    if is_initialism(&piece[start..end]) && piece[end..].starts_with('.') {
+    let prose = |c| matches!(c, ',' | ';' | ':' | '"' | '\'' | '“' | '”' | '‘' | '’');
+    let body = piece.trim_end_matches(|c| prose(c) || scored_mark(c).is_some());
+    let word = body.trim_start_matches(prose);
+    let start = body.len() - word.len();
+    let mut end = body.len();
+    if is_initialism(word) && piece[end..].starts_with('.') {
         end += 1;
     }
     (&piece[start..end], &piece[end..])
@@ -375,6 +373,23 @@ mod tests {
             }
         );
         assert_eq!(errors.punctuation, Alignment::default());
+    }
+
+    #[test]
+    fn written_words_keep_signs_units_and_path_delimiters() {
+        for (reference, changed) in [
+            ("docs/index.", "/docs/index."),
+            ("docs/index.", "docs/index/."),
+            ("env.", ".env."),
+            ("15.", "-15."),
+            ("15.", "$15."),
+            ("15.", "15%."),
+        ] {
+            let errors = written_errors(reference, changed);
+            assert_eq!(errors.words.substitutions, 1, "{changed}");
+            assert_eq!(errors.punctuation, Alignment::default());
+            assert_eq!(validate_written(changed), Ok(()));
+        }
     }
 
     #[test]
