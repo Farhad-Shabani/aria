@@ -105,11 +105,11 @@ pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus,
             listed(archive, folder, shared, &extra)
         }
         Kind::Prose { fixtures } => {
-            let lines = fixture_lines(&fixtures.join("prose.tsv.in"))?;
+            let lines = fixture_lines(&fixtures.join("prose.tsv"))?;
             Staging::create(folder)?.finish(&lines, cancel)
         }
         Kind::Dictation { fixtures } => {
-            let lines = fixture_lines(&fixtures.join("manifest.tsv.in"))?;
+            let lines = fixture_lines(&fixtures.join("dictation.tsv"))?;
             let staging = Staging::create(folder)?;
             create_dir(&staging.dir.path().join(PROJECT).join("cloud-sync"))?;
             let dictionary = fixtures.join(DICTIONARY);

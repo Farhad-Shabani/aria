@@ -92,8 +92,8 @@ If you add a dependency that affects speech accuracy, include it in the input li
 | Recordings | Depths | What fails the check |
 |---|---|---|
 | LibriSpeech | `model`, `pipeline` | The upper bound of the paired 95% confidence interval for the increase in spoken word error rate exceeds 0.5 percentage points. Inconclusive comparisons also fail. |
-| [Dictation](corpus/dictation/manifest.tsv.in) | `pipeline`, `vocabulary`, `cleaned` | More written word, sentence ending or case errors, or fewer exact name matches |
-| [Prose](corpus/dictation/prose.tsv.in) | `pipeline` | The Notes transcript differs from `Read and/or write.` |
+| [Dictation](corpus/dictation/dictation.tsv) | `pipeline`, `vocabulary`, `cleaned` | More written word, sentence ending or case errors, or fewer exact name matches |
+| [Prose](corpus/dictation/prose.tsv) | `pipeline` | The Notes transcript differs from `Read and/or write.` |
 
 The [pull request sample](corpus/librispeech-pr.txt) includes short phrases.
 One extra error can make the comparison inconclusive.
