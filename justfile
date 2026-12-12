@@ -371,99 +371,11 @@ driver:
     echo "$drivers/HEAD/aria-bench-driver"
 
 # Compare accuracy with a saved run or measure a missing baseline from a commit
-accuracy-check base="" commit="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    base={{quote(base)}}
-    commit={{quote(commit)}}
-    measure=false
-    if [ -n "$base" ] && [ ! -d "$base" ]; then
-        if [ -e "$base" ] || [ -L "$base" ] || [ -z "$commit" ]; then
-            echo "error: no run folder at $base" >&2
-            exit 1
-        fi
-        measure=true
-    fi
-    mkdir -p build
-    run="$(mktemp -d build/accuracy.XXXXXXXX)"
-    echo "Accuracy results in $run" >&2
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then
-        echo "directory=$run" >> "$GITHUB_OUTPUT"
-    fi
-    just _accuracy-run "$run/candidate"
-    if [ "$measure" = true ]; then
-        just _fetch-commit "$commit"
-        if ! git cat-file -e "$commit:crates/aria-bench-driver/Cargo.toml" 2>/dev/null; then
-            echo "warning: $commit predates the speech bench, so the accuracy check is skipped" >&2
-            exit 0
-        fi
-        driver="$(just _base-driver "$commit")"
-        base="$run/measured"
-        just _accuracy-run "$base" "$driver"
-    elif [ -z "$base" ]; then
-        echo "warning: no baseline given, so the accuracy check is skipped" >&2
-        exit 0
-    fi
-    target/release/aria-bench stt score "$base" --out "$run/base"
-    status=0
-    for results in "$run"/candidate/*.jsonl; do
-        target/release/aria-bench stt check "$results" \
-            --baseline "$run/base/$(basename "$results")" \
-            || status=$?
-    done
-    exit "$status"
+accuracy-check base="" commit="" suite="full": driver
+    bash crates/aria-bench/scripts/accuracy.sh {{quote(base)}} {{quote(commit)}} {{quote(suite)}}
 
 _corpus-librispeech: driver
     target/release/aria-bench stt corpus build librispeech
-
-_fetch-commit commit:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    commit={{quote(commit)}}
-    if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
-        git fetch --quiet --no-tags --depth 1 origin "$commit"
-    fi
-
-# The HEAD label keeps filenames consistent across builds.
-_base-driver commit:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    commit={{quote(commit)}}
-    root="{{ justfile_directory() }}"
-    just _fetch-commit "$commit"
-    source="$(mktemp -d)"
-    trap 'git -C "$root" worktree remove --force "$source"' EXIT
-    git worktree add --quiet --detach "$source" "$commit"
-    # Sharing the target directory can make Cargo reuse the base build for HEAD.
-    target="$root/target/base-driver"
-    (
-        cd "$source"
-        ARIA_BENCH_DRIVER_LABEL=HEAD \
-        ARIA_BENCH_DRIVER_COMMIT="$(git rev-parse --short HEAD)" \
-        ARIA_BENCH_DRIVER_DIRTY=false \
-        CARGO_TARGET_DIR="$target" \
-            cargo build --locked --release -p aria-bench-driver >&2
-    )
-    staged="$root/build/base-drivers/HEAD"
-    rm -rf "$staged"
-    mkdir -p "$staged"
-    shopt -s nullglob
-    cp "$target"/release/aria-bench-driver "$target"/release/*.dylib "$target"/release/*.so "$staged/"
-    echo "$staged/aria-bench-driver"
-
-# CI runners may lack WebGPU support.
-_accuracy-run directory driver="HEAD": _corpus-librispeech
-    #!/usr/bin/env bash
-    set -euo pipefail
-    model="$(target/release/aria-bench stt model fetch parakeet)"
-    target/release/aria-bench stt run \
-        --driver {{quote(driver)}} \
-        --depth model,pipeline \
-        --backend parakeet \
-        --model "$model" \
-        --device cpu \
-        --corpus librispeech \
-        --out {{quote(directory)}}
 
 # Measure streaming word error rates on LibriSpeech
 bench-smoke *flags: _corpus-librispeech

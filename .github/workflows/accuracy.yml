@@ -62,24 +62,28 @@ jobs:
         with:
           path: build/corpora/librispeech/wav
           key: corpora-librispeech-${{ hashFiles('crates/aria-bench/corpus/librispeech-test-clean.tsv') }}
-      - name: Install ffmpeg
-        if: steps.corpus.outputs.cache-hit != 'true'
-        run: brew install ffmpeg
       - name: Test accuracy run isolation
         run: bash crates/aria-bench/tests/accuracy.sh
-      - name: Fetch the default engine's model
+      - name: Build the driver and prepare LibriSpeech
+        env:
+          CORPUS_HIT: ${{ steps.corpus.outputs.cache-hit }}
         run: |
-          just driver
-          target/release/aria-bench stt model fetch parakeet
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'push' && steps.model.outputs.cache-hit != 'true'
-        with:
-          path: build/models/parakeet
-          key: parakeet-tdt-0.6b-v3-8f23f0c0
+          just driver &
+          build=$!
+          if [ "$CORPUS_HIT" != true ]; then
+              mkdir -p build/corpus/librispeech
+              curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 1800 \
+                  https://www.openslr.org/resources/12/test-clean.tar.gz \
+                  --output "$RUNNER_TEMP/test-clean.tar.gz"
+              tar -xzf "$RUNNER_TEMP/test-clean.tar.gz" -C build/corpus/librispeech
+          fi
+          wait "$build"
       # The runner image can affect the scores.
-      - name: Name the runner image
+      - name: Identify the runner image and recording lists
         id: image
-        run: echo "name=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+        env:
+          LISTS: ${{ hashFiles('crates/aria-bench/corpus/librispeech-test-clean.tsv', 'crates/aria-bench/corpus/librispeech-pr.txt') }}
+        run: echo "name=${ImageOS:-unknown}-${ImageVersion:-unknown}-$LISTS" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: base
         with:
@@ -87,10 +91,13 @@ jobs:
           key: stt-results-${{ steps.image.outputs.name }}-${{ env.BASE_SHA }}
       - name: Note a base commit with no stored results
         if: steps.base.outputs.cache-hit != 'true'
-        run: echo "::notice::No stored results for base commit $BASE_SHA on this runner image, so this run measures that commit's driver too."
+        run: echo "::notice::No matching baseline for $BASE_SHA. This run measures the base driver if the commit has one."
       - name: Check word error rate against the base commit
         id: gate
-        run: just accuracy-check build/stored-results "$BASE_SHA"
+        env:
+          SUITE: ${{ github.event_name == 'pull_request' && 'pr' || 'both' }}
+          BASE: ${{ steps.base.outputs.cache-hit == 'true' && 'build/stored-results' || '' }}
+        run: bash crates/aria-bench/scripts/accuracy.sh "$BASE" "$BASE_SHA" "$SUITE"
       - name: Summarize
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -100,7 +107,9 @@ jobs:
           [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR/candidate" ] || exit 0
           runs=("$RUN_DIR/candidate")
           if [ -d "$RUN_DIR/base" ]; then
-              runs=("$RUN_DIR/base" "$RUN_DIR/candidate")
+              for result in "$RUN_DIR"/candidate/*.jsonl; do
+                  runs=("$RUN_DIR/base/${result##*/}" "${runs[@]}")
+              done
           fi
           {
               echo "### Speech accuracy"
@@ -108,6 +117,11 @@ jobs:
               target/release/aria-bench stt compare "${runs[@]}"
               echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && steps.model.outputs.cache-hit != 'true'
+        with:
+          path: build/models/parakeet
+          key: parakeet-tdt-0.6b-v3-8f23f0c0
       - name: Keep this commit's results
         if: github.event_name == 'push'
         env:

@@ -32,8 +32,8 @@ Use `--name NAME` to choose another folder. Only `librispeech` accepts an
 existing folder. It reuses audio that matches the
 [recording hashes](corpus/librispeech-test-clean.tsv) and rejects unrelated files.
 
-Install ffmpeg to decode LibriSpeech. The first build downloads the archive
-to `build/corpus/librispeech`. For `noisy`, install unzip to extract the
+The first build downloads the LibriSpeech archive to `build/corpus/librispeech`.
+For `noisy`, install unzip to extract the
 [DEMAND recordings](corpus/demand-noise.tsv) (CC BY-SA 3.0) into `build/noise`.
 
 ## Use an existing corpus
@@ -72,14 +72,28 @@ It reuses valid readouts from `build/bench/cache`.
 
 ## How CI gates accuracy
 
-CI caches successful runs on main by commit and runner image.
-Pull requests compare each depth against the base commit using the same
-scorer for both runs. Review the transcripts that changed.
+Pull requests run both depths on [14 recordings](corpus/librispeech-pr.txt)
+from 14 speakers. This sample can miss small regressions. On main, CI runs
+the sample and the full 100 recordings.
 
-If the cache misses, CI builds and runs the base driver. If the commit
-predates the driver, CI warns and skips the comparison.
+CI saves both baselines by commit, runner image and recording lists.
+It compares each depth with the same recordings from the base commit,
+using the current scorer for both runs. CI computes a paired 95% confidence
+interval for the change in word error rate. The check fails if the upper
+bound exceeds 0.5 percentage points or the result is inconclusive.
+One extra error can make the small sample inconclusive.
 
-To check locally, pass the base run folder from the `accuracy-check` artifact.
+On a cache miss, CI measures the base driver alongside the candidate.
+If the commit predates the driver, CI warns and skips the comparison.
+
+To run the pull request sample locally, leave the baseline and commit empty.
+
+```sh
+just accuracy-check "" "" pr
+```
+
+For the full check, pass the base run folder from a main `accuracy-check`
+artifact. To compare with a pull request artifact, append `"" pr`.
 
 ```sh
 just accuracy-check /absolute/path/to/base-run

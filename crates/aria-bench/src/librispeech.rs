@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use aria_kit::audio::CANONICAL_SAMPLE_RATE;
+use aria_bench_driver::LONGEST_ENTRY;
+use aria_kit::audio::{CANONICAL_SAMPLE_RATE, canonical_samples};
 use aria_kit::primitives::cancel::CancelToken;
 
 use crate::fetch::{self, FetchError, require, run_tool};
 
 const ARCHIVES_URL: &str = "https://www.openslr.org/resources/12";
 const EXTRACT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const DECODE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) fn decode_utterance(
     speech: &Path,
@@ -185,7 +185,6 @@ pub(crate) fn download(
         return Ok(());
     }
     require("tar", "--version", cancel)?;
-    require("ffmpeg", "-version", cancel)?;
     remove_dir(&readers)?;
     let staging = tempfile::Builder::new()
         .prefix(".download-")
@@ -251,28 +250,76 @@ fn recording_for(speech: &Path, subset: Subset, id: &str) -> PathBuf {
         .join(format!("{id}.flac"))
 }
 
-/// Writes the one WAV format capture accepts. Bitexact output omits the
-/// encoder version, so every ffmpeg writes the same bytes.
 fn decode(recording: &Path, wav: &Path, cancel: &CancelToken) -> Result<(), LibrispeechError> {
-    let mut ffmpeg = Command::new("ffmpeg");
-    ffmpeg
-        .args(["-nostdin", "-loglevel", "error", "-y", "-i"])
-        .arg(recording)
-        .args(["-fflags", "+bitexact", "-map_metadata", "-1"])
-        .args([
-            "-ac",
-            "1",
-            "-ar",
-            &CANONICAL_SAMPLE_RATE.to_string(),
-            "-c:a",
-            "pcm_s16le",
-        ])
-        .arg(wav);
-    Ok(run_tool("ffmpeg", &mut ffmpeg, DECODE_TIMEOUT, cancel)?)
+    let failed = |source| LibrispeechError::Decode {
+        path: recording.to_owned(),
+        source,
+    };
+    let invalid = || LibrispeechError::InvalidRecording(recording.to_owned());
+    let mut reader = claxon::FlacReader::open(recording).map_err(failed)?;
+    let info = reader.streaminfo();
+    let mut remaining = info.samples.ok_or_else(invalid)?;
+    if info.channels != 1
+        || info.sample_rate != CANONICAL_SAMPLE_RATE
+        || info.bits_per_sample != 16
+        || remaining > canonical_samples(LONGEST_ENTRY)
+    {
+        return Err(invalid());
+    }
+
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: CANONICAL_SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut bytes = io::Cursor::new(Vec::new());
+    let mut writer = hound::WavWriter::new(&mut bytes, spec)?;
+    let mut frames = reader.blocks();
+    let mut buffer = Vec::new();
+    loop {
+        if cancel.is_cancelled() {
+            return Err(LibrispeechError::Cancelled);
+        }
+        let Some(block) = frames.read_next_or_eof(buffer).map_err(failed)? else {
+            break;
+        };
+        if block.channels() != 1 {
+            return Err(invalid());
+        }
+        remaining = remaining
+            .checked_sub(u64::from(block.duration()))
+            .ok_or_else(invalid)?;
+        for &sample in block.channel(0) {
+            writer.write_sample(sample)?;
+        }
+        buffer = block.into_buffer();
+    }
+    if remaining != 0 {
+        return Err(invalid());
+    }
+    writer.finalize()?;
+    fs::write(wav, bytes.into_inner()).map_err(io_error(wav))
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibrispeechError {
+    #[error("cancelled")]
+    Cancelled,
+
+    #[error("failed to decode {}", path.display())]
+    Decode {
+        path: PathBuf,
+        #[source]
+        source: claxon::Error,
+    },
+
+    #[error("expected a complete 16 kHz mono 16-bit LibriSpeech recording at {}", .0.display())]
+    InvalidRecording(PathBuf),
+
+    #[error("failed to encode the LibriSpeech WAV")]
+    Encode(#[from] hound::Error),
+
     #[error("the archive is missing {}", .0.display())]
     MissingRecording(PathBuf),
 
@@ -296,6 +343,23 @@ pub enum LibrispeechError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_flac_frame_never_publishes_a_partial_wav() {
+        let dir = tempfile::tempdir().unwrap();
+        let recording = dir.path().join("clip.flac");
+        let wav = dir.path().join("clip.wav");
+        let mut header = [0_u8; 42];
+        header[..12].copy_from_slice(b"fLaC\x80\0\0\x22\0\x10\0\x10");
+        header[18..26].copy_from_slice(&[0x03, 0xe8, 0, 0xf0, 0, 0, 0, 16]);
+        fs::write(&recording, header).unwrap();
+
+        assert!(matches!(
+            decode(&recording, &wav, &CancelToken::never()),
+            Err(LibrispeechError::InvalidRecording(_))
+        ));
+        assert!(!wav.exists());
+    }
 
     #[test]
     fn a_transcript_line_must_name_its_own_folder() {

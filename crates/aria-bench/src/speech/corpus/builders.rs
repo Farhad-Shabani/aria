@@ -424,6 +424,7 @@ impl From<FetchError> for BuildError {
 impl From<LibrispeechError> for BuildError {
     fn from(error: LibrispeechError) -> Self {
         match error {
+            LibrispeechError::Cancelled => Self::Cancelled,
             LibrispeechError::Fetch(error) => error.into(),
             error => Self::Librispeech(error),
         }
