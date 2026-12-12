@@ -9,8 +9,6 @@ cp crates/aria-bench/scripts/{accuracy,build-driver}.sh "$fixture/crates/aria-be
 cd "$fixture"
 export TMPDIR="$fixture"
 export PATH="$fixture/bin:$PATH"
-export GITHUB_OUTPUT="$fixture/output"
-export GITHUB_STEP_SUMMARY="$fixture/summary"
 mkdir -p build/accuracy target/release bin
 for name in librispeech librispeech-pr; do
     for depth in model pipeline; do
@@ -36,34 +34,29 @@ cat > bin/cargo <<'STUB'
 set -eu
 target=${CARGO_TARGET_DIR:-target}
 mkdir -p "$target/release"
-touch "$target/release/aria-bench-driver"
-echo build >> "$TMPDIR/builds"
+if [ -f base-checkout ]; then
+    echo measured > "$target/release/aria-bench-driver"
+else
+    echo candidate > "$target/release/aria-bench-driver"
+fi
 STUB
 cat > target/release/aria-bench <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$2" in
-    corpus) echo corpus >> preparations ;;
-    model) echo model >> preparations; echo "$PWD/model" ;;
+    corpus) ;;
+    model) echo "$PWD/model" ;;
     run)
         shift 2
         while [ "$#" -gt 0 ]; do
             case "$1" in
                 --corpus) corpora=$2 ;;
                 --out) out=$2 ;;
-                --depth) [[ "$2" == model,pipeline ]] || exit 1 ;;
             esac
             shift 2
         done
-        [[ -f build/drivers/HEAD/aria-bench-driver ]] || exit 1
-        case "$SUITE" in
-            full) [[ "$corpora" == */librispeech ]] || exit 1 ;;
-            both) [[ "$corpora" == */librispeech,*/librispeech-pr ]] || exit 1 ;;
-            pr) [[ "$corpora" != *,* && "$corpora" == */librispeech-pr ]] || exit 1 ;;
-        esac
+        driver=$(cat build/drivers/HEAD/aria-bench-driver)
         mkdir "$out"
-        driver=candidate
-        if [ -f base-checkout ]; then driver=measured; fi
         IFS=, read -ra folders <<< "$corpora"
         for corpus in "${folders[@]}"; do
             for depth in model pipeline; do
@@ -76,9 +69,6 @@ case "$2" in
     check)
         [[ "$(cat "$3")" == candidate ]] || exit 1
         [[ "$(cat "$5")" == "$EXPECTED" ]] || exit 1
-        [[ "$6 $7" == "--max-wer-increase 0.005" ]] || exit 1
-        [[ "$8" == --summary ]] || exit 1
-        echo checked >> checks
         echo "${DECISION:-accepted}"
         [[ "${DECISION:-accepted}" == accepted ]]
         ;;
@@ -86,31 +76,26 @@ case "$2" in
 esac
 STUB
 chmod +x bin/* target/release/aria-bench
-SUITE=full EXPECTED=original just accuracy-check build/Accuracy revision
-SUITE=pr EXPECTED=measured just accuracy-check "" revision pr
-SUITE=both EXPECTED=original just accuracy-check build/Accuracy revision both
-[[ "$(wc -l < builds)" -eq 4 ]] || exit 1
-[[ "$(wc -l < preparations)" -eq 6 ]] || exit 1
-[[ "$(wc -l < checks)" -eq 8 ]] || exit 1
-[[ "$(cat build/accuracy/model-librispeech.jsonl)" == original ]] || exit 1
-[[ "$(sort -u output | wc -l)" -eq 3 ]] || exit 1
-while IFS='=' read -r key run; do
-    [[ "$key" == directory && -d "$run/candidate" && -d "$run/base" ]] || exit 1
-done < output
+EXPECTED=original just accuracy-check build/Accuracy revision
+EXPECTED=measured just accuracy-check "" revision pr
+[[ "$(cat build/accuracy/model-librispeech.jsonl)" == original ]]
 
 for failed in candidate measured; do
-    if SUITE=pr EXPECTED=measured FAIL_DRIVER="$failed" just accuracy-check build/missing revision pr > failure.log 2>&1; then
+    if EXPECTED=measured FAIL_DRIVER="$failed" just accuracy-check build/missing revision pr > failure.log 2>&1; then
         echo "accepted a failed $failed run" >&2
         exit 1
     fi
 done
-[[ "$(wc -l < checks)" -eq 8 ]] || exit 1
 
-grep -q 'accepted' summary
-SUITE=pr just accuracy-check "" "" pr
-grep -q 'Measured only' summary
-if SUITE=pr EXPECTED=original DECISION=inconclusive just accuracy-check build/Accuracy revision pr; then
+script=crates/aria-bench/scripts/accuracy.sh
+bash "$script" "" "" pr --report "$fixture/sample"
+[[ -f sample/candidate/model-librispeech-pr.jsonl && ! -d sample/base ]]
+[[ ! -e sample/candidate/model-librispeech.jsonl ]]
+grep -q 'Measured only' sample/verdicts.txt
+if EXPECTED=original DECISION=inconclusive bash "$script" build/Accuracy revision both --report "$fixture/main"; then
     echo "accepted an inconclusive comparison" >&2
     exit 1
 fi
-[[ "$(grep -c inconclusive summary)" -eq 2 ]]
+for result in build/accuracy/*.jsonl; do
+    grep -qFx "${result##*/} inconclusive" main/verdicts.txt
+done

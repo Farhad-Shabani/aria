@@ -28,6 +28,8 @@ env:
   # whisper.cpp otherwise compiles for the build machine's CPU, and a cached
   # build restored on a runner with an older CPU dies with SIGILL.
   GGML_NATIVE: "OFF"
+  MODEL_KEY: parakeet-tdt-0.6b-v3-8f23f0c0
+  RUN_DIR: ${{ github.workspace }}/build/accuracy-${{ github.run_id }}-${{ github.run_attempt }}
   BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
 
 concurrency:
@@ -56,7 +58,7 @@ jobs:
         id: model
         with:
           path: build/models/parakeet
-          key: parakeet-tdt-0.6b-v3-8f23f0c0
+          key: ${{ env.MODEL_KEY }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: corpus
         with:
@@ -93,43 +95,34 @@ jobs:
         if: steps.base.outputs.cache-hit != 'true'
         run: echo "::notice::No matching baseline for $BASE_SHA. This run measures the base driver if the commit has one."
       - name: Check word error rate against the base commit
-        id: gate
         env:
           SUITE: ${{ github.event_name == 'pull_request' && 'pr' || 'both' }}
           BASE: ${{ steps.base.outputs.cache-hit == 'true' && 'build/stored-results' || '' }}
-        run: bash crates/aria-bench/scripts/accuracy.sh "$BASE" "$BASE_SHA" "$SUITE"
+        run: bash crates/aria-bench/scripts/accuracy.sh "$BASE" "$BASE_SHA" "$SUITE" --report "$RUN_DIR"
       - name: Summarize
         if: ${{ !cancelled() }}
         continue-on-error: true
-        env:
-          RUN_DIR: ${{ steps.gate.outputs.directory }}
         run: |
-          [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR/candidate" ] || exit 0
-          runs=("$RUN_DIR/candidate")
-          if [ -d "$RUN_DIR/base" ]; then
-              for result in "$RUN_DIR"/candidate/*.jsonl; do
-                  runs=("$RUN_DIR/base/${result##*/}" "${runs[@]}")
-              done
+          [ -d "$RUN_DIR/candidate" ] || exit 0
+          echo "### Speech accuracy" >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -d "$RUN_DIR/base" ] && [ -f "$RUN_DIR/verdicts.txt" ]; then
+              echo "::notice::$(cat "$RUN_DIR/verdicts.txt")"
           fi
           {
-              echo "### Speech accuracy"
               echo '```'
-              target/release/aria-bench stt compare "${runs[@]}"
-              for log in "$RUN_DIR"/candidate/logs/*.log; do
-                  [ -f "$log" ] || continue
-                  awk -v name="${log##*/}" '/^startup: load=[0-9]+ms warmup=[0-9]+ms fingerprint=[0-9]+ms other=[0-9]+ms$/ {print name, $0}' "$log"
-              done
+              if [ -f "$RUN_DIR/verdicts.txt" ]; then
+                  cat "$RUN_DIR/verdicts.txt"
+              fi
+              target/release/aria-bench stt compare "$RUN_DIR/candidate"
               echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'push' && steps.model.outputs.cache-hit != 'true'
         with:
           path: build/models/parakeet
-          key: parakeet-tdt-0.6b-v3-8f23f0c0
+          key: ${{ env.MODEL_KEY }}
       - name: Keep this commit's results
         if: github.event_name == 'push'
-        env:
-          RUN_DIR: ${{ steps.gate.outputs.directory }}
         run: |
           test -d "$RUN_DIR/candidate"
           rm -rf build/stored-results
@@ -140,7 +133,8 @@ jobs:
           path: build/stored-results
           key: stt-results-${{ steps.image.outputs.name }}-${{ github.sha }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && steps.gate.outputs.directory != ''
+        if: always()
         with:
           name: accuracy-check
-          path: ${{ steps.gate.outputs.directory }}/candidate
+          path: ${{ env.RUN_DIR }}/candidate
+          if-no-files-found: ignore

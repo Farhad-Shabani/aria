@@ -24,12 +24,21 @@ if [ ! -d "$base" ] && { [ -n "$base" ] || [ -n "$commit" ]; }; then
     fi
 fi
 
-mkdir -p build
-run="$(mktemp -d "$root/build/accuracy.XXXXXXXX")"
-echo "Accuracy results in $run" >&2
-if [ -n "${GITHUB_OUTPUT:-}" ]; then
-    echo "directory=$run" >> "$GITHUB_OUTPUT"
+report=
+if [ "$#" -gt 3 ]; then
+    if [ "$#" -ne 5 ] || [ "$4" != --report ]; then
+        echo "usage: accuracy.sh BASE COMMIT SUITE [--report DIR]" >&2
+        exit 1
+    fi
+    run=${5:?missing report folder}
+    mkdir -m 700 -- "$run"
+    run=$(cd "$run" && pwd)
+    report="$run/verdicts.txt"
+else
+    mkdir -p build
+    run="$(mktemp -d "$root/build/accuracy.XXXXXXXX")"
 fi
+echo "Accuracy results in $run" >&2
 
 full="$root/build/corpora/librispeech"
 sample="$run/librispeech-pr"
@@ -78,32 +87,22 @@ if [ "${#results[@]}" -ne "$((2 * ${#corpora[@]}))" ]; then
 fi
 if [ -z "$base" ]; then
     message="Measured only. No baseline was available for the accuracy check."
-    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-        echo "::notice::$message"
-        echo "**$message**" >> "$GITHUB_STEP_SUMMARY"
-    else
-        echo "warning: $message" >&2
+    echo "warning: $message" >&2
+    if [ -n "$report" ]; then
+        echo "$message" > "$report"
     fi
     exit 0
 fi
 "$bench" stt score "$base" --corpus "$sample" --out "$run/base"
-check() {
-    if [ -z "${GITHUB_STEP_SUMMARY:-}" ]; then
-        "$bench" stt check "$@"
-        return
-    fi
-    local verdict status=0
-    verdict=$("$bench" stt check "$@" --summary) || status=$?
-    echo "${1##*/} ${verdict:-comparison failed}"
-    printf -- '- `%s` %s\n' "${1##*/}" "${verdict:-comparison failed}" >> "$GITHUB_STEP_SUMMARY" || return 1
-    return "$status"
-}
 
 status=0
 for result in "${results[@]}"; do
-    check "$result" \
-        --baseline "$run/base/${result##*/}" \
-        --max-wer-increase 0.005 \
-        || status=$?
+    args=("$result" --baseline "$run/base/${result##*/}" --max-wer-increase 0.005)
+    if [ -n "$report" ]; then
+        verdict=$("$bench" stt check "${args[@]}" --summary) || status=$?
+        echo "${result##*/} ${verdict:-comparison failed}" | tee -a "$report"
+    else
+        "$bench" stt check "${args[@]}" || status=$?
+    fi
 done
 exit "$status"
