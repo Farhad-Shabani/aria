@@ -7,7 +7,7 @@ dirty=false
 if [ -n "$status" ]; then
     dirty=true
 fi
-# Both builds select the same packages so Cargo unifies dependency features identically.
+# Select both packages even for the driver alone so Cargo can reuse dependencies with matching features.
 ARIA_BENCH_DRIVER_LABEL=HEAD \
 ARIA_BENCH_DRIVER_COMMIT="$commit" \
 ARIA_BENCH_DRIVER_DIRTY="$dirty" \

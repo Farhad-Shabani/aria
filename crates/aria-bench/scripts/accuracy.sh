@@ -82,7 +82,7 @@ run_base() (
     trap 'git -C "$root" worktree remove --force "$checkout"' EXIT
 
     start=$SECONDS
-    # Only seed from a Cargo cache. Clean the copy with the candidate's manifest.
+    # Clean before switching checkouts so Cargo can identify every candidate workspace crate.
     if [ -f target/CACHEDIR.TAG ]; then
         mkdir "$checkout/target"
         cp -Rp target/CACHEDIR.TAG target/release "$checkout/target/"

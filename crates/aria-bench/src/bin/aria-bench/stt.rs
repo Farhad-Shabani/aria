@@ -88,9 +88,9 @@ pub(crate) struct BuildCli {
 enum KindArg {
     /// The pinned LibriSpeech test-clean utterances the accuracy check runs.
     Librispeech,
-    /// The pull request sample from the full and short LibriSpeech lists.
+    /// The LibriSpeech pull request sample, including short phrases.
     LibrispeechPr,
-    /// A slash phrase for prose applications.
+    /// A spoken slash for testing Notes formatting.
     Prose,
     /// Dictation clips with written references and vocabulary.
     Dictation,
@@ -142,7 +142,7 @@ pub(crate) struct RunCli {
     #[arg(long, value_enum, default_value_t = DeviceArg::Auto)]
     device: DeviceArg,
 
-    /// Target application bundle ID for pipeline formatting, e.g. com.apple.Notes.
+    /// Format text for an app by bundle ID, such as com.apple.Notes.
     #[arg(long)]
     application: Option<String>,
 
@@ -200,7 +200,7 @@ pub(crate) struct CompareCli {
     #[arg(long)]
     json: bool,
 
-    /// Report one driver's scores and timings in Markdown.
+    /// Show scores and timings for one driver and backend in Markdown.
     #[arg(long, conflicts_with_all = ["json", "by_tag"])]
     markdown: bool,
 }

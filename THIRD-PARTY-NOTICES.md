@@ -94,11 +94,11 @@ Source: <https://github.com/googlefonts/dm-mono>
 
 ## Streaming Dictation ASR
 
-Six clips in `crates/aria-bench/corpus/dictation/` come from
+The following clips in `crates/aria-bench/corpus/dictation/` come from
 [Streaming Dictation ASR](https://huggingface.co/datasets/hey-lemon/streaming-dictation-asr/tree/1aa347ee84acd5f8c83e8d0e23532c2e170062b6/data)
 by Harras Mansoor, Muhammad Wisal, Hassan Bhatti and Masood Shakir (2026),
 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-Aria uses trimmed audio and adapts the transcripts for spoken and written scoring.
+Aria trims the clips and adapts the transcripts for scoring.
 Frame ranges start at zero and exclude the end frame.
 
 | Clip | Source under `data/` | Frames | Source SHA-256 |

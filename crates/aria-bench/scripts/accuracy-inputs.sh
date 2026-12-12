@@ -7,7 +7,7 @@ if [[ "${1:-}" == --lists ]]; then
     exit
 fi
 
-# The same inputs decide whether to run and which main results we can reuse.
+# The same inputs determine when to run and which baseline to reuse.
 paths=(
     .cargo .github/workflows/accuracy.yml Cargo.lock Cargo.toml justfile rust-toolchain.toml
     crates/aria-bench/{scripts,corpus/dictation}
