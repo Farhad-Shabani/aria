@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
@@ -95,42 +95,44 @@ pub fn tables(results: &[Results], by_tag: bool) -> Result<Vec<Table>, CompareEr
             });
         }
     }
-    Ok(grouped
+    grouped
         .into_iter()
         .map(|(conditions, rows)| {
             let used: Vec<usize> = (0..columns.len())
                 .filter(|index| rows.values().any(|cells| cells.contains_key(index)))
                 .collect();
             let mut table_rows = Vec::new();
-            for ((_, corpus), cells) in rows {
-                let ordered: Vec<Option<&Results>> =
-                    used.iter().map(|index| cells.get(index).copied()).collect();
-                let first = ordered.first().copied().flatten();
-                let depth = ordered
-                    .iter()
-                    .flatten()
-                    .map(|result| result.header().job.depth.name())
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned();
+            for ((depth, corpus), cells) in rows {
+                let first = used.first().and_then(|index| cells.get(index)).copied();
+                let mut ordered = Vec::with_capacity(used.len());
+                for (position, index) in used.iter().enumerate() {
+                    let result = cells.get(index).copied();
+                    let pairs = match (first, result) {
+                        (Some(base), Some(candidate)) if position > 0 => {
+                            Some(paired_rows(base, candidate)?)
+                        }
+                        _ => None,
+                    };
+                    ordered.push((result, pairs));
+                }
                 let row = |tag: Option<&str>| TableRow {
-                    depth: depth.clone(),
+                    depth: depth.name().to_owned(),
                     corpus: corpus.clone(),
                     tag: tag.map(str::to_owned),
                     cells: ordered
                         .iter()
-                        .enumerate()
-                        .map(|(position, result)| {
-                            let baseline = first.filter(|_| position > 0);
-                            result.map(|result| cell(result, baseline, tag))
+                        .map(|(result, pairs)| {
+                            let interval = pairs.clone().and_then(|pairs| {
+                                paired_interval(pairs.filter(|(base, _)| holds(base, tag)))
+                            });
+                            result.map(|result| cell(result, interval, tag))
                         })
                         .collect(),
                 };
                 table_rows.push(row(None));
                 if by_tag {
-                    let mut tags: Vec<&str> = ordered
-                        .iter()
-                        .flatten()
+                    let mut tags: Vec<&str> = cells
+                        .values()
                         .flat_map(|result| result.rows())
                         .flat_map(|row| row.tags.iter().map(String::as_str))
                         .collect();
@@ -139,13 +141,13 @@ pub fn tables(results: &[Results], by_tag: bool) -> Result<Vec<Table>, CompareEr
                     table_rows.extend(tags.into_iter().map(|tag| row(Some(tag))));
                 }
             }
-            Table {
+            Ok(Table {
                 conditions,
                 columns: used.iter().map(|index| columns[*index].clone()).collect(),
                 rows: table_rows,
-            }
+            })
         })
-        .collect())
+        .collect()
 }
 
 fn first_seen(given: impl Iterator<Item = String>) -> (Vec<String>, Vec<usize>) {
@@ -190,21 +192,12 @@ fn holds(row: &Row, tag: Option<&str>) -> bool {
     tag.is_none_or(|tag| row.tags.iter().any(|held| held == tag))
 }
 
-fn cell(results: &Results, baseline: Option<&Results>, tag: Option<&str>) -> Cell {
+fn cell(results: &Results, interval: Option<(f64, f64)>, tag: Option<&str>) -> Cell {
     let rows: Vec<&Row> = results
         .rows()
         .iter()
         .filter(|row| holds(row, tag))
         .collect();
-    let spoken: Vec<Counts> = rows.iter().map(|row| Counts::from(*row)).collect();
-    let interval = baseline.and_then(|baseline| {
-        let baseline: Vec<&Row> = baseline
-            .rows()
-            .iter()
-            .filter(|row| holds(row, tag))
-            .collect();
-        paired_interval(&rows, &baseline)
-    });
     let written: Vec<_> = rows.iter().filter_map(|row| row.written_errors).collect();
     let written = (!written.is_empty()).then(|| {
         let words: usize = written.iter().map(|score| score.reference_words).sum();
@@ -227,7 +220,7 @@ fn cell(results: &Results, baseline: Option<&Results>, tag: Option<&str>) -> Cel
     let decoding_ms = header.driver_wall_ms.saturating_sub(header.readout.load_ms);
     Cell {
         entries: rows.len(),
-        spoken_wer: rate(spoken.iter().copied()),
+        spoken_wer: rate(rows.iter().copied().map(Counts::from)),
         interval,
         written,
         names,
@@ -272,20 +265,38 @@ fn rate(rows: impl Iterator<Item = Counts> + Clone) -> Option<f64> {
     (words > 0).then(|| ratio(rows.map(|counts| counts.errors).sum(), words))
 }
 
-fn paired_interval(candidate: &[&Row], baseline: &[&Row]) -> Option<(f64, f64)> {
-    let baseline: HashMap<&str, &Row> =
-        baseline.iter().map(|row| (row.id.as_str(), *row)).collect();
+fn paired_rows<'a>(
+    baseline: &'a Results,
+    candidate: &'a Results,
+) -> Result<impl Iterator<Item = (&'a Row, &'a Row)> + Clone, CompareError> {
+    let pairs = baseline.rows().iter().zip(candidate.rows());
+    if baseline.rows().len() != candidate.rows().len() || pairs.clone().any(|(a, b)| a.id != b.id) {
+        return Err(CompareError::Incomparable(vec![
+            "recording IDs or their order",
+        ]));
+    }
+    if pairs.clone().any(|(a, b)| {
+        a.spoken != b.spoken
+            || a.written != b.written
+            || a.spoken_errors.reference_words != b.spoken_errors.reference_words
+            || a.tags != b.tags
+    }) {
+        return Err(CompareError::Incomparable(vec![
+            "recording references or tags",
+        ]));
+    }
+    Ok(pairs)
+}
+
+fn paired_interval<'a>(rows: impl Iterator<Item = (&'a Row, &'a Row)>) -> Option<(f64, f64)> {
     let mut pairs = Vec::new();
-    for row in candidate {
-        let Some(other) = baseline.get(row.id.as_str()) else {
-            continue;
-        };
-        if is_failed(row) || is_failed(other) {
+    for (baseline, candidate) in rows {
+        if is_failed(candidate) || is_failed(baseline) {
             return None;
         }
         pairs.push(Pair {
-            candidate: Counts::from(*row),
-            baseline: Counts::from(*other),
+            candidate: Counts::from(candidate),
+            baseline: Counts::from(baseline),
         });
     }
     bootstrap_where_defined(&pairs, |pairs| {
@@ -432,20 +443,16 @@ pub fn check(
         return Err(CompareError::Margin(margin));
     }
     validate_comparable(baseline, candidate)?;
-    let candidate_rows: Vec<&Row> = candidate.rows().iter().collect();
-    let baseline_rows: Vec<&Row> = baseline.rows().iter().collect();
-    let interval = paired_interval(&candidate_rows, &baseline_rows);
+    let pairs = paired_rows(baseline, candidate)?;
+    let interval = paired_interval(pairs.clone());
     Ok(Comparison {
-        baseline_wer: rate(baseline.rows().iter().map(Counts::from)),
-        candidate_wer: rate(candidate.rows().iter().map(Counts::from)),
+        baseline_wer: rate(pairs.clone().map(|(baseline, _)| Counts::from(baseline))),
+        candidate_wer: rate(pairs.clone().map(|(_, candidate)| Counts::from(candidate))),
         difference_interval: interval,
         decision: Decision::of(interval, margin),
-        changes: candidate
-            .rows()
-            .iter()
-            .zip(baseline.rows())
-            .filter(|(candidate, baseline)| candidate.text != baseline.text)
-            .map(|(candidate, baseline)| Change {
+        changes: pairs
+            .filter(|(baseline, candidate)| candidate.text != baseline.text)
+            .map(|(baseline, candidate)| Change {
                 id: candidate.id.clone(),
                 spoken: candidate.spoken.clone(),
                 baseline: baseline.text.clone(),
@@ -728,6 +735,32 @@ mod tests {
             tables(&twice, false),
             Err(CompareError::Repeated { .. })
         ));
+    }
+
+    #[test]
+    fn comparisons_require_matching_recordings_even_when_corpus_hashes_match() {
+        let baseline = fixture("base", "whisper", &[("a", 1), ("b", 1), ("c", 0)]);
+        let candidate = || fixture("HEAD", "whisper", &[("a", 1), ("b", 1), ("c", 0)]);
+        for changed in [
+            fixture("HEAD", "whisper", &[("a", 1), ("b", 1)]),
+            fixture("HEAD", "whisper", &[("b", 1), ("a", 1), ("c", 0)]),
+            edited(candidate(), |_, rows| {
+                rows[0].spoken = "different words".into();
+            }),
+            edited(candidate(), |_, rows| {
+                rows[0].spoken_errors.reference_words += 1;
+            }),
+            edited(candidate(), |_, rows| rows[0].tags.clear()),
+        ] {
+            assert!(matches!(
+                check(&baseline, &changed, 0.0),
+                Err(CompareError::Incomparable(_))
+            ));
+            assert!(matches!(
+                tables(&[baseline.clone(), changed], true),
+                Err(CompareError::Incomparable(_))
+            ));
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -281,16 +282,21 @@ impl Results {
                 entries.len()
             )));
         }
-        if let Some((row, entry)) = rows
-            .iter()
-            .zip(entries)
-            .find(|(row, entry)| entry_id(entry) != Some(row.id.as_str()))
-        {
-            return Err(ResultsError::Mismatch(format!(
-                "row {} where {} was due",
-                row.id,
-                entry.display()
-            )));
+        let mut seen = HashSet::with_capacity(rows.len());
+        for (row, entry) in rows.iter().zip(entries) {
+            if entry_id(entry) != Some(row.id.as_str()) {
+                return Err(ResultsError::Mismatch(format!(
+                    "row {} where {} was due",
+                    row.id,
+                    entry.display()
+                )));
+            }
+            if !seen.insert(&row.id) {
+                return Err(ResultsError::Mismatch(format!(
+                    "repeated recording {}",
+                    row.id
+                )));
+            }
         }
         Ok(Self { header, rows })
     }
@@ -554,6 +560,18 @@ mod tests {
         assert!(matches!(
             Results::load(&path),
             Err(ResultsError::Unsupported { found: Some(9), .. })
+        ));
+    }
+
+    #[test]
+    fn repeated_recordings_are_refused_even_if_the_header_repeats_them() {
+        let mut results = fixture("HEAD", "whisper", &[("a", 1), ("b", 2)]);
+        results.header.job.entries[1] = "a.wav".into();
+        results.rows[1].id = "a".into();
+
+        assert!(matches!(
+            Results::new(results.header, results.rows),
+            Err(ResultsError::Mismatch(_))
         ));
     }
 
