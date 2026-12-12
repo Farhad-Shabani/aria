@@ -320,39 +320,16 @@ release-checksums:
 
 # Evaluation and benchmarks
 
-# Speech corpus for `just accuracy`, into a gitignored directory
-corpus utterances="100":
-    cargo run --locked --release -p aria-bench -- corpus \
-        {{ justfile_directory() }}/build/corpus --utterances {{ utterances }}
-
-# Long-form corpus (90-115 s recordings) for streaming/agreement runs
-corpus-long recordings="12":
-    crates/aria-bench/scripts/corpus-long.sh {{ justfile_directory() }}/build/corpus-long \
-        {{ recordings }} {{ justfile_directory() }}/build/corpus/librispeech
-
-# Room noise recordings (DEMAND) for `just corpus-noisy`
-noise:
-    cargo run --locked --release -p aria-bench -- noise {{ justfile_directory() }}/build/noise
-
-# Copy of a corpus under room noise at a signal-to-noise ratio in dB
-corpus-noisy snr="10" source=(justfile_directory() + "/build/corpus-long/manifest.tsv"):
-    cargo run --locked --release -p aria-bench -- noisy \
-        --corpus "{{ absolute_path(source) }}" \
-        --noise {{ justfile_directory() }}/build/noise \
-        --snr {{ snr }} \
-        --output {{ justfile_directory() }}/build/corpus-noisy-{{ snr }}db
-
 # Own-voice conversations read by LibriSpeech speakers, one owner per folder
 own-voice-corpus owners="4":
     cargo run --locked --release -p aria-bench -- own-voice-corpus \
-        --librispeech {{ justfile_directory() }}/build/corpus/librispeech \
         --owners {{ owners }} \
         --out {{ justfile_directory() }}/build/own-voice
 
 test_model_url := "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin"
 test_model_sha256 := "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f"
 
-# Fetch the Whisper model the acceptance cases and accuracy check run, and print its path
+# Fetch the Whisper model the acceptance cases run, and print its path
 test-model directory=(cache_directory() / "aria-test-models"):
     #!/usr/bin/env bash
     set -euo pipefail
@@ -366,63 +343,136 @@ test-model directory=(cache_directory() / "aria-test-models"):
     chmod 644 "$model"
     echo "$model"
 
-# The environment's ARIA_TEST_*_MODEL variables select the backends.
-# Measure word error rate against `just corpus`
-accuracy *flags:
-    cargo run --locked --release -p aria-bench -- stt \
-        --corpus {{ justfile_directory() }}/build/corpus/manifest.tsv \
-        {{ flags }}
-
-stt_reference := "crates/aria-bench/baselines/stt-whisper-tiny-en.jsonl"
-
-# Fail when word error rate regresses against the committed reference
-accuracy-check models=(cache_directory() / "aria-test-models"):
-    just _accuracy-run build/accuracy-check "{{ models }}" --baseline {{ stt_reference }} \
-        || { echo "if the change is intended, rebaseline from CI's accuracy-check artifact: just accuracy-rebaseline <results.jsonl>" >&2; exit 1; }
-
-# Replace the committed reference with CI's accuracy-check results, or a fresh local run
-accuracy-rebaseline results="":
+# Build the speech bench and HEAD's driver into build/drivers/HEAD
+driver:
     #!/usr/bin/env bash
     set -euo pipefail
-    results="{{ results }}"
-    if [ -z "$results" ]; then
-        just _accuracy-run build/accuracy-rebaseline
-        results=build/accuracy-rebaseline/results.jsonl
-    else
-        cargo build --locked --release -p aria-bench
+    dirty=false
+    if [ -n "$(git status --porcelain)" ]; then
+        dirty=true
     fi
-    target/release/aria-bench reference-stt "$results" {{ stt_reference }}
+    # Build together to avoid recompiling ONNX Runtime bindings.
+    ARIA_BENCH_DRIVER_LABEL=HEAD \
+    ARIA_BENCH_DRIVER_COMMIT="$(git rev-parse --short HEAD)" \
+    ARIA_BENCH_DRIVER_DIRTY="$dirty" \
+        cargo build --locked --release -p aria-bench -p aria-bench-driver
+    drivers="{{ justfile_directory() }}/build/drivers"
+    staged="$drivers/.HEAD.new.$$"
+    retired="$drivers/.HEAD.old.$$"
+    trap 'rm -rf "$staged" "$retired"' EXIT
+    mkdir -p "$staged"
+    shopt -s nullglob
+    cp target/release/aria-bench-driver target/release/*.dylib target/release/*.so "$staged/"
+    # A rename cannot replace a nonempty directory.
+    if [ -e "$drivers/HEAD" ]; then
+        mv "$drivers/HEAD" "$retired"
+    fi
+    mv "$staged" "$drivers/HEAD"
+    echo "$drivers/HEAD/aria-bench-driver"
 
-# One build serves every step: a second `cargo run` rebuilds ONNX Runtime's
-# bindings after the first build has fetched the runtime.
-_accuracy-run directory models=(cache_directory() / "aria-test-models") *flags:
+# Compare accuracy with a saved run or measure a missing baseline from a commit
+accuracy-check base="" commit="":
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --locked --release -p aria-bench
-    target/release/aria-bench corpus {{ justfile_directory() }}/build/corpus --utterances 100
-    model="$(just test-model "{{ models }}")"
-    rm -rf "{{ directory }}"
-    mkdir -p "{{ directory }}"
-    target/release/aria-bench stt \
-        --corpus {{ justfile_directory() }}/build/corpus/manifest.tsv \
-        --model whisper="$model" \
-        --results "{{ directory }}/results.jsonl" \
+    base={{quote(base)}}
+    commit={{quote(commit)}}
+    measure=false
+    if [ -n "$base" ] && [ ! -d "$base" ]; then
+        if [ -e "$base" ] || [ -L "$base" ] || [ -z "$commit" ]; then
+            echo "error: no run folder at $base" >&2
+            exit 1
+        fi
+        measure=true
+    fi
+    mkdir -p build
+    run="$(mktemp -d build/accuracy.XXXXXXXX)"
+    echo "Accuracy results in $run" >&2
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then
+        echo "directory=$run" >> "$GITHUB_OUTPUT"
+    fi
+    just _accuracy-run "$run/candidate"
+    if [ "$measure" = true ]; then
+        just _fetch-commit "$commit"
+        if ! git cat-file -e "$commit:crates/aria-bench-driver/Cargo.toml" 2>/dev/null; then
+            echo "warning: $commit predates the speech bench, so the accuracy check is skipped" >&2
+            exit 0
+        fi
+        driver="$(just _base-driver "$commit")"
+        base="$run/measured"
+        just _accuracy-run "$base" "$driver"
+    elif [ -z "$base" ]; then
+        echo "warning: no baseline given, so the accuracy check is skipped" >&2
+        exit 0
+    fi
+    target/release/aria-bench stt score "$base" --out "$run/base"
+    status=0
+    for results in "$run"/candidate/*.jsonl; do
+        target/release/aria-bench stt check "$results" \
+            --baseline "$run/base/$(basename "$results")" \
+            || status=$?
+    done
+    exit "$status"
+
+_corpus-librispeech: driver
+    target/release/aria-bench stt corpus build librispeech
+
+_fetch-commit commit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    commit={{quote(commit)}}
+    if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
+        git fetch --quiet --no-tags --depth 1 origin "$commit"
+    fi
+
+# The HEAD label keeps filenames consistent across builds.
+_base-driver commit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    commit={{quote(commit)}}
+    root="{{ justfile_directory() }}"
+    just _fetch-commit "$commit"
+    source="$(mktemp -d)"
+    trap 'git -C "$root" worktree remove --force "$source"' EXIT
+    git worktree add --quiet --detach "$source" "$commit"
+    # Sharing the target directory can make Cargo reuse the base build for HEAD.
+    target="$root/target/base-driver"
+    (
+        cd "$source"
+        ARIA_BENCH_DRIVER_LABEL=HEAD \
+        ARIA_BENCH_DRIVER_COMMIT="$(git rev-parse --short HEAD)" \
+        ARIA_BENCH_DRIVER_DIRTY=false \
+        CARGO_TARGET_DIR="$target" \
+            cargo build --locked --release -p aria-bench-driver >&2
+    )
+    staged="$root/build/base-drivers/HEAD"
+    rm -rf "$staged"
+    mkdir -p "$staged"
+    shopt -s nullglob
+    cp "$target"/release/aria-bench-driver "$target"/release/*.dylib "$target"/release/*.so "$staged/"
+    echo "$staged/aria-bench-driver"
+
+# CI runners may lack WebGPU support.
+_accuracy-run directory driver="HEAD": _corpus-librispeech
+    #!/usr/bin/env bash
+    set -euo pipefail
+    model="$(target/release/aria-bench stt model fetch parakeet)"
+    target/release/aria-bench stt run \
+        --driver {{quote(driver)}} \
+        --depth model,pipeline \
+        --backend parakeet \
+        --model "$model" \
+        --device cpu \
+        --corpus librispeech \
+        --out {{quote(directory)}}
+
+# Measure streaming word error rates on LibriSpeech
+bench-smoke *flags: _corpus-librispeech
+    target/release/aria-bench stt run \
+        --driver HEAD \
+        --depth stream \
+        --backend whisper,parakeet,nemotron \
+        --corpus librispeech \
         {{ flags }}
-
-# Streaming quality without wall-clock replay; defaults to shipping cadences
-bench-quality corpus=(justfile_directory() + "/build/corpus/manifest.tsv") *flags:
-    cargo run --locked --release -p aria-bench -- stt \
-        --corpus "{{ absolute_path(corpus) }}" --mode streaming {{ flags }}
-
-# Real-time streaming quality and segment latency from the same inference
-bench-realtime corpus=(justfile_directory() + "/build/corpus/manifest.tsv") *flags:
-    cargo run --locked --release -p aria-bench -- stt \
-        --corpus "{{ absolute_path(corpus) }}" --mode streaming --realtime {{ flags }}
-
-# Offline report or paired WER comparison; no model is loaded
-bench-compare results *flags:
-    cargo run --locked --release -p aria-bench -- compare-stt \
-        "{{ absolute_path(results) }}" {{ flags }}
 
 # Speaker-label accuracy on synthesized conversations (decode-paced)
 diarize-bench *flags:
@@ -460,17 +510,6 @@ bench-latency-compare baseline current margin="0":
     ARIA_BENCH_BASELINE="{{ absolute_path(baseline) }}" \
         ARIA_BENCH_COMPARE="{{ absolute_path(current) }}" \
         ARIA_BENCH_MAX_REGRESSION="{{ margin }}" cargo bench --locked --bench dictation_latency
-
-models_dir := home_directory() + "/.aria/models"
-
-# Six existing speech cases; pass --baseline for a required quality comparison
-bench-smoke corpus=(justfile_directory() + "/build/corpus/smoke/manifest.tsv") *flags:
-    cargo run --locked --release -p aria-bench -- stt \
-        --corpus "{{ absolute_path(corpus) }}" --mode streaming \
-        --model whisper={{ models_dir }}/whisper/ggml-large-v3-turbo-q8_0.bin \
-        --model parakeet={{ models_dir }}/parakeet/parakeet-tdt-0.6b-v3 \
-        --model nemotron={{ models_dir }}/nemotron/nemotron-speech-streaming-en-0.6b \
-        {{ flags }}
 
 # Documentation
 

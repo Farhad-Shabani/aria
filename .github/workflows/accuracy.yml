@@ -1,7 +1,5 @@
 name: Accuracy
 
-# Pull requests run the check only when they touch code it measures. Every
-# push to main runs it, which catches what the path list misses.
 on:
   push:
     branches: [main]
@@ -14,13 +12,14 @@ on:
       - "justfile"
       - "rust-toolchain.toml"
       - "crates/aria-bench/**"
+      - "crates/aria-bench-driver/**"
+      - "crates/aria-indexer/src/dictionary.rs"
       - "crates/aria-kit/**"
       - "crates/aria-primitives/**"
+      - "crates/aria-settings/**"
       - "crates/aria-stt/**"
       - "crates/aria-testkit/**"
-      - "crates/aria-voice/Cargo.toml"
-      - "crates/aria-voice/src/config/**"
-      - "crates/aria-voice/src/transcription/**"
+      - "crates/aria-voice/**"
 
 permissions:
   contents: read
@@ -29,10 +28,12 @@ env:
   # whisper.cpp otherwise compiles for the build machine's CPU, and a cached
   # build restored on a runner with an older CPU dies with SIGILL.
   GGML_NATIVE: "OFF"
+  BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancelling a main run would leave the next commit without a cached baseline.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   accuracy:
@@ -51,22 +52,77 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: just@1.58.0
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: model
         with:
-          path: ~/.cache/aria-test-models
-          key: whisper-tiny-en-921e4cf8
+          path: build/models/parakeet
+          key: parakeet-tdt-0.6b-v3-8f23f0c0
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: corpus
         with:
-          path: build/corpus/wav
-          key: corpus-${{ hashFiles('crates/aria-bench/corpus/librispeech-test-clean.tsv') }}
+          path: build/corpora/librispeech/wav
+          key: corpora-librispeech-${{ hashFiles('crates/aria-bench/corpus/librispeech-test-clean.tsv') }}
       - name: Install ffmpeg
         if: steps.corpus.outputs.cache-hit != 'true'
         run: brew install ffmpeg
-      - name: Check word error rate against the committed reference
-        run: just accuracy-check ~/.cache/aria-test-models
+      - name: Test accuracy run isolation
+        run: bash crates/aria-bench/tests/accuracy.sh
+      - name: Fetch the default engine's model
+        run: |
+          just driver
+          target/release/aria-bench stt model fetch parakeet
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && steps.model.outputs.cache-hit != 'true'
+        with:
+          path: build/models/parakeet
+          key: parakeet-tdt-0.6b-v3-8f23f0c0
+      # The runner image can affect the scores.
+      - name: Name the runner image
+        id: image
+        run: echo "name=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: base
+        with:
+          path: build/stored-results
+          key: stt-results-${{ steps.image.outputs.name }}-${{ env.BASE_SHA }}
+      - name: Note a base commit with no stored results
+        if: steps.base.outputs.cache-hit != 'true'
+        run: echo "::notice::No stored results for base commit $BASE_SHA on this runner image, so this run measures that commit's driver too."
+      - name: Check word error rate against the base commit
+        id: gate
+        run: just accuracy-check build/stored-results "$BASE_SHA"
+      - name: Summarize
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          RUN_DIR: ${{ steps.gate.outputs.directory }}
+        run: |
+          [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR/candidate" ] || exit 0
+          runs=("$RUN_DIR/candidate")
+          if [ -d "$RUN_DIR/base" ]; then
+              runs=("$RUN_DIR/base" "$RUN_DIR/candidate")
+          fi
+          {
+              echo "### Speech accuracy"
+              echo '```'
+              target/release/aria-bench stt compare "${runs[@]}"
+              echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep this commit's results
+        if: github.event_name == 'push'
+        env:
+          RUN_DIR: ${{ steps.gate.outputs.directory }}
+        run: |
+          test -d "$RUN_DIR/candidate"
+          rm -rf build/stored-results
+          cp -R "$RUN_DIR/candidate" build/stored-results
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push'
+        with:
+          path: build/stored-results
+          key: stt-results-${{ steps.image.outputs.name }}-${{ github.sha }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && steps.gate.outputs.directory != ''
         with:
           name: accuracy-check
-          path: build/accuracy-check
+          path: ${{ steps.gate.outputs.directory }}/candidate
