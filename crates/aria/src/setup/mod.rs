@@ -18,11 +18,9 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 use crate::primitives::error_chain;
-use crate::primitives::process::ChildProcessError;
 use crate::primitives::user_home::{self, UserHomeError};
 use crate::supervisor::{self, DaemonState, Job, Status, Supervisor, SupervisorError};
 use crate::synthesis::SpeechText;
@@ -31,7 +29,7 @@ use aria_daemon::{
     DaemonSession, EnrollmentRequest, Forgotten, InferencePaths, PairedServer, SpeakerName,
     StopMode, guided,
 };
-use aria_kit::backend::ModelError;
+use aria_kit::backend::download::DownloadError;
 use aria_platform::hotkey::PlatformHotkeyListener;
 use aria_platform::runtime::PreparedRuntimePaths;
 use aria_settings::config::{backend, tts_backend};
@@ -1036,23 +1034,6 @@ pub enum SetupError {
     #[error("nothing can answer a prompt here; pass --yes to take every default")]
     NotATerminal,
 
-    #[error("failed to run {command}; is it installed?")]
-    Spawn {
-        command: String,
-        #[source]
-        source: io::Error,
-    },
-
-    #[error("failed to wait for {command}")]
-    Wait {
-        command: String,
-        #[source]
-        source: ChildProcessError,
-    },
-
-    #[error("{command} exited with {status}")]
-    Command { command: String, status: ExitStatus },
-
     #[error("interrupted; rerun `aria setup` to resume {}", part.display())]
     Interrupted { part: PathBuf },
 
@@ -1065,12 +1046,8 @@ pub enum SetupError {
         actual: String,
     },
 
-    #[error("downloaded {} failed the model trust check", path.display())]
-    Untrusted {
-        path: PathBuf,
-        #[source]
-        source: ModelError,
-    },
+    #[error(transparent)]
+    Download(DownloadError),
 
     #[error(transparent)]
     Service(SupervisorError),
@@ -1083,6 +1060,25 @@ pub enum SetupError {
 
     #[error("settings.toml kept changing; run setup again")]
     SettingsChanging,
+}
+
+impl From<DownloadError> for SetupError {
+    fn from(error: DownloadError) -> Self {
+        match error {
+            DownloadError::Stop(source) => Self::Signal(source),
+            DownloadError::Interrupted { part } => Self::Interrupted { part },
+            DownloadError::WrongHash {
+                url,
+                expected,
+                actual,
+            } => Self::WrongHash {
+                url,
+                expected,
+                actual,
+            },
+            error => Self::Download(error),
+        }
+    }
 }
 
 impl From<SettingsError> for SetupError {

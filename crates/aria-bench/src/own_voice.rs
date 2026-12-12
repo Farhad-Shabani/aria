@@ -30,8 +30,10 @@ use aria_testkit::own_voice::{
 };
 use serde::Serialize;
 
+use aria_kit::primitives::cancel::CancelToken;
+
 use crate::diarize::{BenchError, embedder};
-use crate::stt::librispeech::{self, Chapter, Gender, LibrispeechError, Speaker, Subset};
+use crate::librispeech::{self, Chapter, Gender, LibrispeechError, Speaker, Subset};
 
 const OWNER: &str = "owner";
 const LEAD_IN: Duration = Duration::from_millis(500);
@@ -87,6 +89,13 @@ pub struct Request {
     pub owners: usize,
 }
 
+fn check_cancel(cancel: &CancelToken) -> Result<(), OwnVoiceError> {
+    if cancel.is_cancelled() {
+        return Err(OwnVoiceError::Cancelled);
+    }
+    Ok(())
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum OwnVoiceError {
     #[error(transparent)]
@@ -94,6 +103,9 @@ pub enum OwnVoiceError {
 
     #[error(transparent)]
     Librispeech(#[from] LibrispeechError),
+
+    #[error("cancelled")]
+    Cancelled,
 
     #[error("the owner's enrollment did not take")]
     Enrollment(#[from] EnrollmentError),
@@ -165,19 +177,23 @@ struct Utterance {
 ///
 /// `directory` must be empty: the eval reads every directory in it as an
 /// owner, so leftovers from another run would be scored as this one.
-pub fn write_corpus(request: &Request, directory: &Path) -> Result<Vec<u32>, OwnVoiceError> {
+pub fn write_corpus(
+    request: &Request,
+    directory: &Path,
+    cancel: &CancelToken,
+) -> Result<Vec<u32>, OwnVoiceError> {
     let mut entries = std::fs::read_dir(directory).map_err(BenchError::Workspace)?;
     if entries.next().is_some() {
         return Err(OwnVoiceError::NotEmpty(directory.to_path_buf()));
     }
-    librispeech::download(&request.librispeech, Subset::TestClean)
-        .map_err(LibrispeechError::from)?;
+    librispeech::download(&request.librispeech, Subset::TestClean, cancel)?;
     let speakers = librispeech::speakers(&request.librispeech, Subset::TestClean)?;
     let mut readers = Readers {
         archive: Archive {
             speech: request.librispeech.clone(),
             subset: Subset::TestClean,
             decoded: tempfile::tempdir().map_err(BenchError::Workspace)?,
+            cancel: cancel.clone(),
         },
         lines: HashMap::new(),
     };
@@ -206,6 +222,7 @@ pub fn write_corpus(request: &Request, directory: &Path) -> Result<Vec<u32>, Own
     let mut scorer = embedder(speaker_config(&request.speaker_model))?;
     let mut casts = Vec::new();
     for owner in chosen {
+        check_cancel(cancel)?;
         let folder = directory.join(owner.id.to_string());
         let profiles_dir = folder.join(SPEAKERS_DIR);
         std::fs::create_dir_all(&profiles_dir).map_err(BenchError::Workspace)?;
@@ -265,6 +282,7 @@ pub fn write_corpus(request: &Request, directory: &Path) -> Result<Vec<u32>, Own
             enrollment_consistency: consistency,
         });
         for scenario in scenarios() {
+            check_cancel(cancel)?;
             write_scenario(&scenario, &voices, &folder)?;
         }
     }
@@ -308,19 +326,19 @@ impl Readers {
     }
 }
 
-/// Decodes a subset's utterances on demand into a scratch directory.
 struct Archive {
     speech: PathBuf,
     subset: Subset,
     decoded: tempfile::TempDir,
+    cancel: CancelToken,
 }
 
 impl Archive {
     fn read(&self, id: &str) -> Result<Vec<f32>, OwnVoiceError> {
+        check_cancel(&self.cancel)?;
         let wav = self.decoded.path().join(format!("{id}.wav"));
         if !wav.exists() {
-            let recording = librispeech::recording_for(&self.speech, self.subset, id);
-            librispeech::decode(&recording, &wav).map_err(LibrispeechError::from)?;
+            librispeech::decode_utterance(&self.speech, self.subset, id, &wav, &self.cancel)?;
         }
         let clip = read_wav(&wav).map_err(|source| OwnVoiceError::Utterance {
             id: id.to_owned(),
@@ -652,7 +670,8 @@ mod tests {
             id,
             gender,
             chapters: (0..chapters)
-                .map(|_| Chapter {
+                .map(|id| Chapter {
+                    id,
                     utterances: Vec::new(),
                 })
                 .collect(),
@@ -661,6 +680,26 @@ mod tests {
 
     fn ids(speakers: &[&Speaker]) -> Vec<u32> {
         speakers.iter().map(|speaker| speaker.id).collect()
+    }
+
+    #[test]
+    fn a_read_after_ctrl_c_decodes_nothing() {
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let archive = Archive {
+            speech: PathBuf::from("/no/archive"),
+            subset: Subset::TestClean,
+            decoded: tempfile::tempdir().unwrap(),
+            cancel,
+        };
+
+        let read = archive.read("1089-134686-0000");
+
+        assert!(
+            matches!(read, Err(OwnVoiceError::Cancelled)),
+            "{:?}",
+            read.err()
+        );
     }
 
     #[test]

@@ -215,6 +215,7 @@ impl Drop for ChildProcess {
     }
 }
 
+#[derive(Debug)]
 pub enum WaitOutcome {
     Exited(ExitStatus),
     Cancelled,

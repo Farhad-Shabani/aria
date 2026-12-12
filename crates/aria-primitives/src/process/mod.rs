@@ -11,7 +11,7 @@ mod sidecar;
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 pub use child::{ChildProcess, ChildProcessError, WaitOutcome};
-pub use run::{Bounds, Capture, Pipe, RunError, run, run_with_listener};
+pub use run::{Bounds, Capture, Ended, Pipe, RunError, run, run_until, run_with_listener};
 pub use sidecar::{Script, Sidecar, SidecarError, validate_interpreter};
 
 #[cfg(test)]

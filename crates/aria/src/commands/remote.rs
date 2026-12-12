@@ -111,12 +111,9 @@ fn pairing_failure(error: &crate::setup::SetupError) -> aria_daemon::PairingFail
         | SetupError::Invalid(_)
         | SetupError::Respond(_)
         | SetupError::NotATerminal
-        | SetupError::Spawn { .. }
-        | SetupError::Wait { .. }
-        | SetupError::Command { .. }
+        | SetupError::Download(_)
         | SetupError::Interrupted { .. }
         | SetupError::WrongHash { .. }
-        | SetupError::Untrusted { .. }
         | SetupError::Service(_)
         | SetupError::Settings(_)
         | SetupError::SettingsRefused(_)

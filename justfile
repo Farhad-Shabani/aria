@@ -257,6 +257,9 @@ _swift-stubs out: _swift-plugins
 _swift-plugins:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [ "${SWIFT_PLUGINS_CACHE_HIT:-}" = true ]; then
+        exit 0
+    fi
     version=$(jq -er '.pins[] | select(.identity == "grpc-swift-protobuf") | .state.version' {{ swift_resolved }})
     source={{ swift_plugins }}/grpc-swift-protobuf-$version
     if [ ! -d "$source" ]; then
@@ -320,39 +323,16 @@ release-checksums:
 
 # Evaluation and benchmarks
 
-# Speech corpus for `just accuracy`, into a gitignored directory
-corpus utterances="100":
-    cargo run --locked --release -p aria-bench -- corpus \
-        {{ justfile_directory() }}/build/corpus --utterances {{ utterances }}
-
-# Long-form corpus (90-115 s recordings) for streaming/agreement runs
-corpus-long recordings="12":
-    crates/aria-bench/scripts/corpus-long.sh {{ justfile_directory() }}/build/corpus-long \
-        {{ recordings }} {{ justfile_directory() }}/build/corpus/librispeech
-
-# Room noise recordings (DEMAND) for `just corpus-noisy`
-noise:
-    cargo run --locked --release -p aria-bench -- noise {{ justfile_directory() }}/build/noise
-
-# Copy of a corpus under room noise at a signal-to-noise ratio in dB
-corpus-noisy snr="10" source=(justfile_directory() + "/build/corpus-long/manifest.tsv"):
-    cargo run --locked --release -p aria-bench -- noisy \
-        --corpus "{{ absolute_path(source) }}" \
-        --noise {{ justfile_directory() }}/build/noise \
-        --snr {{ snr }} \
-        --output {{ justfile_directory() }}/build/corpus-noisy-{{ snr }}db
-
 # Own-voice conversations read by LibriSpeech speakers, one owner per folder
 own-voice-corpus owners="4":
     cargo run --locked --release -p aria-bench -- own-voice-corpus \
-        --librispeech {{ justfile_directory() }}/build/corpus/librispeech \
         --owners {{ owners }} \
         --out {{ justfile_directory() }}/build/own-voice
 
 test_model_url := "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin"
 test_model_sha256 := "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f"
 
-# Fetch the Whisper model the acceptance cases and accuracy check run, and print its path
+# Fetch the Whisper model the acceptance cases run, and print its path
 test-model directory=(cache_directory() / "aria-test-models"):
     #!/usr/bin/env bash
     set -euo pipefail
@@ -366,63 +346,25 @@ test-model directory=(cache_directory() / "aria-test-models"):
     chmod 644 "$model"
     echo "$model"
 
-# The environment's ARIA_TEST_*_MODEL variables select the backends.
-# Measure word error rate against `just corpus`
-accuracy *flags:
-    cargo run --locked --release -p aria-bench -- stt \
-        --corpus {{ justfile_directory() }}/build/corpus/manifest.tsv \
+# Build the speech bench and HEAD's driver into build/drivers/HEAD
+driver:
+    bash crates/aria-bench/scripts/build-driver.sh target -p aria-bench
+
+# Compare accuracy with a saved run or measure a missing baseline from a commit
+accuracy-check base="" commit="" suite="full": driver
+    bash crates/aria-bench/scripts/accuracy.sh {{quote(base)}} {{quote(commit)}} {{quote(suite)}}
+
+_corpus-librispeech: driver
+    target/release/aria-bench stt corpus build librispeech
+
+# Measure streaming word error rates on LibriSpeech
+bench-smoke *flags: _corpus-librispeech
+    target/release/aria-bench stt run \
+        --driver HEAD \
+        --depth stream \
+        --backend whisper,parakeet,nemotron \
+        --corpus librispeech \
         {{ flags }}
-
-stt_reference := "crates/aria-bench/baselines/stt-whisper-tiny-en.jsonl"
-
-# Fail when word error rate regresses against the committed reference
-accuracy-check models=(cache_directory() / "aria-test-models"):
-    just _accuracy-run build/accuracy-check "{{ models }}" --baseline {{ stt_reference }} \
-        || { echo "if the change is intended, rebaseline from CI's accuracy-check artifact: just accuracy-rebaseline <results.jsonl>" >&2; exit 1; }
-
-# Replace the committed reference with CI's accuracy-check results, or a fresh local run
-accuracy-rebaseline results="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    results="{{ results }}"
-    if [ -z "$results" ]; then
-        just _accuracy-run build/accuracy-rebaseline
-        results=build/accuracy-rebaseline/results.jsonl
-    else
-        cargo build --locked --release -p aria-bench
-    fi
-    target/release/aria-bench reference-stt "$results" {{ stt_reference }}
-
-# One build serves every step: a second `cargo run` rebuilds ONNX Runtime's
-# bindings after the first build has fetched the runtime.
-_accuracy-run directory models=(cache_directory() / "aria-test-models") *flags:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo build --locked --release -p aria-bench
-    target/release/aria-bench corpus {{ justfile_directory() }}/build/corpus --utterances 100
-    model="$(just test-model "{{ models }}")"
-    rm -rf "{{ directory }}"
-    mkdir -p "{{ directory }}"
-    target/release/aria-bench stt \
-        --corpus {{ justfile_directory() }}/build/corpus/manifest.tsv \
-        --model whisper="$model" \
-        --results "{{ directory }}/results.jsonl" \
-        {{ flags }}
-
-# Streaming quality without wall-clock replay; defaults to shipping cadences
-bench-quality corpus=(justfile_directory() + "/build/corpus/manifest.tsv") *flags:
-    cargo run --locked --release -p aria-bench -- stt \
-        --corpus "{{ absolute_path(corpus) }}" --mode streaming {{ flags }}
-
-# Real-time streaming quality and segment latency from the same inference
-bench-realtime corpus=(justfile_directory() + "/build/corpus/manifest.tsv") *flags:
-    cargo run --locked --release -p aria-bench -- stt \
-        --corpus "{{ absolute_path(corpus) }}" --mode streaming --realtime {{ flags }}
-
-# Offline report or paired WER comparison; no model is loaded
-bench-compare results *flags:
-    cargo run --locked --release -p aria-bench -- compare-stt \
-        "{{ absolute_path(results) }}" {{ flags }}
 
 # Speaker-label accuracy on synthesized conversations (decode-paced)
 diarize-bench *flags:
@@ -460,17 +402,6 @@ bench-latency-compare baseline current margin="0":
     ARIA_BENCH_BASELINE="{{ absolute_path(baseline) }}" \
         ARIA_BENCH_COMPARE="{{ absolute_path(current) }}" \
         ARIA_BENCH_MAX_REGRESSION="{{ margin }}" cargo bench --locked --bench dictation_latency
-
-models_dir := home_directory() + "/.aria/models"
-
-# Six existing speech cases; pass --baseline for a required quality comparison
-bench-smoke corpus=(justfile_directory() + "/build/corpus/smoke/manifest.tsv") *flags:
-    cargo run --locked --release -p aria-bench -- stt \
-        --corpus "{{ absolute_path(corpus) }}" --mode streaming \
-        --model whisper={{ models_dir }}/whisper/ggml-large-v3-turbo-q8_0.bin \
-        --model parakeet={{ models_dir }}/parakeet/parakeet-tdt-0.6b-v3 \
-        --model nemotron={{ models_dir }}/nemotron/nemotron-speech-streaming-en-0.6b \
-        {{ flags }}
 
 # Documentation
 

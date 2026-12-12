@@ -100,8 +100,36 @@ pub fn run_with_listener(
     input: &[u8],
     bounds: Bounds,
     cancel: &CancelToken,
-    mut on_stdout: impl FnMut(&[u8]) + Send,
+    on_stdout: impl FnMut(&[u8]) + Send,
 ) -> Result<Output, RunError> {
+    let ended = run_until(command, input, bounds, cancel, || false, on_stdout)?;
+    match ended.outcome {
+        WaitOutcome::Exited(status) => Ok(Output {
+            status,
+            stdout: ended.stdout,
+            stderr: ended.stderr,
+        }),
+        WaitOutcome::TimedOut => Err(RunError::TimedOut(bounds.timeout)),
+        WaitOutcome::Cancelled => Err(RunError::Cancelled),
+    }
+}
+
+#[derive(Debug)]
+pub struct Ended {
+    pub outcome: WaitOutcome,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Cancellation and timeouts preserve captured output.
+pub fn run_until(
+    command: &mut Command,
+    input: &[u8],
+    bounds: Bounds,
+    cancel: &CancelToken,
+    should_stop: impl Fn() -> bool,
+    mut on_stdout: impl FnMut(&[u8]) + Send,
+) -> Result<Ended, RunError> {
     // A child that exits before the first wait check would otherwise
     // report success for a run cancelled before it began.
     if cancel.is_cancelled() {
@@ -140,7 +168,7 @@ pub fn run_with_listener(
         let stderr = scope.spawn(|| drain(stderr, bounds.stderr, &stop, |_| {}));
         let writer = stdin.map(|pipe| scope.spawn(|| write_input(pipe, input, &stop)));
         let waited = child.wait_until(deadline, || {
-            stop.load(Ordering::Relaxed) || cancel.is_cancelled()
+            stop.load(Ordering::Relaxed) || cancel.is_cancelled() || should_stop()
         });
         if !matches!(waited, Ok(WaitOutcome::Exited(_))) {
             stop.store(true, Ordering::Relaxed);
@@ -149,18 +177,18 @@ pub fn run_with_listener(
         let written = writer.map_or(Ok(()), joined);
         (waited, joined(stdout), joined(stderr), written)
     });
-    outcome(&bounds, waited, stdout, stderr, written)
+    ended(&bounds, waited, stdout, stderr, written)
 }
 
 /// A pipe or input failure raises `stop`, so the wait can end as
 /// `Cancelled`. Checking those failures first reports the real cause.
-fn outcome(
+fn ended(
     bounds: &Bounds,
     waited: Result<WaitOutcome, ChildProcessError>,
     stdout: io::Result<Drained>,
     stderr: io::Result<Drained>,
     written: io::Result<()>,
-) -> Result<Output, RunError> {
+) -> Result<Ended, RunError> {
     for (drained, pipe, capture) in [
         (&stdout, Pipe::Stdout, bounds.stdout),
         (&stderr, Pipe::Stderr, bounds.stderr),
@@ -175,15 +203,11 @@ fn outcome(
     let stdout = stdout.map_err(RunError::Read)?.kept;
     let stderr = stderr.map_err(RunError::Read)?.kept;
     written.map_err(RunError::Write)?;
-    match waited.map_err(RunError::Wait)? {
-        WaitOutcome::Exited(status) => Ok(Output {
-            status,
-            stdout,
-            stderr,
-        }),
-        WaitOutcome::TimedOut => Err(RunError::TimedOut(bounds.timeout)),
-        WaitOutcome::Cancelled => Err(RunError::Cancelled),
-    }
+    Ok(Ended {
+        outcome: waited.map_err(RunError::Wait)?,
+        stdout,
+        stderr,
+    })
 }
 
 /// Raises `stop` if the thread unwinds, so a panicking listener ends the
@@ -239,7 +263,12 @@ fn drain(
     let mut chunk = [0; 8 * 1024];
     loop {
         let read = match pipe.read(&mut chunk) {
-            Ok(0) => return Ok(Drained { kept, overflowed }),
+            Ok(0) => {
+                if let Capture::KeepTail(limit) = capture {
+                    kept.drain(..kept.len().saturating_sub(limit));
+                }
+                return Ok(Drained { kept, overflowed });
+            }
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) if overflowed => return Ok(Drained { kept, overflowed }),
@@ -265,7 +294,8 @@ fn drain(
             Capture::KeepTail(limit) => {
                 kept.extend_from_slice(chunk);
                 forward(chunk);
-                if kept.len() > limit {
+                // Trimming only past twice the limit keeps the copying linear.
+                if kept.len() > limit.saturating_mul(2) {
                     kept.drain(..kept.len() - limit);
                 }
             }
@@ -436,6 +466,24 @@ mod tests {
             matches!(error, RunError::TimedOut(t) if t == timeout),
             "{error:?}"
         );
+        assert!(started.elapsed() < PATIENCE);
+    }
+
+    #[test]
+    fn a_child_stopped_by_its_watcher_still_returns_its_output() {
+        let started = Instant::now();
+        let ended = run_until(
+            &mut shell("echo before >&2; sleep 30"),
+            b"",
+            bounds(Capture::KeepTail(LIMIT), Capture::KeepTail(LIMIT)),
+            &CancelToken::never(),
+            || started.elapsed() > Duration::from_millis(200),
+            |_| {},
+        )
+        .expect("a watcher's stop is no error");
+
+        assert!(matches!(ended.outcome, WaitOutcome::Cancelled));
+        assert_eq!(ended.stderr, b"before\n");
         assert!(started.elapsed() < PATIENCE);
     }
 

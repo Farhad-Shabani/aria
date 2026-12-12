@@ -174,7 +174,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2",
  "signal-hook",
  "tempfile",
  "thiserror 2.0.21",
@@ -215,9 +214,10 @@ version = "0.13.0"
 dependencies = [
  "anyhow",
  "aria-assistant",
+ "aria-bench-driver",
  "aria-bench-speaker",
+ "aria-indexer",
  "aria-kit",
- "aria-platform",
  "aria-settings",
  "aria-speaker",
  "aria-stt",
@@ -225,13 +225,16 @@ dependencies = [
  "aria-tts",
  "aria-voice",
  "clap",
+ "claxon",
  "hound",
  "ort",
+ "proc-macro2",
+ "quote",
  "regex",
- "rustix",
  "serde",
  "serde_json",
  "signal-hook",
+ "syn 2.0.119",
  "tempfile",
  "thiserror 2.0.21",
  "toml_edit",
@@ -239,6 +242,24 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "unicode-properties",
+]
+
+[[package]]
+name = "aria-bench-driver"
+version = "0.13.0"
+dependencies = [
+ "anyhow",
+ "aria-indexer",
+ "aria-kit",
+ "aria-platform",
+ "aria-settings",
+ "aria-stt",
+ "aria-voice",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1059,6 +1080,12 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "claxon"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bfbf56724aa9eca8afa4fcfadeb479e722935bb2a0900c2d37e0cc477af0688"
 
 [[package]]
 name = "clipboard-win"

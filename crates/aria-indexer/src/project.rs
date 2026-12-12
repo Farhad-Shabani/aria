@@ -64,9 +64,7 @@ impl From<&fs::Metadata> for Identity {
     }
 }
 
-/// A project's canonical root path. Only [`ProjectResolver::resolve`] builds
-/// one. Two spellings of one folder are equal. Its `Debug` hides the path,
-/// and it has no `Display`, so formatting it never prints the path.
+/// Equality uses folder identity. Debug output hides the path.
 #[derive(Clone)]
 pub struct ProjectRoot {
     path: PathBuf,
@@ -188,12 +186,23 @@ impl ProjectResolver {
         deadline: Deadline,
         cancel: &CancelToken,
     ) -> Result<Option<Project>, Error> {
-        self.resolve_with(found, Mounts::load()?, deadline, cancel)
+        self.resolve_with(found, Search::Upward, Mounts::load()?, deadline, cancel)
+    }
+
+    /// Resolve only this folder, without searching its ancestors.
+    pub(crate) fn resolve_root(
+        &self,
+        folder: &Path,
+        deadline: Deadline,
+        cancel: &CancelToken,
+    ) -> Result<Option<Project>, Error> {
+        self.resolve_with(folder, Search::Here, Mounts::load()?, deadline, cancel)
     }
 
     fn resolve_with(
         &self,
         found: &Path,
+        search: Search,
         mounts: Mounts,
         deadline: Deadline,
         cancel: &CancelToken,
@@ -218,8 +227,12 @@ impl ProjectResolver {
         if forbidden.holds(&found, identity) {
             return Ok(None);
         }
+        let reach = match search {
+            Search::Upward => usize::MAX,
+            Search::Here => 1,
+        };
         // As git does, the search stops where ownership changes.
-        for folder in found.ancestors() {
+        for folder in found.ancestors().take(reach) {
             check()?;
             let metadata = fs::metadata(folder).map_err(Error::Unreadable)?;
             if metadata.uid() != self.uid {
@@ -267,6 +280,12 @@ impl ProjectResolver {
             members,
         }))
     }
+}
+
+#[derive(Clone, Copy)]
+enum Search {
+    Upward,
+    Here,
 }
 
 /// `found`'s child folders in name order, without hidden, forbidden or
@@ -582,11 +601,84 @@ mod tests {
 
         let resolved = resolver.resolve_with(
             &share.join("repo"),
+            Search::Upward,
             Mounts::from_network([share.clone()]),
             Deadline::never(),
             &CancelToken::never(),
         );
 
+        assert!(matches!(resolved, Err(Error::Network)), "{resolved:?}");
+    }
+
+    fn resolve_root(home: &Path, folder: &Path) -> Option<Project> {
+        ProjectResolver::new(home.to_path_buf())
+            .resolve_root(folder, Deadline::never(), &CancelToken::never())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_root_inside_a_repo_is_a_group_of_its_own() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join("outer");
+        repo(&outer);
+        let folder = outer.join("corpus");
+        repo(&folder.join("member"));
+        fs::create_dir_all(folder.join("src")).unwrap();
+        let home = home_folder(temp.path());
+
+        let project = resolve_root(&home, &folder).unwrap();
+
+        assert_eq!(project.root().as_path(), canonical(&folder));
+        assert_eq!(
+            paths(project.members()),
+            [canonical(&folder).join("member")]
+        );
+        assert_eq!(
+            resolve(&home, &folder).unwrap().root().as_path(),
+            canonical(&outer)
+        );
+    }
+
+    #[test]
+    fn a_root_holding_a_repo_is_that_repo() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        repo(&root);
+        repo(&root.join("vendored"));
+
+        let project = resolve_root(&home_folder(temp.path()), &root).unwrap();
+
+        assert_eq!(project.root().as_path(), canonical(&root));
+        assert!(project.members().is_empty());
+    }
+
+    #[test]
+    fn a_root_keeps_the_rules_for_home_ownership_and_network_volumes() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = home_folder(temp.path());
+        let folder = temp.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let foreign = ProjectResolver {
+            home: home.clone(),
+            uid: rustix::process::getuid().as_raw().wrapping_add(1),
+        };
+        let share = canonical(temp.path()).join("share");
+        fs::create_dir(&share).unwrap();
+
+        assert_eq!(resolve_root(&home, &home), None);
+        assert_eq!(
+            foreign
+                .resolve_root(&folder, Deadline::never(), &CancelToken::never())
+                .unwrap(),
+            None
+        );
+        let resolved = ProjectResolver::new(home).resolve_with(
+            &share,
+            Search::Here,
+            Mounts::from_network([share.clone()]),
+            Deadline::never(),
+            &CancelToken::never(),
+        );
         assert!(matches!(resolved, Err(Error::Network)), "{resolved:?}");
     }
 

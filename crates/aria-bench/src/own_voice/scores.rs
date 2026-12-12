@@ -16,14 +16,15 @@ use aria_bench_speaker::{
     threshold_for_false_reject,
 };
 use aria_kit::audio::canonical_samples;
+use aria_kit::primitives::cancel::CancelToken;
 use aria_kit::speaker::{Embedder, EnrollmentError};
 use aria_kit::voice_activity::SileroVad;
 use aria_testkit::artifact::{Provenance, fingerprint, write_json};
 use serde::Serialize;
 
-use super::{Archive, OwnVoiceError, enroll, length};
+use super::{Archive, OwnVoiceError, check_cancel, enroll, length};
 use crate::diarize::{BenchError, embedder};
-use crate::stt::librispeech::{self, Gender, LibrispeechError, Speaker, Subset};
+use crate::librispeech::{self, Gender, Speaker, Subset};
 
 /// The speech a check scores: the tracker checks a growing turn every 0.5 s
 /// and judges it on at most 3 s.
@@ -79,23 +80,25 @@ struct WindowScores {
 
 /// Scores every enrolled speaker against every same-gender window, prints a
 /// table and writes the bars per window to `request.out`.
-pub fn measure(request: &Request) -> Result<(), OwnVoiceError> {
+pub fn measure(request: &Request, cancel: &CancelToken) -> Result<(), OwnVoiceError> {
     let mut scorer = embedder(super::speaker_config(&request.speaker_model))?;
     let mut vad = SileroVad::load().map_err(BenchError::SpeechGate)?;
     let mut voices = Vec::new();
     let mut unenrolled = Vec::new();
     let cache = &request.librispeech;
     for &subset in &request.subsets {
-        librispeech::download(cache, subset).map_err(LibrispeechError::from)?;
+        librispeech::download(cache, subset, cancel)?;
         let archive = Archive {
             speech: cache.clone(),
             subset,
             decoded: tempfile::tempdir().map_err(BenchError::Workspace)?,
+            cancel: cancel.clone(),
         };
         for speaker in librispeech::speakers(cache, subset)?
             .iter()
             .filter(|speaker| speaker.chapters.len() >= 2)
         {
+            check_cancel(cancel)?;
             let profile = match enroll(&request.speaker_model, &archive, &speaker.chapters[0]) {
                 Ok(enrolled) => enrolled.profile.vector,
                 Err(OwnVoiceError::Enrollment(EnrollmentError::Inconsistent { .. })) => {

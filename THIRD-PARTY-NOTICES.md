@@ -24,7 +24,7 @@ keeps its copyright notice.
 
 ## OpenAI Whisper
 
-- `crates/aria-bench/src/stt/normalize/` ports Whisper's English text
+- `crates/aria-bench/src/word_errors/normalize/` ports Whisper's English text
   normalizer. `british-american-spelling.json` there is a verbatim copy of
   `whisper/normalizers/english.json`.
 - `crates/aria-stt/src/whisper_candle/melfilters.bytes` is Whisper's 80-band

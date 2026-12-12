@@ -5,7 +5,6 @@ use aria_indexer::collection::Collector;
 use aria_indexer::dictionary::Dictionary;
 use aria_indexer::{PersonalSources, Runtime};
 use aria_kit::cancel::CancelToken;
-use aria_platform::sqlite::{AtRest, AtRestError};
 use aria_primitives::error_chain;
 use aria_settings::Directory;
 #[cfg(test)]
@@ -15,16 +14,15 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-pub(super) fn storage_key(
+pub(super) fn personal_sources(
     key: &Arc<StorageKey>,
-) -> impl Fn() -> Result<Arc<AtRest>, AtRestError> + Send + 'static {
+    dictionary: Arc<Dictionary>,
+    memory: PathBuf,
+) -> PersonalSources {
     let key = Arc::clone(key);
-    move || key.load()
-}
-
-pub(super) fn personal_sources(dictionary: Arc<Dictionary>, memory: PathBuf) -> PersonalSources {
     PersonalSources::new(
         dictionary,
+        move || key.load(),
         memory::stored_files(&memory).into(),
         move |at_rest, cancel| Ok(learned_pairs(&memory, at_rest, cancel)?),
     )
@@ -33,6 +31,7 @@ pub(super) fn personal_sources(dictionary: Arc<Dictionary>, memory: PathBuf) -> 
 #[cfg(test)]
 pub(super) fn personal_sources_in(directory: &Path) -> PersonalSources {
     personal_sources(
+        &Arc::new(StorageKey::for_tests()),
         Arc::new(Dictionary::new(directory.join("dictionary.txt"))),
         directory.to_owned(),
     )
@@ -147,10 +146,6 @@ mod tests {
         Worker::new(Arc::clone(runtime), worker, watch::channel(None).1)
     }
 
-    fn test_key() -> Arc<StorageKey> {
-        Arc::new(StorageKey::for_tests())
-    }
-
     struct Running {
         shutdown: CancellationToken,
         task: tokio::task::JoinHandle<()>,
@@ -170,13 +165,8 @@ mod tests {
     }
 
     fn local_runtime(root: &Path) -> (Arc<Runtime>, Worker<LocalCollector<LocalExtractor>>) {
-        let (runtime, inner) = Runtime::new(
-            true,
-            storage_key(&test_key()),
-            personal_sources_in(root),
-            settings(root),
-            home(root),
-        );
+        let (runtime, inner) =
+            Runtime::new(true, personal_sources_in(root), settings(root), home(root));
         let worker = worker(&runtime, inner);
         (runtime, worker)
     }
@@ -225,7 +215,6 @@ mod tests {
         let folder = project(root.path(), "aria-stt");
         let (runtime, inner) = Runtime::new(
             true,
-            storage_key(&test_key()),
             personal_sources_in(root.path()),
             settings(root.path()),
             home(root.path()),
@@ -273,8 +262,11 @@ mod tests {
         dictionary.add("Adzviser").unwrap();
         let (runtime, inner) = Runtime::new_with(
             true,
-            storage_key(&test_key()),
-            personal_sources(dictionary, root.path().join("memory")),
+            personal_sources(
+                &Arc::new(StorageKey::for_tests()),
+                dictionary,
+                root.path().join("memory"),
+            ),
             settings(root.path()),
             ProjectResolver::new(home(root.path())),
             LocalCollector::new(LocalExtractor, home(root.path())),
@@ -321,7 +313,6 @@ mod tests {
         let (exited_tx, exited_rx) = mpsc::channel();
         let (runtime, inner) = Runtime::new_with(
             true,
-            storage_key(&test_key()),
             personal_sources_in(root.path()),
             settings(root.path()),
             ProjectResolver::new(home(root.path())),

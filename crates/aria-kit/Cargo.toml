@@ -30,13 +30,12 @@ thiserror       = { workspace = true }
 tracing         = { workspace = true }
 unicode-ident   = "1"
 
-# Audio capture, the on-disk recording, and the voice activity detector reach a
-# microphone, a filesystem, and ONNX Runtime, none of which a browser offers.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 cpal   = { version = "0.18", optional = true }
 hound  = { workspace = true }
 rtrb   = { version = "0.4", optional = true }
 rubato = { workspace = true }
+sha2   = { workspace = true }
 
 ort = { workspace = true, optional = true }
 
@@ -47,7 +46,6 @@ cidre = { workspace = true, features = [ "core_audio", "dispatch", "macos_14_2" 
 [dev-dependencies]
 rstest     = { version = "0.29", default-features = false }
 serde_json = { workspace = true }
-sha2       = { workspace = true }
 tempfile   = { workspace = true }
 
 # Lets a test register CoreML on a host's environment. macOS builds of ONNX

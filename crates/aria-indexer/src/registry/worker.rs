@@ -15,7 +15,7 @@ use aria_primitives::thread::lower_scheduling_class;
 use super::memory::Memory;
 use super::personal::{Pairs, PersonalSources, SourcesStamp};
 use super::{
-    Command, Entry, Error, Key, LIVE_BYTES, MAX_PERSONAL_RETRY, MAX_PROJECTS, PERSONAL_RETRY,
+    Command, Entry, Error, LIVE_BYTES, MAX_PERSONAL_RETRY, MAX_PROJECTS, PERSONAL_RETRY,
     REFRESH_BUDGET, REFRESH_INTERVAL, Removed, Requester, Runtime, SCAN_BUDGET, SOURCES_POLL,
     SlotUse, fits,
 };
@@ -37,7 +37,6 @@ pub struct Worker<C: Collector> {
     pub(super) runtime: Arc<Runtime>,
     pub(super) requests: mpsc::Receiver<Command>,
     pub(super) wake: mpsc::Receiver<()>,
-    pub(super) key: Key,
     pub(super) sources: PersonalSources,
     pub(super) personal: PersonalRules,
     /// The sources `personal` was read from.
@@ -237,10 +236,7 @@ impl<C: Collector> Worker<C> {
     /// turn, and presses use personal words until it is rebuilt.
     fn compile_personal(&mut self) -> Result<Pairs, Error> {
         let cancel = self.control(Arc::new(AtomicBool::new(false)), Deadline::never());
-        let (rules, pairs) = self
-            .sources
-            .rules(&self.key, &cancel)
-            .map_err(Error::unavailable)?;
+        let (rules, pairs) = self.sources.rules(&cancel).map_err(Error::unavailable)?;
         if rules == self.personal {
             return Ok(pairs);
         }

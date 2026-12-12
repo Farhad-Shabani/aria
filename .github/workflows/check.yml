@@ -134,5 +134,18 @@ jobs:
           path: clients/build/SourcePackages
           key: swift-packages-${{ hashFiles('clients/Aria.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
           restore-keys: swift-packages-
+      - name: Identify Swift toolchain
+        id: swift
+        shell: bash
+        run: swift --version | shasum -a 256 | awk '{print "toolchain=" $1}' >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: plugins
+        with:
+          path: |
+            clients/build/protoc-plugins/build/release/protoc-gen-swift
+            clients/build/protoc-plugins/build/release/protoc-gen-grpc-swift-2
+          key: swift-plugins-${{ runner.arch }}-${{ steps.swift.outputs.toolchain }}-${{ hashFiles('clients/Aria.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
       - name: just swift-check
+        env:
+          SWIFT_PLUGINS_CACHE_HIT: ${{ steps.plugins.outputs.cache-hit }}
         run: just swift_settings=ARIA_WARNINGS_AS_ERRORS=YES swift-check

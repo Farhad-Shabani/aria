@@ -1,6 +1,9 @@
 pub mod diarize;
-pub mod dictate;
+mod fetch;
+pub mod interrupt;
+pub mod librispeech;
 pub mod own_voice;
-mod replay;
-pub mod stt;
+pub mod speech;
 pub mod tts;
+pub mod vocabulary_eval;
+pub(crate) mod word_errors;

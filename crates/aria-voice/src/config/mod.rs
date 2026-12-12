@@ -183,7 +183,7 @@ pub enum SttConfig {
 
 impl SttConfig {
     /// `None` for parakeet-mlx, which fetches its model by name.
-    pub(crate) fn model_path(self) -> Option<PathBuf> {
+    pub fn model_path(self) -> Option<PathBuf> {
         match self {
             Self::Whisper { model, .. } => Some(model),
             Self::WhisperCandle {

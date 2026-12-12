@@ -9,6 +9,7 @@ members = [
   "crates/aria",
   "crates/aria-assistant",
   "crates/aria-bench",
+  "crates/aria-bench-driver",
   "crates/aria-bench-speaker",
   "crates/aria-daemon",
   "crates/aria-testkit",

@@ -23,8 +23,7 @@ use super::{AudioCapture, CaptureError, Source};
 
 type Result<T> = std::result::Result<T, WavReplayError>;
 
-/// Short enough that a reader is never far behind the fixture's clock.
-const PACED_CHUNK: Duration = Duration::from_millis(100);
+pub const PACED_CHUNK: Duration = Duration::from_millis(100);
 const CHUNK_SAMPLES: usize = canonical_samples(PACED_CHUNK) as usize;
 /// Longer than any reader spends on one chunk, a slow decode included. When
 /// no reader of a lockstep replay moves for this long, one of them is stuck.
