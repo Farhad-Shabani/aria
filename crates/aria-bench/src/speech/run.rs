@@ -11,7 +11,7 @@ use aria_kit::primitives::private_fs;
 use aria_kit::primitives::private_fs::{PrivateDirectoryError, prepare_directory};
 use aria_testkit::artifact::{ArtifactError, Provenance, fingerprint};
 
-use super::cache::{Cache, CacheError, CachePolicy, Made};
+use super::cache::{Cache, CacheError, CachePolicy, Lookup};
 use super::corpus::{Corpus, CorpusError};
 use super::driver::DriverError;
 use super::matrix::{Cell, Matrix, Selection};
@@ -258,17 +258,6 @@ pub fn results_files(folder: &Path) -> Result<Vec<PathBuf>, RunError> {
     Ok(paths)
 }
 
-enum Missed {
-    Driver(DriverError),
-    Cache(CacheError),
-}
-
-impl From<CacheError> for Missed {
-    fn from(error: CacheError) -> Self {
-        Self::Cache(error)
-    }
-}
-
 struct Runner<'r> {
     cache: &'r Cache,
     policy: CachePolicy,
@@ -292,34 +281,31 @@ impl Runner<'_> {
             scorer_sha256,
         } = self;
         let name = cell.name();
-        let log = dir.log(&name);
-        let mut stderr_tails = None;
-        let cached = cache.readout(cell, *policy, |job| {
-            let transcribed = cell
-                .driver()
-                .transcribe(job, |id| progress(&Event::Entry { cell, id }), cancel)
-                .map_err(Missed::Driver)?;
-            stderr_tails = Some(transcribed.stderr_tails);
-            Ok::<_, Missed>(Made {
-                wall: transcribed.wall,
-                keep: transcribed.stalls == 0,
-            })
-        });
-        if let Some(stderr_tails) = &stderr_tails {
-            write_log(&log, stderr_tails)?;
-        }
-        let cached = match cached {
-            Ok(cached) => cached,
-            Err(Missed::Cache(error)) => return Err(RunError::Cache(error)),
-            Err(Missed::Driver(DriverError::Cancelled)) => return Err(RunError::Cancelled),
-            Err(Missed::Driver(DriverError::Unsupported { stderr_tail })) => {
-                return Ok(JobOutcome::Unsupported(stderr_tail.trim().to_owned()));
-            }
-            Err(Missed::Driver(error)) => {
-                if let DriverError::Failed { stderr_tails, .. } = &error {
-                    write_log(&log, stderr_tails)?;
+        let cached = match cache.lookup(cell, *policy)? {
+            Lookup::Hit(cached) => cached,
+            Lookup::Miss(pending) => {
+                let log = dir.log(&name);
+                let execution = cell.driver().transcribe(
+                    pending.job(),
+                    |id| progress(&Event::Entry { cell, id }),
+                    cancel,
+                );
+                match execution {
+                    Ok(transcribed) => {
+                        write_log(&log, &transcribed.stderr_tails)?;
+                        pending.finish(transcribed)?
+                    }
+                    Err(DriverError::Cancelled) => return Err(RunError::Cancelled),
+                    Err(DriverError::Unsupported { stderr_tail }) => {
+                        return Ok(JobOutcome::Unsupported(stderr_tail.trim().to_owned()));
+                    }
+                    Err(error) => {
+                        if let DriverError::Failed { stderr_tails, .. } = &error {
+                            write_log(&log, stderr_tails)?;
+                        }
+                        return Ok(JobOutcome::Failed(error_chain(&error)));
+                    }
                 }
-                return Ok(JobOutcome::Failed(error_chain(&error)));
             }
         };
         let header = Header::new(
@@ -882,7 +868,7 @@ mod tests {
             "{cancelled:?}"
         );
         let cell = matrix.cells().next().unwrap();
-        assert!(!harness.cache.contains(&cell).unwrap());
+        assert!(!harness.cache.will_reuse(&cell, CachePolicy::Use).unwrap());
     }
 
     #[test]

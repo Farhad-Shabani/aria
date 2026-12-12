@@ -158,8 +158,7 @@ pub(crate) struct RunCli {
     #[arg(long)]
     no_cache: bool,
 
-    /// Check the corpora, print each job and whether the cache holds it,
-    /// then exit.
+    /// Check the corpora and show which jobs would reuse cached readouts.
     #[arg(short = 'n', long)]
     dry_run: bool,
 }
@@ -455,17 +454,17 @@ fn prepare_run(cli: &RunCli) -> Result<Ended, Failure> {
         shared,
     )
     .map_err(usage)?;
-    let cache_dir = root.join(CACHE);
-    if cli.dry_run {
-        let preview = CachePreview::open(&cache_dir).map_err(failed)?;
-        return Ok(dry_run(&matrix, &preview).into());
-    }
-    let cache = Cache::open(&cache_dir).map_err(failed)?;
     let policy = if cli.no_cache {
         CachePolicy::Refresh
     } else {
         CachePolicy::Use
     };
+    let cache_dir = root.join(CACHE);
+    if cli.dry_run {
+        let preview = CachePreview::open(&cache_dir).map_err(failed)?;
+        return Ok(dry_run(&matrix, &preview, policy).into());
+    }
+    let cache = Cache::open(&cache_dir).map_err(failed)?;
     let provenance = capture_provenance()?;
     let folder = run_folder(cli.out.as_deref(), &root, &provenance.run_id);
     let dir = RunDir::create(&folder).map_err(run_failure)?;
@@ -546,10 +545,10 @@ fn run_failure(error: RunError) -> Failure {
     }
 }
 
-fn dry_run(matrix: &Matrix, cache: &CachePreview) -> Result<Exit, Failure> {
+fn dry_run(matrix: &Matrix, cache: &CachePreview, policy: CachePolicy) -> Result<Exit, Failure> {
     for cell in matrix.cells() {
-        let held = cache.contains(&cell).map_err(failed)?;
-        println!("{} {}", cell.name(), if held { "cached" } else { "runs" });
+        let reuse = cache.will_reuse(&cell, policy).map_err(failed)?;
+        println!("{} {}", cell.name(), if reuse { "cached" } else { "runs" });
     }
     Ok(Exit::Clean)
 }

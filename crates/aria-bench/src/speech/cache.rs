@@ -13,7 +13,7 @@ use aria_kit::primitives::private_fs::{PrivateDirectoryError, prepare_directory}
 use aria_testkit::artifact::{ArtifactError, fingerprint, fingerprint_value};
 use serde::{Deserialize, Serialize};
 
-use super::driver::TimedJob;
+use super::driver::{TimedJob, Transcribed};
 use super::matrix::Cell;
 use super::results::millis;
 
@@ -31,10 +31,10 @@ pub enum CachePolicy {
 /// Interpreter paths identify Python environments. The driver's home locates its
 /// default model.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CacheKey(String);
+struct CacheKey(String);
 
 impl CacheKey {
-    pub fn hash(cell: &Cell<'_>) -> Result<Self, CacheError> {
+    fn hash(cell: &Cell<'_>) -> Result<Self, CacheError> {
         // Exhaustive matching forces a cache key decision for each new field.
         let Engine {
             backend,
@@ -174,7 +174,7 @@ struct Python<'a> {
 }
 
 #[derive(Debug)]
-pub struct Cached {
+pub(super) struct Cached {
     pub readout: Readout,
     pub path: PathBuf,
     pub sha256: String,
@@ -183,11 +183,50 @@ pub struct Cached {
     _unkept: Option<tempfile::TempDir>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Made {
-    pub wall: Duration,
-    /// Stalls can reflect machine load, which the cache key omits.
-    pub keep: bool,
+pub(super) enum Lookup<'a> {
+    Hit(Cached),
+    Miss(Pending<'a>),
+}
+
+pub(super) struct Pending<'a> {
+    cache: &'a Cache,
+    entry: PathBuf,
+    dir: tempfile::TempDir,
+    job: TimedJob,
+}
+
+impl Pending<'_> {
+    pub(super) fn job(&self) -> &TimedJob {
+        &self.job
+    }
+
+    pub(super) fn finish(self, execution: Transcribed) -> Result<Cached, CacheError> {
+        let job = self.job.request();
+        let readout = read_readout_for(job.readout(), job.ids()).map_err(CacheError::Fresh)?;
+        let sha256 = fingerprint_file(job.readout())?;
+        // Stalls can reflect machine load, which the cache key omits.
+        let keep =
+            execution.stalls == 0 && job.entries().iter().all(|path| check_entry(path).is_ok());
+        let (path, unkept) = if keep {
+            let run = Run {
+                wall_ms: millis(execution.wall),
+                readout_sha256: sha256.clone(),
+            };
+            write_run(&self.dir.path().join(RUN), &run)?;
+            self.cache.replace(self.dir, &self.entry)?;
+            (self.entry.join(READOUT), None)
+        } else {
+            (job.readout().to_owned(), Some(self.dir))
+        };
+        Ok(Cached {
+            readout,
+            path,
+            sha256,
+            wall: execution.wall,
+            hit: false,
+            _unkept: unkept,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -223,9 +262,9 @@ impl CachePreview {
         Ok(Self(Some(Cache::lock(&path)?)))
     }
 
-    pub fn contains(&self, cell: &Cell<'_>) -> Result<bool, CacheError> {
+    pub fn will_reuse(&self, cell: &Cell<'_>, policy: CachePolicy) -> Result<bool, CacheError> {
         if let Some(cache) = &self.0 {
-            return cache.contains(cell);
+            return cache.will_reuse(cell, policy);
         }
         // A missing cache still needs to surface unreadable models and interpreters.
         CacheKey::hash(cell)?;
@@ -285,23 +324,24 @@ impl Cache {
         })
     }
 
-    pub fn contains(&self, cell: &Cell<'_>) -> Result<bool, CacheError> {
-        let key = CacheKey::hash(cell)?;
-        Ok(self.hit(&self.dir.join(&key.0), cell)?.is_some())
-    }
-
-    pub(super) fn readout<E: From<CacheError>>(
+    pub(super) fn will_reuse(
         &self,
         cell: &Cell<'_>,
         policy: CachePolicy,
-        make: impl FnOnce(&TimedJob) -> Result<Made, E>,
-    ) -> Result<Cached, E> {
+    ) -> Result<bool, CacheError> {
+        let key = CacheKey::hash(cell)?;
+        Ok(self.hit(&self.dir.join(&key.0), cell, policy)?.is_some())
+    }
+
+    pub(super) fn lookup(
+        &self,
+        cell: &Cell<'_>,
+        policy: CachePolicy,
+    ) -> Result<Lookup<'_>, CacheError> {
         let key = CacheKey::hash(cell)?;
         let entry = self.dir.join(&key.0);
-        if policy == CachePolicy::Use
-            && let Some(cached) = self.hit(&entry, cell)?
-        {
-            return Ok(cached);
+        if let Some(cached) = self.hit(&entry, cell, policy)? {
+            return Ok(Lookup::Hit(cached));
         }
         let pending = tempfile::Builder::new()
             .prefix(PENDING)
@@ -310,42 +350,24 @@ impl Cache {
                 path: self.dir.clone(),
                 source,
             })?;
-        let timed = cell
+        let job = cell
             .job(pending.path().join(READOUT))
             .map_err(CacheError::Job)?;
-        let Made { wall, keep } = make(&timed)?;
-        let job = timed.request();
-        let keep = keep && !holds_refused_entry(cell);
-        let readout = read_readout_for(job.readout(), job.ids()).map_err(CacheError::Fresh)?;
-        let sha256 = fingerprint_file(job.readout())?;
-        if !keep {
-            return Ok(Cached {
-                readout,
-                path: job.readout().to_owned(),
-                sha256,
-                wall,
-                hit: false,
-                _unkept: Some(pending),
-            });
-        }
-        let run = Run {
-            wall_ms: millis(wall),
-            readout_sha256: sha256.clone(),
-        };
-        write_run(&pending.path().join(RUN), &run)?;
-        self.replace(pending, &entry)?;
-        Ok(Cached {
-            readout,
-            path: entry.join(READOUT),
-            sha256,
-            wall,
-            hit: false,
-            _unkept: None,
-        })
+        Ok(Lookup::Miss(Pending {
+            cache: self,
+            entry,
+            dir: pending,
+            job,
+        }))
     }
 
-    fn hit(&self, entry: &Path, cell: &Cell<'_>) -> Result<Option<Cached>, CacheError> {
-        if holds_refused_entry(cell) {
+    fn hit(
+        &self,
+        entry: &Path,
+        cell: &Cell<'_>,
+        policy: CachePolicy,
+    ) -> Result<Option<Cached>, CacheError> {
+        if policy == CachePolicy::Refresh || holds_refused_entry(cell) {
             return Ok(None);
         }
         let path = entry.join(READOUT);
@@ -507,10 +529,11 @@ mod tests {
         matrix: Matrix,
     }
 
-    fn kept(wall_ms: u64) -> Made {
-        Made {
+    fn completed(wall_ms: u64) -> Transcribed {
+        Transcribed {
             wall: Duration::from_millis(wall_ms),
-            keep: true,
+            stalls: 0,
+            stderr_tails: Vec::new(),
         }
     }
 
@@ -538,43 +561,42 @@ mod tests {
             self.directory.path().join("model")
         }
 
-        fn read(&self, policy: CachePolicy, made: Made, makes: &mut usize) -> Cached {
+        fn read(&self, policy: CachePolicy, execution: Transcribed) -> Cached {
             let cell = self.matrix.cells().next().unwrap();
-            self.cache
-                .readout(&cell, policy, |timed| {
-                    let job = timed.request();
-                    *makes += 1;
-                    let header = ReadoutHeader {
-                        build: Build {
-                            label: Some("HEAD".to_owned()),
-                            commit: None,
-                            dirty: None,
-                            version: "0.13.0".to_owned(),
-                        },
-                        model: ModelIdentity::inspect(&self.model()).unwrap(),
-                        device: Device::Cpu,
-                        language: "en".to_owned(),
-                        writing: None,
-                        stride_ms: None,
-                        load_ms: 10,
-                    };
-                    let mut writer = ReadoutFile::create(job.readout())
-                        .unwrap()
-                        .start(&header)
-                        .unwrap();
-                    for id in job.ids() {
-                        writer
-                            .push(&ReadoutLine {
-                                id: id.to_owned(),
-                                text: String::new(),
-                                outcome: Outcome::NoSpeech,
-                            })
-                            .unwrap();
-                    }
-                    writer.finish().unwrap();
-                    Ok::<_, CacheError>(made)
-                })
+            let pending = match self.cache.lookup(&cell, policy).unwrap() {
+                Lookup::Hit(cached) => return cached,
+                Lookup::Miss(pending) => pending,
+            };
+            let job = pending.job().request();
+            let header = ReadoutHeader {
+                build: Build {
+                    label: Some("HEAD".to_owned()),
+                    commit: None,
+                    dirty: None,
+                    version: "0.13.0".to_owned(),
+                },
+                model: ModelIdentity::inspect(&self.model()).unwrap(),
+                device: Device::Cpu,
+                language: "en".to_owned(),
+                writing: None,
+                stride_ms: None,
+                load_ms: 10,
+            };
+            let mut writer = ReadoutFile::create(job.readout())
                 .unwrap()
+                .start(&header)
+                .unwrap();
+            for id in job.ids() {
+                writer
+                    .push(&ReadoutLine {
+                        id: id.to_owned(),
+                        text: String::new(),
+                        outcome: Outcome::NoSpeech,
+                    })
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+            pending.finish(execution).unwrap()
         }
     }
 
@@ -582,29 +604,25 @@ mod tests {
     fn a_second_read_hits_and_keeps_the_first_wall_time() {
         let harness = Harness::new();
         let cell = harness.matrix.cells().next().unwrap();
-        let mut makes = 0;
 
-        let first = harness.read(CachePolicy::Use, kept(1500), &mut makes);
-        let second = harness.read(CachePolicy::Use, kept(900), &mut makes);
+        let first = harness.read(CachePolicy::Use, completed(1500));
+        let second = harness.read(CachePolicy::Use, completed(900));
 
-        assert_eq!(makes, 1);
         assert!(!first.hit);
         assert!(second.hit);
         assert_eq!(second.wall, Duration::from_millis(1500));
         assert_eq!(second.readout, first.readout);
-        assert!(harness.cache.contains(&cell).unwrap());
+        assert!(harness.cache.will_reuse(&cell, CachePolicy::Use).unwrap());
     }
 
     #[test]
     fn refresh_runs_the_driver_and_replaces_the_entry() {
         let harness = Harness::new();
-        let mut makes = 0;
-        harness.read(CachePolicy::Use, kept(1500), &mut makes);
+        harness.read(CachePolicy::Use, completed(1500));
 
-        let refreshed = harness.read(CachePolicy::Refresh, kept(2500), &mut makes);
-        let reread = harness.read(CachePolicy::Use, kept(900), &mut makes);
+        let refreshed = harness.read(CachePolicy::Refresh, completed(2500));
+        let reread = harness.read(CachePolicy::Use, completed(900));
 
-        assert_eq!(makes, 2);
         assert!(!refreshed.hit);
         assert!(refreshed.path.exists());
         assert_eq!(refreshed.wall, Duration::from_millis(2500));
@@ -622,50 +640,45 @@ mod tests {
             &["a"],
             None,
         );
-        let mut makes = 0;
-        harness.read(CachePolicy::Use, kept(1500), &mut makes);
+        harness.read(CachePolicy::Use, completed(1500));
         fs::write(harness.model().join("weights.bin"), "retrained weights").unwrap();
 
-        let reread = harness.read(CachePolicy::Use, kept(1500), &mut makes);
+        let reread = harness.read(CachePolicy::Use, completed(1500));
 
-        assert_eq!(makes, 2);
         assert!(!reread.hit);
     }
 
     #[test]
-    fn a_readout_make_says_not_to_keep_is_used_once_then_remade() {
+    fn a_stalled_readout_is_used_once_then_remade() {
         let harness = Harness::new();
-        let mut makes = 0;
-        let unkept = Made {
-            wall: Duration::from_millis(1500),
-            keep: false,
+        let unkept = Transcribed {
+            stalls: 1,
+            ..completed(1500)
         };
 
-        let first = harness.read(CachePolicy::Use, unkept, &mut makes);
+        let first = harness.read(CachePolicy::Use, unkept);
         assert!(first.path.exists());
-        let second = harness.read(CachePolicy::Use, kept(900), &mut makes);
+        let second = harness.read(CachePolicy::Use, completed(900));
 
-        assert_eq!(makes, 2);
         assert!(!second.hit);
     }
 
     #[test]
-    fn contains_reports_only_what_a_read_would_hit() {
+    fn reuse_requires_eligible_audio_and_an_intact_readout() {
         let harness = Harness::new();
         let cell = harness.matrix.cells().next().unwrap();
-        let mut makes = 0;
-        let stored = harness.read(CachePolicy::Use, kept(1500), &mut makes);
+        let stored = harness.read(CachePolicy::Use, completed(1500));
         let audio = &cell.corpus().entries()[0].path;
         let mode = |mode| {
             fs::set_permissions(audio, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
         };
 
-        let held = harness.cache.contains(&cell).unwrap();
+        let held = harness.cache.will_reuse(&cell, CachePolicy::Use).unwrap();
         mode(0o666);
-        let refused = harness.cache.contains(&cell).unwrap();
+        let refused = harness.cache.will_reuse(&cell, CachePolicy::Use).unwrap();
         mode(0o644);
         fs::write(&stored.path, "{}").unwrap();
-        let edited = harness.cache.contains(&cell).unwrap();
+        let edited = harness.cache.will_reuse(&cell, CachePolicy::Use).unwrap();
 
         assert_eq!((held, refused, edited), (true, false, false));
     }
@@ -673,34 +686,36 @@ mod tests {
     #[test]
     fn a_stored_readout_edited_since_is_remade() {
         let harness = Harness::new();
-        let mut makes = 0;
-        let first = harness.read(CachePolicy::Use, kept(1500), &mut makes);
+        let first = harness.read(CachePolicy::Use, completed(1500));
         let stored = fs::read_to_string(&first.path).unwrap();
         let edited = stored.replace("\"text\":\"\"", "\"text\":\"forged\"");
         assert_ne!(edited, stored);
         fs::write(&first.path, edited).unwrap();
 
-        let reread = harness.read(CachePolicy::Use, kept(900), &mut makes);
+        let reread = harness.read(CachePolicy::Use, completed(900));
 
-        assert_eq!(makes, 2);
         assert!(!reread.hit);
         assert_eq!(fs::read_to_string(&reread.path).unwrap(), stored);
     }
 
     #[test]
-    fn a_failed_make_stores_nothing() {
+    fn abandoning_a_refresh_preserves_the_previous_readout() {
         let harness = Harness::new();
         let cell = harness.matrix.cells().next().unwrap();
+        harness.read(CachePolicy::Use, completed(1500));
+        let Lookup::Miss(pending) = harness.cache.lookup(&cell, CachePolicy::Refresh).unwrap()
+        else {
+            panic!("a refresh must run the driver");
+        };
+        let path = pending.job().request().readout().to_owned();
+        fs::write(&path, "unfinished").unwrap();
 
-        let failed = harness.cache.readout(&cell, CachePolicy::Use, |_| {
-            Err::<Made, _>(CacheError::Job(JobError::Invalid(
-                "driver failed".to_owned(),
-            )))
-        });
+        drop(pending);
 
-        assert!(failed.is_err());
-        assert!(!harness.cache.contains(&cell).unwrap());
-        assert_eq!(fs::read_dir(&harness.cache.dir).unwrap().count(), 0);
+        assert!(!path.parent().unwrap().exists());
+        let cached = harness.read(CachePolicy::Use, completed(900));
+        assert!(cached.hit);
+        assert_eq!(cached.wall, Duration::from_millis(1500));
     }
 
     #[test]
@@ -722,16 +737,13 @@ mod tests {
     }
 
     #[test]
-    fn a_readout_the_make_failed_to_write_is_fresh_not_cached() {
+    fn a_missing_driver_readout_fails_before_publication() {
         let harness = Harness::new();
         let cell = harness.matrix.cells().next().unwrap();
-
-        let unread = harness.cache.readout(&cell, CachePolicy::Use, |_| {
-            Ok::<_, CacheError>(Made {
-                wall: Duration::ZERO,
-                keep: true,
-            })
-        });
+        let Lookup::Miss(pending) = harness.cache.lookup(&cell, CachePolicy::Use).unwrap() else {
+            panic!("the cache starts empty");
+        };
+        let unread = pending.finish(completed(0));
 
         assert!(matches!(unread, Err(CacheError::Fresh(_))), "{unread:?}");
     }
@@ -760,7 +772,7 @@ mod tests {
 
         let preview = CachePreview::open(&parent.join("cache")).unwrap();
 
-        assert!(!preview.contains(&cell).unwrap());
+        assert!(!preview.will_reuse(&cell, CachePolicy::Use).unwrap());
         assert!(!parent.exists());
     }
 
@@ -771,7 +783,7 @@ mod tests {
         let harness = Harness::new();
         let cell = harness.matrix.cells().next().unwrap();
         let dir = harness.cache.dir.clone();
-        let stored = harness.read(CachePolicy::Use, kept(1), &mut 0);
+        let stored = harness.read(CachePolicy::Use, completed(1));
         drop(harness.cache);
         let pending = dir.join(".pending-x");
         let stale = dir.join(".stale-x");
@@ -781,9 +793,10 @@ mod tests {
 
         let preview = CachePreview::open(&dir).unwrap();
 
-        assert!(preview.contains(&cell).unwrap());
+        assert!(preview.will_reuse(&cell, CachePolicy::Use).unwrap());
+        assert!(!preview.will_reuse(&cell, CachePolicy::Refresh).unwrap());
         fs::write(stored.path, "{}").unwrap();
-        assert!(!preview.contains(&cell).unwrap());
+        assert!(!preview.will_reuse(&cell, CachePolicy::Use).unwrap());
         assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o750);
         assert!(pending.exists() && stale.exists());
         assert!(matches!(Cache::open(&dir), Err(CacheError::Busy { .. })));
