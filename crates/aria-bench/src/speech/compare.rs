@@ -405,14 +405,16 @@ pub fn render_markdown(results: &[Results]) -> Result<String, CompareError> {
     }
     let mut report = String::new();
     if !spoken.is_empty() {
-        report.push_str("#### Speech recognition\n\n| Corpus | Depth | Clips | Word error rate |\n|---|---|---:|---:|\n");
+        report.push_str(
+            "#### Speech recognition\n\n| Corpus | Depth | Clips | WER |\n|---|---|---:|---:|\n",
+        );
         report.push_str(&spoken.join("\n"));
     }
     if !written.is_empty() {
         report.push_str("\n\n#### Written text\n\nWord and capitalization errors use the written word count. Sentence ending errors use the expected punctuation count.\n\n| Corpus | Depth | Exact transcripts | Word errors | Sentence ending errors | Capitalization errors | Names matched |\n|---|---|---:|---:|---:|---:|---:|\n");
         report.push_str(&written.join("\n"));
     }
-    report.push_str("\n\n<details>\n<summary>Timing and spoken word errors by depth</summary>\n\n| Corpus | Depth | Audio | Startup | Processing | Spoken word error rate | Failed clips |\n|---|---|---:|---:|---:|---:|---:|\n");
+    report.push_str("\n\n<details>\n<summary>Timing and spoken word errors by depth</summary>\n\n| Corpus | Depth | Audio | Startup | Processing | Spoken WER | Failed clips |\n|---|---|---:|---:|---:|---:|---:|\n");
     report.push_str(&timings.join("\n"));
     report.push_str("\n\n</details>\n");
     Ok(report)
@@ -502,7 +504,7 @@ impl Cell {
             }
             text.push_str(" · spoken ");
         }
-        text.push_str(&format!("word error rate {}", percent(self.spoken_wer)));
+        text.push_str(&format!("WER {}", percent(self.spoken_wer)));
         if let Some((lower, upper)) = self.interval {
             text.push_str(&format!(" [{:+.2}, {:+.2}]", lower * 100.0, upper * 100.0));
         }
@@ -510,7 +512,7 @@ impl Cell {
             text.push_str(&format!(" failed {}", self.failures));
         }
         if let Some(rtfx) = self.rtfx {
-            text.push_str(&format!(" · {rtfx:.1}× real time"));
+            text.push_str(&format!(" · RTFx {rtfx:.1}"));
         }
         text
     }
@@ -996,7 +998,7 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].tag.as_deref(), Some("short"));
         assert_eq!(rows[1].cells[0].as_ref().unwrap().rtfx, None);
-        assert!(tables[0].to_string().contains("word error rate 10.00%"));
+        assert!(tables[0].to_string().contains("WER 10.00%"));
     }
 
     #[test]
@@ -1140,7 +1142,7 @@ mod tests {
         let (base, cleaned) = (transcript("Hello hello world."), transcript("Hello world."));
         let summary = cell(&cleaned, None, None).summary();
         assert!(summary.starts_with(
-            "written word errors 0/20 (0.0%) · sentence ending errors 0/10 (0.0%) · capitalization errors 0/20 (0.0%) · spoken word error rate 33.33%"
+            "written word errors 0/20 (0.0%) · sentence ending errors 0/10 (0.0%) · capitalization errors 0/20 (0.0%) · spoken WER 33.33%"
         ));
         assert_eq!(
             check(&base, &cleaned, spoken(0.0)).unwrap().decision,

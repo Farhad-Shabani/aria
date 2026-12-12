@@ -70,7 +70,7 @@ target/release/aria-bench stt run \
 
 The bench prints word error rates and saves results under `build/bench/runs`.
 It reuses valid readouts from `build/bench/cache`.
-Speed excludes startup. At 0.5× real time, processing takes twice the audio duration.
+RTFx measures audio duration divided by processing time, excluding startup. At 0.5 RTFx, processing takes twice the audio duration.
 Pass `--application com.apple.Notes` to select Notes formatting for pipeline depths.
 The driver captures text in memory without opening the app.
 
