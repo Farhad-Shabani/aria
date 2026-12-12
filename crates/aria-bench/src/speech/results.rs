@@ -128,6 +128,10 @@ impl From<&ReadoutHeader> for ScoredReadout {
 }
 
 impl Header {
+    pub(super) fn processing_ms(&self) -> u64 {
+        self.driver_wall_ms.saturating_sub(self.readout.load_ms)
+    }
+
     pub fn records(&self, readout: &ReadoutHeader) -> bool {
         self.readout == ScoredReadout::from(readout)
     }

@@ -199,6 +199,10 @@ pub(crate) struct CompareCli {
     /// Print the tables as JSON.
     #[arg(long)]
     json: bool,
+
+    /// Report one driver's scores and timings in Markdown.
+    #[arg(long, conflicts_with_all = ["json", "by_tag"])]
+    markdown: bool,
 }
 
 #[derive(Args)]
@@ -221,7 +225,7 @@ pub(crate) struct CheckCli {
     #[arg(
         long,
         conflicts_with_all = ["update", "max_wer_increase"],
-        help = "Gate on written word, punctuation and case errors and name hits instead of spoken WER"
+        help = "Check written word errors, sentence endings, capitalization and exact name matches"
     )]
     check_written: bool,
 
@@ -642,23 +646,35 @@ fn compare_results(cli: &CompareCli) -> Result<Exit, Failure> {
             paths.push(path.clone());
         }
     }
-    print_tables(&paths, cli.by_tag, cli.json)?;
+    let results = load_results(&paths)?;
+    if cli.markdown {
+        print!(
+            "{}",
+            compare::render_markdown(&results).map_err(compare_failure)?
+        );
+    } else {
+        print_tables(&results, cli.by_tag, cli.json)?;
+    }
     Ok(Exit::Clean)
 }
 
 fn show_tables(paths: &[PathBuf]) {
-    if let Err(failure) = print_tables(paths, false, false) {
+    if let Err(failure) =
+        load_results(paths).and_then(|results| print_tables(&results, false, false))
+    {
         eprintln!("warning: no table: {:?}", failure.error);
     }
 }
 
-fn print_tables(paths: &[PathBuf], by_tag: bool, json: bool) -> Result<(), Failure> {
-    let results = paths
+fn load_results(paths: &[PathBuf]) -> Result<Vec<Results>, Failure> {
+    paths
         .iter()
-        .map(|path| Results::load(path))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(usage)?;
-    let tables = compare::tables(&results, by_tag).map_err(compare_failure)?;
+        .map(|path| Results::load(path).map_err(usage))
+        .collect()
+}
+
+fn print_tables(results: &[Results], by_tag: bool, json: bool) -> Result<(), Failure> {
+    let tables = compare::tables(results, by_tag).map_err(compare_failure)?;
     if json {
         let text = serde_json::to_string_pretty(&tables)
             .context("failed to print the tables")

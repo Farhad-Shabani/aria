@@ -59,9 +59,37 @@ pub struct Cell {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct WrittenRates {
-    pub words: f64,
-    pub punctuation: f64,
-    pub case: f64,
+    words: Counts,
+    punctuation: Counts,
+    case: Counts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(into = "f64")]
+struct Counts {
+    errors: usize,
+    total: usize,
+}
+
+impl From<Counts> for f64 {
+    fn from(counts: Counts) -> Self {
+        ratio(counts.errors, counts.total)
+    }
+}
+
+impl fmt::Display for Counts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.total == 0 {
+            return write!(f, "{} errors", self.errors);
+        }
+        write!(
+            f,
+            "{}/{} ({:.1}%)",
+            self.errors,
+            self.total,
+            f64::from(*self) * 100.0
+        )
+    }
 }
 
 pub fn tables(results: &[Results], by_tag: bool) -> Result<Vec<Table>, CompareError> {
@@ -203,12 +231,18 @@ fn cell(results: &Results, interval: Option<(f64, f64)>, tag: Option<&str>) -> C
         let words: usize = written.iter().map(|score| score.reference_words).sum();
         let marks: usize = written.iter().map(|score| score.reference_marks).sum();
         WrittenRates {
-            words: ratio(written.iter().map(|score| score.words.total()).sum(), words),
-            punctuation: ratio(
-                written.iter().map(|score| score.punctuation.total()).sum(),
-                marks,
-            ),
-            case: ratio(written.iter().map(|score| score.case).sum(), words),
+            words: Counts {
+                errors: written.iter().map(|score| score.words.total()).sum(),
+                total: words,
+            },
+            punctuation: Counts {
+                errors: written.iter().map(|score| score.punctuation.total()).sum(),
+                total: marks,
+            },
+            case: Counts {
+                errors: written.iter().map(|score| score.case).sum(),
+                total: words,
+            },
         }
     });
     let names: Vec<NameScore> = rows.iter().filter_map(|row| row.names).collect();
@@ -217,7 +251,7 @@ fn cell(results: &Results, interval: Option<(f64, f64)>, tag: Option<&str>) -> C
         found: names.iter().map(|score| score.found).sum(),
     });
     let header = results.header();
-    let decoding_ms = header.driver_wall_ms.saturating_sub(header.readout.load_ms);
+    let processing_ms = header.processing_ms();
     Cell {
         entries: rows.len(),
         spoken_wer: rate(rows.iter().copied().map(Counts::from)),
@@ -225,8 +259,8 @@ fn cell(results: &Results, interval: Option<(f64, f64)>, tag: Option<&str>) -> C
         written,
         names,
         failures: rows.iter().filter(|row| is_failed(row)).count(),
-        rtfx: (tag.is_none() && decoding_ms > 0)
-            .then(|| header.audio_ms as f64 / decoding_ms as f64),
+        rtfx: (tag.is_none() && processing_ms > 0)
+            .then(|| header.audio_ms as f64 / processing_ms as f64),
     }
 }
 
@@ -238,16 +272,10 @@ fn ratio(errors: usize, total: usize) -> f64 {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Counts {
-    reference_words: usize,
-    errors: usize,
-}
-
 impl From<&Row> for Counts {
     fn from(row: &Row) -> Self {
         Self {
-            reference_words: row.spoken_errors.reference_words,
+            total: row.spoken_errors.reference_words,
             errors: row.spoken_errors.words.total(),
         }
     }
@@ -261,7 +289,7 @@ struct Pair {
 
 /// Normalization can remove every word in a reference.
 fn rate(rows: impl Iterator<Item = Counts> + Clone) -> Option<f64> {
-    let words: usize = rows.clone().map(|counts| counts.reference_words).sum();
+    let words: usize = rows.clone().map(|counts| counts.total).sum();
     (words > 0).then(|| ratio(rows.map(|counts| counts.errors).sum(), words))
 }
 
@@ -315,6 +343,79 @@ fn paired_interval<'a>(rows: impl Iterator<Item = (&'a Row, &'a Row)>) -> Option
 
 fn is_failed(row: &Row) -> bool {
     matches!(row.outcome, Outcome::Failed(_))
+}
+
+pub fn render_markdown(results: &[Results]) -> Result<String, CompareError> {
+    let Some(first) = results.first().map(Results::header) else {
+        return Ok(String::new());
+    };
+    let mut jobs = BTreeMap::new();
+    for result in results {
+        let header = result.header();
+        if header.driver_sha256 != first.driver_sha256 || header.job.backend != first.job.backend {
+            return Err(CompareError::Incomparable(vec!["drivers or backends"]));
+        }
+        let key = (&header.corpus, header.job.depth);
+        if jobs.insert(key, result).is_some() {
+            return Err(CompareError::Repeated {
+                column: header.job.backend.clone(),
+                depth: header.job.depth.name(),
+                corpus: header.corpus.clone(),
+            });
+        }
+    }
+    let mut spoken = Vec::new();
+    let mut written = Vec::new();
+    let mut timings = Vec::new();
+    let seconds = |ms: u64| format!("{:.1} s", ms as f64 / 1000.0);
+    for ((corpus, depth), result) in jobs {
+        let header = result.header();
+        let score = cell(result, None, None);
+        let depth = match depth {
+            DepthKind::Model => "Model",
+            DepthKind::Stream => "Streaming",
+            DepthKind::Pipeline => "Pipeline",
+            DepthKind::Vocabulary => "With vocabulary",
+            DepthKind::Cleaned => "After cleanup",
+        };
+        let label = format!("`{corpus}` | {depth}");
+        let wer = percent(score.spoken_wer);
+        if let Some(rates) = score.written {
+            let names = score.names.map_or_else(
+                || "—".to_owned(),
+                |names| format!("{}/{}", names.found, names.expected),
+            );
+            let matches = result.rows().iter().filter_map(matches_written);
+            let references = matches.clone().count();
+            let exact = matches.filter(|&matched| matched).count();
+            written.push(format!(
+                "| {label} | {exact}/{references} | {} | {} | {} | {names} |",
+                rates.words, rates.punctuation, rates.case
+            ));
+        } else {
+            spoken.push(format!("| {label} | {} | {wer} |", score.entries));
+        }
+        timings.push(format!(
+            "| {label} | {} | {} | {} | {wer} | {} |",
+            seconds(header.audio_ms),
+            seconds(header.readout.load_ms),
+            seconds(header.processing_ms()),
+            score.failures
+        ));
+    }
+    let mut report = String::new();
+    if !spoken.is_empty() {
+        report.push_str("#### Speech recognition\n\n| Corpus | Depth | Clips | Word error rate |\n|---|---|---:|---:|\n");
+        report.push_str(&spoken.join("\n"));
+    }
+    if !written.is_empty() {
+        report.push_str("\n\n#### Written text\n\nWord and capitalization errors use the written word count. Sentence ending errors use the expected punctuation count.\n\n| Corpus | Depth | Exact transcripts | Word errors | Sentence ending errors | Capitalization errors | Names matched |\n|---|---|---:|---:|---:|---:|---:|\n");
+        report.push_str(&written.join("\n"));
+    }
+    report.push_str("\n\n<details>\n<summary>Timing and spoken word errors by depth</summary>\n\n| Corpus | Depth | Audio | Startup | Processing | Spoken word error rate | Failed clips |\n|---|---|---:|---:|---:|---:|---:|\n");
+    report.push_str(&timings.join("\n"));
+    report.push_str("\n\n</details>\n");
+    Ok(report)
 }
 
 impl fmt::Display for Table {
@@ -390,17 +491,18 @@ impl Cell {
         let mut text = String::new();
         if let Some(written) = self.written {
             text.push_str(&format!(
-                "written errors (words {:.1}%, sentence endings {:.1}%, case {:.1}%)",
-                written.words * 100.0,
-                written.punctuation * 100.0,
-                written.case * 100.0
+                "written word errors {} · sentence ending errors {} · capitalization errors {}",
+                written.words, written.punctuation, written.case
             ));
             if let Some(names) = self.names {
-                text.push_str(&format!(" · names {}/{}", names.found, names.expected));
+                text.push_str(&format!(
+                    " · names matched {}/{}",
+                    names.found, names.expected
+                ));
             }
             text.push_str(" · spoken ");
         }
-        text.push_str(&format!("WER {}", percent(self.spoken_wer)));
+        text.push_str(&format!("word error rate {}", percent(self.spoken_wer)));
         if let Some((lower, upper)) = self.interval {
             text.push_str(&format!(" [{:+.2}, {:+.2}]", lower * 100.0, upper * 100.0));
         }
@@ -408,7 +510,7 @@ impl Cell {
             text.push_str(&format!(" failed {}", self.failures));
         }
         if let Some(rtfx) = self.rtfx {
-            text.push_str(&format!(" RTFx {rtfx:.1}"));
+            text.push_str(&format!(" · {rtfx:.1}× real time"));
         }
         text
     }
@@ -529,6 +631,11 @@ impl fmt::Display for WrittenDelta {
     }
 }
 
+fn matches_written(row: &Row) -> Option<bool> {
+    let expected = row.written.as_ref()?;
+    Some(row.outcome == Outcome::Heard && &row.text == expected)
+}
+
 pub fn written_mismatches(results: &Results) -> Result<Vec<&str>, CompareError> {
     let mut misses = Vec::new();
     if results.rows().is_empty() {
@@ -537,11 +644,7 @@ pub fn written_mismatches(results: &Results) -> Result<Vec<&str>, CompareError> 
         ));
     }
     for row in results.rows() {
-        let expected = row
-            .written
-            .as_ref()
-            .ok_or_else(|| CompareError::MissingWritten(row.id.clone()))?;
-        if row.outcome != Outcome::Heard || &row.text != expected {
+        if !matches_written(row).ok_or_else(|| CompareError::MissingWritten(row.id.clone()))? {
             misses.push(row.id.as_str());
         }
     }
@@ -729,6 +832,27 @@ mod tests {
     }
 
     #[test]
+    fn markdown_uses_written_denominators_and_separates_startup() {
+        let sample = edited(fixture("HEAD", "parakeet", &[("a", 1)]), |_, rows| {
+            let mut score = WrittenScore {
+                reference_words: 4,
+                reference_marks: 2,
+                case: 1,
+                ..Default::default()
+            };
+            score.words.substitutions = 1;
+            score.punctuation.deletions = 1;
+            rows[0].written = Some("Open the file now.".into());
+            rows[0].written_errors = Some(score);
+        });
+
+        let report = render_markdown(&[sample]).unwrap();
+        assert!(report.contains("0/1 | 1/4 (25.0%) | 1/2 (50.0%) | 1/4 (25.0%)"));
+        assert!(report.contains("20.0 s | 1.0 s | 2.0 s"));
+        assert!(report.contains("10.00%"));
+    }
+
+    #[test]
     fn builds_become_columns_paired_against_the_first() {
         let measured = |results| {
             edited(results, |header, rows| {
@@ -872,7 +996,7 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].tag.as_deref(), Some("short"));
         assert_eq!(rows[1].cells[0].as_ref().unwrap().rtfx, None);
-        assert!(tables[0].to_string().contains("WER 10.00%"));
+        assert!(tables[0].to_string().contains("word error rate 10.00%"));
     }
 
     #[test]
@@ -1016,7 +1140,7 @@ mod tests {
         let (base, cleaned) = (transcript("Hello hello world."), transcript("Hello world."));
         let summary = cell(&cleaned, None, None).summary();
         assert!(summary.starts_with(
-            "written errors (words 0.0%, sentence endings 0.0%, case 0.0%) · spoken WER 33.33%"
+            "written word errors 0/20 (0.0%) · sentence ending errors 0/10 (0.0%) · capitalization errors 0/20 (0.0%) · spoken word error rate 33.33%"
         ));
         assert_eq!(
             check(&base, &cleaned, spoken(0.0)).unwrap().decision,
