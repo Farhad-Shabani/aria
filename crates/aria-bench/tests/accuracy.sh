@@ -3,10 +3,9 @@ set -euo pipefail
 
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
-mkdir -p "$fixture/crates/aria-bench/"{scripts,corpus}
+mkdir -p "$fixture/crates/aria-bench/scripts"
 cp justfile Cargo.toml "$fixture/"
 cp crates/aria-bench/scripts/{accuracy,build-driver}.sh "$fixture/crates/aria-bench/scripts/"
-cp crates/aria-bench/corpus/librispeech-{pr.txt,test-clean.tsv} "$fixture/crates/aria-bench/corpus/"
 cd "$fixture"
 export TMPDIR="$fixture"
 export PATH="$fixture/bin:$PATH"
@@ -44,11 +43,7 @@ cat > target/release/aria-bench <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$2" in
-    corpus)
-        mkdir -p build/corpora/librispeech
-        awk '{print "/audio/" $1 ".wav\twords"}' crates/aria-bench/corpus/librispeech-test-clean.tsv > build/corpora/librispeech/manifest.tsv
-        echo corpus >> preparations
-        ;;
+    corpus) echo corpus >> preparations ;;
     model) echo model >> preparations; echo "$PWD/model" ;;
     run)
         shift 2
@@ -66,11 +61,6 @@ case "$2" in
             both) [[ "$corpora" == */librispeech,*/librispeech-pr ]] || exit 1 ;;
             pr) [[ "$corpora" != *,* && "$corpora" == */librispeech-pr ]] || exit 1 ;;
         esac
-        if [ "$SUITE" != full ]; then
-            sample=${corpora##*,}/manifest.tsv
-            [[ "$(wc -l < "$sample")" -eq 14 ]] || exit 1
-            [[ "$(cut -d- -f1 "$sample" | sort -u | wc -l)" -eq 14 ]] || exit 1
-        fi
         mkdir "$out"
         driver=candidate
         if [ -f base-checkout ]; then driver=measured; fi

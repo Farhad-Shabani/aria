@@ -79,12 +79,18 @@ pub(crate) struct BuildCli {
     /// The folder name under build/corpora, in place of the kind's own.
     #[arg(long, global = true)]
     name: Option<String>,
+
+    /// Write the corpus to this folder instead of build/corpora/NAME.
+    #[arg(long, global = true, conflicts_with = "name")]
+    out: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
 enum KindArg {
     /// The pinned LibriSpeech test-clean utterances the accuracy check runs.
     Librispeech,
+    /// The pull request sample, sharing the full LibriSpeech corpus's WAVs.
+    LibrispeechPr,
     /// Another corpus under DEMAND room noise, named noisy-DBdb.
     Noisy {
         /// The corpus to copy. A name means build/corpora/NAME. A value
@@ -328,6 +334,10 @@ fn build_corpus(cli: &BuildCli) -> Result<Exit, Failure> {
     let archive = root.join(LIBRISPEECH);
     let kind = match &cli.kind {
         KindArg::Librispeech => Kind::Librispeech { archive },
+        KindArg::LibrispeechPr => Kind::LibrispeechPr {
+            archive,
+            full: root.join(CORPORA).join("librispeech"),
+        },
         KindArg::Noisy { from, snr } => {
             if !snr.is_finite() {
                 return Err(usage(anyhow::anyhow!(
@@ -347,7 +357,10 @@ fn build_corpus(cli: &BuildCli) -> Result<Exit, Failure> {
     };
     let name = cli.name.clone().unwrap_or_else(|| kind.name());
     validate_name(&name).map_err(usage)?;
-    let folder = root.join(CORPORA).join(&name);
+    let folder = cli
+        .out
+        .clone()
+        .unwrap_or_else(|| root.join(CORPORA).join(name));
     let interrupt = arm_interrupt()?;
     let corpus = builders::build(&kind, &folder, &interrupt.token()).map_err(build_failure)?;
     let audio: std::time::Duration = corpus.entries().iter().map(|entry| entry.duration).sum();

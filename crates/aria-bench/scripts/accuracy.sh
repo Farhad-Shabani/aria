@@ -31,7 +31,6 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
     echo "directory=$run" >> "$GITHUB_OUTPUT"
 fi
 
-"$bench" stt corpus build librispeech
 full="$root/build/corpora/librispeech"
 sample="$run/librispeech-pr"
 case "$suite" in
@@ -42,20 +41,7 @@ case "$suite" in
 esac
 
 # A stored main run contains both corpora. Rescoring checks every readout.
-mkdir "$sample"
-awk -F '\t' '
-    FILENAME == ARGV[1] { wanted[$1] = 1; count++; next }
-    {
-        id = $1
-        sub(/^.*\//, "", id)
-        sub(/\.wav$/, "", id)
-        if (id in wanted) { print; delete wanted[id]; found++ }
-    }
-    END { if (!count || found != count) exit 1 }
-' crates/aria-bench/corpus/librispeech-pr.txt "$full/manifest.tsv" > "$sample/manifest.tsv" || {
-    echo "error: PR recording IDs must be unique and present in LibriSpeech" >&2
-    exit 1
-}
+"$bench" stt corpus build librispeech-pr --out "$sample"
 model="$("$bench" stt model fetch parakeet)"
 
 run_driver() {

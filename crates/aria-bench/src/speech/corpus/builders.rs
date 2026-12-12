@@ -24,13 +24,20 @@ use super::{Corpus, CorpusError, DICTIONARY, EntryError, Line, MANIFEST, PROJECT
 const AUDIO: &str = "wav";
 const MANIFEST_PART_PREFIX: &str = ".manifest-";
 const SHORT_WORDS: usize = 5;
+const PR: &str = include_str!("../../../corpus/librispeech-pr.txt");
 const SHORT: &str = include_str!("../../../corpus/librispeech-short.tsv");
 const LONG: &str = include_str!("../../../corpus/librispeech-long.tsv");
 const PAUSE: &str = include_str!("../../../corpus/librispeech-pause.tsv");
 
 pub enum Kind {
     /// Reuses pinned test-clean recordings.
-    Librispeech { archive: PathBuf },
+    Librispeech {
+        archive: PathBuf,
+    },
+    LibrispeechPr {
+        archive: PathBuf,
+        full: PathBuf,
+    },
     /// Mixes DEMAND noise into a source corpus.
     Noisy {
         from: Corpus,
@@ -39,17 +46,24 @@ pub enum Kind {
         snr_db: f64,
     },
     /// Limits utterances to five words.
-    Short { archive: PathBuf },
+    Short {
+        archive: PathBuf,
+    },
     /// Joins utterances from one speaker.
-    Long { archive: PathBuf },
+    Long {
+        archive: PathBuf,
+    },
     /// Inserts silence between joined utterances.
-    Pause { archive: PathBuf },
+    Pause {
+        archive: PathBuf,
+    },
 }
 
 impl Kind {
     pub fn name(&self) -> String {
         match self {
             Self::Librispeech { .. } => "librispeech".to_owned(),
+            Self::LibrispeechPr { .. } => "librispeech-pr".to_owned(),
             Self::Noisy { snr_db, .. } => format!("noisy-{snr_db}db"),
             Self::Short { .. } => "short".to_owned(),
             Self::Long { .. } => "long".to_owned(),
@@ -62,14 +76,22 @@ impl Kind {
 /// their pins.
 pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus, BuildError> {
     let folder = &std::path::absolute(folder).map_err(io_error(folder))?;
-    match kind {
-        Kind::Librispeech { archive } => build_listed(
+    let librispeech = |archive: &Path, to: &Path| {
+        build_listed(
             test_clean::LIST,
-            folder,
+            to,
             || Ok(librispeech::download(archive, Subset::TestClean, cancel)?),
             test_clean::decoder(archive, cancel),
             cancel,
-        ),
+        )
+    };
+    match kind {
+        Kind::Librispeech { archive } => librispeech(archive, folder),
+        Kind::LibrispeechPr { archive, full } => {
+            let full = std::path::absolute(full).map_err(io_error(full))?;
+            let corpus = librispeech(archive, &full)?;
+            build_sample(&corpus, PR, folder, cancel)
+        }
         Kind::Noisy {
             from,
             noise,
@@ -115,7 +137,7 @@ fn build_listed(
         .iter()
         .map(|row| Line::new(audio.join(format!("{}.wav", row.id)), row.text))
         .collect();
-    check_in_place(folder, &audio, &lines)?;
+    check_in_place(folder, &lines)?;
     create_dir(&audio)?;
     let mut download = Some(download);
     for (row, line) in rows.iter().zip(&lines) {
@@ -132,18 +154,42 @@ fn build_listed(
     Corpus::load(folder).map_err(BuildError::Load)
 }
 
+fn build_sample(
+    full: &Corpus,
+    ids: &str,
+    folder: &Path,
+    cancel: &CancelToken,
+) -> Result<Corpus, BuildError> {
+    let wanted: HashSet<_> = ids.lines().collect();
+    let lines: Vec<_> = full
+        .entries()
+        .iter()
+        .filter(|entry| wanted.contains(entry.id.as_str()))
+        .map(|entry| Line::new(entry.path.clone(), &entry.spoken))
+        .collect();
+    if lines.is_empty() || lines.len() != ids.lines().count() {
+        return Err(BuildError::InvalidSample);
+    }
+    check_cancel(cancel)?;
+    check_in_place(folder, &lines)?;
+    create_dir(folder)?;
+    write_manifest(folder, &lines)?;
+    Corpus::load(folder).map_err(BuildError::Load)
+}
+
 /// Rebuilding through a link could overwrite unrelated files.
-fn check_in_place(folder: &Path, audio: &Path, built: &[Line]) -> Result<(), BuildError> {
+fn check_in_place(folder: &Path, built: &[Line]) -> Result<(), BuildError> {
     if !folder.try_exists().map_err(io_error(folder))? {
         return Ok(());
     }
+    let audio = folder.join(AUDIO);
     let pinned: HashSet<&Path> = built.iter().map(|line| line.path.as_path()).collect();
     let foreign = || BuildError::Exists {
         path: folder.to_owned(),
     };
     for (path, kind) in folder_entries(folder)? {
         if path == audio && kind.is_dir() {
-            for (wav, kind) in folder_entries(audio)? {
+            for (wav, kind) in folder_entries(&audio)? {
                 if !kind.is_file() || !pinned.contains(wav.as_path()) {
                     return Err(foreign());
                 }
@@ -388,6 +434,9 @@ pub enum BuildError {
     #[error(transparent)]
     Hash(#[from] ArtifactError),
 
+    #[error("the LibriSpeech PR sample needs unique recording IDs from the full corpus")]
+    InvalidSample,
+
     #[error("the build made no entries")]
     Empty,
 
@@ -536,6 +585,44 @@ mod tests {
         assert_eq!(built.entries()[1].spoken, "YOU WILL");
         assert_eq!(downloads.get(), 1, "downloaded once, for the first WAV");
         assert_eq!(again.sha256(), built.sha256());
+    }
+
+    #[test]
+    fn the_pr_sample_reuses_the_full_recordings_in_manifest_order() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("librispeech-pr");
+        let (mut list, bytes) = listed_corpus();
+        list.push_str(&format!("1199-3-0000\t{}\tTHIRD\n", sha256(&bytes)));
+        let full = build_listed(
+            &list,
+            &root.path().join("librispeech"),
+            || Ok(()),
+            writing(&bytes),
+            &never(),
+        )
+        .unwrap();
+        for ids in ["", "missing", "1089-1-0000\n1089-1-0000"] {
+            assert!(matches!(
+                build_sample(&full, ids, &folder, &never()),
+                Err(BuildError::InvalidSample)
+            ));
+            assert!(!folder.exists());
+        }
+        let ids = "1188-2-0000\n1089-1-0000";
+        let sample = build_sample(&full, ids, &folder, &never()).unwrap();
+        assert_eq!(sample.entries(), &full.entries()[..2]);
+        assert!(!folder.join(AUDIO).exists());
+        build_sample(&full, ids, &folder, &never()).unwrap();
+    }
+
+    #[test]
+    fn the_pr_sample_covers_fourteen_different_speakers() {
+        let full = pins::parse(test_clean::LIST).unwrap();
+        let ids: Vec<_> = PR.lines().collect();
+        assert!(ids.iter().all(|id| full.iter().any(|row| row.id == *id)));
+        let speakers: HashSet<_> = ids.iter().map(|id| id.split_once('-').unwrap().0).collect();
+        assert_eq!(ids.len(), 14);
+        assert_eq!(speakers.len(), 14);
     }
 
     #[test]

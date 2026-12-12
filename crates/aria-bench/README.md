@@ -18,19 +18,21 @@ If you supply a baseline, the check writes its scores to `base/`.
 ## The test audio
 
 Run `target/release/aria-bench stt corpus build KIND` to create
-`build/corpora/NAME` with a manifest and WAV files.
+`build/corpora/NAME` with a manifest that points to WAV files.
 
 | Kind | Builds |
 |---|---|
 | `librispeech` | The pinned LibriSpeech test-clean recordings the accuracy check runs |
+| `librispeech-pr` | The [14 pull request recordings](corpus/librispeech-pr.txt) from `librispeech` |
 | `noisy --from NAME --snr DB` | A copy of corpus `NAME` under room noise, as `noisy-DBdb` |
 | `short` | Every test-clean utterance of five words or fewer |
 | `long` | Test-clean utterances joined into 90 to 115 s recordings, at most one per speaker |
 | `pause` | As `long`, with 3 s of silence between utterances |
 
-Use `--name NAME` to choose another folder. Only `librispeech` accepts an
-existing folder. It reuses audio that matches the
-[recording hashes](corpus/librispeech-test-clean.tsv) and rejects unrelated files.
+Use `--name NAME` to choose a name or `--out PATH` to choose a folder.
+Only `librispeech` and `librispeech-pr` accept existing folders.
+They share WAV files that match the [recording hashes](corpus/librispeech-test-clean.tsv)
+and reject unrelated files.
 
 The first build downloads the LibriSpeech archive to `build/corpus/librispeech`.
 For `noisy`, install unzip to extract the
