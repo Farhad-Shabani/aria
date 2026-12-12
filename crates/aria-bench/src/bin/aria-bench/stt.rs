@@ -202,6 +202,13 @@ pub(crate) struct CheckCli {
     #[arg(long, default_value_t = 0.0)]
     max_wer_increase: f64,
 
+    #[arg(
+        long,
+        conflicts_with = "update",
+        help = "Omit individual transcript changes"
+    )]
+    summary: bool,
+
     /// Replace the baseline with the results instead, naming no host.
     #[arg(long)]
     update: bool,
@@ -665,7 +672,7 @@ fn check(cli: &CheckCli) -> Result<Exit, Failure> {
     let (candidate, baseline) = (load(&cli.results)?, load(&cli.baseline)?);
     let comparison =
         compare::check(&baseline, &candidate, cli.max_wer_increase).map_err(compare_failure)?;
-    print_comparison(&comparison, cli.max_wer_increase);
+    print_comparison(&comparison, cli.max_wer_increase, cli.summary);
     Ok(check_exit(comparison.decision))
 }
 
@@ -676,7 +683,7 @@ fn check_exit(decision: Decision) -> Exit {
     }
 }
 
-fn print_comparison(comparison: &Comparison, margin: f64) {
+fn print_comparison(comparison: &Comparison, margin: f64, summary: bool) {
     println!(
         "WER {} -> {}; paired difference 95% CI {}; allowed increase {:.2} points; {}",
         percent(comparison.baseline_wer),
@@ -688,6 +695,9 @@ fn print_comparison(comparison: &Comparison, margin: f64) {
         margin * 100.0,
         comparison.decision.label()
     );
+    if summary {
+        return;
+    }
     for change in &comparison.changes {
         println!("  {} changed", change.id);
         println!("    spoken:    {}", change.spoken);

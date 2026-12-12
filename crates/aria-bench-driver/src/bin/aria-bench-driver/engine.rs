@@ -150,18 +150,21 @@ impl Prepared {
         self.plan
     }
 
-    pub(crate) fn load(
-        self,
-        language: &Language,
-    ) -> Result<Box<dyn Recognizer>, TranscriptionError> {
-        let recognizer = self.config.load(&CancelToken::never())?;
-        recognizer.recognize_with(&warm_up(), language, &CancelToken::never())?;
-        Ok(recognizer)
+    pub(crate) fn load(self) -> Result<Box<dyn Recognizer>, TranscriptionError> {
+        self.config.load(&CancelToken::never())
     }
 }
 
+pub(crate) fn warm_up(
+    recognizer: &dyn Recognizer,
+    language: &Language,
+) -> Result<(), TranscriptionError> {
+    recognizer.recognize_with(&tone(), language, &CancelToken::never())?;
+    Ok(())
+}
+
 /// A silent warm-up can leave the engine cold.
-fn warm_up() -> Vec<f32> {
+fn tone() -> Vec<f32> {
     let rate = CANONICAL_SAMPLE_RATE as f32;
     (0..CANONICAL_SAMPLE_RATE)
         .map(|sample| 0.1 * (std::f32::consts::TAU * 440.0 * sample as f32 / rate).sin())
@@ -216,13 +219,14 @@ while read -r request; do echo '{"ok":true,"text":"hello"}'; done
             crate::write_entry(&path.join("model.safetensors"), "weights");
             let prepared = prepare(&resolved.config).unwrap();
             assert!(prepared.stream_plan().is_none());
-            prepared.load(&resolved.language).unwrap();
+            let recognizer = prepared.load().unwrap();
+            warm_up(recognizer.as_ref(), &resolved.language).unwrap();
         }
     }
 
     #[test]
     fn the_warm_up_is_loud_enough_for_an_engine_that_skips_silence() {
-        let samples = warm_up();
+        let samples = tone();
         let energy =
             samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32;
 

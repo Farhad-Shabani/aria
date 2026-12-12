@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use aria_bench_driver::{
@@ -43,17 +43,32 @@ impl Runner {
     }
 }
 
+struct Startup {
+    load: Duration,
+    warmup: Duration,
+    fingerprint: Duration,
+    other: Duration,
+}
+
 pub(crate) fn run(job: &Path, home: &Path) -> Result<(), Failure> {
-    run_with(job, home, Prepared::load, ModelIdentity::inspect)
+    let startup = run_with(job, home, Prepared::load, ModelIdentity::inspect)?;
+    eprintln!(
+        "startup: load={}ms warmup={}ms fingerprint={}ms other={}ms",
+        startup.load.as_millis(),
+        startup.warmup.as_millis(),
+        startup.fingerprint.as_millis(),
+        startup.other.as_millis(),
+    );
+    Ok(())
 }
 
 /// The first progress deadline includes indexing, model warm-up and hashing.
 fn run_with(
     job: &Path,
     home: &Path,
-    load: impl FnOnce(Prepared, &Language) -> Result<Box<dyn Recognizer>, TranscriptionError>,
+    load: impl FnOnce(Prepared) -> Result<Box<dyn Recognizer>, TranscriptionError>,
     inspect: impl FnOnce(&Path) -> std::io::Result<ModelIdentity>,
-) -> Result<(), Failure> {
+) -> Result<Startup, Failure> {
     let started = Instant::now();
     let job = read_job(job).map_err(|error| match error {
         JobError::Unsupported { .. } | JobError::Unreadable { .. } => {
@@ -107,9 +122,15 @@ fn run_with(
         }
         Plan::Model | Plan::Stream(_) | Plan::Pipeline { names: None, .. } => NameSource::None,
     };
-    let recognizer = load(prepared, &resolved.language)
+    let loading = Instant::now();
+    let recognizer = load(prepared)
         .context("loading the model")
         .map_err(Failure::Failed)?;
+    let loaded = Instant::now();
+    engine::warm_up(recognizer.as_ref(), &resolved.language)
+        .context("warming up the model")
+        .map_err(Failure::Failed)?;
+    let warmed = Instant::now();
     let (mut runner, writing, stride_ms) = match plan {
         Plan::Model => (Runner::Decode(Decoder::model(recognizer)), None, None),
         Plan::Stream(plan) => (
@@ -138,10 +159,18 @@ fn run_with(
             )
         }
     };
+    let hashing = Instant::now();
     let model = inspect(&resolved.model)
         .context("reading the model's files")
         .map_err(Failure::Failed)?;
-    let load_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let ready = Instant::now();
+    let startup = Startup {
+        load: loaded - loading,
+        warmup: warmed - loaded,
+        fingerprint: ready - hashing,
+        other: (loading - started) + (hashing - warmed),
+    };
+    let load_ms = u64::try_from((ready - started).as_millis()).unwrap_or(u64::MAX);
 
     let header = ReadoutHeader {
         build: build::build(),
@@ -167,7 +196,8 @@ fn run_with(
             .context("progress")
             .map_err(Failure::Failed)?;
     }
-    readout.finish().map_err(failed)
+    readout.finish().map_err(failed)?;
+    Ok(startup)
 }
 
 #[cfg(test)]
@@ -269,16 +299,18 @@ mod tests {
             ModelIdentity::inspect(model)
         };
 
-        run_with(
+        let startup = run_with(
             &path,
             directory.path(),
-            |_, _| Ok(Scripted::hearing("hi")),
+            |_| Ok(Scripted::hearing("hi")),
             slow_hashing,
         )
         .unwrap();
 
         let readout = read_readout_for(job.readout(), job.ids()).unwrap();
-        assert!(readout.header.load_ms >= 50, "{}", readout.header.load_ms);
+        assert!(startup.fingerprint >= Duration::from_millis(50));
+        let total = startup.load + startup.warmup + startup.fingerprint + startup.other;
+        assert_eq!(u128::from(readout.header.load_ms), total.as_millis());
     }
 
     #[test]
@@ -294,7 +326,7 @@ mod tests {
         run_with(
             &path,
             directory.path(),
-            |_, _| Ok(Scripted::hearing("hello world")),
+            |_| Ok(Scripted::hearing("hello world")),
             ModelIdentity::inspect,
         )
         .unwrap();

@@ -99,13 +99,31 @@ if [ "${#results[@]}" -ne "$((2 * ${#corpora[@]}))" ]; then
     exit 1
 fi
 if [ -z "$base" ]; then
-    echo "warning: no baseline given, so the accuracy check is skipped" >&2
+    message="Measured only. No baseline was available for the accuracy check."
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        echo "::notice::$message"
+        echo "**$message**" >> "$GITHUB_STEP_SUMMARY"
+    else
+        echo "warning: $message" >&2
+    fi
     exit 0
 fi
 "$bench" stt score "$base" --corpus "$sample" --out "$run/base"
+check() {
+    if [ -z "${GITHUB_STEP_SUMMARY:-}" ]; then
+        "$bench" stt check "$@"
+        return
+    fi
+    local verdict status=0
+    verdict=$("$bench" stt check "$@" --summary) || status=$?
+    echo "${1##*/} ${verdict:-comparison failed}"
+    printf -- '- `%s` %s\n' "${1##*/}" "${verdict:-comparison failed}" >> "$GITHUB_STEP_SUMMARY" || return 1
+    return "$status"
+}
+
 status=0
 for result in "${results[@]}"; do
-    "$bench" stt check "$result" \
+    check "$result" \
         --baseline "$run/base/${result##*/}" \
         --max-wer-increase 0.005 \
         || status=$?

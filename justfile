@@ -257,6 +257,9 @@ _swift-stubs out: _swift-plugins
 _swift-plugins:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [ "${SWIFT_PLUGINS_CACHE_HIT:-}" = true ]; then
+        exit 0
+    fi
     version=$(jq -er '.pins[] | select(.identity == "grpc-swift-protobuf") | .state.version' {{ swift_resolved }})
     source={{ swift_plugins }}/grpc-swift-protobuf-$version
     if [ ! -d "$source" ]; then

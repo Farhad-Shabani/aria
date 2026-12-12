@@ -11,6 +11,7 @@ cd "$fixture"
 export TMPDIR="$fixture"
 export PATH="$fixture/bin:$PATH"
 export GITHUB_OUTPUT="$fixture/output"
+export GITHUB_STEP_SUMMARY="$fixture/summary"
 mkdir -p build/accuracy target/release bin
 for name in librispeech librispeech-pr; do
     for depth in model pipeline; do
@@ -86,7 +87,10 @@ case "$2" in
         [[ "$(cat "$3")" == candidate ]] || exit 1
         [[ "$(cat "$5")" == "$EXPECTED" ]] || exit 1
         [[ "$6 $7" == "--max-wer-increase 0.005" ]] || exit 1
+        [[ "$8" == --summary ]] || exit 1
         echo checked >> checks
+        echo "${DECISION:-accepted}"
+        [[ "${DECISION:-accepted}" == accepted ]]
         ;;
     *) exit 1 ;;
 esac
@@ -111,3 +115,12 @@ for failed in candidate measured; do
     fi
 done
 [[ "$(wc -l < checks)" -eq 8 ]] || exit 1
+
+grep -q 'accepted' summary
+SUITE=pr just accuracy-check "" "" pr
+grep -q 'Measured only' summary
+if SUITE=pr EXPECTED=original DECISION=inconclusive just accuracy-check build/Accuracy revision pr; then
+    echo "accepted an inconclusive comparison" >&2
+    exit 1
+fi
+[[ "$(grep -c inconclusive summary)" -eq 2 ]]

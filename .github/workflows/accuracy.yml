@@ -115,6 +115,10 @@ jobs:
               echo "### Speech accuracy"
               echo '```'
               target/release/aria-bench stt compare "${runs[@]}"
+              for log in "$RUN_DIR"/candidate/logs/*.log; do
+                  [ -f "$log" ] || continue
+                  awk -v name="${log##*/}" '/^startup: load=[0-9]+ms warmup=[0-9]+ms fingerprint=[0-9]+ms other=[0-9]+ms$/ {print name, $0}' "$log"
+              done
               echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
