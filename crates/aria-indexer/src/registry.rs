@@ -14,7 +14,6 @@ use aria_kit::cancel::{CancelToken, Deadline};
 use aria_kit::transcription::layer::vocabulary::{
     Holders, MatchError, NameTable, PersonalRules, SLOTS, Slot, TableWatch, VocabularyMatcher,
 };
-use aria_platform::sqlite::{AtRest, AtRestError};
 use aria_primitives::Cause;
 use aria_primitives::error_chain;
 use aria_settings::rpc::RpcErrorCode;
@@ -61,8 +60,6 @@ struct Requester {
     project: Project,
     reply: Reply,
 }
-type Key = Box<dyn Fn() -> Result<Arc<AtRest>, AtRestError> + Send>;
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("vocabulary worker is busy")]
@@ -754,14 +751,12 @@ struct Command {
 impl Runtime {
     pub fn new(
         persistent: bool,
-        key: impl Fn() -> Result<Arc<AtRest>, AtRestError> + Send + 'static,
         sources: PersonalSources,
         settings: Arc<SettingsStore>,
         home: PathBuf,
     ) -> (Arc<Self>, Worker<LocalCollector<LocalExtractor>>) {
         Self::new_with(
             persistent,
-            key,
             sources,
             settings,
             ProjectResolver::new(home.clone()),
@@ -771,7 +766,6 @@ impl Runtime {
 
     pub fn new_with<C: Collector>(
         persistent: bool,
-        key: impl Fn() -> Result<Arc<AtRest>, AtRestError> + Send + 'static,
         sources: PersonalSources,
         settings: Arc<SettingsStore>,
         resolver: ProjectResolver,
@@ -812,7 +806,6 @@ impl Runtime {
             runtime: Arc::clone(&runtime),
             requests: receiver,
             wake: woken,
-            key: Box::new(key),
             sources,
             personal,
             stamp: None,
@@ -928,6 +921,22 @@ impl Runtime {
         self.resolver
             .resolve(folder.as_path(), deadline, cancel)
             .map_err(Error::Resolve)
+    }
+
+    /// Skip the ancestor search when resolving a project root.
+    pub fn resolve_root(
+        &self,
+        folder: &Directory,
+        deadline: Deadline,
+        cancel: &CancelToken,
+    ) -> Result<Option<Project>, Error> {
+        self.resolver
+            .resolve_root(folder.as_path(), deadline, cancel)
+            .map_err(Error::Resolve)
+    }
+
+    pub fn project_status(&self, project: &Project) -> Status {
+        self.registry().status(project)
     }
 
     /// `folder`'s project, found within `LOOKUP_BUDGET`. A failed lookup
@@ -1428,6 +1437,7 @@ pub(crate) mod tests {
     use crate::project::Identity;
     use crate::{Candidate, Coverage, Discovery, Source, SourceKind, discover::LocalCollector};
     use aria_kit::transcription::Writing;
+    use aria_platform::sqlite::{AtRest, AtRestError};
     use std::path::Path;
     use std::sync::atomic::AtomicUsize;
 
@@ -1438,6 +1448,7 @@ pub(crate) mod tests {
     fn personal(directory: &Path) -> PersonalSources {
         PersonalSources::new(
             Arc::new(Dictionary::new(directory.join("dictionary.txt"))),
+            key(),
             Vec::new(),
             |_, _| Ok(Vec::new()),
         )
@@ -1532,7 +1543,6 @@ pub(crate) mod tests {
     fn runtime_with<C: Collector>(base: &Path, collector: C) -> (Arc<Runtime>, Worker<C>) {
         Runtime::new_with(
             true,
-            key(),
             personal(base),
             settings(base),
             resolver(base),
@@ -1546,7 +1556,6 @@ pub(crate) mod tests {
     ) -> (Arc<Runtime>, Worker<LocalCollector<LocalExtractor>>) {
         Runtime::new_with(
             true,
-            key(),
             sources,
             settings(base),
             resolver(base),
@@ -1861,12 +1870,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_root_resolves_without_the_repo_around_it() {
+        let temporary = tempfile::tempdir().unwrap();
+        let outer = temporary.path().join("outer");
+        std::fs::create_dir_all(outer.join(".git")).unwrap();
+        let corpus = project(&outer, "corpus");
+        let (runtime, _worker) = local_runtime(temporary.path());
+
+        let root = runtime
+            .resolve_root(&corpus, Deadline::never(), &CancelToken::never())
+            .unwrap()
+            .expect("a project");
+
+        assert_eq!(
+            root.root().as_path(),
+            corpus.as_path().canonicalize().unwrap()
+        );
+        assert_eq!(
+            found(&runtime, &corpus).root().as_path(),
+            outer.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
     fn a_one_off_runtime_never_scans() {
         let temporary = tempfile::tempdir().unwrap();
         let selected = project(temporary.path(), "project");
         let (runtime, mut worker) = Runtime::new_with(
             false,
-            key(),
             personal(temporary.path()),
             settings(temporary.path()),
             resolver(temporary.path()),
@@ -1998,7 +2029,6 @@ pub(crate) mod tests {
         let configured = project(root.path(), "configured");
         let (runtime, mut worker) = Runtime::new_with(
             true,
-            key(),
             personal(root.path()),
             settings_with(
                 root.path(),
@@ -2055,7 +2085,6 @@ pub(crate) mod tests {
         let selected = project(root.path(), "project");
         let (runtime, _worker) = Runtime::new_with(
             true,
-            key(),
             personal(root.path()),
             settings_with(root.path(), "enabled = false"),
             resolver(root.path()),
@@ -2161,6 +2190,7 @@ pub(crate) mod tests {
             let fails = Arc::clone(&fails);
             PersonalSources::new(
                 Arc::new(Dictionary::new(dictionary)),
+                key(),
                 Vec::new(),
                 move |_, _| {
                     if fails.load(Ordering::Acquire) {
@@ -2186,6 +2216,25 @@ pub(crate) mod tests {
 
         assert!(worker.personal != without);
         assert!(worker.retry.is_none());
+    }
+
+    #[test]
+    fn sources_without_memory_count_their_pairs_as_read() {
+        let temporary = tempfile::tempdir().unwrap();
+        let dictionary = temporary.path().join("dictionary.txt");
+        std::fs::write(&dictionary, "db2\n").unwrap();
+        let sources = PersonalSources::without_memory(Arc::new(Dictionary::new(dictionary)));
+        let logs = CapturedLogs::start();
+        let (runtime, mut worker) = runtime_with_personal(temporary.path(), sources);
+
+        worker.initialize_personal().unwrap();
+
+        assert!(worker.retry.is_none());
+        assert!(!logs.text().contains("left out"), "{}", logs.text());
+        assert_eq!(
+            press(&runtime, None).correct("d b two").as_deref(),
+            Some("db2")
+        );
     }
 
     #[test]
@@ -2233,6 +2282,7 @@ pub(crate) mod tests {
         let failing = Arc::new(AtomicBool::new(false));
         let sources = PersonalSources::new(
             Arc::new(Dictionary::new(root.path().join("dictionary.txt"))),
+            key(),
             Vec::new(),
             {
                 let failing = Arc::clone(&failing);
@@ -2283,6 +2333,7 @@ pub(crate) mod tests {
         let pairs = database.to_owned();
         PersonalSources::new(
             Arc::new(Dictionary::new(directory.join("dictionary.txt"))),
+            key(),
             aria_platform::sqlite::stored_files(database).into(),
             move |_, _| {
                 reads.fetch_add(1, Ordering::AcqRel);
@@ -3790,6 +3841,7 @@ pub(crate) mod tests {
         let reads = AtomicUsize::new(0);
         let sources = PersonalSources::new(
             Arc::new(Dictionary::new(temporary.path().join("dictionary.txt"))),
+            key(),
             Vec::new(),
             move |_, _| {
                 // The first read is `initialize_personal`'s, which runs before

@@ -3,9 +3,9 @@
 //! Errors here name the fault, not the path. The caller knows which of its
 //! files it was preparing, and says so when it wraps the failure.
 
-use std::fs::{self, DirBuilder, File, Metadata, Permissions};
-use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
@@ -54,6 +54,22 @@ pub enum PrivateDirectoryError {
 
     #[error("failed to secure the directory permissions")]
     SetPermissions(#[source] io::Error),
+}
+
+/// Refuses existing files and restricts access to the owner.
+pub fn create_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(PRIVATE_FILE_MODE)
+        .open(path)
+}
+
+/// Creates an owner-only file and syncs its contents. The path must be unused.
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = create_file(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// For files the daemon writes, and therefore owns: a drifted mode is repaired.
@@ -114,4 +130,36 @@ pub enum PrivateFileError {
 
     #[error("failed to secure the file permissions")]
     SetPermissions(#[source] io::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_created_file_is_private_and_never_replaces_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("readout.jsonl");
+
+        let mode = create_file(&path)
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode();
+        let again = create_file(&path);
+
+        assert_eq!(mode & 0o777, PRIVATE_FILE_MODE);
+        assert_eq!(again.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn a_written_file_holds_its_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("job.json");
+
+        write_new(&path, b"{}").unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+    }
 }

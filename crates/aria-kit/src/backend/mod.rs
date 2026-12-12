@@ -3,6 +3,9 @@
 //! validation of the model files it loads, and the ONNX Runtime environment.
 //! Each capability wraps these in its own error vocabulary.
 
+// curl and tar run as child processes, which iOS forbids.
+#[cfg(not(any(target_os = "ios", target_family = "wasm")))]
+pub mod download;
 #[cfg(not(target_family = "wasm"))]
 mod model_path;
 #[cfg(all(feature = "onnx", not(target_family = "wasm")))]

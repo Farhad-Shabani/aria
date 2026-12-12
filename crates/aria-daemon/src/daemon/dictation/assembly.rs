@@ -1084,9 +1084,6 @@ pub(in crate::daemon::dictation) mod tests {
     ) {
         VocabularyRuntime::new(
             false,
-            crate::daemon::vocabulary::storage_key(&Arc::new(
-                crate::daemon::storage::StorageKey::for_tests(),
-            )),
             crate::daemon::vocabulary::personal_sources_in(&home.join("vocabulary")),
             settings_store(home),
             home.to_path_buf(),

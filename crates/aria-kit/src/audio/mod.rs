@@ -34,9 +34,9 @@ pub use stop::{StopSignal, Stopper};
 
 #[cfg(not(target_family = "wasm"))]
 pub use capture::{
-    AudioCapture, AutoStop, AutoStopError, FeedEnd, Inputs, MicrophoneError, PushedFeed,
-    RecordingMode, ReplayPace, SilenceDuration, SilenceDurationError, Source, WavReplayCapture,
-    WavReplayError,
+    AudioCapture, AutoStop, AutoStopError, FeedEnd, Inputs, MicrophoneError, PACED_CHUNK,
+    PushedFeed, RecordingMode, ReplayPace, SilenceDuration, SilenceDurationError, Source,
+    WavReplayCapture, WavReplayError,
 };
 #[cfg(all(feature = "microphone", not(target_family = "wasm")))]
 pub use capture::{
@@ -49,7 +49,7 @@ pub use limit::LengthError;
 #[cfg(all(not(target_family = "wasm"), any(test, feature = "test-util")))]
 pub use testing::{canonical_fixture, fixture_of};
 #[cfg(not(target_family = "wasm"))]
-pub use wav::{WavError, encode_wav, read_wav, write_wav};
+pub use wav::{WavError, canonical_wav_duration, encode_wav, read_wav, write_wav};
 
 pub const CANONICAL_SAMPLE_RATE: u32 = 16_000;
 

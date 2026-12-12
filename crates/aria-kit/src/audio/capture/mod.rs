@@ -24,7 +24,7 @@ pub use microphone::{
 };
 #[cfg(feature = "microphone")]
 pub use pushed::PushedCapture;
-pub use wav_replay::{ReplayPace, WavReplayCapture, WavReplayError};
+pub use wav_replay::{PACED_CHUNK, ReplayPace, WavReplayCapture, WavReplayError};
 
 const MIN_SILENCE_DURATION: Duration = Duration::from_millis(100);
 const MAX_SILENCE_DURATION: Duration = Duration::from_secs(10);
