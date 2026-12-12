@@ -673,6 +673,7 @@ mod tests {
             vec!["parakeet-mlx".to_owned()],
             vec![Delivery::Streaming],
             Shared {
+                application: None,
                 model: Some(directory.path().join("parakeet")),
                 device: None,
                 python: Some(python),

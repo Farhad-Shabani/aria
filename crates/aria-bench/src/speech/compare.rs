@@ -387,20 +387,22 @@ impl fmt::Display for Table {
 
 impl Cell {
     fn summary(&self) -> String {
-        let mut text = format!("WER {}", percent(self.spoken_wer));
-        if let Some((lower, upper)) = self.interval {
-            text.push_str(&format!(" [{:+.2}, {:+.2}]", lower * 100.0, upper * 100.0));
-        }
+        let mut text = String::new();
         if let Some(written) = self.written {
             text.push_str(&format!(
-                " written {:.1}/{:.1}/{:.1}%",
+                "written errors (words {:.1}%, sentence endings {:.1}%, case {:.1}%)",
                 written.words * 100.0,
                 written.punctuation * 100.0,
                 written.case * 100.0
             ));
+            if let Some(names) = self.names {
+                text.push_str(&format!(" · names {}/{}", names.found, names.expected));
+            }
+            text.push_str(" · spoken ");
         }
-        if let Some(names) = self.names {
-            text.push_str(&format!(" names {}/{}", names.found, names.expected));
+        text.push_str(&format!("WER {}", percent(self.spoken_wer)));
+        if let Some((lower, upper)) = self.interval {
+            text.push_str(&format!(" [{:+.2}, {:+.2}]", lower * 100.0, upper * 100.0));
         }
         if self.failures > 0 {
             text.push_str(&format!(" failed {}", self.failures));
@@ -517,7 +519,7 @@ impl fmt::Display for WrittenDelta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "written errors (words {:+}, punctuation {:+}, case {:+})",
+            "written errors (words {:+}, sentence endings {:+}, case {:+})",
             self.words, self.punctuation, self.case
         )?;
         if let Some(hits) = self.name_hits {
@@ -525,6 +527,25 @@ impl fmt::Display for WrittenDelta {
         }
         Ok(())
     }
+}
+
+pub fn written_mismatches(results: &Results) -> Result<Vec<&str>, CompareError> {
+    let mut misses = Vec::new();
+    if results.rows().is_empty() {
+        return Err(CompareError::MissingWritten(
+            results.header().corpus.clone(),
+        ));
+    }
+    for row in results.rows() {
+        let expected = row
+            .written
+            .as_ref()
+            .ok_or_else(|| CompareError::MissingWritten(row.id.clone()))?;
+        if row.outcome != Outcome::Heard || &row.text != expected {
+            misses.push(row.id.as_str());
+        }
+    }
+    Ok(misses)
 }
 
 pub fn check(
@@ -651,7 +672,7 @@ pub fn save_baseline(results: &Path, baseline: &Path) -> Result<(), CompareError
 pub enum CompareError {
     #[error("the WER margin {0} must be a fraction from 0 to below 1: 0.005 is half a point")]
     Margin(f64),
-    #[error("recording {0} needs a written reference and score for --check-written")]
+    #[error("recording {0} needs a written reference for written scoring")]
     MissingWritten(String),
     #[error("incomparable results: the {} differ", .0.join(", "))]
     Incomparable(Vec<&'static str>),
@@ -960,6 +981,19 @@ mod tests {
     }
 
     #[test]
+    fn exact_writing_requires_a_reference_and_preserves_spacing() {
+        let result = fixture("HEAD", "parakeet", &[("pair", 0)]);
+        assert!(written_mismatches(&result).is_err());
+        let exact = edited(result, |_, rows| {
+            rows[0].written = Some("Read and/or write.".into());
+            rows[0].text = "Read and/or write.".into();
+        });
+        assert!(written_mismatches(&exact).unwrap().is_empty());
+        let changed = edited(exact, |_, rows| rows[0].text = "Read and /or write.".into());
+        assert_eq!(written_mismatches(&changed).unwrap(), ["pair"]);
+    }
+
+    #[test]
     fn removing_a_repeat_improves_writing_despite_higher_spoken_wer() {
         let transcript = |text: &str| {
             edited(results("HEAD", "whisper", [0; 10]), |_, rows| {
@@ -980,6 +1014,10 @@ mod tests {
             })
         };
         let (base, cleaned) = (transcript("Hello hello world."), transcript("Hello world."));
+        let summary = cell(&cleaned, None, None).summary();
+        assert!(summary.starts_with(
+            "written errors (words 0.0%, sentence endings 0.0%, case 0.0%) · spoken WER 33.33%"
+        ));
         assert_eq!(
             check(&base, &cleaned, spoken(0.0)).unwrap().decision,
             Decision::Regressed

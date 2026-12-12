@@ -206,6 +206,23 @@ impl Line {
     }
 
     fn decode(text: &str) -> Result<Self, EntryError> {
+        let line = Self::parse(text)?;
+        if !line.path.is_absolute() {
+            return Err(EntryError::RelativeAudio);
+        }
+        Ok(line)
+    }
+
+    fn from_fixture(text: &str, fixtures: &Path) -> Result<Self, EntryError> {
+        let mut line = Self::parse(text)?;
+        if line.path.file_name() != Some(line.path.as_os_str()) {
+            return Err(EntryError::FixtureName);
+        }
+        line.path = fixtures.join(line.path);
+        Ok(line)
+    }
+
+    fn parse(text: &str) -> Result<Self, EntryError> {
         let mut columns = text.split('\t');
         let path = columns.next().ok_or(EntryError::Columns)?;
         let spoken = columns.next().ok_or(EntryError::Columns)?;
@@ -215,9 +232,6 @@ impl Line {
             _ => return Err(EntryError::Columns),
         };
         let path = PathBuf::from(path);
-        if !path.is_absolute() {
-            return Err(EntryError::RelativeAudio);
-        }
         if spoken.trim().is_empty() {
             return Err(EntryError::NoSpoken);
         }
@@ -409,6 +423,8 @@ pub enum EntryError {
     Columns,
     #[error("the audio path is not absolute")]
     RelativeAudio,
+    #[error("expected a fixture filename without a directory")]
+    FixtureName,
     #[error("the audio file has no usable stem to name the entry")]
     Unnamed,
     #[error("entry ID {0} repeats an earlier line")]

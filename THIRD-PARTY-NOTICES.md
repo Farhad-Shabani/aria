@@ -91,3 +91,21 @@ Source: <https://github.com/indestructible-type/Jost>
 [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/).
 
 Source: <https://github.com/googlefonts/dm-mono>
+
+## Streaming Dictation ASR
+
+Six clips in `crates/aria-bench/corpus/dictation/` come from
+[Streaming Dictation ASR](https://huggingface.co/datasets/hey-lemon/streaming-dictation-asr/tree/1aa347ee84acd5f8c83e8d0e23532c2e170062b6/data)
+by Harras Mansoor, Muhammad Wisal, Hassan Bhatti and Masood Shakir (2026),
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Aria uses trimmed audio and adapts the transcripts for spoken and written scoring.
+Frame ranges start at zero and exclude the end frame.
+
+| Clip | Source under `data/` | Frames | Source SHA-256 |
+| --- | --- | --- | --- |
+| `codes.wav` | `en-dictation/090-claude-chat.wav` | 8800–101760 | `544d7ffa85e7ca504ded18fcf7dffd33c836ed3c42b4bccc9250b8704f44cb54` |
+| `deploy.wav` | `en-dictation/026-slack.wav` | 8000–74400 | `225255b91010c6a1c4938b3e9d751a54d5df69d6fcd1095c0dad639d9056afc6` |
+| `filler.wav` | `en-dictation/152-mail.wav` | 600000–685600 | `f998018cf8ba0a4c7cbe8b79c2c3501ea865c0f15c4b2a68115260312b9ad2aa` |
+| `number.wav` | `en-dictation/068-notion.wav` | 7200–75200 | `644f1209df1e7fc023a426c0e78872f6cf1a2bb45bd5a7c7e231e5362e7d12df` |
+| `question.wav` | `en-dictation/084-whatsapp.wav` | 5600–49280 | `868dfd23be2478799b1a49c6ef5ab2c5d8009f743df926a2a08ee931f0ee1d08` |
+| `server.wav` | `en-dictation-noise/100-claude-code-noise.wav` | 320–119200 | `2c331349b792996965937936bd3e326dbd9d92bc95959c178a64bb324084ee6c` |

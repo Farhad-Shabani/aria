@@ -7,18 +7,27 @@ use aria_settings::config::backend::PARAKEET_MLX;
 use super::corpus::Corpus;
 use super::driver::{Driver, TimedJob};
 
-fn depths(kind: DepthKind, deliveries: &[Delivery], corpus: &Corpus) -> Vec<Depth> {
+fn depths(
+    kind: DepthKind,
+    deliveries: &[Delivery],
+    corpus: &Corpus,
+    application: Option<&str>,
+) -> Vec<Depth> {
     match kind {
         DepthKind::Model => vec![Depth::Model],
         DepthKind::Stream => vec![Depth::Stream],
         DepthKind::Pipeline => deliveries
             .iter()
-            .map(|&delivery| Depth::Pipeline { delivery })
+            .map(|&delivery| Depth::Pipeline {
+                delivery,
+                application: application.map(str::to_owned),
+            })
             .collect(),
         DepthKind::Vocabulary => deliveries
             .iter()
             .map(|&delivery| Depth::Vocabulary {
                 delivery,
+                application: application.map(str::to_owned),
                 names: corpus.vocabulary().into(),
             })
             .collect(),
@@ -26,6 +35,7 @@ fn depths(kind: DepthKind, deliveries: &[Delivery], corpus: &Corpus) -> Vec<Dept
             .iter()
             .map(|&delivery| Depth::Cleaned {
                 delivery,
+                application: application.map(str::to_owned),
                 names: corpus.vocabulary().into(),
             })
             .collect(),
@@ -48,12 +58,14 @@ pub enum Selection {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Shared {
+    pub application: Option<String>,
     pub model: Option<PathBuf>,
     pub device: Option<Device>,
     pub python: Option<PathBuf>,
 }
 
 pub struct Matrix {
+    application: Option<String>,
     drivers: Vec<Driver>,
     depths: Vec<DepthKind>,
     selection: Selection,
@@ -128,6 +140,7 @@ impl Matrix {
             })
             .collect();
         let matrix = Self {
+            application: shared.application,
             drivers,
             depths,
             selection,
@@ -147,7 +160,7 @@ impl Matrix {
             self.depths.iter().flat_map(move |&kind| {
                 self.corpora.iter().flat_map(move |corpus| {
                     self.engines.iter().flat_map(move |engine| {
-                        depths(kind, &self.deliveries, corpus)
+                        depths(kind, &self.deliveries, corpus, self.application.as_deref())
                             .into_iter()
                             .map(move |depth| Cell {
                                 driver,
@@ -527,7 +540,7 @@ mod tests {
             job.request().depth(),
             Depth::Vocabulary {
                 delivery: Delivery::Streaming,
-                names
+                names, ..
             } if names.project.as_deref() == Some(corpus_dir.join("project").as_path())
                 && names.dictionary.as_deref()
                     == Some(corpus_dir.join("dictionary.txt").as_path())

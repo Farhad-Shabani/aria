@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -38,7 +37,7 @@ pub(crate) enum Command {
     Score(ScoreCli),
     /// Print tables from runs or results files.
     Compare(CompareCli),
-    /// Gate one results file against a baseline.
+    /// Check a results file against a baseline or its written references.
     Check(CheckCli),
     /// Build the corpora that runs read.
     #[command(subcommand)]
@@ -89,8 +88,12 @@ pub(crate) struct BuildCli {
 enum KindArg {
     /// The pinned LibriSpeech test-clean utterances the accuracy check runs.
     Librispeech,
-    /// The pull request sample, sharing the full LibriSpeech corpus's WAVs.
+    /// The pull request sample from the full and short LibriSpeech lists.
     LibrispeechPr,
+    /// A slash phrase for prose applications.
+    Prose,
+    /// Dictation clips with written references and vocabulary.
+    Dictation,
     /// Another corpus under DEMAND room noise, named noisy-DBdb.
     Noisy {
         /// The corpus to copy. A name means build/corpora/NAME. A value
@@ -139,6 +142,10 @@ pub(crate) struct RunCli {
     #[arg(long, value_enum, default_value_t = DeviceArg::Auto)]
     device: DeviceArg,
 
+    /// Target application bundle ID for pipeline formatting, e.g. com.apple.Notes.
+    #[arg(long)]
+    application: Option<String>,
+
     /// How the pipeline depths deliver text.
     #[arg(long, value_delimiter = ',', default_value = "streaming")]
     delivery: Vec<DeliveryArg>,
@@ -168,8 +175,8 @@ pub(crate) struct ScoreCli {
     /// The run folder whose readouts to score.
     run: PathBuf,
 
-    /// Corpus folders to score against in place of build/corpora/NAME, each
-    /// standing for the corpus its folder names.
+    /// Score only these corpora, by name or folder. By default, score every
+    /// corpus in the run using build/corpora/NAME.
     #[arg(long, value_delimiter = ',')]
     corpus: Vec<String>,
 
@@ -199,8 +206,12 @@ pub(crate) struct CheckCli {
     /// The results file to gate.
     results: PathBuf,
 
-    #[arg(long)]
-    baseline: PathBuf,
+    #[arg(long, required_unless_present = "exact_written")]
+    baseline: Option<PathBuf>,
+
+    /// Require every transcript to match its written reference exactly.
+    #[arg(long, conflicts_with_all = ["baseline", "check_written", "max_wer_increase", "update"])]
+    exact_written: bool,
 
     /// The spoken WER increase allowed, as a fraction from 0 to below 1:
     /// 0.005 is half a point.
@@ -338,12 +349,15 @@ fn arm_interrupt() -> Result<Interrupt, Failure> {
 fn build_corpus(cli: &BuildCli) -> Result<Exit, Failure> {
     let root = workspace_root().map_err(usage)?;
     let archive = root.join(LIBRISPEECH);
+    let fixtures = root.join("crates/aria-bench/corpus/dictation");
     let kind = match &cli.kind {
         KindArg::Librispeech => Kind::Librispeech { archive },
         KindArg::LibrispeechPr => Kind::LibrispeechPr {
             archive,
             full: root.join(CORPORA).join("librispeech"),
         },
+        KindArg::Prose => Kind::Prose { fixtures },
+        KindArg::Dictation => Kind::Dictation { fixtures },
         KindArg::Noisy { from, snr } => {
             if !snr.is_finite() {
                 return Err(usage(anyhow::anyhow!(
@@ -420,6 +434,7 @@ fn prepare_run(cli: &RunCli) -> Result<Ended, Failure> {
         .map_err(usage)?;
     let corpora = load_corpora(&cli.corpus, &root).map_err(usage)?;
     let shared = Shared {
+        application: cli.application.clone(),
         model: cli
             .model
             .as_deref()
@@ -534,6 +549,8 @@ fn run_failure(error: RunError) -> Failure {
         RunError::Scan { .. }
         | RunError::NoResults { .. }
         | RunError::Corpus { .. }
+        | RunError::DuplicateCorpus(_)
+        | RunError::MissingCorpus(_)
         | RunError::CorpusChanged { .. }
         | RunError::ReadoutChanged { .. } => usage(error),
         RunError::Io { .. }
@@ -597,42 +614,15 @@ fn scored_status(total: usize, failures: usize, hit: bool) -> String {
 
 fn score_run(cli: &ScoreCli) -> Result<Ended, Failure> {
     let root = workspace_root().map_err(usage)?;
-    let given = load_overrides(&cli.corpus, &root).map_err(usage)?;
+    let given = load_corpora(&cli.corpus, &root).map_err(usage)?;
     let to = run_folder(cli.out.as_deref(), &root, &capture_provenance()?.run_id);
-    let rescored = run::rescore(
-        &cli.run,
-        |name| corpus_for(name, &given, &root.join(CORPORA)),
-        &to,
-    )
-    .map_err(run_failure)?;
+    let rescored = run::rescore(&cli.run, &root.join(CORPORA), given, &to).map_err(run_failure)?;
     let results: Vec<PathBuf> = rescored.iter().map(|file| file.results.clone()).collect();
     show_tables(&results);
     Ok(Ended {
         folder: Some(to),
         result: Ok(score_exit(&rescored)),
     })
-}
-
-fn load_overrides(values: &[String], root: &Path) -> anyhow::Result<BTreeMap<String, Corpus>> {
-    let mut given = BTreeMap::new();
-    for value in values {
-        let corpus = load_corpus(value, root)?;
-        if let Some(previous) = given.insert(corpus.name().to_owned(), corpus) {
-            anyhow::bail!("corpus {:?} is named twice", previous.name());
-        }
-    }
-    Ok(given)
-}
-
-fn corpus_for(
-    name: &str,
-    given: &BTreeMap<String, Corpus>,
-    corpora: &Path,
-) -> Result<Corpus, CorpusError> {
-    match given.get(name) {
-        Some(corpus) => Ok(corpus.clone()),
-        None => Corpus::load(&corpora.join(name)),
-    }
 }
 
 fn score_exit(rescored: &[Rescored]) -> Exit {
@@ -683,13 +673,32 @@ fn print_tables(paths: &[PathBuf], by_tag: bool, json: bool) -> Result<(), Failu
 }
 
 fn check(cli: &CheckCli) -> Result<Exit, Failure> {
+    let Some(baseline) = &cli.baseline else {
+        let candidate = Results::load(&cli.results).map_err(usage)?;
+        let misses = compare::written_mismatches(&candidate).map_err(compare_failure)?;
+        if !cli.summary {
+            for id in &misses {
+                println!("{id} differs from its written reference");
+            }
+        }
+        println!(
+            "exact written matches {}/{}",
+            candidate.rows().len() - misses.len(),
+            candidate.rows().len()
+        );
+        return Ok(if misses.is_empty() {
+            Exit::Clean
+        } else {
+            Exit::Failed
+        });
+    };
     if cli.update {
-        compare::save_baseline(&cli.results, &cli.baseline).map_err(compare_failure)?;
-        println!("{} -> {}", cli.results.display(), cli.baseline.display());
+        compare::save_baseline(&cli.results, baseline).map_err(compare_failure)?;
+        println!("{} -> {}", cli.results.display(), baseline.display());
         return Ok(Exit::Clean);
     }
     let load = |path: &Path| Results::load(path).map_err(usage);
-    let (candidate, baseline) = (load(&cli.results)?, load(&cli.baseline)?);
+    let (candidate, baseline) = (load(&cli.results)?, load(baseline)?);
     let gate = if cli.check_written {
         Gate::Written
     } else {
@@ -952,7 +961,7 @@ mod tests {
             check.results,
             Path::new("run/HEAD-model-librispeech-whisper.jsonl")
         );
-        assert_eq!(check.baseline, Path::new("baseline.jsonl"));
+        assert_eq!(check.baseline.as_deref(), Some(Path::new("baseline.jsonl")));
         assert!(check.update);
         assert_eq!(check.max_wer_increase, 0.0);
         assert_eq!(
@@ -1091,47 +1100,5 @@ mod tests {
             !pathed.contains("aria-bench-driver/aria-bench-driver"),
             "{pathed}"
         );
-    }
-
-    #[test]
-    fn a_given_corpus_stands_for_its_name_and_any_other_comes_from_build_corpora() {
-        let corpus_at = |folder: &Path, said: &str| {
-            std::fs::create_dir_all(folder).unwrap();
-            let audio = folder.join("a.wav");
-            let spec = hound::WavSpec {
-                channels: 1,
-                sample_rate: 16_000,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            };
-            let mut writer = hound::WavWriter::create(&audio, spec).unwrap();
-            for _ in 0..8_000 {
-                writer.write_sample(0_i16).unwrap();
-            }
-            writer.finalize().unwrap();
-            std::fs::write(
-                folder.join("manifest.tsv"),
-                format!("{}\t{said}\t\t\n", audio.display()),
-            )
-            .unwrap();
-            Corpus::load(folder).unwrap()
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let corpora = directory.path().join("build/corpora");
-        let built = corpus_at(&corpora.join("short"), "as built");
-        let long = corpus_at(&corpora.join("long"), "long");
-        let path = directory.path().join("other corpora/short");
-        let elsewhere = corpus_at(&path, "elsewhere");
-        let value = path.to_str().unwrap().to_owned();
-        let given = load_overrides(std::slice::from_ref(&value), directory.path()).unwrap();
-        assert!(load_overrides(&["short".to_owned(), value], directory.path()).is_err());
-
-        let short = corpus_for("short", &given, &corpora).unwrap();
-        let other = corpus_for("long", &given, &corpora).unwrap();
-
-        assert_eq!(short.sha256(), elsewhere.sha256());
-        assert_ne!(short.sha256(), built.sha256());
-        assert_eq!(other.sha256(), long.sha256());
-        assert!(corpus_for("pause", &given, &corpora).is_err());
     }
 }

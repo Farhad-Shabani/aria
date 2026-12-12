@@ -61,15 +61,23 @@ pub enum Depth {
     /// Streams without speech detection.
     Stream,
     /// Applies built-in corrections without vocabulary.
-    Pipeline { delivery: Delivery },
+    Pipeline {
+        delivery: Delivery,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        application: Option<String>,
+    },
     /// Includes project and dictionary names.
     Vocabulary {
         delivery: Delivery,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        application: Option<String>,
         names: VocabularyFiles,
     },
     /// Also removes fillers and backtracks.
     Cleaned {
         delivery: Delivery,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        application: Option<String>,
         names: VocabularyFiles,
     },
 }
@@ -89,10 +97,19 @@ impl Depth {
         self.kind().name()
     }
 
+    pub fn application(&self) -> Option<&str> {
+        match self {
+            Self::Model | Self::Stream => None,
+            Self::Pipeline { application, .. }
+            | Self::Vocabulary { application, .. }
+            | Self::Cleaned { application, .. } => application.as_deref(),
+        }
+    }
+
     pub const fn delivery(&self) -> Option<Delivery> {
         match self {
             Self::Model | Self::Stream => None,
-            Self::Pipeline { delivery }
+            Self::Pipeline { delivery, .. }
             | Self::Vocabulary { delivery, .. }
             | Self::Cleaned { delivery, .. } => Some(*delivery),
         }
@@ -326,6 +343,7 @@ mod tests {
     fn job(directory: &Path) -> Job {
         Job::new(
             Depth::Vocabulary {
+                application: Some("com.apple.Notes".into()),
                 delivery: Delivery::Streaming,
                 names: VocabularyFiles {
                     project: Some(directory.join("project")),

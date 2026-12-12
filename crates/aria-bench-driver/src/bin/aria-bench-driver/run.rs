@@ -87,17 +87,21 @@ fn run_with(
         Depth::Stream => Plan::Stream(
             stream.ok_or_else(|| Unsupported("this backend does not stream".to_owned()))?,
         ),
-        Depth::Pipeline { delivery } => Plan::Pipeline {
+        Depth::Pipeline { delivery, .. } => Plan::Pipeline {
             delivery: *delivery,
             names: None,
             cleanup: Cleanup::default(),
         },
-        Depth::Vocabulary { delivery, names } => Plan::Pipeline {
+        Depth::Vocabulary {
+            delivery, names, ..
+        } => Plan::Pipeline {
             delivery: *delivery,
             names: Some(names),
             cleanup: Cleanup::default(),
         },
-        Depth::Cleaned { delivery, names } => Plan::Pipeline {
+        Depth::Cleaned {
+            delivery, names, ..
+        } => Plan::Pipeline {
             delivery: *delivery,
             names: Some(names),
             cleanup: CLEANED,
@@ -148,6 +152,7 @@ fn run_with(
                 delivery,
                 cleanup,
                 names,
+                job.depth().application(),
             )
             .context("loading the speech detector")
             .map_err(Failure::Failed)?;
@@ -233,6 +238,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let job = Job::new(
             Depth::Vocabulary {
+                application: None,
                 delivery: Delivery::Streaming,
                 names: VocabularyFiles {
                     project: Some(directory.path().join("project")),
@@ -319,6 +325,7 @@ mod tests {
         let (job, path) = speech_job(
             directory.path(),
             Depth::Pipeline {
+                application: Some("com.apple.Notes".into()),
                 delivery: Delivery::Streaming,
             },
         );
@@ -326,16 +333,16 @@ mod tests {
         run_with(
             &path,
             directory.path(),
-            |_| Ok(Scripted::hearing("hello world")),
+            |_| Ok(Scripted::hearing("read and forward slash or write")),
             ModelIdentity::inspect,
         )
         .unwrap();
 
         let readout = read_readout_for(job.readout(), job.ids()).unwrap();
-        assert_eq!(readout.header.writing, Some(Writing::Commands));
+        assert_eq!(readout.header.writing, Some(Writing::Prose));
         assert_eq!(readout.header.stride_ms, Some(100));
         assert_eq!(readout.lines.len(), 1);
-        assert_eq!(readout.lines[0].text, "hello world");
+        assert_eq!(readout.lines[0].text, "read and/or write");
         assert_eq!(readout.lines[0].outcome, Outcome::Heard);
     }
 
@@ -359,6 +366,7 @@ mod tests {
                     Delivery::Streaming,
                     Cleanup::default(),
                     NameSource::None,
+                    None,
                 )
                 .unwrap(),
             )),
