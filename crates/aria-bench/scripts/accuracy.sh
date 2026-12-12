@@ -70,15 +70,7 @@ run_base() (
     git worktree add --quiet --detach "$source" "$commit"
     trap 'git -C "$root" worktree remove --force "$source"' EXIT
     cd "$source"
-    target="$root/target/base-driver"
-    ARIA_BENCH_DRIVER_LABEL=HEAD \
-    ARIA_BENCH_DRIVER_COMMIT="$(git rev-parse --short HEAD)" \
-    ARIA_BENCH_DRIVER_DIRTY=false \
-    CARGO_TARGET_DIR="$target" \
-        cargo build --locked --release -p aria-bench-driver
-    mkdir -p build/drivers/HEAD
-    shopt -s nullglob
-    cp "$target"/release/aria-bench-driver "$target"/release/*.dylib "$target"/release/*.so build/drivers/HEAD/
+    bash "$root/crates/aria-bench/scripts/build-driver.sh" "$root/target/base-driver"
     run_driver "$run/measured"
 )
 

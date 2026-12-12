@@ -348,30 +348,7 @@ test-model directory=(cache_directory() / "aria-test-models"):
 
 # Build the speech bench and HEAD's driver into build/drivers/HEAD
 driver:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    dirty=false
-    if [ -n "$(git status --porcelain)" ]; then
-        dirty=true
-    fi
-    # Build together to avoid recompiling ONNX Runtime bindings.
-    ARIA_BENCH_DRIVER_LABEL=HEAD \
-    ARIA_BENCH_DRIVER_COMMIT="$(git rev-parse --short HEAD)" \
-    ARIA_BENCH_DRIVER_DIRTY="$dirty" \
-        cargo build --locked --release -p aria-bench -p aria-bench-driver
-    drivers="{{ justfile_directory() }}/build/drivers"
-    staged="$drivers/.HEAD.new.$$"
-    retired="$drivers/.HEAD.old.$$"
-    trap 'rm -rf "$staged" "$retired"' EXIT
-    mkdir -p "$staged"
-    shopt -s nullglob
-    cp target/release/aria-bench-driver target/release/*.dylib target/release/*.so "$staged/"
-    # A rename cannot replace a nonempty directory.
-    if [ -e "$drivers/HEAD" ]; then
-        mv "$drivers/HEAD" "$retired"
-    fi
-    mv "$staged" "$drivers/HEAD"
-    echo "$drivers/HEAD/aria-bench-driver"
+    bash crates/aria-bench/scripts/build-driver.sh target -p aria-bench
 
 # Compare accuracy with a saved run or measure a missing baseline from a commit
 accuracy-check base="" commit="" suite="full": driver

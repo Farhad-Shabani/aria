@@ -5,7 +5,7 @@ fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/crates/aria-bench/"{scripts,corpus}
 cp justfile Cargo.toml "$fixture/"
-cp crates/aria-bench/scripts/accuracy.sh "$fixture/crates/aria-bench/scripts/"
+cp crates/aria-bench/scripts/{accuracy,build-driver}.sh "$fixture/crates/aria-bench/scripts/"
 cp crates/aria-bench/corpus/librispeech-{pr.txt,test-clean.tsv} "$fixture/crates/aria-bench/corpus/"
 cd "$fixture"
 export TMPDIR="$fixture"
