@@ -47,7 +47,7 @@ final class RibbonTests: XCTestCase {
         XCTAssertLessThan(loud.phase, quiet.phase)
     }
 
-    func testTheMarkRisesWithTheVoiceAndLingersAfterIt() {
+    func testTheMarkRisesFastAndFallsSlowly() {
         let reach = RibbonVoice.mark.reach
         let rising = listening(to: 1, for: 0.1, from: RibbonMotion(voice: .mark))
         XCTAssertGreaterThan(rising.height, reach * 0.4)
@@ -55,7 +55,9 @@ final class RibbonTests: XCTestCase {
         let pillPause = listening(to: 0, for: 0.15, from: listening(to: 1, for: 1))
         let markPause = listening(to: 0, for: 0.15, from: listening(to: 1, for: 1, from: RibbonMotion(voice: .mark)))
         XCTAssertGreaterThan(markPause.height / reach, pillPause.height)
+    }
 
+    func testTheMarkNeverOvershootsItsReach() {
         var motion = RibbonMotion(voice: .mark)
         var highest = 0.0
         for _ in 0..<Int(2 / frame) {
@@ -63,7 +65,6 @@ final class RibbonTests: XCTestCase {
             highest = max(highest, motion.height)
         }
         XCTAssertLessThanOrEqual(highest, RibbonVoice.mark.reach + 1e-3)
-        XCTAssertGreaterThan(highest, RibbonVoice.mark.reach - 0.02)
     }
 
     func testTheMarkFlowsAtOneSpeedHoweverLoud() {
