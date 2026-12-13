@@ -7,12 +7,6 @@ bench="$root/target/release/aria-bench"
 full="$root/build/corpora/librispeech"
 short="$root/build/corpora/short"
 
-sample_folder() {
-    local lists
-    lists=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists) || return 1
-    echo "$root/build/accuracy-corpora/$lists/librispeech-small"
-}
-
 record_time() {
     local elapsed=$((SECONDS - $2))
     echo "$1 took ${elapsed}s" >&2
@@ -44,7 +38,7 @@ build_base() (
 )
 
 select_groups() {
-    local group
+    local group lists
     sample=
     corpora=()
     phrases=()
@@ -54,7 +48,8 @@ select_groups() {
             librispeech) corpora+=("$full") ;;
             sample|short)
                 if [ "$group" = sample ]; then
-                    sample=$(sample_folder)
+                    lists=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists)
+                    sample="$root/build/accuracy-corpora/$lists/librispeech-small"
                     corpora+=("$sample")
                 fi
                 phrases+=("$short")
