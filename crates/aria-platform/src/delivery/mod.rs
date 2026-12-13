@@ -166,6 +166,10 @@ pub trait TextDelivery: Send + Sync + 'static {
         None
     }
 
+    fn target_application<'a>(&self, _prepared: &'a Self::Prepared) -> Option<&'a Application> {
+        None
+    }
+
     /// The text beside the caret where `deliver` would type. Unknown unless
     /// the destination shows it.
     fn caret(&self, _prepared: &Self::Prepared) -> Caret {
@@ -255,6 +259,9 @@ impl TargetPolicy {
 
     /// Checks the application `delivery` would type into now.
     pub fn confirm_front(&self, delivery: &impl TextDelivery) -> Result<(), DeliveryError> {
+        if self.overridden_for.is_none() && self.excluded.is_empty() {
+            return Ok(());
+        }
         self.confirm(delivery.frontmost().as_ref())
     }
 
