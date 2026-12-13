@@ -207,9 +207,12 @@ impl<D: TextDelivery> Session<D> {
         next: Option<Utterance<'_>>,
         delivery: &D,
     ) -> Result<(), DeliveryError> {
-        let posted =
-            self.insertion
-                .type_text(next, &self.target, delivery, should_cancel(&self.control));
+        let posted = self.insertion.type_text(
+            next.as_ref(),
+            &self.target,
+            delivery,
+            should_cancel(&self.control),
+        );
         match posted {
             Ok(Some(outcome)) => {
                 self.delivered = Some(Delivered {
@@ -218,7 +221,11 @@ impl<D: TextDelivery> Session<D> {
                 });
             }
             Ok(None) => {}
-            Err(error) if self.plan.keeps_queue(&error) => {}
+            Err(error) if self.plan.keeps_queue(&error) => {
+                if let Some(utterance) = next {
+                    self.insertion.enqueue(utterance);
+                }
+            }
             Err(error) => {
                 self.stage = Stage::Interrupted;
                 return Err(error);
@@ -1300,6 +1307,7 @@ mod tests {
 
             assert!(cursor.segment(Utterance::anonymous("there")).is_err());
             assert!(!cursor.is_queueing());
+            assert!(!cursor.session.as_ref().unwrap().insertion.is_queueing());
             cursor.delivery.come_back();
             cursor
                 .completed(Utterance::anonymous("hello there"))

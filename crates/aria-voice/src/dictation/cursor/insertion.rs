@@ -29,48 +29,40 @@ impl Insertion {
         matches!(self.position, Position::AfterText(_))
     }
 
-    pub(super) fn type_text<D: TextDelivery>(
-        &mut self,
-        mut next: Option<Utterance<'_>>,
-        target: &Target<D>,
-        delivery: &D,
-        should_cancel: impl Fn() -> bool,
-    ) -> Result<Option<DeliveryOutcome>, DeliveryError> {
-        self.following(target, delivery, |insertion| {
-            // Following the caret can discard a lone deferred ending.
-            if insertion.queue.is_empty() && next.is_none() {
-                return Ok(None);
-            }
-            let posted = insertion.post(next.as_ref(), target, delivery, &should_cancel);
-            if posted.is_err()
-                && let Some(utterance) = next.take()
-            {
-                insertion.queue.push(Queued {
-                    text: utterance.text.to_owned(),
-                    spacing: utterance.spacing,
-                });
-            }
-            posted.map(Some)
-        })
+    pub(super) fn enqueue(&mut self, utterance: Utterance<'_>) {
+        self.queue.push(Queued {
+            text: utterance.text.to_owned(),
+            spacing: utterance.spacing,
+        });
     }
 
-    fn post<D: TextDelivery>(
+    pub(super) fn type_text<D: TextDelivery>(
         &mut self,
         next: Option<&Utterance<'_>>,
         target: &Target<D>,
         delivery: &D,
-        should_cancel: &impl Fn() -> bool,
-    ) -> Result<DeliveryOutcome, DeliveryError> {
-        target.policy.confirm_front(delivery)?;
-        let mut caret = match self.position {
-            Position::Unread => delivery.caret(&target.prepared),
-            Position::Followed(caret) | Position::AfterText(caret) => caret,
-        };
-        let text = self.spaced(next, &mut caret);
-        let outcome = delivery.deliver(&target.prepared, &text, should_cancel)?;
-        self.position = Position::AfterText(caret);
+        should_cancel: impl Fn() -> bool,
+    ) -> Result<Option<DeliveryOutcome>, DeliveryError> {
+        let outcome = self.following(target, delivery, |insertion| {
+            let moved = matches!(insertion.position, Position::Followed(_));
+            let mut words = insertion.words(next, moved).peekable();
+            if words.peek().is_none() {
+                return Ok(None);
+            }
+            target.policy.confirm_front(delivery)?;
+            let mut caret = match insertion.position {
+                Position::Unread => delivery.caret(&target.prepared),
+                Position::Followed(caret) | Position::AfterText(caret) => caret,
+            };
+            let text: String = words
+                .map(|(text, spacing)| caret.insert_with(text, spacing))
+                .collect();
+            let outcome = delivery.deliver(&target.prepared, &text, &should_cancel)?;
+            insertion.position = Position::AfterText(caret);
+            Ok(Some(outcome.into()))
+        })?;
         self.queue.clear();
-        Ok(outcome.into())
+        Ok(outcome)
     }
 
     pub(super) fn following<D: TextDelivery, T>(
@@ -83,7 +75,6 @@ impl Insertion {
             Err(DeliveryError::CaretMoved) => {
                 if let Some(caret) = delivery.follow_caret(&target.prepared)? {
                     self.position = Position::Followed(caret);
-                    self.drop_owed_mark();
                 }
                 post(self)
             }
@@ -112,38 +103,37 @@ impl Insertion {
     }
 
     pub(super) fn take_leftover(&mut self) -> String {
-        self.drop_owed_mark();
-        if self.queue.is_empty() {
-            return String::new();
-        }
-        let text = self.spaced(None, &mut Caret::default());
+        let mut caret = Caret::default();
+        let text = self
+            .words(None, true)
+            .map(|(text, spacing)| caret.insert_with(text, spacing))
+            .collect();
         self.queue.clear();
         text
     }
 
-    fn spaced(&self, next: Option<&Utterance<'_>>, caret: &mut Caret) -> String {
-        self.queue
+    fn words<'a>(
+        &'a self,
+        next: Option<&Utterance<'a>>,
+        drop_owed_mark: bool,
+    ) -> impl Iterator<Item = (&'a str, Spacing)> {
+        let mut words = self
+            .queue
             .iter()
             .map(|item| (item.text.as_str(), item.spacing))
-            .chain(next.map(|item| (item.text, item.spacing)))
-            .map(|(text, spacing)| caret.insert_with(text, spacing))
-            .collect()
-    }
-
-    fn drop_owed_mark(&mut self) {
-        let Some(first) = self.queue.first_mut() else {
-            return;
-        };
-        if first.spacing.lead != Lead::DeferredEnding {
-            return;
-        }
-        if let Some(rest) = first.text.strip_prefix(['.', '?', '!']) {
-            let prefix = first.text.len() - rest.trim_start().len();
-            first.text.drain(..prefix);
-        }
-        first.spacing.lead = Lead::Own;
-        if first.text.is_empty() {
-            self.queue.remove(0);
-        }
+            .chain(next.map(|item| (item.text, item.spacing)));
+        let first = words.next().and_then(|(mut text, mut spacing)| {
+            if drop_owed_mark && spacing.lead == Lead::DeferredEnding {
+                if let Some(rest) = text.strip_prefix(['.', '?', '!']) {
+                    text = rest.trim_start();
+                }
+                spacing.lead = Lead::Own;
+                if text.is_empty() {
+                    return None;
+                }
+            }
+            Some((text, spacing))
+        });
+        first.into_iter().chain(words)
     }
 }
