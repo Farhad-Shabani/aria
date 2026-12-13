@@ -355,6 +355,9 @@ impl TextDelivery for MacOsTextDelivery {
             }
             // A refusal posts nothing, so the Return stays owed.
             Submission::Owed => autoreleasepool(|_| {
+                anchoring
+                    .borrow()
+                    .check_submission(Instant::now() + FIELD_BUDGET)?;
                 check_return(destination, anchoring, &should_cancel)?;
                 submission.set(Submission::Spent);
                 post_return().map(|()| Finished::Submitted)

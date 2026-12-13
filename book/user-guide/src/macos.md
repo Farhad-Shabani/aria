@@ -61,6 +61,9 @@ On a Mac, **Settings → Dictation** sets when and how your words arrive:
 Typing works only in a text field or a document, never a list, a button, or a
 password field. On a web page, it works only in a text field.
 
+When Aria recognizes a browser address bar, it skips the automatic **Return**.
+Check the browser’s suggestion before you press **Return**.
+
 With **While speaking**, typing waits if you leave the field or switch apps, and
 resumes once you're back. With **After recording stops** or **Insert, then press
 Return**, it gives up instead. The [status pill](./status-pill.md) says where
