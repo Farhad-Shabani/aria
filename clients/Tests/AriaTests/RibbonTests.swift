@@ -47,10 +47,51 @@ final class RibbonTests: XCTestCase {
         XCTAssertLessThan(loud.phase, quiet.phase)
     }
 
+    func testTheMarkRisesWithTheVoiceAndLingersAfterIt() {
+        let reach = RibbonVoice.mark.reach
+        let rising = listening(to: 1, for: 0.1, from: RibbonMotion(voice: .mark))
+        XCTAssertGreaterThan(rising.height, reach * 0.4)
+
+        let pillPause = listening(to: 0, for: 0.15, from: listening(to: 1, for: 1))
+        let markPause = listening(to: 0, for: 0.15, from: listening(to: 1, for: 1, from: RibbonMotion(voice: .mark)))
+        XCTAssertGreaterThan(markPause.height / reach, pillPause.height)
+
+        var motion = RibbonMotion(voice: .mark)
+        var highest = 0.0
+        for _ in 0..<Int(2 / frame) {
+            motion.listen(to: 1, for: frame)
+            highest = max(highest, motion.height)
+        }
+        XCTAssertLessThanOrEqual(highest, RibbonVoice.mark.reach + 1e-3)
+        XCTAssertGreaterThan(highest, RibbonVoice.mark.reach - 0.02)
+    }
+
+    func testTheMarkFlowsAtOneSpeedHoweverLoud() {
+        let quiet = listening(to: 0, for: 1, from: RibbonMotion(voice: .mark))
+        let loud = listening(to: 1, for: 1, from: RibbonMotion(voice: .mark))
+        XCTAssertEqual(loud.phase, quiet.phase, accuracy: 1e-9)
+    }
+
+    func testTheMarksSweepKeepsPaceAndStaysWithinItsReach() {
+        var motion = listening(to: 1, for: 1, from: RibbonMotion(voice: .mark))
+        let phase = motion.phase
+        motion.transcribe(for: frame)
+        XCTAssertEqual(motion.phase, phase - RibbonTuning.sweepSpeed * frame, accuracy: 1e-9)
+
+        var elapsed = frame
+        while elapsed < RibbonTuning.sweepPeriod * 2 {
+            motion.transcribe(for: frame)
+            elapsed += frame
+            for p in stride(from: 0.0, through: 1.0, by: 0.05) {
+                XCTAssertLessThanOrEqual(motion.share(at: p), RibbonVoice.mark.reach + 1e-3)
+            }
+        }
+    }
+
     func testSweepIsFlatBehindTheEdgeAndWavyAhead() {
         let halfway = RibbonTuning.sweepPeriod / 2
-        XCTAssertEqual(RibbonMotion.sweepShare(0.1, elapsed: halfway), 0, accuracy: 1e-9)
-        XCTAssertEqual(RibbonMotion.sweepShare(0.9, elapsed: halfway), RibbonTuning.sweepHeight, accuracy: 1e-9)
+        XCTAssertEqual(RibbonMotion().sweepShare(0.1, elapsed: halfway), 0, accuracy: 1e-9)
+        XCTAssertEqual(RibbonMotion().sweepShare(0.9, elapsed: halfway), RibbonTuning.sweepHeight, accuracy: 1e-9)
     }
 
     func testBothCurrentsShareOneHeight() {
@@ -85,8 +126,7 @@ final class RibbonTests: XCTestCase {
 
         motion.transcribe(for: frame)
         XCTAssertLessThan(abs(motion.share(at: 0.5) - spoken), 0.05)
-        let sweepSpeed = RibbonTuning.baseSpeed + RibbonTuning.energySpeed * RibbonTuning.sweepEnergy
-        XCTAssertEqual(motion.phase, phase - sweepSpeed * frame, accuracy: 1e-9)
+        XCTAssertEqual(motion.phase, phase - RibbonTuning.sweepSpeed * frame, accuracy: 1e-9)
 
         var elapsed = frame
         while elapsed < RibbonTuning.handOff {
@@ -95,7 +135,7 @@ final class RibbonTests: XCTestCase {
         }
         let swept = motion.sweptFor ?? 0
         for p in stride(from: 0.0, through: 1.0, by: 0.1) {
-            XCTAssertEqual(motion.share(at: p), RibbonMotion.sweepShare(p, elapsed: swept), accuracy: 1e-9)
+            XCTAssertEqual(motion.share(at: p), motion.sweepShare(p, elapsed: swept), accuracy: 1e-9)
         }
     }
 
@@ -104,8 +144,8 @@ final class RibbonTests: XCTestCase {
         var elapsed = 0.0
         while elapsed < RibbonTuning.sweepPeriod * 3 {
             for p in stride(from: 0.0, through: 1.0, by: 0.05) {
-                let now = RibbonMotion.sweepShare(p, elapsed: elapsed)
-                let next = RibbonMotion.sweepShare(p, elapsed: elapsed + frame)
+                let now = RibbonMotion().sweepShare(p, elapsed: elapsed)
+                let next = RibbonMotion().sweepShare(p, elapsed: elapsed + frame)
                 XCTAssertLessThan(abs(next - now), 0.15, "p \(p) at \(elapsed)s")
             }
             elapsed += frame

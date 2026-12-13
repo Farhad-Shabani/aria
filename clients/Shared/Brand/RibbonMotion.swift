@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Every number that shapes and moves the ribbon. The shape constants draw
-/// the Mac pill's small slot; the motion constants also move the logo on the
-/// iPhone and Watch (`MarkMotion`), so retuning them changes all three.
+/// Every number that shapes and moves the ribbon. The logo in `MarkMotion`
+/// also uses the wave shape, breath, flow and sweep constants.
+/// `RibbonVoice` sets how a ribbon follows the voice.
 enum RibbonTuning {
     // Shape: the logo's two currents, drawn small.
 
@@ -25,16 +25,8 @@ enum RibbonTuning {
     /// Outline stroke, in points. Softens the ribbon's edge.
     static let lineWidth: CGFloat = 1.6
 
-    // Voice: how the ribbon follows the microphone while recording.
+    // Recording.
 
-    /// Seconds for the level to rise toward a louder voice.
-    static let attack = 0.015
-    /// Seconds for the level to fall back toward a quieter one.
-    static let release = 0.12
-    /// Spring pull toward the level. Higher is snappier.
-    static let stiffness = 550.0
-    /// Spring damping. Below 1 overshoots a little; 1 never does.
-    static let dampingRatio = 0.72
     /// Most of the full height the spring may draw, overshoot included.
     static let heightCap = 1.08
     /// Share the ribbon keeps in silence, so it never lies dead flat.
@@ -45,8 +37,6 @@ enum RibbonTuning {
     static let breathPeriod = 4.0
     /// Flow speed at rest, in radians per second.
     static let baseSpeed = 3.2
-    /// Extra flow speed at full height, in radians per second.
-    static let energySpeed = 3.2
     /// Seconds per integration step. Smaller is steadier.
     static let simStep = 1.0 / 240
     /// Longest frame gap integrated, in seconds, so a stall never leaps.
@@ -58,15 +48,35 @@ enum RibbonTuning {
     static let sweepPeriod = 1.05
     /// Half-width of the soft edge, as a share of the ribbon's length.
     static let sweepSoftness = 0.18
-    /// Share of the full height still waving ahead of the edge.
+    /// Wave height ahead of the flat edge, as a share of the voice's reach.
     static let sweepHeight = 0.8
-    /// Share of the energy speed the ribbon keeps while transcribing.
-    static let sweepEnergy = 0.6
+    /// Flow speed while transcribing, in radians per second.
+    static let sweepSpeed = 5.12
     /// Seconds to blend from the recording's last height into the sweep.
     static let handOff = 0.35
     /// Share of each lap the wave takes to grow back after the line, so a
     /// new lap never snaps from flat to full.
     static let sweepRegrow = 0.25
+}
+
+/// How a ribbon follows the microphone.
+struct RibbonVoice: Equatable, Sendable {
+    /// Seconds for the level to rise toward a louder voice.
+    let attack: Double
+    /// Seconds for the level to fall toward a quieter voice.
+    let release: Double
+    /// Spring pull toward the level. Higher is snappier.
+    let stiffness: Double
+    /// Spring damping. Lower is bouncier.
+    let dampingRatio: Double
+    /// Share of the full height the loudest voice raises the ribbon to.
+    let reach: Double
+    /// Extra flow speed at full height, in radians per second.
+    let energySpeed: Double
+
+    /// The pill is small and glanced at, so it follows each syllable.
+    static let pill = RibbonVoice(
+        attack: 0.015, release: 0.12, stiffness: 550, dampingRatio: 0.72, reach: 1, energySpeed: 3.2)
 }
 
 /// Where a ribbon is drawn: the pill's small slot, or the logo's ring.
@@ -95,6 +105,7 @@ struct RibbonGeometry: Equatable, Sendable {
 
 /// The ribbon's motion, as plain numbers: no view, no clock, no audio.
 struct RibbonMotion: Equatable, Sendable {
+    private let voice: RibbonVoice
     /// The voice after the attack and release follower, 0 to 1.
     private(set) var level = 0.0
     /// The spring's height, as a share of `maxHeight`.
@@ -111,7 +122,8 @@ struct RibbonMotion: Equatable, Sendable {
 
     /// A ribbon still at `height`, a share of `maxHeight`. The pill starts
     /// flat; the logo starts from its resting wave.
-    init(height: Double = 0) {
+    init(height: Double = 0, voice: RibbonVoice = .pill) {
+        self.voice = voice
         self.height = height
     }
 
@@ -119,17 +131,17 @@ struct RibbonMotion: Equatable, Sendable {
     mutating func listen(to input: Double, for dt: Double) {
         sweptFor = nil
         var remaining = min(max(dt, 0), RibbonTuning.maxFrameGap)
-        let damping = 2 * RibbonTuning.dampingRatio * RibbonTuning.stiffness.squareRoot()
+        let damping = 2 * voice.dampingRatio * voice.stiffness.squareRoot()
         while remaining > 0 {
             let step = min(RibbonTuning.simStep, remaining)
             let rising = input > level
-            let settle = rising ? RibbonTuning.attack : RibbonTuning.release
+            let settle = rising ? voice.attack : voice.release
             level += (input - level) * (1 - exp(-step / settle))
-            let goal = max(level, Self.breath(at: clock))
-            velocity += (RibbonTuning.stiffness * (goal - height) - damping * velocity) * step
+            let goal = max(voice.reach * level, Self.breath(at: clock))
+            velocity += (voice.stiffness * (goal - height) - damping * velocity) * step
             height += velocity * step
             // Decreasing, so the crests travel left to right.
-            phase -= (RibbonTuning.baseSpeed + RibbonTuning.energySpeed * clamp(height, 0, 1)) * step
+            phase -= (RibbonTuning.baseSpeed + voice.energySpeed * clamp(height, 0, 1)) * step
             clock += step
             remaining -= step
         }
@@ -143,7 +155,7 @@ struct RibbonMotion: Equatable, Sendable {
             sweptFor = 0
         }
         sweptFor = (sweptFor ?? 0) + elapsed
-        phase -= (RibbonTuning.baseSpeed + RibbonTuning.energySpeed * RibbonTuning.sweepEnergy) * elapsed
+        phase -= RibbonTuning.sweepSpeed * elapsed
     }
 
     /// The wave's height at `p` along the ribbon, as a share of `maxHeight`:
@@ -151,7 +163,7 @@ struct RibbonMotion: Equatable, Sendable {
     func share(at p: Double) -> Double {
         guard let sweptFor else { return clamp(height, 0, RibbonTuning.heightCap) }
         let blend = smoothstep(0, RibbonTuning.handOff, sweptFor)
-        return mix(handOffHeight, Self.sweepShare(p, elapsed: sweptFor), blend)
+        return mix(handOffHeight, sweepShare(p, elapsed: sweptFor), blend)
     }
 
     /// The silent ribbon's share at `t` seconds into a press.
@@ -162,12 +174,12 @@ struct RibbonMotion: Equatable, Sendable {
 
     /// The sweep's share at `p`: flat behind the moving edge, waving ahead of
     /// it. Each lap ends flat, so the wave grows back before the edge returns.
-    static func sweepShare(_ p: Double, elapsed: Double) -> Double {
+    func sweepShare(_ p: Double, elapsed: Double) -> Double {
         let softness = RibbonTuning.sweepSoftness
         let lap = (elapsed / RibbonTuning.sweepPeriod).truncatingRemainder(dividingBy: 1)
         let edge = lap * (1 + 2 * softness) - softness
         let regrown = smoothstep(0, RibbonTuning.sweepRegrow, lap)
-        return RibbonTuning.sweepHeight * regrown * smoothstep(edge - softness, edge + softness, p)
+        return voice.reach * RibbonTuning.sweepHeight * regrown * smoothstep(edge - softness, edge + softness, p)
     }
 
     /// Both currents' points. They read one share, so they rise and fall together.
