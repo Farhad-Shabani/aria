@@ -13,8 +13,8 @@ use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
 use objc2_foundation::NSString;
 
 use super::{
-    Caret, DeliveryError, DeliveryOutcome, Finished, OutputMode, Placement, TextDelivery,
-    validate_text, validate_timeout,
+    Application, Caret, DeliveryError, DeliveryOutcome, Finished, OutputMode, Placement,
+    TextDelivery, validate_text, validate_timeout,
 };
 use crate::accessibility::Trust;
 
@@ -75,6 +75,15 @@ pub enum MacOsDeliveryTarget {
 }
 
 impl MacOsDeliveryTarget {
+    fn destination(&self) -> Option<&Destination> {
+        match self {
+            Self::Application { destination, .. }
+            | Self::ApplicationAndSubmit { destination, .. }
+            | Self::ApplicationOrClipboard(destination) => Some(destination),
+            Self::Clipboard => None,
+        }
+    }
+
     fn application(destination: Destination) -> Self {
         Self::Application {
             destination,
@@ -99,6 +108,7 @@ impl MacOsDeliveryTarget {
 #[derive(Clone)]
 pub struct Destination {
     process: u32,
+    application: Option<Application>,
     route: Route,
     captured: Instant,
 }
@@ -108,9 +118,11 @@ impl Destination {
         // Woken as the press starts, so its fields are readable by the time
         // text arrives.
         caret::wake(process);
-        let route = Route::choose(process);
+        let application = application(process);
+        let route = Route::choose(process, application.as_ref());
         Self {
             process,
+            application,
             route,
             captured: Instant::now(),
         }
@@ -171,9 +183,9 @@ enum Focused {
 }
 
 impl Route {
-    fn choose(process: u32) -> Self {
-        let tab = match application(process).and_then(|application| application.bundle_id) {
-            Some(bundle_id) => match Front::of(process, &bundle_id) {
+    fn choose(process: u32, application: Option<&Application>) -> Self {
+        let tab = match application.and_then(|app| app.bundle_id.as_deref()) {
+            Some(bundle_id) => match Front::of(process, bundle_id) {
                 Front::Paste(paste) => return Self::Paste(paste),
                 Front::Keys(tab) => tab,
             },
@@ -475,21 +487,15 @@ impl TextDelivery for MacOsTextDelivery {
     }
 
     fn target_process(&self, prepared: &Self::Prepared) -> Option<u32> {
-        match prepared {
-            MacOsDeliveryTarget::Application { destination, .. }
-            | MacOsDeliveryTarget::ApplicationAndSubmit { destination, .. }
-            | MacOsDeliveryTarget::ApplicationOrClipboard(destination) => Some(destination.process),
-            MacOsDeliveryTarget::Clipboard => None,
-        }
+        Some(prepared.destination()?.process)
+    }
+
+    fn target_application<'a>(&self, prepared: &'a Self::Prepared) -> Option<&'a Application> {
+        prepared.destination()?.application.as_ref()
     }
 
     fn destination(&self, prepared: &Self::Prepared) -> Option<Destination> {
-        match prepared {
-            MacOsDeliveryTarget::Application { destination, .. }
-            | MacOsDeliveryTarget::ApplicationAndSubmit { destination, .. }
-            | MacOsDeliveryTarget::ApplicationOrClipboard(destination) => Some(destination.clone()),
-            MacOsDeliveryTarget::Clipboard => None,
-        }
+        prepared.destination().cloned()
     }
 
     fn caret(&self, prepared: &Self::Prepared) -> Caret {
@@ -983,6 +989,7 @@ mod tests {
     fn keys() -> Destination {
         Destination {
             process: PREPARED_TARGET,
+            application: None,
             route: Route::Keys(None),
             captured: Instant::now(),
         }
