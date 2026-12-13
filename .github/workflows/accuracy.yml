@@ -146,9 +146,7 @@ jobs:
           if-no-files-found: error
 
   measure:
-    name: &measurement >-
-      ${{ matrix.role == 'measured' && 'Base' || 'Candidate' }} /
-      ${{ fromJSON('{"sample":"Standard","lead3s":"Noisy lead-in","librispeech":"Full LibriSpeech"}')[matrix.group] }}
+    name: Measure
     needs: prepare
     runs-on: macos-26
     timeout-minutes: 60
@@ -183,7 +181,9 @@ jobs:
           key: ${{ env.MODEL_KEY }}
       - name: Measure speech accuracy
         env:
-          LABEL: *measurement
+          LABEL: >-
+            ${{ matrix.role == 'measured' && 'Base' || 'Candidate' }} /
+            ${{ fromJSON('{"sample":"Standard","lead3s":"Noisy lead-in","librispeech":"Full LibriSpeech"}')[matrix.group] }}
           ROLE: ${{ matrix.role }}
           GROUP: ${{ matrix.group }}
         run: |
