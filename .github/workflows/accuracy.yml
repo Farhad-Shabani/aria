@@ -8,12 +8,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # whisper.cpp otherwise compiles for the build machine's CPU, and a cached
   # build restored on a runner with an older CPU dies with SIGILL.
   GGML_NATIVE: "OFF"
   MODEL_KEY: parakeet-tdt-0.6b-v3-8f23f0c0
-  RUN_DIR: ${{ github.workspace }}/build/accuracy-${{ github.run_id }}-${{ github.run_attempt }}
+  RUN_DIR: ${{ github.workspace }}/build/accuracy-${{ github.run_id }}
+  SUITE: ${{ github.event_name == 'pull_request' && 'small' || 'both' }}
   BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
 
 jobs:
@@ -41,16 +46,17 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "head=$head" >> "$GITHUB_OUTPUT"
 
-  accuracy:
-    name: Accuracy
+  prepare:
+    name: Prepare accuracy runs
     needs: scope
     if: needs.scope.outputs.base != needs.scope.outputs.head
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: macos-26
-    # A cache miss on main can require two full runs.
-    timeout-minutes: ${{ github.event_name == 'push' && 120 || 60 }}
+    timeout-minutes: 60
+    outputs:
+      roles: ${{ steps.prepare.outputs.roles }}
+      results: ${{ steps.inputs.outputs.results }}
+      seconds: ${{ steps.build.outputs.seconds }}
+      bundle: ${{ steps.bundle.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,11 +69,6 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: just@1.58.0
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: model
-        with:
-          path: build/models/parakeet
-          key: ${{ env.MODEL_KEY }}
       # The runner image can affect the scores.
       - name: Identify the runner image and corpus inputs
         id: inputs
@@ -112,16 +113,119 @@ jobs:
       - name: Note a base commit with no stored results
         if: steps.base.outputs.cache-hit != 'true'
         run: echo "::notice::No matching baseline for $BASE_SHA. This run measures the base driver if the commit has one."
+      - name: Prepare drivers, recordings and baseline
+        id: prepare
+        env:
+          BASE: ${{ steps.base.outputs.cache-hit == 'true' && 'build/stored-results' || '' }}
+        run: |
+          bash crates/aria-bench/scripts/accuracy.sh "$BASE" "$BASE_SHA" "$SUITE" --prepare "$RUN_DIR"
+          baseline=$(cat "$RUN_DIR/baseline")
+          if [ "$baseline" = measured ]; then
+            echo 'roles=["candidate","measured"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'roles=["candidate"]' >> "$GITHUB_OUTPUT"
+          fi
+          # Manifests use absolute paths. Tar preserves execute bits and packs the libraries behind symlinks.
+          echo "$GITHUB_WORKSPACE" > "$RUN_DIR/workspace"
+          tar -chf "$RUNNER_TEMP/accuracy.tar" target/release/aria-bench target/release/*.dylib \
+            build/drivers/HEAD build/corpora build/accuracy-corpora "${RUN_DIR#"$GITHUB_WORKSPACE/"}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: bundle
+        with:
+          name: accuracy-inputs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/accuracy.tar
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
+
+  measure:
+    name: Measure ${{ matrix.role }} / ${{ matrix.group }}
+    needs: prepare
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        group: ${{ fromJSON(github.event_name == 'push' && '["full","lead3s","sample"]' || '["lead3s","sample"]') }}
+        role: ${{ fromJSON(needs.prepare.outputs.roles) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the runner image
+        env:
+          RESULTS: ${{ needs.prepare.outputs.results }}
+        run: |
+          if [[ $RESULTS != "${ImageOS:-unknown}-${ImageVersion:-unknown}-"* ]]; then
+            echo "::error::The runner image differs from the baseline image."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.bundle }}
+          path: ${{ runner.temp }}
+      - name: Unpack the bench, drivers and recordings
+        run: tar -xf "$RUNNER_TEMP/accuracy.tar"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: model
+        with:
+          path: build/models/parakeet
+          key: ${{ env.MODEL_KEY }}
+      - name: Measure speech accuracy
+        env:
+          ROLE: ${{ matrix.role }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          test "$GITHUB_WORKSPACE" = "$(cat "$RUN_DIR/workspace")"
+          start=$SECONDS
+          bash crates/aria-bench/scripts/accuracy.sh --measure "$RUN_DIR" "$ROLE" "$GROUP"
+          mkdir build/measurements
+          mv "$RUN_DIR/$ROLE" build/measurements/
+          echo "| $ROLE $GROUP | $((SECONDS - start)) s |" > "build/measurements/$ROLE-$GROUP.md"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measurements-${{ matrix.role }}-${{ matrix.group }}
+          path: build/measurements
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.role == 'candidate' && matrix.group == 'sample' && github.event_name == 'push' && steps.model.outputs.cache-hit != 'true'
+        with:
+          path: build/models/parakeet
+          key: ${{ env.MODEL_KEY }}
+
+  accuracy:
+    name: Accuracy
+    needs: [scope, prepare, measure]
+    if: ${{ !cancelled() && needs.scope.outputs.base != needs.scope.outputs.head }}
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Require every measurement
+        if: needs.prepare.result != 'success' || needs.measure.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.bundle }}
+          path: ${{ runner.temp }}
+      - name: Unpack the bench, drivers and recordings
+        run: tar -xf "$RUNNER_TEMP/accuracy.tar"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: measurements-*
+          merge-multiple: true
+          path: ${{ env.RUN_DIR }}
       - name: Check speech accuracy against the base commit
         id: check
-        env:
-          SUITE: ${{ github.event_name == 'pull_request' && 'small' || 'both' }}
-          BASE: ${{ steps.base.outputs.cache-hit == 'true' && 'build/stored-results' || '' }}
-        run: bash crates/aria-bench/scripts/accuracy.sh "$BASE" "$BASE_SHA" "$SUITE" --report "$RUN_DIR"
+        run: |
+          test "$GITHUB_WORKSPACE" = "$(cat "$RUN_DIR/workspace")"
+          bash crates/aria-bench/scripts/accuracy.sh --check "$RUN_DIR" "$SUITE"
       - name: Summarize accuracy
         if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
         env:
-          BUILD_SECONDS: ${{ steps.build.outputs.seconds }}
+          BUILD_SECONDS: ${{ needs.prepare.outputs.seconds }}
           OUTCOME: ${{ steps.check.outcome }}
         run: |
           {
@@ -141,6 +245,7 @@ jobs:
             echo '|---|---:|'
             echo "| Candidate build | $BUILD_SECONDS s |"
             if [ -f "$RUN_DIR/timings.md" ]; then cat "$RUN_DIR/timings.md"; fi
+            cat "$RUN_DIR"/*-*.md
             echo
             if [ -f "$RUN_DIR/verdicts.txt" ]; then
               echo '<details><summary>Individual checks</summary>'
@@ -155,11 +260,6 @@ jobs:
                 "$RUN_DIR/candidate/dictation" "$RUN_DIR/candidate/prose"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'push' && steps.model.outputs.cache-hit != 'true'
-        with:
-          path: build/models/parakeet
-          key: ${{ env.MODEL_KEY }}
       - name: Select results to reuse
         id: results
         env:
@@ -175,14 +275,13 @@ jobs:
           else
             exit 0
           fi
-          if [ -d build/stored-results ]; then mv build/stored-results "$RUN_DIR/restored"; fi
           cp -R "$RUN_DIR/$results" build/stored-results
           echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.results.outputs.inputs != ''
         with:
           path: build/stored-results
-          key: stt-results-${{ steps.inputs.outputs.results }}-${{ steps.results.outputs.inputs }}
+          key: stt-results-${{ needs.prepare.outputs.results }}-${{ steps.results.outputs.inputs }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

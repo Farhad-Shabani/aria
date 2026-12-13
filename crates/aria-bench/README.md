@@ -42,8 +42,11 @@ CI compares totals for each written metric. Removing a repeated word can improve
 CI skips the macOS benchmark when the [speech inputs](scripts/accuracy-inputs.sh) match the base commit.
 Include new dependencies that affect accuracy in that list.
 
+CI runs the noisy lead-ins separately from the small sample, short phrases, dictation and prose.
+On `main`, a third macOS runner checks the full LibriSpeech list.
+
 CI reuses a baseline from `main` or the same pull request when the inputs, runner image and corpus match.
-Otherwise, CI measures the base first. The same scorer evaluates both runs.
+Otherwise, CI measures the base and candidate in parallel. The same scorer evaluates both runs.
 If the base predates the driver, CI warns and skips the comparison.
 
 ## Measure WER

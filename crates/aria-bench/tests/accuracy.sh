@@ -77,6 +77,7 @@ case "$2" in
         shift 2
         while [ "$#" -gt 0 ]; do
             case "$1" in
+                --driver) driver=$2 ;;
                 --progress-label) label=$2 ;;
                 --depth) depths=$2 ;;
                 --application) application=$2 ;;
@@ -86,13 +87,20 @@ case "$2" in
             shift 2
         done
         if [[ $out == */short ]]; then
-            [[ $depths == pipeline && $corpora == "$(cat "$TMPDIR/phrases")" ]] || exit 1
+            phrases=$(cat "$TMPDIR/phrases")
+            [[ $depths == pipeline ]] || exit 1
+            [[ $corpora == "$phrases" || $corpora == "${phrases%,*}" || $corpora == "${phrases#*,}" ]] || exit 1
         fi
         if [[ $corpora == */prose ]]; then
             [[ $application == com.apple.Notes && $depths == pipeline ]] || exit 1
         fi
-        driver=$(cat build/drivers/HEAD/aria-bench-driver)
+        case "$driver" in
+            HEAD) driver=$(cat build/drivers/HEAD/aria-bench-driver) ;;
+            /*/driver/HEAD/aria-bench-driver) driver=$(cat "$driver") ;;
+            *) exit 1 ;;
+        esac
         echo "$driver $label ${out##*/}" >> "$TMPDIR/order"
+        mkdir -p "${out%/*}"
         mkdir "$out"
         IFS=, read -ra folders <<< "$corpora"
         IFS=, read -ra depth_list <<< "$depths"
@@ -104,7 +112,7 @@ case "$2" in
         if [[ "$driver" == "${FAIL_DRIVER:-}" && "$depths" == model,pipeline ]]; then exit 1; fi
         ;;
     score)
-        [[ ! -d ${7%/base*}/candidate ]] || exit 1
+        [[ ! -d ${7%/base*}/candidate || $3 == */measured || $3 == */measured/* ]] || exit 1
         [[ $5 != *librispeech-small* || -f samples ]] || exit 1
         if [[ $3 == */short ]]; then [[ $5 == "$(cat phrases)" ]] || exit 1; fi
         mkdir "$7"
@@ -184,3 +192,40 @@ fi
 for result in build/accuracy/*.jsonl build/accuracy/short/*.jsonl build/accuracy/dictation/*.jsonl; do
     grep -qFx "${result##*/} inconclusive" main/verdicts.txt
 done
+
+measure() {
+    local run=$1 role=$2 group count=0
+    shift 2
+    mv "$run" "$run-prepared"
+    for group in "$@"; do
+        cp -R "$run-prepared" "$run"
+        bash "$script" --measure "$run" "$role" "$group"
+        count=$((count + $(find "$run/$role" -name '*.jsonl' | wc -l)))
+        mv "$run" "$run-$role-$group"
+    done
+    mv "$run-prepared" "$run"
+    for group in "$@"; do
+        cp -R "$run-$role-$group/$role" "$run/"
+    done
+    test "$(find "$run/$role" -name '*.jsonl' | wc -l)" -eq "$count"
+}
+
+EXPECTED=measured bash "$script" "" revision both --report "$fixture/serial"
+bash "$script" "" revision both --prepare "$fixture/split"
+[[ $(cat split/baseline) == measured ]] || exit 1
+measure "$fixture/split" measured sample lead3s full
+measure "$fixture/split" candidate sample lead3s full
+EXPECTED=measured bash "$script" --check "$fixture/split" both
+diff -r serial/candidate split/candidate
+diff -r serial/measured split/measured
+diff -u serial/verdicts.txt split/verdicts.txt
+
+bash "$script" build/Accuracy revision small --prepare "$fixture/cached"
+[[ $(cat cached/baseline) == cached && -d cached/base && ! -d cached/driver ]] || exit 1
+measure "$fixture/cached" candidate sample lead3s
+if EXPECTED=original bash "$script" --check "$fixture/cached-candidate-sample" small; then
+    echo "accepted a run without the lead3s group" >&2
+    exit 1
+fi
+EXPECTED=original bash "$script" --check "$fixture/cached" small
+diff -r sample/candidate cached/candidate
