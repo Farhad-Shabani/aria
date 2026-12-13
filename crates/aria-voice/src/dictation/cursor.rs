@@ -624,6 +624,21 @@ mod tests {
         }
     }
 
+    fn streaming_at(
+        output: OutputMode,
+        caret: Caret,
+    ) -> (CallLog, Cursor<Wandering>, Arc<ExecutionControl>) {
+        let log = CallLog::default();
+        let delivery = wandering(&log);
+        *delivery.caret.lock().unwrap() = caret;
+        let mut cursor = Cursor::new(delivery);
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        cursor
+            .dictation_started(&settings(DeliveryMode::Streaming, output), &control)
+            .unwrap();
+        (log, cursor, control)
+    }
+
     /// A streaming press in `mode` that typed `first`, then lost its field.
     fn left_after(mode: OutputMode, first: Utterance<'_>) -> (CallLog, Cursor<Wandering>) {
         let log = CallLog::default();
@@ -687,14 +702,7 @@ mod tests {
             || DeliveryError::FocusUnreadable,
         ];
         for refusal in refusals {
-            let log = CallLog::default();
-            let mut cursor = Cursor::new(wandering(&log));
-            cursor
-                .dictation_started(
-                    &settings(DeliveryMode::Streaming, OutputMode::Insert),
-                    &ExecutionControl::for_test(StopMode::Manual),
-                )
-                .unwrap();
+            let (log, mut cursor, _) = streaming_at(OutputMode::Insert, Caret::default());
             cursor.delivery.leave(refusal);
 
             cursor.segment(Utterance::anonymous("hello")).unwrap();
@@ -840,14 +848,7 @@ mod tests {
 
     #[test]
     fn a_caret_read_while_the_field_is_away_does_not_space_the_queue() {
-        let log = CallLog::default();
-        let mut cursor = Cursor::new(wandering(&log));
-        cursor
-            .dictation_started(
-                &settings(DeliveryMode::Streaming, OutputMode::Insert),
-                &ExecutionControl::for_test(StopMode::Manual),
-            )
-            .unwrap();
+        let (log, mut cursor, _) = streaming_at(OutputMode::Insert, Caret::default());
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
         *cursor.delivery.caret.lock().unwrap() = Caret::between("Elsewhere.", "");
 
@@ -1047,14 +1048,7 @@ mod tests {
     #[test]
     fn a_space_typed_by_hand_before_the_stop_keeps_the_return() {
         for output in [OutputMode::Insert, OutputMode::InsertAndSubmit] {
-            let log = CallLog::default();
-            let delivery = wandering(&log);
-            *delivery.caret.lock().unwrap() = Caret::between("", "notes");
-            let mut cursor = Cursor::new(delivery);
-            let control = ExecutionControl::for_test(StopMode::Manual);
-            cursor
-                .dictation_started(&settings(DeliveryMode::Streaming, output), &control)
-                .unwrap();
+            let (log, mut cursor, control) = streaming_at(output, Caret::between("", "notes"));
             let active = ActiveDictation::new(Arc::clone(&control));
             if output == OutputMode::Insert {
                 assert!(active.take_return());
@@ -1115,8 +1109,8 @@ mod tests {
     #[test]
     fn words_held_by_a_selection_to_the_end_are_kept_in_history() {
         for output in [OutputMode::Insert, OutputMode::InsertAndSubmit] {
-            let (log, mut cursor) = typed(output, Utterance::anonymous("hello"));
-            let control = Arc::clone(&cursor.session.as_ref().unwrap().control);
+            let (log, mut cursor, control) = streaming_at(output, Caret::default());
+            cursor.segment(Utterance::anonymous("hello")).unwrap();
             cursor.delivery.select(true);
 
             cursor.segment(Utterance::anonymous("over there")).unwrap();
@@ -1216,8 +1210,8 @@ mod tests {
 
     #[test]
     fn a_moved_caret_still_gets_the_persons_return() {
-        let (log, mut cursor) = typed(OutputMode::Insert, Utterance::anonymous("hello"));
-        let control = Arc::clone(&cursor.session.as_ref().unwrap().control);
+        let (log, mut cursor, control) = streaming_at(OutputMode::Insert, Caret::default());
+        cursor.segment(Utterance::anonymous("hello")).unwrap();
         let active = ActiveDictation::new(Arc::clone(&control));
         assert!(active.take_return());
         cursor.delivery.move_caret(Caret::between("x", ""));
@@ -1230,17 +1224,8 @@ mod tests {
 
     #[test]
     fn a_hand_edit_after_open_text_still_gets_the_submission() {
-        let log = CallLog::default();
-        let delivery = wandering(&log);
-        *delivery.caret.lock().unwrap() = Caret::between("", "notes");
-        let mut cursor = Cursor::new(delivery);
-        let control = ExecutionControl::for_test(StopMode::Manual);
-        cursor
-            .dictation_started(
-                &settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit),
-                &control,
-            )
-            .unwrap();
+        let (log, mut cursor, control) =
+            streaming_at(OutputMode::InsertAndSubmit, Caret::between("", "notes"));
         cursor.segment(streamed("open")).unwrap();
         cursor.delivery.move_caret(Caret::between("open ", "notes"));
 
@@ -1328,6 +1313,27 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_typing_closes_the_last_word_without_pressing_return() {
+        let (log, mut cursor, control) =
+            streaming_at(OutputMode::InsertAndSubmit, Caret::between("", "notes"));
+        cursor.segment(streamed("hello")).unwrap();
+        assert!(control.take_return());
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
+        let error = cursor.segment(streamed("world")).unwrap_err();
+        cursor.delivery.come_back();
+        cursor
+            .completed(Utterance::anonymous("hello world"))
+            .unwrap();
+        cursor.dictation_finished(Err(&error.into()));
+
+        assert_eq!(
+            log.entries(),
+            ["prepare:InsertAndSubmit", "deliver:hello", "deliver: "]
+        );
+        assert!(control.return_dropped());
+    }
+
+    #[test]
     fn auto_submit_follows_complete_or_streaming_delivery_once() {
         for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
             let (log, mut cursor) = cursor();
@@ -1361,17 +1367,8 @@ mod tests {
 
     #[test]
     fn a_refused_space_keeps_the_joined_text_from_being_submitted() {
-        let log = CallLog::default();
-        let delivery = wandering(&log);
-        *delivery.caret.lock().unwrap() = Caret::between("", "notes");
-        let mut cursor = Cursor::new(delivery);
-        let control = ExecutionControl::for_test(StopMode::Manual);
-        cursor
-            .dictation_started(
-                &settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit),
-                &control,
-            )
-            .unwrap();
+        let (log, mut cursor, control) =
+            streaming_at(OutputMode::InsertAndSubmit, Caret::between("", "notes"));
         cursor.segment(streamed("hello")).unwrap();
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
         cursor.completed(Utterance::anonymous("hello")).unwrap();
@@ -1576,8 +1573,9 @@ mod tests {
 
     #[test]
     fn a_return_is_dropped_when_text_was_left_behind() {
-        let (log, mut cursor) = left_after_hello(OutputMode::Insert);
-        let control = Arc::clone(&cursor.session.as_ref().unwrap().control);
+        let (log, mut cursor, control) = streaming_at(OutputMode::Insert, Caret::default());
+        cursor.segment(Utterance::anonymous("hello")).unwrap();
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
         assert!(control.take_return());
         cursor.segment(Utterance::anonymous("there")).unwrap();
 
@@ -1594,9 +1592,8 @@ mod tests {
 
     #[test]
     fn a_return_the_app_refuses_fails_nothing() {
-        let (log, mut cursor) = left_after_hello(OutputMode::Insert);
-        cursor.delivery.come_back();
-        let control = Arc::clone(&cursor.session.as_ref().unwrap().control);
+        let (log, mut cursor, control) = streaming_at(OutputMode::Insert, Caret::default());
+        cursor.segment(Utterance::anonymous("hello")).unwrap();
         assert!(control.take_return());
         *cursor.delivery.return_refusal.lock().unwrap() = Some(|| DeliveryError::TargetChanged);
 
@@ -1979,15 +1976,7 @@ mod tests {
 
     #[test]
     fn queued_words_use_the_caret_that_accepts_them() {
-        let log = CallLog::default();
-        let mut cursor = Cursor::new(wandering(&log));
-        let control = ExecutionControl::for_test(StopMode::Manual);
-        cursor
-            .dictation_started(
-                &settings(DeliveryMode::Streaming, OutputMode::Insert),
-                &control,
-            )
-            .unwrap();
+        let (log, mut cursor, _) = streaming_at(OutputMode::Insert, Caret::default());
         cursor.delivery.select(true);
         *cursor.delivery.caret.lock().unwrap() = Caret::between("x", "notes");
         cursor.segment(streamed("hello")).unwrap();
