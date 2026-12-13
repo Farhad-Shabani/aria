@@ -88,7 +88,7 @@ final class MarkMotionTests: XCTestCase {
         let quiet = advanced(MarkMotion(), .listening, for: 1)
         let loud = advanced(MarkMotion(), .listening, for: 1, level: 1)
         XCTAssertLessThan(quiet.ribbon.height, MarkMotion.restShare)
-        XCTAssertGreaterThan(loud.ribbon.height, 0.9)
+        XCTAssertEqual(loud.ribbon.height, RibbonVoice.mark.reach, accuracy: 0.05)
     }
 
     func testDeliveryBendsTheLineIntoTheCheck() {

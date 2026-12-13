@@ -2,9 +2,9 @@
 
 import SwiftUI
 
-/// Every number that shapes the logo as a record button, in its 128-point
-/// box, and times its check. The ribbon's waves and its motion come from
-/// `RibbonTuning`, shared with the Mac pill.
+/// Every number that shapes the logo as a record button and times its check.
+/// Its ribbon also reads `RibbonTuning`, shared with the Mac pill.
+/// `RibbonVoice.mark` sets how the ribbon follows the voice.
 enum MarkTuning {
     // Shape: the logo, as in assets/brand.
 
@@ -65,6 +65,13 @@ extension RibbonGeometry {
     }()
 }
 
+extension RibbonVoice {
+    /// The logo fills the screen, so it rises fast but falls slowly.
+    /// Dropping between syllables looks nervous.
+    static let mark = RibbonVoice(
+        attack: 0.03, release: 0.35, stiffness: 300, dampingRatio: 1, reach: 0.9, energySpeed: 0)
+}
+
 enum MarkStage: Equatable, Sendable {
     case rest
     case listening
@@ -83,7 +90,7 @@ struct MarkMotion: Equatable, Sendable {
     static let restShare = MarkTuning.restHeight / MarkTuning.loudHeight
 
     private(set) var stage = MarkStage.rest
-    private(set) var ribbon = RibbonMotion(height: restShare)
+    private(set) var ribbon = RibbonMotion(height: restShare, voice: .mark)
     /// Seconds in the current stage.
     private(set) var elapsed = 0.0
     /// Whether this rest follows a delivery, so the check unbends first.
@@ -109,7 +116,7 @@ struct MarkMotion: Equatable, Sendable {
         isReturning = stage == .done && next == .rest
         if next == .listening {
             // A new press starts from the resting wave, not the last press.
-            ribbon = RibbonMotion(height: Self.restShare)
+            ribbon = RibbonMotion(height: Self.restShare, voice: .mark)
         }
         stage = next
         elapsed = 0
