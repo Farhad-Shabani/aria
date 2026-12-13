@@ -19,7 +19,7 @@ happening. Its color tells the state:
 | <aria-pill state="recording" clock="4"></aria-pill> | Recording. The clock shows how long. |
 | <aria-pill state="recording" device="iphone" clock="4"></aria-pill> | Your [iPhone](./connect-devices.md) is recording. |
 | <aria-pill state="recording" device="applewatch" clock="4"></aria-pill> | Your Apple Watch is recording. |
-| <aria-pill state="recording" app="notes" clock="4"></aria-pill> | You left the text field. Typing resumes when you return to it. |
+| <aria-pill state="recording" app="notes" clock="4"></aria-pill> | You left the text field, or selected text in it. Typing resumes when you return or clear the selection. |
 | <aria-pill state="recording" names="ready" clock="4"></aria-pill> | The blue line means your [project vocabulary](./project-spellings.md) is in use. |
 | <aria-pill state="transcribing"></aria-pill> | Turning your speech into text. |
 | <aria-pill state="typing"></aria-pill> | Typing into the app. |
