@@ -146,7 +146,9 @@ jobs:
           if-no-files-found: error
 
   measure:
-    name: Measure ${{ matrix.role }} / ${{ matrix.group }}
+    name: &measurement >-
+      ${{ matrix.role == 'measured' && 'Base' || 'Candidate' }} /
+      ${{ fromJSON('{"sample":"Standard","lead3s":"Noisy lead-in","librispeech":"Full LibriSpeech"}')[matrix.group] }}
     needs: prepare
     runs-on: macos-26
     timeout-minutes: 60
@@ -179,6 +181,7 @@ jobs:
           key: ${{ env.MODEL_KEY }}
       - name: Measure speech accuracy
         env:
+          LABEL: *measurement
           ROLE: ${{ matrix.role }}
           GROUP: ${{ matrix.group }}
         run: |
@@ -187,7 +190,7 @@ jobs:
           bash crates/aria-bench/scripts/accuracy.sh --measure "$RUN_DIR" "$ROLE" "$GROUP"
           mkdir build/measurements
           mv "$RUN_DIR/$ROLE" build/measurements/
-          echo "| $ROLE $GROUP | $((SECONDS - start)) s |" > "build/measurements/$ROLE-$GROUP.md"
+          echo "| $LABEL | $((SECONDS - start)) s |" > "build/measurements/$ROLE-$GROUP.md"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: measurements-${{ matrix.role }}-${{ matrix.group }}
