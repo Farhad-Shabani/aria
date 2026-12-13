@@ -53,8 +53,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     outputs:
-      groups: ${{ steps.prepare.outputs.groups }}
-      roles: ${{ steps.prepare.outputs.roles }}
+      labels: ${{ steps.prepare.outputs.labels }}
+      measurements: ${{ steps.prepare.outputs.measurements }}
       image: ${{ steps.inputs.outputs.image }}
       results: ${{ steps.inputs.outputs.results }}
       seconds: ${{ steps.build.outputs.seconds }}
@@ -124,14 +124,10 @@ jobs:
           BASE: ${{ steps.base.outputs.cache-hit == 'true' && 'build/stored-results' || '' }}
         run: |
           bash crates/aria-bench/scripts/accuracy.sh "$BASE" "$BASE_SHA" "$SUITE" --prepare "$RUN_DIR"
-          groups=$(jq -Rc 'split(" ")' "$RUN_DIR/groups")
-          echo "groups=$groups" >> "$GITHUB_OUTPUT"
-          baseline=$(cat "$RUN_DIR/baseline")
-          if [ "$baseline" = measured ]; then
-            echo 'roles=["candidate","measured"]' >> "$GITHUB_OUTPUT"
-          else
-            echo 'roles=["candidate"]' >> "$GITHUB_OUTPUT"
-          fi
+          measurements=$(python3 crates/aria-bench/scripts/accuracy-matrix.py "$RUN_DIR")
+          labels=$(jq -c 'keys_unsorted' <<< "$measurements")
+          echo "measurements=$measurements" >> "$GITHUB_OUTPUT"
+          echo "labels=$labels" >> "$GITHUB_OUTPUT"
           # Manifests use absolute paths. Tar preserves execute bits and packs the libraries behind symlinks.
           echo "$GITHUB_WORKSPACE" > "$RUN_DIR/workspace"
           tar -chf "$RUNNER_TEMP/accuracy.tar" target/release/aria-bench target/release/*.dylib \
@@ -152,8 +148,10 @@ jobs:
     timeout-minutes: 60
     strategy:
       matrix:
-        group: ${{ fromJSON(needs.prepare.outputs.groups) }}
-        role: ${{ fromJSON(needs.prepare.outputs.roles) }}
+        label: ${{ fromJSON(needs.prepare.outputs.labels) }}
+    env:
+      ROLE: ${{ fromJSON(needs.prepare.outputs.measurements)[matrix.label].role }}
+      GROUP: ${{ fromJSON(needs.prepare.outputs.measurements)[matrix.label].group }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -181,11 +179,7 @@ jobs:
           key: ${{ env.MODEL_KEY }}
       - name: Measure speech accuracy
         env:
-          LABEL: >-
-            ${{ matrix.role == 'measured' && 'Base' || 'Candidate' }} /
-            ${{ fromJSON('{"sample":"Standard","lead3s":"Noisy lead-in","librispeech":"Full LibriSpeech"}')[matrix.group] }}
-          ROLE: ${{ matrix.role }}
-          GROUP: ${{ matrix.group }}
+          LABEL: ${{ matrix.label }}
         run: |
           test "$GITHUB_WORKSPACE" = "$(cat "$RUN_DIR/workspace")"
           start=$SECONDS
@@ -195,12 +189,12 @@ jobs:
           echo "| $LABEL | $((SECONDS - start)) s |" > "build/measurements/$ROLE-$GROUP.md"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: measurements-${{ matrix.role }}-${{ matrix.group }}
+          name: measurements-${{ env.ROLE }}-${{ env.GROUP }}
           path: build/measurements
           retention-days: 1
           if-no-files-found: error
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: matrix.role == 'candidate' && matrix.group == 'sample' && github.event_name == 'push' && steps.model.outputs.cache-hit != 'true'
+        if: env.ROLE == 'candidate' && env.GROUP == 'sample' && github.event_name == 'push' && steps.model.outputs.cache-hit != 'true'
         with:
           path: build/models/parakeet
           key: ${{ env.MODEL_KEY }}
