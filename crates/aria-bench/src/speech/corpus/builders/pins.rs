@@ -4,6 +4,8 @@ use aria_testkit::artifact::fingerprint;
 
 use super::{BuildError, io_error};
 
+pub(super) const PART_PREFIX: &str = ".recording-";
+
 pub(super) struct Row<'a> {
     pub(super) id: &'a str,
     pub(super) sha256: &'a str,
@@ -34,7 +36,9 @@ pub(super) fn ensure(
         return Ok(());
     }
     let folder = path.parent().unwrap_or(Path::new("."));
-    let staged = tempfile::NamedTempFile::new_in(folder)
+    let staged = tempfile::Builder::new()
+        .prefix(PART_PREFIX)
+        .tempfile_in(folder)
         .map_err(io_error(folder))?
         .into_temp_path();
     produce(&staged)?;

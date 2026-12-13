@@ -251,13 +251,19 @@ fn check_in_place(
                 return Err(foreign());
             }
             has_manifest = true;
-        } else if !(kind.is_file() && is_manifest_part(&path)) {
+        } else if !(kind.is_file() && is_part(&path, MANIFEST_PART_PREFIX)) {
             return Err(foreign());
         }
     }
     for (wav, kind) in recordings {
+        if !kind.is_file() {
+            return Err(foreign());
+        }
+        if is_part(&wav, pins::PART_PREFIX) {
+            continue;
+        }
         let sha256 = pins.get(wav.as_path()).ok_or_else(foreign)?;
-        if !kind.is_file() || (!has_manifest && !pins::pinned(&wav, sha256)?) {
+        if !has_manifest && !pins::pinned(&wav, sha256)? {
             return Err(foreign());
         }
     }
@@ -274,10 +280,10 @@ fn folder_entries(folder: &Path) -> Result<Vec<(PathBuf, fs::FileType)>, BuildEr
     Ok(entries)
 }
 
-fn is_manifest_part(path: &Path) -> bool {
+fn is_part(path: &Path, prefix: &str) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(MANIFEST_PART_PREFIX))
+        .is_some_and(|name| name.starts_with(prefix))
 }
 
 fn fixture_lines(manifest: &Path) -> Result<Vec<Line>, BuildError> {
@@ -760,6 +766,33 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_decode_does_not_block_the_next_build() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("librispeech");
+        let audio = folder.join(AUDIO);
+        fs::create_dir_all(&audio).unwrap();
+        let (list, bytes) = listed_corpus();
+        let rows = pins::parse(&list).unwrap();
+        let wav = root.path().join("1089-1-0000.wav");
+        let interrupted = pins::ensure(&rows[0], &wav, |part| {
+            fs::write(audio.join(part.file_name().unwrap()), b"partial").unwrap();
+            Err(BuildError::Cancelled)
+        });
+        assert!(matches!(interrupted, Err(BuildError::Cancelled)));
+
+        let corpus = build_listed(
+            Vec::new(),
+            &rows,
+            &folder,
+            || Ok(()),
+            writing(&bytes),
+            &never(),
+        );
+
+        assert_eq!(corpus.unwrap().entries().len(), rows.len());
+    }
+
+    #[test]
     fn a_matching_filename_alone_does_not_authorize_replacing_a_recording() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("short");
@@ -809,7 +842,7 @@ mod tests {
         let (list, bytes) = listed_corpus();
         let rows = pins::parse(&list).unwrap();
         type Plant = fn(&Path, &Path);
-        let cases: [(&str, Plant); 5] = [
+        let cases: [(&str, Plant); 6] = [
             ("a linked corpus folder", |folder, _| {
                 let target = folder.with_file_name("target");
                 fs::rename(folder, &target).unwrap();
@@ -826,6 +859,12 @@ mod tests {
             }),
             ("a linked manifest part", |folder, sentinel| {
                 let part = folder.join(format!("{MANIFEST_PART_PREFIX}left"));
+                std::os::unix::fs::symlink(sentinel, part).unwrap();
+            }),
+            ("a linked recording part", |folder, sentinel| {
+                let part = folder
+                    .join(AUDIO)
+                    .join(format!("{}left", pins::PART_PREFIX));
                 std::os::unix::fs::symlink(sentinel, part).unwrap();
             }),
             ("a manifest missing a row", |folder, _| {
