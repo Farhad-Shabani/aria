@@ -21,7 +21,7 @@ pub use layer::{
     SegmentCorrector, StreamEnd, VocabularyMatcher, Writing,
 };
 pub use sentences::{Punctuated, SentenceEnds, ends_sentence, without_closing_mark};
-pub use spacing::{Attachment, Caret, Ending, Spacing};
+pub use spacing::{Attachment, Caret, Ending, Lead, Spacing};
 
 use std::path::PathBuf;
 

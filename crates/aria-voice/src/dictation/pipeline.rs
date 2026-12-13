@@ -5590,7 +5590,7 @@ mod tests {
                 answers: vec![
                     None,
                     Some(|| DeliveryError::TargetChanged),
-                    Some(|| DeliveryError::CaretMoved),
+                    Some(|| DeliveryError::TargetUnverified),
                 ],
                 calls: std::sync::atomic::AtomicUsize::new(0),
             }),
@@ -5641,7 +5641,7 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_caret_after_typed_text_reads_as_stopped_partway() {
+    fn a_caret_moved_by_hand_keeps_the_press_going() {
         let control = ExecutionControl::for_test(StopMode::Manual);
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
@@ -5649,25 +5649,23 @@ mod tests {
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let mut sinks = (
             CallLog::default().history(),
-            Cursor::new(FailsAfter {
-                typed: 1,
-                refusal: || DeliveryError::CaretMoved,
-                delivered: std::sync::atomic::AtomicUsize::new(0),
+            Cursor::new(AnswersInTurn {
+                answers: vec![None, Some(|| DeliveryError::CaretMoved)],
+                calls: std::sync::atomic::AtomicUsize::new(0),
             }),
         );
         sinks.dictation_started(&settings, &control).unwrap();
-        for text in ["red", "green"] {
+        for text in ["red.", "green."] {
             let heard = heard(text);
             publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
         }
 
         let result = published.finish(
-            finished(Transcript::new("red green").unwrap()),
+            finished(Transcript::new("red. green.").unwrap()),
             false,
             &mut sinks,
         );
-
-        assert!(matches!(result, Err(DictationError::DeliveryInterrupted)));
+        assert!(result.is_ok());
     }
 
     #[test]

@@ -198,7 +198,7 @@ pub enum DictationError {
     #[error("text delivery target changed before insertion")]
     DeliveryTargetChanged,
 
-    #[error("typing stopped partway because focus or the caret moved")]
+    #[error("typing stopped partway because focus moved")]
     DeliveryInterrupted,
 
     #[error("Aria is switched off in the app in front")]
@@ -234,6 +234,7 @@ impl From<aria_platform::delivery::DeliveryError> for DictationError {
             DeliveryError::Cancelled => Self::Cancelled,
             DeliveryError::TargetChanged
             | DeliveryError::CaretMoved
+            | DeliveryError::TextSelected
             | DeliveryError::TargetUnverified => Self::DeliveryTargetChanged,
             DeliveryError::ApplicationExcluded => Self::ApplicationExcluded,
             DeliveryError::NoTextField => Self::NoTextField,

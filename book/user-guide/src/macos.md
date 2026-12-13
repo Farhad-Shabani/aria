@@ -66,6 +66,10 @@ resumes once you're back. With **After recording stops** or **Insert, then press
 Return**, it gives up instead. The [status pill](./status-pill.md) says where
 the words went.
 
+With **While speaking**, you can type, delete, or click in the field while you
+dictate. Aria types your next words at your cursor, and waits while text is
+selected.
+
 Faint words show only with **While speaking**, in apps that report their cursor.
 With [**Only type my voice**](./speaker-verification.md) on, they wait for your
 voice. To hide them, turn off **Show inline preview** in **Settings → General**.

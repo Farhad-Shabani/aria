@@ -182,6 +182,7 @@ fn joined(held: &str, text: &str, vocabulary: &VocabularyMatcher) -> String {
     let spacing = Spacing {
         attachment,
         ending: Ending::Open,
+        ..Spacing::default()
     };
     let mut joined = held.to_owned();
     joined.push_str(&Caret::between(held, "").insert_with(text, spacing));

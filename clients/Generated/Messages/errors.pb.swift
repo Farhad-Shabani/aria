@@ -63,8 +63,7 @@ public nonisolated enum Aria_Daemon_V1_ErrorCode: SwiftProtobuf.Enum, Swift.Case
   case deliveryFailed // = 106
   case deliveryTargetChanged // = 107
 
-  /// Streaming typed part of the text, then stopped because focus or the caret
-  /// moved.
+  /// Streaming typed part of the text, then stopped because focus moved.
   case deliveryInterrupted // = 108
 
   /// The app in front has Aria switched off, so nothing was recorded or typed.

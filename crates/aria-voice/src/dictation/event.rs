@@ -58,9 +58,9 @@ pub enum DictationStage {
         speaker: Option<SpeakerName>,
     },
     SegmentDelivered,
-    /// A finalized segment decoded while its field lacks focus. It types
-    /// when the field has focus again, and `SegmentDelivered` follows,
-    /// unless the press ends first.
+    /// A finalized segment decoded while its field lacks focus or holds a
+    /// selection. It types when the field has focus and a bare caret again,
+    /// and `SegmentDelivered` follows, unless the press ends first.
     SegmentQueued,
     /// The person's Return was held back to press after the text, and never
     /// pressed: Aria could not confirm the field. Comes after the terminal

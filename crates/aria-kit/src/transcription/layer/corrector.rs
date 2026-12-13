@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use super::super::sentences::{Punctuated, SentenceEnds};
-use super::super::spacing::{Attachment, Caret, Ending, Spacing};
+use super::super::spacing::{Attachment, Caret, Ending, Lead, Spacing};
 use super::correction::Preceding;
 use super::deferred::{DeferredWords, Unheld};
 use super::{Corrected, VocabularyMatcher, Writing};
@@ -132,6 +132,7 @@ impl<'a> SegmentCorrector<'a> {
             self.keep(Punctuated {
                 text: mark,
                 spacing: Spacing {
+                    lead: Lead::DeferredEnding,
                     ending: Ending::Open,
                     ..Spacing::default()
                 },
@@ -195,6 +196,7 @@ impl<'a> SegmentCorrector<'a> {
                 spacing: Spacing {
                     attachment: corrected.attachment,
                     ending: Ending::Spaced,
+                    ..Spacing::default()
                 },
             },
         };
@@ -237,6 +239,7 @@ fn joined(first: Punctuated, next: Punctuated) -> Punctuated {
         text: first.text + &next_text,
         spacing: Spacing {
             attachment: first.spacing.attachment,
+            lead: first.spacing.lead,
             ending: next.spacing.ending,
         },
     }

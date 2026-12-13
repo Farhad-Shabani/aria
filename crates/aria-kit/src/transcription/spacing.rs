@@ -31,6 +31,7 @@ pub struct Caret {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Spacing {
     pub attachment: Attachment,
+    pub lead: Lead,
     pub ending: Ending,
 }
 
@@ -45,6 +46,16 @@ pub enum Attachment {
     /// Spaced like a word, even with a symbol first. After `cd`, `../src`
     /// → ` ../src`.
     Spaced,
+}
+
+/// What inserted text leads with.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Lead {
+    #[default]
+    Own,
+    /// The mark the text before held back, as `. Then rest`. The mark meets
+    /// that text whatever the attachment, which stays the words' own.
+    DeferredEnding,
 }
 
 /// Whether a space follows inserted text before a word after the caret.
@@ -95,7 +106,11 @@ impl Caret {
     /// Like [`Caret::insert`], with the spaces `spacing` leaves out.
     #[must_use = "the caret has moved past text that must be typed"]
     pub fn insert_with(&mut self, text: &str, spacing: Spacing) -> String {
-        let leading = self.needs_leading_space(text, spacing.attachment);
+        let attachment = match spacing.lead {
+            Lead::Own => spacing.attachment,
+            Lead::DeferredEnding => Attachment::Auto,
+        };
+        let leading = self.needs_leading_space(text, attachment);
         let trailing = spacing.ending == Ending::Spaced
             && text
                 .chars()
