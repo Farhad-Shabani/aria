@@ -4,7 +4,7 @@ mod noise;
 mod pins;
 mod test_clean;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -51,6 +51,9 @@ pub enum Kind {
         /// Speech-to-noise ratio in decibels.
         snr_db: f64,
     },
+    LeadIn {
+        from: Corpus,
+    },
     /// Limits utterances to five words.
     Short {
         archive: PathBuf,
@@ -73,6 +76,7 @@ impl Kind {
             Self::Prose { .. } => "prose".to_owned(),
             Self::Dictation { .. } => "dictation".to_owned(),
             Self::Noisy { snr_db, .. } => format!("noisy-{snr_db}db"),
+            Self::LeadIn { .. } => "lead3s".to_owned(),
             Self::Short { .. } => "short".to_owned(),
             Self::Long { .. } => "long".to_owned(),
             Self::Pause { .. } => "pause".to_owned(),
@@ -80,8 +84,6 @@ impl Kind {
     }
 }
 
-/// Only LibriSpeech accepts an existing output folder. It preserves WAVs that match
-/// their pins.
 pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus, BuildError> {
     let folder = &destination(folder)?;
     let listed = |archive: &Path, to: &Path, shared, rows: &[pins::Row<'_>]| {
@@ -123,7 +125,13 @@ pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus,
             snr_db,
         } => {
             let mixer = Mixer::load(demand::fetch(noise, cancel)?, *snr_db)?;
-            build_noisy(from, &mixer, folder, cancel)
+            build_noisy(from, folder, cancel, |position, path, to| {
+                mixer.mix(position, path, to)
+            })
+        }
+        Kind::LeadIn { from } => build_noisy(from, folder, cancel, noise::lead_in()),
+        Kind::Short { archive } if folder.try_exists().map_err(io_error(folder))? => {
+            listed(archive, folder, Vec::new(), &pins::parse(SHORT)?)
         }
         Kind::Short { archive } => {
             let speakers = test_clean(archive, cancel)?;
@@ -169,10 +177,15 @@ fn build_listed(
         rows.iter()
             .map(|row| Line::new(audio.join(format!("{}.wav", row.id)), row.text)),
     );
-    check_in_place(folder, &lines)?;
+    let recordings = rows.iter().zip(&lines[shared..]);
+    let pins = recordings
+        .clone()
+        .map(|(row, line)| (line.path.as_path(), row.sha256))
+        .collect();
+    check_in_place(folder, &lines, &pins)?;
     create_dir(&audio)?;
     let mut download = Some(download);
-    for (row, line) in rows.iter().zip(&lines[shared..]) {
+    for (row, line) in recordings {
         check_cancel(cancel)?;
         pins::ensure(row, &line.path, |wav| {
             if let Some(download) = download.take() {
@@ -212,28 +225,39 @@ fn sample<'a>(
 }
 
 /// Rebuilding through a link could overwrite unrelated files.
-fn check_in_place(folder: &Path, built: &[Line]) -> Result<(), BuildError> {
-    if !folder.try_exists().map_err(io_error(folder))? {
-        return Ok(());
-    }
-    let audio = folder.join(AUDIO);
-    let pinned: HashSet<&Path> = built.iter().map(|line| line.path.as_path()).collect();
+fn check_in_place(
+    folder: &Path,
+    built: &[Line],
+    pins: &HashMap<&Path, &str>,
+) -> Result<(), BuildError> {
     let foreign = || BuildError::Exists {
         path: folder.to_owned(),
     };
+    match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_error(folder)(error)),
+        Ok(metadata) if !metadata.is_dir() => return Err(foreign()),
+        Ok(_) => {}
+    }
+    let audio = folder.join(AUDIO);
+    let mut recordings = Vec::new();
+    let mut has_manifest = false;
     for (path, kind) in folder_entries(folder)? {
         if path == audio && kind.is_dir() {
-            for (wav, kind) in folder_entries(&audio)? {
-                if !kind.is_file() || !pinned.contains(wav.as_path()) {
-                    return Err(foreign());
-                }
-            }
+            recordings = folder_entries(&audio)?;
         } else if path == folder.join(MANIFEST) && kind.is_file() {
             let text = fs::read_to_string(&path).map_err(io_error(&path))?;
             if text != manifest_text(built)? {
                 return Err(foreign());
             }
+            has_manifest = true;
         } else if !(kind.is_file() && is_manifest_part(&path)) {
+            return Err(foreign());
+        }
+    }
+    for (wav, kind) in recordings {
+        let sha256 = pins.get(wav.as_path()).ok_or_else(foreign)?;
+        if !kind.is_file() || (!has_manifest && !pins::pinned(&wav, sha256)?) {
             return Err(foreign());
         }
     }
@@ -276,16 +300,16 @@ fn fixture_lines(manifest: &Path) -> Result<Vec<Line>, BuildError> {
 
 fn build_noisy(
     from: &Corpus,
-    mixer: &Mixer,
     folder: &Path,
     cancel: &CancelToken,
+    mut write: impl FnMut(usize, &Path, &Path) -> Result<(), BuildError>,
 ) -> Result<Corpus, BuildError> {
     let staging = Staging::create(folder)?;
     let mut lines = Vec::with_capacity(from.entries().len());
     for (position, entry) in from.entries().iter().enumerate() {
         check_cancel(cancel)?;
         let audio = staging.audio(&entry.id);
-        mixer.mix(position, &entry.path, &audio.staged)?;
+        write(position, &entry.path, &audio.staged)?;
         lines.push(Line {
             path: audio.path,
             spoken: entry.spoken.clone(),
@@ -736,11 +760,61 @@ mod tests {
     }
 
     #[test]
+    fn a_matching_filename_alone_does_not_authorize_replacing_a_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("short");
+        let audio = folder.join(AUDIO);
+        fs::create_dir_all(&audio).unwrap();
+        let (list, bytes) = listed_corpus();
+        let rows = pins::parse(&list).unwrap();
+        let edited = audio.join("1188-2-0000.wav");
+        fs::write(&edited, b"mine").unwrap();
+
+        let result = build_listed(
+            Vec::new(),
+            &rows,
+            &folder,
+            || panic!("check the entire folder before downloading"),
+            writing(&bytes),
+            &never(),
+        );
+
+        assert!(matches!(result, Err(BuildError::Exists { .. })));
+        assert_eq!(fs::read(&edited).unwrap(), b"mine");
+        assert!(!audio.join("1089-1-0000.wav").exists());
+    }
+
+    #[test]
+    fn a_matching_manifest_allows_repair_without_writing_through_hard_links() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("short");
+        let (list, bytes) = listed_corpus();
+        let rows = pins::parse(&list).unwrap();
+        let write = writing(&bytes);
+        let build = || build_listed(Vec::new(), &rows, &folder, || Ok(()), write, &never());
+        build().unwrap();
+        let wav = folder.join(AUDIO).join("1089-1-0000.wav");
+        let other = root.path().join("other.wav");
+        fs::write(&wav, b"stale").unwrap();
+        fs::hard_link(&wav, &other).unwrap();
+
+        build().unwrap();
+
+        assert_eq!(fs::read(wav).unwrap(), bytes);
+        assert_eq!(fs::read(other).unwrap(), b"stale");
+    }
+
+    #[test]
     fn a_folder_holding_what_the_build_never_writes_is_kept() {
         let (list, bytes) = listed_corpus();
         let rows = pins::parse(&list).unwrap();
         type Plant = fn(&Path, &Path);
-        let cases: [(&str, Plant); 4] = [
+        let cases: [(&str, Plant); 5] = [
+            ("a linked corpus folder", |folder, _| {
+                let target = folder.with_file_name("target");
+                fs::rename(folder, &target).unwrap();
+                std::os::unix::fs::symlink(target, folder).unwrap();
+            }),
             ("a tagged manifest", |folder, _| {
                 let tagged = manifest(folder).replacen("\t\t\n", "\t\taccent\n", 1);
                 fs::write(folder.join(MANIFEST), tagged).unwrap();
@@ -841,6 +915,22 @@ mod tests {
 
         assert!(matches!(built, Err(BuildError::Cancelled)), "{built:?}");
         assert!(!folder.join(MANIFEST).exists());
+    }
+
+    #[test]
+    fn short_checks_the_restored_folder_before_accessing_the_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("short");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(MANIFEST), "foreign").unwrap();
+        let kind = Kind::Short {
+            archive: folder.join(MANIFEST),
+        };
+
+        let result = build(&kind, &folder, &never());
+
+        assert!(matches!(result, Err(BuildError::Exists { .. })));
+        assert_eq!(manifest(&folder), "foreign");
     }
 
     #[test]
@@ -998,6 +1088,41 @@ mod tests {
     }
 
     #[test]
+    fn a_lead_in_matches_the_opening_level_and_preserves_the_phrase() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let mut samples = speech(1);
+        samples[..1_600].fill(0.03125);
+        let mut lines = String::new();
+        for id in ["a", "b"] {
+            let path = source.join(format!("{id}.wav"));
+            write_wav(&path, &Clip::canonical(samples.clone())).unwrap();
+            lines.push_str(&Line::new(path, "hello").encode().unwrap());
+        }
+        fs::write(source.join(MANIFEST), lines).unwrap();
+        let kind = Kind::LeadIn {
+            from: Corpus::load(&source).unwrap(),
+        };
+        let first = build(&kind, &root.path().join(kind.name()), &never()).unwrap();
+        let again = build(&kind, &root.path().join("again"), &never()).unwrap();
+
+        assert_ne!(
+            first.entries()[0].audio_sha256,
+            first.entries()[1].audio_sha256
+        );
+        for (entry, repeated) in first.entries().iter().zip(again.entries()) {
+            assert_eq!(entry.audio_sha256, repeated.audio_sha256);
+            let clip = read_wav(&entry.path).unwrap();
+            let (noise, phrase) = clip.samples().split_at(48_000);
+            assert_eq!(phrase, samples);
+            let rms = (noise.iter().map(|s| s * s).sum::<f32>() / noise.len() as f32).sqrt();
+            assert!((rms - 0.03125).abs() < 0.001);
+            assert!(noise.iter().any(|&s| s < 0.0));
+        }
+    }
+
+    #[test]
     fn a_noisy_corpus_keeps_each_entrys_references_tags_and_vocabulary() {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("dictation");
@@ -1030,12 +1155,13 @@ mod tests {
         let mixer = Mixer::load(vec![noise.join("hum.wav")], 10.0).unwrap();
         let folder = root.path().join("noisy-10db");
 
-        let noisy_corpus = build_noisy(&from, &mixer, &folder, &never()).unwrap();
+        let mix = |position, path: &Path, to: &Path| mixer.mix(position, path, to);
+        let noisy_corpus = build_noisy(&from, &folder, &never(), mix).unwrap();
         assert_eq!(
             fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        let again = build_noisy(&from, &mixer, &folder, &never());
+        let again = build_noisy(&from, &folder, &never(), mix);
 
         for (mixed, clean) in noisy_corpus.entries().iter().zip(from.entries()) {
             assert_eq!(mixed.id, clean.id);

@@ -29,6 +29,8 @@ clap               = { workspace = true }
 claxon             = "0.4.3"
 hound              = { workspace = true }
 ort                = { workspace = true }
+rand_chacha        = { version = "0.9", default-features = false }
+rand_distr         = "0.5"
 signal-hook        = { version = "0.4", default-features = false }
 serde              = { workspace = true }
 serde_json         = { workspace = true }

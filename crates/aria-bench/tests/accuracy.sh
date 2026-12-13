@@ -66,6 +66,10 @@ set -euo pipefail
 case "$2" in
     corpus)
         echo "$4" >> built
+        if [[ $4 == lead3s ]]; then
+            [[ $5 == --from && $6 == "$TMPDIR/build/corpora/short" && $7 == --out ]] || exit 1
+            echo "$6,$8" > phrases
+        fi
         if [[ $4 == librispeech-small ]]; then echo "$6" >> samples; fi
         ;;
     model) echo "$PWD/model" ;;
@@ -81,11 +85,14 @@ case "$2" in
             esac
             shift 2
         done
+        if [[ $out == */short ]]; then
+            [[ $depths == pipeline && $corpora == "$(cat "$TMPDIR/phrases")" ]] || exit 1
+        fi
         if [[ $corpora == */prose ]]; then
             [[ $application == com.apple.Notes && $depths == pipeline ]] || exit 1
         fi
         driver=$(cat build/drivers/HEAD/aria-bench-driver)
-        echo "$driver $label" >> "$TMPDIR/order"
+        echo "$driver $label ${out##*/}" >> "$TMPDIR/order"
         mkdir "$out"
         IFS=, read -ra folders <<< "$corpora"
         IFS=, read -ra depth_list <<< "$depths"
@@ -97,7 +104,9 @@ case "$2" in
         if [[ "$driver" == "${FAIL_DRIVER:-}" && "$depths" == model,pipeline ]]; then exit 1; fi
         ;;
     score)
+        [[ ! -d ${7%/base*}/candidate ]] || exit 1
         [[ $5 != *librispeech-small* || -f samples ]] || exit 1
+        if [[ $3 == */short ]]; then [[ $5 == "$(cat phrases)" ]] || exit 1; fi
         mkdir "$7"
         cp "$3"/*.jsonl "$7/"
         ;;
@@ -120,13 +129,32 @@ case "$2" in
 esac
 STUB
 chmod +x bin/* target/release/aria-bench
+if just accuracy-check build/Accuracy "" small > failure.log 2>&1; then
+    echo "accepted a saved run without short results" >&2
+    exit 1
+fi
+[[ ! -e built ]] || exit 1
+grep -qF 'just accuracy-check "" COMMIT small' failure.log
+
+mkdir build/accuracy/short
+for name in short lead3s; do
+    echo original > "build/accuracy/short/pipeline-$name.jsonl"
+done
 EXPECTED=original just accuracy-check build/Accuracy revision
-[[ "$(cat built)" == $'librispeech\ndictation\nprose' ]] || exit 1
+[[ "$(cat built)" == $'librispeech\nshort\nlead3s\ndictation\nprose' ]] || exit 1
 EXPECTED=original just accuracy-check build/Accuracy revision small
 echo 'additional-id' >> crates/aria-bench/corpus/librispeech-small.txt
 : > order
 EXPECTED=measured just accuracy-check "" revision small
-[[ $(cat order) == $'measured Base\nmeasured Base\ncandidate Candidate\ncandidate Candidate\ncandidate Candidate' ]] || exit 1
+diff -u order - <<'ORDER'
+measured Base measured
+measured Base short
+measured Base dictation
+candidate Candidate candidate
+candidate Candidate short
+candidate Candidate dictation
+candidate Candidate prose
+ORDER
 [[ $(cat target/release/aria-bench-driver) == candidate ]] || exit 1
 test "$(sort -u samples | wc -l)" -eq 2
 [[ "$(cat build/accuracy/model-librispeech.jsonl)" == original ]] || exit 1
@@ -144,12 +172,15 @@ EXPECTED=measured bash "$script" "" revision small
 bash "$script" "" "" small --report "$fixture/sample"
 [[ -f sample/candidate/model-librispeech-small.jsonl && ! -d sample/base ]] || exit 1
 [[ ! -e sample/candidate/model-librispeech.jsonl ]] || exit 1
+for name in short lead3s; do
+    [[ -f sample/candidate/short/pipeline-$name.jsonl ]] || exit 1
+done
 grep -q 'Measured only' sample/verdicts.txt
 grep -q 'exact written matches 1/1' sample/verdicts.txt
 if EXPECTED=original DECISION=inconclusive bash "$script" build/Accuracy revision both --report "$fixture/main"; then
     echo "accepted an inconclusive comparison" >&2
     exit 1
 fi
-for result in build/accuracy/*.jsonl build/accuracy/dictation/*.jsonl; do
+for result in build/accuracy/*.jsonl build/accuracy/short/*.jsonl build/accuracy/dictation/*.jsonl; do
     grep -qFx "${result##*/} inconclusive" main/verdicts.txt
 done

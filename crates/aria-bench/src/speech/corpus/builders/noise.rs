@@ -4,10 +4,30 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aria_kit::audio::{Clip, canonical_samples, read_wav, write_wav};
+use rand_chacha::{ChaCha8Rng, rand_core::SeedableRng};
+use rand_distr::{Distribution, StandardNormal};
 
 use super::BuildError;
 
 const OPENING_STEP: u64 = canonical_samples(Duration::from_secs(30));
+
+pub(super) fn lead_in() -> impl FnMut(usize, &Path, &Path) -> Result<(), BuildError> {
+    let mut rng = ChaCha8Rng::seed_from_u64(7);
+    let length = canonical_samples(Duration::from_secs(3)) as usize;
+    let opening = canonical_samples(Duration::from_millis(100)) as usize;
+    move |_, path, to| {
+        let speech = read_wav(path)?.into_canonical()?;
+        let samples = speech.samples();
+        let rms = power(&samples[..samples.len().min(opening)]).sqrt();
+        let mut recording = Vec::with_capacity(length + samples.len());
+        recording.resize_with(length, || {
+            let sample: f64 = StandardNormal.sample(&mut rng);
+            (sample * rms) as f32
+        });
+        recording.extend_from_slice(samples);
+        Ok(write_wav(to, &Clip::canonical(recording))?)
+    }
+}
 
 pub(super) struct Mixer {
     noises: Vec<Noise>,

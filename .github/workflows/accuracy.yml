@@ -72,16 +72,17 @@ jobs:
       - name: Identify the runner image and corpus inputs
         id: inputs
         env:
-          DICTATION: ${{ hashFiles('crates/aria-bench/corpus/dictation/**', 'crates/aria-bench/scripts/accuracy.sh') }}
+          FIXTURES: ${{ hashFiles('crates/aria-bench/corpus/dictation/**', 'crates/aria-bench/scripts/accuracy.sh', 'crates/aria-bench/src/speech/corpus/builders/noise.rs') }}
         run: |
           LISTS=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists)
           echo "lists=$LISTS" >> "$GITHUB_OUTPUT"
-          echo "results=${ImageOS:-unknown}-${ImageVersion:-unknown}-$LISTS-$DICTATION" >> "$GITHUB_OUTPUT"
+          echo "results=${ImageOS:-unknown}-${ImageVersion:-unknown}-$LISTS-$FIXTURES" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: corpus
         with:
           path: |
             build/corpora/librispeech/wav
+            build/corpora/short/wav
             build/accuracy-corpora/*/librispeech-small/wav
           key: corpora-librispeech-${{ steps.inputs.outputs.lists }}
       - name: Build the driver and prepare LibriSpeech
@@ -150,7 +151,8 @@ jobs:
               echo '</details>'
               echo
               target/release/aria-bench stt compare --markdown \
-                "$RUN_DIR/candidate" "$RUN_DIR/candidate/dictation" "$RUN_DIR/candidate/prose"
+                "$RUN_DIR/candidate" "$RUN_DIR/candidate/short" \
+                "$RUN_DIR/candidate/dictation" "$RUN_DIR/candidate/prose"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

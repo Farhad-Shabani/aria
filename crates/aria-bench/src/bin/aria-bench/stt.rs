@@ -106,6 +106,14 @@ enum KindArg {
         #[arg(long, allow_negative_numbers = true)]
         snr: f64,
     },
+    #[command(
+        name = "lead3s",
+        about = "Prepend three seconds of Gaussian noise to each recording."
+    )]
+    LeadIn {
+        #[arg(long, help = "Source corpus name or folder")]
+        from: String,
+    },
     /// Test-clean utterances of five words or fewer.
     Short,
     /// Test-clean utterances joined into 90 to 115 second recordings.
@@ -379,6 +387,9 @@ fn build_corpus(cli: &BuildCli) -> Result<Exit, Failure> {
                 snr_db: *snr,
             }
         }
+        KindArg::LeadIn { from } => Kind::LeadIn {
+            from: load_corpus(from, &root).map_err(usage)?,
+        },
         KindArg::Short => Kind::Short { archive },
         KindArg::Long => Kind::Long { archive },
         KindArg::Pause => Kind::Pause { archive },

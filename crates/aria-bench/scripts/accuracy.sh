@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shopt -s nullglob
 
 base=${1:-}
 commit=${2:-}
@@ -7,7 +8,14 @@ suite=${3:-full}
 root=$PWD
 bench="$root/target/release/aria-bench"
 measure_base=false
-if [ ! -d "$base" ] && { [ -n "$base" ] || [ -n "$commit" ]; }; then
+if [ -d "$base" ]; then
+    short_results=("$base"/short/*.jsonl)
+    if [ "${#short_results[@]}" -lt 2 ]; then
+        echo "error: expected short and lead3s results in $base/short" >&2
+        printf 'Remeasure the base commit with just accuracy-check "" COMMIT %q\n' "$suite" >&2
+        exit 1
+    fi
+elif [ -n "$base" ] || [ -n "$commit" ]; then
     if [ -e "$base" ] || [ -L "$base" ] || [ -z "$commit" ]; then
         echo "error: no run folder at $base" >&2
         exit 1
@@ -57,6 +65,11 @@ case "$suite" in
 esac
 
 corpus_list=$(IFS=,; echo "${corpora[*]}")
+short="$root/build/corpora/short"
+"$bench" stt corpus build short --out "$short"
+lead="$run/lead3s"
+"$bench" stt corpus build lead3s --from "$short" --out "$lead"
+phrases="$short,$lead"
 dictation="$run/dictation"
 "$bench" stt corpus build dictation --out "$dictation"
 model="$("$bench" stt model fetch parakeet)"
@@ -74,6 +87,7 @@ record_time() {
 run_driver() {
     local -a args=("${common[@]}" --progress-label "$1")
     "$bench" "${args[@]}" --depth model,pipeline --corpus "$corpus_list" --out "$2"
+    "$bench" "${args[@]}" --depth pipeline --corpus "$phrases" --out "$2/short"
     "$bench" "${args[@]}" --depth pipeline,vocabulary,cleaned --corpus "$dictation" --out "$2/dictation"
 }
 
@@ -105,11 +119,17 @@ if [ "$measure_base" = true ]; then
 elif [ -n "$base" ]; then
     echo "Base · reusing saved results from $base" >&2
 fi
+if [ -n "$base" ]; then
+    "$bench" stt score "$base" --corpus "$corpus_list" --out "$run/base"
+    "$bench" stt score "$base/short" --corpus "$phrases" --out "$run/base/short"
+    "$bench" stt score "$base/dictation" --corpus "$dictation" --out "$run/base/dictation"
+fi
+
 start=$SECONDS
 run_driver Candidate "$run/candidate"
-spoken=("$run"/candidate/*.jsonl)
+spoken=("$run"/candidate/*.jsonl "$run"/candidate/short/*.jsonl)
 written=("$run"/candidate/dictation/*.jsonl)
-if [ "${#spoken[@]}" -ne "$((2 * ${#corpora[@]}))" ] || [ "${#written[@]}" -ne 3 ]; then
+if [ "${#spoken[@]}" -ne "$((2 * ${#corpora[@]} + 2))" ] || [ "${#written[@]}" -ne 3 ]; then
     echo "error: missing accuracy results" >&2
     exit 1
 fi
@@ -130,9 +150,6 @@ if [ -z "$base" ]; then
     if [ -n "$report" ]; then
         echo "$message" > "$report"
     fi
-else
-    "$bench" stt score "$base" --corpus "$corpus_list" --out "$run/base"
-    "$bench" stt score "$base/dictation" --corpus "$dictation" --out "$run/base/dictation"
 fi
 
 check() {
@@ -147,7 +164,7 @@ check() {
 check "${prose_results[0]}" --exact-written
 if [ -n "$base" ]; then
     for result in "${spoken[@]}"; do
-        check "$result" --baseline "$run/base/${result##*/}" --max-wer-increase 0.005
+        check "$result" --baseline "$run/base/${result#"$run/candidate/"}" --max-wer-increase 0.005
     done
     for result in "${written[@]}"; do
         check "$result" --baseline "$run/base/dictation/${result##*/}" --check-written

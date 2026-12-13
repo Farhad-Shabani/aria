@@ -230,6 +230,8 @@ dependencies = [
  "ort",
  "proc-macro2",
  "quote",
+ "rand_chacha",
+ "rand_distr",
  "regex",
  "serde",
  "serde_json",

@@ -19,8 +19,9 @@ Only prose requires an exact match (`Read and/or write.`). The driver applies No
 | Compare with a saved pull request run | `just accuracy-check /absolute/path/to/base-run "" small` |
 
 For saved runs, use the folder from the `accuracy-check` artifact.
+If it lacks the `short/` results, use the Git commit instead.
 
-Open `candidate/` under the printed path for LibriSpeech scores and the `dictation/` and `prose/` subfolders.
+Open `candidate/` under the printed path for LibriSpeech scores and the `short/`, `dictation/` and `prose/` subfolders.
 Find baseline scores in `base/`. For a Git commit, `measured/` holds the base run.
 
 ## What fails the accuracy check
@@ -30,7 +31,8 @@ On `main`, CI also checks the full list.
 
 | Recordings | Depths | Failure |
 |---|---|---|
-| LibriSpeech | `model`, `pipeline` | The upper bound of the paired 95% confidence interval for the increase in word error rate (WER) exceeds 0.5 percentage points. |
+| LibriSpeech sample and full list | `model`, `pipeline` | The upper bound of the paired 95% confidence interval for the increase in word error rate (WER) exceeds 0.5 percentage points. |
+| [Short phrases](corpus/librispeech-short.tsv) with and without a noisy lead-in | `pipeline` | Each corpus has the same WER limit as the LibriSpeech sample. |
 | [Dictation](corpus/dictation/dictation.tsv) | `pipeline`, `vocabulary`, `cleaned` | More word, sentence ending or capitalization errors, or fewer exact name matches. |
 | [Prose](corpus/dictation/prose.tsv) | `pipeline` | The Notes transcript differs from the expected text. |
 
@@ -96,13 +98,18 @@ Use `--name NAME` to change the name or `--out PATH` to choose a folder.
 | `prose` | A spoken slash for Notes formatting |
 | `dictation` | Short clips with spoken and written references, a dictionary and a sample project |
 | `short` | Every test-clean utterance of five words or fewer |
+| `lead3s --from NAME` | Each recording from `NAME` with three seconds of Gaussian noise before it |
 | `long` | Test-clean utterances joined into 90 to 115 s recordings, at most one per speaker |
 | `pause` | Like `long`, with 3 s of silence between utterances |
 | `noisy --from NAME --snr DB` | A copy of `NAME` with room noise, named `noisy-DBdb` |
 
 The first LibriSpeech build downloads the archive to `build/corpus/librispeech`.
-Only `librispeech` and `librispeech-small` accept existing folders.
-They share overlapping WAVs, check recording hashes and reject unrelated files.
+`librispeech`, `librispeech-small` and `short` reuse existing folders after checking recording hashes and rejecting unrelated files.
+`librispeech-small` shares overlapping WAVs with `librispeech`.
+
+CI builds `lead3s` from `short`. The builder draws noise in manifest order with seed 7.
+It sets the noise level from the root mean square of each recording's first 100 ms.
+Very quiet openings can produce a silent lead-in after 16-bit rounding.
 
 The human dictation clips share one speaker from [Streaming Dictation ASR](../../THIRD-PARTY-NOTICES.md#streaming-dictation-asr).
 The synthetic clips use eSpeak NG (US English) to isolate specific corrections.
