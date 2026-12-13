@@ -1,67 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shopt -s nullglob
 
-base=${1:-}
-commit=${2:-}
-suite=${3:-full}
 root=$PWD
 bench="$root/target/release/aria-bench"
-measure_base=false
-if [ ! -d "$base" ] && { [ -n "$base" ] || [ -n "$commit" ]; }; then
-    if [ -e "$base" ] || [ -L "$base" ] || [ -z "$commit" ]; then
-        echo "error: no run folder at $base" >&2
-        exit 1
-    fi
-    if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
-        git fetch --quiet --no-tags --depth 1 origin "$commit"
-    fi
-    manifest="$(git ls-tree --name-only "$commit" -- crates/aria-bench-driver/Cargo.toml)"
-    if [ -n "$manifest" ]; then
-        measure_base=true
-    else
-        echo "warning: $commit predates the speech bench" >&2
-        base=
-    fi
-fi
-
-report=
-if [ "$#" -gt 3 ]; then
-    if [ "$#" -ne 5 ] || [ "$4" != --report ]; then
-        echo "usage: accuracy.sh BASE COMMIT SUITE [--report DIR]" >&2
-        exit 1
-    fi
-    run=${5:?missing report folder}
-    mkdir -m 700 -- "$run"
-    run=$(cd "$run" && pwd)
-    report="$run/verdicts.txt"
-else
-    mkdir -p build
-    run="$(mktemp -d "$root/build/accuracy.XXXXXXXX")"
-fi
-echo "Accuracy results in $run" >&2
-
 full="$root/build/corpora/librispeech"
-case "$suite" in
-    full)
-        "$bench" stt corpus build librispeech
-        corpora=("$full")
-        ;;
-    small|both)
-        lists=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists)
-        sample="$root/build/accuracy-corpora/$lists/librispeech-small"
-        "$bench" stt corpus build librispeech-small --out "$sample"
-        corpora=("$sample")
-        if [ "$suite" = both ]; then corpora=("$full" "$sample"); fi
-        ;;
-    *) echo "unknown accuracy suite: $suite" >&2; exit 1 ;;
-esac
-
-corpus_list=$(IFS=,; echo "${corpora[*]}")
-dictation="$run/dictation"
-"$bench" stt corpus build dictation --out "$dictation"
-model="$("$bench" stt model fetch parakeet)"
-
-common=(stt run --driver HEAD --backend parakeet --model "$model" --device cpu)
+short="$root/build/corpora/short"
 
 record_time() {
     local elapsed=$((SECONDS - $2))
@@ -71,13 +15,8 @@ record_time() {
     fi
 }
 
-run_driver() {
-    local -a args=("${common[@]}" --progress-label "$1")
-    "$bench" "${args[@]}" --depth model,pipeline --corpus "$corpus_list" --out "$2"
-    "$bench" "${args[@]}" --depth pipeline,vocabulary,cleaned --corpus "$dictation" --out "$2/dictation"
-}
-
-run_base() (
+build_base() (
+    local commit=$1
     checkout="$(mktemp -d)"
     git worktree add --quiet --detach "$checkout" "$commit"
     trap 'git -C "$root" worktree remove --force "$checkout"' EXIT
@@ -94,29 +33,176 @@ run_base() (
     cd "$checkout"
     bash "$root/crates/aria-bench/scripts/build-driver.sh"
     record_time "Base build" "$start"
-    start=$SECONDS
-    run_driver Base "$run/measured"
-    record_time "Base benchmark" "$start"
+    mkdir "$run/driver"
+    cp -R build/drivers/HEAD "$run/driver/"
 )
 
-if [ "$measure_base" = true ]; then
-    run_base
-    base="$run/measured"
-elif [ -n "$base" ]; then
-    echo "Base · reusing saved results from $base" >&2
-fi
-start=$SECONDS
-run_driver Candidate "$run/candidate"
-spoken=("$run"/candidate/*.jsonl)
+select_groups() {
+    local group lists
+    sample=
+    corpora=()
+    phrases=()
+    include_written=false
+    for group in "$@"; do
+        case "$group" in
+            librispeech) corpora+=("$full") ;;
+            sample|short)
+                if [ "$group" = sample ]; then
+                    lists=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists)
+                    sample="$root/build/accuracy-corpora/$lists/librispeech-small"
+                    corpora+=("$sample")
+                fi
+                phrases+=("$short")
+                include_written=true
+                ;;
+            lead3s) phrases+=("$run/lead3s") ;;
+            *) echo "unknown accuracy group: $group" >&2; exit 1 ;;
+        esac
+    done
+}
+
+measure() {
+    local role=$1 label driver start=$SECONDS
+    local out="$run/$role"
+    case "$role" in
+        candidate) label=Candidate; driver=HEAD ;;
+        measured) label=Base; driver="$run/driver/HEAD/aria-bench-driver" ;;
+        *) echo "unknown accuracy role: $role" >&2; exit 1 ;;
+    esac
+    local -a args=(stt run --driver "$driver" --backend parakeet --model "$model" --device cpu --progress-label "$label")
+    local IFS=,
+    if [ "${#corpora[@]}" -gt 0 ]; then
+        "$bench" "${args[@]}" --depth model,pipeline --corpus "${corpora[*]}" --out "$out"
+    fi
+    if [ "${#phrases[@]}" -gt 0 ]; then
+        "$bench" "${args[@]}" --depth pipeline --corpus "${phrases[*]}" --out "$out/short"
+    fi
+    if [ "$include_written" = true ]; then
+        "$bench" "${args[@]}" --depth pipeline,vocabulary,cleaned --corpus "$run/dictation" --out "$out/dictation"
+        if [ "$role" = candidate ]; then
+            "$bench" "${args[@]}" --depth pipeline --application com.apple.Notes --corpus "$run/prose" --out "$out/prose"
+        fi
+    fi
+    record_time "$label benchmark" "$start"
+}
+
+score_base() {
+    local IFS=,
+    "$bench" stt score "$1" --corpus "${corpora[*]}" --out "$run/base"
+    "$bench" stt score "$1/short" --corpus "${phrases[*]}" --out "$run/base/short"
+    "$bench" stt score "$1/dictation" --corpus "$run/dictation" --out "$run/base/dictation"
+}
+
+prepare() {
+    local base=${1:-} commit=${2:-} suite=${3:-full} manifest
+    case "$suite" in
+        full) groups=(librispeech short lead3s) ;;
+        small) groups=(sample lead3s) ;;
+        both) groups=(librispeech sample lead3s) ;;
+        *) echo "unknown accuracy suite: $suite" >&2; exit 1 ;;
+    esac
+    baseline=none
+    if [ -d "$base" ]; then
+        short_results=("$base"/short/*.jsonl)
+        if [ "${#short_results[@]}" -lt 2 ]; then
+            echo "error: expected short and lead3s results in $base/short" >&2
+            printf 'Remeasure the base commit with just accuracy-check "" COMMIT %q\n' "$suite" >&2
+            exit 1
+        fi
+        baseline=cached
+    elif [ -n "$base" ] || [ -n "$commit" ]; then
+        if [ -e "$base" ] || [ -L "$base" ] || [ -z "$commit" ]; then
+            echo "error: no run folder at $base" >&2
+            exit 1
+        fi
+        if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
+            git fetch --quiet --no-tags --depth 1 origin "$commit"
+        fi
+        manifest="$(git ls-tree --name-only "$commit" -- crates/aria-bench-driver/Cargo.toml)"
+        if [ -n "$manifest" ]; then
+            baseline=measured
+        else
+            echo "warning: $commit predates the speech bench" >&2
+        fi
+    fi
+
+    report=
+    if [ "$#" -gt 3 ]; then
+        if [ "$#" -ne 5 ] || { [ "$4" != --report ] && [ "$4" != --prepare ]; }; then
+            echo "usage: accuracy.sh BASE COMMIT SUITE [--report DIR | --prepare DIR]" >&2
+            exit 1
+        fi
+        run=${5:?missing report folder}
+        mkdir -m 700 -- "$run"
+        run=$(cd "$run" && pwd)
+        report="$run/verdicts.txt"
+    else
+        mkdir -p build
+        run="$(mktemp -d "$root/build/accuracy.XXXXXXXX")"
+    fi
+    echo "Accuracy results in $run" >&2
+    select_groups "${groups[@]}"
+    if [ -n "$sample" ]; then
+        "$bench" stt corpus build librispeech-small --out "$sample"
+    else
+        "$bench" stt corpus build librispeech
+    fi
+    "$bench" stt corpus build short --out "$short"
+    "$bench" stt corpus build lead3s --from "$short" --out "$run/lead3s"
+    "$bench" stt corpus build dictation --out "$run/dictation"
+    "$bench" stt corpus build prose --out "$run/prose"
+
+    if [ "$baseline" = cached ]; then
+        echo "Base · reusing saved results from $base" >&2
+        score_base "$base"
+    fi
+    if [ "$baseline" = measured ]; then build_base "$commit"; fi
+}
+
+case "${1:-}" in
+    --measure)
+        run=${2:?missing run folder}
+        report=
+        select_groups "$4"
+        model=$("$bench" stt model fetch parakeet)
+        measure "$3"
+        exit 0
+        ;;
+    --check)
+        run=${2:?missing run folder}
+        report=$run/verdicts.txt
+        read -ra groups < "$run/groups"
+        select_groups "${groups[@]}"
+        baseline=$(cat "$run/baseline")
+        case "$baseline" in
+            measured) score_base "$run/measured" ;;
+            cached) test -d "$run/base" ;;
+            none) ;;
+            *) echo "unknown baseline: $baseline" >&2; exit 1 ;;
+        esac
+        ;;
+    *)
+        prepare "$@"
+        if [ "${4:-}" = --prepare ]; then
+            echo "${groups[*]}" > "$run/groups"
+            echo "$baseline" > "$run/baseline"
+            exit 0
+        fi
+        model=$("$bench" stt model fetch parakeet)
+        if [ "$baseline" = measured ]; then
+            measure measured
+            score_base "$run/measured"
+        fi
+        measure candidate
+        ;;
+esac
+
+spoken=("$run"/candidate/*.jsonl "$run"/candidate/short/*.jsonl)
 written=("$run"/candidate/dictation/*.jsonl)
-if [ "${#spoken[@]}" -ne "$((2 * ${#corpora[@]}))" ] || [ "${#written[@]}" -ne 3 ]; then
+if [ "${#spoken[@]}" -ne "$((2 * ${#corpora[@]} + ${#phrases[@]}))" ] || [ "${#written[@]}" -ne 3 ]; then
     echo "error: missing accuracy results" >&2
     exit 1
 fi
-prose="$run/prose"
-"$bench" stt corpus build prose --out "$prose"
-"$bench" "${common[@]}" --progress-label Candidate --depth pipeline --application com.apple.Notes --corpus "$prose" --out "$run/candidate/prose"
-record_time "Candidate benchmark" "$start"
 prose_results=("$run"/candidate/prose/*.jsonl)
 if [ "${#prose_results[@]}" -ne 1 ] || [ ! -f "${prose_results[0]}" ]; then
     echo "error: expected one prose result" >&2
@@ -124,15 +210,12 @@ if [ "${#prose_results[@]}" -ne 1 ] || [ ! -f "${prose_results[0]}" ]; then
 fi
 
 status=0
-if [ -z "$base" ]; then
+if [ "$baseline" = none ]; then
     message="Measured only for LibriSpeech and dictation. The prose check still runs."
     echo "warning: $message" >&2
     if [ -n "$report" ]; then
         echo "$message" > "$report"
     fi
-else
-    "$bench" stt score "$base" --corpus "$corpus_list" --out "$run/base"
-    "$bench" stt score "$base/dictation" --corpus "$dictation" --out "$run/base/dictation"
 fi
 
 check() {
@@ -145,9 +228,9 @@ check() {
     fi
 }
 check "${prose_results[0]}" --exact-written
-if [ -n "$base" ]; then
+if [ "$baseline" != none ]; then
     for result in "${spoken[@]}"; do
-        check "$result" --baseline "$run/base/${result##*/}" --max-wer-increase 0.005
+        check "$result" --baseline "$run/base/${result#"$run/candidate/"}" --max-wer-increase 0.005
     done
     for result in "${written[@]}"; do
         check "$result" --baseline "$run/base/dictation/${result##*/}" --check-written

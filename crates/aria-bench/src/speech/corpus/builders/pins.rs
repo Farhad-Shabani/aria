@@ -1,10 +1,10 @@
-use std::fs;
-use std::io;
 use std::path::Path;
 
 use aria_testkit::artifact::fingerprint;
 
 use super::{BuildError, io_error};
+
+pub(super) const PART_PREFIX: &str = ".recording-";
 
 pub(super) struct Row<'a> {
     pub(super) id: &'a str,
@@ -35,27 +35,24 @@ pub(super) fn ensure(
     if pinned(path, row.sha256)? {
         return Ok(());
     }
-    if let Err(error) = produce(path) {
-        remove_file(path)?;
-        return Err(error);
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let staged = tempfile::Builder::new()
+        .prefix(PART_PREFIX)
+        .tempfile_in(folder)
+        .map_err(io_error(folder))?
+        .into_temp_path();
+    produce(&staged)?;
+    if !pinned(&staged, row.sha256)? {
+        return Err(BuildError::Unpinned {
+            id: row.id.to_owned(),
+        });
     }
-    if pinned(path, row.sha256)? {
-        return Ok(());
-    }
-    remove_file(path)?;
-    Err(BuildError::Unpinned {
-        id: row.id.to_owned(),
-    })
+    staged
+        .persist(path)
+        .map_err(|error| io_error(path)(error.error))
 }
 
-fn remove_file(path: &Path) -> Result<(), BuildError> {
-    match fs::remove_file(path) {
-        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(io_error(path)(source)),
-        _ => Ok(()),
-    }
-}
-
-fn pinned(path: &Path, sha256: &str) -> Result<bool, BuildError> {
+pub(super) fn pinned(path: &Path, sha256: &str) -> Result<bool, BuildError> {
     if !path.is_file() {
         return Ok(false);
     }
@@ -100,6 +97,8 @@ impl<'a> List<'a> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::fs;
+
     use super::*;
 
     pub(in super::super) fn sha256(bytes: &[u8]) -> String {
@@ -148,6 +147,11 @@ pub(super) mod tests {
             ensure(&row, &path, write(b"other")),
             Err(BuildError::Unpinned { id }) if id == "one"
         ));
-        assert!(!path.exists(), "an unpinned file is not left behind");
+        assert_eq!(fs::read(&path).unwrap(), b"stale");
+        assert!(matches!(
+            ensure(&row, &path, |_| Err(BuildError::Cancelled)),
+            Err(BuildError::Cancelled)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"stale");
     }
 }

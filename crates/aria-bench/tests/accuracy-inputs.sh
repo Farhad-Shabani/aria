@@ -1,6 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+workflow=.github/workflows/accuracy.yml
+if ! grep -Eq '^  group: .*github\.run_id' "$workflow"; then
+    echo "A later push could displace a pending accuracy run before scope runs" >&2
+    exit 1
+fi
+if ! grep -Eq '^ +shared-key: accuracy$' "$workflow"; then
+    echo "The Rust cache must keep its accuracy key across job renames" >&2
+    exit 1
+fi
+measurement=$(sed -n '/^  measure:$/,/^    needs:/p' "$workflow")
+for label in Base Candidate Standard 'Noisy lead-in' 'Full LibriSpeech'; do
+    if [[ $measurement != *"$label"* ]]; then
+        echo "Missing accuracy job label: $label" >&2
+        exit 1
+    fi
+done
+
 inputs="$PWD/crates/aria-bench/scripts/accuracy-inputs.sh"
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
