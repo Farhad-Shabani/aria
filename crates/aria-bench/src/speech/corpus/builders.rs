@@ -630,6 +630,12 @@ mod tests {
         }
     }
 
+    fn build_fixture(folder: &Path, list: &str, bytes: &[u8]) -> Result<Corpus, BuildError> {
+        let rows = pins::parse(list).unwrap();
+        let write = writing(bytes);
+        build_listed(Vec::new(), &rows, folder, || Ok(()), write, &never())
+    }
+
     fn never() -> CancelToken {
         CancelToken::never()
     }
@@ -744,8 +750,6 @@ mod tests {
     fn the_listed_corpus_builds_only_into_a_folder_it_could_have_written() {
         let root = tempfile::tempdir().unwrap();
         let (list, bytes) = listed_corpus();
-        let rows = pins::parse(&list).unwrap();
-        let write = writing(&bytes);
         let cached = root.path().join("cached");
         fs::create_dir_all(cached.join(AUDIO)).unwrap();
         fs::write(cached.join(AUDIO).join("1089-1-0000.wav"), &bytes).unwrap();
@@ -756,8 +760,8 @@ mod tests {
         let hand_made = Line::new(other, "my own words").encode().unwrap();
         fs::write(mine.join(MANIFEST), &hand_made).unwrap();
 
-        let from_cache = build_listed(Vec::new(), &rows, &cached, || Ok(()), write, &never());
-        let over_mine = build_listed(Vec::new(), &rows, &mine, || Ok(()), write, &never());
+        let from_cache = build_fixture(&cached, &list, &bytes);
+        let over_mine = build_fixture(&mine, &list, &bytes);
 
         assert_eq!(from_cache.unwrap().entries().len(), 2);
         assert!(matches!(over_mine, Err(BuildError::Exists { .. })));
@@ -780,14 +784,7 @@ mod tests {
         });
         assert!(matches!(interrupted, Err(BuildError::Cancelled)));
 
-        let corpus = build_listed(
-            Vec::new(),
-            &rows,
-            &folder,
-            || Ok(()),
-            writing(&bytes),
-            &never(),
-        );
+        let corpus = build_fixture(&folder, &list, &bytes);
 
         assert_eq!(corpus.unwrap().entries().len(), rows.len());
     }
@@ -822,16 +819,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("short");
         let (list, bytes) = listed_corpus();
-        let rows = pins::parse(&list).unwrap();
-        let write = writing(&bytes);
-        let build = || build_listed(Vec::new(), &rows, &folder, || Ok(()), write, &never());
-        build().unwrap();
+        build_fixture(&folder, &list, &bytes).unwrap();
         let wav = folder.join(AUDIO).join("1089-1-0000.wav");
         let other = root.path().join("other.wav");
         fs::write(&wav, b"stale").unwrap();
         fs::hard_link(&wav, &other).unwrap();
 
-        build().unwrap();
+        build_fixture(&folder, &list, &bytes).unwrap();
 
         assert_eq!(fs::read(wav).unwrap(), bytes);
         assert_eq!(fs::read(other).unwrap(), b"stale");
@@ -840,7 +834,6 @@ mod tests {
     #[test]
     fn a_folder_holding_what_the_build_never_writes_is_kept() {
         let (list, bytes) = listed_corpus();
-        let rows = pins::parse(&list).unwrap();
         type Plant = fn(&Path, &Path);
         let cases: [(&str, Plant); 6] = [
             ("a linked corpus folder", |folder, _| {
@@ -878,13 +871,11 @@ mod tests {
             let folder = root.path().join("librispeech");
             let sentinel = root.path().join("sentinel");
             fs::write(&sentinel, "keep me").unwrap();
-            let write = writing(&bytes);
-            let build = || build_listed(Vec::new(), &rows, &folder, || Ok(()), write, &never());
-            build().unwrap();
+            build_fixture(&folder, &list, &bytes).unwrap();
             plant(&folder, &sentinel);
             let before = manifest(&folder);
 
-            let again = build();
+            let again = build_fixture(&folder, &list, &bytes);
 
             assert!(
                 matches!(again, Err(BuildError::Exists { .. })),
