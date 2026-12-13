@@ -95,8 +95,14 @@ case "$2" in
             [[ $application == com.apple.Notes && $depths == pipeline ]] || exit 1
         fi
         case "$driver" in
-            HEAD) driver=$(cat build/drivers/HEAD/aria-bench-driver) ;;
-            /*/driver/HEAD/aria-bench-driver) driver=$(cat "$driver") ;;
+            HEAD)
+                [[ "$label" == Candidate ]] || exit 1
+                driver=$(cat build/drivers/HEAD/aria-bench-driver)
+                ;;
+            /*/driver/HEAD/aria-bench-driver)
+                [[ "$label" == Base ]] || exit 1
+                driver=$(cat "$driver")
+                ;;
             *) exit 1 ;;
         esac
         echo "$driver $label ${out##*/}" >> "$TMPDIR/order"
@@ -195,16 +201,17 @@ done
 
 measure() {
     local run=$1 role=$2 group count=0
-    shift 2
+    local -a groups
+    read -ra groups < "$run/groups"
     mv "$run" "$run-prepared"
-    for group in "$@"; do
+    for group in "${groups[@]}"; do
         cp -R "$run-prepared" "$run"
         bash "$script" --measure "$run" "$role" "$group"
         count=$((count + $(find "$run/$role" -name '*.jsonl' | wc -l)))
         mv "$run" "$run-$role-$group"
     done
     mv "$run-prepared" "$run"
-    for group in "$@"; do
+    for group in "${groups[@]}"; do
         cp -R "$run-$role-$group/$role" "$run/"
     done
     test "$(find "$run/$role" -name '*.jsonl' | wc -l)" -eq "$count"
@@ -213,19 +220,21 @@ measure() {
 EXPECTED=measured bash "$script" "" revision both --report "$fixture/serial"
 bash "$script" "" revision both --prepare "$fixture/split"
 [[ $(cat split/baseline) == measured ]] || exit 1
-measure "$fixture/split" measured sample lead3s full
-measure "$fixture/split" candidate sample lead3s full
-EXPECTED=measured bash "$script" --check "$fixture/split" both
+[[ $(cat split/groups) == "librispeech sample lead3s" ]] || exit 1
+measure "$fixture/split" measured
+measure "$fixture/split" candidate
+EXPECTED=measured bash "$script" --check "$fixture/split"
 diff -r serial/candidate split/candidate
 diff -r serial/measured split/measured
 diff -u serial/verdicts.txt split/verdicts.txt
 
 bash "$script" build/Accuracy revision small --prepare "$fixture/cached"
 [[ $(cat cached/baseline) == cached && -d cached/base && ! -d cached/driver ]] || exit 1
-measure "$fixture/cached" candidate sample lead3s
-if EXPECTED=original bash "$script" --check "$fixture/cached-candidate-sample" small; then
+[[ $(cat cached/groups) == "sample lead3s" ]] || exit 1
+measure "$fixture/cached" candidate
+if EXPECTED=original bash "$script" --check "$fixture/cached-candidate-sample"; then
     echo "accepted a run without the lead3s group" >&2
     exit 1
 fi
-EXPECTED=original bash "$script" --check "$fixture/cached" small
+EXPECTED=original bash "$script" --check "$fixture/cached"
 diff -r sample/candidate cached/candidate

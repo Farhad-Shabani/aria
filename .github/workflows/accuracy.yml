@@ -53,7 +53,9 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     outputs:
+      groups: ${{ steps.prepare.outputs.groups }}
       roles: ${{ steps.prepare.outputs.roles }}
+      image: ${{ steps.inputs.outputs.image }}
       results: ${{ steps.inputs.outputs.results }}
       seconds: ${{ steps.build.outputs.seconds }}
       bundle: ${{ steps.bundle.outputs.artifact-id }}
@@ -77,7 +79,9 @@ jobs:
         run: |
           LISTS=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists)
           echo "lists=$LISTS" >> "$GITHUB_OUTPUT"
-          echo "results=${ImageOS:-unknown}-${ImageVersion:-unknown}-$LISTS-$FIXTURES" >> "$GITHUB_OUTPUT"
+          image="${ImageOS:?}-${ImageVersion:?}"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "results=$image-$LISTS-$FIXTURES" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: corpus
         with:
@@ -119,6 +123,8 @@ jobs:
           BASE: ${{ steps.base.outputs.cache-hit == 'true' && 'build/stored-results' || '' }}
         run: |
           bash crates/aria-bench/scripts/accuracy.sh "$BASE" "$BASE_SHA" "$SUITE" --prepare "$RUN_DIR"
+          groups=$(jq -Rc 'split(" ")' "$RUN_DIR/groups")
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
           baseline=$(cat "$RUN_DIR/baseline")
           if [ "$baseline" = measured ]; then
             echo 'roles=["candidate","measured"]' >> "$GITHUB_OUTPUT"
@@ -145,7 +151,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       matrix:
-        group: ${{ fromJSON(github.event_name == 'push' && '["full","lead3s","sample"]' || '["lead3s","sample"]') }}
+        group: ${{ fromJSON(needs.prepare.outputs.groups) }}
         role: ${{ fromJSON(needs.prepare.outputs.roles) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,9 +159,9 @@ jobs:
           persist-credentials: false
       - name: Check the runner image
         env:
-          RESULTS: ${{ needs.prepare.outputs.results }}
+          EXPECTED_IMAGE: ${{ needs.prepare.outputs.image }}
         run: |
-          if [[ $RESULTS != "${ImageOS:-unknown}-${ImageVersion:-unknown}-"* ]]; then
+          if [[ "$EXPECTED_IMAGE" != "${ImageOS:?}-${ImageVersion:?}" ]]; then
             echo "::error::The runner image differs from the baseline image."
             exit 1
           fi
@@ -221,7 +227,7 @@ jobs:
         id: check
         run: |
           test "$GITHUB_WORKSPACE" = "$(cat "$RUN_DIR/workspace")"
-          bash crates/aria-bench/scripts/accuracy.sh --check "$RUN_DIR" "$SUITE"
+          bash crates/aria-bench/scripts/accuracy.sh --check "$RUN_DIR"
       - name: Summarize accuracy
         if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
         env:
