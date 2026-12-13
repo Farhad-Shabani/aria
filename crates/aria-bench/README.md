@@ -19,9 +19,11 @@ Only prose requires an exact match (`Read and/or write.`). The driver applies No
 | Compare with a saved pull request run | `just accuracy-check /absolute/path/to/base-run "" small` |
 
 For saved runs, use the folder from the `accuracy-check` artifact.
-If it lacks the `short/` results, use the Git commit instead.
+If the artifact lacks `short/`, compare with the base commit instead.
 
-Open `candidate/` under the printed path for LibriSpeech scores and the `short/`, `dictation/` and `prose/` subfolders.
+Open `candidate/` in the printed run folder for LibriSpeech scores.
+The `short/` subfolder holds scores for phrases with and without a noisy lead-in.
+Find written scores in `dictation/` and `prose/`.
 Find baseline scores in `base/`. For a Git commit, `measured/` holds the base run.
 
 ## What fails the accuracy check
@@ -31,8 +33,8 @@ On `main`, CI also checks the full list.
 
 | Recordings | Depths | Failure |
 |---|---|---|
-| LibriSpeech sample and full list | `model`, `pipeline` | The upper bound of the paired 95% confidence interval for the increase in word error rate (WER) exceeds 0.5 percentage points. |
-| [Short phrases](corpus/librispeech-short.tsv) with and without a noisy lead-in | `pipeline` | Each corpus has the same WER limit as the LibriSpeech sample. |
+| LibriSpeech sample and full list | `model`, `pipeline` | The upper bound of the paired 95% confidence interval for the word error rate (WER) increase exceeds 0.5 percentage points. |
+| [Short phrases](corpus/librispeech-short.tsv) with and without a noisy lead-in | `pipeline` | CI applies the LibriSpeech WER limit separately to each set. |
 | [Dictation](corpus/dictation/dictation.tsv) | `pipeline`, `vocabulary`, `cleaned` | More word, sentence ending or capitalization errors, or fewer exact name matches. |
 | [Prose](corpus/dictation/prose.tsv) | `pipeline` | The Notes transcript differs from the expected text. |
 
@@ -42,8 +44,9 @@ CI compares totals for each written metric. Removing a repeated word can improve
 CI skips the macOS benchmark when the [speech inputs](scripts/accuracy-inputs.sh) match the base commit.
 Include new dependencies that affect accuracy in that list.
 
-CI runs the noisy lead-ins separately from the small sample, short phrases, dictation and prose.
-On `main`, a third macOS runner checks the full LibriSpeech list.
+**Standard** checks the small sample, short phrases and dictation. It checks prose only for the candidate.
+**Noisy lead-in** checks the same short phrases with noise before speech.
+On `main`, **Full LibriSpeech** checks the full list in parallel.
 
 CI reuses a baseline from `main` or the same pull request when the inputs, runner image and corpus match.
 Otherwise, CI measures the base and candidate in parallel. The same scorer evaluates both runs.
@@ -101,17 +104,17 @@ Use `--name NAME` to change the name or `--out PATH` to choose a folder.
 | `prose` | A spoken slash for Notes formatting |
 | `dictation` | Short clips with spoken and written references, a dictionary and a sample project |
 | `short` | Every test-clean utterance of five words or fewer |
-| `lead3s --from NAME` | Each recording from `NAME` with three seconds of Gaussian noise before it |
+| `lead3s --from NAME` | Each recording from `NAME` preceded by three seconds of Gaussian noise |
 | `long` | Test-clean utterances joined into 90 to 115 s recordings, at most one per speaker |
 | `pause` | Like `long`, with 3 s of silence between utterances |
 | `noisy --from NAME --snr DB` | A copy of `NAME` with room noise, named `noisy-DBdb` |
 
 The first LibriSpeech build downloads the archive to `build/corpus/librispeech`.
-`librispeech`, `librispeech-small` and `short` reuse existing folders after checking recording hashes and rejecting unrelated files.
-`librispeech-small` shares overlapping WAVs with `librispeech`.
+The `librispeech`, `librispeech-small` and `short` builders check recording hashes and reject unrelated files before reusing a folder.
+`librispeech-small` reuses WAVs from `librispeech` for recordings on both lists.
 
-CI builds `lead3s` from `short`. The builder draws noise in manifest order with seed 7.
-It sets the noise level from the root mean square of each recording's first 100 ms.
+CI builds `lead3s` from `short`. The builder generates noise in manifest order with a [fixed seed](src/speech/corpus/builders/noise.rs).
+The builder scales the noise by the root mean square amplitude of each recording's first 100 ms.
 Very quiet openings can produce a silent lead-in after 16-bit rounding.
 
 The human dictation clips share one speaker from [Streaming Dictation ASR](../../THIRD-PARTY-NOTICES.md#streaming-dictation-asr).
