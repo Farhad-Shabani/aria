@@ -335,12 +335,17 @@ impl TextDelivery for MacOsTextDelivery {
         else {
             return Ok(Finished::Typed);
         };
-        match submission.replace(Submission::Spent) {
+        match submission.get() {
             Submission::Spent => Err(DeliveryError::SubmissionSpent),
-            Submission::Unbound => Err(DeliveryError::SubmissionUnverified),
+            Submission::Unbound => {
+                submission.set(Submission::Spent);
+                Err(DeliveryError::SubmissionUnverified)
+            }
+            // A refusal posts nothing, so the Return stays owed.
             Submission::Owed => autoreleasepool(|_| {
-                return_after_text(destination, anchoring, &should_cancel)
-                    .map(|()| Finished::Submitted)
+                check_return(destination, anchoring, &should_cancel)?;
+                submission.set(Submission::Spent);
+                post_return().map(|()| Finished::Submitted)
             }),
         }
     }
@@ -354,7 +359,10 @@ impl TextDelivery for MacOsTextDelivery {
             MacOsDeliveryTarget::Application {
                 destination,
                 anchoring,
-            } => return_after_text(destination, anchoring, &should_cancel),
+            } => {
+                check_return(destination, anchoring, &should_cancel)?;
+                post_return()
+            }
             MacOsDeliveryTarget::ApplicationAndSubmit { .. } => Err(DeliveryError::SubmissionSpent),
             MacOsDeliveryTarget::ApplicationOrClipboard(destination) => {
                 guard(destination, None, &should_cancel, observe)?;
@@ -495,29 +503,34 @@ impl TextDelivery for MacOsTextDelivery {
                 anchoring,
                 ..
             } => autoreleasepool(|_| {
-                let process = destination.process;
-                let mut anchoring = anchoring.borrow_mut();
-                // An anchored field only updates its expected caret, so it
-                // skips the pin check.
-                let (caret, focus, pinned) = if matches!(*anchoring, Anchoring::Anchored(_)) {
-                    let (caret, focus) = caret::read(process);
-                    (caret, focus, true)
-                } else {
-                    read_in_pin(destination)
-                };
-                // Only a read with the target in front binds the field: from
-                // behind, it may see another app's secure input, or a field
-                // the user hasn't come back to.
-                if pinned && insertable(observe()).ok() == Some(process) {
-                    anchoring.start(focus);
-                }
-                caret
+                read_caret_with(destination, &mut anchoring.borrow_mut(), observe)
             }),
             MacOsDeliveryTarget::ApplicationOrClipboard(destination) => {
                 autoreleasepool(|_| caret::read(destination.process).0)
             }
             MacOsDeliveryTarget::Clipboard => Caret::default(),
         }
+    }
+
+    fn follow_caret(&self, prepared: &Self::Prepared) -> Result<Option<Caret>, DeliveryError> {
+        let (MacOsDeliveryTarget::Application {
+            destination,
+            anchoring,
+        }
+        | MacOsDeliveryTarget::ApplicationAndSubmit {
+            destination,
+            anchoring,
+            ..
+        }) = prepared
+        else {
+            return Ok(None);
+        };
+        autoreleasepool(|_| {
+            judge(destination, observe())?;
+            let (caret, focus) = caret::read(destination.process);
+            let moved = anchoring.borrow_mut().follow_caret(focus)?;
+            Ok(moved.then_some(caret))
+        })
     }
 
     fn placement(&self, prepared: &Self::Prepared) -> Option<Placement> {
@@ -545,11 +558,11 @@ impl TextDelivery for MacOsTextDelivery {
     }
 }
 
-/// Refuses the Return when the field the text went to lost focus, or its
-/// caret moved off the text. Another field in the same app may hold a command
-/// the person never meant to send. A field that can't be read leaves only the
-/// route's check.
-fn return_after_text(
+/// Refuses the Return when the field the text went to lost focus, its caret
+/// moved off the text, or text is selected in it. Another field in the same
+/// app may hold a command the person never meant to send. A field that can't
+/// be read leaves only the route's check.
+fn check_return(
     destination: &Destination,
     anchoring: &RefCell<Anchoring>,
     should_cancel: &impl Fn() -> bool,
@@ -559,8 +572,7 @@ fn return_after_text(
         Some((&mut anchoring.borrow_mut(), Post::Return)),
         should_cancel,
         observe,
-    )?;
-    post_return()
+    )
 }
 
 /// Keys posted on a web page anywhere but a text field run as its shortcuts,
@@ -578,6 +590,31 @@ fn check_text_field(
         Some((anchoring, post)) => anchoring.look(focus, post, deadline),
         None => focus.map(|_| None).map_err(caret::Refusal::into_error),
     }
+}
+
+/// Reads the caret typing continues from, and binds the field to it. Only a
+/// read with the target in front binds: from behind, it may see another
+/// app's secure input, or a field the user hasn't come back to.
+fn read_caret_with(
+    destination: &Destination,
+    anchoring: &mut Anchoring,
+    observe: impl Fn() -> Facts,
+) -> Caret {
+    // An anchored field only updates its expected caret, so it skips the pin
+    // check.
+    let (caret, focus, pinned) = if matches!(anchoring, Anchoring::Anchored(_)) {
+        let (caret, focus) = caret::read(destination.process);
+        (caret, focus, true)
+    } else {
+        read_in_pin(destination)
+    };
+    let in_front = pinned && insertable(observe()).ok() == Some(destination.process);
+    if in_front {
+        anchoring.start(focus);
+    } else {
+        anchoring.spend_first_read();
+    }
+    caret
 }
 
 /// The caret, the focused field, and whether the route's focus check passed
@@ -701,7 +738,7 @@ fn guard_with(
     }
     // Bound only now, since a refused guard posts nothing to that field.
     if let (Some((anchoring, _)), Some(look)) = (press, look) {
-        anchoring.accept(look);
+        anchoring.accept(look)?;
     }
     Ok(())
 }
@@ -992,6 +1029,18 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_refused_return_stays_owed() {
+        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT).unwrap();
+        let target = MacOsDeliveryTarget::submitting(keys(), Anchoring::Pending);
+
+        assert!(delivery.finish(&target, || false).is_err());
+        assert!(!matches!(
+            delivery.finish(&target, || false),
+            Err(DeliveryError::SubmissionSpent)
+        ));
+    }
+
     /// Facts from a machine that permits insertion, with whatever focus the
     /// test wants.
     fn permitted(frontmost: Result<u32, DeliveryError>) -> Facts {
@@ -1192,6 +1241,23 @@ mod tests {
         let result = insertion(|| permitted(Err(DeliveryError::TargetUnavailable)));
 
         assert!(matches!(result, Err(DeliveryError::TargetChanged)));
+    }
+
+    #[test]
+    fn a_first_read_from_behind_spends_the_choice_but_keeps_the_press_unbound() {
+        let mut anchoring = Anchoring::Pending;
+
+        let _ = read_caret_with(&keys(), &mut anchoring, || permitted(Ok(1)));
+
+        assert!(matches!(anchoring, Anchoring::Away));
+        assert!(matches!(
+            focus_lost(&anchoring, false),
+            DeliveryError::TargetChanged
+        ));
+        assert!(matches!(
+            anchoring.check(Post::Return),
+            Err(DeliveryError::TargetUnverified)
+        ));
     }
 
     #[test]

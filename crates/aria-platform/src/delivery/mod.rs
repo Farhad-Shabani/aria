@@ -172,6 +172,13 @@ pub trait TextDelivery: Send + Sync + 'static {
         Caret::default()
     }
 
+    /// After `CaretMoved`: moves typing to the caret the person put elsewhere
+    /// in the same field, and returns the text beside it. `None` where typing
+    /// goes on as before. Refuses with `TextSelected` while text is selected.
+    fn follow_caret(&self, _prepared: &Self::Prepared) -> Result<Option<Caret>, DeliveryError> {
+        Ok(None)
+    }
+
     /// Where `deliver` would type, on screen, or `None` without a visible
     /// caret.
     fn placement(&self, _prepared: &Self::Prepared) -> Option<Placement> {
@@ -328,8 +335,15 @@ pub enum DeliveryError {
     #[error("the application or field selected for insertion lost focus")]
     TargetChanged,
 
+    /// Raised before any of the text is typed. `follow_caret` can move
+    /// typing to where the caret is now.
     #[error("the caret moved away from the text typed so far")]
     CaretMoved,
+
+    /// Raised before any of the text is typed: typing would replace the
+    /// selection.
+    #[error("text is selected in the field")]
+    TextSelected,
 
     /// Raised like `TargetChanged`, before any of the text is typed, but the
     /// field the press started in is unknown, so nothing can wait for it.

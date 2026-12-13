@@ -205,10 +205,10 @@ fn context(focus: &Focus, deadline: Instant) -> Result<Caret, &'static str> {
         .checked_add(selection.len)
         .ok_or("selection out of range")?;
 
-    let before_start = selection.loc.saturating_sub(UNITS_BEFORE);
-    let before = if before_start < selection.loc {
+    let before = before_caret(selection.loc);
+    let before = if before.len > 0 {
         element::limit(field, deadline)?;
-        element::string_for_range(field, before_start, selection.loc - before_start)
+        element::string_for_range(field, before.loc, before.len)
             .ok_or("text before the caret unreadable")?
     } else {
         String::new()
@@ -223,6 +223,16 @@ fn context(focus: &Focus, deadline: Instant) -> Result<Caret, &'static str> {
         return Err("embedded object beside the caret");
     }
     Ok(Caret::between(&before, &after))
+}
+
+/// The units spacing reads before a caret at `loc`, never before the
+/// field's start.
+fn before_caret(loc: cf::Index) -> cf::Range {
+    let start = (loc - UNITS_BEFORE).max(0);
+    cf::Range {
+        loc: start,
+        len: loc - start,
+    }
 }
 
 /// Some web fields report their placeholder as the value of an empty field.
@@ -284,6 +294,18 @@ mod tests {
         for container in ["AXSplitGroup", "AXScrollArea", "AXWindow"] {
             assert!(!takes_keys_only_in_text(container), "{container}");
         }
+    }
+
+    #[test]
+    fn spacing_never_reads_before_the_fields_start() {
+        let read = |loc| {
+            let range = before_caret(loc);
+            (range.loc, range.len)
+        };
+
+        assert_eq!(read(0), (0, 0));
+        assert_eq!(read(1), (0, 1));
+        assert_eq!(read(6), (4, 2));
     }
 
     #[test]

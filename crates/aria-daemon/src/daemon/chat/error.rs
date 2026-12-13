@@ -125,6 +125,7 @@ impl From<&ChatError> for RpcErrorCode {
             ChatError::Delivery(
                 DeliveryError::TargetChanged
                 | DeliveryError::CaretMoved
+                | DeliveryError::TextSelected
                 | DeliveryError::TargetUnverified,
             ) => Self::DeliveryTargetChanged,
             ChatError::Delivery(DeliveryError::ApplicationExcluded) => Self::ApplicationExcluded,
