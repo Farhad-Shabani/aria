@@ -1,13 +1,16 @@
+mod insertion;
+
 use super::execution::{ArmedReturn, TakenReturn};
 use super::{
     Delivered, DeliveryMode, DeliveryOutcome, DictationError, DictationSettings, ExecutionControl,
     ReturnOffer, TranscriptSink, Utterance,
 };
-use aria_kit::transcription::{Lead, Spacing};
 use aria_platform::delivery::{
-    Caret, DeliveryError, Finished, OutputMode, Placement, TextDelivery,
+    DeliveryError, Finished, OutputMode, Placement, TargetPolicy, TextDelivery,
 };
 use std::sync::Arc;
+
+use insertion::Insertion;
 
 /// The frontmost app as a transcript sink. Streaming types each segment as
 /// it arrives; complete types the whole transcript once. A transcript-only
@@ -15,112 +18,324 @@ use std::sync::Arc;
 pub struct Cursor<D: TextDelivery> {
     /// Shared with the offered Return, which presses after the press ends.
     delivery: Arc<D>,
-    target: Option<Target<D::Prepared>>,
+    session: Option<Session<D>>,
     /// Offered by the dictation that finished last, until taken or the next
     /// one starts.
     return_offer: Option<ReturnOffer>,
 }
 
-/// Where the dictation under way lands, picked before any text.
-struct Target<P> {
-    policy: aria_platform::delivery::TargetPolicy,
-    /// The app in front as the press started, when the platform can tell.
-    start: Option<aria_platform::delivery::Application>,
-    mode: DeliveryMode,
-    /// The output `prepared` was made for.
-    output: OutputMode,
-    absence: Absence,
-    leftover: Leftover,
-    control: Arc<ExecutionControl>,
-    prepared: P,
-    /// Holds Return back while the text is still coming. `None` once the
-    /// press stops typing, or when it never types into an app.
-    armed: Option<ArmedReturn>,
-    /// Read from the field before the first segment, then moved past each
-    /// segment typed, and to a caret the person moved.
-    caret: Option<Caret>,
-    /// Text not typed yet, in order: the utterance being delivered, and
-    /// while streaming, every segment decoded while the field was away or
-    /// held a selection.
-    queue: Vec<Queued>,
-    /// Aria's text runs into the word after it: its closing space was
-    /// refused.
-    unclosed: bool,
-    /// Typing moved to the person's caret, and no words typed there yet. A
-    /// late Return would land away from the text.
-    followed: bool,
-    finished: bool,
-    /// The text typed whole, and no Return followed it: none was taken,
-    /// and submission pressed none.
-    offers_return: bool,
-    delivered: Option<Delivered>,
+struct Target<D: TextDelivery> {
+    policy: TargetPolicy,
+    prepared: D::Prepared,
 }
 
-struct Queued {
-    text: String,
-    spacing: Spacing,
+impl<D: TextDelivery> Target<D> {
+    fn prepare(
+        policy: &TargetPolicy,
+        output: OutputMode,
+        delivery: &D,
+        control: &ExecutionControl,
+    ) -> Result<Self, DeliveryError> {
+        policy.confirm_front(delivery)?;
+        let prepared = delivery.prepare(output, should_cancel(control))?;
+        policy.confirm_front(delivery)?;
+        Ok(Self {
+            policy: policy.clone(),
+            prepared,
+        })
+    }
+
+    fn copy(
+        &self,
+        text: &str,
+        delivery: &D,
+        control: &ExecutionControl,
+    ) -> Result<DeliveryOutcome, DeliveryError> {
+        // The starting app's overrides don't apply to the clipboard. Exclusions still do.
+        if self.policy.excludes(delivery.frontmost().as_ref()) {
+            return Err(DeliveryError::ApplicationExcluded);
+        }
+        let clipboard = delivery.prepare(OutputMode::Copy, should_cancel(control))?;
+        delivery
+            .deliver(&clipboard, text, should_cancel(control))
+            .map(Into::into)
+    }
+
+    fn into_offer(self, delivery: &Arc<D>) -> Option<ReturnOffer>
+    where
+        D::Prepared: 'static,
+    {
+        delivery.target_process(&self.prepared)?;
+        let application = delivery.target_application(&self.prepared).cloned();
+        let delivery = Arc::clone(delivery);
+        Some(ReturnOffer::new(application, move |cancel| {
+            delivery.press_return(&self.prepared, || cancel.is_cancelled())
+        }))
+    }
 }
 
-/// What a press does with text decoded while its field lacks focus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Absence {
-    /// Typing stops for good. Complete delivery has one chance, and
-    /// submission must not press Return after the user went elsewhere.
-    Stops,
-    /// The text waits for the field to regain focus.
-    Queues,
+#[derive(Clone, Copy)]
+enum Plan {
+    Complete(OutputMode),
+    Streaming(Leftover),
+    StreamingSubmit(Leftover),
 }
 
-/// Where queued text goes when the press ends before it could type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Leftover {
-    /// The user chose insert or copy.
     Clipboard,
-    /// Only history keeps it: plain insertion never touches the clipboard.
     History,
-    /// Nothing keeps it: history saving is off.
     Nowhere,
 }
 
-impl<P> Target<P> {
-    /// Ends typing for good, with the Return the person pressed meanwhile.
-    fn finish(&mut self) -> Option<TakenReturn> {
-        self.finished = true;
-        self.armed.take().and_then(ArmedReturn::finish)
-    }
-
-    /// Whether a refusal that typed nothing keeps the queue for a later try.
-    fn keeps_queue(&self, error: &DeliveryError) -> bool {
-        match error {
-            // The field is still in front, so the words wait for a bare
-            // caret that holds still.
-            DeliveryError::TextSelected | DeliveryError::CaretMoved => {
-                self.mode == DeliveryMode::Streaming
-            }
-            error => waits(error) && self.absence == Absence::Queues,
+impl Plan {
+    fn from_settings(settings: &DictationSettings) -> Result<Self, DeliveryError> {
+        if settings.delivery_mode == DeliveryMode::Complete {
+            return Ok(Self::Complete(settings.output_mode));
         }
-    }
-
-    fn drop_submission(&self) {
-        if self.output == OutputMode::InsertAndSubmit {
-            self.control.drop_submitted_return();
-        }
-    }
-
-    /// Takes the closing mark owed to the text typed before off the queue:
-    /// it belongs right after that text.
-    fn drop_owed_mark(&mut self) {
-        let Some(first) = self.queue.first_mut() else {
-            return;
+        let leftover = if settings.history_enabled {
+            Leftover::History
+        } else {
+            Leftover::Nowhere
         };
-        if first.spacing.lead != Lead::DeferredEnding {
+        match settings.output_mode {
+            OutputMode::Insert => Ok(Self::Streaming(leftover)),
+            OutputMode::InsertOrCopy => Ok(Self::Streaming(Leftover::Clipboard)),
+            OutputMode::InsertAndSubmit => Ok(Self::StreamingSubmit(leftover)),
+            OutputMode::Copy => Err(DeliveryError::InsertionUnsupported),
+        }
+    }
+
+    fn output(self) -> OutputMode {
+        match self {
+            Self::Complete(output) => output,
+            Self::Streaming(_) => OutputMode::Insert,
+            Self::StreamingSubmit(_) => OutputMode::InsertAndSubmit,
+        }
+    }
+
+    fn waits_for_focus(self) -> bool {
+        matches!(self, Self::Streaming(_))
+    }
+
+    fn keeps_queue(self, error: &DeliveryError) -> bool {
+        match error {
+            DeliveryError::TextSelected | DeliveryError::CaretMoved => {
+                !matches!(self, Self::Complete(_))
+            }
+            DeliveryError::TargetChanged
+            | DeliveryError::ApplicationExcluded
+            | DeliveryError::NoTextField
+            | DeliveryError::FocusUnreadable => self.waits_for_focus(),
+            _ => false,
+        }
+    }
+}
+
+struct Session<D: TextDelivery> {
+    target: Target<D>,
+    plan: Plan,
+    control: Arc<ExecutionControl>,
+    insertion: Insertion,
+    stage: Stage,
+    delivered: Option<Delivered>,
+}
+
+enum Stage {
+    Typing(Option<ArmedReturn>),
+    // The last word may still need a space.
+    Interrupted,
+    Finished,
+    Offer,
+}
+
+impl<D: TextDelivery> Session<D> {
+    fn is_typing(&self) -> bool {
+        matches!(self.stage, Stage::Typing(_))
+    }
+
+    fn is_streaming(&self) -> bool {
+        self.is_typing() && !matches!(self.plan, Plan::Complete(_))
+    }
+
+    fn is_queueing(&self) -> bool {
+        self.is_typing() && self.insertion.is_queueing()
+    }
+
+    fn start(
+        settings: &DictationSettings,
+        delivery: &D,
+        control: &Arc<ExecutionControl>,
+    ) -> Result<Self, DeliveryError> {
+        let plan = Plan::from_settings(settings)?;
+        let target = Target::prepare(&settings.target, plan.output(), delivery, control)?;
+        if plan.waits_for_focus() {
+            // A Return taken during this read could land in a different field of the same app.
+            let _ = delivery.caret(&target.prepared);
+        }
+        let armed = settings
+            .return_sends
+            .then(|| delivery.target_process(&target.prepared))
+            .flatten()
+            .map(|process| control.arm_return(process));
+        Ok(Self {
+            target,
+            plan,
+            control: Arc::clone(control),
+            insertion: Insertion::default(),
+            stage: Stage::Typing(armed),
+            delivered: None,
+        })
+    }
+
+    fn retry(&mut self, delivery: &D) -> Result<(), DeliveryError> {
+        if !self.is_queueing() {
+            return Ok(());
+        }
+        // Skip field reads while another app has focus. Submission must detect focus loss.
+        if self.plan.waits_for_focus()
+            && let Some(app) = delivery.target_application(&self.target.prepared)
+            && delivery.frontmost().as_ref() != Some(app)
+        {
+            return Ok(());
+        }
+        self.type_text(None, delivery)
+    }
+
+    fn type_text(
+        &mut self,
+        next: Option<Utterance<'_>>,
+        delivery: &D,
+    ) -> Result<(), DeliveryError> {
+        let posted =
+            self.insertion
+                .type_text(next, &self.target, delivery, should_cancel(&self.control));
+        match posted {
+            Ok(Some(outcome)) => {
+                self.delivered = Some(Delivered {
+                    outcome,
+                    words: None,
+                });
+            }
+            Ok(None) => {}
+            Err(error) if self.plan.keeps_queue(&error) => {}
+            Err(error) => {
+                self.stage = Stage::Interrupted;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn leave_queue(&mut self, leftover: Leftover, delivery: &D) -> Result<(), DeliveryError> {
+        let text = self.insertion.take_leftover();
+        let text = text.trim_matches(' ');
+        if text.is_empty() {
+            return Ok(());
+        }
+        let outcome = match leftover {
+            Leftover::History => DeliveryOutcome::InHistory,
+            Leftover::Nowhere => DeliveryOutcome::NotTyped,
+            Leftover::Clipboard => self.target.copy(text, delivery, &self.control)?,
+        };
+        self.delivered = Some(Delivered {
+            outcome,
+            words: Some(text.split_whitespace().count() as u32),
+        });
+        Ok(())
+    }
+
+    fn complete(&mut self, utterance: Utterance<'_>, delivery: &D) -> Result<(), DeliveryError> {
+        match self.plan {
+            Plan::Complete(_) => self.type_text(Some(utterance), delivery)?,
+            Plan::Streaming(leftover) | Plan::StreamingSubmit(leftover) => {
+                self.type_text(None, delivery)?;
+                if let Err(error) = self.leave_queue(leftover, delivery) {
+                    self.stage = Stage::Interrupted;
+                    return Err(error);
+                }
+            }
+        }
+        let closed = self.insertion.type_closing_space(&self.target, delivery);
+        // Disarm first so the next Return reaches the app.
+        let taken = self.disarm();
+        let Some(delivered) = self.delivered else {
+            return Ok(());
+        };
+        if delivered.outcome != DeliveryOutcome::Inserted || closed.is_err() {
+            if self.plan.output() == OutputMode::InsertAndSubmit {
+                self.control.drop_submitted_return();
+            }
+            return Ok(());
+        }
+        let finished = self.insertion.following(&self.target, delivery, |_| {
+            delivery.finish(&self.target.prepared, should_cancel(&self.control))
+        });
+        match finished {
+            Err(DeliveryError::Cancelled) => return Err(DeliveryError::Cancelled),
+            Err(error) => {
+                tracing::warn!(%error, "submission typed the text but pressed no Return");
+                self.control.drop_submitted_return();
+            }
+            Ok(Finished::Submitted) => {
+                if let Some(taken) = taken {
+                    taken.mark_pressed();
+                }
+            }
+            Ok(Finished::Typed) => {
+                if let Some(taken) = taken {
+                    self.press_return(taken, delivery);
+                } else if self.plan.output() == OutputMode::Insert && self.insertion.is_after_text()
+                {
+                    self.stage = Stage::Offer;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn disarm(&mut self) -> Option<TakenReturn> {
+        match std::mem::replace(&mut self.stage, Stage::Finished) {
+            Stage::Typing(armed) => armed.and_then(ArmedReturn::finish),
+            _ => None,
+        }
+    }
+
+    fn press_return(&mut self, taken: TakenReturn, delivery: &D) {
+        if self.control.should_stop() {
             return;
         }
-        first.text = without_owed_mark(&first.text).to_owned();
-        first.spacing.lead = Lead::Own;
-        if first.text.is_empty() {
-            self.queue.remove(0);
+        match self.insertion.following(&self.target, delivery, |_| {
+            delivery.press_return(&self.target.prepared, should_cancel(&self.control))
+        }) {
+            Ok(()) => taken.mark_pressed(),
+            Err(error) => tracing::warn!(%error, "the Return the person pressed was not pressed"),
         }
+    }
+
+    fn finish(
+        mut self,
+        result: Result<(), &DictationError>,
+        delivery: &Arc<D>,
+    ) -> Option<ReturnOffer>
+    where
+        D::Prepared: 'static,
+    {
+        match self.stage {
+            Stage::Offer if result.is_ok() => return self.target.into_offer(delivery),
+            Stage::Offer | Stage::Finished => return None,
+            Stage::Typing(_) | Stage::Interrupted => {}
+        }
+        // Cancelling must not join the last word to the next one.
+        let _ = self.insertion.type_closing_space(&self.target, &**delivery);
+        if let Some(taken) = self.disarm()
+            && matches!(result, Err(DictationError::NoSpeech))
+            && self.delivered.is_none()
+            && self.plan.waits_for_focus()
+        {
+            self.press_return(taken, &**delivery);
+        }
+        None
     }
 }
 
@@ -128,238 +343,9 @@ impl<D: TextDelivery> Cursor<D> {
     pub fn new(delivery: D) -> Self {
         Self {
             delivery: Arc::new(delivery),
-            target: None,
+            session: None,
             return_offer: None,
         }
-    }
-
-    /// Types the utterance, after any queued text, where the press landed.
-    fn deliver(
-        &mut self,
-        mode: DeliveryMode,
-        utterance: &Utterance<'_>,
-    ) -> Result<(), DeliveryError> {
-        let Some(target) = self.target.as_mut() else {
-            return Ok(());
-        };
-        if target.finished || target.mode != mode {
-            return Ok(());
-        }
-        target.queue.push(Queued {
-            text: utterance.text.to_owned(),
-            spacing: utterance.spacing,
-        });
-        self.type_queue()
-    }
-
-    /// Types the closing space: "open src" streamed before `notes` →
-    /// `open src notes`. A field that refused it isn't asked again.
-    fn type_closing_space(&mut self) {
-        let Some(target) = self.target.as_mut() else {
-            return;
-        };
-        if target.unclosed {
-            return;
-        }
-        // Typed even when cancelled, or the last word runs into the next. A
-        // caret the person moved owes its own space, if any.
-        let closed = Self::following(&self.delivery, target, |delivery, target| {
-            let Some(mut caret) = target.caret else {
-                return Ok(None);
-            };
-            let space = caret.close();
-            if !space.is_empty() {
-                target.policy.confirm_front(delivery)?;
-                delivery.deliver_closing_space(&target.prepared, &space, || false)?;
-            }
-            Ok(Some(caret))
-        });
-        match closed {
-            Ok(Some(caret)) => target.caret = Some(caret),
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(%error, "the space after the typed text was not typed");
-                target.unclosed = true;
-            }
-        }
-    }
-
-    /// Types every queued utterance at once.
-    fn type_queue(&mut self) -> Result<(), DeliveryError> {
-        let Some(target) = self.target.as_mut() else {
-            return Ok(());
-        };
-        // Following a caret can leave nothing: a lone owed mark is dropped.
-        let typed = Self::following(&self.delivery, target, |delivery, target| {
-            if target.queue.is_empty() {
-                return Ok(None);
-            }
-            Self::type_spaced(delivery, target).map(Some)
-        });
-        match typed {
-            Ok(None) => Ok(()),
-            Ok(Some((outcome, caret))) => {
-                target.caret = Some(caret);
-                target.followed = false;
-                target.queue.clear();
-                target.delivered = Some(Delivered {
-                    outcome: outcome.into(),
-                    words: None,
-                });
-                Ok(())
-            }
-            Err(error) if target.keeps_queue(&error) => Ok(()),
-            Err(error) => {
-                // A Return taken earlier stays unpressed: it would send
-                // text cut short. One pressed from here on reaches the app.
-                target.finish();
-                Err(error)
-            }
-        }
-    }
-
-    /// Runs `post`, then once more after following a caret the person
-    /// moved, when that refused it.
-    fn following<T>(
-        delivery: &D,
-        target: &mut Target<D::Prepared>,
-        post: impl Fn(&D, &Target<D::Prepared>) -> Result<T, DeliveryError>,
-    ) -> Result<T, DeliveryError> {
-        match post(delivery, target) {
-            Err(DeliveryError::CaretMoved) => {
-                if let Some(caret) = delivery.follow_caret(&target.prepared)? {
-                    target.caret = Some(caret);
-                    target.followed = true;
-                    target.drop_owed_mark();
-                }
-                post(delivery, target)
-            }
-            posted => posted,
-        }
-    }
-
-    fn type_spaced(
-        delivery: &D,
-        target: &Target<D::Prepared>,
-    ) -> Result<(aria_platform::delivery::DeliveryOutcome, Caret), DeliveryError> {
-        target.policy.confirm_front(delivery)?;
-        // Kept only once text lands, by the caller: a read while the field is
-        // away would space the queue against the wrong text.
-        let mut caret = target
-            .caret
-            .unwrap_or_else(|| delivery.caret(&target.prepared));
-        let spaced = spaced(&target.queue, &mut caret);
-        let outcome =
-            delivery.deliver(&target.prepared, &spaced, should_cancel(&target.control))?;
-        Ok((outcome, caret))
-    }
-
-    /// Presses the Return the person pressed while the text was coming. It
-    /// is their key, not the transcript, so a refusal fails nothing.
-    /// True once pressed.
-    fn press_return(delivery: &D, target: &mut Target<D::Prepared>) -> bool {
-        if target.control.should_stop() {
-            return false;
-        }
-        // Edits the person made in the field belong to what their Return sends.
-        Self::following(delivery, target, |delivery, target| {
-            delivery.press_return(&target.prepared, should_cancel(&target.control))
-        })
-        .inspect_err(|error| {
-            tracing::warn!(%error, "the Return the person pressed was not pressed");
-        })
-        .is_ok()
-    }
-
-    /// The press ended with text still queued.
-    fn leave_queue(&mut self) -> Result<(), DeliveryError> {
-        let Some(target) = self.target.as_mut() else {
-            return Ok(());
-        };
-        // The mark owed to typed text belongs to the field, not the
-        // clipboard; a queue of only that mark leaves nothing behind.
-        target.drop_owed_mark();
-        let spaced = spaced(&target.queue, &mut Caret::default());
-        let text = spaced.trim_matches(' ');
-        if text.is_empty() {
-            target.queue.clear();
-            return Ok(());
-        }
-        let words = Some(text.split_whitespace().count() as u32);
-        let kept = match target.leftover {
-            Leftover::History => Some(DeliveryOutcome::InHistory),
-            Leftover::Nowhere => Some(DeliveryOutcome::NotTyped),
-            Leftover::Clipboard => None,
-        };
-        if let Some(outcome) = kept {
-            target.queue.clear();
-            target.delivered = Some(Delivered { outcome, words });
-            return Ok(());
-        }
-        // An app with Aria off gets nothing, not even the clipboard. Settings
-        // chosen for the start app don't apply: it isn't in front by now.
-        if target.policy.excludes(self.delivery.frontmost().as_ref()) {
-            return Err(DeliveryError::ApplicationExcluded);
-        }
-        let clipboard = self
-            .delivery
-            .prepare(OutputMode::Copy, should_cancel(&target.control))?;
-        let outcome = self
-            .delivery
-            .deliver(&clipboard, text, should_cancel(&target.control))?;
-        target.queue.clear();
-        target.delivered = Some(Delivered {
-            outcome: outcome.into(),
-            words,
-        });
-        Ok(())
-    }
-}
-
-/// Refusals that typed nothing because the text's place isn't in front: its
-/// app, or a text field in it.
-fn waits(error: &DeliveryError) -> bool {
-    matches!(
-        error,
-        DeliveryError::TargetChanged
-            | DeliveryError::ApplicationExcluded
-            | DeliveryError::NoTextField
-            | DeliveryError::FocusUnreadable
-    )
-}
-
-/// `text` without the deferred ending it opens with.
-fn without_owed_mark(text: &str) -> &str {
-    text.strip_prefix(['.', '?', '!'])
-        .map_or(text, str::trim_start)
-}
-
-/// The queue as one string, spaced from `caret`, which moves past it.
-fn spaced(queue: &[Queued], caret: &mut Caret) -> String {
-    queue
-        .iter()
-        .map(|queued| caret.insert_with(&queued.text, queued.spacing))
-        .collect()
-}
-
-impl<D: TextDelivery> Cursor<D>
-where
-    D::Prepared: 'static,
-{
-    /// The Return `target` leaves to offer once its text typed whole.
-    fn return_offer_after(&self, target: Target<D::Prepared>) -> Option<ReturnOffer> {
-        // Only plain insertion knows the field the text went to; insert or
-        // copy checks just the app.
-        if !target.offers_return || target.output != OutputMode::Insert {
-            return None;
-        }
-        self.delivery.target_process(&target.prepared)?;
-        let application = target.start;
-        let delivery = Arc::clone(&self.delivery);
-        let prepared = target.prepared;
-        Some(ReturnOffer::new(application, move |cancel| {
-            delivery.press_return(&prepared, || cancel.is_cancelled())
-        }))
     }
 }
 
@@ -376,189 +362,62 @@ where
         control: &Arc<ExecutionControl>,
     ) -> Result<(), DeliveryError> {
         self.return_offer = None;
-        if !settings.route.delivers() {
-            self.target = None;
-            return Ok(());
+        self.session = None;
+        if settings.route.delivers() {
+            self.session = Some(Session::start(settings, &*self.delivery, control)?);
         }
-        let output = match settings.delivery_mode {
-            DeliveryMode::Complete => settings.output_mode,
-            DeliveryMode::Streaming => streaming_output_mode(settings.output_mode)
-                .ok_or(DeliveryError::InsertionUnsupported)?,
-        };
-        let output = if settings.output_mode == OutputMode::InsertAndSubmit {
-            OutputMode::InsertAndSubmit
-        } else {
-            output
-        };
-        let absence = match (settings.delivery_mode, settings.output_mode) {
-            (DeliveryMode::Complete, _) | (_, OutputMode::InsertAndSubmit) => Absence::Stops,
-            (DeliveryMode::Streaming, _) => Absence::Queues,
-        };
-        let leftover = match settings.output_mode {
-            OutputMode::InsertOrCopy => Leftover::Clipboard,
-            _ if settings.history_enabled => Leftover::History,
-            _ => Leftover::Nowhere,
-        };
-        settings.target.confirm_front(&*self.delivery)?;
-        let prepared = self.delivery.prepare(output, should_cancel(control))?;
-        settings.target.confirm_front(&*self.delivery)?;
-        // The read binds a queueing press to the field it starts in, before
-        // the user can leave it. Spacing is read again when text types.
-        if absence == Absence::Queues {
-            let _ = self.delivery.caret(&prepared);
-        }
-        let armed = settings
-            .return_sends
-            .then(|| self.delivery.target_process(&prepared))
-            .flatten()
-            .map(|process| control.arm_return(process));
-        self.target = Some(Target {
-            policy: settings.target.clone(),
-            start: self.delivery.frontmost(),
-            mode: settings.delivery_mode,
-            output,
-            absence,
-            leftover,
-            control: Arc::clone(control),
-            prepared,
-            armed,
-            caret: None,
-            queue: Vec::new(),
-            unclosed: false,
-            followed: false,
-            finished: false,
-            offers_return: false,
-            delivered: None,
-        });
         Ok(())
     }
 
     fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DeliveryError> {
-        self.deliver(DeliveryMode::Streaming, &utterance)
+        if let Some(session) = &mut self.session
+            && session.is_streaming()
+        {
+            session.type_text(Some(utterance), &*self.delivery)?;
+        }
+        Ok(())
     }
 
     fn completed(&mut self, utterance: Utterance<'_>) -> Result<(), DeliveryError> {
-        let Some(target) = self.target.as_ref() else {
-            return Ok(());
-        };
-        if target.finished {
-            return Ok(());
-        }
-        match target.mode {
-            DeliveryMode::Complete => self.deliver(DeliveryMode::Complete, &utterance)?,
-            // The user may be back in the field by the time they stop.
-            DeliveryMode::Streaming => {
-                self.type_queue()?;
-                self.leave_queue()?;
-            }
-        }
-        self.type_closing_space();
-        let Some(target) = self.target.as_mut() else {
-            return Ok(());
-        };
-        // Disarmed first, so a Return pressed from here on reaches the app.
-        // Dropped on every way out below, until pressed.
-        let taken = target.finish();
-        match target.delivered.map(|delivered| delivered.outcome) {
-            Some(DeliveryOutcome::Inserted) => {}
-            // Text left behind, in history or on the clipboard, means a
-            // Return would send something else.
-            Some(_) => {
-                target.drop_submission();
-                return Ok(());
-            }
-            None => return Ok(()),
-        }
-        if target.unclosed {
-            target.drop_submission();
-            return Ok(());
-        }
-        let finished = Self::following(&self.delivery, target, |delivery, target| {
-            delivery.finish(&target.prepared, should_cancel(&target.control))
-        });
-        let finished = match finished {
-            Ok(finished) => finished,
-            Err(DeliveryError::Cancelled) => return Err(DeliveryError::Cancelled),
-            // The text typed whole, so only the Return is lost.
-            Err(error) => {
-                tracing::warn!(%error, "submission typed the text but pressed no Return");
-                target.control.drop_submitted_return();
-                return Ok(());
-            }
-        };
-        let Some(taken) = taken else {
-            target.offers_return = finished == Finished::Typed && !target.followed;
-            return Ok(());
-        };
-        let pressed = match finished {
-            Finished::Submitted => true,
-            Finished::Typed => Self::press_return(&self.delivery, target),
-        };
-        if pressed {
-            taken.mark_pressed();
+        if let Some(session) = &mut self.session
+            && session.is_typing()
+        {
+            session.complete(utterance, &*self.delivery)?;
         }
         Ok(())
     }
 
     fn delivered(&self) -> Option<Delivered> {
-        self.target.as_ref()?.delivered
+        self.session.as_ref()?.delivered
     }
 
     fn is_queueing(&self) -> bool {
-        self.target
-            .as_ref()
-            .is_some_and(|target| !target.finished && !target.queue.is_empty())
+        self.session.as_ref().is_some_and(Session::is_queueing)
     }
 
     fn retry(&mut self) -> Result<(), DeliveryError> {
-        let Some(target) = self.target.as_ref() else {
-            return Ok(());
-        };
-        if target.finished {
-            return Ok(());
+        if let Some(session) = &mut self.session {
+            session.retry(&*self.delivery)?;
         }
-        // A cheap look at the app in front keeps Accessibility reads off
-        // this tick while the user is away. A press that stops when they
-        // leave must look, so the refusal ends it.
-        if target.absence == Absence::Queues
-            && target.start.is_some()
-            && self.delivery.frontmost() != target.start
-        {
-            return Ok(());
-        }
-        self.type_queue()
+        Ok(())
     }
 
     fn placement(&self) -> Option<Placement> {
-        let target = self.target.as_ref()?;
-        if target.finished || target.mode != DeliveryMode::Streaming {
+        let session = self.session.as_ref()?;
+        if !session.is_streaming() {
             return None;
         }
-        self.delivery.placement(&target.prepared)
+        self.delivery.placement(&session.target.prepared)
     }
 
     fn destination(&self) -> Option<aria_platform::delivery::Destination> {
-        self.delivery.destination(&self.target.as_ref()?.prepared)
+        self.delivery
+            .destination(&self.session.as_ref()?.target.prepared)
     }
 
     fn dictation_finished(&mut self, result: Result<(), &DictationError>) {
-        // A press that heard no speech still owes the person their Return.
-        // A failure keeps it: the text was cut short. Only a field bound as
-        // the press started shows the Return lands where it was pressed.
-        self.type_closing_space();
-        let Some(mut target) = self.target.take() else {
-            return;
-        };
-        if let Some(taken) = target.finish() {
-            let owed = matches!(result, Err(DictationError::NoSpeech))
-                && target.delivered.is_none()
-                && target.absence == Absence::Queues;
-            if owed && Self::press_return(&self.delivery, &mut target) {
-                taken.mark_pressed();
-            }
-        }
-        if result.is_ok() {
-            self.return_offer = self.return_offer_after(target);
+        if let Some(session) = self.session.take() {
+            self.return_offer = session.finish(result, &self.delivery);
         }
     }
 
@@ -571,34 +430,29 @@ fn should_cancel(control: &ExecutionControl) -> impl Fn() -> bool + '_ {
     || control.should_stop()
 }
 
-// Streaming inserts each segment as it finalizes. Only text still queued
-// when the press ends away from its field may reach the clipboard, and only
-// under insert or copy.
-fn streaming_output_mode(mode: OutputMode) -> Option<OutputMode> {
-    match mode {
-        OutputMode::Insert | OutputMode::InsertAndSubmit | OutputMode::InsertOrCopy => {
-            Some(OutputMode::Insert)
-        }
-        OutputMode::Copy => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use crate::dictation::StopMode;
     use crate::dictation::testing::{
         CallLog, FieldWithText, PlacedDelivery, RecordingDelivery, TYPED_PROCESS, settings,
     };
-    use aria_kit::transcription::{Attachment, Ending};
+    use aria_kit::transcription::{Attachment, Caret, Ending, Lead, Spacing};
 
     use super::*;
     use crate::dictation::ActiveDictation;
-    use aria_platform::delivery::DeliveryOutcome as Posted;
+    use aria_platform::delivery::{Application, DeliveryOutcome as Posted};
 
     fn cursor() -> (CallLog, Cursor<RecordingDelivery>) {
         let log = CallLog::default();
         let cursor = log.cursor();
         (log, cursor)
+    }
+
+    type OnBind = Box<dyn Fn(&Wandering) + Send + Sync>;
+
+    struct PreparedField {
+        mode: OutputMode,
+        application: Option<Application>,
     }
 
     /// Types like `RecordingDelivery` until the field goes away, then
@@ -609,7 +463,9 @@ mod tests {
         /// Refuses the person's Return. The field leaving alone doesn't:
         /// only the app is checked, as with an unreadable field.
         return_refusal: std::sync::Mutex<Option<fn() -> DeliveryError>>,
-        front: std::sync::Mutex<Option<aria_platform::delivery::Application>>,
+        front: std::sync::Mutex<Option<Application>>,
+        on_bind: Option<OnBind>,
+        front_reads: std::sync::atomic::AtomicUsize,
         caret: std::sync::Mutex<Caret>,
         caret_reads: std::sync::atomic::AtomicUsize,
         /// The person moved the caret: posts refuse until it is followed.
@@ -649,11 +505,13 @@ mod tests {
     }
 
     impl TextDelivery for Wandering {
-        type Prepared = OutputMode;
+        type Prepared = PreparedField;
         const DEFAULT_MODE: OutputMode = OutputMode::Insert;
         const OUTLIVES_PROCESS: bool = true;
 
-        fn frontmost(&self) -> Option<aria_platform::delivery::Application> {
+        fn frontmost(&self) -> Option<Application> {
+            self.front_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.front.lock().unwrap().clone()
         }
 
@@ -661,19 +519,22 @@ mod tests {
             &self,
             mode: OutputMode,
             should_cancel: impl Fn() -> bool,
-        ) -> Result<OutputMode, DeliveryError> {
-            self.delivery.prepare(mode, should_cancel)
+        ) -> Result<PreparedField, DeliveryError> {
+            Ok(PreparedField {
+                mode: self.delivery.prepare(mode, should_cancel)?,
+                application: self.front.lock().unwrap().clone(),
+            })
         }
 
         fn finish(
             &self,
-            prepared: &OutputMode,
+            prepared: &PreparedField,
             should_cancel: impl Fn() -> bool,
         ) -> Result<Finished, DeliveryError> {
-            if *prepared == OutputMode::InsertAndSubmit {
+            if prepared.mode == OutputMode::InsertAndSubmit {
                 self.refuses_caret()?;
             }
-            self.delivery.finish(prepared, should_cancel)
+            self.delivery.finish(&prepared.mode, should_cancel)
         }
 
         fn deliver_closing_space(
@@ -687,44 +548,54 @@ mod tests {
 
         fn deliver(
             &self,
-            prepared: &OutputMode,
+            prepared: &PreparedField,
             text: &str,
             should_cancel: impl Fn() -> bool,
         ) -> Result<Posted, DeliveryError> {
-            if *prepared == OutputMode::Copy {
-                self.delivery.deliver(prepared, text, should_cancel)?;
+            if prepared.mode == OutputMode::Copy {
+                self.delivery.deliver(&prepared.mode, text, should_cancel)?;
                 return Ok(Posted::Copied);
             }
             if let Some(refusal) = *self.refusal.lock().unwrap() {
                 return Err(refusal());
             }
             self.refuses_caret()?;
-            self.delivery.deliver(prepared, text, should_cancel)
+            self.delivery.deliver(&prepared.mode, text, should_cancel)
         }
 
-        fn target_process(&self, prepared: &OutputMode) -> Option<u32> {
-            self.delivery.target_process(prepared)
+        fn target_process(&self, prepared: &PreparedField) -> Option<u32> {
+            self.delivery.target_process(&prepared.mode)
+        }
+
+        fn target_application<'a>(&self, prepared: &'a PreparedField) -> Option<&'a Application> {
+            prepared.application.as_ref()
         }
 
         fn press_return(
             &self,
-            prepared: &OutputMode,
+            prepared: &PreparedField,
             should_cancel: impl Fn() -> bool,
         ) -> Result<(), DeliveryError> {
             if let Some(refusal) = *self.return_refusal.lock().unwrap() {
                 return Err(refusal());
             }
             self.refuses_caret()?;
-            self.delivery.press_return(prepared, should_cancel)
+            self.delivery.press_return(&prepared.mode, should_cancel)
         }
 
-        fn caret(&self, _prepared: &OutputMode) -> Caret {
-            self.caret_reads
+        fn caret(&self, _prepared: &PreparedField) -> Caret {
+            let reads = self
+                .caret_reads
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if reads == 0
+                && let Some(on_bind) = &self.on_bind
+            {
+                on_bind(self);
+            }
             *self.caret.lock().unwrap()
         }
 
-        fn follow_caret(&self, _prepared: &OutputMode) -> Result<Option<Caret>, DeliveryError> {
+        fn follow_caret(&self, _prepared: &PreparedField) -> Result<Option<Caret>, DeliveryError> {
             if self.selected.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(DeliveryError::TextSelected);
             }
@@ -744,6 +615,8 @@ mod tests {
             refusal: std::sync::Mutex::new(None),
             return_refusal: std::sync::Mutex::new(None),
             front: std::sync::Mutex::new(None),
+            on_bind: None,
+            front_reads: std::sync::atomic::AtomicUsize::new(0),
             caret: std::sync::Mutex::new(Caret::default()),
             caret_reads: std::sync::atomic::AtomicUsize::new(0),
             moved: std::sync::atomic::AtomicBool::new(false),
@@ -768,8 +641,8 @@ mod tests {
         left_after(mode, Utterance::anonymous("hello"))
     }
 
-    fn app(name: &str, bundle_id: &str) -> aria_platform::delivery::Application {
-        aria_platform::delivery::Application {
+    fn app(name: &str, bundle_id: &str) -> Application {
+        Application {
             name: name.into(),
             bundle_id: Some(bundle_id.into()),
         }
@@ -1243,7 +1116,7 @@ mod tests {
     fn words_held_by_a_selection_to_the_end_are_kept_in_history() {
         for output in [OutputMode::Insert, OutputMode::InsertAndSubmit] {
             let (log, mut cursor) = typed(output, Utterance::anonymous("hello"));
-            let control = Arc::clone(&cursor.target.as_ref().unwrap().control);
+            let control = Arc::clone(&cursor.session.as_ref().unwrap().control);
             cursor.delivery.select(true);
 
             cursor.segment(Utterance::anonymous("over there")).unwrap();
@@ -1289,6 +1162,32 @@ mod tests {
     }
 
     #[test]
+    fn words_typed_at_a_followed_caret_restore_the_return_offer() {
+        let (log, mut cursor) = typed(OutputMode::Insert, deferring("we should"));
+        cursor.delivery.select(true);
+        cursor.segment(opened_with_mark(". Ship it")).unwrap();
+        cursor.delivery.select(false);
+        cursor.delivery.move_caret(Caret::between("(", ""));
+        cursor.retry().unwrap();
+        cursor
+            .completed(Utterance::anonymous("we should. Ship it"))
+            .unwrap();
+        cursor.dictation_finished(Ok(()));
+
+        let offer = cursor.take_return_offer().unwrap();
+        offer.press(&aria_kit::cancel::CancelToken::new()).unwrap();
+        assert_eq!(
+            log.entries(),
+            [
+                "prepare:Insert",
+                "deliver:we should",
+                "deliver:Ship it",
+                "return"
+            ]
+        );
+    }
+
+    #[test]
     fn a_moved_caret_still_gets_the_submission() {
         let (log, mut cursor) = typed(OutputMode::InsertAndSubmit, Utterance::anonymous("hello"));
         cursor.delivery.move_caret(Caret::between("x", ""));
@@ -1318,7 +1217,7 @@ mod tests {
     #[test]
     fn a_moved_caret_still_gets_the_persons_return() {
         let (log, mut cursor) = typed(OutputMode::Insert, Utterance::anonymous("hello"));
-        let control = Arc::clone(&cursor.target.as_ref().unwrap().control);
+        let control = Arc::clone(&cursor.session.as_ref().unwrap().control);
         let active = ActiveDictation::new(Arc::clone(&control));
         assert!(active.take_return());
         cursor.delivery.move_caret(Caret::between("x", ""));
@@ -1626,6 +1525,37 @@ mod tests {
     }
 
     #[test]
+    fn a_return_during_field_binding_stays_with_the_original_field() {
+        for text in [None, Some("hello")] {
+            let log = CallLog::default();
+            let control = ExecutionControl::for_test(StopMode::Manual);
+            let active = ActiveDictation::new(Arc::clone(&control));
+            let mut delivery = wandering(&log);
+            delivery.on_bind = Some(Box::new(move |_| {
+                assert_eq!(active.target_process(), None);
+                assert!(!active.take_return());
+            }));
+            let mut cursor = Cursor::new(delivery);
+            cursor
+                .dictation_started(
+                    &settings(DeliveryMode::Streaming, OutputMode::Insert),
+                    &control,
+                )
+                .unwrap();
+
+            if let Some(text) = text {
+                cursor.segment(streamed(text)).unwrap();
+                cursor.completed(Utterance::anonymous(text)).unwrap();
+                cursor.dictation_finished(Ok(()));
+                assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
+            } else {
+                cursor.dictation_finished(Err(&DictationError::NoSpeech));
+                assert_eq!(log.entries(), ["prepare:Insert"]);
+            }
+        }
+    }
+
+    #[test]
     fn a_return_taken_before_any_text_is_still_pressed() {
         let (log, mut cursor) = cursor();
         let control = ExecutionControl::for_test(StopMode::Manual);
@@ -1647,7 +1577,7 @@ mod tests {
     #[test]
     fn a_return_is_dropped_when_text_was_left_behind() {
         let (log, mut cursor) = left_after_hello(OutputMode::Insert);
-        let control = Arc::clone(&cursor.target.as_ref().unwrap().control);
+        let control = Arc::clone(&cursor.session.as_ref().unwrap().control);
         assert!(control.take_return());
         cursor.segment(Utterance::anonymous("there")).unwrap();
 
@@ -1666,7 +1596,7 @@ mod tests {
     fn a_return_the_app_refuses_fails_nothing() {
         let (log, mut cursor) = left_after_hello(OutputMode::Insert);
         cursor.delivery.come_back();
-        let control = Arc::clone(&cursor.target.as_ref().unwrap().control);
+        let control = Arc::clone(&cursor.session.as_ref().unwrap().control);
         assert!(control.take_return());
         *cursor.delivery.return_refusal.lock().unwrap() = Some(|| DeliveryError::TargetChanged);
 
@@ -1758,6 +1688,37 @@ mod tests {
 
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
         assert!(cursor.take_return_offer().is_none());
+    }
+
+    #[test]
+    fn switching_apps_during_binding_preserves_the_retry_and_return_destination() {
+        let log = CallLog::default();
+        let mut delivery = wandering(&log);
+        let notes = app("Notes", "com.notes");
+        *delivery.front.lock().unwrap() = Some(notes.clone());
+        delivery.on_bind = Some(Box::new(|delivery| {
+            *delivery.front.lock().unwrap() = Some(app("Safari", "com.safari"));
+            delivery.leave(|| DeliveryError::TargetChanged);
+        }));
+        let mut cursor = Cursor::new(delivery);
+        cursor
+            .dictation_started(
+                &settings(DeliveryMode::Streaming, OutputMode::Insert),
+                &ExecutionControl::for_test(StopMode::Manual),
+            )
+            .unwrap();
+        cursor.segment(streamed("hello")).unwrap();
+        assert!(cursor.is_queueing());
+
+        *cursor.delivery.front.lock().unwrap() = Some(notes.clone());
+        cursor.delivery.come_back();
+        cursor.retry().unwrap();
+        assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
+        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        cursor.dictation_finished(Ok(()));
+
+        let offer = cursor.take_return_offer().unwrap();
+        assert_eq!(offer.application(), Some(&notes));
     }
 
     #[test]
@@ -2000,20 +1961,52 @@ mod tests {
     }
 
     #[test]
-    fn streaming_inserts_without_the_clipboard_fallback() {
+    fn unrestricted_typing_never_queries_the_frontmost_app() {
+        use std::sync::atomic::Ordering;
+
+        let (log, mut cursor) = typed(OutputMode::Insert, streamed("hello"));
+        cursor.segment(streamed("there")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello there"))
+            .unwrap();
+
         assert_eq!(
-            streaming_output_mode(OutputMode::Insert),
-            Some(OutputMode::Insert)
+            log.entries(),
+            ["prepare:Insert", "deliver:hello", "deliver: there"]
         );
+        assert_eq!(cursor.delivery.front_reads.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn queued_words_use_the_caret_that_accepts_them() {
+        let log = CallLog::default();
+        let mut cursor = Cursor::new(wandering(&log));
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        cursor
+            .dictation_started(
+                &settings(DeliveryMode::Streaming, OutputMode::Insert),
+                &control,
+            )
+            .unwrap();
+        cursor.delivery.select(true);
+        *cursor.delivery.caret.lock().unwrap() = Caret::between("x", "notes");
+        cursor.segment(streamed("hello")).unwrap();
+        cursor.segment(streamed("there")).unwrap();
+        cursor.retry().unwrap();
+        cursor.delivery.select(false);
+        *cursor.delivery.caret.lock().unwrap() = Caret::between("(", "");
+        cursor.retry().unwrap();
+        cursor.segment(streamed("again")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello there again"))
+            .unwrap();
+        cursor.dictation_finished(Ok(()));
+
         assert_eq!(
-            streaming_output_mode(OutputMode::InsertOrCopy),
-            Some(OutputMode::Insert)
+            log.entries(),
+            ["prepare:Insert", "deliver:hello there", "deliver: again"]
         );
-        assert_eq!(
-            streaming_output_mode(OutputMode::InsertAndSubmit),
-            Some(OutputMode::Insert)
-        );
-        assert_eq!(streaming_output_mode(OutputMode::Copy), None);
+        assert!(cursor.take_return_offer().is_some());
     }
 
     #[test]
