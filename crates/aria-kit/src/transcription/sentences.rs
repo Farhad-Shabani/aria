@@ -1,6 +1,6 @@
 //! Sentence endings across streamed segments.
 
-use super::spacing::{Attachment, Ending, Spacing};
+use super::spacing::{Attachment, Ending, Lead, Spacing};
 
 /// Holds back the mark that ends a streamed segment until the next one
 /// shows whether the sentence went on.
@@ -59,13 +59,11 @@ impl SentenceEnds {
         attachment: Attachment,
         sentence_ended_before: Option<bool>,
     ) -> Punctuated {
-        let (mut text, attachment) = match self.deferred.take() {
-            // The mark comes first now, so `text`'s attachment no longer
-            // applies: "okay." then `/help` types `okay. /help`.
+        let (mut text, lead) = match self.deferred.take() {
             Some(mark) if !goes_on(sentence_ended_before) => {
-                (format!("{mark} {text}"), Attachment::Auto)
+                (format!("{mark} {text}"), Lead::DeferredEnding)
             }
-            _ => (text.to_owned(), attachment),
+            _ => (text.to_owned(), Lead::Own),
         };
         let ending = match closing_mark(&text) {
             Some(mark) => {
@@ -77,7 +75,11 @@ impl SentenceEnds {
         };
         Punctuated {
             text,
-            spacing: Spacing { attachment, ending },
+            spacing: Spacing {
+                attachment,
+                lead,
+                ending,
+            },
         }
     }
 
@@ -153,6 +155,18 @@ mod tests {
             spacing: Spacing {
                 attachment: Attachment::Auto,
                 ending,
+                ..Spacing::default()
+            },
+        }
+    }
+
+    fn opened_with_mark(text: &str, ending: Ending) -> Punctuated {
+        Punctuated {
+            text: text.to_owned(),
+            spacing: Spacing {
+                attachment: Attachment::Auto,
+                lead: Lead::DeferredEnding,
+                ending,
             },
         }
     }
@@ -173,11 +187,11 @@ mod tests {
     fn a_sentence_the_recognizer_heard_end_keeps_the_mark() {
         assert_eq!(
             after("I think we should.", Some(true), "Ship it."),
-            typed(". Ship it", Ending::MarkDeferred)
+            opened_with_mark(". Ship it", Ending::MarkDeferred)
         );
         assert_eq!(
             after("Really?", Some(true), "Yes!"),
-            typed("? Yes", Ending::MarkDeferred)
+            opened_with_mark("? Yes", Ending::MarkDeferred)
         );
     }
 
@@ -204,7 +218,7 @@ mod tests {
     fn an_unknown_boundary_types_the_mark() {
         assert_eq!(
             after("We should.", None, "while it"),
-            typed(". while it", Ending::Spaced)
+            opened_with_mark(". while it", Ending::Spaced)
         );
     }
 

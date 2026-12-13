@@ -53,8 +53,7 @@ enum ErrorCode {
   ERROR_CODE_TRANSCRIPTION_FAILED = 105;
   ERROR_CODE_DELIVERY_FAILED = 106;
   ERROR_CODE_DELIVERY_TARGET_CHANGED = 107;
-  // Streaming typed part of the text, then stopped because focus or the caret
-  // moved.
+  // Streaming typed part of the text, then stopped because focus moved.
   ERROR_CODE_DELIVERY_INTERRUPTED = 108;
   // The app in front has Aria switched off, so nothing was recorded or typed.
   ERROR_CODE_APPLICATION_EXCLUDED = 109;

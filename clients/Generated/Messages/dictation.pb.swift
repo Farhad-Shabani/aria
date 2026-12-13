@@ -181,9 +181,9 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
   /// typed.
   case speakerChanged // = 9
 
-  /// A streamed segment decoded while its field lacks focus. It types when the
-  /// field has focus again, and SEGMENT_DELIVERED follows, unless the press
-  /// ends first.
+  /// A streamed segment decoded while its field lacks focus or holds a
+  /// selection. It types when the field has focus and a bare caret again, and
+  /// SEGMENT_DELIVERED follows, unless the press ends first.
   case segmentQueued // = 10
 
   /// A Return owed after the text was never pressed. It was the person's, held
