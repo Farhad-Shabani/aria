@@ -106,11 +106,7 @@ impl RelayRpc {
         // Typed, a line break acts as Return. The phone picks this text,
         // unlike a recording's, so it holds one only where it may press
         // Return.
-        if !phone_submits
-            && phone_text
-                .text
-                .contains(['\n', '\r', '\u{2028}', '\u{2029}'])
-        {
+        if !phone_submits && aria_platform::delivery::holds_line_break(&phone_text.text) {
             return Err(relay::redacted(super::failed(
                 DELIVER_METHOD,
                 RpcFailure::new(

@@ -64,10 +64,10 @@ not yet typed.
 
 ## Ghostty and tmux
 
-In Ghostty 1.3 or later, and in tmux in iTerm2 or Terminal.app, the text arrives
-as a paste. A program in Vim mode then reads it as text, so its letters don't
-run as commands. This needs [Automation](./permissions.md) permission. Without
-it, the text arrives as keystrokes.
+In Ghostty 1.3 or later, and in tmux in iTerm2 or Terminal, Aria pastes the text
+without the clipboard. A program in Vim mode then reads it as text, so its
+letters don't run as commands. This needs [Automation](./permissions.md)
+permission. Without it, Aria types single-line text as keystrokes.
 
 ## Save to history
 

@@ -58,9 +58,10 @@ stay on your computer.
 
 ## Clipboard and apps
 
-- **Clipboard:** Copied text (and pasted text on Linux) is visible to apps and
-  clipboard managers. Aria asks clipboard managers to skip it on Mac and Linux,
-  but they may ignore that hint.
+- **Clipboard:** Copied text is visible to apps and clipboard managers. So is
+  text Aria pastes through the clipboard on Linux or into a Mac terminal. Aria
+  asks clipboard managers to skip it on Mac and Linux, but they may ignore that
+  hint.
 - **Key presses:** Aria watches key presses only for your Aria shortcuts, plus
   **Return** and **Esc** while recording on a Mac. It never records or logs what
   you type.

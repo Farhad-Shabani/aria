@@ -201,7 +201,7 @@ fn parent_of(
 
 /// The element lacks the attribute. Any other error means the app gave no
 /// answer.
-fn is_absent(error: os::Error) -> bool {
+pub(super) fn is_absent(error: os::Error) -> bool {
     error == ax::err::ATTR_UNSUPPORTED || error == ax::err::NO_VALUE
 }
 
@@ -311,7 +311,7 @@ pub(super) fn is_first_window(
     reason = "cidre 0.28 has no checked cast to CFArray; the runtime type is \
               checked before casting, and the invariants live on the SAFETY comments"
 )]
-fn items(value: &cf::Type) -> Option<impl Iterator<Item = &cf::Type>> {
+pub(super) fn items(value: &cf::Type) -> Option<impl Iterator<Item = &cf::Type>> {
     if value.get_type_id() != cf::Array::type_id() {
         return None;
     }
