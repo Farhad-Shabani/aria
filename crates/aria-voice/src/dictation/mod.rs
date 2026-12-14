@@ -31,7 +31,7 @@ pub use event::{
     CaptionSnapshot, DictationEvent, DictationEventEmitter, EVENT_THREAD, GhostSnapshot,
 };
 pub use event::{
-    CapturedMicrophone, DictationStage, HeardSpeaker, RecordingDevice, RecordingOrigin,
+    CapturedMicrophone, DictationStage, HeardSpeaker, Loudness, RecordingDevice, RecordingOrigin,
     VocabularyReadiness,
 };
 pub use execution::{

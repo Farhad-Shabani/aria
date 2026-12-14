@@ -127,6 +127,10 @@ enum PillState: Equatable {
         default: return nil
         }
     }
+
+    var isRecording: Bool {
+        if case .recording = self { true } else { false }
+    }
 }
 
 /// The app a press started in, which its queued words wait for. An app

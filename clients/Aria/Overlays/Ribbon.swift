@@ -43,6 +43,8 @@ struct Ribbon: View {
     let level: LiveLevel
     /// Shown only while recording; the sweep after it is the machine's.
     let voice: VoiceEmphasis?
+    /// The waves fade until a voice is loud enough to hear.
+    let isTooQuiet: Bool
 
     @State private var model = RibbonModel()
 
@@ -53,18 +55,18 @@ struct Ribbon: View {
         }
         .frame(width: RibbonTuning.width, height: RibbonTuning.height)
         .animation(.easeInOut(duration: 0.3), value: voice)
-    }
-
-    private var isRecording: Bool {
-        if case .recording = state { true } else { false }
+        .animation(OverlayStyle.tooQuietFade, value: isTooQuiet)
     }
 
     private func draw(_ outline: Path) -> some View {
+        let isRecording = state.isRecording
         let isTyped = isRecording && voice == .typed
         let tint = isTyped ? OverlayStyle.typedVoiceTint : state.tint
         let opacity =
             if !isRecording {
                 1.0
+            } else if isTooQuiet {
+                OverlayStyle.tooQuietVoiceOpacity
             } else {
                 switch voice {
                 case .typed: 1.0

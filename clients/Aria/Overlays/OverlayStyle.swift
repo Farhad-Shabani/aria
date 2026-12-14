@@ -19,6 +19,11 @@ enum OverlayStyle {
     static let keptOutVoiceOpacity = 0.3
     /// A step below a typed voice, so the change to typed stands out.
     static let unjudgedVoiceOpacity = 0.85
+    /// Faint while the microphone is too quiet to hear, as a kept-out voice
+    /// is: either way, the words aren't getting through.
+    static let tooQuietVoiceOpacity = 0.3
+    /// How the faint wave and the word "too quiet" come and go, together.
+    static let tooQuietFade = Animation.easeInOut(duration: 0.3)
 
     /// Frosted glass, dark enough that white text and a colored glow read
     /// over any window.

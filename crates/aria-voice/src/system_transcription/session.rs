@@ -182,7 +182,11 @@ impl Session<'_> {
             Scale::SystemAudio,
             "aria-system-audio-level",
             move || cancel.is_cancelled(),
-            move |level| events.emit(SystemAudioLevel { level }),
+            move |reading| {
+                events.emit(SystemAudioLevel {
+                    level: reading.level,
+                });
+            },
         )
     }
 

@@ -38,6 +38,12 @@ pub enum DictationStage {
         id: RecordingId,
         readiness: VocabularyReadiness,
     },
+    /// The recording turned too quiet, or audible again after. A recording
+    /// audible from the start sends none.
+    Loudness {
+        id: RecordingId,
+        loudness: Loudness,
+    },
     Transcribing,
     Delivering,
     /// Where the text went, none for a transcript-only press, and how much
@@ -117,6 +123,16 @@ pub enum VocabularyReadiness {
     Empty,
 }
 
+/// Whether a recording's microphone is loud enough to hear speech.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loudness {
+    /// Nothing over -50 dBFS in any 100 ms since the recording began, a
+    /// second or more in.
+    TooQuiet,
+    /// Louder since. A recording turns too quiet at most once.
+    Audible,
+}
+
 /// What a press does with the current speaker's words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeardSpeaker {
@@ -151,6 +167,7 @@ impl DictationStage {
             Self::Recording { .. } => "recording",
             Self::Capturing { .. } => "capturing",
             Self::Vocabulary { .. } => "vocabulary",
+            Self::Loudness { .. } => "loudness",
             Self::Transcribing => "transcribing",
             Self::Delivering => "delivering",
             Self::Delivered { .. } => "delivered",

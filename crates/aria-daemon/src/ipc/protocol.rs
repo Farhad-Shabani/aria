@@ -33,7 +33,7 @@ use aria_settings::{
 use aria_voice::dictation::{
     CaptionSnapshot, CapturedMicrophone, Delivered, DeliveryOutcome, DictationEvent,
     DictationOutcome, DictationRequest, DictationResult, DictationRoute, DictationStage,
-    EscapeRule, GhostSnapshot, HeardSpeaker, MicLevel, RecordingDevice, RecordingId,
+    EscapeRule, GhostSnapshot, HeardSpeaker, Loudness, MicLevel, RecordingDevice, RecordingId,
     RecordingOrigin, StopMode, TranscriptRoute, VocabularyReadiness,
 };
 use aria_voice::enrollment::{
@@ -2864,6 +2864,27 @@ impl WireEnum for wire::VocabularyReadiness {
     }
 }
 
+impl From<Loudness> for wire::Loudness {
+    fn from(loudness: Loudness) -> Self {
+        match loudness {
+            Loudness::TooQuiet => Self::TooQuiet,
+            Loudness::Audible => Self::Audible,
+        }
+    }
+}
+
+impl WireEnum for wire::Loudness {
+    type Domain = Loudness;
+
+    fn into_domain(self) -> Option<Self::Domain> {
+        match self {
+            Self::Unspecified => None,
+            Self::TooQuiet => Some(Loudness::TooQuiet),
+            Self::Audible => Some(Loudness::Audible),
+        }
+    }
+}
+
 impl From<StreamingUnavailable> for wire::StreamingUnavailable {
     fn from(reason: StreamingUnavailable) -> Self {
         match reason {
@@ -3932,6 +3953,7 @@ impl From<DictationStage> for wire::DictationEvent {
         let mut transcript_route = wire::TranscriptRoute::Unspecified;
         let mut microphone = None;
         let mut vocabulary_readiness = wire::VocabularyReadiness::Unspecified;
+        let mut loudness_code = wire::Loudness::Unspecified;
         let (code, error) = match stage {
             DictationStage::Recording {
                 id,
@@ -3973,6 +3995,11 @@ impl From<DictationStage> for wire::DictationEvent {
                 recording = id.0;
                 vocabulary_readiness = wire::VocabularyReadiness::from(readiness);
                 (wire::DictationStage::Vocabulary, 0)
+            }
+            DictationStage::Loudness { id, loudness } => {
+                recording = id.0;
+                loudness_code = wire::Loudness::from(loudness);
+                (wire::DictationStage::Loudness, 0)
             }
             DictationStage::Transcribing => (wire::DictationStage::Transcribing, 0),
             DictationStage::Delivering => (wire::DictationStage::Delivering, 0),
@@ -4024,6 +4051,7 @@ impl From<DictationStage> for wire::DictationEvent {
             route: transcript_route as i32,
             microphone,
             readiness: vocabulary_readiness as i32,
+            loudness: loudness_code as i32,
         }
     }
 }
@@ -4060,6 +4088,10 @@ impl TryFrom<&wire::DictationEvent> for DictationStage {
             Ok(wire::DictationStage::Vocabulary) => Ok(Self::Vocabulary {
                 id: RecordingId(event.recording_id),
                 readiness: decode_enum::<wire::VocabularyReadiness>(event.readiness, "readiness")?,
+            }),
+            Ok(wire::DictationStage::Loudness) => Ok(Self::Loudness {
+                id: RecordingId(event.recording_id),
+                loudness: decode_enum::<wire::Loudness>(event.loudness, "loudness")?,
             }),
             Ok(wire::DictationStage::Transcribing) => Ok(Self::Transcribing),
             Ok(wire::DictationStage::Delivering) => Ok(Self::Delivering),
@@ -4954,6 +4986,14 @@ mod tests {
             DictationStage::Vocabulary {
                 id: RecordingId(7),
                 readiness: VocabularyReadiness::Empty,
+            },
+            DictationStage::Loudness {
+                id: RecordingId(7),
+                loudness: Loudness::TooQuiet,
+            },
+            DictationStage::Loudness {
+                id: RecordingId(7),
+                loudness: Loudness::Audible,
             },
             DictationStage::Transcribing,
             DictationStage::Delivering,

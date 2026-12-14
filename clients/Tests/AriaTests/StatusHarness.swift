@@ -47,6 +47,7 @@ final class StatusHarness {
         var frontmostApp: NSRunningApplication?
         var promptNames: [RunID: String] = [:]
         var draws: [Pill?] = []
+        var announcements: [String] = []
     }
 
     let clock = FakeClock()
@@ -71,6 +72,7 @@ final class StatusHarness {
     }
 
     var draws: [Pill?] { fakes.draws }
+    var announcements: [String] { fakes.announcements }
 
     init() {
         let effects = StatusController.Effects(
@@ -81,7 +83,8 @@ final class StatusHarness {
             promptName: { [fakes] run in fakes.promptNames[run] },
             promptRunsChanged: promptRunsChanged.eraseToAnyPublisher(),
             refusals: refusals.eraseToAnyPublisher(),
-            draw: { [fakes] pill, _ in fakes.draws.append(pill) })
+            draw: { [fakes] pill, _ in fakes.draws.append(pill) },
+            announce: { [fakes] message in fakes.announcements.append(message) })
         controller = StatusController(events: DaemonEvents(), effects: effects)
         controller.start()
     }

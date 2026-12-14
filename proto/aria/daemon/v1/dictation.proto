@@ -96,8 +96,8 @@ message StopDictationResponse {
 
 message DictationEvent {
   // Set on DICTATION_STAGE_RECORDING: what `Stop` takes. Set on
-  // DICTATION_STAGE_CAPTURING and DICTATION_STAGE_VOCABULARY: the recording
-  // the event is about.
+  // DICTATION_STAGE_CAPTURING, DICTATION_STAGE_VOCABULARY and
+  // DICTATION_STAGE_LOUDNESS: the recording the event is about.
   uint64 recording_id = 4;
   // Set on DICTATION_STAGE_RECORDING: how the press delivers. A request to
   // stream comes back COMPLETE where `SettingsSnapshot.streaming_unavailable`
@@ -137,6 +137,8 @@ message DictationEvent {
   }
   // Set on DICTATION_STAGE_VOCABULARY.
   VocabularyReadiness readiness = 14;
+  // Set on DICTATION_STAGE_LOUDNESS.
+  Loudness loudness = 15;
 }
 
 // What a press does with the current speaker's words.
@@ -159,6 +161,16 @@ enum VocabularyReadiness {
   VOCABULARY_READINESS_READY = 2;
   // Every part is ready, and none kept a name.
   VOCABULARY_READINESS_EMPTY = 3;
+}
+
+// Whether a recording's microphone is loud enough to hear speech.
+enum Loudness {
+  LOUDNESS_UNSPECIFIED = 0;
+  // Nothing over -50 dBFS in any 100 ms since the recording began, a second
+  // or more in.
+  LOUDNESS_TOO_QUIET = 1;
+  // Louder since. A recording turns too quiet at most once.
+  LOUDNESS_AUDIBLE = 2;
 }
 
 message CaptionSnapshot {
@@ -232,6 +244,9 @@ enum DictationStage {
   // The press's project names changed readiness. A press without a project
   // sends none.
   DICTATION_STAGE_VOCABULARY = 13;
+  // The recording turned too quiet, or audible again after. A recording
+  // audible from the start sends none. Recording carries on either way.
+  DICTATION_STAGE_LOUDNESS = 14;
 }
 
 // Where delivered text went.

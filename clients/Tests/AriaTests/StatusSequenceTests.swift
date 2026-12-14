@@ -99,6 +99,28 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertNil(status.shown?.vocabulary)
     }
 
+    func testATooQuietRecordingSaysSoOnceUntilItIsAudibleOrOver() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording, recording: 3))
+        XCTAssertEqual(status.shown?.isTooQuiet, false)
+
+        status.receive(Events.dictation(.loudness, recording: 2) { $0.loudness = .tooQuiet })
+        XCTAssertEqual(status.shown?.isTooQuiet, false)
+
+        status.receive(Events.dictation(.loudness, recording: 3) { $0.loudness = .tooQuiet })
+        XCTAssertEqual(status.shown?.isTooQuiet, true)
+        status.receive(Events.dictation(.capturing, recording: 3))
+        XCTAssertEqual(status.announcements, [Pill.tooQuiet])
+        status.receive(Events.dictation(.loudness, recording: 3) { $0.loudness = .audible })
+        XCTAssertEqual(status.shown?.isTooQuiet, false)
+
+        status.receive(Events.dictation(.loudness, recording: 3) { $0.loudness = .tooQuiet })
+        status.receive(Events.dictation(.transcribing, recording: 3))
+        XCTAssertEqual(status.shown?.isTooQuiet, false)
+        status.receive(Events.dictation(.recording, recording: 4))
+        XCTAssertEqual(status.shown?.isTooQuiet, false)
+    }
+
     func testTheShownPillRedrawsWhileItsStateStays() {
         let status = StatusHarness()
         status.receive(Events.dictation(.recording, recording: 3))

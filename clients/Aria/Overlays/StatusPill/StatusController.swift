@@ -108,6 +108,10 @@ final class StatusController: ObservableObject {
         let prompt = selection?.run.flatMap(effects.promptName)
         let wanted = effects.isEnabled() ? selection.map { Pill($0, press: press, prompt: prompt) } : nil
         guard wanted != shown else { return }
+        // VoiceOver can't see the faint wave, so it hears the hint once.
+        if wanted?.isTooQuiet == true, shown?.isTooQuiet != true {
+            effects.announce(Pill.tooQuiet)
+        }
         shown = wanted
         // A new press starts from silence rather than the last one's level.
         if case .recording = wanted?.state { level.value = 0 }
@@ -134,6 +138,7 @@ extension StatusController {
         var promptRunsChanged: AnyPublisher<Void, Never>
         var refusals: AnyPublisher<(prompt: String?, failure: DaemonFailure), Never>
         var draw: @MainActor (Pill?, LiveLevel) -> Void
+        var announce: @MainActor (String) -> Void
     }
 }
 
@@ -163,6 +168,12 @@ extension StatusController.Effects {
                 } else {
                     panel.hide()
                 }
+            },
+            announce: { message in
+                NSAccessibility.post(
+                    element: NSApp as Any,
+                    notification: .announcementRequested,
+                    userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             })
     }
 }
