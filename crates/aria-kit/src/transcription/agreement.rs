@@ -588,7 +588,7 @@ impl AgreementState {
                 self.buffer.lookback = None;
                 return Decode::default();
             }
-            // Split before alignment, or the lookback can discard a new suffix.
+            // Split before alignment, or the lookback can discard a new extension.
             decode.split_extension(&self.buffer.agreement.delivered, buffer_start);
             let words = &decode.words;
             // The delivered words place the split when the decode says

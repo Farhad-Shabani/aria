@@ -540,7 +540,7 @@ impl Decode {
         carried: &mut usize,
     ) {
         let mut words = &self.words[range.clone()];
-        // A later revision occupies one slot even when the stem went out separately.
+        // Later decodes say the joined word as one, so it replaces its separately delivered stem.
         if let Some(extension) = self
             .extension
             .take_if(|extension| extension.at == range.start)
