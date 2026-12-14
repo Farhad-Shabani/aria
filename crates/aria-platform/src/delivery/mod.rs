@@ -60,10 +60,8 @@ pub use aria_kit::transcription::Caret;
 pub enum OutputMode {
     Insert,
     InsertAndSubmit,
-    // Insertion that falls back to the clipboard. Typed text leaves the
-    // clipboard alone. If insertion is refused before anything is typed, the
-    // transcript is copied instead. A platform without insertion copies
-    // outright.
+    // Copies only when insertion refuses before anything reaches the app.
+    // Platforms without insertion copy outright.
     InsertOrCopy,
     Copy,
 }
@@ -304,6 +302,11 @@ fn validate_text(text: &str) -> Result<(), DeliveryError> {
     Ok(())
 }
 
+/// Whether `text` contains a character that acts as Return when typed.
+pub fn holds_line_break(text: &str) -> bool {
+    text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+}
+
 fn validate_timeout(timeout: Duration) -> Result<(), DeliveryError> {
     if timeout.is_zero() || timeout > MAX_DELIVERY_TIMEOUT {
         return Err(DeliveryError::InvalidTimeout {
@@ -327,6 +330,11 @@ pub enum DeliveryError {
 
     #[error("delivery text contains a control character other than a line break or tab")]
     ControlCharacter,
+
+    /// Raised before any of the text is typed.
+    #[cfg(target_os = "macos")]
+    #[error("the text has line breaks, which the terminal in front would run as commands")]
+    LineBreakInTerminal,
 
     #[error("delivery timeout must be greater than zero and at most {maximum:?}; got {actual:?}")]
     InvalidTimeout { actual: Duration, maximum: Duration },

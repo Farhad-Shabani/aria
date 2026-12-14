@@ -135,11 +135,15 @@ impl Destination {
     pub fn working_folder(&self, deadline: Instant, cancel: &CancelToken) -> Option<PathBuf> {
         in_time(deadline, cancel, || {
             autoreleasepool(|_| match &self.route {
-                Route::Keys(Some(Focused::Tab(tty))) => tty.working_folder(),
-                Route::Keys(Some(Focused::Window(pinned))) => {
-                    window::working_folder(self.process, *pinned, deadline, cancel)
-                }
-                Route::Keys(None) => Err("the press pinned no tab"),
+                Route::Keys {
+                    focused: Some(Focused::Tab(tty)),
+                    ..
+                } => tty.working_folder(),
+                Route::Keys {
+                    focused: Some(Focused::Window(pinned)),
+                    ..
+                } => window::working_folder(self.process, *pinned, deadline, cancel),
+                Route::Keys { focused: None, .. } => Err("the press pinned no tab"),
                 Route::Paste(paste) => paste.working_folder(self.process, deadline, cancel),
             })
         })
@@ -167,7 +171,10 @@ fn in_time(
 /// How text travels to its app, chosen as the press starts.
 #[derive(Clone)]
 enum Route {
-    Keys(Option<Focused>),
+    Keys {
+        focused: Option<Focused>,
+        terminal: bool,
+    },
     /// A modal editor reads a paste as text in any mode, where keys would
     /// run as its commands.
     Paste(Paste),
@@ -184,7 +191,8 @@ enum Focused {
 
 impl Route {
     fn choose(process: u32, application: Option<&Application>) -> Self {
-        let tab = match application.and_then(|app| app.bundle_id.as_deref()) {
+        let bundle_id = application.and_then(|app| app.bundle_id.as_deref());
+        let tab = match bundle_id {
             Some(bundle_id) => match Front::of(process, bundle_id) {
                 Front::Paste(paste) => return Self::Paste(paste),
                 Front::Keys(tab) => tab,
@@ -201,14 +209,17 @@ impl Route {
             Tab::UnpinnedPane => None,
             Tab::Unnamed => window::front_window(process).map(Focused::Window),
         };
-        Self::Keys(focused)
+        Self::Keys {
+            focused,
+            terminal: bundle_id.is_some_and(paste::is_terminal),
+        }
     }
 
     /// Whether text may wait for a press that knows no field. Keys post
     /// only into a text field, and a tmux paste finds its pane again.
     fn lets_text_wait(&self) -> bool {
         match self {
-            Self::Keys(_) => true,
+            Self::Keys { .. } => true,
             Self::Paste(paste) => paste.pins_target(),
         }
     }
@@ -217,7 +228,7 @@ impl Route {
     /// route pins nothing. Its text field is checked as it posts.
     fn check_pin(&self, process: u32) -> Result<(), DeliveryError> {
         match self {
-            Self::Keys(_) => Ok(()),
+            Self::Keys { .. } => Ok(()),
             Self::Paste(paste) => paste.check_pin(process),
         }
     }
@@ -230,16 +241,19 @@ impl Route {
         press: Option<(&Anchoring, Post)>,
     ) -> Result<Option<LastLook>, DeliveryError> {
         match self {
-            Self::Keys(_) => check_text_field(process, press),
+            Self::Keys { .. } => check_text_field(process, press),
             Self::Paste(paste) => paste.check_pin(process).map(|()| None),
         }
     }
 
     fn send(&self, process: u32, text: &str, timeout: Duration) -> Result<(), Undelivered> {
         match self {
+            Self::Keys { terminal: true, .. } if super::holds_line_break(text) => {
+                Err(Undelivered::Refused(DeliveryError::LineBreakInTerminal))
+            }
             // Posted events can't be recalled, so a failure partway through
             // may have typed some of the text.
-            Self::Keys(_) => post(text).map_err(Undelivered::Uncertain),
+            Self::Keys { .. } => post(text).map_err(Undelivered::Uncertain),
             Self::Paste(paste) => paste.send(process, text, timeout),
         }
     }
@@ -805,6 +819,9 @@ fn insert_or_copy(
     if should_cancel() {
         return Err(DeliveryError::Cancelled);
     }
+    if matches!(refusal, DeliveryError::LineBreakInTerminal) {
+        return paste_through_clipboard(destination.process, text, pasteboard);
+    }
     // The spaces chosen for the caret don't belong on the clipboard.
     match write_transcript(pasteboard, text.trim_matches(' ')) {
         Ok(()) => {
@@ -816,6 +833,29 @@ fn insert_or_copy(
         Err(rejected) => {
             tracing::warn!(%refusal, %rejected, "insertion refused and the clipboard rejected it");
             Err(refusal)
+        }
+    }
+}
+
+// The text stays on the clipboard because nothing signals when the terminal
+// has read it.
+fn paste_through_clipboard(
+    process: u32,
+    text: &str,
+    pasteboard: &NSPasteboard,
+) -> Result<DeliveryOutcome, DeliveryError> {
+    write_transcript(pasteboard, text)?;
+    match paste::press_paste(process, Instant::now() + FIELD_BUDGET) {
+        Ok(()) => Ok(DeliveryOutcome::Inserted),
+        Err(paste::Unpasted::Uncertain) => Err(DeliveryError::PasteUnconfirmed),
+        Err(paste::Unpasted::Missed(reason)) => {
+            tracing::warn!(
+                reason,
+                "the terminal's Paste was not pressed; the text is on the clipboard"
+            );
+            // The spaces chosen for the caret don't belong on the clipboard.
+            write_transcript(pasteboard, text.trim_matches(' '))?;
+            Ok(DeliveryOutcome::Copied)
         }
     }
 }
@@ -993,7 +1033,10 @@ mod tests {
         Destination {
             process: PREPARED_TARGET,
             application: None,
-            route: Route::Keys(None),
+            route: Route::Keys {
+                focused: None,
+                terminal: false,
+            },
             captured: Instant::now(),
         }
     }
@@ -1224,7 +1267,60 @@ mod tests {
 
     #[test]
     fn typed_keys_wait_for_a_text_field_though_none_was_bound() {
-        assert!(Route::Keys(None).lets_text_wait());
+        assert!(keys().route.lets_text_wait());
+    }
+
+    #[test]
+    fn a_terminal_takes_no_typed_line_break() {
+        let terminal = Route::Keys {
+            focused: None,
+            terminal: true,
+        };
+
+        assert!(matches!(
+            terminal.send(
+                PREPARED_TARGET,
+                "Run this:\nnpm cache clean --force",
+                TEST_TIMEOUT
+            ),
+            Err(Undelivered::Refused(DeliveryError::LineBreakInTerminal))
+        ));
+    }
+
+    #[test]
+    fn a_terminal_takes_no_typed_paragraph_separator() {
+        let terminal = Route::Keys {
+            focused: None,
+            terminal: true,
+        };
+
+        assert!(matches!(
+            terminal.send(
+                PREPARED_TARGET,
+                "Run this:\u{2029}rm -r build",
+                TEST_TIMEOUT
+            ),
+            Err(Undelivered::Refused(DeliveryError::LineBreakInTerminal))
+        ));
+    }
+
+    #[test]
+    fn line_breaks_left_unpasted_are_copied_without_caret_spacing() {
+        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+
+        // `u32::MAX` exceeds `pid_t`, so `press_paste` misses before messaging any app.
+        let outcome = paste_through_clipboard(
+            u32::MAX,
+            " Run this:\nnpm cache clean --force ",
+            &pasteboard,
+        )
+        .expect("the pasteboard should take the text");
+
+        assert_eq!(outcome, DeliveryOutcome::Copied);
+        assert_eq!(
+            pasteboard_text(&pasteboard).as_deref(),
+            Some("Run this:\nnpm cache clean --force")
+        );
     }
 
     #[test]
@@ -1393,7 +1489,7 @@ mod tests {
     fn an_app_that_never_answers_accessibility_takes_no_keys() {
         // The test process runs no accessibility server, so reads can't
         // complete.
-        let result = Route::Keys(None).check_focus(std::process::id(), None);
+        let result = keys().route.check_focus(std::process::id(), None);
 
         assert!(matches!(result, Err(DeliveryError::FocusUnreadable)));
     }

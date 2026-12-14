@@ -152,7 +152,8 @@ impl From<&ChatError> for RpcErrorCode {
                 | DeliveryError::SubmissionUnverified
                 | DeliveryError::PasteUnconfirmed
                 | DeliveryError::InsertionNotPermitted
-                | DeliveryError::SecureInput,
+                | DeliveryError::SecureInput
+                | DeliveryError::LineBreakInTerminal,
             ) => Self::DeliveryFailed,
         }
     }

@@ -50,9 +50,11 @@ shortcut such as **⌃⌥P**. Include **Control**, **Option**, or **Shift**
 
 ## Use a prompt
 
-**In a terminal, take care.** Unless the terminal
-[takes a paste](./terminal-dictation.md#ghostty-and-tmux), each line break types
-as **Return**, so the terminal runs each line.
+**In a terminal, line breaks may run each line as a command.** On a Mac, Aria
+pastes results with line breaks in common terminals, leaving them on the
+clipboard outside [Ghostty and tmux](./terminal-dictation.md#ghostty-and-tmux).
+Other terminals and shells without bracketed paste, such as the `bash` built
+into macOS, run each line.
 
 1. Click into the app where you want the text.
 2. Press the prompt's shortcut and speak.
