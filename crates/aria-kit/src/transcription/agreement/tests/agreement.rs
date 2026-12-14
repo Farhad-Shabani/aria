@@ -1108,41 +1108,26 @@ fn agreement_delivers_a_confirmed_prefix_once() {
     assert_eq!(text_of(agreement.take_tail(None)), None);
 }
 
-#[test]
-fn a_decode_writing_an_extension_onto_delivered_words_delivers_it() {
-    for (delivered, joined, rest) in [
-        (&["cargo"][..], "cargo.toml", ".toml now?"),
-        (&["cargo", "dot"], "cargo.toml", "toml now?"),
-        (&["two"], "two.0.2.27", ".0.2.27 now?"),
-    ] {
-        let mut agreement = Agreement::default();
-        let said = said_after_open(delivered);
-        agreement.agree(spoken_at(&said), None);
-        let (out, _) = agreement.agree(spoken_at(&[&said[..], &[("so", 1.3, 1.4)]].concat()), None);
-        assert_eq!(text_of(out), Some(format!("open {}", delivered.join(" "))));
-        let later = spoken_at(&[("open", 0.0, 0.4), (joined, 0.5, 1.6), ("now?", 1.7, 2.0)]);
-        let (out, _) = agreement.agree(later.clone(), None);
-        assert_eq!(text_of(out), None, "one decode confirms nothing");
-        let (out, _) = agreement.agree(later, None);
-        assert_eq!(text_of(out).as_deref(), Some(rest), "{joined}");
-    }
-}
-
 #[rstest::rstest]
-#[case::same_audio(0.5, 0.75)]
-#[case::shorter_revision(0.5, 0.7)]
-fn a_revision_inside_delivered_audio_adds_no_extension(#[case] start: f32, #[case] end: f32) {
+#[case::filename(&["cargo"], "cargo.toml", ".toml now?")]
+#[case::spoken_dot(&["cargo", "dot"], "cargo.toml", "toml now?")]
+#[case::multiple_dots(&["two"], "two.0.2.27", ".0.2.27 now?")]
+fn a_joined_word_delivers_only_the_confirmed_extension(
+    #[case] delivered: &[&str],
+    #[case] joined: &str,
+    #[case] rest: &str,
+) {
     let mut agreement = Agreement::default();
-    confirmed(&mut agreement, spoken_at(&said_after_open(&["cargo"])));
-    let later = spoken_at(&[
-        ("open", 0.0, 0.4),
-        ("cargo.toml", start, end),
-        ("now", 1.0, 1.3),
-    ]);
-    assert_eq!(
-        text_of(confirmed(&mut agreement, later)).as_deref(),
-        Some("now")
-    );
+    let mut said = said_after_open(delivered);
+    agreement.agree(spoken_at(&said), None);
+    said.push(("so", 1.3, 1.4));
+    let (out, _) = agreement.agree(spoken_at(&said), None);
+    assert_eq!(text_of(out), Some(format!("open {}", delivered.join(" "))));
+    let later = spoken_at(&[("open", 0.0, 0.4), (joined, 0.5, 1.6), ("now?", 1.7, 2.0)]);
+    let (out, _) = agreement.agree(later.clone(), None);
+    assert_eq!(text_of(out), None, "one decode confirms nothing");
+    let (out, _) = agreement.agree(later, None);
+    assert_eq!(text_of(out).as_deref(), Some(rest), "{joined}");
 }
 
 #[test]
@@ -1208,19 +1193,21 @@ fn a_second_filename_brushing_the_first_keeps_its_stem() {
 }
 
 #[rstest::rstest]
-#[case::longer_word(&["the"], "these")]
-#[case::hyphen(&["double"], "double-dash")]
-#[case::opening_on_an_earlier_word(&["e", "z", "e"], "e.z.e.n")]
-fn a_decode_rewriting_delivered_words_delivers_no_piece_of_them(
+#[case::same_audio(&["cargo"], "cargo.toml", 0.75)]
+#[case::shorter_revision(&["cargo"], "cargo.toml", 0.7)]
+#[case::longer_word(&["the"], "these", 1.6)]
+#[case::hyphen(&["double"], "double-dash", 1.6)]
+#[case::opening_on_an_earlier_word(&["e", "z", "e"], "e.z.e.n", 1.6)]
+fn a_revision_of_delivered_words_adds_no_extension(
     #[case] delivered: &[&str],
     #[case] joined: &str,
+    #[case] end: f32,
 ) {
     let mut agreement = Agreement::default();
     confirmed(&mut agreement, spoken_at(&said_after_open(delivered)));
-    let later = spoken_at(&[("open", 0.0, 0.4), (joined, 0.5, 1.6), ("now", 1.7, 2.0)]);
-    agreement.agree(later.clone(), None);
+    let later = spoken_at(&[("open", 0.0, 0.4), (joined, 0.5, end), ("now", 1.7, 2.0)]);
     assert_eq!(
-        text_of(agreement.agree(later, None).0).as_deref(),
+        text_of(confirmed(&mut agreement, later)).as_deref(),
         Some("now")
     );
 }
