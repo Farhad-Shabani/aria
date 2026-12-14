@@ -456,6 +456,8 @@ pub(super) mod tests {
     #[case::cents_right_after_dollars(&[("five dollars", None), ("fifty", None), ("cents", None)], "$5.50")]
     #[case::bracket_before_a_number(&[("(twenty", None), ("one)", None)], "(21)")]
     #[case::digit_words_around_a_symbol(&[("version two", None), ("dot", None), ("five", None)], "version 2.5")]
+    #[case::joined_version_tail(&[("V", None), ("one", Some(false)), ("dot five", Some(false)), (".5", Some(false))], "v1.5.5")]
+    #[case::joined_decimal_tail(&[("version two", None), (".5 now", Some(false))], "version 2.5 now")]
     #[case::digits_go_on_after_a_symbol(&[("thirty dot one", None), ("zero zero", None)], "30.100")]
     #[case::digits_split_around_a_symbol(&[("three", None), ("dot one", None), ("four", None)], "3.14")]
     #[case::hyphen_before_a_number(&[("utf hyphen", None), ("sixteen", None)], "utf-16")]
@@ -525,6 +527,8 @@ pub(super) mod tests {
     #[case("pay nine dollars and one cent now")]
     #[case("version two point five is out")]
     #[case("version two point four point zero is out")]
+    #[case("version two .5 now")]
+    #[case("V one dot five .5")]
     #[case("it is a P zero bug")]
     #[case("use V two point four point zero now")]
     #[case("add five gigabytes now")]
@@ -666,6 +670,25 @@ pub(super) mod tests {
         }
     }
 
+    #[rstest]
+    #[case::by_its_name("use v one dot five now", "use v1.5 now")]
+    #[case::as_a_decimal_point("use v one point five now", "use v1.5 now")]
+    #[case::left_unsaid("use v one five now", "use v one five now")]
+    #[case::with_no_name("use c twenty now", "use c 20 now")]
+    fn a_listed_name_types_only_with_its_symbol_said(#[case] heard: &str, #[case] typed: &str) {
+        let vocabulary = listing(&["v1.5", "c++20"]);
+        assert_eq!(whole(heard, &vocabulary, Writing::Commands), typed);
+        assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+    }
+
+    #[test]
+    fn a_listed_decimal_leaves_the_number_and_unit_together() {
+        let vocabulary = listing(&["2.5"]);
+        let heard = "two point five dollars";
+        assert_eq!(whole(heard, &vocabulary, Writing::Commands), "$2.50");
+        assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+    }
+
     #[test]
     fn any_split_types_a_listed_name_beside_a_shorter_listed_name() {
         let names = ["cargo", "Cargo.toml"];
@@ -686,6 +709,8 @@ pub(super) mod tests {
     #[case::after_a_word_that_holds_a_symbol(&["dark-mode dot com"], "use dark-mode dot com now")]
     #[case::with_every_word(&["dot com bubble", "example.com"], "the example dot com bubble burst")]
     #[case::beside_numbers(&["one dot two dot three"], "say one dot two dot three now")]
+    #[case::decimal_in_a_phrase(&[".5 to .9"], "range two .5 to .9")]
+    #[case::decimal_with_a_spoken_form(&[".5 release"], "version two .5 release")]
     #[case::overlapping_another_phrase(
         &["red dot com report", "report dot com two"],
         "red dot com report dot com two"

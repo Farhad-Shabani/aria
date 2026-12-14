@@ -49,7 +49,9 @@ Include new dependencies that affect accuracy in that list.
 On `main`, **Full LibriSpeech** checks the full list in parallel.
 
 CI reuses a baseline from `main` or the same pull request when the inputs, runner image and corpus match.
-Otherwise, CI measures the base and candidate in parallel. The same scorer evaluates both runs.
+Otherwise, pull requests measure the base before the candidate on one Mac.
+On `main`, separate Macs measure the base and candidate in parallel.
+The same scorer evaluates both runs.
 If the base predates the driver, CI warns and skips the comparison.
 
 ## Measure WER

@@ -1,12 +1,7 @@
 use super::*;
 
 fn heard(list: &[&str]) -> Vec<Word> {
-    list.iter()
-        .map(|word| Word {
-            text: word.to_string(),
-            span: None,
-        })
-        .collect()
+    list.iter().map(|word| Word::new(*word, None)).collect()
 }
 
 /// Agrees `words` twice, so the second decode confirms them.
@@ -23,10 +18,7 @@ fn text_of(segment: Option<TranscriptSegment>) -> Option<String> {
 fn spoken_at(list: &[(&str, f32, f32)]) -> Vec<Word> {
     let sample = |seconds: f32| (seconds * CANONICAL_SAMPLE_RATE as f32) as u64;
     list.iter()
-        .map(|&(word, start, end)| Word {
-            text: word.to_owned(),
-            span: Some(sample(start)..sample(end)),
-        })
+        .map(|&(word, start, end)| Word::new(word, Some(sample(start)..sample(end))))
         .collect()
 }
 
@@ -298,12 +290,39 @@ fn a_word_said_again_after_itself_is_not_its_spelling() {
     "open press dot rs now"
 )]
 #[case::a_symbol_with_two_names("run /review*3", "run forward slash review now", "run /review now")]
+#[case::a_decimal_point("v1.5*4", "v one point five now", "v1.5 now")]
 fn a_word_said_again_in_the_words_that_spell_it_out_is_not_typed_again(
     #[case] first: &str,
     #[case] later: &str,
     #[case] typed: &str,
 ) {
     assert_eq!(typed_from(first, later), typed);
+}
+
+#[rstest::rstest]
+#[case::split("cargo.toml*3", "cargo dot tomo now", "cargo.toml now")]
+#[case::joined("cargo dot toml", "cargo.lock*3 now", "cargo dot toml now")]
+#[case::separate_extension("cargo .toml", "cargo.lock*2 now", "cargo .toml now")]
+#[case::spoken_decimal("v1.5*4", "v one point six now", "v1.5 now")]
+#[case::written_decimal("v one point five", "v1.6*4 now", "v one point five now")]
+#[case::crossed_decimal("v 1.5*3", "v1*2 point six now", "v 1.5 now")]
+fn regrouping_a_revised_suffix_keeps_the_next_word(
+    #[case] first: &str,
+    #[case] later: &str,
+    #[case] typed: &str,
+) {
+    assert_eq!(typed_from(first, later), typed);
+}
+
+#[test]
+fn a_word_after_the_filename_is_not_a_revision_of_its_extension() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(JOINED));
+    let later = spoken_at(&[("cargo", 0.0, 0.4), (".new", 0.97, 1.3)]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some(".new")
+    );
 }
 
 #[rstest::rstest]
@@ -720,10 +739,7 @@ fn opening_loss() -> [Vec<Word>; 2] {
     decodes.map(|words| {
         words
             .into_iter()
-            .map(|(text, span)| Word {
-                text,
-                span: Some(span),
-            })
+            .map(|(text, span)| Word::new(text, Some(span)))
             .collect()
     })
 }
@@ -829,9 +845,11 @@ fn timed(list: &[&str]) -> Vec<Word> {
     let word_samples = 10 * TRIM_FRAME_SAMPLES as u64;
     list.iter()
         .zip(0u64..)
-        .map(|(word, index)| Word {
-            text: word.to_string(),
-            span: Some(index * word_samples..(index + 1) * word_samples),
+        .map(|(word, index)| {
+            Word::new(
+                *word,
+                Some(index * word_samples..(index + 1) * word_samples),
+            )
         })
         .collect()
 }
@@ -1115,6 +1133,190 @@ fn agreement_delivers_a_confirmed_prefix_once() {
     assert_eq!(text_of(third).as_deref(), Some("three"));
     assert_eq!(standing, Standing::Settled, "two identical decodes settle");
     assert_eq!(text_of(agreement.take_tail(None)), None);
+}
+
+#[rstest::rstest]
+#[case::filename(&["cargo"], "cargo.toml", ".toml now?")]
+#[case::spoken_dot(&["cargo", "dot"], "cargo.toml", "toml now?")]
+#[case::multiple_dots(&["two"], "two.0.2.27", ".0.2.27 now?")]
+fn a_joined_word_delivers_only_the_confirmed_extension(
+    #[case] delivered: &[&str],
+    #[case] joined: &str,
+    #[case] rest: &str,
+) {
+    let mut agreement = Agreement::default();
+    let mut said = said_after_open(delivered);
+    agreement.agree(spoken_at(&said), None);
+    said.push(("so", 1.3, 1.4));
+    let (out, _) = agreement.agree(spoken_at(&said), None);
+    assert_eq!(text_of(out), Some(format!("open {}", delivered.join(" "))));
+    let later = spoken_at(&[("open", 0.0, 0.4), (joined, 0.5, 1.6), ("now?", 1.7, 2.0)]);
+    let (out, _) = agreement.agree(later.clone(), None);
+    assert_eq!(text_of(out), None, "one decode confirms nothing");
+    let (out, _) = agreement.agree(later, None);
+    assert_eq!(text_of(out).as_deref(), Some(rest), "{joined}");
+}
+
+#[test]
+fn a_pending_extension_survives_an_ignored_decode_and_a_cut() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&[("cargo", 0.0, 0.4)]));
+    agreement.agree(spoken_at(&[("cargo.toml", 0.0, 1.0)]), None);
+    agreement.agree(Vec::new(), None);
+    let mut agreement = agreement.next_buffer_keeping_waiting(6_400, 0);
+    assert_eq!(agreement.preview(), ".toml");
+    let tail = agreement.take_tail(None).unwrap();
+    assert_eq!(tail.as_str(), ".toml");
+    assert_eq!(tail.span(), Some(6_400..16_000));
+
+    let revised = spoken_at(&[("cargo.lock", 0.0, 1.0), ("now", 1.0, 1.3)]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, revised)).as_deref(),
+        Some("now")
+    );
+}
+
+#[rstest::rstest]
+#[case::joined(JOINED, JOINED)]
+#[case::split_confirmation(JOINED, SPLIT)]
+#[case::joined_confirmation(SPLIT, JOINED)]
+fn revising_a_delivered_extension_leaves_the_next_word_alone(
+    #[case] first: &[(&str, f32, f32)],
+    #[case] confirmation: &[(&str, f32, f32)],
+) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&[("cargo", 0.0, 0.4)]));
+    agreement.agree(spoken_at(first), None);
+    let (out, _) = agreement.agree(spoken_at(confirmation), None);
+    assert_eq!(text_of(out).as_deref(), Some(".toml"));
+
+    let revised = spoken_at(&[("cargo.lock", 0.0, 1.0), ("now", 1.0, 1.3)]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, revised)).as_deref(),
+        Some("now")
+    );
+}
+
+const JOINED: &[(&str, f32, f32)] = &[("cargo.toml", 0.0, 1.0)];
+const SPLIT: &[(&str, f32, f32)] = &[("cargo", 0.0, 0.4), (".toml", 0.4, 1.0)];
+
+#[rstest::rstest]
+#[case::bare_stem("cargo")]
+#[case::deferred_mark("cargo.")]
+fn restoring_the_dot_keeps_the_filename_together(#[case] stem: &str) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&[(stem, 0.0, 0.4)]));
+    agreement.agree(spoken_at(JOINED), None);
+    let bare = spoken_at(&[("cargo", 0.0, 0.4), ("toml", 0.4, 1.0)]);
+    assert_eq!(text_of(agreement.agree(bare, None).0), None);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, spoken_at(SPLIT))).as_deref(),
+        Some(".toml")
+    );
+    let revised = spoken_at(&[("cargo.lock", 0.0, 1.0), ("now", 1.0, 1.3)]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, revised)).as_deref(),
+        Some("now")
+    );
+}
+
+#[test]
+fn two_bare_words_do_not_restore_a_retracted_dot() {
+    let stem = &[("cargo", 0.0, 0.4)];
+    let bare = &[("cargo", 0.0, 0.4), ("toml", 0.4, 1.0)];
+    assert_eq!(
+        typed_through(&[stem, stem, JOINED, bare, bare]),
+        "cargo toml"
+    );
+}
+
+#[rstest::rstest]
+#[case::period("cargo.")]
+#[case::question("cargo?")]
+#[case::exclamation("cargo!")]
+fn a_joined_filename_continues_past_a_deferred_mark(#[case] stem: &str) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&[(stem, 0.0, 0.4)]));
+    let joined = spoken_at(&[("cargo.toml", 0.0, 1.0), ("now", 1.0, 1.3)]);
+    let out = confirmed(&mut agreement, joined).unwrap();
+    assert_eq!(out.as_str(), ".toml now");
+    assert_eq!(out.sentence_ended_before(), Some(false));
+}
+
+#[test]
+fn regrouping_a_delivered_domain_does_not_repeat_its_suffix() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&[("example", 0.0, 0.3)]));
+    let out = confirmed(&mut agreement, spoken_at(&[("example.co.uk", 0.0, 1.5)]));
+    assert_eq!(text_of(out).as_deref(), Some(".co.uk"));
+
+    let regrouped = spoken_at(&[
+        ("example.co", 0.0, 0.9),
+        ("dot", 0.9, 1.2),
+        ("uk", 1.2, 1.5),
+    ]);
+    assert_eq!(text_of(confirmed(&mut agreement, regrouped)), None);
+    assert_eq!(text_of(agreement.take_tail(None)), None);
+}
+
+#[test]
+fn a_waiting_filename_after_the_same_word_keeps_its_stem() {
+    let mut agreement = Agreement::default();
+    agreement.agree(spoken_at(&[("cargo", 0.0, 0.5)]), None);
+    let both = spoken_at(&[("cargo", 0.0, 0.5), ("cargo.toml", 0.5, 1.2)]);
+    assert_eq!(
+        text_of(agreement.agree(both, None).0).as_deref(),
+        Some("cargo")
+    );
+    let next = spoken_at(&[("cargo.toml", 0.49, 1.2)]);
+    assert_eq!(
+        text_of(agreement.agree(next, None).0).as_deref(),
+        Some("cargo.toml")
+    );
+}
+
+#[test]
+fn a_second_filename_brushing_the_first_keeps_its_stem() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&said_after_open(&["cargo"])));
+    let later = spoken_at(&[
+        ("open", 0.0, 0.4),
+        ("cargo", 0.5, 0.72),
+        ("cargo.toml", 0.72, 1.6),
+        ("now", 1.7, 2.0),
+    ]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some("cargo.toml now")
+    );
+}
+
+#[rstest::rstest]
+#[case::same_audio(&["cargo"], "cargo.toml", 0.75)]
+#[case::longer_word(&["the"], "these", 1.6)]
+#[case::hyphen(&["double"], "double-dash", 1.6)]
+#[case::opening_on_an_earlier_word(&["e", "z", "e"], "e.z.e.n", 1.6)]
+fn a_revision_of_delivered_words_adds_no_extension(
+    #[case] delivered: &[&str],
+    #[case] joined: &str,
+    #[case] end: f32,
+) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&said_after_open(delivered)));
+    let later = spoken_at(&[("open", 0.0, 0.4), (joined, 0.5, end), ("now", 1.7, 2.0)]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some("now")
+    );
+}
+
+fn said_after_open<'a>(delivered: &[&'a str]) -> Vec<(&'a str, f32, f32)> {
+    let mut said = vec![("open", 0.0, 0.4)];
+    said.extend(delivered.iter().zip(0..).map(|(word, at)| {
+        let start = 0.5 + 0.3 * at as f32;
+        (*word, start, start + 0.25)
+    }));
+    said
 }
 
 #[test]

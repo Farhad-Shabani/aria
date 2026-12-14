@@ -578,17 +578,8 @@ fn dot_glue(
         if number_before && number_after {
             // Digits typed earlier have no joined form to pair with, so the
             // number after them types its own: `v2`, "dot five" → `v2.5`.
-            if let (None, Some(digits)) = (&before.joined, &after.joined) {
-                let typed = digits.to_string();
-                merge_words(
-                    words,
-                    names,
-                    index + 1,
-                    Merged {
-                        word_count: 1,
-                        typed,
-                    },
-                );
+            if before.joined.is_none() && after.joined.is_some() && after.claim != after.joined {
+                words[index + 1].claim = after.joined.clone();
             }
             return settled(Some(Glue::Both(dot)));
         }

@@ -136,6 +136,10 @@ case "$2" in
             */dictation/*) [[ "$6" == --check-written ]] || exit 1 ;;
             *) [[ "$6" == --max-wer-increase && "$7" == 0.005 ]] || exit 1 ;;
         esac
+        if [[ ${3##*/} == "${REGRESSION:-}" ]]; then
+            echo regressed
+            exit 1
+        fi
         echo "${DECISION:-accepted}"
         [[ "${DECISION:-accepted}" == accepted ]] || exit 1
         ;;
@@ -238,3 +242,13 @@ if EXPECTED=original bash "$script" --check "$fixture/cached-candidate-sample"; 
 fi
 EXPECTED=original bash "$script" --check "$fixture/cached"
 diff -r sample/candidate cached/candidate
+
+EXPECTED=original bash "$script" build/Accuracy revision small --report "$fixture/pr"
+diff -r cached/candidate pr/candidate
+diff -u cached/verdicts.txt pr/verdicts.txt
+if EXPECTED=measured REGRESSION=pipeline-lead3s.jsonl bash "$script" "" revision small --report "$fixture/regressed"; then
+    echo "accepted a regression confined to the noisy lead-in" >&2
+    exit 1
+fi
+grep -qFx 'pipeline-lead3s.jsonl regressed' regressed/verdicts.txt
+grep -qFx 'pipeline-short.jsonl accepted' regressed/verdicts.txt

@@ -319,11 +319,10 @@ fn an_untimed_cap_tail_keeps_the_decode_window_after_trim() {
     state.decoded_end = 10 * STRIDE as u64;
     let confirmed = state.commit(TranscriptSegment::spanned(&["owner".into()], None));
     let tail = state.commit(TranscriptSegment::spanned(&["guest".into()], None));
-    let agreement = state
+    state.buffer.agreement = state
         .buffer
         .agreement
-        .next_buffer(state.decoded_end, u64::MAX);
-    state.buffer = Buffer::after_cut(None, state.decoded_end, None, agreement);
+        .next_buffer(state.decoded_end, state.decoded_end);
     let first = state.one_at_a_time(confirmed, tail).unwrap();
     assert_eq!(first.span(), None);
     assert_eq!(

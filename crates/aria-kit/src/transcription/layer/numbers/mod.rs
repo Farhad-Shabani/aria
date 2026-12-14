@@ -263,13 +263,24 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
     /// The word after `index`, when it reads on from it: neither claimed,
     /// with only spaces between and no punctuation on either side.
     fn following(&self, index: usize) -> Option<&str> {
+        let next = self.next_part(index)?;
+        next.lead.is_empty().then_some(next.core.as_str())
+    }
+
+    fn next_part(&self, index: usize) -> Option<&Parts<'t>> {
         let (word, next) = (self.part(index)?, self.part(index + 1)?);
         let between = &self.text[self.words[index].span.end..self.words[index + 1].span.start];
         let reads_on = word.trail.is_empty()
-            && next.lead.is_empty()
             && !between.is_empty()
             && !between.contains(|c: char| c == '\n' || !c.is_whitespace());
-        reads_on.then_some(next.core.as_str())
+        reads_on.then_some(next)
+    }
+
+    fn overlaps_phrase(&self, first: usize, last: usize) -> bool {
+        let over = self.words[first].span.start..self.words[last].span.end;
+        self.phrases
+            .iter()
+            .any(|phrase| phrase.start < over.end && over.start < phrase.end)
     }
 
     /// What comes after the word at `index`.
@@ -342,16 +353,14 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
         let last = written.end - 1;
         let trail = self.part(last).map_or("", |part| part.trail);
         let number = written.text.strip_suffix(trail).unwrap_or(&written.text);
-        let over = self.words[index].span.start..self.words[last].span.end;
-        let in_a_phrase = self
-            .phrases
-            .iter()
-            .any(|phrase| phrase.start < over.end && over.start < phrase.end);
         let one_space_apart = (index..last)
             .all(|at| &self.text[self.words[at].span.end..self.words[at + 1].span.start] == " ");
         let letter = self.heard(index).unwrap_or_default();
         let known = is_known_name(letter, number);
-        if !(known || may_open_a_version(letter, number)) || !one_space_apart || in_a_phrase {
+        if !(known || may_open_a_version(letter, number))
+            || !one_space_apart
+            || self.overlaps_phrase(index, last)
+        {
             return Name::Apart;
         }
         let spells_on =
@@ -654,9 +663,36 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
         Some(self.punctuated(run.start, &digits, run.end))
     }
 
+    fn spelling(&self, run: &Range<usize>) -> Spelling {
+        let spoken = self.spoken_spelling(run);
+        let Some(next) = self.next_part(run.end - 1) else {
+            return spoken;
+        };
+        if next.lead != "." || !is_in_digits(&next.core) || self.overlaps_phrase(run.start, run.end)
+        {
+            return spoken;
+        }
+        let mut text = match spoken {
+            Spelling::Written {
+                written,
+                joins: true,
+            } if written.text.ends_with(|c: char| c.is_ascii_digit()) => written.text,
+            Spelling::LoneDigit { digit } | Spelling::Joinable { digits: digit } => digit,
+            _ => return spoken,
+        };
+        text.push_str(&self.text[self.words[run.end].span.clone()]);
+        Spelling::Written {
+            written: Written {
+                end: run.end + 1,
+                text,
+            },
+            joins: true,
+        }
+    }
+
     /// How `run` types: as a time when a meridiem follows it, else as the
     /// number it says, else as a version, else digit by digit.
-    fn spelling(&self, run: &Range<usize>) -> Spelling {
+    fn spoken_spelling(&self, run: &Range<usize>) -> Spelling {
         if let Some((meridiem, form)) = self.meridiem_after(run) {
             match self.time(run, meridiem, form) {
                 Some(written) => {
@@ -846,6 +882,9 @@ mod tests {
     #[case::each_side_of_or("twenty or thirty", "20 or 30")]
     #[case::and_between_tens_splits("twenty and thirty", "20 and 30")]
     #[case::digit_words_a_symbol_joins("version two dot five", "version 2.5")]
+    #[case::written_fraction("(twenty one .05), please", "(21.05), please")]
+    #[case::written_fraction_after_joinable_digits("one two .5", "12.5")]
+    #[case::decimal_after_a_version_dot("V one dot five point five", "v1.5.5")]
     #[case::digit_word_a_symbol_joins_to_a_number("twenty dot five", "20.5")]
     #[case::digit_words_in_a_chain("one dot two dot three", "1.2.3")]
     #[case::points_in_a_chain("one point two point three", "1.2.3")]
@@ -1039,6 +1078,9 @@ mod tests {
     #[case::plural_unit_after_one("one gigabytes")]
     #[case::plural_after_one("one dollars")]
     #[case::comma_between("one, two")]
+    #[case::comma_before_fraction("two, .5")]
+    #[case::fraction_on_another_line("two\n.5")]
+    #[case::numbered_suffix("two .5a files")]
     #[case::line_break_between("one\ntwo")]
     #[case::digits_the_model_wrote("2 point 5")]
     #[case::dollars_the_model_wrote_in_digits("2450 dollars")]
@@ -1049,6 +1091,7 @@ mod tests {
 
     #[rstest]
     #[case::said_with_point("V1.2", "install V one point two", "install V1.2")]
+    #[case::written_fraction("V1.2", "install V one .2", "install V1.2")]
     #[case::said_with_dot("V1.2.3", "install V one dot two dot three", "install V1.2.3")]
     fn a_known_name_types_the_spelling_the_dictionary_lists(
         #[case] listed: &str,

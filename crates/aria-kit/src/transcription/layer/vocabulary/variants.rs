@@ -1,9 +1,10 @@
 //! The spoken forms a recognizer may write for a term holding a digit:
 //! "d b two" for `db2`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use super::super::number_words::{is_up_to_twenty, word_for};
+use super::super::symbol_words;
 
 const MAX_VARIANTS: usize = 8;
 /// A term with more parts than this is a serial number, not a word, and
@@ -67,89 +68,106 @@ const COMMON_TOKENS: &[&str] = &[
 ];
 
 /// How a recognizer renders a compact term: digits as words, a hyphen as
-/// a break, a short letter run spelled out. Only a term with a digit
-/// expands; "to-do" as "to do" would rewrite everyday speech.
+/// a break, a short letter run spelled out, a symbol by its name. Only a
+/// term with letters and digits expands. Numbers belong to the number
+/// parser, which needs to see the unit after "two point five".
 fn expand_term_variants(term: &str) -> Vec<String> {
-    let segments = segments(term);
-    if segments.len() <= 1
-        || segments.len() > MAX_SEGMENTS
-        || !segments.iter().any(|segment| is_digits(segment))
-    {
+    if !can_expand(term) {
         return Vec::new();
     }
-    let options: Vec<Vec<String>> = segments
+    let Some(segments) = segments(term) else {
+        return Vec::new();
+    };
+    let mut names_symbol = false;
+    let mut options: Vec<Vec<String>> = segments
         .iter()
-        .map(|segment| {
+        .enumerate()
+        .filter_map(|(at, &segment)| {
             if is_digits(segment) {
-                let mut options = vec![segment.clone(), spelled_digits(segment)];
+                let mut choices = vec![spelled_digits(segment), segment.to_owned()];
                 if let Some(word) = one_word(segment) {
-                    options.push(word.to_owned());
+                    choices.push(word.to_owned());
                 }
-                options
+                Some(choices)
             } else if segment == "-" || segment == "_" {
-                vec![String::new()]
-            } else {
-                let mut options = vec![segment.clone()];
-                if segment.chars().count() <= 3 {
-                    options.push(spaced(segment));
+                None
+            } else if segment.starts_with(char::is_alphabetic) {
+                let mut choices = vec![segment.to_owned()];
+                if (2..=3).contains(&segment.len()) {
+                    choices.push(spaced(segment));
                 }
-                options
+                Some(choices)
+            } else {
+                names_symbol = true;
+                let mut choices: Vec<_> = symbol_words::listed_names(segment.chars().next()?)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                if let Some(point) = symbol_words::decimal_point_name(&segments, at) {
+                    choices.push(point.to_owned());
+                }
+                Some(choices)
             }
         })
         .collect();
-    let ok = |variant: &str| {
-        !variant.is_empty()
-            && !variant.eq_ignore_ascii_case(term)
+    // The likeliest rendering first, so the cap never drops it.
+    let mut ordered = Vec::new();
+    let mut offer = |variant: &str| {
+        if !variant.eq_ignore_ascii_case(term)
+            && !ordered.iter().any(|other| other == variant)
             && !variant.split_whitespace().all(|token| {
-                let token = token.to_lowercase();
+                let token = token.to_ascii_lowercase();
                 COMMON_TOKENS.contains(&token.as_str())
                     || is_up_to_twenty(&token)
                     || token.chars().all(char::is_numeric)
             })
-    };
-
-    // The likeliest rendering first, so the cap never drops it.
-    let mut ordered = Vec::new();
-    let dehyphenated = collapse(&term.replace(['-', '_'], " "));
-    if ok(&dehyphenated) {
-        ordered.push(dehyphenated);
-    }
-    let mut rest = BTreeSet::new();
-    for combination in product(&options) {
-        let variant = collapse(&combination.join(" "));
-        if ok(&variant) && !ordered.contains(&variant) {
-            rest.insert(variant);
+        {
+            ordered.push(variant.to_owned());
         }
+        ordered.len() == MAX_VARIANTS
+    };
+    let dehyphenated = collapse(&term.replace(['-', '_'], " "));
+    offer(&dehyphenated);
+    // A recognizer that writes a symbol's name writes the digits as words too.
+    if names_symbol {
+        let spoken: Vec<_> = options.iter().map(|choices| choices[0].as_str()).collect();
+        offer(&spoken.join(" "));
     }
-    ordered.extend(rest);
-    ordered.truncate(MAX_VARIANTS);
+    for choices in &mut options {
+        choices.sort_unstable();
+    }
+    visit_spellings(&options, &mut String::new(), &mut offer);
     ordered
 }
 
-/// `[A-Za-z]+`, `[0-9]+`, `-` and `_`; anything else is skipped.
-fn segments(term: &str) -> Vec<String> {
-    let mut segments: Vec<String> = Vec::new();
-    let mut previous: Option<char> = None;
-    for c in term.chars() {
-        if c == '-' || c == '_' {
-            segments.push(c.to_string());
-        } else if c.is_ascii_alphanumeric() {
-            match (previous, segments.last_mut()) {
-                (Some(last), Some(segment))
-                    if last.is_ascii_alphanumeric()
-                        && last.is_ascii_digit() == c.is_ascii_digit() =>
-                {
-                    segment.push(c);
-                }
-                _ => segments.push(c.to_string()),
-            }
-        } else {
-            previous = None;
+pub(super) fn can_expand(term: &str) -> bool {
+    term.bytes().any(|b| b.is_ascii_digit()) && term.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+/// `[A-Za-z]+`, `[0-9]+`, and each symbol a spoken name types, `-` and `_`
+/// among them. `None` when the term holds a character no name says.
+fn segments(mut term: &str) -> Option<Vec<&str>> {
+    let mut segments = Vec::new();
+    while let Some(first) = term.chars().next() {
+        let rest = if first.is_ascii_alphabetic() {
+            term.trim_start_matches(|c: char| c.is_ascii_alphabetic())
+        } else if first.is_ascii_digit() {
+            term.trim_start_matches(|c: char| c.is_ascii_digit())
+        } else if first.is_whitespace() {
+            term = term.trim_start();
             continue;
+        } else if symbol_words::is_symbol(first) {
+            &term[first.len_utf8()..]
+        } else {
+            return None;
+        };
+        if segments.len() == MAX_SEGMENTS {
+            return None;
         }
-        previous = Some(c);
+        segments.push(&term[..term.len() - rest.len()]);
+        term = rest;
     }
-    segments
+    Some(segments)
 }
 
 fn is_digits(segment: &str) -> bool {
@@ -184,35 +202,52 @@ fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn product(options: &[Vec<String>]) -> Vec<Vec<String>> {
-    options
-        .iter()
-        .fold(vec![Vec::new()], |combinations, choices| {
-            combinations
-                .iter()
-                .flat_map(|combination| {
-                    choices.iter().map(move |choice| {
-                        let mut next = combination.clone();
-                        next.push(choice.clone());
-                        next
-                    })
-                })
-                .collect()
-        })
+fn visit_spellings(
+    options: &[Vec<String>],
+    prefix: &mut String,
+    full: &mut impl FnMut(&str) -> bool,
+) -> bool {
+    let Some((choices, rest)) = options.split_first() else {
+        return full(prefix);
+    };
+    let start = prefix.len();
+    for choice in choices {
+        if start > 0 {
+            prefix.push(' ');
+        }
+        prefix.push_str(choice);
+        if visit_spellings(rest, prefix, full) {
+            return true;
+        }
+        prefix.truncate(start);
+    }
+    false
 }
 
-/// Every term's variants as `(spoken form, term)`. A form that is itself a
-/// listed term is dropped: the user's own words are never rewritten.
+/// Every term's variants as `(spoken form, written form)`. A variant says
+/// only the term's words, so it types them without the symbols around
+/// them: "five release" types `5 release`, not `.5 release`. A form that
+/// is itself a listed term is dropped: the user's own words are never
+/// rewritten.
 pub(super) fn variant_pairs(terms: &[String]) -> impl Iterator<Item = (String, String)> + '_ {
+    variant_groups(terms).flat_map(|(term, variants)| {
+        variants
+            .into_iter()
+            .map(move |variant| (variant, term.to_owned()))
+    })
+}
+
+pub(super) fn variant_groups(terms: &[String]) -> impl Iterator<Item = (&str, Vec<String>)> {
     let listed: HashSet<String> = terms.iter().map(|term| term.to_lowercase()).collect();
     terms
         .iter()
-        .flat_map(|term| {
-            expand_term_variants(term)
-                .into_iter()
-                .map(move |variant| (variant, term.clone()))
+        .filter(|term| can_expand(term))
+        .map(move |term| {
+            let words = term.trim_matches(|c: char| !c.is_alphanumeric());
+            let mut variants = expand_term_variants(words);
+            variants.retain(|variant| !listed.contains(&variant.to_ascii_lowercase()));
+            (words, variants)
         })
-        .filter(move |(variant, _)| !listed.contains(&variant.to_lowercase()))
 }
 
 #[cfg(test)]
@@ -261,12 +296,35 @@ mod tests {
         let variants = expand_term_variants("gpt4-turbo-max");
         assert_eq!(variants.len(), MAX_VARIANTS);
         assert_eq!(variants[0], "gpt4 turbo max");
+        assert_eq!(
+            expand_term_variants("db12.15")[0],
+            "db one two dot one five"
+        );
     }
 
     #[test]
     fn a_unicode_digit_never_panics() {
         assert!(expand_term_variants("x٣").is_empty());
         assert!(expand_term_variants("x-٣").is_empty());
+    }
+
+    #[test]
+    fn a_symbol_inside_a_term_is_said_by_its_name() {
+        assert_eq!(
+            expand_term_variants("v1.5"),
+            strings(&[
+                "v one dot five",
+                "v 1 dot 5",
+                "v 1 dot five",
+                "v 1 point 5",
+                "v 1 point five",
+                "v one dot 5",
+                "v one point 5",
+                "v one point five",
+            ])
+        );
+        assert_eq!(expand_term_variants("v1.2.3")[0], "v one dot two dot three");
+        assert!(expand_term_variants("c++20").is_empty());
     }
 
     #[test]
