@@ -527,6 +527,8 @@ pub(super) mod tests {
     #[case("pay nine dollars and one cent now")]
     #[case("version two point five is out")]
     #[case("version two point four point zero is out")]
+    #[case("version two .5 now")]
+    #[case("V one dot five .5")]
     #[case("it is a P zero bug")]
     #[case("use V two point four point zero now")]
     #[case("add five gigabytes now")]
@@ -688,6 +690,7 @@ pub(super) mod tests {
     #[case::after_a_word_that_holds_a_symbol(&["dark-mode dot com"], "use dark-mode dot com now")]
     #[case::with_every_word(&["dot com bubble", "example.com"], "the example dot com bubble burst")]
     #[case::beside_numbers(&["one dot two dot three"], "say one dot two dot three now")]
+    #[case::decimal_in_a_phrase(&[".5 to .9"], "range two .5 to .9")]
     #[case::overlapping_another_phrase(
         &["red dot com report", "report dot com two"],
         "red dot com report dot com two"

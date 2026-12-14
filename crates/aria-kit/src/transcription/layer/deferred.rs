@@ -1,7 +1,7 @@
 use super::super::sentences::{ends_sentence, goes_on, without_closing_mark};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
 use super::correction::{PhraseEdges, Preceding};
-use super::{VocabularyMatcher, Writing, letters, number_words, symbols};
+use super::{VocabularyMatcher, Writing, letters, symbols};
 
 /// More held words than this are typed rather than held, which bounds the
 /// delay. A step reads no join across more words than this, so a stream
@@ -180,14 +180,6 @@ impl DeferredWords {
 
 fn joined(held: &str, text: &str, vocabulary: &VocabularyMatcher) -> String {
     let last_held = held.split_whitespace().next_back();
-    // The number grammar reads "two dot 5" as 2.5 but leaves "two .5" apart.
-    if let Some(digits) = text.strip_prefix('.')
-        && digits.starts_with(|c: char| c.is_ascii_digit())
-        && last_held.is_some_and(|word| number_words::is_number_word(&word.to_lowercase()))
-        && !vocabulary.starts_with_phrase(text, true)
-    {
-        return format!("{held} dot {digits}");
-    }
     let attachment = match symbols::period_opens_a_word(last_held, text, text, vocabulary, || {
         vocabulary.starts_with_phrase(text, true)
     }) {
