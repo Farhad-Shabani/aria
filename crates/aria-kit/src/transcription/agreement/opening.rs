@@ -434,6 +434,67 @@ pub(super) fn unmerge(merged: &Word, run: &[Word]) -> Option<Vec<Word>> {
     Some(words)
 }
 
+/// The last of `delivered`, as `joined` opens by saying them again over
+/// their audio, then what it writes past them after a period: `cargo` and
+/// `.toml` from `cargo.toml`, or "cargo", "dot" and `toml`. `None` unless
+/// it writes more.
+///
+/// Only a period splits, since a recognizer writes a spoken "dash" as `-`
+/// too. The rest stays written: a segment opening with a period joins the
+/// name or number before it.
+pub(super) fn split_extension(joined: &Word, delivered: &[Word]) -> Option<Vec<Word>> {
+    let said = joined.span.as_ref()?;
+    let whole = SpokenParts::of(&joined.text);
+    let heard = delivered
+        .iter()
+        .rev()
+        .take_while(|word| shares_audio(joined, std::slice::from_ref(word)))
+        .count();
+    let (tail, rest) = (1..=heard).find_map(|count| {
+        let (before, tail) = delivered.split_at(delivered.len() - count);
+        // `joined` opens on an earlier word, as `E-Z-R-A` on the first of
+        // two "E"s.
+        if before
+            .last()
+            .is_some_and(|word| word.overlaps_past_drift(joined))
+        {
+            return None;
+        }
+        let parts: Vec<SpokenParts> = tail
+            .iter()
+            .map(|word| SpokenParts::of(&word.text))
+            .collect();
+        Some((tail, whole.rest_after(&parts)?))
+    })?;
+    let opened = &joined.text[..joined.text.len() - rest.len()];
+    let extension = if opened.ends_with('.') {
+        rest
+    } else {
+        rest.strip_prefix('.')?
+    };
+    if !extension.starts_with(char::is_alphanumeric)
+        || !tail
+            .iter()
+            .all(|word| word.text.ends_with(char::is_alphanumeric))
+    {
+        return None;
+    }
+    let start = tail
+        .last()
+        .and_then(|word| word.span.as_ref())
+        .map_or(said.start, |heard| heard.end.clamp(said.start, said.end));
+    let span = if start < said.end {
+        start..said.end
+    } else {
+        said.clone()
+    };
+    let rest = Word {
+        text: rest.to_owned(),
+        span: Some(span),
+    };
+    Some(tail.iter().cloned().chain([rest]).collect())
+}
+
 fn spoken_texts(words: &[Word]) -> Vec<String> {
     words.iter().map(|word| spoken(&word.text)).collect()
 }

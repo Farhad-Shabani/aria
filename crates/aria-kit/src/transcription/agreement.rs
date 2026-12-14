@@ -22,7 +22,7 @@ mod tests;
 mod window;
 
 use loudness::{FrameGrid, Loudness, Pause};
-use opening::{Opening, unmerge};
+use opening::{Opening, split_extension, unmerge};
 pub use window::WindowOpening;
 
 /// How much new audio each decode waits for, and how far the buffer may grow
@@ -1215,17 +1215,22 @@ impl Agreement {
     }
 
     /// Splits a decode word that runs the last delivered word together
-    /// with waiting words back into those words. Merged, it counts as the
-    /// delivered word said again, so the waiting words never go out.
+    /// with waiting words back into those words, or with speech past them
+    /// into the delivered word and the rest. Merged, it counts as the
+    /// delivered word said again, so the words after it never go out.
     fn split_merged(&self, current: &mut Vec<Word>) {
         let (Some(last), waiting) = (self.delivered.last(), self.waiting()) else {
             return;
         };
         let run: Vec<Word> = std::iter::once(last).chain(waiting).cloned().collect();
-        let unmerged = current
-            .iter()
-            .enumerate()
-            .find_map(|(at, word)| Some((at, unmerge(word, &run)?)));
+        let split = |split: &dyn Fn(&Word) -> Option<Vec<Word>>| {
+            current
+                .iter()
+                .enumerate()
+                .find_map(|(at, word)| Some((at, split(word)?)))
+        };
+        let unmerged = split(&|word| unmerge(word, &run))
+            .or_else(|| split(&|word| split_extension(word, &self.delivered)));
         if let Some((at, words)) = unmerged {
             current.splice(at..=at, words);
         }

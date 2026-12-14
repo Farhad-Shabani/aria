@@ -16,6 +16,8 @@ pub(in crate::transcription) struct SpokenParts {
 struct Part {
     /// In lowercase.
     text: String,
+    /// Where the part ends in the written word, in bytes.
+    end: usize,
 }
 
 impl Part {
@@ -29,8 +31,8 @@ impl Part {
     }
 
     /// The part a run of letters or digits says: "one" → `1`, "dash" →
-    /// `-`.
-    fn named(run: &str) -> Option<Self> {
+    /// `-`. The run ends at byte `end` of the written word.
+    fn named(run: &str, end: usize) -> Option<Self> {
         if run.is_empty() {
             return None;
         }
@@ -43,17 +45,19 @@ impl Part {
         };
         Some(Self {
             text: renamed.unwrap_or(text),
+            end,
         })
     }
 }
 
 impl Part {
-    /// The parts `said` is said in. None when it holds a character that is
-    /// neither a letter, a digit, nor a spoken symbol.
-    fn split(said: &str) -> Vec<Self> {
+    /// The parts `said` is said in, where `said` opens at byte `start` of
+    /// the written word. None when it holds a character that is neither a
+    /// letter, a digit, nor a spoken symbol.
+    fn split(said: &str, start: usize) -> Vec<Self> {
         let mut parts = Vec::new();
         let mut run = String::new();
-        for character in said.chars() {
+        for (at, character) in said.char_indices() {
             let symbol = symbol_words::is_symbol(character);
             if !symbol && !character.is_alphanumeric() {
                 return Vec::new();
@@ -63,29 +67,30 @@ impl Part {
                 .next_back()
                 .is_some_and(|last| last.is_numeric() != character.is_numeric());
             if symbol || other_kind {
-                parts.extend(Self::named(&std::mem::take(&mut run)));
+                parts.extend(Self::named(&std::mem::take(&mut run), start + at));
             }
             if symbol {
                 parts.push(Self {
                     text: character.to_string(),
+                    end: start + at + character.len_utf8(),
                 });
             } else {
                 run.push(character);
             }
         }
-        parts.extend(Self::named(&run));
+        parts.extend(Self::named(&run, start + said.len()));
         parts
     }
 }
 
 impl SpokenParts {
     pub(in crate::transcription) fn of(word: &str) -> Self {
+        let opened = word.trim_start_matches(['"', '\'', '(', '[', '{']);
         // A closing dot ends a sentence far more often than it is said.
-        let said = word
-            .trim_start_matches(['"', '\'', '(', '[', '{'])
-            .trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'', ')', ']', '}']);
+        let said =
+            opened.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'', ')', ']', '}']);
         Self {
-            parts: Part::split(said),
+            parts: Part::split(said, word.len() - opened.len()),
             word: word.to_owned(),
             ends_sentence: ends_sentence(word),
         }
@@ -98,30 +103,46 @@ impl SpokenParts {
     /// Letters said one by one spell a part made of letters, in either
     /// case. A recognizer writes them as "R S" or "r s", and both say `rs`.
     pub(in crate::transcription) fn said_in(&self, words: &[Self]) -> Option<usize> {
-        let mut unsaid = Unsaid {
-            parts: self.parts.iter(),
-            spelling: "",
-        };
+        let mut unsaid = self.unsaid();
         let mut count = 0;
         while count < words.len() {
             if count > 0 && words[count - 1].ends_sentence {
                 return None;
             }
-            count += match unsaid.symbol_name(&words[count..]) {
-                Some(name) => {
-                    unsaid.say_symbols(name.typed)?;
-                    name.word_count
-                }
-                None => {
-                    unsaid.say_word(&words[count])?;
-                    1
-                }
-            };
+            count += unsaid.say_next(&words[count..])?;
             if unsaid.is_done() {
                 return Some(count);
             }
         }
         None
+    }
+
+    /// What this word writes past the parts `words` say, all of them, from
+    /// its first: `.toml` of `cargo.toml` after "cargo", `toml` after
+    /// "cargo", "dot". `None` when they don't, or say all of it, or end
+    /// inside a part.
+    pub(in crate::transcription) fn rest_after(&self, words: &[Self]) -> Option<&str> {
+        let mut unsaid = self.unsaid();
+        let mut count = 0;
+        while count < words.len() {
+            if count > 0 && words[count - 1].ends_sentence {
+                return None;
+            }
+            count += unsaid.say_next(&words[count..])?;
+        }
+        let left = unsaid.parts.as_slice().len();
+        if !unsaid.spelling.is_empty() || left == 0 {
+            return None;
+        }
+        let said = self.parts.len() - left;
+        Some(&self.word[self.parts[said.checked_sub(1)?].end..])
+    }
+
+    fn unsaid(&self) -> Unsaid<'_> {
+        Unsaid {
+            parts: self.parts.iter(),
+            spelling: "",
+        }
     }
 }
 
@@ -135,6 +156,17 @@ struct Unsaid<'a> {
 impl<'a> Unsaid<'a> {
     fn is_done(&self) -> bool {
         self.spelling.is_empty() && self.parts.as_slice().is_empty()
+    }
+
+    /// Says the parts the first of `words` says, or the first few when
+    /// they name a symbol together. Returns how many words it took.
+    fn say_next(&mut self, words: &[SpokenParts]) -> Option<usize> {
+        if let Some(name) = self.symbol_name(words) {
+            self.say_symbols(name.typed)?;
+            return Some(name.word_count);
+        }
+        self.say_word(words.first()?)?;
+        Some(1)
     }
 
     /// The name `words` open with for the symbols said next, when it takes

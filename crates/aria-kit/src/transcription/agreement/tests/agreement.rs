@@ -1118,6 +1118,54 @@ fn agreement_delivers_a_confirmed_prefix_once() {
 }
 
 #[test]
+fn a_decode_writing_an_extension_onto_delivered_words_delivers_it() {
+    for (delivered, joined, rest) in [
+        (&["cargo"][..], "cargo.toml", ".toml now?"),
+        (&["cargo", "dot"], "cargo.toml", "toml now?"),
+        (&["two"], "two.0.2.27", ".0.2.27 now?"),
+    ] {
+        let mut agreement = Agreement::default();
+        let said = said_after_open(delivered);
+        agreement.agree(spoken_at(&said), None);
+        let (out, _) = agreement.agree(spoken_at(&[&said[..], &[("so", 1.3, 1.4)]].concat()), None);
+        assert_eq!(text_of(out), Some(format!("open {}", delivered.join(" "))));
+        let later = spoken_at(&[("open", 0.0, 0.4), (joined, 0.5, 1.6), ("now?", 1.7, 2.0)]);
+        let (out, _) = agreement.agree(later.clone(), None);
+        assert_eq!(text_of(out), None, "one decode confirms nothing");
+        let (out, _) = agreement.agree(later, None);
+        assert_eq!(text_of(out).as_deref(), Some(rest), "{joined}");
+    }
+}
+
+#[rstest::rstest]
+#[case::longer_word(&["the"], "these")]
+#[case::hyphen(&["double"], "double-dash")]
+#[case::opening_on_an_earlier_word(&["e", "z", "e"], "e.z.e.n")]
+fn a_decode_rewriting_delivered_words_delivers_no_piece_of_them(
+    #[case] delivered: &[&str],
+    #[case] joined: &str,
+) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&said_after_open(delivered)));
+    let later = spoken_at(&[("open", 0.0, 0.4), (joined, 0.5, 1.6), ("now", 1.7, 2.0)]);
+    agreement.agree(later.clone(), None);
+    assert_eq!(
+        text_of(agreement.agree(later, None).0).as_deref(),
+        Some("now")
+    );
+}
+
+/// "open", then `delivered` a word every 300 ms from 0.5 s.
+fn said_after_open<'a>(delivered: &[&'a str]) -> Vec<(&'a str, f32, f32)> {
+    let mut said = vec![("open", 0.0, 0.4)];
+    said.extend(delivered.iter().zip(0..).map(|(word, at)| {
+        let start = 0.5 + 0.3 * at as f32;
+        (*word, start, start + 0.25)
+    }));
+    said
+}
+
+#[test]
 fn an_empty_decode_keeps_the_last_one_in_force() {
     let mut agreement = Agreement::default();
     agreement.agree(heard(&["one", "two"]), None);
