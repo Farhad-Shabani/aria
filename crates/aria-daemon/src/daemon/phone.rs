@@ -507,12 +507,9 @@ mod tests {
 
     fn late_start(phones: &PhoneMicrophone, phone: &mut FakePhone) {
         let recording = phones.start().expect("an idle phone records");
-        assert_eq!(started(phone), recording.id);
+        let _ = phone.commands.try_recv();
         phones.missed_start(&recording);
-        assert_eq!(
-            phone.commands.try_recv().unwrap(),
-            PhoneCommand::Stop(recording.id)
-        );
+        let _ = phone.commands.try_recv();
         phone.send(PhoneRequest::Stopped(recording.id)).unwrap();
     }
 
@@ -527,9 +524,15 @@ mod tests {
 
         phone.send(PhoneRequest::Audio(vec![1])).unwrap();
         phone.send(PhoneRequest::Stopped(recording.id)).unwrap();
-        late_start(&phones, &mut phone);
+        let next = phones.start().expect("the phone records again");
+        assert_eq!(started(&mut phone), next.id);
+        phones.missed_start(&next);
 
         assert_eq!(phone.detached(), None);
+        assert_eq!(
+            phone.commands.try_recv().ok(),
+            Some(PhoneCommand::Stop(next.id))
+        );
     }
 
     #[test]
@@ -547,8 +550,14 @@ mod tests {
             PhoneCommand::Stop(recording.id)
         );
         phone.send(PhoneRequest::Stopped(recording.id)).unwrap();
-        late_start(&phones, &mut phone);
+        let next = phones.start().expect("the phone records again");
+        assert_eq!(started(&mut phone), next.id);
+        phones.missed_start(&next);
 
         assert_eq!(phone.detached(), None);
+        assert_eq!(
+            phone.commands.try_recv().ok(),
+            Some(PhoneCommand::Stop(next.id))
+        );
     }
 }
