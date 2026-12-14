@@ -108,7 +108,7 @@ public nonisolated enum Aria_Daemon_V1_PromptKind: SwiftProtobuf.Enum, Swift.Cas
 
 }
 
-public nonisolated enum Aria_Daemon_V1_BrowserOpener: SwiftProtobuf.Enum, Swift.CaseIterable {
+public nonisolated enum Aria_Daemon_V1_AssistantBrowserOpener: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
 
@@ -142,7 +142,7 @@ public nonisolated enum Aria_Daemon_V1_BrowserOpener: SwiftProtobuf.Enum, Swift.
   }
 
   // The compiler won't synthesize support with the UNRECOGNIZED case.
-  public static let allCases: [Aria_Daemon_V1_BrowserOpener] = [
+  public static let allCases: [Aria_Daemon_V1_AssistantBrowserOpener] = [
     .unspecified,
     .app,
     .client,
@@ -390,6 +390,30 @@ public nonisolated struct Aria_Daemon_V1_ListAssistantsResponse: Sendable {
   public init() {}
 }
 
+public nonisolated struct Aria_Daemon_V1_ListAssistantModelsRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var assistantID: Aria_Daemon_V1_AssistantId = .unspecified
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_ListAssistantModelsResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var models: [Aria_Daemon_V1_AssistantModel] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct Aria_Daemon_V1_CheckAssistantRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -498,30 +522,6 @@ public nonisolated struct Aria_Daemon_V1_SignInAssistantResponse: Sendable {
     case assistant(Aria_Daemon_V1_Assistant)
 
   }
-
-  public init() {}
-}
-
-public nonisolated struct Aria_Daemon_V1_ListAssistantModelsRequest: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  public var assistantID: Aria_Daemon_V1_AssistantId = .unspecified
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  public init() {}
-}
-
-public nonisolated struct Aria_Daemon_V1_ListAssistantModelsResponse: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  public var models: [Aria_Daemon_V1_AssistantModel] = []
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 }
@@ -1367,7 +1367,7 @@ public nonisolated struct Aria_Daemon_V1_AssistantCommandLineApp: Sendable {
   /// Aria.
   public var signInMethods: [Aria_Daemon_V1_SignInMethod] = []
 
-  public var browser: Aria_Daemon_V1_BrowserOpener = .unspecified
+  public var browser: Aria_Daemon_V1_AssistantBrowserOpener = .unspecified
 
   /// Starting a sign-in cancels one of the same app open outside this
   /// daemon, such as one started in a terminal.
@@ -1456,8 +1456,8 @@ nonisolated extension Aria_Daemon_V1_PromptKind: SwiftProtobuf._ProtoNameProvidi
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PROMPT_KIND_UNSPECIFIED\0\u{1}PROMPT_KIND_REWRITE\0\u{1}PROMPT_KIND_COMPOSE\0")
 }
 
-nonisolated extension Aria_Daemon_V1_BrowserOpener: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0BROWSER_OPENER_UNSPECIFIED\0\u{1}BROWSER_OPENER_APP\0\u{1}BROWSER_OPENER_CLIENT\0")
+nonisolated extension Aria_Daemon_V1_AssistantBrowserOpener: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0ASSISTANT_BROWSER_OPENER_UNSPECIFIED\0\u{1}ASSISTANT_BROWSER_OPENER_APP\0\u{1}ASSISTANT_BROWSER_OPENER_CLIENT\0")
 }
 
 nonisolated extension Aria_Daemon_V1_AssistantId: SwiftProtobuf._ProtoNameProviding {
@@ -1520,6 +1520,66 @@ nonisolated extension Aria_Daemon_V1_ListAssistantsResponse: SwiftProtobuf.Messa
 
   public static func ==(lhs: Aria_Daemon_V1_ListAssistantsResponse, rhs: Aria_Daemon_V1_ListAssistantsResponse) -> Bool {
     if lhs.assistants != rhs.assistants {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ListAssistantModelsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListAssistantModelsRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}assistant_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.assistantID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.assistantID != .unspecified {
+      try visitor.visitSingularEnumField(value: self.assistantID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ListAssistantModelsRequest, rhs: Aria_Daemon_V1_ListAssistantModelsRequest) -> Bool {
+    if lhs.assistantID != rhs.assistantID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ListAssistantModelsResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListAssistantModelsResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}models\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.models) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.models.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.models, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ListAssistantModelsResponse, rhs: Aria_Daemon_V1_ListAssistantModelsResponse) -> Bool {
+    if lhs.models != rhs.models {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1738,66 +1798,6 @@ nonisolated extension Aria_Daemon_V1_SignInAssistantResponse: SwiftProtobuf.Mess
 
   public static func ==(lhs: Aria_Daemon_V1_SignInAssistantResponse, rhs: Aria_Daemon_V1_SignInAssistantResponse) -> Bool {
     if lhs.event != rhs.event {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
-nonisolated extension Aria_Daemon_V1_ListAssistantModelsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".ListAssistantModelsRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}assistant_id\0")
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularEnumField(value: &self.assistantID) }()
-      default: break
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    if self.assistantID != .unspecified {
-      try visitor.visitSingularEnumField(value: self.assistantID, fieldNumber: 1)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: Aria_Daemon_V1_ListAssistantModelsRequest, rhs: Aria_Daemon_V1_ListAssistantModelsRequest) -> Bool {
-    if lhs.assistantID != rhs.assistantID {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
-nonisolated extension Aria_Daemon_V1_ListAssistantModelsResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".ListAssistantModelsResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}models\0")
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.models) }()
-      default: break
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    if !self.models.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.models, fieldNumber: 1)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: Aria_Daemon_V1_ListAssistantModelsResponse, rhs: Aria_Daemon_V1_ListAssistantModelsResponse) -> Bool {
-    if lhs.models != rhs.models {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

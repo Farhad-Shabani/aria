@@ -3180,8 +3180,8 @@ impl From<&CommandLineApp> for wire::AssistantCommandLineApp {
                 .map(|&method| wire::SignInMethod::from(method) as i32)
                 .collect(),
             browser: match app.browser {
-                BrowserOpener::App => wire::BrowserOpener::App,
-                BrowserOpener::Client => wire::BrowserOpener::Client,
+                BrowserOpener::App => wire::AssistantBrowserOpener::App,
+                BrowserOpener::Client => wire::AssistantBrowserOpener::Client,
             } as i32,
             exclusive: app.exclusive,
             permission: app.permission.map(str::to_owned),
@@ -3233,7 +3233,7 @@ impl TryFrom<wire::Assistant> for CheckedAssistant {
     fn try_from(assistant: wire::Assistant) -> Result<Self, Self::Error> {
         Ok(Self {
             assistant_id: decode_enum::<wire::AssistantId>(assistant.id, "assistant.id")?,
-            readiness: decode_enum::<wire::AssistantStatus>(assistant.status, "assistant.status")?,
+            status: decode_enum::<wire::AssistantStatus>(assistant.status, "assistant.status")?,
             fix: (!assistant.fix.is_empty()).then_some(assistant.fix),
         })
     }

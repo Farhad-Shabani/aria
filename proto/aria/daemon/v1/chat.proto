@@ -83,6 +83,14 @@ message ListAssistantsResponse {
   repeated Assistant assistants = 1;
 }
 
+message ListAssistantModelsRequest {
+  AssistantId assistant_id = 1;
+}
+
+message ListAssistantModelsResponse {
+  repeated AssistantModel models = 1;
+}
+
 message CheckAssistantRequest {
   AssistantId assistant_id = 1;
   // After a client hangs up on a sign-in, its next check can reach the
@@ -121,14 +129,6 @@ message SignInAssistantResponse {
     // The assistant as checked once the sign-in ended. Always last.
     Assistant assistant = 3;
   }
-}
-
-message ListAssistantModelsRequest {
-  AssistantId assistant_id = 1;
-}
-
-message ListAssistantModelsResponse {
-  repeated AssistantModel models = 1;
 }
 
 message AskRequest {
@@ -436,7 +436,7 @@ message AssistantCommandLineApp {
   // DEVICE_CODE as the other way in. Empty when it can't sign in through
   // Aria.
   repeated SignInMethod sign_in_methods = 2;
-  BrowserOpener browser = 3;
+  AssistantBrowserOpener browser = 3;
   // Starting a sign-in cancels one of the same app open outside this
   // daemon, such as one started in a terminal.
   bool exclusive = 4;
@@ -448,12 +448,12 @@ message AssistantCommandLineApp {
   string status_command = 7;
 }
 
-enum BrowserOpener {
-  BROWSER_OPENER_UNSPECIFIED = 0;
+enum AssistantBrowserOpener {
+  ASSISTANT_BROWSER_OPENER_UNSPECIFIED = 0;
   // The app opens the browser itself and hands over no `link`.
-  BROWSER_OPENER_APP = 1;
+  ASSISTANT_BROWSER_OPENER_APP = 1;
   // The daemon sends a `link` for the client to open.
-  BROWSER_OPENER_CLIENT = 2;
+  ASSISTANT_BROWSER_OPENER_CLIENT = 2;
 }
 
 message AssistantTerminalSignIn {

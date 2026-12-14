@@ -1737,7 +1737,7 @@ mod tests {
         let listed: Vec<_> = listed
             .expect("the list answers")
             .into_iter()
-            .map(|assistant| (assistant.assistant_id, assistant.readiness))
+            .map(|assistant| (assistant.assistant_id, assistant.status))
             .collect();
         assert_eq!(
             listed,
@@ -1749,12 +1749,12 @@ mod tests {
         );
         let before = before.expect("the check answers");
         assert_eq!(
-            (before.readiness, before.fix.as_deref()),
+            (before.status, before.fix.as_deref()),
             (AssistantReadiness::SignedOut, Some("sign in"))
         );
         assert_eq!(offered, [SignInProgress::Link(CODEX_LINK.to_owned())]);
         assert_eq!(
-            after.expect("the sign-in ends").readiness,
+            after.expect("the sign-in ends").status,
             AssistantReadiness::Ready
         );
     }

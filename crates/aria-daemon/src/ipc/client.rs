@@ -1243,9 +1243,9 @@ mod tests {
             SignInMethod::Browser,
         );
 
-        assert_eq!(browser.unwrap().readiness, AssistantReadiness::Ready);
+        assert_eq!(browser.unwrap().status, AssistantReadiness::Ready);
         assert_eq!(links, [SignInProgress::Link(CODEX_LINK.to_owned())]);
-        assert_eq!(device.unwrap().readiness, AssistantReadiness::SignedOut);
+        assert_eq!(device.unwrap().status, AssistantReadiness::SignedOut);
         assert!(
             matches!(&codes[..], [SignInProgress::DeviceCode { user_code, .. }] if user_code == "ABCD-1234")
         );

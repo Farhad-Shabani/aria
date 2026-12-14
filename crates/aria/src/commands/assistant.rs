@@ -77,14 +77,14 @@ fn status(assistant_id: Option<AssistantId>, json: bool) -> anyhow::Result<()> {
     if json {
         let status = serde_json::json!({
             "assistant": assistant_id.name(),
-            "status": readiness_name(checked.readiness),
+            "status": status_name(checked.status),
             "fix": fix(&checked),
         });
         println!("{status}");
     } else {
         println!("{}", report(&checked));
         // Only the selected assistant has others to switch to.
-        if assistant_id == selected && checked.readiness == AssistantReadiness::NotInstalled {
+        if assistant_id == selected && checked.status == AssistantReadiness::NotInstalled {
             match session.list_assistants() {
                 Ok(assistants) => {
                     for other in others(&assistants, assistant_id) {
@@ -98,7 +98,7 @@ fn status(assistant_id: Option<AssistantId>, json: bool) -> anyhow::Result<()> {
             }
         }
     }
-    if checked.readiness != AssistantReadiness::Ready {
+    if checked.status != AssistantReadiness::Ready {
         std::process::exit(1);
     }
     Ok(())
@@ -109,7 +109,7 @@ fn others(assistants: &[CheckedAssistant], selected: AssistantId) -> Vec<String>
         .iter()
         .filter(|assistant| assistant.assistant_id != selected)
         .filter_map(|assistant| {
-            let state = match assistant.readiness {
+            let state = match assistant.status {
                 AssistantReadiness::Ready => "is ready",
                 AssistantReadiness::SignedOut => "is installed",
                 AssistantReadiness::NotInstalled => return Some(report(assistant)),
@@ -176,7 +176,7 @@ fn sign_in(assistant_id: Option<AssistantId>, device_code: bool) -> anyhow::Resu
 
 fn signed_in(checked: &CheckedAssistant, method: SignInMethod) -> anyhow::Result<String> {
     let name = checked.assistant_id.display_name();
-    match checked.readiness {
+    match checked.status {
         AssistantReadiness::Ready => Ok(format!("{name} is signed in")),
         AssistantReadiness::SignedOut => anyhow::bail!(
             "{name} still isn't signed in; {}",
@@ -288,7 +288,7 @@ fn sign_in_error(
             "{}",
             report(&CheckedAssistant {
                 assistant_id,
-                readiness: AssistantReadiness::NotInstalled,
+                status: AssistantReadiness::NotInstalled,
                 fix: None,
             })
         ),
@@ -364,7 +364,7 @@ fn sign_in_hint(assistant_id: AssistantId) -> String {
 
 fn report(checked: &CheckedAssistant) -> String {
     let name = checked.assistant_id.display_name();
-    let status = match checked.readiness {
+    let status = match checked.status {
         AssistantReadiness::SignedOut => return signed_out(checked.assistant_id),
         AssistantReadiness::Ready => format!("{name} is ready"),
         AssistantReadiness::NotInstalled => format!("{name} isn't installed"),
@@ -382,7 +382,7 @@ fn report(checked: &CheckedAssistant) -> String {
 
 fn fix(checked: &CheckedAssistant) -> Option<String> {
     let assistant_id = checked.assistant_id;
-    let more = match checked.readiness {
+    let more = match checked.status {
         AssistantReadiness::SignedOut => return Some(sign_in_hint(assistant_id)),
         AssistantReadiness::NotInstalled => {
             app(assistant_id).map(|app| format!("see {}", app.install_url))
@@ -395,8 +395,8 @@ fn fix(checked: &CheckedAssistant) -> Option<String> {
     (!steps.is_empty()).then(|| steps.join("; "))
 }
 
-fn readiness_name(readiness: AssistantReadiness) -> &'static str {
-    match readiness {
+fn status_name(status: AssistantReadiness) -> &'static str {
+    match status {
         AssistantReadiness::Ready => "ready",
         AssistantReadiness::NotInstalled => "not_installed",
         AssistantReadiness::SignedOut => "signed_out",
@@ -438,19 +438,19 @@ mod tests {
 
     fn checked(
         assistant_id: AssistantId,
-        readiness: AssistantReadiness,
+        status: AssistantReadiness,
         fix: Option<&str>,
     ) -> CheckedAssistant {
         CheckedAssistant {
             assistant_id,
-            readiness,
+            status,
             fix: fix.map(str::to_owned),
         }
     }
 
     #[test]
     fn a_report_names_the_state_then_what_to_do_next() {
-        for (assistant_id, readiness, fix, expected) in [
+        for (assistant_id, status, fix, expected) in [
             (
                 AssistantId::Codex,
                 AssistantReadiness::SignedOut,
@@ -479,9 +479,9 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                report(&checked(assistant_id, readiness, fix)),
+                report(&checked(assistant_id, status, fix)),
                 expected,
-                "{readiness:?}"
+                "{status:?}"
             );
         }
     }
@@ -493,8 +493,8 @@ mod tests {
             AssistantReadiness::NotInstalled,
             None,
         );
-        let codex = |readiness| checked(AssistantId::Codex, readiness, None);
-        let local = |readiness| checked(AssistantId::LocalModel, readiness, None);
+        let codex = |status| checked(AssistantId::Codex, status, None);
+        let local = |status| checked(AssistantId::LocalModel, status, None);
 
         assert_eq!(
             others(
@@ -525,8 +525,8 @@ mod tests {
 
     #[test]
     fn a_finished_sign_in_succeeds_only_when_the_assistant_is_ready() {
-        let left = |assistant_id, readiness, fix, method| {
-            signed_in(&checked(assistant_id, readiness, fix), method)
+        let left = |assistant_id, status, fix, method| {
+            signed_in(&checked(assistant_id, status, fix), method)
                 .map_err(|error| error.to_string())
         };
         let codex = AssistantId::Codex;

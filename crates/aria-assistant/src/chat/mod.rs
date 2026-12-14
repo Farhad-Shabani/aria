@@ -550,7 +550,7 @@ pub enum AssistantReadiness {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedAssistant {
     pub assistant_id: AssistantId,
-    pub readiness: AssistantReadiness,
+    pub status: AssistantReadiness,
     pub fix: Option<String>,
 }
 
