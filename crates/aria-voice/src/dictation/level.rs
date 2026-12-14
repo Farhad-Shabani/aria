@@ -88,7 +88,8 @@ impl QuietWatch {
 mod tests {
     use super::*;
 
-    const SECOND: u64 = TOO_QUIET_FRAMES;
+    /// One second of meter frames, worked out apart from the code under test.
+    const SECOND: u64 = 16_000 / FRAME_SAMPLES;
     const ROOM: f32 = 0.000_3;
     const VOICE: f32 = 0.05;
 
