@@ -670,6 +670,17 @@ pub(super) mod tests {
         }
     }
 
+    #[rstest]
+    #[case::by_its_name("use v one dot five now", "use v1.5 now")]
+    #[case::as_a_decimal_point("use v one point five now", "use v1.5 now")]
+    #[case::left_unsaid("use v one five now", "use v one five now")]
+    #[case::with_no_name("use c twenty now", "use c 20 now")]
+    fn a_listed_name_types_only_with_its_symbol_said(#[case] heard: &str, #[case] typed: &str) {
+        let vocabulary = listing(&["v1.5", "c++20"]);
+        assert_eq!(whole(heard, &vocabulary, Writing::Commands), typed);
+        assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+    }
+
     #[test]
     fn any_split_types_a_listed_name_beside_a_shorter_listed_name() {
         let names = ["cargo", "Cargo.toml"];

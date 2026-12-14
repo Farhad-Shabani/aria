@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use super::super::number_words::{is_up_to_twenty, word_for};
+use super::super::symbol_words;
 
 const MAX_VARIANTS: usize = 8;
 /// A term with more parts than this is a serial number, not a word, and
@@ -67,19 +68,28 @@ const COMMON_TOKENS: &[&str] = &[
 ];
 
 /// How a recognizer renders a compact term: digits as words, a hyphen as
-/// a break, a short letter run spelled out. Only a term with a digit
-/// expands; "to-do" as "to do" would rewrite everyday speech.
+/// a break, a short letter run spelled out, a symbol by its name. Only a
+/// term with a digit expands; "to-do" as "to do" would rewrite everyday
+/// speech.
 fn expand_term_variants(term: &str) -> Vec<String> {
-    let segments = segments(term);
+    let Some(segments) = segments(term) else {
+        return Vec::new();
+    };
     if segments.len() <= 1
         || segments.len() > MAX_SEGMENTS
         || !segments.iter().any(|segment| is_digits(segment))
     {
         return Vec::new();
     }
+    let between_digits = |at: usize| {
+        at > 0
+            && is_digits(&segments[at - 1])
+            && segments.get(at + 1).is_some_and(|next| is_digits(next))
+    };
     let options: Vec<Vec<String>> = segments
         .iter()
-        .map(|segment| {
+        .enumerate()
+        .map(|(at, segment)| {
             if is_digits(segment) {
                 let mut options = vec![segment.clone(), spelled_digits(segment)];
                 if let Some(word) = one_word(segment) {
@@ -88,6 +98,15 @@ fn expand_term_variants(term: &str) -> Vec<String> {
                 options
             } else if segment == "-" || segment == "_" {
                 vec![String::new()]
+            } else if let Some(symbol) = symbol(segment) {
+                let mut names: Vec<String> = symbol_words::listed_names(symbol)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                if symbol == '.' && between_digits(at) {
+                    names.push("point".to_owned());
+                }
+                names
             } else {
                 let mut options = vec![segment.clone()];
                 if segment.chars().count() <= 3 {
@@ -114,6 +133,21 @@ fn expand_term_variants(term: &str) -> Vec<String> {
     if ok(&dehyphenated) {
         ordered.push(dehyphenated);
     }
+    // A recognizer that writes a symbol's name writes the digits as words too.
+    if segments
+        .iter()
+        .any(|segment| segment != "-" && segment != "_" && symbol(segment).is_some())
+    {
+        let spoken: Vec<&str> = segments
+            .iter()
+            .zip(&options)
+            .map(|(segment, options)| options[usize::from(is_digits(segment))].as_str())
+            .collect();
+        let spoken = collapse(&spoken.join(" "));
+        if ok(&spoken) && !ordered.contains(&spoken) {
+            ordered.push(spoken);
+        }
+    }
     let mut rest = BTreeSet::new();
     for combination in product(&options) {
         let variant = collapse(&combination.join(" "));
@@ -126,14 +160,17 @@ fn expand_term_variants(term: &str) -> Vec<String> {
     ordered
 }
 
-/// `[A-Za-z]+`, `[0-9]+`, `-` and `_`; anything else is skipped.
-fn segments(term: &str) -> Vec<String> {
+/// `[A-Za-z]+`, `[0-9]+`, and each symbol a spoken name types, `-` and `_`
+/// among them. `None` when the term holds a character no name says.
+fn segments(term: &str) -> Option<Vec<String>> {
     let mut segments: Vec<String> = Vec::new();
     let mut previous: Option<char> = None;
     for c in term.chars() {
-        if c == '-' || c == '_' {
-            segments.push(c.to_string());
-        } else if c.is_ascii_alphanumeric() {
+        if c.is_whitespace() {
+            previous = None;
+            continue;
+        }
+        if c.is_ascii_alphanumeric() {
             match (previous, segments.last_mut()) {
                 (Some(last), Some(segment))
                     if last.is_ascii_alphanumeric()
@@ -143,13 +180,20 @@ fn segments(term: &str) -> Vec<String> {
                 }
                 _ => segments.push(c.to_string()),
             }
+        } else if symbol_words::is_symbol(c) {
+            segments.push(c.to_string());
         } else {
-            previous = None;
-            continue;
+            return None;
         }
         previous = Some(c);
     }
-    segments
+    Some(segments)
+}
+
+fn symbol(segment: &str) -> Option<char> {
+    let mut chars = segment.chars();
+    let symbol = chars.next().filter(|c| !c.is_ascii_alphanumeric())?;
+    chars.next().is_none().then_some(symbol)
 }
 
 fn is_digits(segment: &str) -> bool {
@@ -271,6 +315,25 @@ mod tests {
     fn a_unicode_digit_never_panics() {
         assert!(expand_term_variants("x٣").is_empty());
         assert!(expand_term_variants("x-٣").is_empty());
+    }
+
+    #[test]
+    fn a_symbol_inside_a_term_is_said_by_its_name() {
+        assert_eq!(
+            expand_term_variants("v1.5"),
+            strings(&[
+                "v one dot five",
+                "v 1 dot 5",
+                "v 1 dot five",
+                "v 1 point 5",
+                "v 1 point five",
+                "v one dot 5",
+                "v one point 5",
+                "v one point five",
+            ])
+        );
+        assert_eq!(expand_term_variants("v1.2.3")[0], "v one dot two dot three");
+        assert!(expand_term_variants("c++20").is_empty());
     }
 
     #[test]
