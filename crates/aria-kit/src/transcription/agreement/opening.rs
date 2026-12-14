@@ -1,6 +1,6 @@
 use std::{cell::LazyCell, ops::Range};
 
-use super::{Joined, SpokenParts, Word, spoken};
+use super::{Agreement, SpokenParts, Word, spoken};
 
 /// How a decode opens with words it was expected to say again.
 pub(super) struct Opening {
@@ -422,11 +422,7 @@ fn unlike_next(rows: usize, columns: usize, differs: impl Fn(usize, usize) -> bo
     after
 }
 
-pub(super) fn unmerge(
-    current: &[Word],
-    last: &Word,
-    waiting: &[Word],
-) -> Option<(usize, Vec<Word>)> {
+fn unmerge(current: &[Word], last: &Word, waiting: &[Word]) -> Option<(usize, Vec<Word>)> {
     let run = || std::iter::once(last).chain(waiting);
     let parts: Vec<_> = run().map(|word| SpokenParts::of(&word.text)).collect();
     current.iter().enumerate().find_map(|(at, merged)| {
@@ -444,34 +440,114 @@ pub(super) fn unmerge(
     })
 }
 
-pub(super) fn split_extension(current: &mut Vec<Word>, delivered: &[Word], cut: u64) {
-    let Some(through) = delivered
-        .last()
-        .and_then(|word| word.span.as_ref())
-        .map(|span| span.end)
-    else {
-        return;
-    };
-    let start = through.max(cut);
-    for (at, joined) in current.iter_mut().enumerate() {
-        let Some(said) = &joined.span else { continue };
-        // Timing drift alone can move a repeated word across the boundary.
-        if said.start + Word::DRIFT >= through
-            || said.end <= start + Word::DRIFT
-            || !joined.text.contains('.')
+#[derive(Default)]
+pub(super) struct Decode {
+    pub(super) words: Vec<Word>,
+    extension: Option<Extension>,
+}
+
+#[derive(Clone)]
+struct Extension {
+    at: usize,
+    replaces: usize,
+    whole: Word,
+}
+
+impl From<Vec<Word>> for Decode {
+    fn from(words: Vec<Word>) -> Self {
+        Self {
+            words,
+            extension: None,
+        }
+    }
+}
+
+impl Decode {
+    pub(super) fn split_extension(&mut self, delivered: &[Word], cut: u64) {
+        let Some(through) = delivered
+            .last()
+            .and_then(|word| word.span.as_ref())
+            .map(|span| span.end)
+        else {
+            return;
+        };
+        let start = through.max(cut);
+        for (at, joined) in self.words.iter_mut().enumerate() {
+            let Some(said) = &joined.span else { continue };
+            // Timing drift alone can move a repeated word across the boundary.
+            if said.start + Word::DRIFT >= through
+                || said.end <= start + Word::DRIFT
+                || !joined.text.contains('.')
+            {
+                continue;
+            }
+            if let Some((tail, rest)) = extension(joined, delivered) {
+                let suffix = Word::new(rest, Some(start..said.end));
+                self.extension = Some(Extension {
+                    at: at + tail.len(),
+                    replaces: tail.len(),
+                    whole: std::mem::replace(joined, suffix),
+                });
+                self.words.splice(at..at, tail.iter().cloned());
+                break;
+            }
+        }
+    }
+
+    pub(super) fn split_merged(&mut self, agreement: &Agreement) {
+        if self.extension.is_some() {
+            return;
+        }
+        let Some(last) = agreement.delivered.last() else {
+            return;
+        };
+        let waiting = agreement.waiting();
+        let suffix = agreement.candidate.extension.as_ref();
+        if !waiting.is_empty()
+            && suffix.is_none_or(|split| split.at != agreement.emitted)
+            && let Some((at, words)) = unmerge(&self.words, last, waiting)
         {
-            continue;
+            self.words.splice(at..=at, words);
+        } else {
+            self.split_extension(&agreement.delivered, agreement.start);
         }
-        if let Some((tail, rest)) = extension(joined, delivered) {
-            let mut suffix = Word::new(rest, Some(start..said.end));
-            suffix.joined = Some(Box::new(Joined {
-                text: std::mem::take(&mut joined.text),
-                span: said.clone(),
-                prefix: tail.len(),
-            }));
-            current.splice(at..=at, tail.iter().cloned().chain([suffix]));
-            break;
+    }
+
+    pub(super) fn discard_before(&mut self, at: usize) {
+        self.words.drain(..at);
+        self.extension = self.extension.take().and_then(|mut split| {
+            split.at = split.at.checked_sub(at)?;
+            Some(split)
+        });
+    }
+
+    pub(super) fn restore_prefix(&mut self, previous: &Self, count: usize) {
+        self.words
+            .splice(..0, previous.words[..count].iter().cloned());
+        if let Some(extension) = &mut self.extension {
+            extension.at += count;
+        } else if let Some(extension) = &previous.extension
+            && extension.at < count
+        {
+            self.extension = Some(extension.clone());
         }
+    }
+
+    pub(super) fn record(
+        &mut self,
+        range: Range<usize>,
+        delivered: &mut Vec<Word>,
+        carried: &mut usize,
+    ) {
+        let mut words = &self.words[range.clone()];
+        // A later revision occupies one slot even when the stem went out separately.
+        if let Some(extension) = self.extension.take_if(|split| split.at == range.start) {
+            delivered.truncate(delivered.len().saturating_sub(extension.replaces));
+            *carried = (*carried).min(delivered.len());
+            delivered.push(extension.whole);
+            words = &words[1..];
+        }
+        delivered.extend_from_slice(words);
     }
 }
 

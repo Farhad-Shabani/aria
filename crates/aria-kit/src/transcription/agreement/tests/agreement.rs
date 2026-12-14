@@ -1131,6 +1131,25 @@ fn a_joined_word_delivers_only_the_confirmed_extension(
 }
 
 #[test]
+fn a_pending_extension_survives_an_ignored_decode_and_a_cut() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&[("cargo", 0.0, 0.4)]));
+    agreement.agree(spoken_at(&[("cargo.toml", 0.0, 1.0)]), None);
+    agreement.agree(Vec::new(), None);
+    let mut agreement = agreement.next_buffer_keeping_waiting(6_400, 0);
+    assert_eq!(agreement.preview(), ".toml");
+    let tail = agreement.take_tail(None).unwrap();
+    assert_eq!(tail.as_str(), ".toml");
+    assert_eq!(tail.span(), Some(6_400..16_000));
+
+    let revised = spoken_at(&[("cargo.lock", 0.0, 1.0), ("now", 1.0, 1.3)]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, revised)).as_deref(),
+        Some("now")
+    );
+}
+
+#[test]
 fn revising_a_delivered_extension_leaves_the_next_word_alone() {
     let mut agreement = Agreement::default();
     confirmed(&mut agreement, spoken_at(&[("cargo", 0.0, 0.4)]));
