@@ -78,15 +78,17 @@ struct SettingsView: View {
         }
         .task { await settings.sync() }
         .task { await assistantCatalog.load() }
-        // Readiness depends on the model, which the CLI, the phone, or the
-        // settings file can change too.
-        .onChange(of: settings.confirmed.flatMap(AssistantEdits.modelID)) { old, _ in
+        // Readiness depends on the assistant and its model, which the CLI,
+        // the phone, or the settings file can change too. Only the chosen
+        // assistant's row is checked again, even when it was ready. One that
+        // isn't installed reloads the whole list when Aria checks again.
+        .onChange(of: settings.confirmed.map(AssistantChoice.init)) { old, _ in
             guard old != nil else { return }
-            Task { await assistantCatalog.load() }
+            Task { await assistantCatalog.checkConfirmedSelection(in: settings) }
         }
         .onChange(of: poller.state) { _, state in
             guard state == .running else { return }
-            Task { await assistantCatalog.loadUnlessReady(selected: settings.snapshot?.assistantID) }
+            Task { await assistantCatalog.checkAgain(selected: settings.snapshot?.assistantID) }
         }
         // Returning from System Settings or closing the setup window both
         // make this window key, and either may have finished a step.
@@ -95,7 +97,7 @@ struct SettingsView: View {
                 await settings.sync()
                 await setupStatus.refresh()
                 await voices.refresh()
-                await assistantCatalog.loadUnlessReady(selected: settings.snapshot?.assistantID)
+                await assistantCatalog.checkAgain(selected: settings.snapshot?.assistantID)
             }
         }
     }
