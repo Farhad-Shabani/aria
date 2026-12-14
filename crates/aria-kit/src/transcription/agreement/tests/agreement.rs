@@ -303,7 +303,10 @@ fn a_word_said_again_in_the_words_that_spell_it_out_is_not_typed_again(
 #[case::split("cargo.toml*3", "cargo dot tomo now", "cargo.toml now")]
 #[case::joined("cargo dot toml", "cargo.lock*3 now", "cargo dot toml now")]
 #[case::separate_extension("cargo .toml", "cargo.lock*2 now", "cargo .toml now")]
-fn regrouping_a_revised_extension_keeps_the_next_word(
+#[case::spoken_decimal("v1.5*4", "v one point six now", "v1.5 now")]
+#[case::written_decimal("v one point five", "v1.6*4 now", "v one point five now")]
+#[case::crossed_decimal("v 1.5*3", "v1*2 point six now", "v 1.5 now")]
+fn regrouping_a_revised_suffix_keeps_the_next_word(
     #[case] first: &str,
     #[case] later: &str,
     #[case] typed: &str,
