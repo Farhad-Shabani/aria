@@ -117,6 +117,21 @@ impl Decode {
         self.extension = self.extension.take().filter(|extension| extension.at < len);
     }
 
+    pub(super) fn confirm_extension(&mut self, previous: &mut Self, from: usize, at: usize) {
+        // A separate ".toml" confirms the suffix but carries no copy of "cargo.toml".
+        if self.extension.is_none()
+            && let Some(mut extension) = previous.take_extension_at(from)
+        {
+            let suffix = &self.words[at];
+            extension.at = at;
+            extension.whole = extension.whole.with_marks_of(suffix);
+            if let (Some(whole), Some(said)) = (&mut extension.whole.span, &suffix.span) {
+                whole.end = said.end;
+            }
+            self.extension = Some(extension);
+        }
+    }
+
     pub(super) fn take_extension_at(&mut self, at: usize) -> Option<Extension> {
         self.extension.take_if(|extension| extension.at == at)
     }

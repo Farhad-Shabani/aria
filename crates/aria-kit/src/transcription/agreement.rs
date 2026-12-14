@@ -1200,6 +1200,9 @@ impl Agreement {
             && agreed == current.len()
             && current.len() == self.candidate.words().len()
             && skipped.is_none();
+        if agreed > start {
+            decode.confirm_extension(&mut self.candidate, self.emitted, start);
+        }
         self.candidate = decode;
         self.emitted = deliverable.max(emitted);
         let confirmed = self.deliver(start..deliverable);
@@ -1222,7 +1225,10 @@ impl Agreement {
             return;
         };
         let waiting = self.waiting();
-        let extension_waiting = self.candidate.extension_at() == Some(self.emitted);
+        let extension_waiting = self.candidate.extension_at() == Some(self.emitted)
+            || waiting
+                .first()
+                .is_some_and(|word| word.text.starts_with('.'));
         if waiting.is_empty() || extension_waiting || !decode.split_merged(last, waiting) {
             decode.split_extension(&self.delivered, self.start);
         }

@@ -1149,11 +1149,18 @@ fn a_pending_extension_survives_an_ignored_decode_and_a_cut() {
     );
 }
 
-#[test]
-fn revising_a_delivered_extension_leaves_the_next_word_alone() {
+#[rstest::rstest]
+#[case::joined(JOINED, JOINED)]
+#[case::split_confirmation(JOINED, SPLIT)]
+#[case::joined_confirmation(SPLIT, JOINED)]
+fn revising_a_delivered_extension_leaves_the_next_word_alone(
+    #[case] first: &[(&str, f32, f32)],
+    #[case] confirmation: &[(&str, f32, f32)],
+) {
     let mut agreement = Agreement::default();
     confirmed(&mut agreement, spoken_at(&[("cargo", 0.0, 0.4)]));
-    let out = confirmed(&mut agreement, spoken_at(&[("cargo.toml", 0.0, 1.0)]));
+    agreement.agree(spoken_at(first), None);
+    let (out, _) = agreement.agree(spoken_at(confirmation), None);
     assert_eq!(text_of(out).as_deref(), Some(".toml"));
 
     let revised = spoken_at(&[("cargo.lock", 0.0, 1.0), ("now", 1.0, 1.3)]);
@@ -1162,6 +1169,9 @@ fn revising_a_delivered_extension_leaves_the_next_word_alone() {
         Some("now")
     );
 }
+
+const JOINED: &[(&str, f32, f32)] = &[("cargo.toml", 0.0, 1.0)];
+const SPLIT: &[(&str, f32, f32)] = &[("cargo", 0.0, 0.4), (".toml", 0.4, 1.0)];
 
 #[test]
 fn regrouping_a_delivered_domain_does_not_repeat_its_suffix() {
