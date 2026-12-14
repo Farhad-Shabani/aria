@@ -1,12 +1,7 @@
 use super::*;
 
 fn heard(list: &[&str]) -> Vec<Word> {
-    list.iter()
-        .map(|word| Word {
-            text: word.to_string(),
-            span: None,
-        })
-        .collect()
+    list.iter().map(|word| Word::new(*word, None)).collect()
 }
 
 /// Agrees `words` twice, so the second decode confirms them.
@@ -23,10 +18,7 @@ fn text_of(segment: Option<TranscriptSegment>) -> Option<String> {
 fn spoken_at(list: &[(&str, f32, f32)]) -> Vec<Word> {
     let sample = |seconds: f32| (seconds * CANONICAL_SAMPLE_RATE as f32) as u64;
     list.iter()
-        .map(|&(word, start, end)| Word {
-            text: word.to_owned(),
-            span: Some(sample(start)..sample(end)),
-        })
+        .map(|&(word, start, end)| Word::new(word, Some(sample(start)..sample(end))))
         .collect()
 }
 
@@ -720,10 +712,7 @@ fn opening_loss() -> [Vec<Word>; 2] {
     decodes.map(|words| {
         words
             .into_iter()
-            .map(|(text, span)| Word {
-                text,
-                span: Some(span),
-            })
+            .map(|(text, span)| Word::new(text, Some(span)))
             .collect()
     })
 }
@@ -829,9 +818,11 @@ fn timed(list: &[&str]) -> Vec<Word> {
     let word_samples = 10 * TRIM_FRAME_SAMPLES as u64;
     list.iter()
         .zip(0u64..)
-        .map(|(word, index)| Word {
-            text: word.to_string(),
-            span: Some(index * word_samples..(index + 1) * word_samples),
+        .map(|(word, index)| {
+            Word::new(
+                *word,
+                Some(index * word_samples..(index + 1) * word_samples),
+            )
         })
         .collect()
 }
@@ -1135,6 +1126,85 @@ fn a_decode_writing_an_extension_onto_delivered_words_delivers_it() {
         let (out, _) = agreement.agree(later, None);
         assert_eq!(text_of(out).as_deref(), Some(rest), "{joined}");
     }
+}
+
+#[rstest::rstest]
+#[case::same_audio(0.5, 0.75)]
+#[case::shorter_revision(0.5, 0.7)]
+fn a_revision_inside_delivered_audio_adds_no_extension(#[case] start: f32, #[case] end: f32) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&said_after_open(&["cargo"])));
+    let later = spoken_at(&[
+        ("open", 0.0, 0.4),
+        ("cargo.toml", start, end),
+        ("now", 1.0, 1.3),
+    ]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some("now")
+    );
+}
+
+#[test]
+fn revising_a_delivered_extension_leaves_the_next_word_alone() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&[("cargo", 0.0, 0.4)]));
+    let out = confirmed(&mut agreement, spoken_at(&[("cargo.toml", 0.0, 1.0)]));
+    assert_eq!(text_of(out).as_deref(), Some(".toml"));
+
+    let revised = spoken_at(&[("cargo.lock", 0.0, 1.0), ("now", 1.0, 1.3)]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, revised)).as_deref(),
+        Some("now")
+    );
+}
+
+#[test]
+fn regrouping_a_delivered_domain_does_not_repeat_its_suffix() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&[("example", 0.0, 0.3)]));
+    let out = confirmed(&mut agreement, spoken_at(&[("example.co.uk", 0.0, 1.5)]));
+    assert_eq!(text_of(out).as_deref(), Some(".co.uk"));
+
+    let regrouped = spoken_at(&[
+        ("example.co", 0.0, 0.9),
+        ("dot", 0.9, 1.2),
+        ("uk", 1.2, 1.5),
+    ]);
+    assert_eq!(text_of(confirmed(&mut agreement, regrouped)), None);
+    assert_eq!(text_of(agreement.take_tail(None)), None);
+}
+
+#[test]
+fn a_waiting_filename_after_the_same_word_keeps_its_stem() {
+    let mut agreement = Agreement::default();
+    agreement.agree(spoken_at(&[("cargo", 0.0, 0.5)]), None);
+    let both = spoken_at(&[("cargo", 0.0, 0.5), ("cargo.toml", 0.5, 1.2)]);
+    assert_eq!(
+        text_of(agreement.agree(both, None).0).as_deref(),
+        Some("cargo")
+    );
+    let next = spoken_at(&[("cargo.toml", 0.49, 1.2)]);
+    assert_eq!(
+        text_of(agreement.agree(next, None).0).as_deref(),
+        Some("cargo.toml")
+    );
+}
+
+#[test]
+fn a_second_filename_brushing_the_first_keeps_its_stem() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&said_after_open(&["cargo"])));
+    let later = spoken_at(&[
+        ("open", 0.0, 0.4),
+        ("cargo", 0.5, 0.72),
+        ("cargo.toml", 0.72, 1.6),
+        ("now", 1.7, 2.0),
+    ]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some("cargo.toml now")
+    );
 }
 
 #[rstest::rstest]

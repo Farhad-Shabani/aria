@@ -94,10 +94,10 @@ fn unheard_speech(loudness: &Loudness, words: &[Word]) -> Option<u64> {
 
 fn timed_word(first_frame: usize, frames: usize) -> Word {
     let start = (first_frame * TRIM_FRAME_SAMPLES) as u64;
-    Word {
-        text: "word".to_owned(),
-        span: Some(start..start + (frames * TRIM_FRAME_SAMPLES) as u64),
-    }
+    Word::new(
+        "word",
+        Some(start..start + (frames * TRIM_FRAME_SAMPLES) as u64),
+    )
 }
 
 #[test]
@@ -237,6 +237,24 @@ fn a_buffer_decodes_alone_once_its_engine_times_no_words() {
             .map(|heard| heard * STRIDE - cut)
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn a_joined_filename_across_a_pause_keeps_the_extension_once() {
+    const SPOKEN: [Spoken; 2] = [("cargo", 8_000, 0.0, 0.4), (".toml", 7_000, 1.5, 1.9)];
+    let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
+        let (words, timings) = whole_words(&SPOKEN, window);
+        if words.len() == 2 {
+            let joined = TimedWord {
+                start: timings[0].start,
+                end: timings[1].end,
+            };
+            Hypothesis::with_words("cargo.toml", vec![joined])
+        } else {
+            Hypothesis::with_words(words.join(" "), timings)
+        }
+    });
+    assert_eq!(run.segments, ["cargo", ".toml"]);
 }
 
 #[test]

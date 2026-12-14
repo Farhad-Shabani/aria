@@ -1,6 +1,6 @@
 use std::{cell::LazyCell, ops::Range};
 
-use super::{SpokenParts, Word, spoken};
+use super::{Joined, SpokenParts, Word, spoken};
 
 /// How a decode opens with words it was expected to say again.
 pub(super) struct Opening {
@@ -421,35 +421,65 @@ fn unlike_next(rows: usize, columns: usize, differs: impl Fn(usize, usize) -> bo
     }
     after
 }
-/// The words of `run`, from the first, that `merged` runs together over
-/// their audio, as `CI` runs together "C" and "I.". The last takes
-/// `merged`'s marks, since the later decode tells where a sentence ends.
-/// `None` unless it runs more than one together.
-pub(super) fn unmerge(merged: &Word, run: &[Word]) -> Option<Vec<Word>> {
-    let parts: Vec<SpokenParts> = run.iter().map(|word| SpokenParts::of(&word.text)).collect();
-    let count = says_several(merged, &SpokenParts::of(&merged.text), run, &parts)?;
-    let mut words = run[..count].to_vec();
-    let last = words.pop()?.with_marks_of(merged);
-    words.push(last);
-    Some(words)
+pub(super) fn unmerge(
+    current: &[Word],
+    last: &Word,
+    waiting: &[Word],
+) -> Option<(usize, Vec<Word>)> {
+    let run = || std::iter::once(last).chain(waiting);
+    let parts: Vec<_> = run().map(|word| SpokenParts::of(&word.text)).collect();
+    current.iter().enumerate().find_map(|(at, merged)| {
+        let count = SpokenParts::of(&merged.text).said_in(&parts)?;
+        if count < 2
+            || !shares_audio(merged, std::slice::from_ref(last))
+            || !shares_audio(merged, &waiting[..count - 1])
+        {
+            return None;
+        }
+        let mut words: Vec<_> = run().take(count - 1).cloned().collect();
+        words.push(waiting[count - 2].clone().with_marks_of(merged));
+        Some((at, words))
+    })
 }
 
-/// The last of `delivered`, as `joined` opens by saying them again over
-/// their audio, then what it writes past them after a period: `cargo` and
-/// `.toml` from `cargo.toml`, or "cargo", "dot" and `toml`. `None` unless
-/// it writes more.
-///
-/// Only a period splits, since a recognizer writes a spoken "dash" as `-`
-/// too. The rest stays written: a segment opening with a period joins the
-/// name or number before it.
-pub(super) fn split_extension(joined: &Word, delivered: &[Word]) -> Option<Vec<Word>> {
-    let said = joined.span.as_ref()?;
-    let whole = SpokenParts::of(&joined.text);
+pub(super) fn split_extension(current: &mut Vec<Word>, delivered: &[Word], cut: u64) {
+    let Some(through) = delivered
+        .last()
+        .and_then(|word| word.span.as_ref())
+        .map(|span| span.end)
+    else {
+        return;
+    };
+    for (at, joined) in current.iter().enumerate() {
+        let Some(said) = &joined.span else { continue };
+        // A word brushing the boundary may be a separate utterance or
+        // just a retiming of speech that already went out.
+        if said.start + Word::DRIFT >= through
+            || said.end <= through.max(cut) + Word::DRIFT
+            || !joined.text.contains('.')
+        {
+            continue;
+        }
+        if let Some((tail, rest)) = extension(joined, delivered) {
+            let mut suffix = Word::new(rest, Some(through.max(cut)..said.end));
+            suffix.joined = Some(Box::new(Joined {
+                text: joined.text.clone(),
+                span: said.clone(),
+                prefix: tail.len(),
+            }));
+            current.splice(at..=at, tail.iter().cloned().chain([suffix]));
+            break;
+        }
+    }
+}
+
+fn extension<'a, 'b>(joined: &'a Word, delivered: &'b [Word]) -> Option<(&'b [Word], &'a str)> {
     let heard = delivered
         .iter()
         .rev()
         .take_while(|word| shares_audio(joined, std::slice::from_ref(word)))
         .count();
+    let whole = SpokenParts::of(&joined.text);
     let (tail, rest) = (1..=heard).find_map(|count| {
         let (before, tail) = delivered.split_at(delivered.len() - count);
         // `joined` opens on an earlier word, as `E-Z-R-A` on the first of
@@ -466,7 +496,7 @@ pub(super) fn split_extension(joined: &Word, delivered: &[Word]) -> Option<Vec<W
             .collect();
         Some((tail, whole.rest_after(&parts)?))
     })?;
-    let opened = &joined.text[..joined.text.len() - rest.len()];
+    let (opened, rest) = joined.text.split_at(joined.text.len() - rest.len());
     let extension = if opened.ends_with('.') {
         rest
     } else {
@@ -479,20 +509,7 @@ pub(super) fn split_extension(joined: &Word, delivered: &[Word]) -> Option<Vec<W
     {
         return None;
     }
-    let start = tail
-        .last()
-        .and_then(|word| word.span.as_ref())
-        .map_or(said.start, |heard| heard.end.clamp(said.start, said.end));
-    let span = if start < said.end {
-        start..said.end
-    } else {
-        said.clone()
-    };
-    let rest = Word {
-        text: rest.to_owned(),
-        span: Some(span),
-    };
-    Some(tail.iter().cloned().chain([rest]).collect())
+    Some((tail, rest))
 }
 
 fn spoken_texts(words: &[Word]) -> Vec<String> {

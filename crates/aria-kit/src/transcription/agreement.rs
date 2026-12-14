@@ -588,6 +588,8 @@ impl AgreementState {
                 self.buffer.lookback = None;
                 return Vec::new();
             }
+            // Discard only the delivered part of a word spanning the cut.
+            split_extension(&mut words, &self.buffer.agreement.delivered, buffer_start);
             // The delivered words place the split when the decode says
             // them again. Otherwise only its timings are left.
             let again = self.buffer.agreement.delivered_again(
@@ -635,10 +637,7 @@ impl AgreementState {
             .map(Vec::into_iter);
         texts
             .iter()
-            .map(|text| Word {
-                text: (*text).to_owned(),
-                span: spans.as_mut().and_then(Iterator::next),
-            })
+            .map(|text| Word::new(*text, spans.as_mut().and_then(Iterator::next)))
             .collect()
     }
 
@@ -1214,25 +1213,17 @@ impl Agreement {
         (confirmed, standing)
     }
 
-    /// Splits a decode word that runs the last delivered word together
-    /// with waiting words back into those words, or with speech past them
-    /// into the delivered word and the rest. Merged, it counts as the
-    /// delivered word said again, so the words after it never go out.
     fn split_merged(&self, current: &mut Vec<Word>) {
-        let (Some(last), waiting) = (self.delivered.last(), self.waiting()) else {
+        let Some(last) = self.delivered.last() else {
             return;
         };
-        let run: Vec<Word> = std::iter::once(last).chain(waiting).cloned().collect();
-        let split = |split: &dyn Fn(&Word) -> Option<Vec<Word>>| {
-            current
-                .iter()
-                .enumerate()
-                .find_map(|(at, word)| Some((at, split(word)?)))
-        };
-        let unmerged = split(&|word| unmerge(word, &run))
-            .or_else(|| split(&|word| split_extension(word, &self.delivered)));
-        if let Some((at, words)) = unmerged {
+        let waiting = self.waiting();
+        if waiting.first().is_some_and(|word| word.joined.is_none())
+            && let Some((at, words)) = unmerge(current, last, waiting)
+        {
             current.splice(at..=at, words);
+        } else {
+            split_extension(current, &self.delivered, self.start);
         }
     }
 
@@ -1439,7 +1430,20 @@ impl Agreement {
     /// decode heard the word before them.
     fn deliver(&mut self, words: &[Word], ended_before: Option<bool>) -> Option<TranscriptSegment> {
         self.delivered_through = ends_at(words, self.delivered_through);
-        self.delivered.extend_from_slice(words);
+        // A revision of the joined word must occupy one alignment slot.
+        // Two slots would also consume the word after it.
+        if let [first, rest @ ..] = words
+            && let Some(joined) = &first.joined
+        {
+            self.delivered
+                .truncate(self.delivered.len().saturating_sub(joined.prefix));
+            self.carried = self.carried.min(self.delivered.len());
+            self.delivered
+                .push(Word::new(&joined.text, Some(joined.span.clone())));
+            self.delivered.extend_from_slice(rest);
+        } else {
+            self.delivered.extend_from_slice(words);
+        }
         segment_of(words).map(|segment| segment.with_sentence_ended_before(ended_before))
     }
 
@@ -1511,9 +1515,25 @@ enum Standing {
 struct Word {
     text: String,
     span: Option<std::ops::Range<u64>>,
+    joined: Option<Box<Joined>>,
+}
+
+#[derive(Clone)]
+struct Joined {
+    text: String,
+    span: std::ops::Range<u64>,
+    prefix: usize,
 }
 
 impl Word {
+    fn new(text: impl Into<String>, span: Option<std::ops::Range<u64>>) -> Self {
+        Self {
+            text: text.into(),
+            span,
+            joined: None,
+        }
+    }
+
     /// How far a word's timed edges drift between decodes.
     const DRIFT: u64 = (HEARD_MARGIN_FRAMES * TRIM_FRAME_SAMPLES) as u64;
 

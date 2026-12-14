@@ -456,6 +456,8 @@ pub(super) mod tests {
     #[case::cents_right_after_dollars(&[("five dollars", None), ("fifty", None), ("cents", None)], "$5.50")]
     #[case::bracket_before_a_number(&[("(twenty", None), ("one)", None)], "(21)")]
     #[case::digit_words_around_a_symbol(&[("version two", None), ("dot", None), ("five", None)], "version 2.5")]
+    #[case::joined_version_tail(&[("V", None), ("one", Some(false)), ("dot five", Some(false)), (".5", Some(false))], "v1.5.5")]
+    #[case::joined_decimal_tail(&[("version two", None), (".5 now", Some(false))], "version 2.5 now")]
     #[case::digits_go_on_after_a_symbol(&[("thirty dot one", None), ("zero zero", None)], "30.100")]
     #[case::digits_split_around_a_symbol(&[("three", None), ("dot one", None), ("four", None)], "3.14")]
     #[case::hyphen_before_a_number(&[("utf hyphen", None), ("sixteen", None)], "utf-16")]
