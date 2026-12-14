@@ -12,12 +12,12 @@ each chat. See [Privacy](./privacy.md#chats). To keep requests on your computer,
 
 ## Before you start
 
-1. Install Claude Code or Codex and sign in, following the
-   [Claude Code quickstart](https://code.claude.com/docs/en/quickstart) or
-   [Codex CLI setup](https://learn.chatgpt.com/docs/codex/cli).
+1. Install [Claude Code](https://code.claude.com/docs/en/setup) or the
+   [Codex CLI](https://learn.chatgpt.com/docs/codex/cli).
 2. Check that `claude` or `codex` runs in your terminal.
 3. [Choose it](#choose-an-assistant) in **Settings → General → Assistant** (or
    via CLI on Linux).
+4. [Sign in to your assistant](#sign-in-to-your-assistant).
 
 If you installed it after Aria started,
 [restart Aria](./settings.md#apply-changes) so it can find the assistant.
@@ -92,7 +92,8 @@ separate chats in one folder, add `--chat NAME`. See the
 
 On a Mac, open **Settings → General → Assistant** to choose an **Assistant** and
 a **Model**. Claude Code is the default. A change applies to the next chat or
-prompt.
+prompt. If yours is marked **Not Installed**, click **Open Install Page**, or
+switch to an installed one with its **Use** button.
 
 **Default** lets the assistant choose a model, and **Other…** takes a model ID.
 [Local Provider](#use-a-local-model) has no default, so it needs a model.
@@ -108,6 +109,43 @@ aria settings set assistant.models.codex "MODEL_ID"
 `assistant.id` takes `claude-code`, `codex`, or `local-model`. `aria assistant
 models` lists the model IDs your assistant offers. For one request only, add
 `--assistant codex` or `--model "MODEL_ID"`.
+
+## Sign in to your assistant
+
+Your assistant's command-line app signs in with its provider and keeps its own
+credentials. Aria never asks for your password or API key.
+
+**Starting a Codex sign-in can cancel another one.** Finish any other Codex
+sign-in first.
+
+On a Mac:
+
+1. Open **Settings → General → Assistant**.
+2. If your assistant isn't signed in, click **Sign In**.
+3. Finish signing in with your browser.
+
+You should see the **Model** choices once your assistant is signed in.
+
+If Codex can't finish in your browser, click **Cancel**. If Aria says it's
+still stopping the last sign-in, click **Try Again**. Then click **Use Device
+Code**. Enter the code on the OpenAI page only if you started sign-in on this
+Mac. You or your workspace administrator must turn on device code sign-in in
+your ChatGPT security settings.
+
+To sign in from a terminal, such as on Linux:
+
+```sh
+aria assistant status
+aria assistant sign-in
+```
+
+`aria assistant sign-in` prints the Codex sign-in page, and on a Mac it opens
+it. That page works only in a browser on the computer running Aria. From
+another computer, such as over SSH, add `--device-code` for Codex. You should
+see `Codex is signed in`, with your assistant's name in place of Codex.
+
+**`codex login` signs out the Codex account you use now before it signs in.**
+If Aria can't sign your assistant in, run `claude auth login` or `codex login`.
 
 ## Use a local model
 

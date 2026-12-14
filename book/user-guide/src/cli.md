@@ -136,6 +136,8 @@ inspect [Memory](./memory.md). Pass `--assistant` as `claude-code`, `codex`, or
 | `aria ask [TEXT]` | Ask by `TEXT`, stdin, or voice and print the reply |
 | `aria ask --cancel TICKET` | Cancel a pending detached ask |
 | `aria assistant models` | List models an assistant offers (`--assistant`, `--json`) |
+| `aria assistant status` | Check whether an assistant is ready, and exit 1 if it isn't. When the selected one isn't installed, also list the others (`--assistant`, `--json`) |
+| `aria assistant sign-in` | Sign an assistant in, as **Sign In** in Settings does (`--assistant`, `--device-code`) |
 
 Options for `aria ask`:
 

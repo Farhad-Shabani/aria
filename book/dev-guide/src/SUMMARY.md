@@ -26,6 +26,7 @@
 
 - [Engines and sessions](./architecture.md)
 - [Inside the Aria app](./app.md)
+- [Add an assistant](./assistants.md)
 
 # Reference
 
