@@ -388,6 +388,10 @@ pub struct SessionSpec<'a> {
     pub resume: Option<&'a str>,
 }
 
+/// A new assistant also needs steps no compiler error points to: its ID in
+/// `AssistantId::ALL`, its name in the Settings search keywords in
+/// `SettingsRow.swift`, and, if it hands over a sign-in link or code, rules
+/// in Swift's `SignInDestination`. Until then, Settings refuses its links.
 pub trait Assistant: Send + Sync {
     type Session: Session;
 

@@ -103,5 +103,4 @@ if let Err(TranscriptionError::Cancelled) = worker.join().expect("the worker pan
 The call returns `TranscriptionError::Cancelled` if the token fires before the
 work ends. `Synthesis::start_with` and `speak_with` take a token the same way.
 
-Next, see how the Aria app puts these parts together in
-[Inside the Aria app](./app.md).
+Next, choose an engine in [Engines and models](./engines.md).
