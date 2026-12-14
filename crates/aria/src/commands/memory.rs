@@ -54,17 +54,17 @@ pub(super) fn run(command: MemoryCommand) -> anyhow::Result<()> {
                 false => store.active_facts()?,
             };
             if facts.is_empty() {
-                println!(
+                outln!(
                     "{}",
                     if pending {
                         "No pending facts"
                     } else {
                         "No memories yet"
                     }
-                );
+                )?;
             }
             for fact in facts {
-                println!("{:>4}  [{}]  {}", fact.id, fact.kind, fact.text);
+                outln!("{:>4}  [{}]  {}", fact.id, fact.kind, fact.text)?;
             }
         }
         MemoryCommand::Why { id } => {
@@ -72,13 +72,14 @@ pub(super) fn run(command: MemoryCommand) -> anyhow::Result<()> {
             let fact = store
                 .get(id)?
                 .ok_or_else(|| anyhow::anyhow!("no fact with id {id}"))?;
-            println!("[{}] {}", fact.kind, fact.text);
-            println!("  said: \"{}\"", fact.source_quote);
-            println!(
+            outln!("[{}] {}", fact.kind, fact.text)?;
+            outln!("  said: \"{}\"", fact.source_quote)?;
+            outln!(
                 "  session: {}  confidence: {}",
-                fact.source_session, fact.confidence
-            );
-            println!("  status: {}  created: {}", fact.status, fact.created_at);
+                fact.source_session,
+                fact.confidence
+            )?;
+            outln!("  status: {}  created: {}", fact.status, fact.created_at)?;
         }
         MemoryCommand::Forget { id } => {
             let (store, dir) = open_store()?;
@@ -90,7 +91,7 @@ pub(super) fn run(command: MemoryCommand) -> anyhow::Result<()> {
             }
             store.forget(id)?;
             aria_assistant::memory::write_profile(&store, &dir)?;
-            println!("Forgotten");
+            outln!("Forgotten")?;
         }
         MemoryCommand::Clear => {
             let (store, dir) = open_store()?;
@@ -101,20 +102,22 @@ pub(super) fn run(command: MemoryCommand) -> anyhow::Result<()> {
             }
             store.clear()?;
             aria_assistant::memory::write_profile(&store, &dir)?;
-            println!("Memory cleared");
+            outln!("Memory cleared")?;
         }
         MemoryCommand::Review => {
             let (store, dir) = open_store()?;
             let pending = store.pending_facts()?;
             if pending.is_empty() {
-                println!("Nothing to review");
+                outln!("Nothing to review")?;
                 return Ok(());
             }
             for fact in pending {
-                println!(
+                outln!(
                     "\n[{}] {}\n  said: \"{}\"",
-                    fact.kind, fact.text, fact.source_quote
-                );
+                    fact.kind,
+                    fact.text,
+                    fact.source_quote
+                )?;
                 match answer("  (a)pprove / (r)eject / (s)kip [s]: ")?.as_str() {
                     "a" => {
                         store.approve(fact.id)?;
@@ -131,23 +134,26 @@ pub(super) fn run(command: MemoryCommand) -> anyhow::Result<()> {
             let (store, _) = open_store()?;
             if let Some(id) = forget_pair {
                 anyhow::ensure!(store.forget_pair(id)?, "No pair with id {id}");
-                println!("Pair forgotten");
+                outln!("Pair forgotten")?;
                 return Ok(());
             }
             let pairs = store.list_pairs()?;
             if json {
-                println!("{}", pairs_json(&pairs));
+                outln!("{}", pairs_json(&pairs))?;
                 return Ok(());
             }
             if pairs.is_empty() {
-                println!("No learned pairs");
+                outln!("No learned pairs")?;
             } else {
-                println!("Learned pairs:");
+                outln!("Learned pairs:")?;
                 for pair in pairs {
-                    println!(
+                    outln!(
                         "  {:>4}  {} → {}  [{}]",
-                        pair.id, pair.misheard, pair.correct, pair.source
-                    );
+                        pair.id,
+                        pair.misheard,
+                        pair.correct,
+                        pair.source
+                    )?;
                 }
             }
         }
@@ -198,17 +204,17 @@ fn consolidate() -> anyhow::Result<()> {
     )?;
     let results = report.results;
     if results.is_empty() && report.failed == 0 {
-        println!("Nothing to consolidate (or memory disabled)");
+        outln!("Nothing to consolidate (or memory disabled)")?;
         return Ok(());
     }
     let added: u32 = results.iter().map(|result| result.added).sum();
     let pending: u32 = results.iter().map(|result| result.pending).sum();
-    println!(
+    outln!(
         "Consolidated {} session(s): {added} added, {pending} pending",
         results.len()
-    );
+    )?;
     if pending > 0 {
-        println!("Run `aria memory review` to triage pending facts");
+        outln!("Run `aria memory review` to triage pending facts")?;
     }
     anyhow::ensure!(
         report.failed == 0,

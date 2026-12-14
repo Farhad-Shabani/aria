@@ -18,7 +18,7 @@ pub(super) fn run(
     if stop {
         let was_speaking = session.stop_speaking()?;
         if !was_speaking {
-            println!("nothing was playing");
+            outln!("nothing was playing")?;
         }
         return Ok(());
     }
@@ -38,7 +38,7 @@ pub(super) fn run(
         rate: rate.map(SpeakingRate::new).transpose()?,
     };
     if session.speak(request)? == SpeechOutcome::Stopped {
-        println!("stopped before the end");
+        outln!("stopped before the end")?;
     }
     Ok(())
 }

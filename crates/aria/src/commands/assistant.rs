@@ -57,11 +57,11 @@ fn models(assistant_id: Option<AssistantId>, json: bool) -> anyhow::Result<()> {
     let assistant_id = chosen(&session, assistant_id)?;
     let models = session.list_assistant_models(assistant_id)?;
     if json {
-        println!("{}", serde_json::to_string(&models)?);
+        outln!("{}", serde_json::to_string(&models)?)?;
     } else {
-        println!("Default");
+        outln!("Default")?;
         for model in models {
-            println!("{}\t{}", model.id, model.name);
+            outln!("{}\t{}", model.id, model.name)?;
         }
     }
     Ok(())
@@ -80,15 +80,15 @@ fn status(assistant_id: Option<AssistantId>, json: bool) -> anyhow::Result<()> {
             "status": status_name(checked.status),
             "fix": fix(&checked),
         });
-        println!("{status}");
+        outln!("{status}")?;
     } else {
-        println!("{}", report(&checked));
+        outln!("{}", report(&checked))?;
         // Only the selected assistant has others to switch to.
         if assistant_id == selected && checked.status == AssistantReadiness::NotInstalled {
             match session.list_assistants() {
                 Ok(assistants) => {
                     for other in others(&assistants, assistant_id) {
-                        println!("{other}");
+                        outln!("{other}")?;
                     }
                 }
                 Err(error) => eprintln!(
@@ -170,7 +170,7 @@ fn sign_in(assistant_id: Option<AssistantId>, device_code: bool) -> anyhow::Resu
     let checked = session
         .sign_in(assistant_id, method, |progress| show(name, progress))
         .map_err(|error| sign_in_error(assistant_id, method, error))?;
-    println!("{}", signed_in(&checked, method)?);
+    outln!("{}", signed_in(&checked, method)?)?;
     Ok(())
 }
 

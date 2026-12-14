@@ -1,22 +1,19 @@
-use std::io::Write;
-
 use aria_daemon::{
     ChatStage, ChatStageKind, DaemonEvent, DaemonSession, DictationStage, EnrollmentStage,
     SpeechStage, StopReason, SystemTranscriptionStage,
 };
 
-use super::runtime_paths;
+use super::{output, runtime_paths};
 
 pub(super) fn run() -> anyhow::Result<()> {
     let paths = runtime_paths()?;
     let events = DaemonSession::connect_at(&paths)?.events()?;
-    let mut stdout = std::io::stdout();
     for event in events {
         let written = match event? {
             DaemonEvent::Dictation(DictationStage::Failed(code)) => {
-                writeln!(stdout, "failed {}", code.label())
+                outln!("failed {}", code.label())
             }
-            DaemonEvent::Dictation(stage) => writeln!(stdout, "{}", stage.label()),
+            DaemonEvent::Dictation(stage) => outln!("{}", stage.label()),
             DaemonEvent::Chat(ChatStage {
                 ticket,
                 assistant_id,
@@ -25,18 +22,16 @@ pub(super) fn run() -> anyhow::Result<()> {
                 let assistant_name = assistant_id.name();
                 match kind {
                     ChatStageKind::Working(step) => {
-                        writeln!(stdout, "chat {ticket} {assistant_name} {step}")
+                        outln!("chat {ticket} {assistant_name} {step}")
                     }
                     ChatStageKind::Replied(reply) => {
-                        writeln!(
-                            stdout,
+                        outln!(
                             "chat {ticket} {assistant_name} replied {}",
                             reply.text.lines().next().unwrap_or("")
                         )
                     }
                     ChatStageKind::Failed { code, message } => {
-                        writeln!(
-                            stdout,
+                        outln!(
                             "chat {ticket} {assistant_name} failed {}: {message}",
                             code.label()
                         )
@@ -45,67 +40,61 @@ pub(super) fn run() -> anyhow::Result<()> {
             }
             DaemonEvent::Enrollment(stage) => match stage {
                 EnrollmentStage::Recording { index, of } => {
-                    writeln!(stdout, "enrollment recording {index}/{of}")
+                    outln!("enrollment recording {index}/{of}")
                 }
                 EnrollmentStage::SampleTaken { index, of } => {
-                    writeln!(stdout, "enrollment sample {index}/{of}")
+                    outln!("enrollment sample {index}/{of}")
                 }
                 EnrollmentStage::Failed(code) => {
-                    writeln!(stdout, "enrollment failed {}", code.label())
+                    outln!("enrollment failed {}", code.label())
                 }
-                stage => writeln!(stdout, "enrollment {}", stage.label()),
+                stage => outln!("enrollment {}", stage.label()),
             },
             DaemonEvent::Speech(stage) => match stage {
-                SpeechStage::Synthesizing => writeln!(stdout, "speech synthesizing"),
-                SpeechStage::Speaking => writeln!(stdout, "speech speaking"),
-                SpeechStage::Spoken => writeln!(stdout, "speech spoken"),
-                SpeechStage::Stopped => writeln!(stdout, "speech stopped"),
-                SpeechStage::Cancelled => writeln!(stdout, "speech cancelled"),
-                SpeechStage::Failed(code) => writeln!(stdout, "speech failed {}", code.label()),
+                SpeechStage::Synthesizing => outln!("speech synthesizing"),
+                SpeechStage::Speaking => outln!("speech speaking"),
+                SpeechStage::Spoken => outln!("speech spoken"),
+                SpeechStage::Stopped => outln!("speech stopped"),
+                SpeechStage::Cancelled => outln!("speech cancelled"),
+                SpeechStage::Failed(code) => outln!("speech failed {}", code.label()),
             },
             DaemonEvent::SystemTranscription(stage) => match stage {
                 SystemTranscriptionStage::Started { .. } => {
-                    writeln!(stdout, "transcription started")
+                    outln!("transcription started")
                 }
                 SystemTranscriptionStage::SegmentTranscribed { text, speaker, .. } => {
                     match speaker.label() {
-                        Some(label) => writeln!(stdout, "transcription segment [{label}] {text}"),
-                        None => writeln!(stdout, "transcription segment {text}"),
+                        Some(label) => outln!("transcription segment [{label}] {text}"),
+                        None => outln!("transcription segment {text}"),
                     }
                 }
                 SystemTranscriptionStage::LinesRevised { from, lines } => {
-                    writeln!(
-                        stdout,
-                        "transcription revised {} lines from {from}",
-                        lines.len()
-                    )
+                    outln!("transcription revised {} lines from {from}", lines.len())
                 }
                 SystemTranscriptionStage::SpeakerMerged { from, into } => {
-                    writeln!(stdout, "transcription merged {from} -> {into}")
+                    outln!("transcription merged {from} -> {into}")
                 }
                 SystemTranscriptionStage::Stopped {
                     reason: StopReason::Asked,
                     ..
                 } => {
-                    writeln!(stdout, "transcription stopped")
+                    outln!("transcription stopped")
                 }
                 SystemTranscriptionStage::Stopped {
                     reason: StopReason::AutoStop,
                     ..
                 } => {
-                    writeln!(stdout, "transcription stopped itself: no speech")
+                    outln!("transcription stopped itself: no speech")
                 }
                 SystemTranscriptionStage::Failed { code, .. } => {
-                    writeln!(stdout, "transcription failed {}", code.label())
+                    outln!("transcription failed {}", code.label())
                 }
             },
-            DaemonEvent::Settings(status) => writeln!(stdout, "{}", settings_line(&status)),
+            DaemonEvent::Settings(status) => outln!("{}", settings_line(&status)),
         };
-        match written {
-            Ok(()) => {}
-            // A closed pipe is the reader saying it has seen enough.
-            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
-            Err(error) => return Err(error.into()),
+        written?;
+        if output::closed() {
+            return Ok(());
         }
     }
     Ok(())

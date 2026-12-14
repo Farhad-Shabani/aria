@@ -31,27 +31,27 @@ pub(super) fn run(command: VocabularyCommand) -> anyhow::Result<()> {
     let status = match command {
         VocabularyCommand::Add { word } => {
             match session.add_word(&word)? {
-                AddWordOutcome::Added => println!("Added {}", word.trim()),
+                AddWordOutcome::Added => outln!("Added {}", word.trim())?,
                 AddWordOutcome::AlreadyListed => {
-                    println!("{} is already in the dictionary", word.trim());
+                    outln!("{} is already in the dictionary", word.trim())?;
                 }
             }
             return Ok(());
         }
         VocabularyCommand::Remove { word } => {
             match session.remove_word(&word)? {
-                RemoveWordOutcome::Removed => println!("Removed {}", word.trim()),
-                RemoveWordOutcome::NotListed => println!("{} isn't in the dictionary", word.trim()),
+                RemoveWordOutcome::Removed => outln!("Removed {}", word.trim())?,
+                RemoveWordOutcome::NotListed => outln!("{} isn't in the dictionary", word.trim())?,
             }
             return Ok(());
         }
         VocabularyCommand::List => {
             let words = session.list_words()?;
             if words.is_empty() {
-                println!("Your dictionary is empty");
+                outln!("Your dictionary is empty")?;
             }
             for word in words {
-                println!("{word}");
+                outln!("{word}")?;
             }
             return Ok(());
         }
@@ -71,12 +71,12 @@ pub(super) fn run(command: VocabularyCommand) -> anyhow::Result<()> {
         activity,
     } = status
     else {
-        println!("Disabled");
+        outln!("Disabled")?;
         return Ok(());
     };
     match &project_root {
-        Some(root) => println!("Project: {}", root.display()),
-        None => println!("Project: none"),
+        Some(root) => outln!("Project: {}", root.display())?,
+        None => outln!("Project: none")?,
     }
     let state = match (activity, &list) {
         (Activity::Refreshing, _) => "Refreshing",
@@ -86,7 +86,7 @@ pub(super) fn run(command: VocabularyCommand) -> anyhow::Result<()> {
         (_, None) => "Unavailable",
     };
     match &list {
-        Some(list) => println!(
+        Some(list) => outln!(
             "{state}: {} of {} names{}{}",
             list.terms,
             list.found,
@@ -99,8 +99,8 @@ pub(super) fn run(command: VocabularyCommand) -> anyhow::Result<()> {
             } else {
                 ""
             },
-        ),
-        None => println!("{state}"),
+        )?,
+        None => outln!("{state}")?,
     }
     if let Activity::Failed(failure) = activity {
         let cause = match failure {

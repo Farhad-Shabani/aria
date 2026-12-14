@@ -1,4 +1,3 @@
-use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,7 +7,7 @@ use aria_daemon::{
 };
 use clap::Subcommand;
 
-use super::runtime_paths;
+use super::{output, runtime_paths};
 
 #[derive(Subcommand)]
 pub(super) enum TranscribeCommand {
@@ -57,17 +56,17 @@ pub(super) fn run(command: TranscribeCommand) -> anyhow::Result<()> {
             let status = session.system_transcription_status()?;
             match status.ended {
                 _ if status.running => {
-                    println!("transcribing -> {}", status.transcript.display());
+                    outln!("transcribing -> {}", status.transcript.display())?;
                 }
                 Some(Ended::Stopped(StopReason::AutoStop)) => {
-                    println!(
+                    outln!(
                         "not transcribing; the last transcription {}",
                         auto_stopped()
-                    );
+                    )?;
                 }
-                Some(Ended::Stopped(StopReason::Asked)) | None => println!("not transcribing"),
+                Some(Ended::Stopped(StopReason::Asked)) | None => outln!("not transcribing")?,
                 Some(Ended::Failed(failure)) => {
-                    println!("not transcribing; the last transcription failed: {failure}");
+                    outln!("not transcribing; the last transcription failed: {failure}")?;
                     std::process::exit(1);
                 }
             }
@@ -90,14 +89,14 @@ fn start(session: &DaemonSession, output: Option<std::path::PathBuf>) -> anyhow:
     } else {
         ""
     };
-    println!("{already}transcribing -> {}", started.transcript.display());
+    outln!("{already}transcribing -> {}", started.transcript.display())?;
     let unsaved = match started.saving {
         TranscriptSaving::HistoryOff => Some("history is off"),
         TranscriptSaving::HistoryFull => Some("transcription history is full"),
         TranscriptSaving::History | TranscriptSaving::Output => None,
     };
     if let Some(reason) = unsaved {
-        println!("unsaved because {reason}; open Aria to save or discard it when it ends");
+        outln!("unsaved because {reason}; open Aria to save or discard it when it ends")?;
     }
     warn_unlabeled(started.speaker_model);
     Ok(())
@@ -147,7 +146,6 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
                 ..
             } => {
                 let label = speaker.label().cloned();
-                let mut stdout = std::io::stdout().lock();
                 let opens = match paragraph_join {
                     Some(ParagraphJoin::Starts) => true,
                     // A follower that attached mid-paragraph opens its own
@@ -164,34 +162,29 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
                 last_segment = Instant::now();
                 if opens {
                     if open_label.is_some() {
-                        writeln!(stdout)?;
-                        writeln!(stdout)?;
+                        outln!()?;
+                        outln!()?;
                     }
-                    write!(
-                        stdout,
-                        "{} ",
-                        aria_voice::system_transcription::stamp(at_seconds)
-                    )?;
+                    out!("{} ", aria_voice::system_transcription::stamp(at_seconds))?;
                     if let Some(label) = &label {
-                        write!(stdout, "{label}: ")?;
+                        out!("{label}: ")?;
                     }
-                    write!(stdout, "{text}")?;
+                    out!("{text}")?;
                 } else {
-                    write!(stdout, " {text}")?;
+                    out!(" {text}")?;
                 }
-                stdout.flush()?;
+                output::flush()?;
                 open_label = Some(label);
             }
             // The terminal only appends, so a merge is a note rather than a
             // rewrite of what is already on screen.
             SystemTranscriptionStage::SpeakerMerged { from, into } => {
-                let mut stdout = std::io::stdout().lock();
                 if open_label.is_some() {
-                    writeln!(stdout)?;
-                    writeln!(stdout)?;
+                    outln!()?;
+                    outln!()?;
                 }
-                writeln!(stdout, "-- {from} is {into}")?;
-                stdout.flush()?;
+                outln!("-- {from} is {into}")?;
+                output::flush()?;
                 open_label = None;
             }
             SystemTranscriptionStage::Stopped { reason, transcript } => {
@@ -203,20 +196,23 @@ fn print_transcript(follow: SystemTranscriptionFollow) -> anyhow::Result<()> {
                 break;
             }
         }
+        if output::closed() {
+            return Ok(());
+        }
     }
     if open_label.is_some() {
-        println!();
+        outln!()?;
     }
     // The daemon closed the stream before the session ended.
     let Some((outcome, transcript)) = ending else {
-        println!("-- stopped; transcript: {}", writing.display());
+        outln!("-- stopped; transcript: {}", writing.display())?;
         return Ok(());
     };
     let kept = kept(transcript.as_deref());
     match outcome {
-        Err(code) => println!("-- failed: {}; {kept}", code.label()),
-        Ok(StopReason::AutoStop) => println!("-- {}; {kept}", auto_stopped()),
-        Ok(StopReason::Asked) => println!("-- stopped; {kept}"),
+        Err(code) => outln!("-- failed: {}; {kept}", code.label())?,
+        Ok(StopReason::AutoStop) => outln!("-- {}; {kept}", auto_stopped())?,
+        Ok(StopReason::Asked) => outln!("-- stopped; {kept}")?,
     }
     Ok(())
 }
@@ -233,11 +229,11 @@ const NOTHING_KEPT: &str = "nothing was heard, so no transcript was kept";
 fn stop(session: &DaemonSession) -> anyhow::Result<()> {
     let stopped = session.system_transcription_stop()?;
     if !stopped.was_running {
-        println!("nothing was transcribing");
+        outln!("nothing was transcribing")?;
     } else if stopped.transcript.as_os_str().is_empty() {
-        println!("stopped; {NOTHING_KEPT}");
+        outln!("stopped; {NOTHING_KEPT}")?;
     } else {
-        println!("stopped -> {}", stopped.transcript.display());
+        outln!("stopped -> {}", stopped.transcript.display())?;
     }
     Ok(())
 }

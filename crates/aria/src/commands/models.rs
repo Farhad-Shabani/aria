@@ -23,7 +23,7 @@ pub(super) fn run(command: ModelsCommand) -> anyhow::Result<()> {
             let models = crate::setup::models::list()?;
             if json {
                 let models: Vec<_> = models.iter().map(model_json).collect();
-                println!("{}", serde_json::Value::Array(models));
+                outln!("{}", serde_json::Value::Array(models))?;
                 return Ok(());
             }
             for model in models {
@@ -38,22 +38,22 @@ pub(super) fn run(command: ModelsCommand) -> anyhow::Result<()> {
                     crate::setup::size(model.bytes),
                     model.files.as_str()
                 );
-                println!("{}", row.trim_end());
+                outln!("{}", row.trim_end())?;
             }
         }
         ModelsCommand::Download { name } => {
             let meter = std::io::stderr().is_terminal();
             let (name, outcome) = crate::setup::models::download(&name, meter, &mut |_| Ok(()))?;
             match outcome {
-                crate::setup::Outcome::Present => println!("{name} is already downloaded"),
+                crate::setup::Outcome::Present => outln!("{name} is already downloaded")?,
                 crate::setup::Outcome::Downloaded | crate::setup::Outcome::Skipped => {
-                    println!("downloaded {name}");
+                    outln!("downloaded {name}")?;
                 }
             }
         }
         ModelsCommand::Remove { name } => {
             let freed = crate::setup::models::remove(&name)?;
-            println!("removed {name}, freed {}", crate::setup::size(freed));
+            outln!("removed {name}, freed {}", crate::setup::size(freed))?;
         }
     }
     Ok(())
