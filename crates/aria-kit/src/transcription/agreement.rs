@@ -588,7 +588,7 @@ impl AgreementState {
                 self.buffer.lookback = None;
                 return Vec::new();
             }
-            // Discard only the delivered part of a word spanning the cut.
+            // Split before alignment, or the lookback can discard a new suffix.
             split_extension(&mut words, &self.buffer.agreement.delivered, buffer_start);
             // The delivered words place the split when the decode says
             // them again. Otherwise only its timings are left.
@@ -1430,8 +1430,7 @@ impl Agreement {
     /// decode heard the word before them.
     fn deliver(&mut self, words: &[Word], ended_before: Option<bool>) -> Option<TranscriptSegment> {
         self.delivered_through = ends_at(words, self.delivered_through);
-        // A revision of the joined word must occupy one alignment slot.
-        // Two slots would also consume the word after it.
+        // Counting the suffix separately can make a revision swallow the next word.
         if let [first, rest @ ..] = words
             && let Some(joined) = &first.joined
         {

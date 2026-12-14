@@ -455,8 +455,7 @@ pub(super) fn split_extension(current: &mut Vec<Word>, delivered: &[Word], cut: 
     let start = through.max(cut);
     for (at, joined) in current.iter_mut().enumerate() {
         let Some(said) = &joined.span else { continue };
-        // A word brushing the boundary may be a separate utterance or
-        // just a retiming of speech that already went out.
+        // Timing drift alone can move a repeated word across the boundary.
         if said.start + Word::DRIFT >= through
             || said.end <= start + Word::DRIFT
             || !joined.text.contains('.')
@@ -485,8 +484,7 @@ fn extension<'a, 'b>(joined: &'a Word, delivered: &'b [Word]) -> Option<(&'b [Wo
     let whole = SpokenParts::of(&joined.text);
     let (tail, rest) = (1..=heard).find_map(|count| {
         let (before, tail) = delivered.split_at(delivered.len() - count);
-        // `joined` opens on an earlier word, as `E-Z-R-A` on the first of
-        // two "E"s.
+        // A repeated letter can match the wrong end of a spelled name.
         if before
             .last()
             .is_some_and(|word| word.overlaps_past_drift(joined))

@@ -16,7 +16,7 @@ pub(in crate::transcription) struct SpokenParts {
 struct Part {
     /// In lowercase.
     text: String,
-    /// Where the part ends in the written word, in bytes.
+    /// Byte offset in the original word, before lowercasing or symbol replacement.
     end: usize,
 }
 
@@ -30,8 +30,6 @@ impl Part {
         self.text.chars().eq([symbol])
     }
 
-    /// The part a run of letters or digits says: "one" → `1`, "dash" →
-    /// `-`. The run ends at byte `end` of the written word.
     fn named(run: &str, end: usize) -> Option<Self> {
         if run.is_empty() {
             return None;
@@ -49,9 +47,7 @@ impl Part {
         })
     }
 
-    /// The parts `said` is said in, where `said` opens at byte `start` of
-    /// the written word. None when it holds a character that is neither a
-    /// letter, a digit, nor a spoken symbol.
+    /// `start` counts the bytes of opening punctuation removed from the original word.
     fn split(said: &str, start: usize) -> Vec<Self> {
         let mut parts = Vec::new();
         let mut from = 0;
@@ -106,10 +102,8 @@ impl SpokenParts {
         (matched.len() == self.parts.len()).then_some(count)
     }
 
-    /// What this word writes past the parts `words` say, all of them, from
-    /// its first: `.toml` of `cargo.toml` after "cargo", `toml` after
-    /// "cargo", "dot". `None` when they don't, or say all of it, or end
-    /// inside a part.
+    /// Only complete parts can end a prefix. In `cargo.toml`, “cargo” leaves
+    /// `.toml`, while “cargo dot” leaves `toml`.
     pub(in crate::transcription) fn rest_after(&self, words: &[Self]) -> Option<&str> {
         let (count, matched) = self.match_prefix(words)?;
         if count != words.len() || matched.len() == self.parts.len() {

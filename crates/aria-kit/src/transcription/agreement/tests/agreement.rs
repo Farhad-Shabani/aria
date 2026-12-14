@@ -1212,7 +1212,6 @@ fn a_revision_of_delivered_words_adds_no_extension(
     );
 }
 
-/// "open", then `delivered` a word every 300 ms from 0.5 s.
 fn said_after_open<'a>(delivered: &[&'a str]) -> Vec<(&'a str, f32, f32)> {
     let mut said = vec![("open", 0.0, 0.4)];
     said.extend(delivered.iter().zip(0..).map(|(word, at)| {

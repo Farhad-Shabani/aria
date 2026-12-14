@@ -180,7 +180,7 @@ impl DeferredWords {
 
 fn joined(held: &str, text: &str, vocabulary: &VocabularyMatcher) -> String {
     let last_held = held.split_whitespace().next_back();
-    // The number grammar needs a separate dot to turn "two" into 2.
+    // The number grammar reads "two dot 5" as 2.5 but leaves "two .5" apart.
     if let Some(digits) = text.strip_prefix('.')
         && digits.starts_with(|c: char| c.is_ascii_digit())
         && last_held.is_some_and(|word| number_words::is_number_word(&word.to_lowercase()))
