@@ -73,7 +73,6 @@ enum FirstAudio {
     Arrived(Vec<i16>),
     Stopped,
     Missed,
-    /// The phone stopped on its own, or went away, before sending any.
     Ended,
 }
 
@@ -145,7 +144,6 @@ impl PhoneInput {
                 self.phones.missed_start(&recording);
                 return Started::Mac(stop);
             }
-            // It answered, so it isn't late.
             FirstAudio::Ended => {
                 tracing::info!(
                     "the phone ended its recording before any audio; recording on the Mac"

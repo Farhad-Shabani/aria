@@ -116,7 +116,6 @@ enum Ended {
     Left,
     /// A newer phone offered.
     Replaced,
-    /// It sent no audio after a missed start.
     Silent,
     /// It fell too far behind to take Stop.
     Behind,

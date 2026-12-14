@@ -23,8 +23,7 @@ use super::capture::FEED_CHUNKS;
 const STOP_DEADLINE: Duration = Duration::from_secs(2);
 /// Start and Stop alternate, so two would do.
 const COMMANDS: usize = 4;
-/// Starts in a row that brought no audio in time before the phone counts as
-/// silent. A phone starts its microphone cold, so one start can run late.
+// Cold microphone startup may miss the first-audio deadline.
 const MISSED_STARTS: u32 = 2;
 
 /// Whether a press would record on an attached phone under this setting.
@@ -97,7 +96,6 @@ impl Attached {
 pub(in crate::daemon) enum Detached {
     /// A newer phone offered.
     Replaced,
-    /// It missed a second start with no audio since the first.
     Silent,
     /// It fell too far behind to take Stop.
     Behind,
@@ -173,9 +171,6 @@ impl PhoneMicrophone {
         }
     }
 
-    /// The phone sent no audio in time, so the press records on the Mac. A
-    /// first miss keeps the phone and stops `recording`. A second miss with no
-    /// audio since ends its stream, and it can offer again.
     pub(super) fn missed_start(&self, recording: &PhoneRecording) {
         let mut attached = self.lock();
         let Some(phone) = generation_of(&mut attached, recording.generation) else {
@@ -240,9 +235,6 @@ impl PhoneMicrophone {
         }
     }
 
-    /// Whether the phone of `generation` has sent no audio since a missed
-    /// start. Its Stop going unconfirmed then means it isn't answering, not
-    /// that it broke the protocol.
     pub(super) fn is_silent(&self, generation: u64) -> bool {
         generation_of(&mut self.lock(), generation).is_some_and(|phone| phone.missed_starts > 0)
     }
@@ -278,12 +270,9 @@ impl PhoneMicrophone {
             ) if stopped == *id => {
                 phone.state = State::Idle;
             }
-            // Audio still in flight after Stop is dropped, but a phone that
-            // answers a missed start late is still answering.
+            // Late audio after Stop proves the phone started capturing.
             (PhoneRequest::Audio(_), State::Stopping { .. }) => phone.missed_starts = 0,
-            // A phone that stopped on its own as the daemon's Stop went out
-            // confirms twice, and the second Stopped names a finished
-            // recording.
+            // A phone may stop as Stop goes out and send a duplicate Stopped.
             (PhoneRequest::Stopped(_), _) => {}
         }
         Ok(())

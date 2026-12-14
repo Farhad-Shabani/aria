@@ -1460,26 +1460,26 @@ extension Aria_Daemon_V1_PhoneMicrophoneService {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > The phone offers its microphone for as long as this stream stays open.
-        /// > It sends an offer first, within 10 seconds. The daemon sends Start when
-        /// > a dictation records on the phone, and Stop when it ends. The phone
-        /// > sends audio only after Start, then Stopped once it stops capturing:
-        /// > after Stop, or on its own, such as when its app leaves the front. Both
-        /// > name the recording Start named. Audio between Stop and Stopped is
-        /// > dropped, and a Stopped for an earlier recording is ignored. However it
-        /// > ends, an ended stream also means stop. A phone that sends no audio
-        /// > within 600 ms of Start gets Stop the first time, and that dictation
-        /// > records on the Mac. One phone is attached at a time: a newer offer ends
-        /// > this stream without a status, as does a phone that misses 600 ms again
-        /// > with no audio since the last miss, or sends no Stopped within 2 seconds
-        /// > of that Stop. So does one too far behind to take Stop.
-        /// > Failures end the stream with a status carrying an RpcError:
-        /// >   UNSUPPORTED - a press wouldn't record on a phone, now or once that
-        /// >     changes: the Mac's microphone setting is "system_default", or names
-        /// >     a Mac device that is connected
-        /// >   INVALID_REQUEST - no offer first, a second offer, audio before Start,
-        /// >     no Stopped within 2 seconds of Stop, other than after a missed
-        /// >     600 ms as above, or an empty or odd-length chunk, or one over 64 KiB
+        /// > Offers the phone's microphone while the stream stays open. One phone
+        /// > attaches at a time. The phone must send Offer first, within 10 seconds.
+        /// > The daemon sends Start to record and Stop to end recording. The phone
+        /// > sends audio only after Start. It sends Stopped when it stops capturing,
+        /// > after Stop or on its own. The daemon drops audio between Stop and Stopped
+        /// > and ignores unmatched Stopped messages. When the stream ends, the phone
+        /// > must stop capturing.
+        /// > 
+        /// > If no audio arrives within 600 ms of Start, the daemon sends Stop and
+        /// > records on the Mac. The daemon closes the stream without an error when a
+        /// > newer offer arrives or the phone falls too far behind to take Stop. With
+        /// > no audio since a missed Start, it also closes without an error on another
+        /// > missed Start or a 2-second unconfirmed Stop.
+        /// > 
+        /// > Failures end the stream with an RpcError:
+        /// >   UNSUPPORTED - the Mac does not record on a phone (setting is
+        /// >     "system_default" or names a connected Mac device)
+        /// >   INVALID_REQUEST - no offer first, a second offer, audio outside a
+        /// >     recording, a 2-second unconfirmed Stop (except with no audio since a
+        /// >     missed Start), or an empty, odd-length, or over-64-KiB chunk
         /// >   SHUTTING_DOWN - the daemon is stopping
         ///
         /// - Parameters:
@@ -1524,26 +1524,26 @@ extension Aria_Daemon_V1_PhoneMicrophoneService {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > The phone offers its microphone for as long as this stream stays open.
-        /// > It sends an offer first, within 10 seconds. The daemon sends Start when
-        /// > a dictation records on the phone, and Stop when it ends. The phone
-        /// > sends audio only after Start, then Stopped once it stops capturing:
-        /// > after Stop, or on its own, such as when its app leaves the front. Both
-        /// > name the recording Start named. Audio between Stop and Stopped is
-        /// > dropped, and a Stopped for an earlier recording is ignored. However it
-        /// > ends, an ended stream also means stop. A phone that sends no audio
-        /// > within 600 ms of Start gets Stop the first time, and that dictation
-        /// > records on the Mac. One phone is attached at a time: a newer offer ends
-        /// > this stream without a status, as does a phone that misses 600 ms again
-        /// > with no audio since the last miss, or sends no Stopped within 2 seconds
-        /// > of that Stop. So does one too far behind to take Stop.
-        /// > Failures end the stream with a status carrying an RpcError:
-        /// >   UNSUPPORTED - a press wouldn't record on a phone, now or once that
-        /// >     changes: the Mac's microphone setting is "system_default", or names
-        /// >     a Mac device that is connected
-        /// >   INVALID_REQUEST - no offer first, a second offer, audio before Start,
-        /// >     no Stopped within 2 seconds of Stop, other than after a missed
-        /// >     600 ms as above, or an empty or odd-length chunk, or one over 64 KiB
+        /// > Offers the phone's microphone while the stream stays open. One phone
+        /// > attaches at a time. The phone must send Offer first, within 10 seconds.
+        /// > The daemon sends Start to record and Stop to end recording. The phone
+        /// > sends audio only after Start. It sends Stopped when it stops capturing,
+        /// > after Stop or on its own. The daemon drops audio between Stop and Stopped
+        /// > and ignores unmatched Stopped messages. When the stream ends, the phone
+        /// > must stop capturing.
+        /// > 
+        /// > If no audio arrives within 600 ms of Start, the daemon sends Stop and
+        /// > records on the Mac. The daemon closes the stream without an error when a
+        /// > newer offer arrives or the phone falls too far behind to take Stop. With
+        /// > no audio since a missed Start, it also closes without an error on another
+        /// > missed Start or a 2-second unconfirmed Stop.
+        /// > 
+        /// > Failures end the stream with an RpcError:
+        /// >   UNSUPPORTED - the Mac does not record on a phone (setting is
+        /// >     "system_default" or names a connected Mac device)
+        /// >   INVALID_REQUEST - no offer first, a second offer, audio outside a
+        /// >     recording, a 2-second unconfirmed Stop (except with no audio since a
+        /// >     missed Start), or an empty, odd-length, or over-64-KiB chunk
         /// >   SHUTTING_DOWN - the daemon is stopping
         ///
         /// - Parameters:
@@ -1581,26 +1581,26 @@ extension Aria_Daemon_V1_PhoneMicrophoneService.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > The phone offers its microphone for as long as this stream stays open.
-    /// > It sends an offer first, within 10 seconds. The daemon sends Start when
-    /// > a dictation records on the phone, and Stop when it ends. The phone
-    /// > sends audio only after Start, then Stopped once it stops capturing:
-    /// > after Stop, or on its own, such as when its app leaves the front. Both
-    /// > name the recording Start named. Audio between Stop and Stopped is
-    /// > dropped, and a Stopped for an earlier recording is ignored. However it
-    /// > ends, an ended stream also means stop. A phone that sends no audio
-    /// > within 600 ms of Start gets Stop the first time, and that dictation
-    /// > records on the Mac. One phone is attached at a time: a newer offer ends
-    /// > this stream without a status, as does a phone that misses 600 ms again
-    /// > with no audio since the last miss, or sends no Stopped within 2 seconds
-    /// > of that Stop. So does one too far behind to take Stop.
-    /// > Failures end the stream with a status carrying an RpcError:
-    /// >   UNSUPPORTED - a press wouldn't record on a phone, now or once that
-    /// >     changes: the Mac's microphone setting is "system_default", or names
-    /// >     a Mac device that is connected
-    /// >   INVALID_REQUEST - no offer first, a second offer, audio before Start,
-    /// >     no Stopped within 2 seconds of Stop, other than after a missed
-    /// >     600 ms as above, or an empty or odd-length chunk, or one over 64 KiB
+    /// > Offers the phone's microphone while the stream stays open. One phone
+    /// > attaches at a time. The phone must send Offer first, within 10 seconds.
+    /// > The daemon sends Start to record and Stop to end recording. The phone
+    /// > sends audio only after Start. It sends Stopped when it stops capturing,
+    /// > after Stop or on its own. The daemon drops audio between Stop and Stopped
+    /// > and ignores unmatched Stopped messages. When the stream ends, the phone
+    /// > must stop capturing.
+    /// > 
+    /// > If no audio arrives within 600 ms of Start, the daemon sends Stop and
+    /// > records on the Mac. The daemon closes the stream without an error when a
+    /// > newer offer arrives or the phone falls too far behind to take Stop. With
+    /// > no audio since a missed Start, it also closes without an error on another
+    /// > missed Start or a 2-second unconfirmed Stop.
+    /// > 
+    /// > Failures end the stream with an RpcError:
+    /// >   UNSUPPORTED - the Mac does not record on a phone (setting is
+    /// >     "system_default" or names a connected Mac device)
+    /// >   INVALID_REQUEST - no offer first, a second offer, audio outside a
+    /// >     recording, a 2-second unconfirmed Stop (except with no audio since a
+    /// >     missed Start), or an empty, odd-length, or over-64-KiB chunk
     /// >   SHUTTING_DOWN - the daemon is stopping
     ///
     /// - Parameters:
@@ -1632,26 +1632,26 @@ extension Aria_Daemon_V1_PhoneMicrophoneService.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > The phone offers its microphone for as long as this stream stays open.
-    /// > It sends an offer first, within 10 seconds. The daemon sends Start when
-    /// > a dictation records on the phone, and Stop when it ends. The phone
-    /// > sends audio only after Start, then Stopped once it stops capturing:
-    /// > after Stop, or on its own, such as when its app leaves the front. Both
-    /// > name the recording Start named. Audio between Stop and Stopped is
-    /// > dropped, and a Stopped for an earlier recording is ignored. However it
-    /// > ends, an ended stream also means stop. A phone that sends no audio
-    /// > within 600 ms of Start gets Stop the first time, and that dictation
-    /// > records on the Mac. One phone is attached at a time: a newer offer ends
-    /// > this stream without a status, as does a phone that misses 600 ms again
-    /// > with no audio since the last miss, or sends no Stopped within 2 seconds
-    /// > of that Stop. So does one too far behind to take Stop.
-    /// > Failures end the stream with a status carrying an RpcError:
-    /// >   UNSUPPORTED - a press wouldn't record on a phone, now or once that
-    /// >     changes: the Mac's microphone setting is "system_default", or names
-    /// >     a Mac device that is connected
-    /// >   INVALID_REQUEST - no offer first, a second offer, audio before Start,
-    /// >     no Stopped within 2 seconds of Stop, other than after a missed
-    /// >     600 ms as above, or an empty or odd-length chunk, or one over 64 KiB
+    /// > Offers the phone's microphone while the stream stays open. One phone
+    /// > attaches at a time. The phone must send Offer first, within 10 seconds.
+    /// > The daemon sends Start to record and Stop to end recording. The phone
+    /// > sends audio only after Start. It sends Stopped when it stops capturing,
+    /// > after Stop or on its own. The daemon drops audio between Stop and Stopped
+    /// > and ignores unmatched Stopped messages. When the stream ends, the phone
+    /// > must stop capturing.
+    /// > 
+    /// > If no audio arrives within 600 ms of Start, the daemon sends Stop and
+    /// > records on the Mac. The daemon closes the stream without an error when a
+    /// > newer offer arrives or the phone falls too far behind to take Stop. With
+    /// > no audio since a missed Start, it also closes without an error on another
+    /// > missed Start or a 2-second unconfirmed Stop.
+    /// > 
+    /// > Failures end the stream with an RpcError:
+    /// >   UNSUPPORTED - the Mac does not record on a phone (setting is
+    /// >     "system_default" or names a connected Mac device)
+    /// >   INVALID_REQUEST - no offer first, a second offer, audio outside a
+    /// >     recording, a 2-second unconfirmed Stop (except with no audio since a
+    /// >     missed Start), or an empty, odd-length, or over-64-KiB chunk
     /// >   SHUTTING_DOWN - the daemon is stopping
     ///
     /// - Parameters:
