@@ -108,12 +108,11 @@ impl<'a> SegmentCorrector<'a> {
         }
     }
 
-    /// The held words to type after a pause, unless they end on a named
-    /// slash or backslash, or on letters the next words may go on from.
-    /// Those wait for the next word.
+    /// A pause releases held words except a named slash or backslash,
+    /// letters, or a filename whose case the next word may still change.
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused(&mut self) -> Option<Punctuated> {
-        let held = self.words.release_paused(&self.vocabulary)?;
+        let held = self.words.release_paused(&self.vocabulary, &self.text)?;
         self.correct(held)
     }
 
@@ -639,6 +638,10 @@ pub(super) mod tests {
     }
 
     #[rstest]
+    #[case::already_joined("open cargo.toml now", "open Cargo.toml now")]
+    #[case::mixed_case("open (Cargo.Toml).", "open (Cargo.toml).")]
+    #[case::lowercase_name("open \"Press.RS\" now", "open \"press.rs\" now")]
+    #[case::multiple_dots("use app.CONFIG.ts", "use App.Config.ts")]
     #[case::suffix_spelled("open cargo dot t o m l now", "open Cargo.toml now")]
     #[case::in_brackets("open (cargo dot toml) now", "open (Cargo.toml) now")]
     #[case::in_quotes("open \"cargo dot toml\" now", "open \"Cargo.toml\" now")]
@@ -894,6 +897,93 @@ pub(super) mod tests {
             streamed(&pieces, &VocabularyMatcher::default(), Writing::Commands),
             typed
         );
+    }
+
+    #[rstest]
+    #[case::path("src/", "src/cargo.toml")]
+    #[case::flag("--", "--cargo.toml")]
+    #[case::handle("@", "@cargo.toml")]
+    #[case::call("src/cache(", "src/cache(cargo.toml")]
+    fn a_segment_break_does_not_start_a_filename(#[case] first: &str, #[case] expected: &str) {
+        let vocabulary = listing(&["Cargo.toml"]);
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        let _ = corrector.push(first, None);
+        let _ = corrector.push("cargo.toml", Some(false));
+        assert_eq!(corrector.text(), expected);
+        assert_eq!(corrector.finish().text, expected);
+    }
+
+    #[test]
+    fn a_split_opening_bracket_still_allows_a_filename() {
+        let vocabulary = listing(&["Cargo.toml"]);
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        let _ = corrector.push("open (", None);
+        let _ = corrector.push("cargo.toml", Some(false));
+        assert!(corrector.release_paused().is_none());
+        assert_eq!(corrector.finish().text, "open (Cargo.toml");
+    }
+
+    #[test]
+    fn a_pause_respects_a_project_claim_added_while_holding_a_filename() {
+        let vocabulary = listing(&["Cargo.toml"]);
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        assert_eq!(typed(&mut corrector, "open cargo.toml", None), "open");
+        let project = [Term {
+            canonical: "cargo.toml".into(),
+            priority: 1,
+        }];
+        let personal = PersonalRules::new(vec!["Cargo.toml".into()], vec![]);
+        let refreshed = VocabularyMatcher::compile(&project, personal).unwrap();
+        corrector.set_vocabulary(Arc::new(refreshed));
+
+        assert_eq!(corrector.release_paused().unwrap().text, "cargo.toml");
+        assert_eq!(corrector.finish().text, "open cargo.toml");
+    }
+
+    #[rstest]
+    #[case::suffix("open cargo.toml", "dot bak", "open cargo.toml.bak")]
+    #[case::path("open cargo.toml", "forward slash test", "open cargo.toml/test")]
+    #[case::hyphen("open cargo.toml", "hyphen old", "open cargo.toml-old")]
+    #[case::provisional_mark("open cargo.toml?", "dot bak", "open cargo.toml.bak")]
+    #[case::literal_period("open cargo.toml.", "hyphen old", "open Cargo.toml. hyphen old")]
+    #[case::literal("use readme.md", ".bak", "use readme.md.bak")]
+    #[case::word("use readme.md", "now", "use README.md now")]
+    fn a_pause_does_not_settle_filename_case(
+        #[case] first: &str,
+        #[case] next: &str,
+        #[case] expected: &str,
+    ) {
+        let vocabulary = listing(&["Cargo.toml", "README.md"]);
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        let _ = corrector.push(first, None);
+        let _ = corrector.release_paused();
+        let _ = corrector.push(next, Some(false));
+        assert_eq!(corrector.finish().text, expected);
+    }
+
+    #[test]
+    fn finishing_after_a_pause_restores_the_listed_filename() {
+        let vocabulary = listing(&["My_App.py"]);
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        let _ = corrector.push("run my_app.PY", None);
+        assert!(corrector.release_paused().is_none());
+        assert_eq!(corrector.text(), "run");
+        assert_eq!(corrector.finish().text, "run My_App.py");
+    }
+
+    #[rstest]
+    #[case::dotfile(".ENV", &[".env", ".env.local"])]
+    #[case::dotted_stem(".ENV.local", &[".env.local", ".env.local.bak"])]
+    #[case::accented_stem("café.TXT", &["Café.txt", "Café.txt.bak"])]
+    fn a_pause_releases_a_name_that_cannot_change_case(
+        #[case] heard: &str,
+        #[case] names: &[&str],
+    ) {
+        let vocabulary = listing(names);
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        assert!(corrector.push(heard, None).is_none());
+        assert_eq!(corrector.release_paused().unwrap().text, heard);
+        assert_eq!(corrector.finish().text, heard);
     }
 
     #[rstest]

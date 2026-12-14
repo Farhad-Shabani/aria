@@ -206,7 +206,9 @@ impl VocabularyMatcher {
         if self.term_count == 0 {
             check(text.len())?;
             if QuotedValues::opener(text).is_none() {
-                let (corrected, _) = self.personal().apply_checked(text, check)?;
+                let (corrected, _) =
+                    self.personal()
+                        .apply_checked(text, 0..text.len(), 0, check)?;
                 return Ok((corrected != text).then_some(corrected));
             }
         }
@@ -223,7 +225,7 @@ impl VocabularyMatcher {
         check: &impl Fn(usize) -> Result<(), E>,
     ) -> Result<Option<String>, E> {
         let claimed = self.claimed(text, claim, check)?;
-        self.typed(text, claimed.words(), check)
+        self.typed(text, claimed.words(), 0, check)
     }
 
     pub(super) fn claimed<'a, E>(
@@ -247,7 +249,7 @@ impl VocabularyMatcher {
         claim: impl FnOnce(&mut Claimed<'a>),
     ) -> Option<String> {
         let claimed = self.claimed_spoken(text, typed_len, claim);
-        self.typed(text, claimed.words(), &no_check)
+        self.typed(text, claimed.words(), typed_len, &no_check)
             .unwrap_or_else(|never| match never {})
     }
 
@@ -349,6 +351,31 @@ impl VocabularyMatcher {
         self.personal().listed_spelling(letters)
     }
 
+    pub(super) fn ends_on_filename_case_change(&self, text: &str, typed: &str) -> bool {
+        let text = text.trim_end();
+        let Some(word) = text
+            .split_whitespace()
+            .next_back()
+            .filter(|w| w.contains('.'))
+        else {
+            return false;
+        };
+        let start = text.len() - word.len();
+        if self.term_count > 0 {
+            let words = self
+                .words(text, &no_check)
+                .unwrap_or_else(|never| match never {});
+            if words
+                .iter()
+                .any(|w| w.claim.is_some() && w.span.end > start)
+            {
+                return false;
+            }
+        }
+        let before = if start == 0 { typed } else { "" };
+        self.personal().changes_filename_case(word, before)
+    }
+
     /// Whether the dictionary lists `words` as written, in any case, as
     /// "T L D R" or "t l d r".
     pub(super) fn lists_as_written(&self, words: &str) -> bool {
@@ -400,6 +427,7 @@ impl VocabularyMatcher {
         &self,
         text: &str,
         words: &[Word<'_>],
+        typed_len: usize,
         check: &impl Fn(usize) -> Result<(), E>,
     ) -> Result<Option<String>, E> {
         let mut output = String::with_capacity(text.len());
@@ -408,21 +436,22 @@ impl VocabularyMatcher {
             let Some(typed) = &word.claim else {
                 continue;
             };
-            let (personal, _) = self
-                .personal()
-                .apply_checked(&text[unclaimed..word.span.start], &|bytes| {
-                    check(output.len().saturating_add(bytes))
-                })?;
+            let (personal, _) = self.personal().apply_checked(
+                text,
+                unclaimed..word.span.start,
+                typed_len,
+                &|bytes| check(output.len().saturating_add(bytes)),
+            )?;
             output.push_str(&personal);
             check(output.len().saturating_add(typed.len()))?;
             output.push_str(typed);
             unclaimed = word.span.end;
         }
-        let (personal, _) = self
-            .personal()
-            .apply_checked(&text[unclaimed..], &|bytes| {
-                check(output.len().saturating_add(bytes))
-            })?;
+        let (personal, _) =
+            self.personal()
+                .apply_checked(text, unclaimed..text.len(), typed_len, &|bytes| {
+                    check(output.len().saturating_add(bytes))
+                })?;
         output.push_str(&personal);
         Ok((output != text).then_some(output))
     }
@@ -1017,6 +1046,21 @@ mod tests {
             })
             .collect();
         VocabularyMatcher::compile(&terms, personal).expect("valid vocabulary")
+    }
+
+    #[test]
+    fn project_matches_do_not_create_filename_boundaries() {
+        let matcher = compile(
+            &["cache"],
+            PersonalRules::new(vec!["Cargo.toml".into()], vec![]),
+        );
+        for text in ["cache(cargo.toml)", "(cargo.toml)cache"] {
+            assert_eq!(matcher.correct(text), None, "{text}");
+        }
+        assert_eq!(
+            matcher.correct("cache (cargo.toml)").as_deref(),
+            Some("cache (Cargo.toml)")
+        );
     }
 
     #[test]

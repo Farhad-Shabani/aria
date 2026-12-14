@@ -150,7 +150,7 @@ impl Caret {
         " ".to_owned()
     }
 
-    fn needs_leading_space(&self, text: &str, attachment: Attachment) -> bool {
+    pub(super) fn needs_leading_space(&self, text: &str, attachment: Attachment) -> bool {
         if attachment == Attachment::Joined {
             return false;
         }

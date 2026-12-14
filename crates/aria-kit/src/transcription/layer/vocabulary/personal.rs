@@ -11,7 +11,7 @@ use super::super::known_names::opens_a_known_name;
 use super::super::number_words::is_number_word;
 use super::super::symbol_words::leading_name;
 use super::built_in;
-use super::fuzzy::{AfterCut, apply_fuzzy, capitals, listed_spelling, waiting_from};
+use super::fuzzy::{AfterCut, WordEdges, apply_fuzzy, capitals, listed_spelling, waiting_from};
 use super::variants::variant_pairs;
 use super::{MatchError, is_word};
 
@@ -263,16 +263,22 @@ impl PersonalRules {
 
     #[cfg(test)]
     fn apply(&self, text: &str) -> (String, Vec<(String, String)>) {
-        self.apply_checked(text, &|_| Ok::<_, std::convert::Infallible>(()))
-            .unwrap_or_else(|never| match never {})
+        self.apply_checked(text, 0..text.len(), 0, &|_| {
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap_or_else(|never| match never {})
     }
 
     pub(super) fn apply_checked<E>(
         &self,
         text: &str,
+        span: Range<usize>,
+        typed_len: usize,
         check: &impl Fn(usize) -> Result<(), E>,
     ) -> Result<(String, Vec<(String, String)>), E> {
         check(0)?;
+        let edges = WordEdges::of(text, span.clone(), typed_len);
+        let text = &text[span];
         let chars: Vec<char> = text.chars().collect();
         let mut output = String::with_capacity(text.len());
         let mut substitutions = Vec::new();
@@ -291,7 +297,8 @@ impl PersonalRules {
         let rest: String = chars[position..].iter().collect();
         check(output.len().saturating_add(rest.len()))?;
         output.push_str(&rest);
-        let (output, fuzzy) = apply_fuzzy(&output, &self.rules.terms, &self.rules.known, check)?;
+        let (output, fuzzy) =
+            apply_fuzzy(&output, edges, &self.rules.terms, &self.rules.known, check)?;
         substitutions.extend(fuzzy);
         Ok((output, substitutions))
     }
@@ -382,6 +389,10 @@ impl PersonalRules {
 
     pub(super) fn listed_spelling(&self, letters: &str) -> Option<&str> {
         listed_spelling(letters, &self.rules.terms, &self.rules.known)
+    }
+
+    pub(super) fn changes_filename_case(&self, word: &str, typed: &str) -> bool {
+        super::fuzzy::changes_filename_case(word, typed, &self.rules.terms, &self.rules.known)
     }
 
     /// The char after `written`, in small letters, in each longer listed
@@ -500,7 +511,7 @@ impl PersonalRules {
         typed_len: usize,
         claimed: &mut Claimed<'_>,
     ) {
-        self.defer_a_last_word(text, claimed);
+        self.defer_a_last_word(text, typed_len, claimed);
         self.defer_an_unfinished_phrase(text, claimed);
         if self.rules.forms.is_empty() {
             return;
@@ -534,7 +545,7 @@ impl PersonalRules {
         }
     }
 
-    fn defer_a_last_word(&self, text: &str, claimed: &mut Claimed<'_>) {
+    fn defer_a_last_word(&self, text: &str, typed_len: usize, claimed: &mut Claimed<'_>) {
         if self.rules.terms.is_empty() {
             return;
         }
@@ -548,7 +559,10 @@ impl PersonalRules {
         } else {
             AfterCut::DeferredWords
         };
-        if let Some(start) = waiting_from(before, after, &self.rules.terms, &self.rules.known) {
+        let edges = WordEdges::of(text, gap.start..gap.start + before.len(), typed_len);
+        if let Some(start) =
+            waiting_from(before, edges, after, &self.rules.terms, &self.rules.known)
+        {
             // Keep any opening punctuation with its word across delivery.
             let start = text[..gap.start + start]
                 .trim_end_matches(|c: char| !c.is_whitespace())
@@ -1493,6 +1507,36 @@ mod tests {
             assert_eq!(rules.apply(heard).0, heard);
         }
         assert_eq!(rules.apply("I like aria.").0, "I like Aria.");
+    }
+
+    #[test]
+    fn only_a_whole_unambiguous_filename_takes_its_listed_case() {
+        let rules = PersonalRules::new(strings(&["Cargo.toml", "TOML", "My_App.py"]), vec![]);
+        assert_eq!(
+            rules.apply("check cargo.toml, then my_app.PY.").0,
+            "check Cargo.toml, then My_App.py."
+        );
+        for heard in [
+            "ship the cargo",
+            "cargo the TOML",
+            "open Cargo.lock",
+            "open cargoo.toml",
+            "open Opencargo.toml",
+            "open cargo.toml.bak",
+            "open cargo.toml-old",
+            "open src/cargo.toml",
+            "open cargo.toml/src",
+            "open src/cache(cargo.toml)",
+            "open src/cache[cargo.toml]",
+            "visit https://example.org/cache(cargo.toml)",
+            "call load(cargo.toml)",
+            "set file=cargo.toml",
+            "open --cargo.toml",
+        ] {
+            assert_eq!(rules.apply(heard).0, heard);
+        }
+        let ambiguous = PersonalRules::new(strings(&["Cargo.toml", "cargo.toml"]), vec![]);
+        assert_eq!(ambiguous.apply("open CARGO.Toml").0, "open CARGO.Toml");
     }
 
     #[test]
