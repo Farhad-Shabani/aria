@@ -433,7 +433,7 @@ impl DaemonClient {
         Ok(response.try_into()?)
     }
 
-    /// Checks one assistant, as `ListAssistants` would. Starts no sign-in.
+    /// Starts no sign-in.
     pub(crate) fn check_assistant(
         &self,
         assistant_id: AssistantId,
@@ -470,9 +470,6 @@ impl DaemonClient {
         Ok(response.try_into()?)
     }
 
-    /// Runs one sign-in to its end and returns the assistant as the daemon
-    /// checked it after. `progress` gets the validated link or code at most
-    /// once, and never from an app that opens its own browser.
     pub(crate) fn sign_in(
         &self,
         assistant_id: AssistantId,
@@ -945,11 +942,6 @@ fn outcome_from(
     ))
 }
 
-/// The rules one sign-in's stream follows: at most one link or code, of the
-/// kind asked for, then the asked-for assistant, last. An offer passes the
-/// checks the daemon made before it is handed over. An event this build
-/// can't read is skipped. An error after the assistant wins, since only a
-/// stream that ends cleanly stands by its result.
 fn signed_in_from(
     messages: impl IntoIterator<Item = Result<wire::SignInAssistantResponse, ClientError>>,
     assistant_id: AssistantId,
@@ -1001,7 +993,6 @@ fn signed_in_from(
     checked.ok_or_else(|| malformed("no result"))
 }
 
-/// A server stream's messages, each awaited under the stream's one deadline.
 struct DeadlineStream<'a, T> {
     stream: tonic::Streaming<T>,
     deadline: tokio::time::Instant,
@@ -1243,7 +1234,6 @@ mod tests {
             codex,
             SignInMethod::DeviceCode,
         );
-        // Claude Code opens its own browser, so a link from it is dropped.
         let (claude, nothing) = read(
             vec![
                 link("https://claude.ai/oauth/authorize?code=true"),

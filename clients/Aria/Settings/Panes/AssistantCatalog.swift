@@ -25,8 +25,6 @@ final class AssistantCatalog: ObservableObject {
     @Published private(set) var attempt: SignInAttempt?
     @Published private(set) var notice: Notice?
     @Published private var busyChecks: [Aria_Daemon_V1_AssistantId: String] = [:]
-    /// True only after a browser sign-in ended and a fresh check still found
-    /// the assistant signed out.
     @Published private(set) var offersDeviceCode = false
     @Published private var daemonLacksSignIn = false
     @Published private var unsupportedSignIn: Set<Aria_Daemon_V1_AssistantId> = []
@@ -35,8 +33,6 @@ final class AssistantCatalog: ObservableObject {
         daemonLacksSignIn || unsupportedSignIn.contains(id)
     }
 
-    /// The assistant to offer when none is chosen or the chosen one isn't
-    /// installed: a ready one first, then one that only needs sign-in.
     func suggestion(selected: Aria_Daemon_V1_AssistantId?) -> Assistant? {
         let chosen = choices.first { $0.id == selected }
         guard chosen == nil || chosen?.status == .notInstalled else { return nil }
@@ -209,7 +205,6 @@ final class AssistantCatalog: ObservableObject {
         }
     }
 
-    /// Never retried: each attempt is one click.
     func signIn(selected: Aria_Daemon_V1_AssistantId, method: SignInMethod) async {
         guard attempt == nil, choices.contains(where: { $0.id == selected }) else { return }
         let attemptID = UUID()
@@ -252,8 +247,6 @@ final class AssistantCatalog: ObservableObject {
         }
     }
 
-    /// Opens or shows only what passes validation. Any invalid progress ends
-    /// the attempt, which hangs up on the daemon.
     private func show(_ progress: SignInProgress, for attemptID: UUID) throws {
         guard self.attemptID == attemptID, let attempt else { return }
         switch (progress, attempt.stage) {
@@ -303,8 +296,7 @@ final class AssistantCatalog: ObservableObject {
             notice = Notice(assistantID: selected, text: "Signing in to \(name) took too long. Try again.")
         case .refused(.cancelled), .cancelled:
             notice = Notice(assistantID: selected, text: "Signing in to \(name) stopped. Try again.")
-        // An assistant refuses device code sign-in as unsupported when the account or workspace turned it off.
-        // It fails for other causes too, so the fix is offered only for that one.
+        // Device code sign-in fails for other causes too, so frame the permission fix conditionally.
         case .refused(.assistantFailed) where method == .deviceCode, .refused(.unsupported):
             var text = "Aria couldn’t sign in to \(name) with a code. Try again."
             if let permission = assistant?.commandLineApp?.permission {
@@ -323,8 +315,6 @@ final class AssistantCatalog: ObservableObject {
         await finish(attemptID, selected, method)
     }
 
-    /// Ends the attempt: its link or code goes at once, and a fresh check
-    /// decides what the row shows next.
     private func finish(
         _ attemptID: UUID, _ selected: Aria_Daemon_V1_AssistantId, _ method: SignInMethod,
         reason: CheckReason = .signInEnded
@@ -344,7 +334,6 @@ final class AssistantCatalog: ObservableObject {
         attempt = nil
     }
 
-    // The check uses another connection and may reach the daemon before the hang-up.
     func stopSignIn() async {
         guard let attempt, attempt.stage != .finishing else { return }
         let stream = signInTask
@@ -353,12 +342,11 @@ final class AssistantCatalog: ObservableObject {
         let finishID = UUID()
         attemptID = finishID
         self.attempt?.stage = .finishing
+        // The check uses another connection and may reach the daemon before the hang-up.
         await stream?.value
         await finish(finishID, attempt.assistantID, attempt.method, reason: .signInStopped)
     }
 
-    /// Abandons the attempt without checking again, for an assistant no
-    /// longer on screen. It gets checked when it is next shown.
     func cancelSignIn() {
         if let attempt { interrupted.insert(attempt.assistantID) }
         signInTask?.cancel()

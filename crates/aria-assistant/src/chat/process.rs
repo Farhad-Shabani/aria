@@ -11,9 +11,7 @@ use super::AssistantError;
 /// Caps retained stdout; exceeding it requests termination of the child.
 const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
-/// The status is the assistant's. Whether the output counts as a reply is
-/// for its parser to say. Stderr is drained and discarded: a failure reaches
-/// chat events and logs, and stderr can carry anything back.
+/// Stderr is discarded so arbitrary CLI output never leaks into chat events or logs.
 #[derive(Debug)]
 pub(crate) struct Output {
     pub(crate) status: ExitStatus,
@@ -21,8 +19,6 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    /// A run that died before writing its reply is known by its exit. One
-    /// that wrote it is explained by what it wrote.
     pub(crate) fn reply<T>(&self, parsed: Result<T, AssistantError>) -> Result<T, AssistantError> {
         match parsed {
             Err(AssistantError::Malformed(_)) if !self.status.success() => Err(self.failure()),

@@ -92,8 +92,8 @@ separate chats in one folder, add `--chat NAME`. See the
 
 On a Mac, open **Settings → General → Assistant** to choose an **Assistant** and
 a **Model**. Claude Code is the default. A change applies to the next chat or
-prompt. If yours is marked **Not Installed**, click **Open Install Page**, or
-switch to an installed one with its **Use** button.
+prompt. If yours isn't installed, click **Open Install Page**, or switch to an
+installed one offered below it.
 
 **Default** lets the assistant choose a model, and **Other…** takes a model ID.
 [Local Provider](#use-a-local-model) has no default, so it needs a model.
@@ -115,22 +115,17 @@ models` lists the model IDs your assistant offers. For one request only, add
 Your assistant's command-line app signs in with its provider and keeps its own
 credentials. Aria never asks for your password or API key.
 
-**Starting a Codex sign-in can cancel another one.** Finish any other Codex
-sign-in first.
-
 On a Mac:
 
 1. Open **Settings → General → Assistant**.
 2. If your assistant isn't signed in, click **Sign In**.
 3. Finish signing in with your browser.
 
-You should see the **Model** choices once your assistant is signed in.
+Once signed in, your assistant's models appear under **Model**.
 
-If Codex can't finish in your browser, click **Cancel**. If Aria says it's
-still stopping the last sign-in, click **Try Again**. Then click **Use Device
-Code**. Enter the code on the OpenAI page only if you started sign-in on this
-Mac. You or your workspace administrator must turn on device code sign-in in
-your ChatGPT security settings.
+If Codex can't finish in your browser, click **Cancel**, then **Use Device
+Code** and **Open Device Page**. Your ChatGPT account or workspace must allow
+device code sign-in.
 
 To sign in from a terminal, such as on Linux:
 
@@ -139,10 +134,9 @@ aria assistant status
 aria assistant sign-in
 ```
 
-`aria assistant sign-in` prints the Codex sign-in page, and on a Mac it opens
-it. That page works only in a browser on the computer running Aria. From
-another computer, such as over SSH, add `--device-code` for Codex. You should
-see `Codex is signed in`, with your assistant's name in place of Codex.
+For Claude Code, `claude` opens your browser. For Codex, Aria prints the sign-in
+page and opens it on your Mac. Over SSH, add `--device-code` for Codex. You
+should see that your assistant is signed in.
 
 **`codex login` signs out the Codex account you use now before it signs in.**
 If Aria can't sign your assistant in, run `claude auth login` or `codex login`.

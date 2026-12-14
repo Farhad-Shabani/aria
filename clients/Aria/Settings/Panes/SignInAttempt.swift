@@ -1,16 +1,10 @@
 import Foundation
 
-/// One sign-in Settings runs for an assistant, from its **Sign In** or
-/// **Use Device Code** click until it ends. Links and codes live only here.
+/// Links and codes live only here so they disappear when the attempt ends.
 struct SignInAttempt: Equatable {
     enum Stage: Equatable {
-        /// Waiting for the user to finish in the browser. An assistant that
-        /// doesn't open its own browser gets its page once the daemon sends
-        /// a valid one.
         case browser(page: URL?)
-        /// Waiting for the code, then for the user to enter it.
         case deviceCode(DeviceCode?)
-        /// Ended, with Aria checking the assistant again.
         case finishing
     }
 
@@ -19,7 +13,6 @@ struct SignInAttempt: Equatable {
     var stage: Stage
 }
 
-/// A one-time code and the only page it may be entered on.
 struct DeviceCode: Equatable {
     let page: URL
     let userCode: String

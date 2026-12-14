@@ -18,7 +18,6 @@ final class AssistantSignInTests: XCTestCase {
         var checkFailure: DaemonFailure?
         var progress: SignInProgress?
         var outcome: Result<Assistant.Status, DaemonFailure> = .success(.ready)
-        /// Holds the sign-in open for 30 seconds or until it is cancelled.
         var holds = false
         var wasCancelled = false
         var progressSent: XCTestExpectation?
@@ -68,7 +67,6 @@ final class AssistantSignInTests: XCTestCase {
         return catalog
     }
 
-    /// Starts a held sign-in and returns once any scripted progress reached the catalog.
     private func startHeld(
         _ catalog: AssistantCatalog, _ daemon: ScriptedDaemon, _ id: Aria_Daemon_V1_AssistantId,
         method: SignInMethod

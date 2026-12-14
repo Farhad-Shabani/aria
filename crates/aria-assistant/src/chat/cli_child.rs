@@ -4,9 +4,9 @@
 //! The generic process runner joins a blocking reader per pipe, so a
 //! descendant that left the process group and still holds a pipe delays the
 //! end until it exits. Here one thread polls nonblocking pipes, so a cancel
-//! or deadline waits at most one [`POLL_SLICE`] and one bounded read. Once
-//! the leader exits, the pipes are drained without waiting for their other
-//! writers.
+//! or deadline waits at most one [`POLL_SLICE`] plus bounded stdout/stderr
+//! reads. Once the leader exits, the pipes are drained without waiting for
+//! their other writers.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -19,11 +19,9 @@ use aria_kit::primitives::process::{ChildProcess, ChildProcessError};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
-/// The longest a wait goes without looking at the cancel and the deadline.
 const POLL_SLICE: Duration = Duration::from_millis(100);
 
-/// Past either limit the run fails: a status or a protocol message this
-/// large is not one Aria understands.
+// Exceeding either limit fails the run.
 const PIPE_LIMIT: usize = 64 * 1024;
 const LINE_LIMIT: usize = 8 * 1024;
 
@@ -55,8 +53,6 @@ pub(crate) enum CliError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Input {
     Null,
-    /// A pipe Aria holds open until the run ends and writes to only through
-    /// [`CliChild::send`].
     Pipe,
 }
 
@@ -77,9 +73,7 @@ pub(crate) struct Exited {
 
 #[derive(Debug)]
 pub(crate) enum Next {
-    /// A complete stdout line, without its line ending.
     Line(Vec<u8>),
-    /// Stdout closed or the leader exited, with no complete lines left.
     End,
 }
 
@@ -111,7 +105,6 @@ pub(crate) fn run(
 pub(crate) struct CliChild {
     process: ChildProcess,
     stdin: Option<File>,
-    /// Written to stdin as the pipe takes it.
     outbox: Vec<u8>,
     stdout: Reader,
     stderr: Reader,
@@ -165,8 +158,7 @@ impl CliChild {
         }
     }
 
-    /// Queues `line` and a newline for stdin. If the child closed its stdin,
-    /// the line is dropped.
+    /// Drops `line` silently if the child already closed stdin.
     pub(crate) fn send(&mut self, line: &[u8]) -> Result<(), CliError> {
         self.outbox.extend_from_slice(line);
         self.outbox.push(b'\n');
@@ -205,10 +197,6 @@ impl CliChild {
         }
     }
 
-    /// Stops the process group, reaps the leader, then lets go of stdin and
-    /// the output pipes without waiting for anyone else holding them.
-    /// Returns what the kept pipes held.
-    ///
     /// Stdin closes only after the group is stopped: closed first, it could
     /// set the child exiting while the group is being stopped, which macOS can
     /// report as a failed stop.
@@ -316,7 +304,6 @@ struct Reader {
     capture: Capture,
     kept: Vec<u8>,
     total: usize,
-    /// Bytes since the last newline.
     line: usize,
 }
 
@@ -331,8 +318,6 @@ impl Reader {
         }
     }
 
-    /// Reads what the pipe holds now. The limits bound how long that takes,
-    /// however fast the other end writes.
     fn read_available(&mut self) -> Result<(), CliError> {
         let mut chunk = [0; 8 * 1024];
         while let Some(file) = &mut self.file {
@@ -364,8 +349,7 @@ impl Reader {
         Ok(())
     }
 
-    /// The first complete line kept, without its `\n` or `\r\n`. A last line
-    /// with no newline is never complete: the writer may have been cut off.
+    // Never returns a trailing fragment without a newline: the writer may have been cut off.
     fn take_line(&mut self) -> Option<Vec<u8>> {
         let end = self.kept.iter().position(|&byte| byte == b'\n')?;
         let rest = self.kept.split_off(end + 1);
@@ -391,7 +375,6 @@ pub(crate) mod testing {
 
     pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 
-    /// Writes `body` as an executable `#!/bin/sh` script.
     pub(crate) fn fake_executable(directory: &Path, name: &str, body: &str) -> PathBuf {
         // On Linux, running a file fails with "Text file busy" while any
         // process holds it open for writing. A child another test forks
@@ -415,10 +398,6 @@ pub(crate) mod testing {
         path
     }
 
-    /// Shell lines that start a process in a session of its own, outside
-    /// the script's process group, holding stdout and stderr for 30 s.
-    /// The script goes on once the process has left the group, and its pid
-    /// is in `directory/detached`.
     pub(crate) fn detach_a_pipe_holder(directory: &Path) -> String {
         let ready = directory.join("detached.ready");
         let pid = directory.join("detached");
@@ -500,8 +479,6 @@ mod tests {
 
     #[test]
     fn output_past_a_limit_fails() {
-        // `yes` writes short lines. A single unbroken line is the other way
-        // past a limit.
         for script in [
             "yes | head -c 70000",
             "yes >&2",
@@ -529,8 +506,6 @@ mod tests {
     #[test]
     fn a_child_that_never_reads_its_input_still_stops_promptly() {
         let input = vec![b'x'; 256 * 1024];
-        // Stops a child that never reads, with more queued for it than a
-        // pipe holds, and says how, once 200 ms have passed.
         let stop = |deadline: Instant, cancel: &CancelToken| {
             let mut command = sh("exec sleep 30");
             let mut child =

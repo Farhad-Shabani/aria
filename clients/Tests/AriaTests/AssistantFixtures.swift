@@ -2,7 +2,6 @@ import Foundation
 
 @testable import Aria
 
-/// The facts the daemon sends for each command-line app.
 extension Assistant.CommandLineApp {
     static let claudeCode = Assistant.CommandLineApp(
         installURL: URL(string: "https://code.claude.com/docs/en/setup"),

@@ -1,19 +1,20 @@
-{{#title Add a coding assistant to the Aria app - Using Aria Libraries}}
+{{#title Add an assistant to the Aria app - Using Aria Libraries}}
 
 # Add an assistant
 
-Add a coding assistant to the Aria app by implementing one trait and
-registering one ID. Settings and `aria assistant` then show it, check it, and
-sign it in from what the trait says.
+Add an assistant to the Aria app by implementing one trait and registering one
+ID. Settings and `aria assistant` then show it, check it, and sign it in from
+what the trait says. The app's crates have their own
+[license](./introduction.md#licensing).
 
 ## Implement the trait
 
-The `Assistant` trait in
-[`crates/aria-assistant/src/chat/mod.rs`](https://github.com/Farhad-Shabani/aria/blob/main/crates/aria-assistant/src/chat/mod.rs)
-is everything the app needs. Each item gives one ability:
+Implement `Assistant` in
+[`crates/aria-assistant/src/chat/mod.rs`](https://github.com/Farhad-Shabani/aria/blob/main/crates/aria-assistant/src/chat/mod.rs):
 
 | Item | Gives the app |
 |---|---|
+| `Session` | Chat sessions returned by `open` |
 | `KIND` | What every client says about the assistant |
 | `check_ready` | Its status in Settings and `aria assistant status` |
 | `sign_in` | **Sign In** and `aria assistant sign-in` |
@@ -44,14 +45,14 @@ Settings with every status. `aria` reads the same value, compiled in.
 `sign_in` must accept every method listed. The daemon refuses any other
 method before it reaches your assistant.
 
-A test in `chat/assistants.rs` holds every field to what Settings accepts. A
-third kind needs a new case there, in the proto, and in the clients.
+A test in `chat/assistants.rs` checks each field against Settings. A third kind
+needs a new case there, in the proto, and in clients.
 
 ## Register its ID
 
 1. In `crates/aria-settings/src/config.rs`, add a variant to `AssistantId`.
-2. Add it to `ALL`, `name`, and `display_name` there. Nothing reports a
-   variant missing from `ALL`.
+2. Add it to `ALL`, `name`, and `display_name` there (`aria-settings` tests
+   catch a missing `ALL` entry).
 3. In `crates/aria-settings/src/keys.rs`, add its name to the `assistant.id`
    choices and description.
 4. In `proto/aria/daemon/v1/chat.proto`, add the value to `AssistantId`.
@@ -64,7 +65,7 @@ third kind needs a new case there, in the proto, and in the clients.
 6. Find the places that must name your assistant:
 
    ```sh
-   cargo check --workspace
+   cargo check --workspace --all-targets
    ```
 
 Each place below fails with `non-exhaustive patterns`, one crate at a time.
@@ -74,7 +75,8 @@ Run the command again after each fix:
 - `AssistantKind::of` and `validate_offer` in `aria-assistant`.
 - `models`, `check_ready`, `sign_in_cli`, and `execute` in the daemon's
   `chat/runtime.rs`.
-- Both `AssistantId` conversions in the daemon's `ipc/protocol.rs`.
+- Both `AssistantId` conversions in `ipc/protocol.rs`, plus the daemon's
+  `service/chat.rs` tests.
 
 To let Settings search find it, add its name to the `assistant` keywords in
 `clients/Aria/Settings/SettingsRow.swift`.
@@ -83,8 +85,8 @@ To let Settings search find it, add its name to the `assistant` keywords in
 
 **A sign-in page or code lets whoever holds it finish the sign-in.** Aria
 checks each one twice before anyone sees it: in the daemon, then in the client.
-Until you add your assistant's rules, both refuse everything it sends. Skip
-this section if your assistant opens its own browser.
+Until you add rules, both refuse everything it sends. Skip this if your
+assistant opens its own browser.
 
 Add the rules in two places:
 
@@ -106,4 +108,5 @@ target/release/aria assistant status --assistant NAME
 
 You should see its status, and its install page while its app is missing.
 
-Next, read how users choose an assistant in [Chat](../user-guide/chat.html).
+Next, look up each engine and its model files in
+[Engines and models](./engines.md).

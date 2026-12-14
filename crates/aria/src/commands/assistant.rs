@@ -20,8 +20,7 @@ pub(super) enum AssistantCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Check whether the assistant is ready, as Settings does. Exits 1 when
-    /// it isn't
+    /// Check whether the assistant is ready. Exits 1 when it isn't
     Status {
         /// Which assistant to check; defaults to the selected assistant
         #[arg(long = "assistant", value_parser = assistant_parser(), value_name = "ASSISTANT")]
@@ -30,8 +29,7 @@ pub(super) enum AssistantCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Sign the assistant's command-line app in through the daemon, as
-    /// Settings does
+    /// Sign in to the assistant's command-line app
     SignIn {
         /// Which assistant to sign in; defaults to the selected assistant
         #[arg(long = "assistant", value_parser = assistant_parser(), value_name = "ASSISTANT")]
@@ -106,8 +104,6 @@ fn status(assistant_id: Option<AssistantId>, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The other assistants when the selected one isn't installed: how to switch
-/// to each installed one, and the install page of each missing one.
 fn others(assistants: &[CheckedAssistant], selected: AssistantId) -> Vec<String> {
     assistants
         .iter()
@@ -140,7 +136,6 @@ fn status_error(error: ClientError) -> anyhow::Error {
     }
 }
 
-/// A daemon older than this `aria` doesn't know the call.
 fn is_unimplemented(error: &ClientError) -> bool {
     matches!(
         error,
@@ -160,7 +155,6 @@ fn sign_in(assistant_id: Option<AssistantId>, device_code: bool) -> anyhow::Resu
     } else {
         SignInMethod::Browser
     };
-    // An app that opens its own browser hands over nothing to print.
     let opens_own_browser = app(assistant_id)
         .filter(|app| app.browser == BrowserOpener::App && method == SignInMethod::Browser);
     if let Some(app) = opens_own_browser {
@@ -180,7 +174,6 @@ fn sign_in(assistant_id: Option<AssistantId>, device_code: bool) -> anyhow::Resu
     Ok(())
 }
 
-/// The line a finished sign-in prints, or why the assistant isn't signed in.
 fn signed_in(checked: &CheckedAssistant, method: SignInMethod) -> anyhow::Result<String> {
     let name = checked.assistant_id.display_name();
     match checked.readiness {
@@ -193,7 +186,6 @@ fn signed_in(checked: &CheckedAssistant, method: SignInMethod) -> anyhow::Result
     }
 }
 
-/// A device code is the other way in when a browser sign-in didn't work.
 fn try_again(assistant_id: AssistantId, method: SignInMethod) -> String {
     let has_device_code = AssistantKind::of(assistant_id).signs_in_with(SignInMethod::DeviceCode);
     if method == SignInMethod::Browser && has_device_code {
@@ -216,8 +208,7 @@ fn chosen(
     })
 }
 
-/// Only the browser link is opened, and only on a Mac. The device-code page
-/// is left for the user to open after reading the warning, as in Settings.
+// Never auto-open the device-code page: the user must read the warning first.
 fn show(name: &str, progress: SignInProgress) {
     match progress {
         SignInProgress::Link(url) => {
@@ -262,7 +253,6 @@ fn open_in_browser(url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What the daemon said, put in terms of what to run next.
 fn sign_in_error(
     assistant_id: AssistantId,
     method: SignInMethod,
@@ -290,7 +280,6 @@ fn sign_in_error(
         _ => None,
     };
     match (code, method) {
-        // The daemon holds a cancelled sign-in until its CLI has stopped.
         (Some(RpcErrorCode::Busy), _) => anyhow::anyhow!(
             "another sign-in is running or still stopping; finish it or wait a moment, then try \
              again"
@@ -338,7 +327,6 @@ fn sign_in_error(
     }
 }
 
-/// Signing in without Aria, with the catch when the command has one.
 fn terminal_sign_in(assistant_id: AssistantId) -> Option<String> {
     let terminal = &app(assistant_id)?.terminal;
     let command = terminal.command;
@@ -352,8 +340,6 @@ fn terminal_sign_in(assistant_id: AssistantId) -> Option<String> {
     })
 }
 
-/// The check that says what an assistant needs, whichever command found it
-/// unready.
 pub(super) fn status_command(assistant_id: AssistantId) -> String {
     format!(
         "`aria assistant status --assistant {}`",
@@ -361,8 +347,6 @@ pub(super) fn status_command(assistant_id: AssistantId) -> String {
     )
 }
 
-/// A signed-out assistant signs in through Aria, whichever command found it
-/// signed out.
 pub(super) fn signed_out(assistant_id: AssistantId) -> String {
     format!(
         "{} isn't signed in; {}",
@@ -396,9 +380,6 @@ fn report(checked: &CheckedAssistant) -> String {
     }
 }
 
-/// What to do about the status. A signed-out assistant signs in through
-/// Aria. A missing app adds the page that says how to install it, and an
-/// unchecked one the status command that changes nothing.
 fn fix(checked: &CheckedAssistant) -> Option<String> {
     let assistant_id = checked.assistant_id;
     let more = match checked.readiness {
@@ -414,7 +395,6 @@ fn fix(checked: &CheckedAssistant) -> Option<String> {
     (!steps.is_empty()).then(|| steps.join("; "))
 }
 
-/// The status as `--json` prints it.
 fn readiness_name(readiness: AssistantReadiness) -> &'static str {
     match readiness {
         AssistantReadiness::Ready => "ready",

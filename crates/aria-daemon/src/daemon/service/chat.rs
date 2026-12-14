@@ -29,12 +29,9 @@ use super::super::server::ActivityGuard;
 use super::super::tasks::RuntimeTasks;
 use super::invalid_request;
 
-/// The one link or code a sign-in offers, and its result or error, so
-/// neither ever waits on the client.
+// Holds at most one offer plus the final result so `try_send` never blocks on a slow client.
 const SIGN_IN_EVENTS: usize = 2;
 
-/// How long a check waits for a sign-in's CLI to stop. Past it, the assistant
-/// is busy.
 const STOPPING_SIGN_IN_WAIT: Duration = Duration::from_secs(3);
 
 pub(in crate::daemon) struct ChatRpc {
@@ -124,7 +121,6 @@ impl SignIns {
     }
 }
 
-/// Admits the next sign-in once dropped.
 struct SignInPermit(Arc<watch::Sender<Option<SignIn>>>);
 
 impl Drop for SignInPermit {
@@ -133,8 +129,6 @@ impl Drop for SignInPermit {
     }
 }
 
-/// What a sign-in sends its client. Dropping it, as a hang-up does, cancels
-/// the sign-in.
 pub(in crate::daemon) struct SignInEvents {
     events: mpsc::Receiver<Result<wire::SignInAssistantResponse, Status>>,
     _cancel_on_drop: DropGuard,
@@ -272,7 +266,6 @@ impl wire::chat_service_server::ChatService for ChatRpc {
                 Ok(Err(error)) => Err(super::failed(METHOD, &ChatError::SignIn(error))),
                 Err(panicked) => Err(panicked),
             };
-            // A client that hung up has nobody to tell.
             let _ = events.send(message).await;
         });
         Ok(Response::new(stream))
@@ -980,7 +973,6 @@ mod tests {
 
     type Checks = Arc<Mutex<Vec<AssistantId>>>;
 
-    /// Checks answer by `status`, and each one is recorded in `checked`.
     fn checking(
         assistants: &mut AssistantOverrides,
         checked: &Checks,
@@ -1003,7 +995,6 @@ mod tests {
         }
     }
 
-    /// An on-demand service whose assistants `script` sets up.
     fn signing<T>(
         directory: &Path,
         script: impl FnOnce(&mut AssistantOverrides) -> T,
@@ -1022,8 +1013,6 @@ mod tests {
         (rpc, scripted)
     }
 
-    /// A sign-in that waits for the test, handing it the cancel token as
-    /// the CLI would start.
     struct Parked {
         started: tokio::sync::mpsc::UnboundedReceiver<CancelToken>,
         release: std::sync::mpsc::Sender<()>,
@@ -1092,7 +1081,6 @@ mod tests {
         }
     }
 
-    /// Everything the sign-in sends, up to the end of its stream.
     async fn drained(
         signed_in: Result<Response<SignInEvents>, Status>,
     ) -> Vec<Result<Event, RpcErrorCode>> {
@@ -1491,7 +1479,6 @@ mod tests {
                 while !cancel.is_cancelled() {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                // A CLI slow to stop, as Codex cancelling its login is.
                 std::thread::sleep(Duration::from_millis(300));
                 stopped.store(true, Ordering::SeqCst);
                 Err(SignInError::Cancelled)
@@ -1597,8 +1584,6 @@ mod tests {
                 }
             }
         });
-        // A daemon that idles out cancels the sign-in, so the stream ends
-        // with an error instead.
         assistants.sign_in = Box::new(move |_assistant_id, _method, cancel, _progress| {
             started.send(()).expect("the test waits");
             let released = released.lock().expect("the release is not poisoned");
@@ -1742,7 +1727,6 @@ mod tests {
         drop(running);
         assert!(cancel.is_cancelled());
 
-        // No connections or actors remain to hold up shutdown.
         let shutdown = async move {
             tasks.request_stop();
             tasks.wait().await;

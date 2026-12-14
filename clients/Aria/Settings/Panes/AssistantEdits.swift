@@ -26,7 +26,6 @@ enum AssistantEdits {
     }
 }
 
-/// The chosen assistant and its model, which together decide its readiness.
 struct AssistantChoice: Equatable {
     let assistantID: Aria_Daemon_V1_AssistantId
     let modelID: String?

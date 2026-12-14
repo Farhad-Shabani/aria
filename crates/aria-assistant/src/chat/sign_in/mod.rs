@@ -1,7 +1,3 @@
-//! Signing a CLI in through its own login. The CLI talks to its provider and
-//! keeps the credentials. Aria only starts it, passes on the page or code it
-//! offers, and waits for it to finish.
-
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::PathBuf;
@@ -16,8 +12,6 @@ pub(super) mod claude;
 pub(super) mod codex;
 mod link;
 
-/// How long an attempt may take, from the start of the CLI to its success:
-/// long enough for a person to finish in the browser.
 pub(super) const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,14 +20,10 @@ pub enum SignInMethod {
     DeviceCode,
 }
 
-/// What the user needs to finish an attempt. Every value is validated
-/// before it is offered. `Debug` leaves the values out: they let whoever
-/// holds them finish the sign-in.
+/// `Debug` redacts links and codes because whoever holds them can finish sign-in.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SignInProgress {
-    /// The provider's page for this attempt.
     Link(String),
-    /// The page to enter `user_code` on.
     DeviceCode {
         verification_url: String,
         user_code: String,
@@ -49,9 +39,8 @@ impl fmt::Debug for SignInProgress {
     }
 }
 
-/// Whether every value in `offer` passes the checks this assistant's offer
-/// must pass before anyone sees it: the daemon's before sending, and a
-/// client's after. An assistant that hands nothing over has no valid offer.
+/// Fail-closed validation for sign-in offers; assistants that hand nothing over
+/// return `false`.
 pub fn validate_offer(offer: &SignInProgress, assistant_id: AssistantId) -> bool {
     match assistant_id {
         AssistantId::Codex => codex::validate_offer(offer),
@@ -59,7 +48,7 @@ pub fn validate_offer(offer: &SignInProgress, assistant_id: AssistantId) -> bool
     }
 }
 
-/// Fixed messages only: what the CLI or provider said never leaves here.
+/// Never include CLI or provider output in error messages.
 #[derive(Debug, thiserror::Error)]
 pub enum SignInError {
     #[error(
@@ -105,8 +94,7 @@ impl SignInError {
     }
 }
 
-/// A fresh temporary directory for the CLI to run in, so no checkout's
-/// settings reach it. Removed when dropped.
+// Empty temp dir so no checkout's settings reach the CLI.
 fn sign_in_directory() -> Result<tempfile::TempDir, SignInError> {
     tempfile::Builder::new()
         .prefix("aria-sign-in-")

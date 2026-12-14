@@ -281,9 +281,6 @@ impl ChatRuntime {
         }
     }
 
-    /// Runs the CLI's login only if a fresh check finds the assistant signed
-    /// out, then answers with another check. A missing CLI fails as
-    /// `Missing`. Any other status answers at once.
     pub(in crate::daemon) fn sign_in(
         &self,
         assistant_id: AssistantId,
@@ -1379,8 +1376,6 @@ pub(super) mod tests {
     }
 
     impl AssistantOverrides {
-        /// Every assistant is one `assistant_factory` builds, and every CLI
-        /// signs in at once.
         pub(in crate::daemon) fn faking<A: Assistant + 'static>(
             assistant_factory: impl Fn(AssistantId) -> A + Send + Sync + 'static,
         ) -> Self {

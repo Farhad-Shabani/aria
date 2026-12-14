@@ -11,7 +11,6 @@ use aria_kit::cancel::CancelToken;
 use super::{SignInError, SignInMethod, sign_in_directory};
 use crate::chat::cli_child::{self, Capture, Input};
 
-/// Runs `command`, Claude with its environment, as `claude auth login`.
 pub(in crate::chat) fn sign_in(
     mut command: Command,
     method: SignInMethod,

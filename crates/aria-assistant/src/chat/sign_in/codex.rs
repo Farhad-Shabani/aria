@@ -23,16 +23,12 @@ const LOGIN_CANCEL: i64 = 2;
 
 const LOGIN_COMPLETED: &str = "account/login/completed";
 
-/// How long a cancelled or timed-out attempt waits for Codex to drop its
-/// login before the app-server is stopped anyway.
 const CANCEL_EXCHANGE: Duration = Duration::from_secs(1);
 
 /// JSON-RPC errors for a request the server can't take as sent: an
 /// app-server too old for it, or a config that rules the login out.
 const UNSUPPORTED_CODES: &[i64] = &[-32600, -32601, -32602];
 
-/// Runs `command`, Codex with its environment, as `codex app-server` and
-/// signs in through it. `progress` gets the validated link or code once.
 pub(in crate::chat) fn sign_in(
     mut command: Command,
     method: SignInMethod,
@@ -69,8 +65,7 @@ pub(in crate::chat) fn sign_in(
     }
 }
 
-/// `login_id` holds the started login once its offer passes the checks, so a
-/// cancel or timeout can drop it.
+// Out-param so `sign_in` can send `account/login/cancel` if `log_in` fails after login starts.
 fn log_in(
     server: &mut AppServer<'_>,
     method: SignInMethod,
@@ -145,8 +140,6 @@ fn rpc_result(outcome: Result<Value, i64>) -> Result<Value, SignInError> {
     })
 }
 
-/// The login Codex started, and what the user needs to finish it, if it is
-/// the kind asked for and passes every check.
 fn offer(method: SignInMethod, result: Value) -> Result<(String, SignInProgress), SignInError> {
     let started: LoginStarted = serde_json::from_value(result).map_err(|_| SignInError::Failed)?;
     let (login_id, offered) = match (method, started) {
@@ -207,9 +200,6 @@ impl AppServer<'_> {
             .map_err(|error| SignInError::cli_error(error, self.binary, self.timeout))
     }
 
-    /// The answer to request `id`: its result, or its error's code.
-    /// Notifications before it are skipped. Any other response, or the
-    /// server's exit, fails.
     fn response(
         &mut self,
         id: i64,
@@ -227,7 +217,6 @@ impl AppServer<'_> {
         }
     }
 
-    /// The server's exit fails the attempt: it never ends one that worked.
     fn next(&mut self, cancel: &CancelToken) -> Result<Message, SignInError> {
         match self.child.next(self.deadline, cancel) {
             Ok(Next::Line(line)) => parse(&line),
@@ -236,9 +225,7 @@ impl AppServer<'_> {
         }
     }
 
-    /// Asks Codex to drop `login_id`, so its callback stops listening, and
-    /// waits briefly for the answer. The attempt has already ended, so
-    /// nothing here changes how.
+    // Ask Codex to drop `login_id` so its loopback callback stops listening.
     fn cancel_login(&mut self, login_id: &str) {
         let deadline = Instant::now() + CANCEL_EXCHANGE;
         let never = CancelToken::never();
@@ -285,7 +272,6 @@ struct RpcError {
     code: i64,
 }
 
-/// A line that is not a message, or is a request, fails the attempt.
 fn parse(line: &[u8]) -> Result<Message, SignInError> {
     let record: Record = serde_json::from_slice(line).map_err(|_| SignInError::Failed)?;
     match record {
@@ -323,7 +309,6 @@ fn parse(line: &[u8]) -> Result<Message, SignInError> {
     }
 }
 
-/// `account/login/start`'s result for the two logins Aria asks for.
 #[derive(Deserialize)]
 #[serde(tag = "type")]
 enum LoginStarted {
@@ -369,8 +354,6 @@ mod tests {
         )
     }
 
-    /// A `case` arm that answers each line sending `method` with `replies`,
-    /// or runs `then` (such as `exit 3`).
     fn on(method: &str, replies: &[&str], then: &str) -> String {
         let says: String = replies
             .iter()
@@ -379,8 +362,6 @@ mod tests {
         format!("    *'\"method\":\"{method}\"'*) {says}{then} ;;\n")
     }
 
-    /// A stand-in `codex app-server` that logs each line it reads to
-    /// `stdin.log` and answers as `arms` say.
     struct Fake {
         directory: tempfile::TempDir,
         binary: std::path::PathBuf,
@@ -514,12 +495,10 @@ done"#,
     fn an_unexpected_answer_fails_without_an_offer() {
         let started = browser_started(AUTH_URL);
         let cases = [
-            // A reply to a request Aria never sent.
             vec![
                 on("initialize", &[INITIALIZED], ""),
                 on("account/login/start", &[r#"{"id":7,"result":{}}"#], ""),
             ],
-            // A device login for a browser sign-in.
             vec![
                 on("initialize", &[INITIALIZED], ""),
                 on(
@@ -544,7 +523,6 @@ done"#,
                 on("initialize", &[INITIALIZED], ""),
                 on("account/login/start", &["not json"], ""),
             ],
-            // A request from the server.
             vec![
                 on("initialize", &[INITIALIZED], ""),
                 on(
@@ -737,8 +715,6 @@ done"#,
         assert!(matches!(outcome, Err(SignInError::Failed)), "{outcome:?}");
         assert_eq!(offered.len(), 1);
 
-        // Another login's completion leaves this one waiting, until the
-        // deadline cancels it.
         let other = Fake::new(&[
             on("initialize", &[INITIALIZED], ""),
             on(

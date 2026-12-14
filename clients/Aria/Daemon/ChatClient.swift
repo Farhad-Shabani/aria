@@ -17,7 +17,7 @@ struct Assistant: Equatable, Sendable {
     let fix: String
     /// It has no default model, so the user must choose one.
     let needsModel: Bool
-    /// What it runs. `nil` when the daemon predates the field.
+    /// `nil` when omitted or unknown to this build.
     let kind: Kind?
 
     enum Kind: Equatable, Sendable {
@@ -233,7 +233,6 @@ enum ChatClient {
     /// Longer than the daemon's own sign-in limit, so it fires only if the daemon never ends the sign-in.
     static let signInTimeout = Duration.seconds(11 * 60)
 
-    /// Returns the assistant as the daemon checked it once the sign-in ended.
     static func signIn(
         _ assistantID: Aria_Daemon_V1_AssistantId,
         method: SignInMethod,
@@ -267,10 +266,7 @@ enum ChatClient {
         return try stream.finish()
     }
 
-    /// The rules one sign-in's messages follow: at most one link or code,
-    /// matching the method, then the asked-for assistant once, last. Events
-    /// this build doesn't know are skipped. Only a stream that ends cleanly
-    /// gets its assistant from `finish`, so an error after it wins.
+    /// Unknown events are skipped; callers must read to EOF before `finish()` so a trailing error wins.
     private struct SignInStream {
         let assistantID: Aria_Daemon_V1_AssistantId
         let method: SignInMethod

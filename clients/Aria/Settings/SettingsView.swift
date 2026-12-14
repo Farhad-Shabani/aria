@@ -78,10 +78,7 @@ struct SettingsView: View {
         }
         .task { await settings.sync() }
         .task { await assistantCatalog.load() }
-        // Readiness depends on the assistant and its model, which the CLI,
-        // the phone, or the settings file can change too. Only the chosen
-        // assistant's row is checked again, even when it was ready. One that
-        // isn't installed reloads the whole list when Aria checks again.
+        // Recheck readiness when the CLI, phone, or settings file changes the assistant or model.
         .onChange(of: settings.confirmed.map(AssistantChoice.init)) { old, _ in
             guard old != nil else { return }
             Task { await assistantCatalog.checkConfirmedSelection(in: settings) }

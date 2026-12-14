@@ -262,10 +262,6 @@ pub(super) fn wait_for_reply(
     }
 }
 
-/// Puts a failed chat in terms of what to run next. A signed-out chat points
-/// to `aria assistant sign-in` in place of the daemon's hint, which names
-/// the assistant's own login command. Several causes share
-/// `AssistantUnavailable`, and the status check names the one at hand.
 fn next_step(error: &ReplyError, assistant_id: Option<AssistantId>) -> Option<anyhow::Error> {
     let ReplyError::Failed(RpcFailure { code, .. }) = error else {
         return None;

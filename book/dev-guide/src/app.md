@@ -57,5 +57,4 @@ When you tap the Aria key, a dictation moves through these steps:
 For what the app itself stores and sends, read
 [Privacy](../user-guide/privacy.html) in the Aria User Guide.
 
-Next, look up each engine and its model files in
-[Engines and models](./engines.md).
+Next, [add an assistant](./assistants.md) to the Aria app.

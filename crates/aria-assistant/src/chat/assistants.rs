@@ -137,8 +137,6 @@ impl Assistant for ClaudeCodeAssistant {
         status_command: "claude auth status",
     });
 
-    /// Runs `claude auth login`, which opens the browser itself, so
-    /// `progress` is never called.
     fn sign_in(
         &self,
         method: SignInMethod,
@@ -226,8 +224,7 @@ impl Assistant for CodexAssistant {
         status_command: "codex login status",
     });
 
-    /// Signs in through `codex app-server`, in the Codex home the daemon's
-    /// environment names.
+    // Uses the daemon's CODEX_HOME, not self.user_home.
     fn sign_in(
         &self,
         method: SignInMethod,
@@ -397,8 +394,7 @@ fn codex_prompt_command(
 const UNFAMILIAR_STATUS: &str = "its status check gave an answer Aria doesn’t recognize";
 const UNREADABLE_STATUS: &str = "its status check couldn’t be read";
 
-/// `claude auth status` as a signed-out CLI prints it. A repeated `loggedIn`
-/// or `authMethod` is refused rather than read either way.
+/// Struct (not Value) so duplicate `loggedIn` or `authMethod` keys fail deserialization.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ClaudeAuthStatus {
@@ -417,7 +413,6 @@ impl Cli {
         self.command_with(binary, std::env::vars_os())
     }
 
-    /// `binary` with only the variables of `environment` this CLI needs.
     fn command_with(
         self,
         binary: &Path,
@@ -968,8 +963,6 @@ mod tests {
         }
     }
 
-    /// A stand-in CLI whose status command runs `body`. Any other command
-    /// exits 9.
     fn status_cli(directory: &Path, cli: Cli, body: &str) -> PathBuf {
         let name = format!("{cli:?}-{}", directory.read_dir().unwrap().count());
         let args = cli.status_args().join(" ");
@@ -1198,8 +1191,6 @@ mod tests {
         assert!(!cwd.exists());
     }
 
-    /// The environment comes in as the daemon's would, without changing
-    /// this process's, which other tests share.
     #[test]
     fn claude_signs_in_with_only_the_environment_it_needs() {
         let directory = tempfile::tempdir().unwrap();

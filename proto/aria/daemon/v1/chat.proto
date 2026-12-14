@@ -101,7 +101,6 @@ enum SignInMethod {
   // The browser on the daemon's computer. The assistant's app opens it
   // itself, or the daemon sends a `link` for the client to open.
   SIGN_IN_METHOD_BROWSER = 1;
-  // A one-time code entered on the provider's page.
   SIGN_IN_METHOD_DEVICE_CODE = 2;
 }
 
@@ -110,7 +109,6 @@ message SignInAssistantRequest {
   SignInMethod method = 2;
 }
 
-// The page and the code it asks for, which belong together.
 message SignInDeviceCode {
   string verification_url = 1;
   string user_code = 2;
@@ -118,7 +116,6 @@ message SignInDeviceCode {
 
 message SignInAssistantResponse {
   oneof event {
-    // The provider's page for this attempt, for the client to open.
     string link = 1;
     SignInDeviceCode device_code = 2;
     // The assistant as checked once the sign-in ended. Always last.
@@ -426,22 +423,19 @@ message Assistant {
   string fix = 4;
   // It has no default model, so the user must choose one.
   bool needs_model = 5;
-  // What it runs. Unset from a daemon that predates the field.
+  // Absent when omitted or unknown to the reader.
   oneof kind {
     AssistantCommandLineApp command_line_app = 6;
     AssistantModelServer model_server = 7;
   }
 }
 
-// What a client tells the user about an assistant's command-line app.
 message AssistantCommandLineApp {
-  // The page that says how to install it.
   string install_url = 1;
   // The methods `SignIn` accepts. A client offers BROWSER first, and
   // DEVICE_CODE as the other way in. Empty when it can't sign in through
   // Aria.
   repeated SignInMethod sign_in_methods = 2;
-  // Who opens the browser for a BROWSER sign-in.
   BrowserOpener browser = 9;
   // Starting a sign-in cancels one of the same app open outside this
   // daemon, such as one started in a terminal.
@@ -449,7 +443,6 @@ message AssistantCommandLineApp {
   // What gives an account permission to use DEVICE_CODE, as a clause.
   // Absent when DEVICE_CODE is not among the methods.
   optional string permission = 5;
-  // How to sign it in from a terminal, without Aria.
   AssistantTerminalSignIn terminal = 10;
   // Prints whether it is signed in, and changes nothing.
   string status_command = 8;
@@ -469,8 +462,7 @@ message AssistantTerminalSignIn {
   bool replaces = 2;
 }
 
-// An assistant that runs no command-line app and sends requests to a model
-// server on the daemon's computer, as the local provider.
+// An assistant backed by a model server on the daemon's computer, with no CLI.
 message AssistantModelServer {}
 
 message AssistantModel {

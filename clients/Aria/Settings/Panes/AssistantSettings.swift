@@ -123,7 +123,6 @@ private struct AssistantStatus: View {
                         Button("Try Again") { Task { await catalog.refresh(selected: assistant.id) } }
                     }
                 }
-                // The progress beside the picker shows the check.
                 .disabled(catalog.isLoading)
             }
         }
@@ -226,7 +225,6 @@ private struct AssistantStatusRow<Action: View>: View {
 }
 
 extension Assistant {
-    /// The daemon writes a fix as a clause, with commands in backticks.
     static func sentence(fromClause clause: String) -> String {
         guard let first = clause.first else { return clause }
         let sentence = first.uppercased() + clause.dropFirst()
@@ -235,8 +233,6 @@ extension Assistant {
 
     fileprivate var fixSentence: String { Self.sentence(fromClause: fix) }
 
-    /// Settings writes the sign-in and status-check steps itself. The
-    /// daemon's hint covers the rest.
     func hint(offersSignIn: Bool) -> String {
         switch status {
         case .signedOut:
@@ -296,6 +292,5 @@ extension Assistant.Status {
         }
     }
 
-    /// Not installed included: the user installs the app separately, then checks again.
     var canTryAgain: Bool { self == .unchecked || self == .unreachable || self == .notInstalled }
 }

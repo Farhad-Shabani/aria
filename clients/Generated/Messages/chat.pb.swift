@@ -29,8 +29,6 @@ public nonisolated enum Aria_Daemon_V1_SignInMethod: SwiftProtobuf.Enum, Swift.C
   /// The browser on the daemon's computer. The assistant's app opens it
   /// itself, or the daemon sends a `link` for the client to open.
   case browser // = 1
-
-  /// A one-time code entered on the provider's page.
   case deviceCode // = 2
   case UNRECOGNIZED(Int)
 
@@ -445,7 +443,6 @@ public nonisolated struct Aria_Daemon_V1_SignInAssistantRequest: Sendable {
   public init() {}
 }
 
-/// The page and the code it asks for, which belong together.
 public nonisolated struct Aria_Daemon_V1_SignInDeviceCode: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -467,7 +464,6 @@ public nonisolated struct Aria_Daemon_V1_SignInAssistantResponse: Sendable {
 
   public var event: Aria_Daemon_V1_SignInAssistantResponse.OneOf_Event? = nil
 
-  /// The provider's page for this attempt, for the client to open.
   public var link: String {
     get {
       if case .link(let v)? = event {return v}
@@ -496,7 +492,6 @@ public nonisolated struct Aria_Daemon_V1_SignInAssistantResponse: Sendable {
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Event: Equatable, Sendable {
-    /// The provider's page for this attempt, for the client to open.
     case link(String)
     case deviceCode(Aria_Daemon_V1_SignInDeviceCode)
     /// The assistant as checked once the sign-in ended. Always last.
@@ -1329,7 +1324,7 @@ public nonisolated struct Aria_Daemon_V1_Assistant: Sendable {
   /// It has no default model, so the user must choose one.
   public var needsModel: Bool = false
 
-  /// What it runs. Unset from a daemon that predates the field.
+  /// Absent when omitted or unknown to the reader.
   public var kind: Aria_Daemon_V1_Assistant.OneOf_Kind? = nil
 
   public var commandLineApp: Aria_Daemon_V1_AssistantCommandLineApp {
@@ -1350,7 +1345,7 @@ public nonisolated struct Aria_Daemon_V1_Assistant: Sendable {
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
-  /// What it runs. Unset from a daemon that predates the field.
+  /// Absent when omitted or unknown to the reader.
   public nonisolated enum OneOf_Kind: Equatable, Sendable {
     case commandLineApp(Aria_Daemon_V1_AssistantCommandLineApp)
     case modelServer(Aria_Daemon_V1_AssistantModelServer)
@@ -1360,13 +1355,11 @@ public nonisolated struct Aria_Daemon_V1_Assistant: Sendable {
   public init() {}
 }
 
-/// What a client tells the user about an assistant's command-line app.
 public nonisolated struct Aria_Daemon_V1_AssistantCommandLineApp: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  /// The page that says how to install it.
   public var installURL: String = String()
 
   /// The methods `SignIn` accepts. A client offers BROWSER first, and
@@ -1374,7 +1367,6 @@ public nonisolated struct Aria_Daemon_V1_AssistantCommandLineApp: Sendable {
   /// Aria.
   public var signInMethods: [Aria_Daemon_V1_SignInMethod] = []
 
-  /// Who opens the browser for a BROWSER sign-in.
   public var browser: Aria_Daemon_V1_BrowserOpener = .unspecified
 
   /// Starting a sign-in cancels one of the same app open outside this
@@ -1392,7 +1384,6 @@ public nonisolated struct Aria_Daemon_V1_AssistantCommandLineApp: Sendable {
   /// Clears the value of `permission`. Subsequent reads from it will return its default value.
   public mutating func clearPermission() {self._permission = nil}
 
-  /// How to sign it in from a terminal, without Aria.
   public var terminal: Aria_Daemon_V1_AssistantTerminalSignIn {
     get {_terminal ?? Aria_Daemon_V1_AssistantTerminalSignIn()}
     set {_terminal = newValue}
@@ -1428,8 +1419,7 @@ public nonisolated struct Aria_Daemon_V1_AssistantTerminalSignIn: Sendable {
   public init() {}
 }
 
-/// An assistant that runs no command-line app and sends requests to a model
-/// server on the daemon's computer, as the local provider.
+/// An assistant backed by a model server on the daemon's computer, with no CLI.
 public nonisolated struct Aria_Daemon_V1_AssistantModelServer: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for

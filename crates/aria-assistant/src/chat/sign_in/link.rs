@@ -2,14 +2,13 @@
 //! replaced or misconfigured, so only the provider's own pages pass, and an
 //! authorization page must call back to the CLI on this computer.
 //!
-//! The checks are strict by construction: anything outside printable ASCII,
-//! any escape that is not two hex digits, and any variation of the origin
-//! fails, rather than being normalized into something that passes.
+//! The checks are strict by construction: anything outside graphic ASCII (no
+//! spaces), any escape that is not two hex digits, and any variation of the
+//! origin fails, rather than being normalized into something that passes.
 
 const CODEX_ORIGIN: &str = "https://auth.openai.com/";
 const CODEX_AUTHORIZE: &str = "https://auth.openai.com/oauth/authorize?";
 
-/// The callbacks Codex can bind for a browser sign-in.
 const CODEX_CALLBACKS: &[&str] = &[
     "http://127.0.0.1:1455/auth/callback",
     "http://127.0.0.1:1457/auth/callback",
@@ -25,7 +24,6 @@ const SECURITY_PARAMETERS: &[&str] = &[
     "response_type",
 ];
 
-/// Whether `url` is Codex's authorization page with a callback to the CLI.
 pub(super) fn validate_codex_auth_url(url: &str) -> bool {
     if !url.bytes().all(|byte| byte.is_ascii_graphic()) || url.contains('#') {
         return false;
@@ -49,8 +47,6 @@ pub(super) fn validate_codex_auth_url(url: &str) -> bool {
         && values("redirect_uri").any(|redirect| CODEX_CALLBACKS.contains(&redirect))
 }
 
-/// Whether `url` is a page on Codex's authorization origin, with nothing
-/// but a plain path after it.
 pub(super) fn validate_codex_device_page(url: &str) -> bool {
     url.strip_prefix(CODEX_ORIGIN).is_some_and(|path| {
         !path.is_empty()
@@ -60,8 +56,6 @@ pub(super) fn validate_codex_device_page(url: &str) -> bool {
     })
 }
 
-/// Whether `code` is a one-time code a person can type: 1 to 32 characters,
-/// uppercase letters and digits in groups joined by single hyphens.
 pub(super) fn validate_user_code(code: &str) -> bool {
     (1..=32).contains(&code.len())
         && code.split('-').all(|group| {
@@ -72,8 +66,6 @@ pub(super) fn validate_user_code(code: &str) -> bool {
         })
 }
 
-/// Each `key=value` pair, both decoded. `None` for an empty pair, a bad
-/// escape, or a decoded control character.
 fn parameters(query: &str) -> Option<Vec<(String, String)>> {
     query
         .split('&')

@@ -388,8 +388,6 @@ pub struct SessionSpec<'a> {
     pub resume: Option<&'a str>,
 }
 
-/// Everything Aria needs from an assistant. A new assistant implements this
-/// and joins [`AssistantKind::of`].
 pub trait Assistant: Send + Sync {
     type Session: Session;
 
@@ -400,10 +398,8 @@ pub trait Assistant: Send + Sync {
     /// Whether its command is installed and signed in. Spends no tokens.
     fn check_ready(&self, cancel: &CancelToken) -> AssistantStatus;
 
-    /// Signs its command-line app in by one of its kind's methods.
-    /// `progress` gets the page or code the user needs, unless the app opens
-    /// its own browser. The daemon refuses one that fails
-    /// [`validate_offer`]. An assistant with no sign-in answers
+    /// Skips `progress` when the app opens its own browser. Offers must pass
+    /// [`validate_offer`]; assistants without sign-in return
     /// `SignInError::Unsupported`.
     fn sign_in(
         &self,
@@ -424,13 +420,9 @@ pub trait Assistant: Send + Sync {
     ) -> Result<String, AssistantError>;
 }
 
-/// What an assistant runs, with what Aria tells its clients about it without
-/// running it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AssistantKind {
     CommandLineApp(CommandLineApp),
-    /// Sends requests to a model server on this computer, as the local
-    /// provider.
     ModelServer,
 }
 
@@ -456,16 +448,13 @@ impl AssistantKind {
     }
 }
 
-/// How the user installs an assistant's command-line app and signs it in.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CommandLineApp {
-    /// The page that says how to install it.
     pub install_url: &'static str,
     /// The methods [`Assistant::sign_in`] accepts. A client offers `Browser`
     /// first, and `DeviceCode` as the other way in. Empty when it can't sign
     /// in through Aria.
     pub sign_in_methods: &'static [SignInMethod],
-    /// Who opens the browser for a `Browser` sign-in.
     pub browser: BrowserOpener,
     /// Starting a sign-in cancels one of the same app open outside the
     /// daemon, such as one started in a terminal.
@@ -473,7 +462,6 @@ pub struct CommandLineApp {
     /// What gives an account permission to use a device code, as a clause.
     /// `None` when a device code is not among the methods.
     pub permission: Option<&'static str>,
-    /// How to sign it in from a terminal, without Aria.
     pub terminal: TerminalSignIn,
     /// Prints whether it is signed in, and changes nothing.
     pub status_command: &'static str,
@@ -547,8 +535,6 @@ impl AssistantStatus {
     }
 }
 
-/// What a status check found, without its details: the form a client of
-/// the daemon receives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssistantReadiness {
     Ready,
@@ -561,12 +547,10 @@ pub enum AssistantReadiness {
     Unchecked,
 }
 
-/// One assistant as the daemon checked it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedAssistant {
     pub assistant_id: AssistantId,
     pub readiness: AssistantReadiness,
-    /// What makes it ready, or why the check failed. `None` when ready.
     pub fix: Option<String>,
 }
 

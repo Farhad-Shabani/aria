@@ -3326,7 +3326,6 @@ impl From<(AssistantId, AssistantStatus)> for wire::SignInAssistantResponse {
     }
 }
 
-/// One event of a sign-in's stream, as a client reads it.
 pub(crate) enum SignInEvent {
     Offered(SignInProgress),
     Checked(CheckedAssistant),
