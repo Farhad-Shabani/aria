@@ -69,16 +69,16 @@ const COMMON_TOKENS: &[&str] = &[
 
 /// How a recognizer renders a compact term: digits as words, a hyphen as
 /// a break, a short letter run spelled out, a symbol by its name. Only a
-/// term with a digit expands; "to-do" as "to do" would rewrite everyday
-/// speech.
+/// term with letters and digits expands. Numbers belong to the number
+/// parser, which needs to see the unit after "two point five".
 fn expand_term_variants(term: &str) -> Vec<String> {
+    if !term.bytes().any(|b| b.is_ascii_alphabetic()) || !term.bytes().any(|b| b.is_ascii_digit()) {
+        return Vec::new();
+    }
     let Some(segments) = segments(term) else {
         return Vec::new();
     };
-    if segments.len() <= 1
-        || segments.len() > MAX_SEGMENTS
-        || !segments.iter().any(|segment| is_digits(segment))
-    {
+    if segments.len() > MAX_SEGMENTS {
         return Vec::new();
     }
     let between_digits = |at: usize| {

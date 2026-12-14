@@ -682,6 +682,14 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_listed_decimal_leaves_the_number_and_unit_together() {
+        let vocabulary = listing(&["2.5"]);
+        let heard = "two point five dollars";
+        assert_eq!(whole(heard, &vocabulary, Writing::Commands), "$2.50");
+        assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+    }
+
+    #[test]
     fn any_split_types_a_listed_name_beside_a_shorter_listed_name() {
         let names = ["cargo", "Cargo.toml"];
         let heard = "open cargo dot t o m l now";
