@@ -93,12 +93,12 @@ impl ChildProcess {
         };
 
         if let Err(group_error) = self.terminate_group() {
-            if let Some(_status) = self.try_wait()? {
-                return Err(group_error);
+            if self.try_wait()?.is_some() {
+                return Ok(());
             }
             if let Err(source) = self.child_mut()?.kill() {
-                if let Some(_status) = self.try_wait()? {
-                    return Err(group_error);
+                if self.try_wait()?.is_some() {
+                    return Ok(());
                 }
                 return Err(ChildProcessError::TerminateProcess(source));
             }
