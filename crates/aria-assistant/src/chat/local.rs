@@ -10,9 +10,12 @@ use serde_json::{Value, json};
 
 use super::prompt_run::{SCHEMA, answer_text};
 use super::{
-    Assistant, AssistantError, AssistantModel, AssistantStatus, PromptRun, Session, SessionSpec,
-    StepSink, quoted,
+    Assistant, AssistantError, AssistantKind, AssistantModel, AssistantStatus, PromptRun, Session,
+    SessionSpec, SignInError, SignInMethod, SignInProgress, StepSink, quoted,
 };
+
+/// Named apart from the impl, whose history type a lookup can't name.
+pub(super) const KIND: AssistantKind = AssistantKind::ModelServer;
 
 /// How long a readiness check or a model list may take.
 const LIST_BUDGET: Duration = Duration::from_secs(3);
@@ -66,6 +69,17 @@ impl<H: SessionHistory> LocalAssistant<H> {
 
 impl<H: SessionHistory> Assistant for LocalAssistant<H> {
     type Session = LocalSession;
+
+    const KIND: AssistantKind = KIND;
+
+    fn sign_in(
+        &self,
+        _method: SignInMethod,
+        _cancel: &CancelToken,
+        _progress: &mut dyn FnMut(SignInProgress),
+    ) -> Result<(), SignInError> {
+        Err(SignInError::Unsupported)
+    }
 
     fn models(&self, _cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
         let ids = self

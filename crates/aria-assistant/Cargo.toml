@@ -19,7 +19,7 @@ aria-provider   = { workspace = true }
 aria-settings   = { workspace = true }
 getrandom       = { workspace = true, features = [ "std" ] }
 rusqlite        = { workspace = true }
-rustix          = { workspace = true, features = [ "fs", "process", "system", "termios" ] }
+rustix          = { workspace = true, features = [ "event", "fs", "process", "system", "termios" ] }
 serde           = { workspace = true }
 serde_json      = { workspace = true }
 tempfile        = { workspace = true }

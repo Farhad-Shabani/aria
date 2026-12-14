@@ -25,7 +25,6 @@
 # Concepts
 
 - [Engines and sessions](./architecture.md)
-- [Inside the Aria app](./app.md)
 
 # Reference
 

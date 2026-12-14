@@ -78,6 +78,9 @@ Chats send your request to the assistant you chose.
 - **Cloud assistants:** Claude Code and Codex may send your request and project
   content to cloud services, and keep their own records. Aria's read-only
   settings limit file changes, not network access.
+- **Signing in:** Your assistant's command-line app signs in with its provider
+  and keeps the credentials. Aria passes its sign-in page or one-time code to
+  Settings or your terminal and doesn't save either.
 - **Local Provider:** Sends your request to `provider.endpoint`, plus the chat
   so far when history is on. That server decides where the text goes next.
 - **History and deletion:** With history on, Aria keeps chats for up to 30 days.

@@ -1,7 +1,7 @@
 //! How a chat or a prompt run fails, settings included.
 
 use aria_assistant::chat::{
-    AssistantError, InstructionsError, ProjectsError, RecordError, StartError,
+    AssistantError, InstructionsError, ProjectsError, RecordError, SignInError, StartError,
 };
 use aria_platform::delivery::DeliveryError;
 use aria_provider::ProviderError;
@@ -77,6 +77,15 @@ pub enum ChatError {
 
     #[error(transparent)]
     Instructions(#[from] InstructionsError),
+
+    #[error(transparent)]
+    SignIn(#[from] SignInError),
+
+    #[error("another sign-in is running; finish or cancel it first")]
+    SignInRunning,
+
+    #[error("the assistant is signing in; check it again once that's done")]
+    SigningIn,
 }
 
 impl From<&ChatError> for RpcErrorCode {
@@ -155,6 +164,13 @@ impl From<&ChatError> for RpcErrorCode {
                 | DeliveryError::SecureInput
                 | DeliveryError::LineBreakInTerminal,
             ) => Self::DeliveryFailed,
+            ChatError::SignIn(SignInError::Missing { .. }) => Self::AssistantUnavailable,
+            ChatError::SignIn(SignInError::Unsupported) => Self::Unsupported,
+            ChatError::SignIn(SignInError::Failed) => Self::AssistantFailed,
+            ChatError::SignIn(SignInError::Timeout(_)) => Self::AssistantTimeout,
+            ChatError::SignIn(SignInError::Cancelled) => Self::Cancelled,
+            ChatError::SignIn(SignInError::Cleanup) => Self::Internal,
+            ChatError::SignInRunning | ChatError::SigningIn => Self::Busy,
         }
     }
 }

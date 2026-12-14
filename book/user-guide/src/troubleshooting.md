@@ -92,6 +92,8 @@ Kokoro, run `aria setup` again to download its files, or fix their paths, then
   terminal. If you installed it after Aria started,
   [restart Aria](./settings.md#apply-changes). On a Mac, **Settings → General →
   Assistant** flags a missing install or sign-in and rechecks when you return.
+  To sign in from there, see
+  [Sign in to your assistant](./chat.md#sign-in-to-your-assistant).
 - **Local Provider:** Check that your local model server is running and
   `provider.endpoint` is set in `~/.aria/settings.toml`.
 - **Voice vs. text:** Try [a typed request](./chat.md#ask-in-a-terminal) first.

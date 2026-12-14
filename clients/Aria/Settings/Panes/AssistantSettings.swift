@@ -11,24 +11,37 @@ struct AssistantSettings: View {
                 SettingsIcon(symbol: "sparkles", side: SettingsMetrics.headerIconSide)
             } content: {
                 Section {
-                    Picker("Assistant", selection: editor.binding(\.assistantID, \.assistantID)) {
+                    Picker(selection: editor.binding(\.assistantID, \.assistantID)) {
                         if selected == nil {
                             Text("Choose an assistant").tag(editor.snapshot.assistantID)
                         }
                         ForEach(catalog.choices, id: \.id) { assistant in
-                            Text(assistant.name).tag(assistant.id)
+                            Text(assistant.menuTitle).tag(assistant.id)
+                        }
+                    } label: {
+                        HStack {
+                            Text("Assistant")
+                            // Always laid out, so the row keeps its size while a check runs.
+                            let isChecking = selected != nil && catalog.checking == selected?.id
+                            ProgressView()
+                                .controlSize(.small)
+                                .opacity(isChecking ? 1 : 0)
+                                .accessibilityHidden(!isChecking)
+                                .accessibilityLabel("Checking")
                         }
                     }
                     .disabled(catalog.choices.isEmpty)
-                    if catalog.failure == nil, let selected, let problem = selected.problem {
-                        AssistantStatusRow(problem: problem, fix: selected.fixSentence) {
-                            if selected.status.canTryAgain {
-                                if catalog.isLoading {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Button("Try Again") { Task { await catalog.load() } }
-                                }
-                            }
+                    if catalog.failure == nil, let selected {
+                        AssistantStatus(assistant: selected, catalog: catalog, editor: editor)
+                    }
+                    if catalog.failure == nil, selected == nil,
+                        let suggestion = catalog.suggestion(selected: editor.snapshot.assistantID)
+                    {
+                        LabeledContent(
+                            suggestion.status == .ready
+                                ? "\(suggestion.name) is ready" : "\(suggestion.name) is installed"
+                        ) {
+                            Button("Use \(suggestion.name)") { editor.set(\.assistantID, to: suggestion.id) }
                         }
                     }
                     if catalog.isLoading && catalog.choices.isEmpty {
@@ -36,7 +49,7 @@ struct AssistantSettings: View {
                     }
                     if catalog.failure != nil {
                         NoticeText(notice: catalog.failure)
-                        Button("Try Again") { Task { await catalog.load() } }
+                        Button("Try Again") { Task { await catalog.refresh(selected: editor.snapshot.assistantID) } }
                             .disabled(catalog.isLoading)
                     }
                 } footer: {
@@ -62,6 +75,127 @@ struct AssistantSettings: View {
                 }
             }
         }
+        // Leaving the pane or closing the window ends a sign-in. Switching to
+        // the browser leaves the pane open, so it doesn't.
+        .onDisappear { catalog.cancelSignIn() }
+        .onReceive(settings.$snapshot) { catalog.select($0?.assistantID) }
+        .task { await catalog.recheckInterrupted(selected: settings.snapshot?.assistantID) }
+    }
+}
+
+private struct AssistantStatus: View {
+    let assistant: Assistant
+    @ObservedObject var catalog: AssistantCatalog
+    let editor: SettingsEditor
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if let attempt = catalog.attempt, attempt.assistantID == assistant.id {
+            SignInAttemptRow(assistant: assistant, attempt: attempt, catalog: catalog)
+        } else if let message = catalog.retryMessage(for: assistant.id) {
+            LabeledContent(message) {
+                Button("Try Again") { Task { await catalog.refresh(selected: assistant.id) } }
+                    .disabled(catalog.isLoading)
+            }
+        } else if let problem = assistant.problem {
+            AssistantStatusRow(problem: problem, fix: assistant.hint(offersSignIn: offersSignIn)) {
+                Group {
+                    if assistant.status == .signedOut && offersSignIn {
+                        if catalog.offersDeviceCode && assistant.signsInWithDeviceCode {
+                            Button("Use Device Code") {
+                                Task { await catalog.signIn(selected: assistant.id, method: .deviceCode) }
+                            }
+                        }
+                        Button("Try Again") { Task { await catalog.refresh(selected: assistant.id) } }
+                        Button("Sign In") {
+                            Task { await catalog.signIn(selected: assistant.id, method: .browser) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else if assistant.status == .notInstalled {
+                        if let suggestion = catalog.suggestion(selected: assistant.id) {
+                            Button("Use \(suggestion.name)") { editor.set(\.assistantID, to: suggestion.id) }
+                        }
+                        Button("Try Again") { Task { await catalog.refresh(selected: assistant.id) } }
+                        if let page = assistant.commandLineApp?.installURL {
+                            Button("Open Install Page") { openURL(page) }
+                        }
+                    } else if assistant.status.canTryAgain || assistant.status == .signedOut {
+                        Button("Try Again") { Task { await catalog.refresh(selected: assistant.id) } }
+                    }
+                }
+                .disabled(catalog.isLoading)
+            }
+        }
+        if let notice = catalog.notice, notice.assistantID == assistant.id {
+            NoticeText(notice: notice.text)
+        }
+    }
+
+    private var offersSignIn: Bool {
+        assistant.signsIn && !catalog.signsInManually(assistant.id)
+    }
+}
+
+private struct SignInAttemptRow: View {
+    static func deviceCodeWarning(name: String) -> String {
+        "This code signs \(name) in on your Mac. Enter it only if you started sign-in here. "
+            + "Never share it or enter someone else’s code."
+    }
+
+    let assistant: Assistant
+    let attempt: SignInAttempt
+    @ObservedObject var catalog: AssistantCatalog
+
+    private var name: String { assistant.name }
+
+    var body: some View {
+        switch attempt.stage {
+        case .browser(let page):
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Finish signing in to \(name) in your browser.")
+                    if let app = assistant.commandLineApp, app.browser == .app, !app.terminal.command.isEmpty {
+                        let hint =
+                            "If \(name) asks for a code, click **Cancel** and run `\(app.terminal.command)` in Terminal."
+                        Text(markdown: hint)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                cancel
+                if assistant.commandLineApp?.browser == .client {
+                    Button("Open Sign-In Page") { catalog.reopenSignInPage() }
+                        .disabled(page == nil)
+                }
+            }
+        case .deviceCode(nil):
+            HStack {
+                ProgressLabel("Getting a code…")
+                Spacer()
+                cancel
+            }
+        case .deviceCode(let code?):
+            VStack(alignment: .leading, spacing: 8) {
+                Text(Self.deviceCodeWarning(name: name))
+                LabeledContent("Code") {
+                    Text(code.userCode)
+                        .font(.title3.monospaced())
+                        .textSelection(.enabled)
+                }
+                HStack {
+                    Spacer()
+                    cancel
+                    Button("Open Device Page") { catalog.reopenSignInPage() }
+                }
+            }
+        case .finishing:
+            ProgressLabel("Checking \(name)…")
+        }
+    }
+
+    private var cancel: some View {
+        Button("Cancel") { Task { await catalog.stopSignIn() } }
     }
 }
 
@@ -91,18 +225,46 @@ private struct AssistantStatusRow<Action: View>: View {
 }
 
 extension Assistant {
-    /// The daemon writes its hint as a clause, with commands in backticks.
-    fileprivate var fixSentence: String {
-        guard let first = fix.first else { return fix }
-        let sentence = first.uppercased() + fix.dropFirst()
+    static func sentence(fromClause clause: String) -> String {
+        guard let first = clause.first else { return clause }
+        let sentence = first.uppercased() + clause.dropFirst()
         return sentence.hasSuffix(".") ? sentence : sentence + "."
     }
 
-    fileprivate var requirement: String? {
-        switch id {
-        case .claudeCode, .codex: return "\(name) needs its command-line app."
-        case .localModel: return "\(name) sends your requests to a model server on your Mac, such as Ollama."
-        case .unspecified, .UNRECOGNIZED: return nil
+    fileprivate var fixSentence: String { Self.sentence(fromClause: fix) }
+
+    func hint(offersSignIn: Bool) -> String {
+        switch status {
+        case .signedOut:
+            if offersSignIn {
+                let step = "Sign in to \(name) in your browser."
+                return commandLineApp?.exclusive == true
+                    ? step + " If another \(name) sign-in is open, finish it first." : step
+            }
+            guard let app = commandLineApp, !app.terminal.command.isEmpty else { return fixSentence }
+            let step = "Run `\(app.terminal.command)` in Terminal."
+            return app.terminal.replaces
+                ? "`\(app.terminal.command)` signs out the \(name) account you use now first. " + step : step
+        case .unchecked:
+            guard let command = commandLineApp?.statusCommand, !command.isEmpty else { return fixSentence }
+            let check = "To check it in Terminal, run `\(command)`."
+            return fixSentence.isEmpty ? check : fixSentence + " " + check
+        default:
+            return fixSentence
+        }
+    }
+
+    var menuTitle: String { status == .notInstalled ? "\(name) (Not Installed)" : name }
+
+    var signsInWithDeviceCode: Bool { commandLineApp?.signInMethods.contains(.deviceCode) == true }
+
+    fileprivate var signsIn: Bool { commandLineApp?.signInMethods.isEmpty == false }
+
+    var requirement: String? {
+        switch kind {
+        case .commandLineApp: "\(name) needs its command-line app."
+        case .modelServer: "\(name) sends your requests to a model server on your Mac, such as Ollama."
+        case nil: nil
         }
     }
 
@@ -130,5 +292,5 @@ extension Assistant.Status {
         }
     }
 
-    var canTryAgain: Bool { self == .unchecked || self == .unreachable }
+    var canTryAgain: Bool { self == .unchecked || self == .unreachable || self == .notInstalled }
 }

@@ -133,6 +133,23 @@ pub(super) fn build_scripted(
     )
 }
 
+#[cfg(test)]
+pub(super) fn build_chatting(
+    paths: &PreparedRuntimePaths,
+    assistants: super::chat::AssistantOverrides,
+) -> Result<Server, DaemonError> {
+    compose(
+        paths,
+        DaemonLifetime::OnDemand,
+        WakeWordOverride::Inherit,
+        |workers| {
+            Arc::get_mut(&mut workers.chat)
+                .expect("nothing shares the chat runtime before the server")
+                .assistant_overrides = Some(assistants);
+        },
+    )
+}
+
 /// `adjust` sees the workers before anything shares them.
 fn compose(
     paths: &PreparedRuntimePaths,
@@ -288,7 +305,7 @@ fn compose(
         history,
         dictation: DictationRpc::new(dictation, dictation_runtime),
         speech: SpeechRpc::new(speech),
-        chat: ChatRpc::new(chat, chat_runtime, context.lifetime, tasks.cancellation()),
+        chat: ChatRpc::new(chat, chat_runtime, context.lifetime, &tasks),
         system_transcription: SystemTranscriptionRpc::new(Arc::new(SystemTranscriptionState::new(
             context.lifetime,
             context.home.clone(),

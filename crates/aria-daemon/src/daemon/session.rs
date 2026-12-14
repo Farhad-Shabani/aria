@@ -10,8 +10,8 @@ use crate::ipc::{
 };
 use aria_assistant::chat::{
     Ambiguous, AskCall, AssistantModel, ChatReply, ChatRequest, ChatRequestError, ChatStage,
-    ChatStageKind, ChatTarget, Focus, Mention, Project, Projects, ProjectsError, PromptCall,
-    Ticket,
+    ChatStageKind, ChatTarget, CheckedAssistant, Focus, Mention, Project, Projects, ProjectsError,
+    PromptCall, SignInMethod, SignInProgress, Ticket,
 };
 use aria_kit::synthesis::{SpeechText, SpeechTextError};
 use aria_platform::delivery::{PlatformTextDelivery, TextDelivery};
@@ -155,6 +155,30 @@ impl DaemonSession {
         assistant_id: AssistantId,
     ) -> Result<Vec<AssistantModel>, ClientError> {
         self.client.list_assistant_models(assistant_id)
+    }
+
+    /// Starts no sign-in.
+    pub fn check_assistant(
+        &self,
+        assistant_id: AssistantId,
+    ) -> Result<CheckedAssistant, ClientError> {
+        self.client.check_assistant(assistant_id)
+    }
+
+    pub fn list_assistants(&self) -> Result<Vec<CheckedAssistant>, ClientError> {
+        self.client.list_assistants()
+    }
+
+    /// Signs the assistant's command-line app in through the daemon and
+    /// returns it as checked after. `progress` gets the validated link or
+    /// code at most once, and never from an app that opens its own browser.
+    pub fn sign_in(
+        &self,
+        assistant_id: AssistantId,
+        method: SignInMethod,
+        progress: impl FnMut(SignInProgress),
+    ) -> Result<CheckedAssistant, ClientError> {
+        self.client.sign_in(assistant_id, method, progress)
     }
 
     /// Where a chat goes when the caller has no working directory.

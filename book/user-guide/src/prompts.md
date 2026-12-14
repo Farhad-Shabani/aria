@@ -137,8 +137,9 @@ shortcut run keeps nothing in history, so say it again. Common causes:
 - The prompt file moved. Its row in Settings shows **File not found**. Choose
   the file again.
 - The prompt file is empty, larger than 16 KiB, or not text.
-- Your assistant isn't installed or signed in. Test it with
-  [a typed request](./chat.md#ask-in-a-terminal).
+- Your assistant isn't installed or signed in. Check it in **Settings → General
+  → Assistant** or with `aria assistant status`, and see
+  [Sign in to your assistant](./chat.md#sign-in-to-your-assistant).
 
 Next, let your assistant remember things across chats with
 [Memory](./memory.md).

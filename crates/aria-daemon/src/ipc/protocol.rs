@@ -7,9 +7,10 @@ use crate::daemon::{
     CurrentMicrophone, ExecutableState, PhoneCommand, PhoneRecordingId, PhoneRequest,
 };
 use aria_assistant::chat::{
-    AskCall, AssistantModel, AssistantStatus, ChatChoice, ChatReply, ChatStage, ChatStageKind,
-    ChatTarget, DeliverCall, Instructions, PendingAsk, PromptCall, PromptChoice, PromptInput, Step,
-    Ticket,
+    AskCall, AssistantKind, AssistantModel, AssistantReadiness, AssistantStatus, BrowserOpener,
+    ChatChoice, ChatReply, ChatStage, ChatStageKind, ChatTarget, CheckedAssistant, CommandLineApp,
+    DeliverCall, Instructions, PendingAsk, PromptCall, PromptChoice, PromptInput, SignInMethod,
+    SignInProgress, Step, Ticket,
 };
 use aria_assistant::prompts::{NewSource, PromptContents, PromptDraft, PromptSource};
 use aria_kit::audio::{
@@ -3093,6 +3094,18 @@ impl From<Vec<(AssistantId, AssistantStatus)>> for wire::ListAssistantsResponse 
     }
 }
 
+impl TryFrom<wire::ListAssistantsResponse> for Vec<CheckedAssistant> {
+    type Error = ProtocolError;
+
+    fn try_from(response: wire::ListAssistantsResponse) -> Result<Self, Self::Error> {
+        response
+            .assistants
+            .into_iter()
+            .map(CheckedAssistant::try_from)
+            .collect()
+    }
+}
+
 impl From<AssistantModel> for wire::AssistantModel {
     fn from(model: AssistantModel) -> Self {
         Self {
@@ -3145,6 +3158,38 @@ impl From<(AssistantId, AssistantStatus)> for wire::Assistant {
             status: wire::AssistantStatus::from(&status) as i32,
             fix: status.fix().unwrap_or_default(),
             needs_model: id.needs_model(),
+            kind: Some(match AssistantKind::of(id) {
+                AssistantKind::CommandLineApp(app) => {
+                    wire::assistant::Kind::CommandLineApp(app.into())
+                }
+                AssistantKind::ModelServer => {
+                    wire::assistant::Kind::ModelServer(wire::AssistantModelServer {})
+                }
+            }),
+        }
+    }
+}
+
+impl From<&CommandLineApp> for wire::AssistantCommandLineApp {
+    fn from(app: &CommandLineApp) -> Self {
+        Self {
+            install_url: app.install_url.to_owned(),
+            sign_in_methods: app
+                .sign_in_methods
+                .iter()
+                .map(|&method| wire::SignInMethod::from(method) as i32)
+                .collect(),
+            browser: match app.browser {
+                BrowserOpener::App => wire::AssistantBrowserOpener::App,
+                BrowserOpener::Client => wire::AssistantBrowserOpener::Client,
+            } as i32,
+            exclusive: app.exclusive,
+            permission: app.permission.map(str::to_owned),
+            terminal: Some(wire::AssistantTerminalSignIn {
+                command: app.terminal.command.to_owned(),
+                replaces: app.terminal.replaces,
+            }),
+            status_command: app.status_command.to_owned(),
         }
     }
 }
@@ -3164,11 +3209,141 @@ impl From<&AssistantStatus> for wire::AssistantStatus {
     }
 }
 
+impl WireEnum for wire::AssistantStatus {
+    type Domain = AssistantReadiness;
+
+    fn into_domain(self) -> Option<Self::Domain> {
+        match self {
+            Self::Ready => Some(AssistantReadiness::Ready),
+            Self::NotInstalled => Some(AssistantReadiness::NotInstalled),
+            Self::SignedOut => Some(AssistantReadiness::SignedOut),
+            Self::NotConfigured => Some(AssistantReadiness::NotConfigured),
+            Self::Unreachable => Some(AssistantReadiness::Unreachable),
+            Self::ModelMissing => Some(AssistantReadiness::ModelMissing),
+            Self::ModelUnset => Some(AssistantReadiness::ModelUnset),
+            Self::Unchecked => Some(AssistantReadiness::Unchecked),
+            Self::Unspecified => None,
+        }
+    }
+}
+
+impl TryFrom<wire::Assistant> for CheckedAssistant {
+    type Error = ProtocolError;
+
+    fn try_from(assistant: wire::Assistant) -> Result<Self, Self::Error> {
+        Ok(Self {
+            assistant_id: decode_enum::<wire::AssistantId>(assistant.id, "assistant.id")?,
+            status: decode_enum::<wire::AssistantStatus>(assistant.status, "assistant.status")?,
+            fix: (!assistant.fix.is_empty()).then_some(assistant.fix),
+        })
+    }
+}
+
 impl TryFrom<wire::ListAssistantModelsRequest> for AssistantId {
     type Error = ProtocolError;
 
     fn try_from(request: wire::ListAssistantModelsRequest) -> Result<Self, Self::Error> {
         decode_enum::<wire::AssistantId>(request.assistant_id, "assistant_id")
+    }
+}
+
+impl TryFrom<wire::CheckAssistantRequest> for (AssistantId, bool) {
+    type Error = ProtocolError;
+
+    fn try_from(request: wire::CheckAssistantRequest) -> Result<Self, Self::Error> {
+        let assistant_id = decode_enum::<wire::AssistantId>(request.assistant_id, "assistant_id")?;
+        Ok((assistant_id, request.wait_for_sign_in))
+    }
+}
+
+impl From<(AssistantId, AssistantStatus)> for wire::CheckAssistantResponse {
+    fn from(checked: (AssistantId, AssistantStatus)) -> Self {
+        Self {
+            assistant: Some(checked.into()),
+        }
+    }
+}
+
+impl TryFrom<wire::SignInAssistantRequest> for (AssistantId, SignInMethod) {
+    type Error = ProtocolError;
+
+    fn try_from(request: wire::SignInAssistantRequest) -> Result<Self, Self::Error> {
+        let assistant_id = decode_enum::<wire::AssistantId>(request.assistant_id, "assistant_id")?;
+        let method = decode_enum::<wire::SignInMethod>(request.method, "method")?;
+        if AssistantKind::of(assistant_id).signs_in_with(method) {
+            Ok((assistant_id, method))
+        } else {
+            Err(ProtocolError::UnsupportedSignIn(assistant_id))
+        }
+    }
+}
+
+impl WireEnum for wire::SignInMethod {
+    type Domain = SignInMethod;
+
+    fn into_domain(self) -> Option<Self::Domain> {
+        match self {
+            Self::Browser => Some(SignInMethod::Browser),
+            Self::DeviceCode => Some(SignInMethod::DeviceCode),
+            Self::Unspecified => None,
+        }
+    }
+}
+
+impl From<SignInMethod> for wire::SignInMethod {
+    fn from(method: SignInMethod) -> Self {
+        match method {
+            SignInMethod::Browser => Self::Browser,
+            SignInMethod::DeviceCode => Self::DeviceCode,
+        }
+    }
+}
+
+impl From<SignInProgress> for wire::SignInAssistantResponse {
+    fn from(progress: SignInProgress) -> Self {
+        use wire::sign_in_assistant_response::Event;
+        let event = match progress {
+            SignInProgress::Link(url) => Event::Link(url),
+            SignInProgress::DeviceCode {
+                verification_url,
+                user_code,
+            } => Event::DeviceCode(wire::SignInDeviceCode {
+                verification_url,
+                user_code,
+            }),
+        };
+        Self { event: Some(event) }
+    }
+}
+
+impl From<(AssistantId, AssistantStatus)> for wire::SignInAssistantResponse {
+    fn from(checked: (AssistantId, AssistantStatus)) -> Self {
+        Self {
+            event: Some(wire::sign_in_assistant_response::Event::Assistant(
+                checked.into(),
+            )),
+        }
+    }
+}
+
+pub(crate) enum SignInEvent {
+    Offered(SignInProgress),
+    Checked(CheckedAssistant),
+}
+
+impl TryFrom<wire::sign_in_assistant_response::Event> for SignInEvent {
+    type Error = ProtocolError;
+
+    fn try_from(event: wire::sign_in_assistant_response::Event) -> Result<Self, Self::Error> {
+        use wire::sign_in_assistant_response::Event;
+        Ok(match event {
+            Event::Link(url) => Self::Offered(SignInProgress::Link(url)),
+            Event::DeviceCode(code) => Self::Offered(SignInProgress::DeviceCode {
+                verification_url: code.verification_url,
+                user_code: code.user_code,
+            }),
+            Event::Assistant(assistant) => Self::Checked(assistant.try_into()?),
+        })
     }
 }
 
@@ -4089,6 +4264,8 @@ pub enum ProtocolError {
     InvalidVocabularyDir(#[from] aria_settings::DirectoryError),
     #[error("invalid {field} value {value}")]
     InvalidEnum { field: &'static str, value: i32 },
+    #[error("{} can't sign in that way from Aria", .0.display_name())]
+    UnsupportedSignIn(AssistantId),
 
     #[error("the transcript path must be absolute and contain no NUL bytes")]
     InvalidTranscriptPath,

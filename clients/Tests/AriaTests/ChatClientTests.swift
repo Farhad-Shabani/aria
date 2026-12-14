@@ -39,6 +39,76 @@ final class ChatClientTests: XCTestCase {
         }
     }
 
+    private func codexApp() -> Aria_Daemon_V1_AssistantCommandLineApp {
+        .with {
+            $0.installURL = "https://learn.chatgpt.com/docs/codex/cli"
+            $0.signInMethods = [.browser, .deviceCode]
+            $0.browser = .client
+            $0.exclusive = true
+            $0.permission =
+                "turn on device code sign-in in your ChatGPT security settings, or ask your workspace administrator"
+            $0.terminal = .with {
+                $0.command = "codex login"
+                $0.replaces = true
+            }
+            $0.statusCommand = "codex login status"
+        }
+    }
+
+    func testAnAssistantsKindComesThroughAndAnOlderDaemonsAssistantHasNone() throws {
+        var codex = assistant(.codex, name: "Codex")
+        codex.commandLineApp = codexApp()
+        codex.commandLineApp.signInMethods += [.unspecified, .UNRECOGNIZED(9)]
+        var local = assistant(.localModel, name: "Local Provider")
+        local.modelServer = Aria_Daemon_V1_AssistantModelServer()
+        let assistants = try ChatClient.assistants(from: [codex, local, assistant(.claudeCode, name: "Claude Code")])
+        XCTAssertEqual(assistants.map(\.kind), [.commandLineApp(.codex), .modelServer, nil])
+
+        codex.commandLineApp.installURL = ""
+        codex.commandLineApp.clearPermission()
+        let bare = try ChatClient.assistants(from: [codex]).first?.commandLineApp
+        XCTAssertNil(bare?.installURL)
+        XCTAssertNil(bare?.permission)
+    }
+
+    func testTextThatWouldRenderAsMarkdownInANoticeIsInvalid() {
+        let link = "[x](y://z)"
+        let edits: [(inout Aria_Daemon_V1_Assistant) -> Void] = [
+            { $0.name = link },
+            { $0.commandLineApp.permission = link },
+            { $0.commandLineApp.permission = "ask your\nadministrator" },
+            { $0.commandLineApp.permission = String(repeating: "x", count: 301) },
+        ]
+        for edit in edits {
+            var codex = assistant(.codex, name: "Codex")
+            codex.commandLineApp = codexApp()
+            edit(&codex)
+            XCTAssertThrowsError(try ChatClient.assistants(from: [codex]), "\(codex)") {
+                XCTAssertEqual($0 as? DaemonFailure, .invalidResponse)
+            }
+        }
+    }
+
+    func testAnInstallPageSettingsCantOpenSafelyOrACommandThatBreaksItsCodeSpanIsInvalid() {
+        let edits: [(inout Aria_Daemon_V1_AssistantCommandLineApp) -> Void] = [
+            { $0.installURL = "http://developers.openai.com/codex/cli" },
+            { $0.installURL = "https://" },
+            { $0.installURL = "https://exa mple.com/a b" },
+            { $0.browser = .unspecified },
+            { $0.terminal.command = "codex `login`" },
+            { $0.statusCommand = "codex login\nstatus" },
+            { $0.terminal.command = String(repeating: "x", count: 201) },
+        ]
+        for edit in edits {
+            var codex = assistant(.codex, name: "Codex")
+            codex.commandLineApp = codexApp()
+            edit(&codex.commandLineApp)
+            XCTAssertThrowsError(try ChatClient.assistants(from: [codex]), "\(codex.commandLineApp)") {
+                XCTAssertEqual($0 as? DaemonFailure, .invalidResponse)
+            }
+        }
+    }
+
     func testAnEmptyDuplicateUnknownUnnamedOrStatuslessListIsInvalid() {
         let codex = assistant(.codex, name: "Codex")
         for wire in [

@@ -1,0 +1,28 @@
+name: assistant status fails with the fix when the assistant is not ready
+settings: |
+  [stt]
+  backend = "whisper"
+  model = "${WHISPER_MODEL}"
+
+  [capture]
+  backend = "wav_file"
+  path = "${FIXTURES}/silence.wav"
+
+  [assistant]
+  id = "local-model"
+expect:
+  daemon:
+    startup: success
+  client:
+    - run: [assistant, status]
+      exit: failure
+      stdout_contains:
+        - "Local Provider isn't set up; set provider.endpoint in the settings file"
+    - run: [assistant, status, --json]
+      exit: failure
+      stdout_contains:
+        - '"status":"not_configured"'
+    - run: [assistant, sign-in]
+      exit: failure
+      stderr_contains:
+        - "Local Provider can't sign in that way from Aria"

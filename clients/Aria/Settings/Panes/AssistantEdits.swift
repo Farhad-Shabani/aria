@@ -25,3 +25,13 @@ enum AssistantEdits {
             && !modelID.unicodeScalars.contains { invalidModelCharacters.contains($0) }
     }
 }
+
+struct AssistantChoice: Equatable {
+    let assistantID: Aria_Daemon_V1_AssistantId
+    let modelID: String?
+
+    init(_ settings: Aria_Daemon_V1_Settings) {
+        assistantID = settings.assistantID
+        modelID = AssistantEdits.modelID(in: settings)
+    }
+}

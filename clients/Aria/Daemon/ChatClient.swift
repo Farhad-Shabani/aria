@@ -17,15 +17,52 @@ struct Assistant: Equatable, Sendable {
     let fix: String
     /// It has no default model, so the user must choose one.
     let needsModel: Bool
+    /// `nil` when omitted or unknown to this build.
+    let kind: Kind?
+
+    enum Kind: Equatable, Sendable {
+        case commandLineApp(CommandLineApp)
+        case modelServer
+    }
+
+    var commandLineApp: CommandLineApp? {
+        guard case .commandLineApp(let app) = kind else { return nil }
+        return app
+    }
+
+    struct CommandLineApp: Equatable, Sendable {
+        let installURL: URL?
+        let signInMethods: [SignInMethod]
+        let browser: BrowserOpener
+        let exclusive: Bool
+        let permission: String?
+        let terminal: TerminalSignIn
+        let statusCommand: String
+
+        enum BrowserOpener: Equatable, Sendable {
+            /// The app opens the browser itself and hands over no link.
+            case app
+            /// The daemon sends a link for the client to open.
+            case client
+        }
+
+        struct TerminalSignIn: Equatable, Sendable {
+            let command: String
+            /// `command` signs out the account in use before it signs in.
+            let replaces: Bool
+        }
+    }
 
     init(
-        id: Aria_Daemon_V1_AssistantId, name: String, status: Status, fix: String = "", needsModel: Bool = false
+        id: Aria_Daemon_V1_AssistantId, name: String, status: Status, fix: String = "", needsModel: Bool = false,
+        kind: Kind? = nil
     ) {
         self.id = id
         self.name = name
         self.status = status
         self.fix = fix
         self.needsModel = needsModel
+        self.kind = kind
     }
 
     init(_ wire: Aria_Daemon_V1_Assistant) throws {
@@ -45,11 +82,79 @@ struct Assistant: Equatable, Sendable {
         case .unchecked: status = .unchecked
         case .unspecified, .UNRECOGNIZED: throw DaemonFailure.invalidResponse
         }
+        // Settings renders the name inside Markdown notices.
         guard !wire.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             wire.name.utf8.count <= 200,
-            !wire.name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+            !wire.name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+            !Self.hasMarkdownSyntax(wire.name)
         else { throw DaemonFailure.invalidResponse }
-        self.init(id: wire.id, name: wire.name, status: status, fix: wire.fix, needsModel: wire.needsModel)
+        let kind: Kind?
+        switch wire.kind {
+        case .commandLineApp(let app): kind = .commandLineApp(try CommandLineApp(app))
+        case .modelServer: kind = .modelServer
+        case nil: kind = nil
+        }
+        self.init(
+            id: wire.id, name: wire.name, status: status, fix: wire.fix, needsModel: wire.needsModel, kind: kind)
+    }
+
+    fileprivate static func hasMarkdownSyntax(_ text: String) -> Bool {
+        text.contains { "[]<>`".contains($0) }
+    }
+}
+
+extension Assistant.CommandLineApp {
+    private static let maximumCommandLength = 200
+    private static let maximumPermissionLength = 300
+
+    init(_ wire: Aria_Daemon_V1_AssistantCommandLineApp) throws {
+        let installURL: URL?
+        if wire.installURL.isEmpty {
+            installURL = nil
+        } else {
+            // Settings opens this page.
+            guard let parts = URLComponents(string: wire.installURL), parts.scheme == "https",
+                parts.host?.isEmpty == false, let url = parts.url
+            else { throw DaemonFailure.invalidResponse }
+            installURL = url
+        }
+        // Settings renders the commands inside Markdown code spans.
+        for command in [wire.terminal.command, wire.statusCommand] {
+            guard command.utf8.count <= Self.maximumCommandLength, !command.contains("`"),
+                !command.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+            else { throw DaemonFailure.invalidResponse }
+        }
+        let browser: BrowserOpener
+        switch wire.browser {
+        case .app: browser = .app
+        case .client: browser = .client
+        case .unspecified, .UNRECOGNIZED: throw DaemonFailure.invalidResponse
+        }
+        let permission: String?
+        if wire.permission.isEmpty {
+            permission = nil
+        } else {
+            // Settings renders the permission inside a Markdown notice.
+            guard wire.permission.utf8.count <= Self.maximumPermissionLength,
+                !wire.permission.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+                !Assistant.hasMarkdownSyntax(wire.permission)
+            else { throw DaemonFailure.invalidResponse }
+            permission = wire.permission
+        }
+        self.init(
+            installURL: installURL,
+            signInMethods: wire.signInMethods.compactMap { method in
+                switch method {
+                case .browser: .browser
+                case .deviceCode: .deviceCode
+                case .unspecified, .UNRECOGNIZED: nil
+                }
+            },
+            browser: browser,
+            exclusive: wire.exclusive,
+            permission: permission,
+            terminal: TerminalSignIn(command: wire.terminal.command, replaces: wire.terminal.replaces),
+            statusCommand: wire.statusCommand)
     }
 }
 
@@ -69,6 +174,25 @@ struct StartedChat: Equatable, Sendable {
     let chat: ChatKey
 }
 
+enum SignInMethod: Equatable, Sendable {
+    case browser
+    case deviceCode
+
+    var wire: Aria_Daemon_V1_SignInMethod {
+        switch self {
+        case .browser: .browser
+        case .deviceCode: .deviceCode
+        }
+    }
+}
+
+/// What a sign-in hands over while it waits for the user, exactly as the
+/// daemon sent it. Settings validates it before showing or opening any of it.
+enum SignInProgress: Equatable, Sendable {
+    case link(String)
+    case deviceCode(verificationURL: String, userCode: String)
+}
+
 enum ChatClient {
     static func assistants() async throws -> [Assistant] {
         try await DaemonTransport.call { client, options in
@@ -86,6 +210,98 @@ enum ChatClient {
             throw DaemonFailure.invalidResponse
         }
         return assistants
+    }
+
+    /// A daemon without `CheckAssistant` fails as `unimplemented`.
+    static func check(_ assistantID: Aria_Daemon_V1_AssistantId, waitForSignIn: Bool) async throws -> Assistant {
+        let sent = Aria_Daemon_V1_CheckAssistantRequest.with {
+            $0.assistantID = assistantID
+            $0.waitForSignIn = waitForSignIn
+        }
+        let checked = try await DaemonTransport.call { client, options in
+            try await Aria_Daemon_V1_ChatService.Client(wrapping: client)
+                .checkAssistant(request: ClientRequest(message: sent), options: options) {
+                    let response = try $0.message
+                    guard response.hasAssistant else { throw DaemonFailure.invalidResponse }
+                    return try Assistant(response.assistant)
+                }
+        }
+        guard checked.id == assistantID else { throw DaemonFailure.invalidResponse }
+        return checked
+    }
+
+    /// Longer than the daemon's own sign-in limit, so it fires only if the daemon never ends the sign-in.
+    static let signInTimeout = Duration.seconds(11 * 60)
+
+    static func signIn(
+        _ assistantID: Aria_Daemon_V1_AssistantId,
+        method: SignInMethod,
+        progress: @escaping @MainActor (SignInProgress) throws -> Void
+    ) async throws -> Assistant {
+        let sent = Aria_Daemon_V1_SignInAssistantRequest.with {
+            $0.assistantID = assistantID
+            $0.method = method.wire
+        }
+        return try await DaemonTransport.call(timeout: signInTimeout) { client, options in
+            try await Aria_Daemon_V1_ChatService.Client(wrapping: client)
+                .signIn(request: ClientRequest(message: sent), options: options) { response in
+                    try await readSignIn(
+                        response.messages, assistantID: assistantID, method: method, progress: progress)
+                }
+        }
+    }
+
+    static func readSignIn<Messages: AsyncSequence>(
+        _ messages: Messages,
+        assistantID: Aria_Daemon_V1_AssistantId,
+        method: SignInMethod,
+        progress: @MainActor (SignInProgress) throws -> Void
+    ) async throws -> Assistant where Messages.Element == Aria_Daemon_V1_SignInAssistantResponse {
+        var stream = SignInStream(assistantID: assistantID, method: method)
+        for try await message in messages {
+            if let step = try stream.read(message) {
+                try await progress(step)
+            }
+        }
+        return try stream.finish()
+    }
+
+    /// Unknown events are skipped; callers must read to EOF before `finish()` so a trailing error wins.
+    private struct SignInStream {
+        let assistantID: Aria_Daemon_V1_AssistantId
+        let method: SignInMethod
+        private var progressed = false
+        private var result: Assistant?
+
+        init(assistantID: Aria_Daemon_V1_AssistantId, method: SignInMethod) {
+            self.assistantID = assistantID
+            self.method = method
+        }
+
+        mutating func read(_ message: Aria_Daemon_V1_SignInAssistantResponse) throws -> SignInProgress? {
+            guard let event = message.event else { return nil }
+            guard result == nil else { throw DaemonFailure.invalidResponse }
+            switch event {
+            case .link(let link):
+                guard method == .browser, !progressed else { throw DaemonFailure.invalidResponse }
+                progressed = true
+                return .link(link)
+            case .deviceCode(let code):
+                guard method == .deviceCode, !progressed else { throw DaemonFailure.invalidResponse }
+                progressed = true
+                return .deviceCode(verificationURL: code.verificationURL, userCode: code.userCode)
+            case .assistant(let wire):
+                let assistant = try Assistant(wire)
+                guard assistant.id == assistantID else { throw DaemonFailure.invalidResponse }
+                result = assistant
+                return nil
+            }
+        }
+
+        func finish() throws -> Assistant {
+            guard let result else { throw DaemonFailure.invalidResponse }
+            return result
+        }
     }
 
     static func models(for assistantID: Aria_Daemon_V1_AssistantId) async throws -> [AssistantModel] {
