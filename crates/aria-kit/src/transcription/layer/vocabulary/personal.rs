@@ -162,7 +162,7 @@ impl FormBuilder {
     fn finish(self) -> Forms {
         let mut ordered: Vec<_> = self.unique.into_iter().collect();
         ordered.sort_by_key(|(_, (index, _))| *index);
-        let mut forms: HashMap<char, Vec<(Vec<char>, String)>> = HashMap::new();
+        let mut forms = Forms::new();
         for (form, (_, target)) in ordered {
             forms.entry(form[0]).or_default().push((form, target));
         }

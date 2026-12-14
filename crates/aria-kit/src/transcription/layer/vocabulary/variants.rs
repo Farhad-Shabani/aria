@@ -82,32 +82,29 @@ fn expand_term_variants(term: &str) -> Vec<String> {
     let mut options: Vec<Vec<String>> = segments
         .iter()
         .enumerate()
-        .filter_map(|(at, segment)| {
+        .filter_map(|(at, &segment)| {
             if is_digits(segment) {
-                let mut choices = vec![spelled_digits(segment), segment.clone()];
+                let mut choices = vec![spelled_digits(segment), segment.to_owned()];
                 if let Some(word) = one_word(segment) {
                     choices.push(word.to_owned());
                 }
                 Some(choices)
             } else if segment == "-" || segment == "_" {
                 None
-            } else if let Some((symbol, spoken)) = named_symbol(segment) {
-                names_symbol = true;
-                let mut choices = vec![spoken.to_owned()];
-                choices.extend(
-                    symbol_words::listed_names(symbol)
-                        .into_iter()
-                        .filter(|&name| name != spoken)
-                        .map(str::to_owned),
-                );
-                if let Some(point) = symbol_words::decimal_point_name(&segments, at) {
-                    choices.push(point.to_owned());
+            } else if segment.starts_with(char::is_alphabetic) {
+                let mut choices = vec![segment.to_owned()];
+                if (2..=3).contains(&segment.len()) {
+                    choices.push(spaced(segment));
                 }
                 Some(choices)
             } else {
-                let mut choices = vec![segment.clone()];
-                if (2..=3).contains(&segment.len()) {
-                    choices.push(spaced(segment));
+                names_symbol = true;
+                let mut choices: Vec<_> = symbol_words::listed_names(segment.chars().next()?)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                if let Some(point) = symbol_words::decimal_point_name(&segments, at) {
+                    choices.push(point.to_owned());
                 }
                 Some(choices)
             }
@@ -149,43 +146,28 @@ pub(super) fn can_expand(term: &str) -> bool {
 
 /// `[A-Za-z]+`, `[0-9]+`, and each symbol a spoken name types, `-` and `_`
 /// among them. `None` when the term holds a character no name says.
-fn segments(term: &str) -> Option<Vec<String>> {
-    let mut segments: Vec<String> = Vec::new();
-    let mut previous: Option<char> = None;
-    for c in term.chars() {
-        if c.is_whitespace() {
-            previous = None;
+fn segments(mut term: &str) -> Option<Vec<&str>> {
+    let mut segments = Vec::new();
+    while let Some(first) = term.chars().next() {
+        let rest = if first.is_ascii_alphabetic() {
+            term.trim_start_matches(|c: char| c.is_ascii_alphabetic())
+        } else if first.is_ascii_digit() {
+            term.trim_start_matches(|c: char| c.is_ascii_digit())
+        } else if first.is_whitespace() {
+            term = term.trim_start();
             continue;
-        }
-        if c.is_ascii_alphanumeric() {
-            match (previous, segments.last_mut()) {
-                (Some(last), Some(segment))
-                    if last.is_ascii_alphanumeric()
-                        && last.is_ascii_digit() == c.is_ascii_digit() =>
-                {
-                    segment.push(c);
-                }
-                _ => segments.push(c.to_string()),
-            }
-        } else if symbol_words::is_symbol(c) {
-            segments.push(c.to_string());
+        } else if symbol_words::is_symbol(first) {
+            &term[first.len_utf8()..]
         } else {
             return None;
-        }
-        if segments.len() > MAX_SEGMENTS {
+        };
+        if segments.len() == MAX_SEGMENTS {
             return None;
         }
-        previous = Some(c);
+        segments.push(&term[..term.len() - rest.len()]);
+        term = rest;
     }
     Some(segments)
-}
-
-fn named_symbol(segment: &str) -> Option<(char, &'static str)> {
-    let symbol = segment
-        .chars()
-        .next()
-        .filter(|c| !c.is_ascii_alphanumeric())?;
-    Some((symbol, symbol_words::word(symbol)?))
 }
 
 fn is_digits(segment: &str) -> bool {

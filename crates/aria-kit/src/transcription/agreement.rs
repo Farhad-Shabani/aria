@@ -8,7 +8,7 @@ use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
 
 use super::layer::SpokenParts;
-use super::sentences::{goes_on, without_closing_mark};
+use super::sentences::{ends_sentence, goes_on, without_closing_mark};
 use super::{
     ChunkStep, Horizon, Hypothesis, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
     TranscriptSegment, TranscriptUpdate, TranscriptionError, check_cancelled,
@@ -22,7 +22,6 @@ mod skipped;
 mod tests;
 mod window;
 
-use decode::Decode;
 use loudness::{FrameGrid, Loudness, Pause};
 use opening::Opening;
 pub use window::WindowOpening;
@@ -508,8 +507,8 @@ impl AgreementState {
             self.untimed = true;
         }
         let heard = self.read_decode(&hypothesis, decode_from, pause);
-        let heard_count = heard.words().len();
-        let skipped = self.skipped_speech(&loudness, heard.words());
+        let heard_count = heard.len();
+        let skipped = self.skipped_speech(&loudness, &heard);
         let (confirmed, standing) = self.buffer.agreement.agree(heard, skipped);
         let confirmed = self.commit(confirmed);
         // Relative to this decode's window, so it is read before the trim
@@ -551,38 +550,37 @@ impl AgreementState {
         hypothesis: &Hypothesis,
         decoded_from: u64,
         pause: BufferPause,
-    ) -> Decode {
+    ) -> Vec<Word> {
         let pause_end = match pause {
             BufferPause::None => None,
             BufferPause::Unbroken => {
                 tracing::debug!("buffer holds only the pause; decode ignored");
-                return Decode::default();
+                return Vec::new();
             }
             BufferPause::BrokenAt(at) => Some(at),
         };
-        let mut decode = Decode::from(self.words_of(hypothesis, decoded_from));
+        let mut words = self.words_of(hypothesis, decoded_from);
         let buffer_start = self.buffer.start();
         if decoded_from < buffer_start {
-            if decode.words().iter().any(|word| word.span.is_none()) {
+            if words.iter().any(|word| word.span.is_none()) {
                 tracing::debug!("lookback decode has an untimed word; buffers decode alone");
                 self.untimed = true;
                 self.buffer.agreement.lookback = None;
-                return Decode::default();
+                return Vec::new();
             }
             // Split before alignment, or the lookback can discard a new extension.
-            decode.split_extension(&self.buffer.agreement.delivered, buffer_start);
-            let words = decode.words();
+            decode::split_extension(&mut words, &self.buffer.agreement.delivered, buffer_start);
             // The delivered words place the split when the decode says
             // them again. Otherwise only its timings are left.
             let again = self.buffer.agreement.delivered_again(
-                words,
+                &words,
                 Some(LookbackWindow {
                     from: decoded_from,
                     pause_end,
                 }),
             );
             if let Some(again) = &again {
-                self.buffer.agreement.remember(again, words);
+                self.buffer.agreement.remember(again, &words);
             }
             let by_text = again.map(|again| again.words);
             let buffer_words = by_text.unwrap_or_else(|| {
@@ -601,15 +599,15 @@ impl AgreementState {
                 "lookback split"
             );
             if let Some(lookback) = &mut self.buffer.agreement.lookback {
-                lookback.sentence_ended_at_cut = decode.ended_before(buffer_words);
+                lookback.sentence_ended_at_cut = ended_before(&words, buffer_words);
             }
-            decode.discard_before(buffer_words);
+            words.drain(..buffer_words);
         }
-        if crammed(decode.words()) {
-            tracing::debug!(words = decode.words().len(), "decode invented words");
-            return Decode::default();
+        if crammed(&words) {
+            tracing::debug!(words = words.len(), "decode invented words");
+            return Vec::new();
         }
-        decode
+        words
     }
 
     fn words_of(&self, hypothesis: &Hypothesis, from: u64) -> Vec<Word> {
@@ -747,7 +745,7 @@ impl AgreementState {
         available: u64,
     ) -> Option<TranscriptSegment> {
         let skipped = self
-            .skipped_speech(loudness, self.buffer.agreement.candidate.words())
+            .skipped_speech(loudness, &self.buffer.agreement.candidate)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer.start());
         let tail = self.buffer.agreement.take_tail(skipped);
         let tail = self.commit(tail);
@@ -917,7 +915,7 @@ impl AgreementState {
 #[derive(Default)]
 struct Agreement {
     /// The latest hypothesis, including retained speech.
-    candidate: Decode,
+    candidate: Vec<Word>,
     /// Prefix excluded from delivery, including words covering delivered audio.
     emitted: usize,
     /// Set once a decode that no delivered text could place is placed by
@@ -985,7 +983,7 @@ impl Agreement {
     /// than hearing them afresh.
     fn next_buffer_keeping_waiting(&mut self, start: u64, lookback: u64) -> Self {
         let mut waiting = std::mem::take(&mut self.candidate);
-        waiting.discard_before(std::mem::take(&mut self.emitted));
+        waiting.drain(..std::mem::take(&mut self.emitted));
         Self {
             candidate: waiting,
             ..self.next_buffer(start, lookback)
@@ -1094,7 +1092,7 @@ impl Agreement {
 
     /// The latest decode's words still waiting for a second decode.
     fn waiting(&self) -> &[Word] {
-        &self.candidate.words()[self.emitted..]
+        &self.candidate[self.emitted..]
     }
 
     /// Takes one decode. Returns the words it newly agrees on with the last
@@ -1104,13 +1102,12 @@ impl Agreement {
     /// words before it go out: the ones past it would leave a hole behind.
     fn agree(
         &mut self,
-        current: impl Into<Decode>,
+        current: Vec<Word>,
         skipped: Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
-        let current = current.into();
         let waiting = self.waiting();
-        let said_again = (0..current.words().len())
-            .map(|at| lcp(waiting, &current.words()[at..]))
+        let said_again = (0..current.len())
+            .map(|at| lcp(waiting, &current[at..]))
             .max()
             .unwrap_or(0);
         let agreed = self.take_decode(current, skipped);
@@ -1123,47 +1120,46 @@ impl Agreement {
 
     fn take_decode(
         &mut self,
-        mut decode: Decode,
+        mut current: Vec<Word>,
         skipped: Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
         // An empty decode — a dropped window, or one `read_decode` threw out —
         // leaves the last good decode in force, so the emptiness does not
         // stall the steps after it.
-        if decode.words().is_empty() {
+        if current.is_empty() {
             return (None, Standing::Ignored);
         }
-        self.split_joined(&mut decode);
-        let retained_prefix_len = self.missing_prefix_len(decode.words());
+        self.split_joined(&mut current);
+        let retained_prefix_len = self.missing_prefix_len(&current);
         if let Some(count) = retained_prefix_len {
-            decode.restore_prefix(&self.candidate, count);
+            current.splice(..0, self.candidate[..count].iter().cloned());
         }
-        let current = decode.words();
-        if self.dropped_window(current) {
+        if self.dropped_window(&current) {
             // Two identical decodes in a row did not drop a word. The
             // decode in force named more than the audio holds.
             let again = self.dropped.as_deref().is_some_and(|dropped| {
-                dropped.len() == current.len() && lcp(dropped, current) == current.len()
+                dropped.len() == current.len() && lcp(dropped, &current) == current.len()
             });
             if !again {
-                self.dropped = Some(decode.into_words());
+                self.dropped = Some(current);
                 return (None, Standing::Ignored);
             }
         }
         self.dropped = None;
         let again = if self.emitted > 0 {
-            self.delivered_again(current, None)
+            self.delivered_again(&current, None)
         } else {
             None
         };
-        let placement = self.placed(current, again.as_ref().map(|again| again.words));
+        let placement = self.placed(&current, again.as_ref().map(|again| again.words));
         if let Some(again) = again.as_ref().filter(|_| placement.is_some()) {
-            self.remember(again, current);
+            self.remember(again, &current);
         }
         let recovered = placement.is_none();
         let (start, emitted) = match placement {
             Some(placement) => placement,
             None => {
-                let Some(start) = self.after_delivered_audio(current) else {
+                let Some(start) = self.after_delivered_audio(&current) else {
                     return (None, Standing::Ignored);
                 };
                 self.timing_recovery = true;
@@ -1184,9 +1180,9 @@ impl Agreement {
         // A decode placed by timing alone has not agreed with anything yet.
         let settled = !recovered
             && agreed == current.len()
-            && current.len() == self.candidate.words().len()
+            && current.len() == self.candidate.len()
             && skipped.is_none();
-        self.candidate = decode;
+        self.candidate = current;
         self.emitted = deliverable.max(emitted);
         let confirmed = self.deliver(start..deliverable);
         let standing = match skipped {
@@ -1200,22 +1196,21 @@ impl Agreement {
     /// Splits the word of `decode` that joins words already heard back
     /// into them: the waiting words it merged, or else the delivered stem
     /// of a joined filename.
-    fn split_joined(&self, decode: &mut Decode) {
+    fn split_joined(&self, decode: &mut Vec<Word>) {
         let Some(last) = self.delivered.last() else {
             return;
         };
         let waiting = self.waiting();
-        if waiting.is_empty() || !decode.split_merged(last, waiting) {
-            decode.split_extension(&self.delivered, self.start);
+        if waiting.is_empty() || !decode::split_merged(decode, last, waiting) {
+            decode::split_extension(decode, &self.delivered, self.start);
         }
     }
 
     fn missing_prefix_len(&self, current: &[Word]) -> Option<usize> {
         let anchor = current.get(..RESTORE_ANCHOR_WORDS)?;
         let opening = anchor[0].span.as_ref()?;
-        let candidate = self.candidate.words();
-        for offset in self.emitted + RESTORE_MIN_MISSING_WORDS..candidate.len() {
-            let Some(previous) = candidate.get(offset..offset + RESTORE_ANCHOR_WORDS) else {
+        for offset in self.emitted + RESTORE_MIN_MISSING_WORDS..self.candidate.len() {
+            let Some(previous) = self.candidate.get(offset..offset + RESTORE_ANCHOR_WORDS) else {
                 break;
             };
             if lcp(previous, anchor) != RESTORE_ANCHOR_WORDS {
@@ -1229,7 +1224,7 @@ impl Agreement {
                         old.start.abs_diff(new.start) <= RESTORE_TIMING_TOLERANCE_SAMPLES
                     })
             });
-            let uncovered = candidate[self.emitted..offset].iter().all(|word| {
+            let uncovered = self.candidate[self.emitted..offset].iter().all(|word| {
                 word.span
                     .as_ref()
                     .is_some_and(|span| span.end <= opening.start + RESTORE_MARGIN_SAMPLES)
@@ -1266,7 +1261,7 @@ impl Agreement {
             return Some((start, emitted));
         }
         tracing::debug!(
-            heard = self.candidate.words().len(),
+            heard = self.candidate.len(),
             current = current.len(),
             "decode lost its place"
         );
@@ -1399,10 +1394,10 @@ impl Agreement {
     /// dropped part of its window. It stays out of the record: settling on
     /// it would cut audio it never heard.
     fn dropped_window(&self, current: &[Word]) -> bool {
-        let lost = self.candidate.words().len().saturating_sub(current.len());
+        let lost = self.candidate.len().saturating_sub(current.len());
         if lost > TOLERATED_LOSS {
             tracing::debug!(
-                heard = self.candidate.words().len(),
+                heard = self.candidate.len(),
                 current = current.len(),
                 "decode dropped part of its window"
             );
@@ -1415,13 +1410,13 @@ impl Agreement {
             return None;
         }
         let start = range.start;
-        let words = &self.candidate.words()[range];
+        let words = &self.candidate[range];
         let segment = segment_of(words)?;
         let at_cut = self
             .lookback
             .take()
             .and_then(|cut| cut.sentence_ended_at_cut);
-        let ended_before = self.candidate.ended_before(start).or(at_cut);
+        let ended_before = ended_before(&self.candidate, start).or(at_cut);
         if goes_on(ended_before)
             && let Some(last) = self.delivered.last_mut()
         {
@@ -1433,7 +1428,7 @@ impl Agreement {
     }
 
     fn tail_range(&self, skipped: Option<u64>) -> std::ops::Range<usize> {
-        let words = self.candidate.words();
+        let words = &self.candidate;
         let undelivered = self
             .repeated(words, 1)
             .unwrap_or(words.len())
@@ -1446,7 +1441,7 @@ impl Agreement {
     }
 
     fn preview(&self) -> String {
-        self.candidate.words()[self.tail_range(None)]
+        self.candidate[self.tail_range(None)]
             .iter()
             .map(|word| word.text.as_str())
             .collect::<Vec<_>>()
@@ -1512,6 +1507,13 @@ impl Word {
     /// How far a word's timed edges drift between decodes.
     const DRIFT: u64 = (HEARD_MARGIN_FRAMES * TRIM_FRAME_SAMPLES) as u64;
 
+    fn shares_audio(&self, other: &Self) -> bool {
+        self.span
+            .as_ref()
+            .zip(other.span.as_ref())
+            .is_some_and(|(a, b)| a.start < b.end && b.start < a.end)
+    }
+
     /// Whether the two share more audio than their edges drift.
     fn overlaps_past_drift(&self, other: &Self) -> bool {
         self.span
@@ -1574,6 +1576,11 @@ fn lcp(previous: &[Word], current: &[Word]) -> usize {
         .zip(current)
         .take_while(|(left, right)| spoken(&left.text) == spoken(&right.text))
         .count()
+}
+
+fn ended_before(words: &[Word], at: usize) -> Option<bool> {
+    at.checked_sub(1)
+        .map(|before| ends_sentence(&words[before].text))
 }
 
 /// A final period can change between decodes, but `toml` cannot confirm `.toml`.

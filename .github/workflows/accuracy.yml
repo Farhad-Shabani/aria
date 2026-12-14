@@ -112,7 +112,7 @@ jobs:
           wait "$build"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: base
-        with:
+        with: &base-results
           path: build/stored-results
           key: stt-results-${{ steps.inputs.outputs.results }}-${{ needs.scope.outputs.base }}
       - name: Note a base commit with no stored results
@@ -178,9 +178,7 @@ jobs:
           fi
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.measured.outputs.save == 'true'
-        with:
-          path: build/stored-results
-          key: stt-results-${{ steps.inputs.outputs.results }}-${{ needs.scope.outputs.base }}
+        with: *base-results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && github.event_name == 'pull_request'
         with: &candidate-results

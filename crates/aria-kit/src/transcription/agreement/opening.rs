@@ -377,7 +377,7 @@ fn said_again(waiting: &[Word], spoken: &[String], decode: &[Word], said: &[Stri
     for (word, spoken) in waiting.iter().zip(spoken).rev() {
         let mut row = vec![0_usize; decode.len() + 1];
         for at in (0..decode.len()).rev() {
-            let says = *spoken == said[at] && shares_audio(word, &decode[at..=at]);
+            let says = *spoken == said[at] && word.shares_audio(&decode[at]);
             row[at] = (later[at + 1] + usize::from(says))
                 .max(later[at])
                 .max(row[at + 1]);
@@ -408,14 +408,3 @@ fn spoken_texts(words: &[Word]) -> Vec<String> {
     words.iter().map(|word| spoken(&word.text)).collect()
 }
 
-/// Whether every word of `run` overlaps the audio of `whole`. Letters timed
-/// past a typed "QA" spell a second "QA".
-pub(super) fn shares_audio(whole: &Word, run: &[Word]) -> bool {
-    whole.span.as_ref().is_some_and(|whole| {
-        run.iter().all(|word| {
-            word.span
-                .as_ref()
-                .is_some_and(|word| word.start < whole.end && whole.start < word.end)
-        })
-    })
-}

@@ -246,14 +246,11 @@ pub(super) fn listed_names(character: char) -> Vec<&'static str> {
     }
 }
 
-pub(super) fn decimal_point_name(parts: &[impl AsRef<str>], at: usize) -> Option<&'static str> {
-    let [before, dot, after] = parts.get(at.checked_sub(1)?..=at + 1)? else {
+pub(super) fn decimal_point_name(parts: &[&str], at: usize) -> Option<&'static str> {
+    let &[before, ".", after] = parts.get(at.checked_sub(1)?..=at + 1)? else {
         return None;
     };
-    if dot.as_ref() != "." {
-        return None;
-    }
-    decimal_point_between(before.as_ref(), after.as_ref())
+    decimal_point_between(before, after)
 }
 
 pub(super) fn same_decimal_point(a: &str, b: &str, before: &str, after: &str) -> bool {
