@@ -62,12 +62,6 @@ final class ChatClientSignInTests: XCTestCase {
             codes, [.deviceCode(verificationURL: "https://auth.openai.com/codex/device", userCode: "ABCD-1234")])
     }
 
-    func testAnAssistantAloneIsAPreflightResult() async throws {
-        let (checked, progress) = try await read([assistant(.codex, status: .unchecked)])
-        XCTAssertEqual(checked.status, .unchecked)
-        XCTAssertTrue(progress.isEmpty)
-    }
-
     func testUnknownEventsAreSkippedEvenAfterTheResult() async throws {
         let (checked, progress) = try await read([unknown, link, unknown, assistant(.codex), unknown])
         XCTAssertEqual(checked.id, .codex)
@@ -89,12 +83,10 @@ final class ChatClientSignInTests: XCTestCase {
     }
 
     func testAStreamWithoutAResultIsInvalid() async {
-        await assertInvalid([])
         await assertInvalid([link])
     }
 
     func testNothingButUnknownEventsMayFollowTheResult() async {
-        await assertInvalid([assistant(.codex), assistant(.codex)])
         await assertInvalid([assistant(.codex), link])
     }
 

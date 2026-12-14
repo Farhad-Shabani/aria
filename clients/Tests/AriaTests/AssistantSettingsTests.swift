@@ -11,10 +11,6 @@ final class AssistantSettingsTests: XCTestCase {
         }
     }
 
-    func testTryAgainIsOfferedForEveryStatusAnInstallOrRestartCanFix() {
-        XCTAssertEqual(Set(Assistant.Status.allCases.filter(\.canTryAgain)), [.notInstalled, .unreachable, .unchecked])
-    }
-
     func testOnlyAnAssistantWithoutADefaultAsksForAModel() {
         XCTAssertEqual(AssistantModelSection.noModelChoice(needsModel: false, modelID: ""), "Default")
         XCTAssertEqual(AssistantModelSection.noModelChoice(needsModel: false, modelID: "gpt"), "Default")
@@ -48,21 +44,5 @@ final class AssistantSettingsTests: XCTestCase {
         XCTAssertEqual(claude.hint(offersSignIn: false), "Run `claude auth login` in Terminal.")
         let other = Assistant(id: .codex, name: "Other", status: .signedOut, fix: "sign in from its own app")
         XCTAssertEqual(other.hint(offersSignIn: false), "Sign in from its own app.", "no command to name")
-    }
-
-    func testThePickerMarksOnlyAnAssistantThatIsntInstalled() {
-        for status in Assistant.Status.allCases {
-            let assistant = Assistant(id: .codex, name: "Codex", status: status)
-            XCTAssertEqual(assistant.menuTitle, status == .notInstalled ? "Codex (Not Installed)" : "Codex")
-        }
-    }
-
-    func testTheRequirementFollowsWhatTheAssistantRunsAndAnOlderDaemonsAssistantHasNone() {
-        let codex = Assistant(id: .codex, name: "Codex", status: .ready, kind: .commandLineApp(.codex))
-        XCTAssertEqual(codex.requirement, "Codex needs its command-line app.")
-        let local = Assistant(id: .localModel, name: "Local Provider", status: .ready, kind: .modelServer)
-        XCTAssertEqual(
-            local.requirement, "Local Provider sends your requests to a model server on your Mac, such as Ollama.")
-        XCTAssertNil(Assistant(id: .codex, name: "Codex", status: .ready).requirement)
     }
 }

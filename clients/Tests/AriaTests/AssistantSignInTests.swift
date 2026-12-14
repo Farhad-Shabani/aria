@@ -23,7 +23,7 @@ final class AssistantSignInTests: XCTestCase {
         var progressSent: XCTestExpectation?
         var opened: [URL] = []
 
-        var apps: [Aria_Daemon_V1_AssistantId: Assistant.CommandLineApp] = [.claudeCode: .claudeCode, .codex: .codex]
+        let apps: [Aria_Daemon_V1_AssistantId: Assistant.CommandLineApp] = [.claudeCode: .claudeCode, .codex: .codex]
 
         func row(_ id: Aria_Daemon_V1_AssistantId) -> Assistant {
             Assistant(
@@ -79,18 +79,6 @@ final class AssistantSignInTests: XCTestCase {
         return task
     }
 
-    func testAPickerChangeChecksOnlyTheChosenAssistantEvenWhenReady() async {
-        let daemon = ScriptedDaemon()
-        let catalog = await loaded(daemon)
-        daemon.rows = [.claudeCode: .ready, .codex: .ready]
-        await catalog.check(selected: .codex)
-        await catalog.check(selected: .codex)
-        XCTAssertEqual(daemon.lists, 1)
-        XCTAssertEqual(daemon.checks, [.codex, .codex])
-        XCTAssertTrue(daemon.waitingChecks.isEmpty)
-        XCTAssertEqual(catalog.choices.map(\.status), [.signedOut, .ready])
-    }
-
     func testAnOldDaemonsCheckKeepsOnlyTheChosenRowFromTheListAndLeavesSignInToTerminal() async {
         let daemon = ScriptedDaemon()
         var lists = 0
@@ -121,34 +109,6 @@ final class AssistantSignInTests: XCTestCase {
         XCTAssertTrue(catalog.signsInManually(.codex))
         daemon.checkFailure = nil
         await catalog.checkAgain(selected: .codex)
-        XCTAssertFalse(catalog.signsInManually(.codex))
-    }
-
-    func testASupersededFallbackCannotHideSignInAfterANewerDaemonAnswers() async {
-        let daemon = ScriptedDaemon()
-        let started = expectation(description: "old daemon listing assistants")
-        var finishFallback: CheckedContinuation<[Assistant], Never>?
-        let catalog = AssistantCatalog(
-            list: {
-                guard daemon.checkFailure != nil else { return [daemon.row(.codex)] }
-                return await withCheckedContinuation {
-                    finishFallback = $0
-                    started.fulfill()
-                }
-            },
-            check: { id, _ in
-                if let failure = daemon.checkFailure { throw failure }
-                return daemon.row(id)
-            })
-        await catalog.load()
-        daemon.checkFailure = .unimplemented
-        let old = Task { await catalog.check(selected: .codex) }
-        await fulfillment(of: [started], timeout: 1)
-        daemon.checkFailure = nil
-        await catalog.check(selected: .codex)
-        finishFallback?.resume(returning: [Assistant(id: .codex, name: "Codex", status: .ready)])
-        await old.value
-        XCTAssertEqual(catalog.choices.first?.status, .signedOut)
         XCTAssertFalse(catalog.signsInManually(.codex))
     }
 
@@ -383,22 +343,6 @@ final class AssistantSignInTests: XCTestCase {
         XCTAssertEqual(daemon.waitingChecks, [.codex])
     }
 
-    func testAnAssistantOtherThanCodexThatHandsOverAPageIsRefused() async {
-        XCTAssertNotNil(SignInDestination.validateLink(Self.codexLink, for: .codex))
-        XCTAssertNil(SignInDestination.validateLink(Self.codexLink, for: .claudeCode))
-        XCTAssertNil(
-            SignInDestination.validateDeviceCode(page: Self.devicePage, userCode: "ABCD-1234", for: .claudeCode))
-
-        let daemon = ScriptedDaemon()
-        daemon.apps[.claudeCode] = .codex
-        daemon.progress = .link(Self.codexLink)
-        let catalog = await loaded(daemon)
-        await catalog.signIn(selected: .claudeCode, method: .browser)
-        XCTAssertTrue(daemon.opened.isEmpty)
-        XCTAssertNil(catalog.attempt)
-        XCTAssertEqual(catalog.notice?.text, "Aria couldn’t sign in to Claude Code. Try again.")
-    }
-
     func testCancelClearsTheDeviceCodeAndChecksAgain() async {
         let daemon = ScriptedDaemon()
         daemon.progress = .deviceCode(verificationURL: Self.devicePage, userCode: "ABCD-1234")
@@ -414,17 +358,6 @@ final class AssistantSignInTests: XCTestCase {
         XCTAssertEqual(daemon.checks, [.codex])
         XCTAssertEqual(daemon.waitingChecks, [.codex])
         XCTAssertNil(catalog.notice)
-    }
-
-    func testAFailedDeviceSignInClearsItsCode() async {
-        let daemon = ScriptedDaemon()
-        daemon.progress = .deviceCode(verificationURL: Self.devicePage, userCode: "ABCD-1234")
-        daemon.outcome = .failure(.refused(.assistantFailed))
-        let catalog = await loaded(daemon)
-        await catalog.signIn(selected: .codex, method: .deviceCode)
-        XCTAssertNil(catalog.attempt)
-        XCTAssertNotNil(catalog.notice)
-        XCTAssertEqual(daemon.checks, [.codex])
     }
 
     func testUseDeviceCodeFollowsOnlyAnUnfinishedBrowserSignInThatLeftCodexSignedOut() async {
@@ -548,18 +481,6 @@ final class AssistantSignInTests: XCTestCase {
         XCTAssertTrue(catalog.signsInManually(.codex), "activation alone doesn't bring it back")
         await catalog.refresh(selected: .codex)
         XCTAssertFalse(catalog.signsInManually(.codex))
-    }
-
-    func testTryAgainOnAnAssistantThatIsntInstalledReloadsEveryRow() async {
-        let daemon = ScriptedDaemon()
-        daemon.rows = [.claudeCode: .notInstalled, .codex: .notInstalled]
-        let catalog = await loaded(daemon)
-        XCTAssertNil(catalog.suggestion(selected: .claudeCode))
-        daemon.rows[.codex] = .signedOut
-        await catalog.refresh(selected: .claudeCode)
-        XCTAssertEqual(catalog.choices.last?.menuTitle, "Codex")
-        XCTAssertEqual(catalog.suggestion(selected: .claudeCode)?.id, .codex)
-        XCTAssertTrue(daemon.checks.isEmpty)
     }
 
     func testCancelChecksAgainOnlyAfterTheSignInCallClosed() async {

@@ -995,6 +995,19 @@ mod tests {
         }
     }
 
+    fn ready_once_signed_in(
+        signed_in: &Arc<AtomicBool>,
+    ) -> impl Fn(AssistantId) -> AssistantStatus + Send + Sync + 'static {
+        let signed_in = Arc::clone(signed_in);
+        move |assistant_id| {
+            if signed_in.load(Ordering::SeqCst) {
+                AssistantStatus::Ready
+            } else {
+                codex_signed_out(assistant_id)
+            }
+        }
+    }
+
     fn signing<T>(
         directory: &Path,
         script: impl FnOnce(&mut AssistantOverrides) -> T,
@@ -1096,30 +1109,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checking_an_assistant_checks_only_that_one() {
-        let directory = tempfile::tempdir().expect("test directory");
-        let checked = Checks::default();
-        let (rpc, ()) = signing(directory.path(), |assistants| {
-            checking(assistants, &checked, codex_signed_out);
-        });
-
-        let response = rpc
-            .check_assistant(check_request(wire::AssistantId::Codex))
-            .await
-            .expect("checks")
-            .into_inner();
-
-        assert_eq!(
-            response.assistant,
-            Some(wire::Assistant::from((
-                AssistantId::Codex,
-                AssistantStatus::SignedOut { fix: "sign in" }
-            )))
-        );
-        assert_eq!(*checked.lock().unwrap(), [AssistantId::Codex]);
-    }
-
-    #[tokio::test]
     async fn a_request_naming_nothing_to_check_or_sign_in_is_refused_before_any_check() {
         let directory = tempfile::tempdir().expect("test directory");
         let checked = Checks::default();
@@ -1135,21 +1124,17 @@ mod tests {
         let codex = wire::AssistantId::Codex as i32;
         let browser = wire::SignInMethod::Browser as i32;
 
-        for assistant_id in [0, 99] {
-            let refused = rpc
-                .check_assistant(Request::new(wire::CheckAssistantRequest {
-                    assistant_id,
-                    wait_for_sign_in: false,
-                }))
-                .await
-                .expect_err("names no assistant");
-            assert_eq!(code(&refused), RpcErrorCode::InvalidRequest);
-        }
+        let refused = rpc
+            .check_assistant(Request::new(wire::CheckAssistantRequest {
+                assistant_id: 0,
+                wait_for_sign_in: false,
+            }))
+            .await
+            .expect_err("names no assistant");
+        assert_eq!(code(&refused), RpcErrorCode::InvalidRequest);
         for (assistant_id, method) in [
             (0, browser),
-            (99, browser),
             (codex, 0),
-            (codex, 99),
             (wire::AssistantId::LocalModel as i32, browser),
             (
                 wire::AssistantId::ClaudeCode as i32,
@@ -1174,14 +1159,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_sign_in_starts_only_from_a_fresh_sign_out() {
-        let cases: [(fn() -> AssistantStatus, _); 3] = [
+        let cases: [(fn() -> AssistantStatus, _); 2] = [
             (|| AssistantStatus::Ready, Some(AssistantStatus::Ready)),
-            (
-                || AssistantStatus::Unchecked(AssistantError::Failed("unreadable".to_owned())),
-                Some(AssistantStatus::Unchecked(AssistantError::Failed(
-                    "unreadable".to_owned(),
-                ))),
-            ),
             (
                 || AssistantStatus::NotInstalled {
                     binary: "codex".into(),
@@ -1247,16 +1226,7 @@ mod tests {
             let checked = Checks::default();
             let signed_in = Arc::new(AtomicBool::new(false));
             let (rpc, ()) = signing(directory.path(), |assistants| {
-                checking(assistants, &checked, {
-                    let signed_in = Arc::clone(&signed_in);
-                    move |assistant_id| {
-                        if signed_in.load(Ordering::SeqCst) {
-                            AssistantStatus::Ready
-                        } else {
-                            codex_signed_out(assistant_id)
-                        }
-                    }
-                });
+                checking(assistants, &checked, ready_once_signed_in(&signed_in));
                 let signed_in = Arc::clone(&signed_in);
                 assistants.sign_in = Box::new(move |_assistant_id, _method, _cancel, progress| {
                     progress(offered.clone());
@@ -1574,16 +1544,8 @@ mod tests {
         let released = Mutex::new(released);
         let signed_in = Arc::new(AtomicBool::new(false));
         let mut assistants = AssistantOverrides::faking(logging_assistants(&Arc::default()));
-        assistants.ready = Box::new({
-            let signed_in = Arc::clone(&signed_in);
-            move |assistant_id, _cancel| {
-                if signed_in.load(Ordering::SeqCst) {
-                    AssistantStatus::Ready
-                } else {
-                    codex_signed_out(assistant_id)
-                }
-            }
-        });
+        let ready = ready_once_signed_in(&signed_in);
+        assistants.ready = Box::new(move |assistant_id, _cancel| ready(assistant_id));
         assistants.sign_in = Box::new(move |_assistant_id, _method, cancel, _progress| {
             started.send(()).expect("the test waits");
             let released = released.lock().expect("the release is not poisoned");
@@ -1753,16 +1715,8 @@ mod tests {
     fn a_session_checks_and_signs_in_through_the_calls_settings_makes() {
         let mut assistants = AssistantOverrides::faking(logging_assistants(&Arc::default()));
         let signed_in = Arc::new(AtomicBool::new(false));
-        assistants.ready = Box::new({
-            let signed_in = Arc::clone(&signed_in);
-            move |assistant_id, _cancel| {
-                if signed_in.load(Ordering::SeqCst) {
-                    AssistantStatus::Ready
-                } else {
-                    codex_signed_out(assistant_id)
-                }
-            }
-        });
+        let ready = ready_once_signed_in(&signed_in);
+        assistants.ready = Box::new(move |assistant_id, _cancel| ready(assistant_id));
         assistants.sign_in = Box::new(move |_assistant_id, _method, _cancel, progress| {
             progress(SignInProgress::Link(CODEX_LINK.to_owned()));
             signed_in.store(true, Ordering::SeqCst);

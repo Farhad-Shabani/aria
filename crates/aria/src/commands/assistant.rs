@@ -436,46 +436,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn status_and_sign_in_take_an_assistant_and_sign_in_a_code() {
-        assert!(matches!(
-            Cli::try_parse_from([
-                "aria",
-                "assistant",
-                "status",
-                "--assistant",
-                "codex",
-                "--json"
-            ])
-            .unwrap()
-            .command,
-            Command::Assistant {
-                command: AssistantCommand::Status {
-                    assistant_id: Some(AssistantId::Codex),
-                    json: true,
-                },
-            }
-        ));
-        assert!(matches!(
-            Cli::try_parse_from(["aria", "assistant", "sign-in", "--device-code"])
-                .unwrap()
-                .command,
-            Command::Assistant {
-                command: AssistantCommand::SignIn {
-                    assistant_id: None,
-                    device_code: true,
-                },
-            }
-        ));
-        for args in [
-            vec!["aria", "assistant", "sign-in", "codex"],
-            vec!["aria", "assistant", "sign-in", "--assistant", "openai"],
-            vec!["aria", "assistant", "login"],
-        ] {
-            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
-        }
-    }
-
     fn checked(
         assistant_id: AssistantId,
         readiness: AssistantReadiness,
@@ -489,62 +449,41 @@ mod tests {
     }
 
     #[test]
-    fn a_signed_out_assistant_points_to_aria_sign_in_not_its_own_login() {
-        let report = report(&checked(
-            AssistantId::Codex,
-            AssistantReadiness::SignedOut,
-            Some("run `codex login` in Terminal"),
-        ));
-
-        assert_eq!(
-            report,
-            "Codex isn't signed in; run `aria assistant sign-in --assistant codex`"
-        );
-    }
-
-    #[test]
-    fn an_unchecked_cli_gives_the_reason_then_its_read_only_status_command() {
-        let reason = "its status check couldn’t be read";
-
-        assert_eq!(
-            report(&checked(
+    fn a_report_names_the_state_then_what_to_do_next() {
+        for (assistant_id, readiness, fix, expected) in [
+            (
+                AssistantId::Codex,
+                AssistantReadiness::SignedOut,
+                Some("run `codex login` in Terminal"),
+                "Codex isn't signed in; run `aria assistant sign-in --assistant codex`",
+            ),
+            (
                 AssistantId::ClaudeCode,
                 AssistantReadiness::Unchecked,
-                Some(reason)
-            )),
-            format!(
-                "Aria couldn't check Claude Code; {reason}; to check it yourself, run `claude auth status`"
-            )
-        );
-        assert_eq!(
-            report(&checked(
-                AssistantId::LocalModel,
-                AssistantReadiness::Unreachable,
-                Some("start the server")
-            )),
-            "Local Provider isn't answering; start the server"
-        );
-        assert_eq!(
-            report(&checked(
-                AssistantId::Codex,
-                AssistantReadiness::Ready,
-                None
-            )),
-            "Codex is ready"
-        );
-    }
-
-    #[test]
-    fn a_missing_app_adds_the_page_that_says_how_to_install_it() {
-        assert_eq!(
-            report(&checked(
+                Some("its status check couldn’t be read"),
+                "Aria couldn't check Claude Code; its status check couldn’t be read; to check it \
+                 yourself, run `claude auth status`",
+            ),
+            (
                 AssistantId::ClaudeCode,
                 AssistantReadiness::NotInstalled,
-                Some("install the `claude` command")
-            )),
-            "Claude Code isn't installed; install the `claude` command; see \
-             https://code.claude.com/docs/en/setup"
-        );
+                Some("install the `claude` command"),
+                "Claude Code isn't installed; install the `claude` command; see \
+                 https://code.claude.com/docs/en/setup",
+            ),
+            (
+                AssistantId::Codex,
+                AssistantReadiness::Ready,
+                None,
+                "Codex is ready",
+            ),
+        ] {
+            assert_eq!(
+                report(&checked(assistant_id, readiness, fix)),
+                expected,
+                "{readiness:?}"
+            );
+        }
     }
 
     #[test]
@@ -635,13 +574,6 @@ mod tests {
         ClientError::Rpc(RpcFailure::new(code, "the daemon's message"))
     }
 
-    fn unimplemented() -> ClientError {
-        ClientError::Transport {
-            kind: TransportFailure::Unimplemented,
-            message: "unknown method".to_owned(),
-        }
-    }
-
     #[test]
     fn each_refusal_says_what_to_run_next() {
         let message =
@@ -672,14 +604,6 @@ mod tests {
                 .ends_with("`aria assistant sign-in --assistant codex --device-code`")
         );
         assert_eq!(
-            message(
-                AssistantId::ClaudeCode,
-                browser,
-                refused(RpcErrorCode::AssistantFailed)
-            ),
-            "Claude Code didn't finish signing in; try again"
-        );
-        assert_eq!(
             message(codex, browser, refused(RpcErrorCode::InvalidRequest)),
             "the daemon's message"
         );
@@ -687,6 +611,10 @@ mod tests {
 
     #[test]
     fn a_daemon_older_than_the_command_says_to_update_it() {
+        let unimplemented = || ClientError::Transport {
+            kind: TransportFailure::Unimplemented,
+            message: "unknown method".to_owned(),
+        };
         let sign_in = |assistant_id| {
             sign_in_error(assistant_id, SignInMethod::Browser, unimplemented()).to_string()
         };

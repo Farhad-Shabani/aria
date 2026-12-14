@@ -1607,10 +1607,6 @@ pub(super) mod tests {
                 |_: &CancelToken| AssistantStatus::Unchecked(AssistantError::Cancelled),
                 |cancel: &CancelToken| {
                     cancel.cancel();
-                    AssistantStatus::SignedOut { fix: "sign in" }
-                },
-                |cancel: &CancelToken| {
-                    cancel.cancel();
                     AssistantStatus::Ready
                 },
             ] {

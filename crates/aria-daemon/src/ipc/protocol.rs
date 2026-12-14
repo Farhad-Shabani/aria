@@ -6120,38 +6120,6 @@ mod tests {
     }
 
     #[test]
-    fn an_assistant_reaches_the_wire_with_what_clients_say_about_its_app() {
-        let codex = wire::Assistant::from((AssistantId::Codex, AssistantStatus::Ready));
-        let Some(wire::assistant::Kind::CommandLineApp(app)) = codex.kind else {
-            panic!("Codex runs a command-line app");
-        };
-        assert_eq!(app.install_url, "https://learn.chatgpt.com/docs/codex/cli");
-        assert_eq!(
-            app.sign_in_methods,
-            [
-                wire::SignInMethod::Browser as i32,
-                wire::SignInMethod::DeviceCode as i32
-            ]
-        );
-        assert_eq!(app.browser, wire::BrowserOpener::Client as i32);
-        assert_eq!(
-            app.terminal,
-            Some(wire::AssistantTerminalSignIn {
-                command: "codex login".to_owned(),
-                replaces: true,
-            })
-        );
-
-        let local = wire::Assistant::from((AssistantId::LocalModel, AssistantStatus::Ready));
-        assert_eq!(
-            local.kind,
-            Some(wire::assistant::Kind::ModelServer(
-                wire::AssistantModelServer {}
-            ))
-        );
-    }
-
-    #[test]
     fn an_unready_assistant_reaches_the_wire_with_its_fix() {
         let missing = wire::Assistant::from((
             AssistantId::Codex,

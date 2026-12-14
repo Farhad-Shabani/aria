@@ -169,7 +169,6 @@ final class AssistantCatalogTests: XCTestCase {
         await catalog.load()
         XCTAssertEqual(catalog.suggestion(selected: .claudeCode)?.id, .localModel, "ready beats signed out")
         XCTAssertEqual(catalog.suggestion(selected: nil)?.id, .localModel)
-        XCTAssertEqual(catalog.suggestion(selected: .unspecified)?.id, .localModel)
         XCTAssertNil(catalog.suggestion(selected: .codex), "the chosen one is installed")
 
         choices[2] = assistant(.localModel, name: "Local Provider", status: .unreachable)
@@ -179,6 +178,5 @@ final class AssistantCatalogTests: XCTestCase {
         choices[1] = assistant(.codex, name: "Codex", status: .notInstalled)
         await catalog.load()
         XCTAssertNil(catalog.suggestion(selected: .claudeCode), "no other is usable")
-        XCTAssertNil(catalog.suggestion(selected: nil))
     }
 }

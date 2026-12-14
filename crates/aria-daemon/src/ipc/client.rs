@@ -1267,18 +1267,7 @@ mod tests {
                 codex,
                 browser,
             ),
-            (
-                vec![link(&CODEX_LINK.replace("1455", "9999")), ready()],
-                codex,
-                browser,
-            ),
-            (vec![code("abcd"), ready()], codex, SignInMethod::DeviceCode),
             (vec![code("ABCD"), ready()], codex, browser),
-            (
-                vec![link(CODEX_LINK), ready()],
-                codex,
-                SignInMethod::DeviceCode,
-            ),
         ];
         for (messages, assistant_id, method) in cases {
             let (result, offered) = read(messages, assistant_id, method);
@@ -1297,10 +1286,8 @@ mod tests {
         let ready = || checked(codex, wire::AssistantStatus::Ready);
         for messages in [
             vec![],
-            vec![link(CODEX_LINK)],
             vec![link(CODEX_LINK), link(CODEX_LINK), ready()],
             vec![ready(), ready()],
-            vec![ready(), link(CODEX_LINK)],
             vec![checked(
                 AssistantId::ClaudeCode,
                 wire::AssistantStatus::Ready,

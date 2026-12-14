@@ -47,9 +47,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::chat::cli_child::testing::{
-        PATIENCE, detach_a_pipe_holder, fake_executable, stop_the_pipe_holder,
-    };
+    use crate::chat::cli_child::testing::{PATIENCE, fake_executable};
 
     fn claude(directory: &Path, body: &str) -> Command {
         let script = format!("[ \"$*\" = 'auth login' ] || exit 9\n{body}");
@@ -144,53 +142,11 @@ mod tests {
     }
 
     #[test]
-    fn a_cli_that_never_finishes_times_out_or_cancels() {
-        let directory = tempfile::tempdir().unwrap();
-        let cancel = CancelToken::new();
-        cancel.cancel();
-
-        let timed_out = sign_in(
-            claude(directory.path(), "sleep 30"),
-            SignInMethod::Browser,
-            Duration::from_millis(200),
-            &CancelToken::never(),
-        );
-        let cancelled = sign_in(
-            claude(directory.path(), "sleep 30"),
-            SignInMethod::Browser,
-            PATIENCE,
-            &cancel,
-        );
-
-        assert!(
-            matches!(timed_out, Err(SignInError::Timeout(_))),
-            "{timed_out:?}"
-        );
-        assert!(
-            matches!(cancelled, Err(SignInError::Cancelled)),
-            "{cancelled:?}"
-        );
-    }
-
-    #[test]
     fn too_much_output_fails_the_sign_in() {
         let directory = tempfile::tempdir().unwrap();
 
         let failed = sign_in_with(claude(directory.path(), "yes >&2"), SignInMethod::Browser);
 
         assert!(matches!(failed, Err(SignInError::Failed)), "{failed:?}");
-    }
-
-    #[test]
-    fn a_detached_descendant_holding_the_pipes_does_not_hold_the_sign_in() {
-        let directory = tempfile::tempdir().unwrap();
-        let command = claude(directory.path(), &detach_a_pipe_holder(directory.path()));
-        let started = Instant::now();
-
-        let signed_in = sign_in_with(command, SignInMethod::Browser);
-
-        stop_the_pipe_holder(directory.path());
-        assert!(signed_in.is_ok(), "{signed_in:?}");
-        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

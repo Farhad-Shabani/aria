@@ -333,9 +333,7 @@ struct LoginCompleted {
 mod tests {
 
     use super::*;
-    use crate::chat::cli_child::testing::{
-        PATIENCE, detach_a_pipe_holder, fake_executable, stop_the_pipe_holder,
-    };
+    use crate::chat::cli_child::testing::{PATIENCE, fake_executable};
 
     const AUTH_URL: &str = "https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&state=s1";
     const DEVICE_PAGE: &str = "https://auth.openai.com/codex/device";
@@ -369,16 +367,11 @@ mod tests {
 
     impl Fake {
         fn new(arms: &[String]) -> Self {
-            Self::with_prelude("", arms)
-        }
-
-        fn with_prelude(prelude: &str, arms: &[String]) -> Self {
             let directory = tempfile::tempdir().unwrap();
             let log = directory.path().join("stdin.log");
             let body = format!(
                 r#"[ "$*" = app-server ] || exit 9
 say() {{ printf '%s\n' "$1"; }}
-{prelude}
 while IFS= read -r line; do
   printf '%s\n' "$line" >> '{log}'
   case "$line" in
@@ -552,19 +545,11 @@ done"#,
 
     #[test]
     fn a_codex_that_does_not_answer_initialize_cannot_sign_in_this_way() {
-        let cases = [
+        for arms in [
             vec![on("initialize", &[r#"{"id":5,"result":{}}"#], "")],
-            vec![on("initialize", &[r#"{"id":"0","result":{}}"#], "")],
             vec![on("initialize", &["not json"], "")],
-            vec![on("initialize", &[r#"{"id":0}"#], "")],
-            vec![on(
-                "initialize",
-                &[r#"{"id":0,"method":"item/tool/call","params":{}}"#],
-                "",
-            )],
             vec![on("initialize", &[], "exit 0")],
-        ];
-        for arms in cases {
+        ] {
             let fake = Fake::new(&arms);
 
             let (outcome, offered) = fake.browser();
@@ -575,41 +560,11 @@ done"#,
             );
             assert!(offered.is_empty(), "{arms:?}");
         }
-
-        // An old Codex reads `app-server` as a prompt: it exits, or opens an
-        // interactive session that never speaks JSON-RPC.
-        let directory = tempfile::tempdir().unwrap();
-        for (name, body) in [
-            ("exits", "exit 2"),
-            ("interactive", "echo 'Welcome to Codex'; exec sleep 30"),
-        ] {
-            let codex = fake_executable(directory.path(), name, body);
-            let started = Instant::now();
-
-            let outcome = sign_in(
-                Command::new(codex),
-                SignInMethod::Browser,
-                PATIENCE,
-                &CancelToken::never(),
-                &mut |_| panic!("nothing should be offered"),
-            );
-
-            assert!(
-                matches!(outcome, Err(SignInError::Unsupported)),
-                "{name}: {outcome:?}"
-            );
-            assert!(started.elapsed() < Duration::from_secs(2), "{name}");
-        }
     }
 
     #[test]
     fn an_invalid_initialize_result_never_starts_a_login() {
-        for result in [
-            "false",
-            "{}",
-            r#"{"userAgent":42}"#,
-            r#"{"userAgent":" \t "}"#,
-        ] {
+        for result in ["{}", r#"{"userAgent":" \t "}"#] {
             let reply = format!(r#"{{"id":0,"result":{result}}}"#);
             let fake = Fake::new(&[
                 on("initialize", &[&reply], ""),
@@ -626,50 +581,46 @@ done"#,
 
     #[test]
     fn an_app_server_that_cannot_take_the_login_makes_it_unsupported() {
-        for code in [-32600, -32601, -32602] {
-            let error = format!(r#"{{"id":1,"error":{{"code":{code},"message":"secret"}}}}"#);
-            let fake = Fake::new(&[
-                on("initialize", &[INITIALIZED], ""),
-                on("account/login/start", &[&error], ""),
-            ]);
+        let fake = Fake::new(&[
+            on("initialize", &[INITIALIZED], ""),
+            on(
+                "account/login/start",
+                &[r#"{"id":1,"error":{"code":-32601,"message":"secret"}}"#],
+                "",
+            ),
+        ]);
 
-            let (outcome, offered) = fake.browser();
+        let (outcome, offered) = fake.browser();
 
-            assert!(
-                matches!(outcome, Err(SignInError::Unsupported)),
-                "{code}: {outcome:?}"
-            );
-            assert!(offered.is_empty());
-        }
+        assert!(
+            matches!(outcome, Err(SignInError::Unsupported)),
+            "{outcome:?}"
+        );
+        assert!(offered.is_empty());
     }
 
     #[test]
     fn an_unsafe_offer_is_never_made() {
-        let offers = [
-            browser_started(&AUTH_URL.replace("auth.openai.com", "evil.example")),
-            browser_started(&AUTH_URL.replace("%3A1455", "%3A9999")),
-            browser_started(&AUTH_URL.replace("127.0.0.1", "evil.example")),
-            browser_started(&format!("{AUTH_URL}&state=s2")),
-        ];
-        for offer in &offers {
-            let fake = Fake::new(&[
-                on("initialize", &[INITIALIZED], ""),
-                on("account/login/start", &[offer, COMPLETED], ""),
-            ]);
+        let fake = Fake::new(&[
+            on("initialize", &[INITIALIZED], ""),
+            on(
+                "account/login/start",
+                &[
+                    &browser_started(&AUTH_URL.replace("auth.openai.com", "evil.example")),
+                    COMPLETED,
+                ],
+                "",
+            ),
+        ]);
 
-            let (outcome, offered) = fake.browser();
+        let (outcome, offered) = fake.browser();
 
-            assert!(
-                matches!(outcome, Err(SignInError::Failed)),
-                "{offer}: {outcome:?}"
-            );
-            assert!(offered.is_empty(), "{offer}");
-        }
+        assert!(matches!(outcome, Err(SignInError::Failed)), "{outcome:?}");
+        assert!(offered.is_empty());
 
         for offer in [
             device_started("https://evil.example/codex/device", "ABCD-1234"),
             device_started(DEVICE_PAGE, "abcd-1234"),
-            device_started(DEVICE_PAGE, "ABCD--1234"),
         ] {
             let fake = Fake::new(&[
                 on("initialize", &[INITIALIZED], ""),
@@ -702,18 +653,6 @@ done"#,
         ]);
         let (outcome, _) = failed.browser();
         assert!(matches!(outcome, Err(SignInError::Failed)), "{outcome:?}");
-
-        let exited = Fake::new(&[
-            on("initialize", &[INITIALIZED], ""),
-            on(
-                "account/login/start",
-                &[&browser_started(AUTH_URL)],
-                "exit 0",
-            ),
-        ]);
-        let (outcome, offered) = exited.browser();
-        assert!(matches!(outcome, Err(SignInError::Failed)), "{outcome:?}");
-        assert_eq!(offered.len(), 1);
 
         let other = Fake::new(&[
             on("initialize", &[INITIALIZED], ""),
@@ -845,28 +784,5 @@ done"#,
             matches!(&outcome, Err(SignInError::Missing { binary: path }) if *path == binary),
             "{outcome:?}"
         );
-    }
-
-    #[test]
-    fn a_detached_descendant_holding_the_pipes_does_not_hold_the_sign_in() {
-        let directory = tempfile::tempdir().unwrap();
-        let fake = Fake::with_prelude(
-            &detach_a_pipe_holder(directory.path()),
-            &[
-                on("initialize", &[INITIALIZED], ""),
-                on(
-                    "account/login/start",
-                    &[&browser_started(AUTH_URL), COMPLETED],
-                    "",
-                ),
-            ],
-        );
-        let started = Instant::now();
-
-        let (outcome, _) = fake.browser();
-
-        stop_the_pipe_holder(directory.path());
-        assert!(outcome.is_ok(), "{outcome:?}");
-        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

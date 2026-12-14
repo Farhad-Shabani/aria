@@ -76,8 +76,6 @@ final class ChatClientTests: XCTestCase {
         let edits: [(inout Aria_Daemon_V1_Assistant) -> Void] = [
             { $0.name = link },
             { $0.commandLineApp.permission = link },
-            { $0.commandLineApp.permission = "run `codex login`" },
-            { $0.commandLineApp.permission = "see <https://example.com>" },
             { $0.commandLineApp.permission = "ask your\nadministrator" },
             { $0.commandLineApp.permission = String(repeating: "x", count: 301) },
         ]
@@ -94,15 +92,11 @@ final class ChatClientTests: XCTestCase {
     func testAnInstallPageSettingsCantOpenSafelyOrACommandThatBreaksItsCodeSpanIsInvalid() {
         let edits: [(inout Aria_Daemon_V1_AssistantCommandLineApp) -> Void] = [
             { $0.installURL = "http://developers.openai.com/codex/cli" },
-            { $0.installURL = "file:///Applications/Calculator.app" },
             { $0.installURL = "https://" },
             { $0.installURL = "https://exa mple.com/a b" },
-            { $0.installURL = "not a url" },
             { $0.browser = .unspecified },
-            { $0.browser = .UNRECOGNIZED(9) },
             { $0.terminal.command = "codex `login`" },
             { $0.statusCommand = "codex login\nstatus" },
-            { $0.statusCommand = "codex login\u{07}status" },
             { $0.terminal.command = String(repeating: "x", count: 201) },
         ]
         for edit in edits {

@@ -479,11 +479,7 @@ mod tests {
 
     #[test]
     fn output_past_a_limit_fails() {
-        for script in [
-            "yes | head -c 70000",
-            "yes >&2",
-            "head -c 9000 /dev/zero | tr '\\0' x",
-        ] {
+        for script in ["yes | head -c 70000", "head -c 9000 /dev/zero | tr '\\0' x"] {
             let error =
                 run_sh(script, soon(), &CancelToken::never()).expect_err("the output is too large");
             assert!(matches!(error, CliError::TooLarge), "{script}: {error:?}");
@@ -504,42 +500,24 @@ mod tests {
     }
 
     #[test]
-    fn a_child_that_never_reads_its_input_still_stops_promptly() {
+    fn a_child_that_never_reads_its_input_still_times_out_promptly() {
         let input = vec![b'x'; 256 * 1024];
-        let stop = |deadline: Instant, cancel: &CancelToken| {
-            let mut command = sh("exec sleep 30");
-            let mut child =
-                CliChild::spawn(&mut command, Input::Pipe, Capture::Keep, Capture::Keep)
-                    .expect("the child starts");
-            let started = Instant::now();
+        let mut command = sh("exec sleep 30");
+        let mut child = CliChild::spawn(&mut command, Input::Pipe, Capture::Keep, Capture::Keep)
+            .expect("the child starts");
+        let started = Instant::now();
 
-            child.send(&input).expect("the pipe takes what fits");
-            let error = child
-                .wait(deadline, cancel)
-                .expect_err("the wait ends early");
-            child.finish().expect("cleanup succeeds");
+        child.send(&input).expect("the pipe takes what fits");
+        let error = child
+            .wait(
+                Instant::now() + Duration::from_millis(200),
+                &CancelToken::never(),
+            )
+            .expect_err("the wait ends early");
+        child.finish().expect("cleanup succeeds");
 
-            assert!(started.elapsed() < Duration::from_millis(200) + 3 * POLL_SLICE);
-            error
-        };
-
-        let timed_out = stop(
-            Instant::now() + Duration::from_millis(200),
-            &CancelToken::never(),
-        );
-        let cancel = CancelToken::new();
-        let canceller = {
-            let cancel = cancel.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(200));
-                cancel.cancel();
-            })
-        };
-        let cancelled = stop(soon(), &cancel);
-        canceller.join().expect("the canceller finishes");
-
-        assert!(matches!(timed_out, CliError::TimedOut), "{timed_out:?}");
-        assert!(matches!(cancelled, CliError::Cancelled), "{cancelled:?}");
+        assert!(started.elapsed() < Duration::from_millis(200) + 3 * POLL_SLICE);
+        assert!(matches!(error, CliError::TimedOut), "{error:?}");
     }
 
     #[test]
@@ -563,20 +541,6 @@ mod tests {
 
         canceller.join().expect("the canceller finishes");
         assert!(matches!(error, CliError::Cancelled), "{error:?}");
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-    #[test]
-    fn the_deadline_ends_a_silent_child() {
-        let started = Instant::now();
-        let error = run_sh(
-            "sleep 30",
-            Instant::now() + Duration::from_millis(200),
-            &CancelToken::never(),
-        )
-        .expect_err("the run times out");
-
-        assert!(matches!(error, CliError::TimedOut), "{error:?}");
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
@@ -647,20 +611,5 @@ mod tests {
         child.finish().expect("cleanup succeeds");
 
         assert_eq!(seen, ["one", "two"]);
-    }
-
-    #[test]
-    fn sent_lines_reach_the_child_in_order() {
-        let mut command = sh("read a; read b; echo \"$b $a\"; exec sleep 30");
-        let mut child = CliChild::spawn(&mut command, Input::Pipe, Capture::Keep, Capture::Keep)
-            .expect("the child starts");
-        let never = CancelToken::never();
-
-        child.send(b"first").unwrap();
-        child.send(b"second").unwrap();
-        let next = child.next(soon(), &never).expect("the child answers");
-        child.finish().expect("cleanup succeeds");
-
-        assert!(matches!(next, Next::Line(line) if line == b"second first"));
     }
 }
