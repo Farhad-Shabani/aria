@@ -23,6 +23,8 @@ use super::capture::FEED_CHUNKS;
 const STOP_DEADLINE: Duration = Duration::from_secs(2);
 /// Start and Stop alternate, so two would do.
 const COMMANDS: usize = 4;
+// Cold microphone startup may miss the first-audio deadline.
+const MISSED_STARTS: u32 = 2;
 
 /// Whether a press would record on an attached phone under this setting.
 /// The capture owns the rule, and a capture that never records on a phone
@@ -76,6 +78,7 @@ struct Attached {
     generation: u64,
     commands: mpsc::Sender<PhoneCommand>,
     state: State,
+    missed_starts: u32,
     /// Says why this phone stopped being the attached one.
     ended: oneshot::Sender<Detached>,
 }
@@ -93,7 +96,6 @@ impl Attached {
 pub(in crate::daemon) enum Detached {
     /// A newer phone offered.
     Replaced,
-    /// It sent nothing after Start.
     Silent,
     /// It fell too far behind to take Stop.
     Behind,
@@ -169,15 +171,18 @@ impl PhoneMicrophone {
         }
     }
 
-    /// The phone sent nothing after Start, so a press must not wait on it
-    /// again. Its stream ends, and it can offer again.
-    pub(super) fn abandon(&self, generation: u64) {
+    pub(super) fn missed_start(&self, recording: &PhoneRecording) {
         let mut attached = self.lock();
-        if attached
-            .as_ref()
-            .is_some_and(|phone| phone.generation == generation)
-        {
+        let Some(phone) = generation_of(&mut attached, recording.generation) else {
+            return;
+        };
+        phone.missed_starts += 1;
+        if phone.missed_starts >= MISSED_STARTS {
             end_attachment(&mut attached, Detached::Silent);
+            return;
+        }
+        if matches!(phone.state, State::Recording { id, .. } if id == recording.id) {
+            send_stop(attached, recording.id);
         }
     }
 
@@ -196,6 +201,7 @@ impl PhoneMicrophone {
             generation,
             commands,
             state: State::Idle,
+            missed_starts: 0,
             ended: detached,
         });
         if let Some(replaced) = replaced {
@@ -212,10 +218,7 @@ impl PhoneMicrophone {
     /// Dropping a recording's feed finishes it with the audio that arrived.
     pub(super) fn detach(&self, generation: u64) {
         let mut attached = self.lock();
-        if attached
-            .as_ref()
-            .is_some_and(|phone| phone.generation == generation)
-        {
+        if generation_of(&mut attached, generation).is_some() {
             attached.take();
         }
     }
@@ -232,6 +235,10 @@ impl PhoneMicrophone {
         }
     }
 
+    pub(super) fn is_silent(&self, generation: u64) -> bool {
+        generation_of(&mut self.lock(), generation).is_some_and(|phone| phone.missed_starts > 0)
+    }
+
     /// Takes what the phone of `generation` said, by the state it's in.
     pub(super) fn hear(
         &self,
@@ -239,15 +246,13 @@ impl PhoneMicrophone {
         request: PhoneRequest,
     ) -> Result<(), PhoneMicrophoneError> {
         let mut attached = self.lock();
-        let Some(phone) = attached
-            .as_mut()
-            .filter(|phone| phone.generation == generation)
-        else {
+        let Some(phone) = generation_of(&mut attached, generation) else {
             return Ok(());
         };
         match (request, &phone.state) {
             (PhoneRequest::Offer, _) => return Err(PhoneMicrophoneError::SecondOffer),
             (PhoneRequest::Audio(samples), State::Recording { id, feed }) => {
+                phone.missed_starts = 0;
                 // A capture that ended or fell this far behind keeps what it
                 // has, and the phone is told to stop.
                 if feed.try_send(samples).is_err() {
@@ -265,10 +270,10 @@ impl PhoneMicrophone {
             ) if stopped == *id => {
                 phone.state = State::Idle;
             }
-            // Audio still in flight after Stop is dropped. A phone that
-            // stopped on its own as the daemon's Stop went out confirms
-            // twice, and the second Stopped names a finished recording.
-            (PhoneRequest::Audio(_), State::Stopping { .. }) | (PhoneRequest::Stopped(_), _) => {}
+            // Late audio after Stop proves the phone started capturing.
+            (PhoneRequest::Audio(_), State::Stopping { .. }) => phone.missed_starts = 0,
+            // A phone may stop as Stop goes out and send a duplicate Stopped.
+            (PhoneRequest::Stopped(_), _) => {}
         }
         Ok(())
     }
@@ -283,6 +288,12 @@ impl PhoneMicrophone {
             poisoned.into_inner()
         })
     }
+}
+
+fn generation_of(attached: &mut Option<Attached>, generation: u64) -> Option<&mut Attached> {
+    attached
+        .as_mut()
+        .filter(|phone| phone.generation == generation)
 }
 
 /// Asks the attached phone to stop `recording`. A phone too far behind to
@@ -487,9 +498,66 @@ mod tests {
         assert_eq!(newer.detached(), Some(Detached::Dismissed));
 
         let mut silent = FakePhone::attach(&phones);
-        let recording = phones.start().expect("an idle phone records");
-        phones.abandon(recording.generation);
+        late_start(&phones, &mut silent);
+        let recording = phones.start().expect("the phone records again");
+        phones.missed_start(&recording);
         assert_eq!(silent.detached(), Some(Detached::Silent));
         assert!(!phones.is_attached());
+    }
+
+    fn late_start(phones: &PhoneMicrophone, phone: &mut FakePhone) {
+        let recording = phones.start().expect("an idle phone records");
+        let _ = phone.commands.try_recv();
+        phones.missed_start(&recording);
+        let _ = phone.commands.try_recv();
+        phone.send(PhoneRequest::Stopped(recording.id)).unwrap();
+    }
+
+    #[test]
+    fn late_audio_after_a_missed_start_keeps_the_phone() {
+        let phones = PhoneMicrophone::new();
+        let mut phone = FakePhone::attach(&phones);
+        let recording = phones.start().expect("an idle phone records");
+        started(&mut phone);
+        phones.missed_start(&recording);
+        phone.commands.try_recv().expect("Stop");
+
+        phone.send(PhoneRequest::Audio(vec![1])).unwrap();
+        phone.send(PhoneRequest::Stopped(recording.id)).unwrap();
+        let next = phones.start().expect("the phone records again");
+        assert_eq!(started(&mut phone), next.id);
+        phones.missed_start(&next);
+
+        assert_eq!(phone.detached(), None);
+        assert_eq!(
+            phone.commands.try_recv().ok(),
+            Some(PhoneCommand::Stop(next.id))
+        );
+    }
+
+    #[test]
+    fn audio_between_late_starts_keeps_the_phone() {
+        let phones = PhoneMicrophone::new();
+        let mut phone = FakePhone::attach(&phones);
+        late_start(&phones, &mut phone);
+
+        let recording = phones.start().expect("the phone records again");
+        assert_eq!(started(&mut phone), recording.id);
+        phone.send(PhoneRequest::Audio(vec![1])).unwrap();
+        phones.stop(recording.id);
+        assert_eq!(
+            phone.commands.try_recv().unwrap(),
+            PhoneCommand::Stop(recording.id)
+        );
+        phone.send(PhoneRequest::Stopped(recording.id)).unwrap();
+        let next = phones.start().expect("the phone records again");
+        assert_eq!(started(&mut phone), next.id);
+        phones.missed_start(&next);
+
+        assert_eq!(phone.detached(), None);
+        assert_eq!(
+            phone.commands.try_recv().ok(),
+            Some(PhoneCommand::Stop(next.id))
+        );
     }
 }

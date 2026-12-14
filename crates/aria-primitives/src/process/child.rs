@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Instant;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 
 use super::POLL_INTERVAL;
 
@@ -92,18 +92,19 @@ impl ChildProcess {
             Err(error) => return Err(error),
         };
 
-        if let Err(group_error) = self.terminate_group() {
-            if let Some(_status) = self.try_wait()? {
-                return Err(group_error);
+        if self.terminate_group().is_err() {
+            if self.try_wait()?.is_some() {
+                return Ok(());
             }
             if let Err(source) = self.child_mut()?.kill() {
-                if let Some(_status) = self.try_wait()? {
-                    return Err(group_error);
+                if self.try_wait()?.is_some() {
+                    return Ok(());
                 }
                 return Err(ChildProcessError::TerminateProcess(source));
             }
-            self.reap()?;
-            return Err(group_error);
+            self.wait_exited(WaitIdOptions::empty())?;
+            self.try_wait()?;
+            return Ok(());
         }
         self.reap()?;
 
@@ -177,12 +178,14 @@ impl ChildProcess {
     /// Whether the child has exited, without reaping it, so its status stays
     /// for whoever waits.
     fn child_exited(&self) -> Result<bool, ChildProcessError> {
-        use rustix::process::{WaitId, WaitIdOptions, waitid};
+        self.wait_exited(WaitIdOptions::NOHANG)
+    }
 
+    fn wait_exited(&self, options: WaitIdOptions) -> Result<bool, ChildProcessError> {
         let Some(child) = &self.child else {
             return Ok(true);
         };
-        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let options = options | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
         waitid(WaitId::Pid(Pid::from_child(child)), options)
             .map(|status| status.is_some())
             .map_err(|source| ChildProcessError::Inspect(source.into()))

@@ -72,8 +72,8 @@ enum Started {
 enum FirstAudio {
     Arrived(Vec<i16>),
     Stopped,
-    /// None in time, or the phone went away.
     Missed,
+    Ended,
 }
 
 /// Waits for the phone's first samples, checking `stop` as it waits.
@@ -87,7 +87,8 @@ fn first_audio(feed: &Receiver<Vec<i16>>, stop: &StopSignal) -> FirstAudio {
         match feed.recv_timeout(left.min(STOP_POLL)) {
             Ok(first) => return FirstAudio::Arrived(first),
             Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
-            Err(_missed_or_gone) => return FirstAudio::Missed,
+            Err(RecvTimeoutError::Timeout) => return FirstAudio::Missed,
+            Err(RecvTimeoutError::Disconnected) => return FirstAudio::Ended,
         }
     }
 }
@@ -140,7 +141,13 @@ impl PhoneInput {
                     wait_ms = PHONE_FIRST_AUDIO.as_millis() as u64,
                     "the phone sent no audio in time; recording on the Mac"
                 );
-                self.phones.abandon(recording.generation);
+                self.phones.missed_start(&recording);
+                return Started::Mac(stop);
+            }
+            FirstAudio::Ended => {
+                tracing::info!(
+                    "the phone ended its recording before any audio; recording on the Mac"
+                );
                 return Started::Mac(stop);
             }
         };
@@ -627,14 +634,38 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_silent_phone_hands_the_recording_to_the_mac() {
+    async fn a_late_phone_hands_the_press_to_the_mac_and_stays() {
         let phone = Phone::load();
         let mut fake = FakePhone::attach(&phone.phones);
 
         let started = phone.start(Inputs::Any, StopSignal::never()).await;
 
         assert!(matches!(started, Started::Mac(_)));
-        assert_eq!(fake.detached(), Some(Detached::Silent));
+        let Some(PhoneCommand::Start(recording)) = fake.commands.recv().await else {
+            panic!("the press asked the phone first");
+        };
+        assert_eq!(
+            fake.commands.recv().await,
+            Some(PhoneCommand::Stop(recording))
+        );
+        assert_eq!(fake.detached(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_phone_that_stops_on_its_own_is_not_late() {
+        let phone = Phone::load();
+        let mut fake = FakePhone::attach(&phone.phones);
+        let (started, ()) = tokio::join!(phone.start(Inputs::Any, StopSignal::never()), async {
+            let Some(PhoneCommand::Start(recording)) = fake.commands.recv().await else {
+                panic!("the press asked the phone first");
+            };
+            fake.send(PhoneRequest::Stopped(recording)).unwrap();
+        });
+        assert!(matches!(started, Started::Mac(_)));
+
+        phone.start(Inputs::Any, StopSignal::never()).await;
+
+        assert_eq!(fake.detached(), None, "one late start keeps the phone");
     }
 
     #[tokio::test(flavor = "multi_thread")]
