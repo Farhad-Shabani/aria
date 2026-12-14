@@ -1,5 +1,7 @@
 use std::sync::OnceLock;
 
+use crate::transcription::{Attachment, Caret};
+
 /// A false substitution reads worse than a missed one.
 const FUZZY_RATIO: f64 = 0.85;
 const MIN_TOKEN_LEN: usize = 3;
@@ -40,6 +42,38 @@ fn one_spelling<'a>(listed: &[&'a str]) -> Option<&'a str> {
     others.iter().all(|other| other == term).then_some(term)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct WordEdges {
+    start: bool,
+    end: bool,
+}
+
+impl WordEdges {
+    pub(super) fn of(text: &str, span: std::ops::Range<usize>, typed_len: usize) -> Self {
+        let start = if typed_len > 0 && span.start == typed_len && span.end > typed_len {
+            // The space after the typed word separates the inputs for parsing.
+            // Only the caret knows whether it will appear in the transcript.
+            starts_word(&text[..typed_len], &text[typed_len + 1..])
+        } else {
+            span.start == 0
+                || text[..span.start].ends_with(char::is_whitespace)
+                || text[span.clone()].starts_with(char::is_whitespace)
+        };
+        Self {
+            start,
+            end: span.end == text.len() || text[span.end..].starts_with(char::is_whitespace),
+        }
+    }
+}
+
+fn starts_word(typed: &str, heard: &str) -> bool {
+    let prefix = typed.trim_end_matches(super::OPENING_MARKS);
+    prefix.is_empty()
+        || prefix.ends_with(char::is_whitespace)
+        || heard.starts_with(char::is_whitespace)
+        || Caret::between(typed, "").needs_leading_space(heard, Attachment::Auto)
+}
+
 /// A word the user does not have in their list becomes the listed word it
 /// nearly is, unless it is a real English word. Two words heard for one
 /// listed word merge into it, unless both are real words. Tokens are ASCII
@@ -51,6 +85,7 @@ fn one_spelling<'a>(listed: &[&'a str]) -> Option<&'a str> {
 /// `src/aria.toml`.
 pub(super) fn apply_fuzzy<E>(
     text: &str,
+    mut edges: WordEdges,
     terms: &[String],
     known: &[Vec<char>],
     check: &impl Fn(usize) -> Result<(), E>,
@@ -61,11 +96,12 @@ pub(super) fn apply_fuzzy<E>(
     }
     let mut output = String::with_capacity(text.len());
     let mut substitutions = Vec::new();
-    let mut rest = text;
+    let mut rest = text.trim_start();
+    output.push_str(&text[..text.len() - rest.len()]);
     while let Some((start, length)) = next_token(rest) {
         check(output.len().saturating_add(start))?;
         output.push_str(&rest[..start]);
-        let fix = replacement(rest, start, length, terms, known, check)?;
+        let fix = replacement(rest, edges, start, length, terms, known, check)?;
         let end = start + fix.as_ref().map_or(length, |(length, _)| *length);
         let heard = &rest[start..end];
         match fix {
@@ -80,6 +116,7 @@ pub(super) fn apply_fuzzy<E>(
             }
         }
         rest = &rest[end..];
+        edges.start = false;
     }
     check(output.len().saturating_add(rest.len()))?;
     output.push_str(rest);
@@ -88,6 +125,7 @@ pub(super) fn apply_fuzzy<E>(
 
 fn replacement<E>(
     text: &str,
+    edges: WordEdges,
     start: usize,
     length: usize,
     terms: &[String],
@@ -98,7 +136,10 @@ fn replacement<E>(
     let word = &text[start..start + length];
     let after = &text[start + length..];
     if in_a_written_name(before, after) {
-        return Ok(None);
+        return Ok(
+            filename_change(text, start, length, edges, terms, known, check)?
+                .map(|(len, term)| (len, Fix::Capitals(term.to_owned()))),
+        );
     }
     let (stem, ending) = possessive(word);
     // An entry such as McDonald's owns its ending. Otherwise correct the stem.
@@ -298,6 +339,7 @@ pub(super) enum AfterCut {
 // split-word candidates belong to the first one that matches.
 pub(super) fn waiting_from(
     text: &str,
+    mut edges: WordEdges,
     after: AfterCut,
     terms: &[String],
     known: &[Vec<char>],
@@ -305,7 +347,8 @@ pub(super) fn waiting_from(
     let never = &|_| Ok::<_, std::convert::Infallible>(());
     // An earlier word can change the last match only through consecutive
     // possible merges. Ordinary prose usually stops at the previous space.
-    let mut words = text.rsplit(' ');
+    let trimmed = text.trim_start();
+    let mut words = trimmed.rsplit(' ');
     let mut right = words.next()?;
     let mut from = text.len() - right.len();
     for left in words {
@@ -316,9 +359,10 @@ pub(super) fn waiting_from(
         right = left;
     }
     let mut rest = &text[from..];
+    edges.start |= from > text.len() - trimmed.len();
     while let Some((start, length)) = next_token(rest) {
         let word = &rest[start..start + length];
-        let fix = replacement(rest, start, length, terms, known, never)
+        let fix = replacement(rest, edges, start, length, terms, known, never)
             .unwrap_or_else(|never| match never {});
         let consumed = fix.as_ref().map_or(length, |(length, _)| *length);
         if start + consumed == rest.len() {
@@ -332,6 +376,7 @@ pub(super) fn waiting_from(
             return waits.then_some(text.len() - rest.len() + start);
         }
         rest = &rest[start + consumed..];
+        edges.start = false;
     }
     None
 }
@@ -415,6 +460,73 @@ fn possessive(word: &str) -> (&str, &str) {
         .or_else(|| word.strip_suffix('\''))
         .unwrap_or(word);
     (stem, &word[stem.len()..])
+}
+
+pub(super) fn changes_filename_case(
+    word: &str,
+    typed: &str,
+    terms: &[String],
+    known: &[Vec<char>],
+) -> bool {
+    let Some((start, length)) = next_token(word) else {
+        return false;
+    };
+    if !in_a_written_name(&word[..start], &word[start + length..]) {
+        return false;
+    }
+    let edges = WordEdges {
+        start: starts_word(typed, word),
+        end: true,
+    };
+    filename_change(word, start, length, edges, terms, known, &super::no_check)
+        .unwrap_or_else(|never| match never {})
+        .is_some()
+}
+
+fn filename_change<'a, E>(
+    text: &str,
+    start: usize,
+    length: usize,
+    edges: WordEdges,
+    terms: &'a [String],
+    known: &[Vec<char>],
+    check: &impl Fn(usize) -> Result<(), E>,
+) -> Result<Option<(usize, &'a str)>, E> {
+    let before = &text[..start];
+    let after = &text[start + length..];
+    let Some(name) = written_filename(before, &text[start..], after, edges) else {
+        return Ok(None);
+    };
+    let matches = listed(&name.to_lowercase(), terms, known, check)?;
+    Ok(one_spelling(&matches)
+        .filter(|&term| term != name)
+        .map(|term| (name.len(), term)))
+}
+
+fn written_filename<'a>(
+    before: &str,
+    rest: &'a str,
+    after: &str,
+    edges: WordEdges,
+) -> Option<&'a str> {
+    if !after.starts_with(['.', '_']) {
+        return None;
+    }
+    let prefix = before.trim_end_matches(super::OPENING_MARKS);
+    if !(prefix.is_empty() && edges.start || prefix.ends_with(char::is_whitespace)) {
+        return None;
+    }
+    let word = rest.split_whitespace().next()?;
+    if word.len() == rest.len() && !edges.end {
+        return None;
+    }
+    let name = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '’']);
+    let (_, suffix) = name.rsplit_once('.')?;
+    (suffix.starts_with(char::is_alphanumeric)
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_')))
+    .then_some(name)
 }
 
 /// Whether a word sits inside a written name, as "aria" does in

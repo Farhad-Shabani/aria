@@ -117,14 +117,21 @@ impl DeferredWords {
     }
 
     /// Releases the held words after a pause, unless they end on a named
-    /// slash or backslash, or on letters the next words may go on from.
+    /// slash or backslash, letters, or a filename whose case still depends
+    /// on whether the next word joins it.
     /// Those wait for the next word, as "dot dot forward slash" waits to
     /// type `../src` and "C I" waits to see if "think" follows.
     #[must_use = "held words are owed to the transcript"]
-    pub(super) fn release_paused(&mut self, vocabulary: &VocabularyMatcher) -> Option<Unheld> {
+    pub(super) fn release_paused(
+        &mut self,
+        vocabulary: &VocabularyMatcher,
+        typed: &str,
+    ) -> Option<Unheld> {
         let waits = self.held.as_ref().is_some_and(|held| {
             let words = without_closing_mark(&held.words);
-            symbols::ends_on_named_slash(words) || letters::ends_on_a_letter_word(words, vocabulary)
+            symbols::ends_on_named_slash(words)
+                || letters::ends_on_a_letter_word(words, vocabulary)
+                || vocabulary.ends_on_filename_case_change(words, typed)
         });
         if waits {
             return None;
@@ -368,14 +375,16 @@ mod tests {
         let mut words = DeferredWords::default();
         let typed = hold(&mut words, "open src forward slash", None, &vocabulary);
         assert_eq!(typed.text, "open src");
-        assert!(words.release_paused(&vocabulary).is_none());
+        assert!(words.release_paused(&vocabulary, &typed.text).is_none());
         let next = hold(&mut words, "main", None, &vocabulary);
         assert_eq!(next.text, "forward slash main");
 
         let mut words = DeferredWords::default();
         let typed = hold(&mut words, "version two dot", None, &vocabulary);
         assert_eq!(typed.text, "version");
-        let released = words.release_paused(&vocabulary).map(|unheld| unheld.text);
+        let released = words
+            .release_paused(&vocabulary, &typed.text)
+            .map(|unheld| unheld.text);
         assert_eq!(released.as_deref(), Some("two dot"));
         assert!(!words.is_holding());
     }
@@ -410,7 +419,7 @@ mod tests {
         let mut words = DeferredWords::default();
         let first = hold(&mut words, said, None, &vocabulary);
         assert_eq!(first.text, typed);
-        assert!(words.release_paused(&vocabulary).is_none());
+        assert!(words.release_paused(&vocabulary, &first.text).is_none());
         let next = hold(&mut words, after_the_pause, Some(false), &vocabulary);
         assert_eq!(next.text, released);
     }
