@@ -11,9 +11,9 @@ use crate::level::{FRAME_SAMPLES, Meter, Reading, Scale};
 /// near -53 dBFS, so this warns with a few decibels to spare.
 const TOO_QUIET_RMS: f32 = 0.003_162;
 
-/// How long a recording stays quiet before the pill says so: long enough for
-/// a person to draw breath and start.
-const TOO_QUIET_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+/// Meter frames a recording stays quiet before the pill says so: one second,
+/// long enough for a person to draw breath and start.
+const TOO_QUIET_FRAMES: u64 = canonical_samples(std::time::Duration::from_secs(1)) / FRAME_SAMPLES;
 
 /// One press worth of levels. Ends when capture does, or when the press is
 /// cancelled.
@@ -53,7 +53,7 @@ pub struct MicLevel {
 
 /// Whether a recording is too quiet, judged on the meter's frames, two to a
 /// 100 ms window.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct QuietWatch {
     frames: u64,
     last_rms: Option<f32>,
@@ -75,7 +75,7 @@ impl QuietWatch {
                 self.loudness = Some(Loudness::Audible);
                 (was == Some(Loudness::TooQuiet)).then_some(Loudness::Audible)
             }
-            None if self.frames * FRAME_SAMPLES >= canonical_samples(TOO_QUIET_AFTER) => {
+            None if self.frames >= TOO_QUIET_FRAMES => {
                 self.loudness = Some(Loudness::TooQuiet);
                 self.loudness
             }
@@ -88,8 +88,7 @@ impl QuietWatch {
 mod tests {
     use super::*;
 
-    /// Frames in `TOO_QUIET_AFTER`.
-    const SECOND: u64 = 16_000 / FRAME_SAMPLES;
+    const SECOND: u64 = TOO_QUIET_FRAMES;
     const ROOM: f32 = 0.000_3;
     const VOICE: f32 = 0.05;
 

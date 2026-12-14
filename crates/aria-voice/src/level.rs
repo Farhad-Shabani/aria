@@ -37,7 +37,7 @@ impl Scale {
 }
 
 /// One frame a meter measured.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Reading {
     /// Where the meter draws it, from 0 to 1.
     pub(crate) level: f32,
