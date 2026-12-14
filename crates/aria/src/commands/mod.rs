@@ -6,6 +6,9 @@ use aria_platform::runtime::PreparedRuntimePaths;
 use aria_settings::RunsOn;
 use clap::{Parser, Subcommand, ValueEnum};
 
+#[macro_use]
+mod output;
+
 mod ask;
 mod assistant;
 mod daemon;
@@ -286,8 +289,9 @@ fn runtime_paths() -> anyhow::Result<PreparedRuntimePaths> {
 
 /// One line from the terminal, trimmed and lowercased.
 fn answer(prompt: &str) -> anyhow::Result<String> {
-    print!("{prompt}");
-    std::io::Write::flush(&mut std::io::stdout())?;
+    out!("{prompt}")?;
+    output::flush()?;
+    anyhow::ensure!(!output::closed(), "cannot ask: stdout is closed");
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     Ok(line.trim().to_lowercase())

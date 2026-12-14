@@ -128,14 +128,14 @@ struct Given {
 pub(super) fn run(command: PromptCommand) -> anyhow::Result<()> {
     let home = aria_settings::config::home_directory()?;
     match command {
-        PromptCommand::List { json } => list(&open_prompts(&home)?.1, json),
+        PromptCommand::List { json } => list(&open_prompts(&home)?.1, json)?,
         PromptCommand::Show { prompt } => {
             let (_store, prompts) = open_prompts(&home)?;
             let prompt = find(&prompts, &prompt)?;
             let text = read_instructions(prompt.file())?;
-            print!("{}", text.as_str());
+            out!("{}", text.as_str())?;
             if !text.as_str().ends_with('\n') {
-                println!();
+                outln!()?;
             }
         }
         PromptCommand::Add { name, kind, source } => {
@@ -163,7 +163,7 @@ pub(super) fn run(command: PromptCommand) -> anyhow::Result<()> {
                 },
             )?;
             eprintln!("saved {} in {}", saved.name(), saved.file().display());
-            println!("{}", saved.id().as_str());
+            outln!("{}", saved.id().as_str())?;
         }
         PromptCommand::Edit {
             prompt,
@@ -201,11 +201,11 @@ pub(super) fn run(command: PromptCommand) -> anyhow::Result<()> {
             let (store, prompts) = open_prompts(&home)?;
             let stored = find(&prompts, &prompt)?;
             let removed = prompts::remove(&store, stored.id())?;
-            println!(
+            outln!(
                 "Removed {}. Its file stays at {}",
                 removed.name(),
                 removed.file().display()
-            );
+            )?;
         }
         PromptCommand::Run(args) => run_prompt(&home, args)?,
     }
@@ -253,7 +253,7 @@ fn run_prompt(home: &Path, args: RunArgs) -> anyhow::Result<()> {
     })?;
     eprintln!("running {}", pending.ticket());
     let reply = wait_for_reply(pending, &mut interrupt)?;
-    print_reply(&reply, args.mode);
+    print_reply(&reply, args.mode)?;
     Ok(())
 }
 
@@ -318,17 +318,17 @@ fn given(source: Source, reads_stdin: bool) -> anyhow::Result<Given> {
     })
 }
 
-fn list(prompts: &Prompts, json: bool) {
+fn list(prompts: &Prompts, json: bool) -> anyhow::Result<()> {
     if json {
         let entries: Vec<serde_json::Value> = prompts.entries().iter().map(prompt_json).collect();
-        println!("{}", serde_json::Value::Array(entries));
-        return;
+        outln!("{}", serde_json::Value::Array(entries))?;
+        return Ok(());
     }
     if prompts.entries().is_empty() {
-        println!("no prompts");
+        outln!("no prompts")?;
     }
     for prompt in prompts.entries() {
-        println!(
+        outln!(
             "{}\t{}\t{}\t{}\t{}\t{}",
             prompt.id().as_str(),
             prompt.name(),
@@ -336,8 +336,9 @@ fn list(prompts: &Prompts, json: bool) {
             if prompt.enabled() { "on" } else { "off" },
             prompt.chord().map_or_else(|| "-".to_owned(), chord_label),
             prompt.file().display()
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn prompt_json(prompt: &Prompt) -> serde_json::Value {

@@ -43,7 +43,7 @@ pub(super) fn run(yes: bool, skip_models: bool) -> anyhow::Result<()> {
         &mut std::io::stdout(),
     )
     .context("setup did not finish")?;
-    print_summary(&summary);
+    print_summary(&summary)?;
     Ok(())
 }
 
@@ -54,12 +54,12 @@ pub(super) fn set_stt_engine(engine: &str) -> anyhow::Result<()> {
         &mut |_| Ok(()),
     )
     .context("setting the speech model did not finish")?;
-    println!();
-    println!("speech model {}", summary.engine);
+    outln!()?;
+    outln!("speech model {}", summary.engine)?;
     for (name, outcome) in &summary.models {
-        println!("{name:<12} {}", outcome.as_str());
+        outln!("{name:<12} {}", outcome.as_str())?;
     }
-    println!("settings     {}", settings_write_message(&summary.settings));
+    outln!("settings     {}", settings_write_message(&summary.settings))?;
     Ok(())
 }
 
@@ -70,53 +70,54 @@ pub(super) fn set_stt_runs_on(runs_on: RunsOn) -> anyhow::Result<()> {
         &mut |_| Ok(()),
     )
     .context("setting where speech recognition runs did not finish")?;
-    println!();
-    println!("recognition  {}", summary.runs_on.name());
+    outln!()?;
+    outln!("recognition  {}", summary.runs_on.name())?;
     for (name, outcome) in &summary.models {
-        println!("{name:<12} {}", outcome.as_str());
+        outln!("{name:<12} {}", outcome.as_str())?;
     }
-    println!("settings     {}", settings_write_message(&summary.settings));
+    outln!("settings     {}", settings_write_message(&summary.settings))?;
     Ok(())
 }
 
-fn print_summary(summary: &crate::setup::Summary) {
+fn print_summary(summary: &crate::setup::Summary) -> anyhow::Result<()> {
     let selections = &summary.selections;
-    println!();
-    println!("speech model {}", selections.stt);
-    println!("voice        {}", selections.tts);
-    println!("wake word    {}", on_off(selections.wake));
-    println!("settings     {}", settings_write_message(&summary.settings));
+    outln!()?;
+    outln!("speech model {}", selections.stt)?;
+    outln!("voice        {}", selections.tts)?;
+    outln!("wake word    {}", on_off(selections.wake))?;
+    outln!("settings     {}", settings_write_message(&summary.settings))?;
     match &summary.wakeword {
-        Some(dir) => println!("wake model   {}", dir.display()),
-        None => println!("wake model   none shipped; set wake.model to your own"),
+        Some(dir) => outln!("wake model   {}", dir.display())?,
+        None => outln!("wake model   none shipped; set wake.model to your own")?,
     }
     for (name, outcome) in &summary.models {
-        println!("{name:<12} {}", outcome.as_str());
+        outln!("{name:<12} {}", outcome.as_str())?;
     }
     if let Some(unit) = &summary.legacy_agent {
-        println!("removed      {} (the Python wake agent)", unit.display());
+        outln!("removed      {} (the Python wake agent)", unit.display())?;
     }
-    println!("service      {}", service_change_message(&summary.change));
-    println!("{}", service_status_message(&summary.service));
+    outln!("service      {}", service_change_message(&summary.change))?;
+    outln!("{}", service_status_message(&summary.service))?;
     if let Some(voice) = enrolled_message(&summary.enrolled) {
-        println!("voice        {voice}");
+        outln!("voice        {voice}")?;
     }
     if let Some(press) = try_out_message(&summary.tried) {
-        println!("test press   {press}");
+        outln!("test press   {press}")?;
     }
     // The summary says only that a permission is missing. Doctor asks the
     // daemon which.
     if summary.grant == Grant::Waiting {
-        println!(
+        outln!(
             "next         {}",
             crate::doctor::hotkey_unarmed_reason(None)
-        );
+        )?;
     }
     if cfg!(target_os = "macos") {
-        println!("next         open Aria for the menu bar, then run `aria doctor`");
+        outln!("next         open Aria for the menu bar, then run `aria doctor`")?;
     } else {
-        println!("next         run `aria doctor`");
+        outln!("next         run `aria doctor`")?;
     }
+    Ok(())
 }
 
 pub(super) fn run_for_app(command: SetupCommand) -> anyhow::Result<()> {

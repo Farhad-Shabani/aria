@@ -18,7 +18,7 @@ pub(super) enum WakeCommand {
 pub(super) fn status() -> anyhow::Result<()> {
     let status = DaemonSession::wake_word_status()?;
     let (message, success) = status_message(status);
-    println!("{message}");
+    outln!("{message}")?;
     if !success {
         std::process::exit(1);
     }
@@ -40,9 +40,9 @@ pub(super) fn log() -> anyhow::Result<()> {
     let paths = runtime_paths()?;
     let tail = read_log_tail(paths.log_path().to_path_buf())?;
     if tail.is_empty() {
-        println!("daemon log is empty");
+        outln!("daemon log is empty")?;
     } else {
-        println!("{tail}");
+        outln!("{tail}")?;
     }
     Ok(())
 }

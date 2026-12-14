@@ -24,36 +24,36 @@ pub(super) enum RemoteCommand {
 pub(super) fn run(command: RemoteCommand) -> anyhow::Result<()> {
     match command {
         RemoteCommand::Invite { endpoint } => {
-            println!("{}", aria_daemon::remote_invite(&endpoint)?);
+            outln!("{}", aria_daemon::remote_invite(&endpoint)?)?;
         }
         RemoteCommand::Pair { json: false } => {
             let fingerprint = crate::setup::pair_server(std::io::stdin().lock())?;
-            println!("Paired client: {fingerprint}");
-            println!("To use it, run `aria setup --server`.");
+            outln!("Paired client: {fingerprint}")?;
+            outln!("To use it, run `aria setup --server`.")?;
         }
         RemoteCommand::Pair { json: true } => {
             let paired = crate::setup::pair_server(std::io::stdin().lock());
-            println!("{}", pair_report(&paired));
+            outln!("{}", pair_report(&paired))?;
             if paired.is_err() {
                 std::process::exit(1);
             }
         }
         RemoteCommand::Revoke { fingerprint } => {
             aria_daemon::remote_revoke(&fingerprint)?;
-            println!("Client revoked.");
+            outln!("Client revoked.")?;
         }
         RemoteCommand::Forget => {
             let forgotten = crate::setup::forget_server()?;
             match &forgotten {
-                aria_daemon::Forgotten::NothingPaired => println!("No server is paired."),
+                aria_daemon::Forgotten::NothingPaired => outln!("No server is paired.")?,
                 aria_daemon::Forgotten::Server { .. } => {
-                    println!("Forgot the paired server.");
+                    outln!("Forgot the paired server.")?;
                 }
                 aria_daemon::Forgotten::UnfinishedPairing { .. } => {
-                    println!("Removed the key from a pairing that did not finish.");
+                    outln!("Removed the key from a pairing that did not finish.")?;
                 }
                 aria_daemon::Forgotten::Unreadable => {
-                    println!("Removed an unreadable pairing file; its fingerprint is unknown.");
+                    outln!("Removed an unreadable pairing file; its fingerprint is unknown.")?;
                 }
             }
             if matches!(
@@ -61,8 +61,8 @@ pub(super) fn run(command: RemoteCommand) -> anyhow::Result<()> {
                 aria_daemon::Forgotten::Server { .. }
                     | aria_daemon::Forgotten::UnfinishedPairing { .. }
             ) {
-                println!("To block this machine on the server too, run there:");
-                println!("  {}", forgotten.revoke_hint());
+                outln!("To block this machine on the server too, run there:")?;
+                outln!("  {}", forgotten.revoke_hint())?;
             }
         }
     }

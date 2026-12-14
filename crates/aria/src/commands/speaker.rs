@@ -78,27 +78,29 @@ fn enroll(
             replace,
         },
     )?;
-    println!(
+    outln!(
         "enrolled {} as {} (consistency {:.2})",
-        enrolled.name, enrolled.role, enrolled.consistency
-    );
+        enrolled.name,
+        enrolled.role,
+        enrolled.consistency
+    )?;
     Ok(())
 }
 
 fn list_speakers(session: &DaemonSession) -> anyhow::Result<()> {
     let speakers = session.list_speakers()?;
     if speakers.is_empty() {
-        println!("nobody is enrolled");
-        println!("enroll with: aria speaker enroll <name>");
+        outln!("nobody is enrolled")?;
+        outln!("enroll with: aria speaker enroll <name>")?;
         return Ok(());
     }
     for speaker in speakers {
-        println!(
+        outln!(
             "  {} ({}) — enrolled {}",
             speaker.name,
             speaker.role,
             enrolled_on(speaker.enrolled_at)
-        );
+        )?;
     }
     Ok(())
 }
@@ -118,13 +120,13 @@ fn enrolled_on(seconds: u64) -> String {
 fn remove_speaker(session: &DaemonSession, name: String) -> anyhow::Result<()> {
     let name = SpeakerName::new(name)?;
     session.remove_speaker(&name)?;
-    println!("removed {name}");
+    outln!("removed {name}")?;
     Ok(())
 }
 
 fn set_owner(session: &DaemonSession, name: String) -> anyhow::Result<()> {
     let name = SpeakerName::new(name)?;
     session.set_owner(&name)?;
-    println!("{name} is now the owner");
+    outln!("{name} is now the owner")?;
     Ok(())
 }

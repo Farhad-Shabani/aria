@@ -149,13 +149,13 @@ pub(super) fn run(command: HistoryCommand) -> anyhow::Result<()> {
     if let HistoryCommand::Clear { yes, section } = &command
         && !confirm_clear(*yes, *section, std::io::stdin().is_terminal(), answer)?
     {
-        println!("History clear cancelled.");
+        outln!("History clear cancelled.")?;
         return Ok(());
     }
     if let HistoryCommand::Delete { yes, id } = &command
         && !confirm_delete(*yes, *id, std::io::stdin().is_terminal(), answer)?
     {
-        println!("History delete cancelled.");
+        outln!("History delete cancelled.")?;
         return Ok(());
     }
     if let HistoryCommand::Chat {
@@ -163,7 +163,7 @@ pub(super) fn run(command: HistoryCommand) -> anyhow::Result<()> {
     } = &command
         && !confirm_chat_delete(*yes, &chat.name, std::io::stdin().is_terminal(), answer)?
     {
-        println!("Chat delete cancelled.");
+        outln!("Chat delete cancelled.")?;
         return Ok(());
     }
 
@@ -174,7 +174,7 @@ pub(super) fn run(command: HistoryCommand) -> anyhow::Result<()> {
             let result = session
                 .clear_history(section.map(Into::into))
                 .map_err(clear_error)?;
-            println!("{}", clear_message(result)?);
+            outln!("{}", clear_message(result)?)?;
         }
         HistoryCommand::List {
             json,
@@ -195,20 +195,20 @@ pub(super) fn run(command: HistoryCommand) -> anyhow::Result<()> {
                     eprintln!("warning: {warning}");
                 }
                 if !json && before_id.is_none() && page.entries.is_empty() {
-                    println!("no history");
+                    outln!("no history")?;
                 }
                 for entry in page.entries {
                     if json {
                         json_entries.push(entry_json(&entry));
                     } else {
-                        println!(
+                        outln!(
                             "{}\t{}\t{:?}\taudio={}\t{}",
                             entry.id,
                             entry.content.section().as_str(),
                             entry.status,
                             audio_label(entry.audio()),
                             row_text(&entry)
-                        );
+                        )?;
                     }
                     if let Some(warning) = entry.warning {
                         eprintln!("warning: {}: {warning}", entry.id);
@@ -224,15 +224,15 @@ pub(super) fn run(command: HistoryCommand) -> anyhow::Result<()> {
                 before_id = Some(next);
             }
             if json {
-                println!("{}", serde_json::Value::Array(json_entries));
+                outln!("{}", serde_json::Value::Array(json_entries))?;
             }
         }
         HistoryCommand::Rename { id, title } => {
             let title = title.as_deref().map(Title::new).transpose()?;
             let entry = session.rename_history(id, title.as_ref())?;
             match entry.title {
-                Some(title) => println!("Renamed {id} to {}.", title.as_str()),
-                None => println!("Removed the name from {id}."),
+                Some(title) => outln!("Renamed {id} to {}.", title.as_str())?,
+                None => outln!("Removed the name from {id}.")?,
             }
         }
         HistoryCommand::Show { id, json } => {
@@ -247,31 +247,31 @@ pub(super) fn run(command: HistoryCommand) -> anyhow::Result<()> {
             if json {
                 let mut object = entry_json(&entry);
                 object["reply"] = reply.into();
-                println!("{object}");
+                outln!("{object}")?;
             } else {
-                println!("{}", entry.text);
+                outln!("{}", entry.text)?;
                 if let Some(reply) = reply {
-                    println!("\n{reply}");
+                    outln!("\n{reply}")?;
                 }
             }
         }
         HistoryCommand::Delete { id, .. } => {
             session.delete_history(id)?;
-            println!("Deleted {id}.");
+            outln!("Deleted {id}.")?;
         }
         HistoryCommand::Results { id, json } => {
             let results = session.history_thread(id)?;
             if json {
                 let results: Vec<serde_json::Value> = results.iter().map(result_json).collect();
-                println!("{}", serde_json::Value::Array(results));
+                outln!("{}", serde_json::Value::Array(results))?;
             } else if results.is_empty() {
-                println!("no prompt results");
+                outln!("no prompt results")?;
             } else {
                 let blocks: Vec<String> = results
                     .iter()
                     .map(|result| format!("{}\t{}\n{}", result.id, result.prompt_name, result.text))
                     .collect();
-                println!("{}", blocks.join("\n\n"));
+                outln!("{}", blocks.join("\n\n"))?;
             }
         }
         HistoryCommand::Retry {
@@ -280,7 +280,7 @@ pub(super) fn run(command: HistoryCommand) -> anyhow::Result<()> {
             language,
         } => {
             let entry = session.retry_history(id, RetryOptions { engine, language })?;
-            println!("{}", entry.text);
+            outln!("{}", entry.text)?;
             if let Some(warning) = entry.warning {
                 eprintln!("warning: {warning}");
             }
@@ -312,7 +312,7 @@ fn run_chat(session: &DaemonSession, command: ChatCommand) -> anyhow::Result<()>
                 error => error.into(),
             })?;
             if json {
-                println!("{}", chat_json(&asks, quote.as_ref()));
+                outln!("{}", chat_json(&asks, quote.as_ref()))?;
             } else {
                 let blocks: Vec<String> = quote
                     .iter()
@@ -326,19 +326,19 @@ fn run_chat(session: &DaemonSession, command: ChatCommand) -> anyhow::Result<()>
                         )
                     }))
                     .collect();
-                println!("{}", blocks.join("\n\n"));
+                outln!("{}", blocks.join("\n\n"))?;
             }
         }
         ChatCommand::Rename { new_name, .. } => {
             let renamed = session.rename_chat(key, &new_name)?;
-            println!("Renamed chat {name} to {}.", renamed.name.as_str());
+            outln!("Renamed chat {name} to {}.", renamed.name.as_str())?;
         }
         ChatCommand::Delete { .. } => {
             let assistant = key.assistant_id.name();
             if session.delete_chat(key)? {
-                println!("Deleted chat {name}.");
+                outln!("Deleted chat {name}.")?;
             } else {
-                println!("No chat named {name} with {assistant}.");
+                outln!("No chat named {name} with {assistant}.")?;
             }
         }
     }

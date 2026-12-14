@@ -57,9 +57,9 @@ pub(super) fn run(args: AskArgs) -> anyhow::Result<()> {
     let session = Arc::new(DaemonSession::connect_at(&paths)?);
     if let Some(ticket) = args.cancel {
         if session.cancel(ticket)? {
-            println!("cancelled {ticket}");
+            outln!("cancelled {ticket}")?;
         } else {
-            println!("{ticket} is not pending");
+            outln!("{ticket} is not pending")?;
         }
         return Ok(());
     }
@@ -191,27 +191,28 @@ pub(super) fn run(args: AskArgs) -> anyhow::Result<()> {
     }
     eprintln!("asked {pending_ticket} {assistant_name} in {place}");
     if args.detach {
-        println!("ticket {pending_ticket}");
+        outln!("ticket {pending_ticket}")?;
         return Ok(());
     }
 
     let reply = wait_for_reply(pending, &mut interrupt)?;
-    print_reply(&reply, args.mode);
+    print_reply(&reply, args.mode)?;
     Ok(())
 }
 
 /// Prints a reply nothing typed: one with no mode, or one whose delivery
 /// failed.
-pub(super) fn print_reply(reply: &ChatReply, mode: Option<CliOutputMode>) {
+pub(super) fn print_reply(reply: &ChatReply, mode: Option<CliOutputMode>) -> anyhow::Result<()> {
     match reply.delivery_error {
         Some(code) => {
             let reason = code.words();
             eprintln!("warning: the reply was not delivered ({reason}); printing it instead");
-            println!("{}", reply.text);
+            outln!("{}", reply.text)?;
         }
-        None if mode.is_none() => println!("{}", reply.text),
+        None if mode.is_none() => outln!("{}", reply.text)?,
         None => {}
     }
+    Ok(())
 }
 
 /// Shows each step of the chat or prompt run until it ends. Esc or Ctrl-C

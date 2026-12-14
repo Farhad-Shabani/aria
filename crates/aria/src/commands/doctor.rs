@@ -17,11 +17,11 @@ pub(super) fn run() -> anyhow::Result<()> {
             Status::Warning => "WARN",
             Status::Failed => "FAIL",
         };
-        println!(
+        outln!(
             "{name:width$}  {status:4}  {detail}",
             name = check.name,
             detail = check.detail
-        );
+        )?;
     }
 
     if report.has_failure() {

@@ -25,7 +25,7 @@ pub(super) fn run(command: ServiceCommand) -> anyhow::Result<()> {
         ServiceCommand::Stop => supervisor.stop()?,
         ServiceCommand::Status => supervisor.status()?,
     };
-    println!("{}", service_status_message(&status));
+    outln!("{}", service_status_message(&status))?;
     let inspect_only = matches!(command, ServiceCommand::Status);
     if inspect_only && !matches!(status.daemon, DaemonState::Ready { .. }) {
         std::process::exit(1);

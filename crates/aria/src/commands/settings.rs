@@ -46,9 +46,9 @@ pub(super) fn run(command: SettingsCommand) -> anyhow::Result<()> {
             let rows = aria_settings::command::show(&pending, key.as_deref())?;
             if json {
                 let rows = rows.iter().map(row_json).collect();
-                println!("{}", serde_json::Value::Array(rows));
+                outln!("{}", serde_json::Value::Array(rows))?;
             } else {
-                print_rows(&rows);
+                print_rows(&rows)?;
             }
             Ok(())
         }
@@ -63,11 +63,11 @@ pub(super) fn run(command: SettingsCommand) -> anyhow::Result<()> {
                     "valid": fault.is_none(),
                     "error": fault.as_ref().map(fault_json),
                 });
-                println!("{report}");
+                outln!("{report}")?;
             } else if let Some(fault) = &fault {
                 eprintln!("settings.toml is invalid: {fault}");
             } else {
-                println!("settings.toml is valid");
+                outln!("settings.toml is valid")?;
             }
             if fault.is_some() {
                 std::process::exit(1);
@@ -75,18 +75,18 @@ pub(super) fn run(command: SettingsCommand) -> anyhow::Result<()> {
             Ok(())
         }
         SettingsCommand::Create => {
-            println!("{}", aria_settings::command::create()?.display());
+            outln!("{}", aria_settings::command::create()?.display())?;
             Ok(())
         }
         SettingsCommand::Path => {
-            println!("{}", aria_settings::command::path()?.display());
+            outln!("{}", aria_settings::command::path()?.display())?;
             Ok(())
         }
         SettingsCommand::Schema => {
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&aria_settings::command::schema())?
-            );
+            )?;
             Ok(())
         }
     }
@@ -108,7 +108,7 @@ fn value_text(value: &serde_json::Value) -> String {
     }
 }
 
-fn print_rows(rows: &[aria_settings::command::Row]) {
+fn print_rows(rows: &[aria_settings::command::Row]) -> anyhow::Result<()> {
     let values: Vec<String> = rows.iter().map(|row| value_text(&row.value)).collect();
     let key_width = rows
         .iter()
@@ -126,15 +126,16 @@ fn print_rows(rows: &[aria_settings::command::Row]) {
         let unavailable = row.streaming_unavailable.map_or(String::new(), |reason| {
             format!(", delivers complete: {}", reason_text(reason))
         });
-        println!(
+        outln!(
             "{key:key_width$}  {value:value_width$}  {state}, {apply}{pending}{unavailable}",
             key = row.path(),
             apply = apply_label(row.apply()),
-        );
+        )?;
     }
     if let [row] = rows {
-        println!("{}", row.description());
+        outln!("{}", row.description())?;
     }
+    Ok(())
 }
 
 fn row_json(row: &aria_settings::command::Row) -> serde_json::Value {
@@ -192,13 +193,13 @@ fn report_write(outcome: aria_settings::command::Outcome, json: bool) -> anyhow:
             "restart_key_changed": restart_key_changed,
             "error": fault.map(fault_json),
         });
-        println!("{report}");
+        outln!("{report}")?;
     } else if let Some(fault) = fault {
         eprintln!("refused: {fault}");
     } else if restart_key_changed {
-        println!("applied, restart key changed");
+        outln!("applied, restart key changed")?;
     } else {
-        println!("applied");
+        outln!("applied")?;
     }
     if fault.is_some() {
         std::process::exit(1);
