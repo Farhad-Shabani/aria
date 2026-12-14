@@ -85,13 +85,91 @@ pub(super) fn has_ancestor(
     )
 }
 
+pub(super) fn is_address_bar(
+    field: &ax::UiElement,
+    application: &ax::UiElement,
+    deadline: Instant,
+) -> Result<bool, &'static str> {
+    if role(field, deadline)? != "AXTextField"
+        || subrole(field, deadline)?.as_deref() == Some("AXSearchField")
+    {
+        return Ok(false);
+    }
+    let mut bar = AddressBar::default();
+    walk_up(
+        field.retained(),
+        |element| parent_of(element, deadline),
+        |ancestor| ancestor.equal(application),
+        |ancestor| {
+            let role = role(ancestor, deadline)?;
+            let subrole = if bar.needs_subrole(&role) {
+                subrole(ancestor, deadline)?
+            } else {
+                None
+            };
+            Ok(bar.visit(&role, subrole.as_deref()))
+        },
+    )?;
+    bar.matches(|| {
+        limit(field, deadline)?;
+        match field.attr_value(ax::Attr::with_string(cf::str!(c"AXIdentifier"))) {
+            Ok(value) => value
+                .try_as_string()
+                .map(is_safari_address_field)
+                .ok_or("field identifier is not a string"),
+            Err(error) if is_absent(error) => Ok(false),
+            Err(_) => Err("field identifier unreadable"),
+        }
+    })
+}
+
+fn is_safari_address_field(id: &cf::String) -> bool {
+    id.equal(cf::str!(c"WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"))
+}
+
+#[derive(Default)]
+struct AddressBar {
+    application_group: bool,
+    toolbar: bool,
+}
+
+impl AddressBar {
+    fn needs_subrole(&self, role: &str) -> bool {
+        role == "AXGroup" && !self.toolbar
+    }
+
+    fn visit(&mut self, role: &str, subrole: Option<&str>) -> bool {
+        match role {
+            "AXWindow" => return true,
+            // A web page can expose a toolbar of its own.
+            "AXWebArea" => {
+                self.toolbar = false;
+                return true;
+            }
+            "AXToolbar" => self.toolbar = true,
+            _ if self.needs_subrole(role) && subrole == Some("AXApplicationGroup") => {
+                self.application_group = true;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn matches(
+        &self,
+        safari_field: impl FnOnce() -> Result<bool, &'static str>,
+    ) -> Result<bool, &'static str> {
+        Ok(self.toolbar && (self.application_group || safari_field()?))
+    }
+}
+
 /// Every element but the application has a parent, so a walk that ends
 /// short of the application proves nothing.
 fn walk_up<E>(
     start: E,
     parent: impl Fn(&E) -> Result<Option<E>, &'static str>,
     is_application: impl Fn(&E) -> bool,
-    matches: impl Fn(&E) -> Result<bool, &'static str>,
+    mut matches: impl FnMut(&E) -> Result<bool, &'static str>,
 ) -> Result<bool, &'static str> {
     let mut next = parent(&start)?;
     for _ in 0..MAX_DEPTH {
@@ -314,6 +392,39 @@ unsafe extern "C-unwind" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_native_address_bars_block_automatic_submission() {
+        let classify = |id: Option<&cf::String>, path: &[(&str, Option<&str>)]| {
+            let mut bar = AddressBar::default();
+            for &(role, subrole) in path {
+                if bar.visit(role, subrole) {
+                    break;
+                }
+            }
+            bar.matches(|| Ok(id.is_some_and(is_safari_address_field)))
+                .unwrap()
+        };
+        let group = ("AXGroup", None);
+        let application_group = ("AXGroup", Some("AXApplicationGroup"));
+        let toolbar = ("AXToolbar", None);
+        let web = ("AXWebArea", None);
+        let window = ("AXWindow", None);
+        let safari = Some(cf::str!(c"WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"));
+        let find = Some(cf::str!(c"FindBannerSearchField"));
+
+        assert!(classify(safari, &[group, toolbar, window]));
+        assert!(classify(None, &[application_group, toolbar, group, window]));
+        assert!(!classify(None, &[group, toolbar, window]));
+        assert!(!classify(safari, &[toolbar, web, window]));
+        assert!(!classify(None, &[application_group, toolbar, web, window]));
+        assert!(!classify(None, &[group, web, window]));
+        assert!(!classify(find, &[group, window]));
+        assert!(!classify(
+            None,
+            &[group, toolbar, application_group, window]
+        ));
+    }
 
     #[test]
     fn range_readback_checks_the_external_type() {

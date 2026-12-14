@@ -384,7 +384,9 @@ pub enum DeliveryError {
     SubmissionSpent,
 
     #[cfg(target_os = "macos")]
-    #[error("the field the press started in couldn't be read, so Return was not sent")]
+    #[error(
+        "Aria couldn’t confirm this field allows automatic submission, so it didn’t send Return"
+    )]
     SubmissionUnverified,
 
     #[cfg(target_os = "macos")]

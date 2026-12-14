@@ -3,10 +3,9 @@
 //! caret sits right after the text typed last. A native document that hides
 //! its text shows none, so only its identity is checked.
 //!
-//! A caret the person moved within the element refuses the post. So does
-//! selected text, unless it was selected as the press started, or is an
-//! inline completion or a terminal's highlight. The caller may then follow a
-//! bare caret: typing moves there, judged from the text before it.
+//! The caller can follow a moved caret if nothing is selected. The first
+//! segment can replace text selected when the press began. Later segments
+//! can replace a selected inline completion, but Return would accept it.
 //!
 //! Smart quotes change characters but not length, so the caret's offset
 //! decides first. If an app changed the length, the last typed characters
@@ -99,7 +98,7 @@ impl Anchoring {
 
     fn before_typing(&mut self) -> Result<(), DeliveryError> {
         match self {
-            Self::Anchored(anchor) => anchor.check(),
+            Self::Anchored(anchor) => anchor.check(Post::Segment),
             Self::Pending | Self::Away => {
                 *self = Self::Unavailable;
                 Ok(())
@@ -112,7 +111,7 @@ impl Anchoring {
     /// the caret after it where one shows. A press never bound refuses it.
     fn before_return(&mut self) -> Result<(), DeliveryError> {
         match self {
-            Self::Anchored(anchor) => anchor.check(),
+            Self::Anchored(anchor) => anchor.check(Post::Return),
             Self::Pending | Self::Away => Err(DeliveryError::TargetUnverified),
             Self::Unavailable => Ok(()),
         }
@@ -173,14 +172,10 @@ impl Anchoring {
         post: Post,
         deadline: Instant,
     ) -> Result<Option<LastLook>, DeliveryError> {
-        let insertion = match post {
-            Post::Segment | Post::Return => Insertion::Segment,
-            Post::ClosingSpace => Insertion::ClosingSpace,
-        };
         match (self, focus) {
-            (Self::Anchored(anchor), Ok(focus)) => Ok(anchor
-                .look(&focus, insertion, deadline)?
-                .map(LastLook::Caret)),
+            (Self::Anchored(anchor), Ok(focus)) => {
+                Ok(anchor.look(&focus, post, deadline)?.map(LastLook::Caret))
+            }
             (Self::Anchored(_), Err(refusal)) => Err(target_changed(refusal.reason())),
             // A Return lands only where the press typed, so it never binds.
             (Self::Pending | Self::Away | Self::Unavailable, _) if post == Post::Return => {
@@ -229,6 +224,21 @@ impl Anchoring {
     pub(super) fn is_unavailable(&self) -> bool {
         matches!(self, Self::Unavailable)
     }
+
+    pub(super) fn check_submission(&self, deadline: Instant) -> Result<(), DeliveryError> {
+        let Self::Anchored(anchor) = self else {
+            return Ok(());
+        };
+        // A browser can accept a completion before it reports a selection.
+        match element::is_address_bar(&anchor.element, &anchor.application, deadline) {
+            Ok(true) => Err(DeliveryError::SubmissionUnverified),
+            Ok(false) => Ok(()),
+            Err(reason) => {
+                tracing::debug!(reason, "could not identify address bar");
+                Ok(())
+            }
+        }
+    }
 }
 
 /// What a last look learned about the element.
@@ -262,13 +272,10 @@ pub(super) enum Post {
     Return,
 }
 
-/// What types once a check passes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Insertion {
-    /// A segment or a Return. May type over an inline completion.
-    Segment,
-    /// The closing space. Never types over a selection.
-    ClosingSpace,
+impl Post {
+    fn continues(self) -> bool {
+        self != Self::ClosingSpace
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -303,7 +310,7 @@ impl CaretTrack {
     /// The first check comes a whole segment after the first one landed. A
     /// caret still at its start by then means the field never moves it. For
     /// the closing space, a caret short of the text always refuses.
-    fn settle(&mut self, settled: Settled, insertion: Insertion) -> Result<(), DeliveryError> {
+    fn settle(&mut self, settled: Settled, insertion: Post) -> Result<(), DeliveryError> {
         match settled {
             // The closing space proves the caret moves too, so a later
             // Return refuses a caret back at the start.
@@ -314,8 +321,7 @@ impl CaretTrack {
                 }
             }
             Settled::Short(caret)
-                if insertion == Insertion::Segment
-                    && self.tracking == Tracking::Untested(caret) =>
+                if insertion.continues() && self.tracking == Tracking::Untested(caret) =>
             {
                 tracing::info!("caret stays put as text lands; only the field is checked");
                 self.tracking = Tracking::Field;
@@ -324,7 +330,7 @@ impl CaretTrack {
             Settled::Moved(reason) => return Err(caret_moved(reason)),
             Settled::Selected => return Err(text_selected()),
             Settled::Left => return Err(target_changed("another element took focus")),
-            Settled::Unknown(reason) if insertion == Insertion::ClosingSpace => {
+            Settled::Unknown(reason) if insertion == Post::ClosingSpace => {
                 tracing::info!(reason, "insertion point unreadable; the space is not typed");
                 return Err(DeliveryError::TargetUnverified);
             }
@@ -412,7 +418,7 @@ impl Anchor {
         }
     }
 
-    fn check(&mut self) -> Result<(), DeliveryError> {
+    fn check(&mut self, insertion: Post) -> Result<(), DeliveryError> {
         let started = Instant::now();
         let deadline = started + CATCH_UP_BUDGET;
         // Before any text, and where no caret shows, only the element can be
@@ -434,11 +440,11 @@ impl Anchor {
                 let settable = element::is_selection_settable(&self.element, deadline);
                 let polls_until = first_check_polls_until(started, settable);
                 wait_for_caret(polls_until, || {
-                    self.observe(track, ending, Insertion::Segment, deadline)
+                    self.observe(track, ending, insertion, deadline)
                 })
             }
             Tracking::Caret => wait_for_caret(deadline, || {
-                self.observe(track, ending, Insertion::Segment, deadline)
+                self.observe(track, ending, insertion, deadline)
             }),
             Tracking::Field => self.observe_element(track, deadline),
         };
@@ -450,7 +456,7 @@ impl Anchor {
                 "waited for the last segment to land"
             );
         }
-        self.settle(settled, Insertion::Segment)
+        self.settle(settled, insertion)
     }
 
     /// One look with no wait, since `check` already waited for the app.
@@ -459,7 +465,7 @@ impl Anchor {
     fn look(
         &self,
         focus: &Focus,
-        insertion: Insertion,
+        insertion: Post,
         deadline: Instant,
     ) -> Result<Option<cf::Index>, DeliveryError> {
         if !self.element.equal(&focus.element) {
@@ -482,7 +488,7 @@ impl Anchor {
         };
         let tracks_field = track.tracking == Tracking::Field;
         if tracks_field {
-            if insertion == Insertion::Segment && selection.len == 0 {
+            if insertion.continues() && selection.len == 0 {
                 return Ok(Some(track.expected));
             }
             // As in `check_closing_space`, only a caret that can't be set
@@ -516,8 +522,8 @@ impl Anchor {
     /// Whether a post may replace `selection`. Before any text, only the one
     /// the person chose. After it, the caret rule decides: it allows only an
     /// inline completion, or a terminal's highlight.
-    fn may_type_over(&self, selection: cf::Range, insertion: Insertion) -> bool {
-        if insertion == Insertion::ClosingSpace {
+    fn may_type_over(&self, selection: cf::Range, insertion: Post) -> bool {
+        if insertion == Post::ClosingSpace {
             return false;
         }
         match &self.caret {
@@ -590,18 +596,18 @@ impl Anchor {
             return Err(DeliveryError::TargetUnverified);
         };
         if element::is_selection_settable(&self.element, deadline) == Ok(false) {
-            return self.check();
+            return self.check(Post::Segment);
         }
         let Some(ending) = &track.ending else {
             return Err(DeliveryError::TargetUnverified);
         };
         let settled = wait_for_caret(deadline, || {
-            self.observe(track, ending, Insertion::ClosingSpace, deadline)
+            self.observe(track, ending, Post::ClosingSpace, deadline)
         });
-        self.settle(settled, Insertion::ClosingSpace)
+        self.settle(settled, Post::ClosingSpace)
     }
 
-    fn settle(&mut self, settled: Settled, insertion: Insertion) -> Result<(), DeliveryError> {
+    fn settle(&mut self, settled: Settled, insertion: Post) -> Result<(), DeliveryError> {
         match &mut self.caret {
             Some(track) => track.settle(settled, insertion),
             None => Ok(()),
@@ -634,7 +640,7 @@ impl Anchor {
         &self,
         track: &CaretTrack,
         ending: &str,
-        insertion: Insertion,
+        insertion: Post,
         deadline: Instant,
     ) -> Result<Verdict, &'static str> {
         if !self.holds_focus(deadline)? {
@@ -649,14 +655,14 @@ impl Anchor {
         track: &CaretTrack,
         ending: &str,
         selection: cf::Range,
-        insertion: Insertion,
+        insertion: Post,
         deadline: Instant,
     ) -> Verdict {
         let at_expected = selection.loc == track.expected;
-        let before = (insertion == Insertion::Segment && selection.len == 0 && !at_expected)
+        let before = (insertion.continues() && selection.len == 0 && !at_expected)
             .then(|| self.text_before(selection.loc, units_of(ending), deadline))
             .flatten();
-        let field_length = (selection.len > 0 && at_expected)
+        let field_length = (insertion == Post::Segment && selection.len > 0 && at_expected)
             .then(|| element::field_length(&self.element, deadline).ok())
             .flatten();
         judge(
@@ -715,7 +721,7 @@ fn judge(
     expected_caret: cf::Index,
     ending: &str,
     selection: cf::Range,
-    insertion: Insertion,
+    insertion: Post,
     before: Option<&str>,
     field_length: Option<i64>,
 ) -> Verdict {
@@ -723,7 +729,7 @@ fn judge(
     if at_expected && selection.len == 0 {
         return Verdict::Continues(expected_caret);
     }
-    if insertion == Insertion::ClosingSpace && selection.len > 0 {
+    if insertion != Post::Segment && selection.len > 0 {
         return Verdict::Selected;
     }
     // Inline completion selects from the caret to the field's end. The next
@@ -741,7 +747,7 @@ fn judge(
     }
     // A short ending can repeat elsewhere, so the closing space never
     // follows the ending to a new offset.
-    if insertion == Insertion::Segment && marks_place(ending, before) {
+    if insertion.continues() && marks_place(ending, before) {
         return Verdict::Continues(selection.loc);
     }
     if selection.len == 0 && selection.loc < expected_caret {
@@ -850,48 +856,28 @@ mod tests {
     #[test]
     fn a_bare_caret_at_the_expected_offset_continues() {
         assert_eq!(
-            judge(5, "", caret(5), Insertion::Segment, None, None),
+            judge(5, "", caret(5), Post::Segment, None, None),
             Verdict::Continues(5)
         );
     }
 
     #[test]
-    fn inline_completion_to_the_field_end_continues() {
+    fn only_a_segment_can_replace_an_inline_completion() {
         let suggestion = cf::Range { loc: 5, len: 3 };
+        let verdict = |post: Post| judge(5, "", suggestion, post, None, Some(8));
+        assert_eq!(verdict(Post::Segment), Verdict::Continues(5));
+        assert_eq!(verdict(Post::Return), Verdict::Selected);
+        assert_eq!(verdict(Post::ClosingSpace), Verdict::Selected);
         assert_eq!(
-            judge(5, "", suggestion, Insertion::Segment, None, Some(8)),
-            Verdict::Continues(5)
-        );
-        assert_eq!(
-            judge(5, "", suggestion, Insertion::Segment, None, Some(9)),
+            judge(5, "", suggestion, Post::Segment, None, Some(9)),
             Verdict::Selected
-        );
-    }
-
-    #[test]
-    fn the_owed_space_never_types_over_a_selection() {
-        let suggestion = cf::Range { loc: 5, len: 3 };
-        assert_eq!(
-            judge(5, "", suggestion, Insertion::ClosingSpace, None, Some(8)),
-            Verdict::Selected
-        );
-        assert_eq!(
-            judge(5, "", caret(5), Insertion::ClosingSpace, None, None),
-            Verdict::Continues(5)
         );
     }
 
     #[test]
     fn the_owed_space_never_resyncs_on_a_repeated_ending() {
         assert_eq!(
-            judge(
-                9,
-                " go",
-                caret(12),
-                Insertion::ClosingSpace,
-                Some(" go"),
-                None
-            ),
+            judge(9, " go", caret(12), Post::ClosingSpace, Some(" go"), None),
             Verdict::Moved("caret moved")
         );
     }
@@ -900,26 +886,25 @@ mod tests {
     fn the_owed_space_needs_the_caret_seen_after_the_text() {
         assert!(
             typed_track()
-                .settle(Settled::After(9), Insertion::ClosingSpace)
+                .settle(Settled::After(9), Post::ClosingSpace)
                 .is_ok()
         );
         assert!(matches!(
-            typed_track().settle(Settled::Unknown("no selection"), Insertion::ClosingSpace),
+            typed_track().settle(Settled::Unknown("no selection"), Post::ClosingSpace),
             Err(DeliveryError::TargetUnverified)
         ));
         assert!(matches!(
-            typed_track().settle(Settled::Short(4), Insertion::ClosingSpace),
+            typed_track().settle(Settled::Short(4), Post::ClosingSpace),
             Err(DeliveryError::CaretMoved)
         ));
     }
 
     #[test]
     fn the_owed_space_never_takes_a_caret_at_its_start_for_a_field_that_stays_put() {
-        let mut track = typed_track();
-        track.tracking = Tracking::Untested(4);
+        let mut track = first_segment_at(4);
 
         assert!(matches!(
-            track.settle(Settled::Short(4), Insertion::ClosingSpace),
+            track.settle(Settled::Short(4), Post::ClosingSpace),
             Err(DeliveryError::CaretMoved)
         ));
         assert_eq!(track.tracking, Tracking::Untested(4));
@@ -927,17 +912,12 @@ mod tests {
 
     #[test]
     fn a_return_after_the_space_refuses_a_caret_moved_back_to_the_start() {
-        let mut track = typed_track();
-        track.tracking = Tracking::Untested(4);
+        let mut track = first_segment_at(4);
 
-        assert!(
-            track
-                .settle(Settled::After(9), Insertion::ClosingSpace)
-                .is_ok()
-        );
+        assert!(track.settle(Settled::After(9), Post::ClosingSpace).is_ok());
         assert_eq!(track.tracking, Tracking::Caret);
         assert!(matches!(
-            track.settle(Settled::Short(4), Insertion::Segment),
+            track.settle(Settled::Short(4), Post::Return),
             Err(DeliveryError::CaretMoved)
         ));
     }
@@ -979,7 +959,7 @@ mod tests {
                 9,
                 "lo there",
                 caret(10),
-                Insertion::Segment,
+                Post::Segment,
                 Some("lo there"),
                 None
             ),
@@ -990,7 +970,7 @@ mod tests {
                 9,
                 "lo there",
                 caret(10),
-                Insertion::Segment,
+                Post::Segment,
                 Some("o therex"),
                 None
             ),
@@ -1001,7 +981,7 @@ mod tests {
     #[test]
     fn an_empty_ending_marks_no_place() {
         assert_eq!(
-            judge(5, "", caret(2), Insertion::Segment, Some(""), None),
+            judge(5, "", caret(2), Post::Segment, Some(""), None),
             Verdict::Behind(2)
         );
     }
@@ -1009,7 +989,7 @@ mod tests {
     #[test]
     fn a_caret_short_of_the_text_may_still_catch_up() {
         assert_eq!(
-            judge(9, "there", caret(4), Insertion::Segment, None, None),
+            judge(9, "there", caret(4), Post::Segment, None, None),
             Verdict::Behind(4)
         );
     }
@@ -1021,7 +1001,7 @@ mod tests {
                 5,
                 "",
                 cf::Range { loc: 2, len: 3 },
-                Insertion::Segment,
+                Post::Segment,
                 None,
                 None
             ),
@@ -1102,7 +1082,7 @@ mod tests {
             ..typed_track()
         });
         for anchor in [hidden, field] {
-            let looked = anchor.look(&focus(1, selection), Insertion::Segment, soon());
+            let looked = anchor.look(&focus(1, selection), Post::Segment, soon());
 
             assert!(matches!(looked, Err(DeliveryError::TextSelected)));
         }
@@ -1117,7 +1097,7 @@ mod tests {
             tracking: Tracking::Caret,
         });
 
-        assert!(anchor.check().is_ok());
+        assert!(anchor.check(Post::Segment).is_ok());
         assert_eq!(anchor.caret.map(|track| track.expected), Some(5));
     }
 
@@ -1240,16 +1220,39 @@ mod tests {
         let anchor = typed_anchor();
 
         assert!(matches!(
-            anchor.look(&focus(2, caret(9)), Insertion::Segment, soon()),
+            anchor.look(&focus(2, caret(9)), Post::Segment, soon()),
             Err(DeliveryError::TargetChanged)
         ));
+    }
+
+    #[test]
+    fn an_unreadable_tree_leaves_submission_to_the_return_checks() {
+        let anchor = Anchoring::Anchored(typed_anchor());
+        assert!(anchor.check_submission(Instant::now()).is_ok());
+        assert!(
+            Anchoring::Unavailable
+                .check_submission(Instant::now())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_selection_at_the_last_look_blocks_return_until_the_caret_is_bare() {
+        let anchoring = Anchoring::Anchored(typed_anchor());
+        let look = |selection| anchoring.look(Ok(focus(1, selection)), Post::Return, soon());
+
+        assert!(matches!(
+            look(cf::Range { loc: 9, len: 3 }),
+            Err(DeliveryError::TextSelected)
+        ));
+        assert!(matches!(look(caret(9)), Ok(Some(LastLook::Caret(9)))));
     }
 
     #[test]
     fn a_selection_made_after_the_check_keeps_the_space_from_replacing_it() {
         let selected = cf::Range { loc: 9, len: 3 };
         assert!(matches!(
-            typed_anchor().look(&focus(1, caret(9)), Insertion::ClosingSpace, soon()),
+            typed_anchor().look(&focus(1, caret(9)), Post::ClosingSpace, soon()),
             Ok(Some(9))
         ));
         for tracking in [Tracking::Caret, Tracking::Field] {
@@ -1259,7 +1262,7 @@ mod tests {
             });
 
             assert!(matches!(
-                anchor.look(&focus(1, selected), Insertion::ClosingSpace, soon()),
+                anchor.look(&focus(1, selected), Post::ClosingSpace, soon()),
                 Err(DeliveryError::TextSelected)
             ));
         }
@@ -1274,7 +1277,7 @@ mod tests {
         });
 
         assert!(matches!(
-            anchor.look(&focus(1, caret(2)), Insertion::ClosingSpace, soon()),
+            anchor.look(&focus(1, caret(2)), Post::ClosingSpace, soon()),
             Err(DeliveryError::CaretMoved)
         ));
     }
@@ -1288,7 +1291,7 @@ mod tests {
         });
 
         assert!(matches!(
-            anchor.look(&focus(1, caret(9)), Insertion::ClosingSpace, soon()),
+            anchor.look(&focus(1, caret(9)), Post::ClosingSpace, soon()),
             Err(DeliveryError::TargetChanged)
         ));
     }
@@ -1322,6 +1325,12 @@ mod tests {
         assert_eq!(anchor.caret, Some(CaretTrack::new(4)));
     }
 
+    fn first_segment_at(start: cf::Index) -> CaretTrack {
+        let mut track = CaretTrack::new(start);
+        track.after_typing("hello");
+        track
+    }
+
     fn typed_track() -> CaretTrack {
         CaretTrack {
             expected: 9,
@@ -1345,10 +1354,9 @@ mod tests {
 
     #[test]
     fn a_caret_still_at_its_start_by_the_first_check_is_ignored() {
-        let mut track = typed_track();
-        track.tracking = Tracking::Untested(4);
+        let mut track = first_segment_at(4);
 
-        let result = track.settle(Settled::Short(4), Insertion::Segment);
+        let result = track.settle(Settled::Short(4), Post::Segment);
 
         assert!(result.is_ok());
         assert_eq!(track.tracking, Tracking::Field);
@@ -1356,10 +1364,9 @@ mod tests {
 
     #[test]
     fn a_caret_that_moved_with_the_first_segment_is_tracked() {
-        let mut track = typed_track();
-        track.tracking = Tracking::Untested(4);
+        let mut track = first_segment_at(4);
 
-        let result = track.settle(Settled::After(10), Insertion::Segment);
+        let result = track.settle(Settled::After(10), Post::Segment);
 
         assert!(result.is_ok());
         assert_eq!(track.tracking, Tracking::Caret);
@@ -1368,10 +1375,9 @@ mod tests {
 
     #[test]
     fn a_caret_short_of_the_text_but_off_its_start_stops_the_first_check() {
-        let mut track = typed_track();
-        track.tracking = Tracking::Untested(4);
+        let mut track = first_segment_at(4);
 
-        let result = track.settle(Settled::Short(6), Insertion::Segment);
+        let result = track.settle(Settled::Short(6), Post::Segment);
 
         assert!(matches!(result, Err(DeliveryError::CaretMoved)));
     }
@@ -1380,7 +1386,7 @@ mod tests {
     fn a_tracked_caret_back_at_the_start_stops_typing() {
         let mut track = typed_track();
 
-        let result = track.settle(Settled::Short(4), Insertion::Segment);
+        let result = track.settle(Settled::Short(4), Post::Segment);
 
         assert!(matches!(result, Err(DeliveryError::CaretMoved)));
     }
@@ -1482,11 +1488,11 @@ mod tests {
         let mut track = typed_track();
 
         assert!(matches!(
-            track.settle(Settled::Left, Insertion::Segment),
+            track.settle(Settled::Left, Post::Segment),
             Err(DeliveryError::TargetChanged)
         ));
         assert!(matches!(
-            track.settle(Settled::Moved("caret moved"), Insertion::Segment),
+            track.settle(Settled::Moved("caret moved"), Post::Segment),
             Err(DeliveryError::CaretMoved)
         ));
     }
