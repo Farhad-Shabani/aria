@@ -3125,7 +3125,7 @@ nonisolated extension Aria_Daemon_V1_Assistant: SwiftProtobuf.Message, SwiftProt
 
 nonisolated extension Aria_Daemon_V1_AssistantCommandLineApp: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AssistantCommandLineApp"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}install_url\0\u{3}sign_in_methods\0\u{2}\u{2}exclusive\0\u{1}permission\0\u{4}\u{3}status_command\0\u{1}browser\0\u{1}terminal\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}install_url\0\u{3}sign_in_methods\0\u{1}browser\0\u{1}exclusive\0\u{1}permission\0\u{1}terminal\0\u{3}status_command\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3135,11 +3135,11 @@ nonisolated extension Aria_Daemon_V1_AssistantCommandLineApp: SwiftProtobuf.Mess
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.installURL) }()
       case 2: try { try decoder.decodeRepeatedEnumField(value: &self.signInMethods) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.browser) }()
       case 4: try { try decoder.decodeSingularBoolField(value: &self.exclusive) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self._permission) }()
-      case 8: try { try decoder.decodeSingularStringField(value: &self.statusCommand) }()
-      case 9: try { try decoder.decodeSingularEnumField(value: &self.browser) }()
-      case 10: try { try decoder.decodeSingularMessageField(value: &self._terminal) }()
+      case 6: try { try decoder.decodeSingularMessageField(value: &self._terminal) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.statusCommand) }()
       default: break
       }
     }
@@ -3156,21 +3156,21 @@ nonisolated extension Aria_Daemon_V1_AssistantCommandLineApp: SwiftProtobuf.Mess
     if !self.signInMethods.isEmpty {
       try visitor.visitPackedEnumField(value: self.signInMethods, fieldNumber: 2)
     }
+    if self.browser != .unspecified {
+      try visitor.visitSingularEnumField(value: self.browser, fieldNumber: 3)
+    }
     if self.exclusive != false {
       try visitor.visitSingularBoolField(value: self.exclusive, fieldNumber: 4)
     }
     try { if let v = self._permission {
       try visitor.visitSingularStringField(value: v, fieldNumber: 5)
     } }()
-    if !self.statusCommand.isEmpty {
-      try visitor.visitSingularStringField(value: self.statusCommand, fieldNumber: 8)
-    }
-    if self.browser != .unspecified {
-      try visitor.visitSingularEnumField(value: self.browser, fieldNumber: 9)
-    }
     try { if let v = self._terminal {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
     } }()
+    if !self.statusCommand.isEmpty {
+      try visitor.visitSingularStringField(value: self.statusCommand, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 

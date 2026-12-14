@@ -436,16 +436,16 @@ message AssistantCommandLineApp {
   // DEVICE_CODE as the other way in. Empty when it can't sign in through
   // Aria.
   repeated SignInMethod sign_in_methods = 2;
-  BrowserOpener browser = 9;
+  BrowserOpener browser = 3;
   // Starting a sign-in cancels one of the same app open outside this
   // daemon, such as one started in a terminal.
   bool exclusive = 4;
   // What gives an account permission to use DEVICE_CODE, as a clause.
   // Absent when DEVICE_CODE is not among the methods.
   optional string permission = 5;
-  AssistantTerminalSignIn terminal = 10;
+  AssistantTerminalSignIn terminal = 6;
   // Prints whether it is signed in, and changes nothing.
-  string status_command = 8;
+  string status_command = 7;
 }
 
 enum BrowserOpener {
