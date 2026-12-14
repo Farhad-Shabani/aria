@@ -329,15 +329,7 @@ impl PersonalRules {
                     .zip(form)
                     .all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
             {
-                // A form can start inside its own spelling: “5 release” in “.5 release”.
-                let mut before = chars[..position].iter().rev();
-                let (symbols, word) = correct.split_at(correct.find(is_word).unwrap_or(0));
-                let typed = if symbols.chars().rev().all(|c| before.next() == Some(&c)) {
-                    word
-                } else {
-                    correct
-                };
-                return Ok(Some((form.len(), typed)));
+                return Ok(Some((form.len(), correct)));
             }
         }
         Ok(None)
@@ -1320,13 +1312,14 @@ mod tests {
     }
 
     #[test]
-    fn a_spoken_form_does_not_repeat_the_terms_leading_symbols() {
+    fn a_spoken_form_keeps_the_symbols_said_around_it() {
         let rules = PersonalRules::new(strings(&[".5 release", "--v2"]), vec![]);
         for (heard, expected) in [
             ("(.5 release)", "(.5 release)"),
-            ("five release", ".5 release"),
+            ("five release", "5 release"),
             ("use .five release", "use .5 release"),
             ("use --v two", "use --v2"),
+            ("use v two", "use v2"),
         ] {
             assert_eq!(rules.apply(heard).0, expected, "{heard}");
         }

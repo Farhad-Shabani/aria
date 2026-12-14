@@ -201,16 +201,20 @@ fn product(options: &[Vec<String>]) -> Vec<Vec<String>> {
         })
 }
 
-/// Every term's variants as `(spoken form, term)`. A form that is itself a
-/// listed term is dropped: the user's own words are never rewritten.
+/// Every term's variants as `(spoken form, written form)`. A variant says
+/// only the term's words, so it types them without the symbols around
+/// them: "five release" types `5 release`, not `.5 release`. A form that
+/// is itself a listed term is dropped: the user's own words are never
+/// rewritten.
 pub(super) fn variant_pairs(terms: &[String]) -> impl Iterator<Item = (String, String)> + '_ {
     let listed: HashSet<String> = terms.iter().map(|term| term.to_lowercase()).collect();
     terms
         .iter()
         .flat_map(|term| {
-            expand_term_variants(term)
+            let words = term.trim_matches(|c: char| !c.is_alphanumeric());
+            expand_term_variants(words)
                 .into_iter()
-                .map(move |variant| (variant, term.clone()))
+                .map(move |variant| (variant, words.to_owned()))
         })
         .filter(move |(variant, _)| !listed.contains(&variant.to_lowercase()))
 }
