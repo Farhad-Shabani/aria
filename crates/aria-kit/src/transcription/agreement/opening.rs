@@ -502,9 +502,9 @@ impl Decode {
             return;
         };
         let waiting = agreement.waiting();
-        let suffix = agreement.candidate.extension.as_ref();
+        let pending = agreement.candidate.extension.as_ref();
         if !waiting.is_empty()
-            && suffix.is_none_or(|split| split.at != agreement.emitted)
+            && pending.is_none_or(|extension| extension.at != agreement.emitted)
             && let Some((at, words)) = unmerge(&self.words, last, waiting)
         {
             self.words.splice(at..=at, words);
@@ -515,9 +515,9 @@ impl Decode {
 
     pub(super) fn discard_before(&mut self, at: usize) {
         self.words.drain(..at);
-        self.extension = self.extension.take().and_then(|mut split| {
-            split.at = split.at.checked_sub(at)?;
-            Some(split)
+        self.extension = self.extension.take().and_then(|mut extension| {
+            extension.at = extension.at.checked_sub(at)?;
+            Some(extension)
         });
     }
 
@@ -541,7 +541,10 @@ impl Decode {
     ) {
         let mut words = &self.words[range.clone()];
         // A later revision occupies one slot even when the stem went out separately.
-        if let Some(extension) = self.extension.take_if(|split| split.at == range.start) {
+        if let Some(extension) = self
+            .extension
+            .take_if(|extension| extension.at == range.start)
+        {
             delivered.truncate(delivered.len().saturating_sub(extension.replaces));
             *carried = (*carried).min(delivered.len());
             delivered.push(extension.whole);
