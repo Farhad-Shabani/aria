@@ -1,6 +1,6 @@
 use std::{cell::LazyCell, ops::Range};
 
-use super::{Agreement, SpokenParts, Word, spoken};
+use super::{SpokenParts, Word, spoken};
 
 /// How a decode opens with words it was expected to say again.
 pub(super) struct Opening {
@@ -422,183 +422,13 @@ fn unlike_next(rows: usize, columns: usize, differs: impl Fn(usize, usize) -> bo
     after
 }
 
-fn unmerge(current: &[Word], last: &Word, waiting: &[Word]) -> Option<(usize, Vec<Word>)> {
-    let run = || std::iter::once(last).chain(waiting);
-    let parts: Vec<_> = run().map(|word| SpokenParts::of(&word.text)).collect();
-    current.iter().enumerate().find_map(|(at, merged)| {
-        let count = SpokenParts::of(&merged.text).said_in(&parts)?;
-        if count < 2
-            || !shares_audio(merged, std::slice::from_ref(last))
-            || !shares_audio(merged, &waiting[..count - 1])
-        {
-            return None;
-        }
-        let mut words: Vec<_> = run().take(count).cloned().collect();
-        let last = words.pop()?.with_marks_of(merged);
-        words.push(last);
-        Some((at, words))
-    })
-}
-
-#[derive(Default)]
-pub(super) struct Decode {
-    pub(super) words: Vec<Word>,
-    extension: Option<Extension>,
-}
-
-#[derive(Clone)]
-struct Extension {
-    at: usize,
-    replaces: usize,
-    whole: Word,
-}
-
-impl From<Vec<Word>> for Decode {
-    fn from(words: Vec<Word>) -> Self {
-        Self {
-            words,
-            extension: None,
-        }
-    }
-}
-
-impl Decode {
-    pub(super) fn split_extension(&mut self, delivered: &[Word], cut: u64) {
-        let Some(through) = delivered
-            .last()
-            .and_then(|word| word.span.as_ref())
-            .map(|span| span.end)
-        else {
-            return;
-        };
-        let start = through.max(cut);
-        for (at, joined) in self.words.iter_mut().enumerate() {
-            let Some(said) = &joined.span else { continue };
-            // Timing drift alone can move a repeated word across the boundary.
-            if said.start + Word::DRIFT >= through
-                || said.end <= start + Word::DRIFT
-                || !joined.text.contains('.')
-            {
-                continue;
-            }
-            if let Some((tail, rest)) = extension(joined, delivered) {
-                let suffix = Word::new(rest, Some(start..said.end));
-                self.extension = Some(Extension {
-                    at: at + tail.len(),
-                    replaces: tail.len(),
-                    whole: std::mem::replace(joined, suffix),
-                });
-                self.words.splice(at..at, tail.iter().cloned());
-                break;
-            }
-        }
-    }
-
-    pub(super) fn split_merged(&mut self, agreement: &Agreement) {
-        if self.extension.is_some() {
-            return;
-        }
-        let Some(last) = agreement.delivered.last() else {
-            return;
-        };
-        let waiting = agreement.waiting();
-        let pending = agreement.candidate.extension.as_ref();
-        if !waiting.is_empty()
-            && pending.is_none_or(|extension| extension.at != agreement.emitted)
-            && let Some((at, words)) = unmerge(&self.words, last, waiting)
-        {
-            self.words.splice(at..=at, words);
-        } else {
-            self.split_extension(&agreement.delivered, agreement.start);
-        }
-    }
-
-    pub(super) fn discard_before(&mut self, at: usize) {
-        self.words.drain(..at);
-        self.extension = self.extension.take().and_then(|mut extension| {
-            extension.at = extension.at.checked_sub(at)?;
-            Some(extension)
-        });
-    }
-
-    pub(super) fn restore_prefix(&mut self, previous: &Self, count: usize) {
-        self.words
-            .splice(..0, previous.words[..count].iter().cloned());
-        if let Some(extension) = &mut self.extension {
-            extension.at += count;
-        } else if let Some(extension) = &previous.extension
-            && extension.at < count
-        {
-            self.extension = Some(extension.clone());
-        }
-    }
-
-    pub(super) fn record(
-        &mut self,
-        range: Range<usize>,
-        delivered: &mut Vec<Word>,
-        carried: &mut usize,
-    ) {
-        let mut words = &self.words[range.clone()];
-        // Later decodes say the joined word as one, so it replaces its separately delivered stem.
-        if let Some(extension) = self
-            .extension
-            .take_if(|extension| extension.at == range.start)
-        {
-            delivered.truncate(delivered.len().saturating_sub(extension.replaces));
-            *carried = (*carried).min(delivered.len());
-            delivered.push(extension.whole);
-            words = &words[1..];
-        }
-        delivered.extend_from_slice(words);
-    }
-}
-
-fn extension<'a, 'b>(joined: &'a Word, delivered: &'b [Word]) -> Option<(&'b [Word], &'a str)> {
-    let heard = delivered
-        .iter()
-        .rev()
-        .take_while(|word| shares_audio(joined, std::slice::from_ref(word)))
-        .count();
-    let whole = SpokenParts::of(&joined.text);
-    let (tail, rest) = (1..=heard).find_map(|count| {
-        let (before, tail) = delivered.split_at(delivered.len() - count);
-        // A repeated letter can match the wrong end of a spelled name.
-        if before
-            .last()
-            .is_some_and(|word| word.overlaps_past_drift(joined))
-        {
-            return None;
-        }
-        let parts: Vec<SpokenParts> = tail
-            .iter()
-            .map(|word| SpokenParts::of(&word.text))
-            .collect();
-        Some((tail, whole.rest_after(&parts)?))
-    })?;
-    let (opened, rest) = joined.text.split_at(joined.text.len() - rest.len());
-    let extension = if opened.ends_with('.') {
-        rest
-    } else {
-        rest.strip_prefix('.')?
-    };
-    if !extension.starts_with(char::is_alphanumeric)
-        || !tail
-            .iter()
-            .all(|word| word.text.ends_with(char::is_alphanumeric))
-    {
-        return None;
-    }
-    Some((tail, rest))
-}
-
 fn spoken_texts(words: &[Word]) -> Vec<String> {
     words.iter().map(|word| spoken(&word.text)).collect()
 }
 
 /// Whether every word of `run` overlaps the audio of `whole`. Letters timed
 /// past a typed "QA" spell a second "QA".
-fn shares_audio(whole: &Word, run: &[Word]) -> bool {
+pub(super) fn shares_audio(whole: &Word, run: &[Word]) -> bool {
     whole.span.as_ref().is_some_and(|whole| {
         run.iter().all(|word| {
             word.span
