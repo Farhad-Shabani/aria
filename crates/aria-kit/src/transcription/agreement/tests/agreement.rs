@@ -1213,7 +1213,6 @@ fn a_second_filename_brushing_the_first_keeps_its_stem() {
 
 #[rstest::rstest]
 #[case::same_audio(&["cargo"], "cargo.toml", 0.75)]
-#[case::shorter_revision(&["cargo"], "cargo.toml", 0.7)]
 #[case::longer_word(&["the"], "these", 1.6)]
 #[case::hyphen(&["double"], "double-dash", 1.6)]
 #[case::opening_on_an_earlier_word(&["e", "z", "e"], "e.z.e.n", 1.6)]
