@@ -421,6 +421,7 @@ fn unlike_next(rows: usize, columns: usize, differs: impl Fn(usize, usize) -> bo
     }
     after
 }
+
 pub(super) fn unmerge(
     current: &[Word],
     last: &Word,
@@ -436,8 +437,9 @@ pub(super) fn unmerge(
         {
             return None;
         }
-        let mut words: Vec<_> = run().take(count - 1).cloned().collect();
-        words.push(waiting[count - 2].clone().with_marks_of(merged));
+        let mut words: Vec<_> = run().take(count).cloned().collect();
+        let last = words.pop()?.with_marks_of(merged);
+        words.push(last);
         Some((at, words))
     })
 }
@@ -450,20 +452,21 @@ pub(super) fn split_extension(current: &mut Vec<Word>, delivered: &[Word], cut: 
     else {
         return;
     };
-    for (at, joined) in current.iter().enumerate() {
+    let start = through.max(cut);
+    for (at, joined) in current.iter_mut().enumerate() {
         let Some(said) = &joined.span else { continue };
         // A word brushing the boundary may be a separate utterance or
         // just a retiming of speech that already went out.
         if said.start + Word::DRIFT >= through
-            || said.end <= through.max(cut) + Word::DRIFT
+            || said.end <= start + Word::DRIFT
             || !joined.text.contains('.')
         {
             continue;
         }
         if let Some((tail, rest)) = extension(joined, delivered) {
-            let mut suffix = Word::new(rest, Some(through.max(cut)..said.end));
+            let mut suffix = Word::new(rest, Some(start..said.end));
             suffix.joined = Some(Box::new(Joined {
-                text: joined.text.clone(),
+                text: std::mem::take(&mut joined.text),
                 span: said.clone(),
                 prefix: tail.len(),
             }));
