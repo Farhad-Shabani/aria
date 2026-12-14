@@ -116,7 +116,7 @@ enum Ended {
     Left,
     /// A newer phone offered.
     Replaced,
-    /// It sent no audio after Start.
+    /// It sent no audio after a missed start.
     Silent,
     /// It fell too far behind to take Stop.
     Behind,
@@ -238,7 +238,11 @@ where
                     return Ok(Ended::Left);
                 }
             }
-            () = until(stop_deadline) => return failed(PhoneMicrophoneError::StopUnconfirmed),
+            () = until(stop_deadline) => return if phones.is_silent(generation) {
+                Ok(Ended::Silent)
+            } else {
+                failed(PhoneMicrophoneError::StopUnconfirmed)
+            },
             next = stream.next() => match next {
                 Some(Ok(request)) => match Option::<PhoneRequest>::try_from(request) {
                     Ok(Some(request)) => {
@@ -422,9 +426,22 @@ mod tests {
     #[tokio::test]
     async fn each_quiet_ending_names_its_cause() {
         let phones = PhoneMicrophone::new();
-        let silent = PhoneStream::attach(&phones).await;
-        let recording = phones.start().expect("an idle phone records");
-        phones.abandon(recording.generation);
+        let mut silent = PhoneStream::attach(&phones).await;
+        let late = phones.start().expect("an idle phone records");
+        command(silent.hears.recv().await);
+        phones.missed_start(&late);
+        assert_eq!(
+            command(silent.hears.recv().await),
+            PhoneCommand::Stop(late.id)
+        );
+        silent.send(stopped(late.id));
+        let again = loop {
+            match phones.start() {
+                Some(recording) => break recording,
+                None => tokio::task::yield_now().await,
+            }
+        };
+        phones.missed_start(&again);
         assert_eq!(silent.outcome().await.ok(), Some(Ended::Silent));
 
         let earlier = PhoneStream::attach(&phones).await;
@@ -463,6 +480,23 @@ mod tests {
         let status = stream.outcome().await.expect_err("the stream ends");
         assert_eq!(code(&status), RpcErrorCode::InvalidRequest);
         assert!(!status.message().contains("70000"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_phone_that_never_answers_a_missed_start_ends_as_silent() {
+        let phones = PhoneMicrophone::new();
+        let mut stream = PhoneStream::attach(&phones).await;
+        let recording = phones.start().expect("an idle phone records");
+        command(stream.hears.recv().await);
+
+        phones.missed_start(&recording);
+        assert_eq!(
+            command(stream.hears.recv().await),
+            PhoneCommand::Stop(recording.id)
+        );
+
+        assert_eq!(stream.outcome().await.ok(), Some(Ended::Silent));
+        assert!(!phones.is_attached());
     }
 
     #[tokio::test(start_paused = true)]

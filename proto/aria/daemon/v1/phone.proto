@@ -316,17 +316,19 @@ service PhoneMicrophoneService {
   // after Stop, or on its own, such as when its app leaves the front. Both
   // name the recording Start named. Audio between Stop and Stopped is
   // dropped, and a Stopped for an earlier recording is ignored. However it
-  // ends, an ended stream also means stop. One phone is attached at a
-  // time: a newer offer ends this stream without a status, as does a phone
-  // that sends no audio within 600 ms of Start, or one too far behind to
-  // take Stop.
+  // ends, an ended stream also means stop. A phone that sends no audio
+  // within 600 ms of Start gets Stop the first time, and that dictation
+  // records on the Mac. One phone is attached at a time: a newer offer ends
+  // this stream without a status, as does a phone that misses 600 ms again
+  // with no audio since the last miss, or sends no Stopped within 2 seconds
+  // of that Stop. So does one too far behind to take Stop.
   // Failures end the stream with a status carrying an RpcError:
   //   UNSUPPORTED - a press wouldn't record on a phone, now or once that
   //     changes: the Mac's microphone setting is "system_default", or names
   //     a Mac device that is connected
   //   INVALID_REQUEST - no offer first, a second offer, audio before Start,
-  //     no Stopped within 2 seconds of Stop, or an empty or odd-length chunk,
-  //     or one over 64 KiB
+  //     no Stopped within 2 seconds of Stop, other than after a missed
+  //     600 ms as above, or an empty or odd-length chunk, or one over 64 KiB
   //   SHUTTING_DOWN - the daemon is stopping
   rpc Attach(stream PhoneMicrophoneRequest) returns (stream PhoneMicrophoneCommand);
 }
