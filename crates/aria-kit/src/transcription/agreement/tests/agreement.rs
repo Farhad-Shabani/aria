@@ -300,6 +300,29 @@ fn a_word_said_again_in_the_words_that_spell_it_out_is_not_typed_again(
 }
 
 #[rstest::rstest]
+#[case::split("cargo.toml*3", "cargo dot tomo now", "cargo.toml now")]
+#[case::joined("cargo dot toml", "cargo.lock*3 now", "cargo dot toml now")]
+#[case::separate_extension("cargo .toml", "cargo.lock*2 now", "cargo .toml now")]
+fn regrouping_a_revised_extension_keeps_the_next_word(
+    #[case] first: &str,
+    #[case] later: &str,
+    #[case] typed: &str,
+) {
+    assert_eq!(typed_from(first, later), typed);
+}
+
+#[test]
+fn a_word_after_the_filename_is_not_a_revision_of_its_extension() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(JOINED));
+    let later = spoken_at(&[("cargo", 0.0, 0.4), (".new", 0.97, 1.3)]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some(".new")
+    );
+}
+
+#[rstest::rstest]
 #[case::starting_inside_the_word(
     &[("I", 0.61, 0.8)],
     &[("I", 0.59, 0.8), ("think", 0.8, 1.1)],
@@ -1173,6 +1196,49 @@ fn revising_a_delivered_extension_leaves_the_next_word_alone(
 
 const JOINED: &[(&str, f32, f32)] = &[("cargo.toml", 0.0, 1.0)];
 const SPLIT: &[(&str, f32, f32)] = &[("cargo", 0.0, 0.4), (".toml", 0.4, 1.0)];
+
+#[rstest::rstest]
+#[case::bare_stem("cargo")]
+#[case::deferred_mark("cargo.")]
+fn restoring_the_dot_keeps_the_filename_together(#[case] stem: &str) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&[(stem, 0.0, 0.4)]));
+    agreement.agree(spoken_at(JOINED), None);
+    let bare = spoken_at(&[("cargo", 0.0, 0.4), ("toml", 0.4, 1.0)]);
+    assert_eq!(text_of(agreement.agree(bare, None).0), None);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, spoken_at(SPLIT))).as_deref(),
+        Some(".toml")
+    );
+    let revised = spoken_at(&[("cargo.lock", 0.0, 1.0), ("now", 1.0, 1.3)]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, revised)).as_deref(),
+        Some("now")
+    );
+}
+
+#[test]
+fn two_bare_words_do_not_restore_a_retracted_dot() {
+    let stem = &[("cargo", 0.0, 0.4)];
+    let bare = &[("cargo", 0.0, 0.4), ("toml", 0.4, 1.0)];
+    assert_eq!(
+        typed_through(&[stem, stem, JOINED, bare, bare]),
+        "cargo toml"
+    );
+}
+
+#[rstest::rstest]
+#[case::period("cargo.")]
+#[case::question("cargo?")]
+#[case::exclamation("cargo!")]
+fn a_joined_filename_continues_past_a_deferred_mark(#[case] stem: &str) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&[(stem, 0.0, 0.4)]));
+    let joined = spoken_at(&[("cargo.toml", 0.0, 1.0), ("now", 1.0, 1.3)]);
+    let out = confirmed(&mut agreement, joined).unwrap();
+    assert_eq!(out.as_str(), ".toml now");
+    assert_eq!(out.sentence_ended_before(), Some(false));
+}
 
 #[test]
 fn regrouping_a_delivered_domain_does_not_repeat_its_suffix() {

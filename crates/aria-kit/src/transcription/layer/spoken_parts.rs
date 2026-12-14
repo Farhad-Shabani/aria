@@ -108,6 +108,49 @@ impl SpokenParts {
         (matched.len() == self.parts.len()).then_some(count)
     }
 
+    // Stop at the first shared word boundary. Anything after it may be new speech.
+    pub(in crate::transcription) fn regrouped_name(
+        left: &[Self],
+        right: &[Self],
+    ) -> Option<(usize, usize, bool)> {
+        if left.first()?.parts.len() == right.first()?.parts.len() {
+            return None;
+        }
+        let mut after_dot = false;
+        let mut dotted = false;
+        for ((i, a, end_a), (j, b, end_b)) in Self::across(left).zip(Self::across(right)) {
+            let end = end_a && end_b;
+            if a != b {
+                return (end
+                    && after_dot
+                    && a.starts_with(char::is_alphanumeric)
+                    && b.starts_with(char::is_alphanumeric))
+                .then_some((i + 1, j + 1, true));
+            }
+            after_dot = a == ".";
+            dotted |= after_dot;
+            if end {
+                return dotted.then_some((i + 1, j + 1, false));
+            }
+        }
+        None
+    }
+
+    fn across(words: &[Self]) -> impl Iterator<Item = (usize, &str, bool)> {
+        words
+            .iter()
+            .enumerate()
+            .take_while(|(at, word)| {
+                !word.parts.is_empty() && (*at == 0 || !words[at - 1].ends_sentence)
+            })
+            .flat_map(|(at, word)| {
+                word.parts
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, part)| (at, part.text.as_str(), i + 1 == word.parts.len()))
+            })
+    }
+
     /// Only complete parts can end a prefix. In `cargo.toml`, “cargo” leaves
     /// `.toml`, while “cargo dot” leaves `toml`.
     pub(in crate::transcription) fn rest_after(&self, words: &[Self]) -> Option<&str> {

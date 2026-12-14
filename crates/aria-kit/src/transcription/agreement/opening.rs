@@ -65,7 +65,6 @@ impl Opening {
         // paired words timed apart, then words taken as spelled
         // out. A speaker may spell a word out right after saying it.
         let unpaired = [1, 0, 0];
-        let spelled = [0, 0, 1];
         let paired = |row: usize, column: usize| {
             [
                 usize::from(!spellings.same[row][column]),
@@ -80,10 +79,12 @@ impl Opening {
         // word the decode says again.
         let confirmed = LazyCell::new(|| said_again(next, &next_spoken, decode, said));
         let costs_waiting = |run: Range<usize>| confirmed[run.start] > confirmed[run.end];
-        let spelled_by = |row: usize, column: usize| {
-            let count = spellings.split[row - 1][column];
-            let stands = count > 0 && !(row == rows && costs_waiting(column - count..column));
-            stands.then_some(count)
+        let spellings_at = |row: usize, column: usize| {
+            let costs_waiting = &costs_waiting;
+            spellings.ending_at[row].iter().filter(move |s| {
+                s.decode.end == column
+                    && (row != rows || s.decode.len() == 1 || !costs_waiting(s.decode.clone()))
+            })
         };
 
         // cost[row][column]: the cheapest line-up of the first `row`
@@ -106,13 +107,8 @@ impl Opening {
                         best = [0; 3];
                     }
                 }
-                if let Some(count) = spelled_by(row, column) {
-                    best = best.min(add(cost[row - 1][column - count], spelled));
-                }
-                if column > 0
-                    && let count @ 1.. = spellings.joined[column - 1][row]
-                {
-                    best = best.min(add(cost[row - count][column - 1], spelled));
+                for s in spellings_at(row, column) {
+                    best = best.min(add(cost[s.expected.start][s.decode.start], s.cost()));
                 }
                 cost[row][column] = best;
             }
@@ -142,18 +138,11 @@ impl Opening {
             } else if row == 1 && clipped && (here == cost[0][column] || fragments == Some(column))
             {
                 break;
-            } else if let Some(count) = spelled_by(row, column)
-                && here == add(cost[row - 1][column - count], spelled)
+            } else if let Some(s) = spellings_at(row, column)
+                .find(|s| here == add(cost[s.expected.start][s.decode.start], s.cost()))
             {
-                row -= 1;
-                column -= count;
-                pairs.push((row, column));
-            } else if column > 0
-                && let count @ 1.. = spellings.joined[column - 1][row]
-                && here == add(cost[row - count][column - 1], spelled)
-            {
-                row -= count;
-                column -= 1;
+                row = s.expected.start;
+                column = s.decode.start;
                 pairs.push((row, column));
             } else if here == add(cost[row - 1][column], unpaired) {
                 row -= 1;
@@ -273,30 +262,13 @@ impl ClippedEnd {
         {
             steps.push((row + 1, column + 1));
         }
-        for (end, &count) in line.spellings.split[row]
-            .iter()
-            .enumerate()
-            .skip(column + 2)
-        {
-            if count == end - column
-                && line.decode[column..end]
-                    .iter()
-                    .all(|said| was.overlaps_past_drift(said))
+        for s in line.spellings.ending_at[row + 1..].iter().flatten() {
+            if s.expected.start == row
+                && s.decode.start == column
+                && !s.revised
+                && s.overlaps(line.expected, line.decode, Word::overlaps_past_drift)
             {
-                steps.push((row + 1, end));
-            }
-        }
-        for (through, &count) in line.spellings.joined[column]
-            .iter()
-            .enumerate()
-            .skip(row + 2)
-        {
-            if count == through - row
-                && line.expected[row..through]
-                    .iter()
-                    .all(|was| was.overlaps_past_drift(said))
-            {
-                steps.push((through, column + 1));
+                steps.push((s.expected.end, s.decode.end));
             }
         }
         steps
@@ -321,12 +293,7 @@ struct Spellings {
     /// `same[row][column]`: the two words are one word written two ways,
     /// as "one" and `1`.
     same: Vec<Vec<bool>>,
-    /// `split[row][column]`: how many decode words ending before `column`
-    /// say expected word `row`. Zero when none do.
-    split: Vec<Vec<usize>>,
-    /// `joined[column][row]`: how many expected words ending before `row`
-    /// decode word `column` says. Zero when none do.
-    joined: Vec<Vec<usize>>,
+    ending_at: Vec<Vec<Spelling>>,
 }
 
 impl Spellings {
@@ -341,49 +308,64 @@ impl Spellings {
         let (was_parts, said_parts) = (parts_of(expected), parts_of(decode));
         let (rows, columns) = (expected.len(), decode.len());
         let mut same = vec![vec![false; columns]; rows];
-        let mut split = vec![vec![0_usize; columns + 1]; rows];
-        let mut joined = vec![vec![0_usize; rows + 1]; columns];
+        let mut ending_at = vec![Vec::new(); rows + 1];
         for row in 0..rows {
             for column in 0..columns {
                 let said_in = was_parts[row].said_in(&said_parts[column..]);
                 same[row][column] = was[row] == said[column] || said_in == Some(1);
-                let several = |count: &usize| *count > 1;
-                if let Some(count) = said_in.filter(several)
-                    && shares_audio(&expected[row], &decode[column..column + count])
+                let (before, now, revised) = if let Some(count @ 2..) = said_in {
+                    (1, count, false)
+                } else if let Some(count @ 2..) = said_parts[column].said_in(&was_parts[row..]) {
+                    (count, 1, false)
+                } else if let Some(name) =
+                    SpokenParts::regrouped_name(&was_parts[row..], &said_parts[column..])
                 {
-                    // "slash" also names the `/` that "forward slash" names,
-                    // so a shorter run can end where a longer one does.
-                    split[row][column + count] = split[row][column + count].max(count);
-                }
-                if let Some(count) = says_several(
-                    &decode[column],
-                    &said_parts[column],
-                    &expected[row..],
-                    &was_parts[row..],
-                ) {
-                    joined[column][row + count] = count;
+                    name
+                } else {
+                    continue;
+                };
+                let spelling = Spelling {
+                    expected: row..row + before,
+                    decode: column..column + now,
+                    revised,
+                };
+                if spelling.overlaps(expected, decode, |a, b| {
+                    shares_audio(a, std::slice::from_ref(b))
+                }) && (!revised
+                    || expected[row + before - 1].overlaps_past_drift(&decode[column + now - 1]))
+                {
+                    ending_at[row + before].push(spelling);
                 }
             }
         }
-        Self {
-            same,
-            split,
-            joined,
-        }
+        Self { same, ending_at }
     }
 }
 
-/// How many words of `run`, from the first and more than one, `word`
-/// says over their audio, as `TLDR` says "T L D R". `parts` are the
-/// spoken parts of `run`.
-fn says_several(
-    word: &Word,
-    spoken: &SpokenParts,
-    run: &[Word],
-    parts: &[SpokenParts],
-) -> Option<usize> {
-    let count = spoken.said_in(parts).filter(|&count| count > 1)?;
-    shares_audio(word, &run[..count]).then_some(count)
+#[derive(Clone)]
+struct Spelling {
+    expected: Range<usize>,
+    decode: Range<usize>,
+    revised: bool,
+}
+
+impl Spelling {
+    fn overlaps(
+        &self,
+        expected: &[Word],
+        decode: &[Word],
+        shares: impl Fn(&Word, &Word) -> bool,
+    ) -> bool {
+        let left = &expected[self.expected.clone()];
+        let right = &decode[self.decode.clone()];
+        left.iter().all(|a| right.iter().any(|b| shares(a, b)))
+            && right.iter().all(|b| left.iter().any(|a| shares(a, b)))
+    }
+
+    fn cost(&self) -> [usize; 3] {
+        // Changing a suffix costs one substitution however many words spell the name.
+        if self.revised { [1, 0, 0] } else { [0, 0, 1] }
+    }
 }
 
 /// `said_again[at]`: how many `waiting` words the decode says again, in

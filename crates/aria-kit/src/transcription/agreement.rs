@@ -8,7 +8,7 @@ use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
 
 use super::layer::SpokenParts;
-use super::sentences::ends_sentence;
+use super::sentences::{goes_on, without_closing_mark};
 use super::{
     ChunkStep, Horizon, Hypothesis, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
     TranscriptSegment, TranscriptUpdate, TranscriptionError, check_cancelled,
@@ -621,7 +621,7 @@ impl AgreementState {
                 before = buffer_words,
                 "lookback split"
             );
-            lookback.sentence_ended_at_cut = ended_before(words, buffer_words);
+            lookback.sentence_ended_at_cut = decode.ended_before(buffer_words);
             decode.discard_before(buffer_words);
         }
         if crammed(decode.words()) {
@@ -1200,9 +1200,6 @@ impl Agreement {
             && agreed == current.len()
             && current.len() == self.candidate.words().len()
             && skipped.is_none();
-        if agreed > start {
-            decode.confirm_extension(&mut self.candidate, self.emitted, start);
-        }
         self.candidate = decode;
         self.emitted = deliverable.max(emitted);
         let confirmed = self.deliver(start..deliverable);
@@ -1218,18 +1215,11 @@ impl Agreement {
     /// into them: the waiting words it merged, or else the delivered stem
     /// of a joined filename.
     fn split_joined(&self, decode: &mut Decode) {
-        if decode.extension_at().is_some() {
-            return;
-        }
         let Some(last) = self.delivered.last() else {
             return;
         };
         let waiting = self.waiting();
-        let extension_waiting = self.candidate.extension_at() == Some(self.emitted)
-            || waiting
-                .first()
-                .is_some_and(|word| word.text.starts_with('.'));
-        if waiting.is_empty() || extension_waiting || !decode.split_merged(last, waiting) {
+        if waiting.is_empty() || !decode.split_merged(last, waiting) {
             decode.split_extension(&self.delivered, self.start);
         }
     }
@@ -1438,26 +1428,17 @@ impl Agreement {
         if range.is_empty() {
             return None;
         }
-        let words = &self.candidate.words()[range.clone()];
-        let ended_before = ended_before(self.candidate.words(), range.start);
+        let ended_before = self.candidate.ended_before(range.start);
+        let words = &self.candidate.words()[range];
         let segment = segment_of(words)?;
-        self.delivered_through = ends_at(words, self.delivered_through);
-        self.record(range);
-        Some(segment.with_sentence_ended_before(ended_before))
-    }
-
-    fn record(&mut self, range: std::ops::Range<usize>) {
-        let mut from = range.start;
-        // Later decodes say the joined word as one, so it replaces its separately delivered stem.
-        if let Some(extension) = self.candidate.take_extension_at(range.start) {
-            let stem = self.delivered.len().saturating_sub(extension.replaces);
-            self.delivered.truncate(stem);
-            self.carried = self.carried.min(stem);
-            self.delivered.push(extension.whole);
-            from += 1;
+        if goes_on(ended_before)
+            && let Some(last) = self.delivered.last_mut()
+        {
+            last.text.truncate(without_closing_mark(&last.text).len());
         }
-        self.delivered
-            .extend_from_slice(&self.candidate.words()[from..range.end]);
+        self.delivered_through = ends_at(words, self.delivered_through);
+        self.delivered.extend_from_slice(words);
+        Some(segment.with_sentence_ended_before(ended_before))
     }
 
     fn tail_range(&self, skipped: Option<u64>) -> std::ops::Range<usize> {
@@ -1604,17 +1585,11 @@ fn lcp(previous: &[Word], current: &[Word]) -> usize {
         .count()
 }
 
-/// Whether the word before `at` ended a sentence. `None` when `at` opens
-/// `words`.
-fn ended_before(words: &[Word], at: usize) -> Option<bool> {
-    at.checked_sub(1)
-        .map(|before| ends_sentence(&words[before].text))
-}
-
-/// Ignores case and punctuation when comparing successive decodes.
+/// A final period can change between decodes, but `toml` cannot confirm `.toml`.
 fn spoken(word: &str) -> String {
-    word.chars()
-        .filter(|character| character.is_alphanumeric())
+    word.trim_end_matches(|c: char| !c.is_alphanumeric())
+        .chars()
+        .filter(|&c| c == '.' || c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }

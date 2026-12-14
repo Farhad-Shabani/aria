@@ -239,11 +239,13 @@ fn a_buffer_decodes_alone_once_its_engine_times_no_words() {
     );
 }
 
-#[test]
-fn a_joined_filename_across_a_pause_keeps_the_extension_once() {
-    const SPOKEN: [Spoken; 2] = [("cargo", 8_000, 0.0, 0.4), (".toml", 7_000, 1.5, 1.9)];
-    let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
-        let (words, timings) = whole_words(&SPOKEN, window);
+#[rstest::rstest]
+#[case::plain("cargo")]
+#[case::deferred_period("cargo.")]
+fn a_joined_filename_across_a_pause_keeps_the_extension_once(#[case] stem: &'static str) {
+    let spoken: [Spoken; 2] = [(stem, 8_000, 0.0, 0.4), (".toml", 7_000, 1.5, 1.9)];
+    let run = replay(cadence(20_000), &spoken, 3.0, |window| {
+        let (words, timings) = whole_words(&spoken, window);
         if words.len() == 2 {
             let joined = TimedWord {
                 start: timings[0].start,
@@ -254,7 +256,8 @@ fn a_joined_filename_across_a_pause_keeps_the_extension_once() {
             Hypothesis::with_words(words.join(" "), timings)
         }
     });
-    assert_eq!(run.segments, ["cargo", ".toml"]);
+    assert_eq!(run.segments, [stem, ".toml"]);
+    assert_eq!(run.ended_before[1], Some(false));
 }
 
 #[test]
