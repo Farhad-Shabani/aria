@@ -329,10 +329,10 @@ impl Spellings {
                     decode: column..column + now,
                     revised,
                 };
-                if spelling.overlaps(expected, decode, |a, b| {
-                    shares_audio(a, std::slice::from_ref(b))
-                }) && (!revised
-                    || expected[row + before - 1].overlaps_past_drift(&decode[column + now - 1]))
+                if spelling.overlaps(expected, decode, Word::shares_audio)
+                    && (!revised
+                        || expected[row + before - 1]
+                            .overlaps_past_drift(&decode[column + now - 1]))
                 {
                     ending_at[row + before].push(spelling);
                 }
@@ -407,4 +407,3 @@ fn unlike_next(rows: usize, columns: usize, differs: impl Fn(usize, usize) -> bo
 fn spoken_texts(words: &[Word]) -> Vec<String> {
     words.iter().map(|word| spoken(&word.text)).collect()
 }
-

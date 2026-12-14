@@ -80,4 +80,3 @@ fn extension<'a, 'b>(joined: &'a Word, delivered: &'b [Word]) -> Option<(&'b [Wo
     }
     Some((tail, rest))
 }
-
