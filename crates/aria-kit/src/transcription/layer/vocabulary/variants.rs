@@ -86,33 +86,45 @@ fn expand_term_variants(term: &str) -> Vec<String> {
             && is_digits(&segments[at - 1])
             && segments.get(at + 1).is_some_and(|next| is_digits(next))
     };
-    let options: Vec<Vec<String>> = segments
+    let mut names_symbol = false;
+    let options: Vec<Renderings> = segments
         .iter()
         .enumerate()
         .map(|(at, segment)| {
             if is_digits(segment) {
-                let mut options = vec![segment.clone(), spelled_digits(segment)];
+                let mut alternatives = vec![segment.clone()];
                 if let Some(word) = one_word(segment) {
-                    options.push(word.to_owned());
+                    alternatives.push(word.to_owned());
                 }
-                options
+                Renderings {
+                    spoken: spelled_digits(segment),
+                    alternatives,
+                }
             } else if segment == "-" || segment == "_" {
-                vec![String::new()]
-            } else if let Some(symbol) = symbol(segment) {
-                let mut names: Vec<String> = symbol_words::listed_names(symbol)
+                Renderings::default()
+            } else if let Some((symbol, spoken)) = named_symbol(segment) {
+                names_symbol = true;
+                let mut alternatives: Vec<String> = symbol_words::listed_names(symbol)
                     .into_iter()
+                    .filter(|&name| name != spoken)
                     .map(str::to_owned)
                     .collect();
                 if symbol == '.' && between_digits(at) {
-                    names.push("point".to_owned());
+                    alternatives.push("point".to_owned());
                 }
-                names
+                Renderings {
+                    spoken: spoken.to_owned(),
+                    alternatives,
+                }
             } else {
-                let mut options = vec![segment.clone()];
-                if segment.chars().count() <= 3 {
-                    options.push(spaced(segment));
+                Renderings {
+                    spoken: segment.clone(),
+                    alternatives: (2..=3)
+                        .contains(&segment.len())
+                        .then(|| spaced(segment))
+                        .into_iter()
+                        .collect(),
                 }
-                options
             }
         })
         .collect();
@@ -134,14 +146,10 @@ fn expand_term_variants(term: &str) -> Vec<String> {
         ordered.push(dehyphenated);
     }
     // A recognizer that writes a symbol's name writes the digits as words too.
-    if segments
-        .iter()
-        .any(|segment| segment != "-" && segment != "_" && symbol(segment).is_some())
-    {
-        let spoken: Vec<&str> = segments
+    if names_symbol {
+        let spoken: Vec<&str> = options
             .iter()
-            .zip(&options)
-            .map(|(segment, options)| options[usize::from(is_digits(segment))].as_str())
+            .map(|option| option.spoken.as_str())
             .collect();
         let spoken = collapse(&spoken.join(" "));
         if ok(&spoken) && !ordered.contains(&spoken) {
@@ -190,10 +198,12 @@ fn segments(term: &str) -> Option<Vec<String>> {
     Some(segments)
 }
 
-fn symbol(segment: &str) -> Option<char> {
-    let mut chars = segment.chars();
-    let symbol = chars.next().filter(|c| !c.is_ascii_alphanumeric())?;
-    chars.next().is_none().then_some(symbol)
+fn named_symbol(segment: &str) -> Option<(char, &'static str)> {
+    let symbol = segment
+        .chars()
+        .next()
+        .filter(|c| !c.is_ascii_alphanumeric())?;
+    Some((symbol, symbol_words::word(symbol)?))
 }
 
 fn is_digits(segment: &str) -> bool {
@@ -228,18 +238,26 @@ fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn product(options: &[Vec<String>]) -> Vec<Vec<String>> {
+#[derive(Default)]
+struct Renderings {
+    spoken: String,
+    alternatives: Vec<String>,
+}
+
+fn product(options: &[Renderings]) -> Vec<Vec<&str>> {
     options
         .iter()
         .fold(vec![Vec::new()], |combinations, choices| {
             combinations
                 .iter()
                 .flat_map(|combination| {
-                    choices.iter().map(move |choice| {
-                        let mut next = combination.clone();
-                        next.push(choice.clone());
-                        next
-                    })
+                    std::iter::once(&choices.spoken)
+                        .chain(&choices.alternatives)
+                        .map(move |choice| {
+                            let mut next = combination.clone();
+                            next.push(choice.as_str());
+                            next
+                        })
                 })
                 .collect()
         })
@@ -309,6 +327,10 @@ mod tests {
         let variants = expand_term_variants("gpt4-turbo-max");
         assert_eq!(variants.len(), MAX_VARIANTS);
         assert_eq!(variants[0], "gpt4 turbo max");
+        assert_eq!(
+            expand_term_variants("db12.15")[0],
+            "db one two dot one five"
+        );
     }
 
     #[test]
