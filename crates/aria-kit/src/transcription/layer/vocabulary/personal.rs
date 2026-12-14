@@ -12,11 +12,12 @@ use super::super::number_words::is_number_word;
 use super::super::symbol_words::leading_name;
 use super::built_in;
 use super::fuzzy::{AfterCut, WordEdges, apply_fuzzy, capitals, listed_spelling, waiting_from};
-use super::variants::variant_pairs;
+use super::variants::{can_expand, variant_groups};
 use super::{MatchError, is_word};
 
 /// What stored rules may cost in memory.
 const MAX_PERSONAL_BYTES: usize = 8 * 1024 * 1024;
+const FORM_OVERHEAD: usize = 256;
 const MAX_RESPELLINGS: usize = 4;
 
 type Forms = HashMap<char, Vec<(Vec<char>, String)>>;
@@ -42,14 +43,18 @@ struct Rules {
 
 impl PersonalRules {
     pub fn new(terms: Vec<String>, learned: Vec<(String, String)>) -> Self {
-        let mut pairs: Vec<_> = variant_pairs(&terms).collect();
+        let mut forms = FormBuilder::default();
         let listed = casings(&terms);
-        pairs.extend(
-            learned
-                .into_iter()
-                .map(|(spoken, correct)| (spoken, as_listed(&listed, correct))),
-        );
-        Self::from_pairs(terms, pairs)
+        for (spoken, correct) in learned {
+            forms.insert(&spoken, as_listed(&listed, correct));
+        }
+        drop(listed);
+        forms
+            .expand(&terms, usize::MAX, &CancelToken::never())
+            .expect("never cancelled");
+        let mut rules = Rules::new(terms);
+        rules.forms = forms.finish();
+        rules.finish()
     }
 
     /// A learned pair applies only while `terms` lists the word it types,
@@ -59,60 +64,103 @@ impl PersonalRules {
         learned: Vec<(String, String)>,
         cancel: &CancelToken,
     ) -> Result<Self, MatchError> {
-        let listed = casings(&terms);
-        let learned = learned
-            .into_iter()
-            .filter(|(_, correct)| listed.contains_key(&correct.to_lowercase()))
-            .map(|(spoken, correct)| (spoken, as_listed(&listed, correct)));
-        let forms = Self::forms(variant_pairs(&terms).chain(learned), Some(cancel))?;
-        let rules = Self::from_parts(terms, forms);
+        if cancel.is_cancelled() {
+            return Err(MatchError::Cancelled);
+        }
+        let mut rules = Rules::new(terms);
+        let listed = casings(&rules.terms);
+        let mut forms = FormBuilder::default();
+        let mut learned_bytes = 0;
+        for (spoken, correct) in learned {
+            if cancel.is_cancelled() {
+                return Err(MatchError::Cancelled);
+            }
+            let Some(casings) = listed.get(&correct.to_lowercase()) else {
+                continue;
+            };
+            learned_bytes +=
+                forms.insert(&spoken, capitals(casings).map_or(correct, str::to_owned));
+            if learned_bytes > MAX_PERSONAL_BYTES {
+                return Err(MatchError::TooLarge);
+            }
+        }
+        drop(listed);
+        let room = MAX_PERSONAL_BYTES.saturating_sub(rules.stored_bytes() + learned_bytes);
+        forms.expand(&rules.terms, room, cancel)?;
+        rules.forms = forms.finish();
         if rules.stored_bytes() > MAX_PERSONAL_BYTES {
             return Err(MatchError::TooLarge);
         }
-        Ok(rules)
+        Ok(rules.finish())
     }
 
-    fn from_pairs(terms: Vec<String>, pairs: Vec<(String, String)>) -> Self {
-        let forms = Self::forms(pairs.into_iter(), None).expect("unbounded construction");
-        Self::from_parts(terms, forms)
+    pub fn estimated_bytes(&self) -> usize {
+        self.rules.stored_bytes()
+            + self.rules.spoken.capacity() * std::mem::size_of::<(char, u32)>()
     }
+}
 
-    fn from_parts(terms: Vec<String>, forms: Forms) -> Self {
-        Self {
-            rules: Arc::new(Rules {
-                known: known(&terms),
-                acronyms: acronyms(&terms),
-                spoken: spoken(&forms),
-                terms,
-                forms,
-            }),
+#[derive(Default)]
+struct FormBuilder {
+    unique: HashMap<Vec<char>, (usize, String)>,
+}
+
+impl FormBuilder {
+    fn insert(&mut self, spoken: &str, canonical: String) -> usize {
+        let form: Vec<char> = spoken.to_lowercase().chars().collect();
+        if form.is_empty() {
+            return 0;
         }
+        let bytes = FORM_OVERHEAD + form.capacity() * size_of::<char>() + canonical.capacity();
+        let next = self.unique.len();
+        self.unique
+            .entry(form)
+            .or_insert_with(|| (next, String::new()))
+            .1 = canonical;
+        bytes
     }
 
-    fn forms(
-        pairs: impl Iterator<Item = (String, String)>,
-        cancel: Option<&CancelToken>,
-    ) -> Result<Forms, MatchError> {
-        let mut unique: HashMap<Vec<char>, (usize, String)> = HashMap::new();
-        let mut bytes = 0;
-        for (index, (spoken, canonical)) in pairs.enumerate() {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+    fn expand(
+        &mut self,
+        terms: &[String],
+        room: usize,
+        cancel: &CancelToken,
+    ) -> Result<(), MatchError> {
+        // Give every eligible term a share so earlier entries can't crowd out later ones.
+        let eligible = terms.iter().filter(|term| can_expand(term)).count();
+        let share = room.checked_div(eligible).unwrap_or(0);
+        if share < FORM_OVERHEAD {
+            return Ok(());
+        }
+        let learned = self.unique.len();
+        for (term, variants) in variant_groups(terms) {
+            if cancel.is_cancelled() {
                 return Err(MatchError::Cancelled);
             }
-            let form: Vec<char> = spoken.to_lowercase().chars().collect();
-            if form.is_empty() {
-                continue;
+            let mut left = share;
+            for mut variant in variants {
+                let cost = FORM_OVERHEAD + variant.len() * size_of::<char>() + term.len();
+                if cost > left {
+                    continue;
+                }
+                variant.make_ascii_lowercase();
+                let form: Vec<char> = variant.bytes().map(char::from).collect();
+                let next = self.unique.len();
+                let (index, target) = self
+                    .unique
+                    .entry(form)
+                    .or_insert_with(|| (next, String::new()));
+                if *index >= learned {
+                    term.clone_into(target);
+                    left -= cost;
+                }
             }
-            bytes += 256 + form.capacity() * 4 + canonical.capacity();
-            if cancel.is_some() && bytes > MAX_PERSONAL_BYTES {
-                return Err(MatchError::TooLarge);
-            }
-            unique
-                .entry(form)
-                .and_modify(|(_, target)| *target = canonical.clone())
-                .or_insert((index, canonical));
         }
-        let mut ordered: Vec<_> = unique.into_iter().collect();
+        Ok(())
+    }
+
+    fn finish(self) -> Forms {
+        let mut ordered: Vec<_> = self.unique.into_iter().collect();
         ordered.sort_by_key(|(_, (index, _))| *index);
         let mut forms: HashMap<char, Vec<(Vec<char>, String)>> = HashMap::new();
         for (form, (_, target)) in ordered {
@@ -121,30 +169,37 @@ impl PersonalRules {
         for bucket in forms.values_mut() {
             bucket.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
         }
-        Ok(forms)
+        forms
+    }
+}
+
+impl Rules {
+    fn new(terms: Vec<String>) -> Self {
+        Self {
+            known: known(&terms),
+            acronyms: acronyms(&terms),
+            terms,
+            ..Self::default()
+        }
     }
 
-    pub fn estimated_bytes(&self) -> usize {
-        self.stored_bytes() + self.rules.spoken.capacity() * std::mem::size_of::<(char, u32)>()
+    fn finish(mut self) -> PersonalRules {
+        self.spoken = spoken(&self.forms);
+        PersonalRules {
+            rules: Arc::new(self),
+        }
     }
 
     /// What the rules cost without the lookup built from them.
     fn stored_bytes(&self) -> usize {
-        std::mem::size_of::<Rules>()
-            + self.rules.terms.capacity() * std::mem::size_of::<String>()
-            + self.rules.terms.iter().map(String::capacity).sum::<usize>()
-            + self.rules.known.capacity() * std::mem::size_of::<Vec<char>>()
-            + self.rules.acronyms.capacity() * std::mem::size_of::<usize>()
+        size_of::<Self>()
+            + self.terms.capacity() * std::mem::size_of::<String>()
+            + self.terms.iter().map(String::capacity).sum::<usize>()
+            + self.known.capacity() * std::mem::size_of::<Vec<char>>()
+            + self.acronyms.capacity() * std::mem::size_of::<usize>()
+            + self.known.iter().map(|s| s.capacity() * 4).sum::<usize>()
+            + self.forms.capacity() * (std::mem::size_of::<(char, Vec<(Vec<char>, String)>)>() + 1)
             + self
-                .rules
-                .known
-                .iter()
-                .map(|s| s.capacity() * 4)
-                .sum::<usize>()
-            + self.rules.forms.capacity()
-                * (std::mem::size_of::<(char, Vec<(Vec<char>, String)>)>() + 1)
-            + self
-                .rules
                 .forms
                 .values()
                 .map(|v| {
@@ -155,7 +210,9 @@ impl PersonalRules {
                 })
                 .sum::<usize>()
     }
+}
 
+impl PersonalRules {
     /// Whether a pair whose spoken side, normalized, is `form` types
     /// something other than `canonical`.
     pub(super) fn types_otherwise(&self, form: &str, canonical: &str) -> bool {
@@ -1088,7 +1145,13 @@ fn apply_corrections<'a>(
     pairs: impl IntoIterator<Item = &'a (String, String)>,
     terms: &[String],
 ) -> (String, Vec<(String, String)>) {
-    PersonalRules::from_pairs(terms.to_vec(), pairs.into_iter().cloned().collect()).apply(text)
+    let mut rules = Rules::new(terms.to_vec());
+    let mut forms = FormBuilder::default();
+    for (spoken, target) in pairs {
+        forms.insert(spoken, target.clone());
+    }
+    rules.forms = forms.finish();
+    rules.finish().apply(text)
 }
 
 /// A regex `\b`: the edge between a word character and anything else.
@@ -1255,6 +1318,28 @@ mod tests {
             PersonalRules::from_stored(terms, learned, &cancelled),
             Err(MatchError::Cancelled)
         ));
+    }
+
+    #[test]
+    fn generated_spellings_share_the_space_left_by_learned_pairs() {
+        let terms: Vec<_> = (0..4_100usize)
+            .map(|mut n| {
+                let mut name = String::from("node");
+                for _ in 0..4 {
+                    name.push(char::from(b'a' + (n % 26) as u8));
+                    n /= 26;
+                }
+                format!("{name}1.5")
+            })
+            .collect();
+        let first = terms[0].clone();
+        let last = terms.last().unwrap().clone();
+        let learned = vec![("nodeaaaa one dot five".into(), last.clone())];
+        let rules = PersonalRules::from_stored(terms, learned, &CancelToken::never()).unwrap();
+
+        assert_eq!(rules.apply("nodeaaaa one dot five").0, last);
+        assert_eq!(rules.apply(&format!("{} one dot five", &last[..8])).0, last);
+        assert_eq!(rules.apply("nodeaaaa 1 dot five").0, first);
     }
 
     #[test]

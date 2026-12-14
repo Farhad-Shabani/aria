@@ -1,7 +1,7 @@
 //! The spoken forms a recognizer may write for a term holding a digit:
 //! "d b two" for `db2`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use super::super::number_words::{is_up_to_twenty, word_for};
 use super::super::symbol_words;
@@ -72,95 +72,79 @@ const COMMON_TOKENS: &[&str] = &[
 /// term with letters and digits expands. Numbers belong to the number
 /// parser, which needs to see the unit after "two point five".
 fn expand_term_variants(term: &str) -> Vec<String> {
-    if !term.bytes().any(|b| b.is_ascii_alphabetic()) || !term.bytes().any(|b| b.is_ascii_digit()) {
+    if !can_expand(term) {
         return Vec::new();
     }
     let Some(segments) = segments(term) else {
         return Vec::new();
     };
-    if segments.len() > MAX_SEGMENTS {
-        return Vec::new();
-    }
     let mut names_symbol = false;
-    let options: Vec<Renderings> = segments
+    let mut options: Vec<Vec<String>> = segments
         .iter()
         .enumerate()
-        .map(|(at, segment)| {
+        .filter_map(|(at, segment)| {
             if is_digits(segment) {
-                let mut alternatives = vec![segment.clone()];
+                let mut choices = vec![spelled_digits(segment), segment.clone()];
                 if let Some(word) = one_word(segment) {
-                    alternatives.push(word.to_owned());
+                    choices.push(word.to_owned());
                 }
-                Renderings {
-                    spoken: spelled_digits(segment),
-                    alternatives,
-                }
+                Some(choices)
             } else if segment == "-" || segment == "_" {
-                Renderings::default()
+                None
             } else if let Some((symbol, spoken)) = named_symbol(segment) {
                 names_symbol = true;
-                let mut alternatives: Vec<String> = symbol_words::listed_names(symbol)
-                    .into_iter()
-                    .filter(|&name| name != spoken)
-                    .map(str::to_owned)
-                    .collect();
-                if let Some(point) = symbol_words::decimal_point_name(&segments, at) {
-                    alternatives.push(point.to_owned());
-                }
-                Renderings {
-                    spoken: spoken.to_owned(),
-                    alternatives,
-                }
-            } else {
-                Renderings {
-                    spoken: segment.clone(),
-                    alternatives: (2..=3)
-                        .contains(&segment.len())
-                        .then(|| spaced(segment))
+                let mut choices = vec![spoken.to_owned()];
+                choices.extend(
+                    symbol_words::listed_names(symbol)
                         .into_iter()
-                        .collect(),
+                        .filter(|&name| name != spoken)
+                        .map(str::to_owned),
+                );
+                if let Some(point) = symbol_words::decimal_point_name(&segments, at) {
+                    choices.push(point.to_owned());
                 }
+                Some(choices)
+            } else {
+                let mut choices = vec![segment.clone()];
+                if (2..=3).contains(&segment.len()) {
+                    choices.push(spaced(segment));
+                }
+                Some(choices)
             }
         })
         .collect();
-    let ok = |variant: &str| {
-        !variant.is_empty()
-            && !variant.eq_ignore_ascii_case(term)
+    // The likeliest rendering first, so the cap never drops it.
+    let mut ordered = Vec::new();
+    let mut offer = |variant: &str| {
+        if !variant.eq_ignore_ascii_case(term)
+            && !ordered.iter().any(|other| other == variant)
             && !variant.split_whitespace().all(|token| {
-                let token = token.to_lowercase();
+                let token = token.to_ascii_lowercase();
                 COMMON_TOKENS.contains(&token.as_str())
                     || is_up_to_twenty(&token)
                     || token.chars().all(char::is_numeric)
             })
+        {
+            ordered.push(variant.to_owned());
+        }
+        ordered.len() == MAX_VARIANTS
     };
-
-    // The likeliest rendering first, so the cap never drops it.
-    let mut ordered = Vec::new();
     let dehyphenated = collapse(&term.replace(['-', '_'], " "));
-    if ok(&dehyphenated) {
-        ordered.push(dehyphenated);
-    }
+    offer(&dehyphenated);
     // A recognizer that writes a symbol's name writes the digits as words too.
     if names_symbol {
-        let spoken: Vec<&str> = options
-            .iter()
-            .map(|option| option.spoken.as_str())
-            .collect();
-        let spoken = collapse(&spoken.join(" "));
-        if ok(&spoken) && !ordered.contains(&spoken) {
-            ordered.push(spoken);
-        }
+        let spoken: Vec<_> = options.iter().map(|choices| choices[0].as_str()).collect();
+        offer(&spoken.join(" "));
     }
-    let mut rest = BTreeSet::new();
-    for combination in product(&options) {
-        let variant = collapse(&combination.join(" "));
-        if ok(&variant) && !ordered.contains(&variant) {
-            rest.insert(variant);
-        }
+    for choices in &mut options {
+        choices.sort_unstable();
     }
-    ordered.extend(rest);
-    ordered.truncate(MAX_VARIANTS);
+    visit_spellings(&options, &mut String::new(), &mut offer);
     ordered
+}
+
+pub(super) fn can_expand(term: &str) -> bool {
+    term.bytes().any(|b| b.is_ascii_digit()) && term.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 /// `[A-Za-z]+`, `[0-9]+`, and each symbol a spoken name types, `-` and `_`
@@ -186,6 +170,9 @@ fn segments(term: &str) -> Option<Vec<String>> {
         } else if symbol_words::is_symbol(c) {
             segments.push(c.to_string());
         } else {
+            return None;
+        }
+        if segments.len() > MAX_SEGMENTS {
             return None;
         }
         previous = Some(c);
@@ -233,29 +220,26 @@ fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-#[derive(Default)]
-struct Renderings {
-    spoken: String,
-    alternatives: Vec<String>,
-}
-
-fn product(options: &[Renderings]) -> Vec<Vec<&str>> {
-    options
-        .iter()
-        .fold(vec![Vec::new()], |combinations, choices| {
-            combinations
-                .iter()
-                .flat_map(|combination| {
-                    std::iter::once(&choices.spoken)
-                        .chain(&choices.alternatives)
-                        .map(move |choice| {
-                            let mut next = combination.clone();
-                            next.push(choice.as_str());
-                            next
-                        })
-                })
-                .collect()
-        })
+fn visit_spellings(
+    options: &[Vec<String>],
+    prefix: &mut String,
+    full: &mut impl FnMut(&str) -> bool,
+) -> bool {
+    let Some((choices, rest)) = options.split_first() else {
+        return full(prefix);
+    };
+    let start = prefix.len();
+    for choice in choices {
+        if start > 0 {
+            prefix.push(' ');
+        }
+        prefix.push_str(choice);
+        if visit_spellings(rest, prefix, full) {
+            return true;
+        }
+        prefix.truncate(start);
+    }
+    false
 }
 
 /// Every term's variants as `(spoken form, written form)`. A variant says
@@ -264,16 +248,24 @@ fn product(options: &[Renderings]) -> Vec<Vec<&str>> {
 /// is itself a listed term is dropped: the user's own words are never
 /// rewritten.
 pub(super) fn variant_pairs(terms: &[String]) -> impl Iterator<Item = (String, String)> + '_ {
+    variant_groups(terms).flat_map(|(term, variants)| {
+        variants
+            .into_iter()
+            .map(move |variant| (variant, term.to_owned()))
+    })
+}
+
+pub(super) fn variant_groups(terms: &[String]) -> impl Iterator<Item = (&str, Vec<String>)> {
     let listed: HashSet<String> = terms.iter().map(|term| term.to_lowercase()).collect();
     terms
         .iter()
-        .flat_map(|term| {
+        .filter(|term| can_expand(term))
+        .map(move |term| {
             let words = term.trim_matches(|c: char| !c.is_alphanumeric());
-            expand_term_variants(words)
-                .into_iter()
-                .map(move |variant| (variant, words.to_owned()))
+            let mut variants = expand_term_variants(words);
+            variants.retain(|variant| !listed.contains(&variant.to_ascii_lowercase()));
+            (words, variants)
         })
-        .filter(move |(variant, _)| !listed.contains(&variant.to_lowercase()))
 }
 
 #[cfg(test)]
