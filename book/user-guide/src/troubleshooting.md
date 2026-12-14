@@ -59,6 +59,17 @@ uses. In a terminal, run `aria settings show` and check `dictation.microphone`.
 On a Mac, open **System Settings → Privacy & Security → Microphone**. Turn on
 Aria, or the app you ran `aria` from, then try again.
 
+## Too quiet
+
+On a Mac, the [status pill](./status-pill.md) says **too quiet** when your
+microphone hears nothing louder than a quiet room for the first second. The
+recording goes on, so you can fix it as you speak:
+
+- Speak up, or move closer to the microphone.
+- Raise the microphone's input volume in **System Settings → Sound**.
+- Check that [**Settings → Dictation → Microphone**](./microphone.md#choose-a-microphone)
+  uses the microphone you're speaking into.
+
 ## No text appears {#no-inserted-text}
 
 Keep the app and its text field in front until the text arrives.

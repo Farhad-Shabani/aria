@@ -46,6 +46,7 @@ impl StatusFile {
             // published idle.
             DictationStage::Capturing { .. }
             | DictationStage::Vocabulary { .. }
+            | DictationStage::Loudness { .. }
             | DictationStage::SegmentTranscribed { .. }
             | DictationStage::SegmentDelivered
             | DictationStage::SegmentQueued

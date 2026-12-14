@@ -40,6 +40,7 @@ impl LinuxFeedback {
             // The start cue played at the press.
             | DictationStage::Capturing { .. }
             | DictationStage::Vocabulary { .. }
+            | DictationStage::Loudness { .. }
             | DictationStage::Transcribing
             | DictationStage::Delivering
             | DictationStage::SegmentTranscribed { .. }

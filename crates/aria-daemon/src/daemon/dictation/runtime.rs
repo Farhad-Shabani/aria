@@ -316,14 +316,15 @@ impl DictationRuntime {
         DictationEventEmitter::subscribed_by(CALL_EVENT_THREAD, move |event: DictationEvent| {
             // Some callers reject unknown progress stages, or end on the
             // terminal one. Voice feedback, queued segments, vocabulary
-            // readiness and a dropped Return reach the overlay subscription
-            // instead.
+            // readiness, loudness and a dropped Return reach the overlay
+            // subscription instead.
             if let DictationEvent::Stage(stage) = event
                 && !matches!(
                     stage,
                     DictationStage::SpeakerChanged(_)
                         | DictationStage::Capturing { .. }
                         | DictationStage::Vocabulary { .. }
+                        | DictationStage::Loudness { .. }
                         | DictationStage::SegmentQueued
                         | DictationStage::ReturnDropped
                 )

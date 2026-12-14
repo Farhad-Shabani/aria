@@ -192,6 +192,7 @@
     .mark { gap: 6px; height: 12px; }
     .pill.app .mark { height: 20px; }
     .label { gap: 4px; padding-right: 4px; white-space: nowrap; }
+    .label .dim { color: rgba(236,235,231,.5); }
     canvas { width: 38px; height: 24px; margin: -6px; }
     .glyph { width: 12px; height: 12px; }
     .breathe { animation: breathe 1.4s ease-in-out infinite alternate; }
@@ -210,7 +211,7 @@
   `;
 
   class AriaPill extends HTMLElement {
-    static observedAttributes = ["state", "words", "step", "prompt", "app", "app-name", "device", "names", "glow", "message", "clock"];
+    static observedAttributes = ["state", "words", "step", "prompt", "app", "app-name", "device", "names", "glow", "quiet", "message", "clock"];
 
     constructor() {
       super();
@@ -234,7 +235,7 @@
       return {
         state: a("state") || "recording", words: Number(a("words") || 8), step: a("step"), prompt: a("prompt"),
         app: a("app"), appName: a("app-name"), device: a("device"), names: a("names"),
-        glow: this.hasAttribute("glow"), message: a("message"), clock: a("clock"),
+        glow: this.hasAttribute("glow"), quiet: this.hasAttribute("quiet"), message: a("message"), clock: a("clock"),
       };
     }
 
@@ -253,9 +254,12 @@
       else mark = glyph(spec.mark, spec.tint).replace('class="glyph"', `class="glyph${a.state === "asking" ? " breathe" : ""}"`);
 
       const label = [a.prompt, spec.detail(a)].filter(Boolean).join(" · ");
-      const timed = TIMED.has(a.state) && a.clock !== null;
-      if (timed && this.clockStart === undefined) this.clockStart = this.t - Number(a.clock);
-      const text = [label && `<span>${esc(label)}</span>`, label && timed && "<span>·</span>", timed && `<span class="clock">${timer(this.t - this.clockStart)}</span>`]
+      // StatusPillView.swift: "too quiet" takes the clock's place, which keeps counting.
+      const quiet = a.quiet && a.state === "recording";
+      if (TIMED.has(a.state) && a.clock !== null && this.clockStart === undefined) this.clockStart = this.t - Number(a.clock);
+      const timed = TIMED.has(a.state) && a.clock !== null && !quiet;
+      const tail = quiet ? `<span class="dim">too quiet</span>` : timed && `<span class="clock">${timer(this.t - this.clockStart)}</span>`;
+      const text = [label && `<span>${esc(label)}</span>`, label && tail && "<span>·</span>", tail]
         .filter(Boolean).join("");
 
       const rim = (a.names === "loading" || a.names === "ready") && (a.state === "recording" || a.state === "transcribing");
@@ -268,9 +272,10 @@
       this.rimPath = this.pill.querySelector(".rim path");
       this.spec = spec;
       this.state = a.state;
+      this.quiet = quiet;
       if (this.rimPath) this.drawRim(a.names);
       this.setAttribute("role", "img");
-      this.setAttribute("aria-label", `Status pill: ${label || a.state}`);
+      this.setAttribute("aria-label", `Status pill: ${[label, quiet && "too quiet"].filter(Boolean).join(" · ") || a.state}`);
       this.paint();
     }
 
@@ -300,7 +305,7 @@
       this.t += dt;
       if (this.clockEl) this.clockEl.textContent = timer(this.t - this.clockStart);
       if (reduceMotion.matches) return;
-      if (this.state === "recording") this.motion.listen(speech(this.t), dt);
+      if (this.state === "recording") this.motion.listen(this.quiet ? 0.2 * speech(this.t) : speech(this.t), dt);
       else if (this.state === "transcribing") this.motion.transcribe(dt);
       this.paint();
     }
@@ -313,7 +318,8 @@
       const g = c.getContext("2d");
       g.setTransform(scale, 0, 0, scale, 6 * scale, 6 * scale);
       g.clearRect(-6, -6, 38, 24);
-      g.globalAlpha = this.state === "recording" ? 0.85 : 1;
+      // Ribbon.swift: the wave fades to 30% while too quiet.
+      g.globalAlpha = this.quiet ? 0.3 : this.state === "recording" ? 0.85 : 1;
       g.beginPath();
       this.motion.outline().forEach(([x, y], k) => (k ? g.lineTo(x, y) : g.moveTo(x, y)));
       g.closePath();

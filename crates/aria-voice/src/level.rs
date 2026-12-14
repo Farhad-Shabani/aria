@@ -10,7 +10,7 @@ use aria_kit::audio::RecordingReader;
 /// One frame of the meter, in samples at the canonical rate: fast enough to
 /// look live, slow enough that a stalled subscriber does not fill its queue
 /// between two stages.
-const FRAME_SAMPLES: u64 = 800;
+pub(crate) const FRAME_SAMPLES: u64 = 800;
 
 /// Quietest sound that moves the meter off its floor, in RMS. Below this is
 /// a room, not a voice.
@@ -36,6 +36,14 @@ impl Scale {
     }
 }
 
+/// One frame a meter measured.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reading {
+    /// Where the meter draws it, from 0 to 1.
+    pub(crate) level: f32,
+    pub(crate) rms: f32,
+}
+
 /// A recording's levels, on a thread of its own. Ends when capture does, or
 /// once `should_stop` says so.
 pub(crate) struct Meter {
@@ -50,17 +58,17 @@ impl Meter {
         scale: Scale,
         thread_name: &str,
         should_stop: impl Fn() -> bool + Send + 'static,
-        emit: impl Fn(f32) + Send + 'static,
+        mut emit: impl FnMut(Reading) + Send + 'static,
     ) -> Self {
         let mut fork = recording.fork();
         let thread = thread::Builder::new()
             .name(thread_name.to_owned())
             .spawn(move || {
                 while !should_stop() {
-                    let Some(level) = next_level(&mut fork, scale) else {
+                    let Some(reading) = next_reading(&mut fork, scale) else {
                         return;
                     };
-                    emit(level);
+                    emit(reading);
                 }
             })
             .inspect_err(|error| tracing::warn!(%error, "the level meter did not start"))
@@ -83,28 +91,34 @@ impl Drop for Meter {
 
 /// Waits for one frame past what the fork holds, then measures and forgets
 /// it. `None` once capture ends.
-fn next_level(fork: &mut RecordingReader, scale: Scale) -> Option<f32> {
+fn next_reading(fork: &mut RecordingReader, scale: Scale) -> Option<Reading> {
     let frame_end = fork.held_to() + FRAME_SAMPLES;
     // Blocks for one frame of audio, or until capture ends.
     if fork.fill_through(frame_end).is_err() || fork.reached_end() {
         return None;
     }
-    let level = loudness(fork.samples(), scale);
+    let rms = rms(fork.samples());
     // Read, then forget: a meter holding its window would grow without bound.
     let end = fork.held_to();
     fork.release_before(end);
-    Some(level)
+    Some(Reading {
+        level: loudness(rms, scale),
+        rms,
+    })
 }
 
-/// Root mean square, mapped onto the range a meter draws. The square root
-/// lifts ordinary speech off the floor, the way an ear hears it, without
-/// the swing of decibels.
-fn loudness(samples: &[f32], scale: Scale) -> f32 {
+fn rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
     let sum: f32 = samples.iter().map(|sample| sample * sample).sum();
-    let rms = (sum / samples.len() as f32).sqrt();
+    (sum / samples.len() as f32).sqrt()
+}
+
+/// `rms` mapped onto the range a meter draws. The square root lifts ordinary
+/// speech off the floor, the way an ear hears it, without the swing of
+/// decibels.
+fn loudness(rms: f32, scale: Scale) -> f32 {
     ((rms - NOISE_FLOOR) / (scale.loud() - NOISE_FLOOR))
         .clamp(0.0, 1.0)
         .sqrt()
@@ -126,8 +140,8 @@ mod tests {
             Scale::Microphone,
             "aria-test-level",
             || false,
-            move |level| {
-                let _ = sent.send(level);
+            move |reading: Reading| {
+                let _ = sent.send(reading.level);
             },
         );
         writer.push(&[1.0; FRAME_SAMPLES as usize]);
@@ -145,36 +159,42 @@ mod tests {
         let (reader, mut writer) = Recording::open();
         let mut fork = reader.fork();
         writer.push(&[1.0; 16_000]);
-        assert_eq!(next_level(&mut fork, Scale::Microphone), Some(1.0));
+        assert_eq!(
+            next_reading(&mut fork, Scale::Microphone).map(|reading| reading.level),
+            Some(1.0)
+        );
         writer.push(&[1.0; FRAME_SAMPLES as usize]);
-        assert_eq!(next_level(&mut fork, Scale::Microphone), Some(1.0));
+        assert_eq!(
+            next_reading(&mut fork, Scale::Microphone).map(|reading| reading.level),
+            Some(1.0)
+        );
     }
 
     #[test]
     fn a_quiet_room_sits_on_the_floor() {
         let mic = Scale::Microphone;
-        assert_eq!(loudness(&[], mic), 0.0);
-        assert_eq!(loudness(&[0.0; 64], mic), 0.0);
-        assert_eq!(loudness(&[NOISE_FLOOR / 2.0; 64], mic), 0.0);
+        assert_eq!(loudness(rms(&[]), mic), 0.0);
+        assert_eq!(loudness(rms(&[0.0; 64]), mic), 0.0);
+        assert_eq!(loudness(NOISE_FLOOR / 2.0, mic), 0.0);
     }
 
     #[test]
     fn speech_moves_the_meter_without_pinning_it() {
         let mic = Scale::Microphone;
-        let level = loudness(&[mic.loud() / 2.0; 64], mic);
+        let level = loudness(mic.loud() / 2.0, mic);
         assert!(level > 0.0 && level < 1.0, "half-loud speech reads {level}");
     }
 
     #[test]
     fn anything_louder_than_speech_pins_it() {
-        assert_eq!(loudness(&[1.0; 64], Scale::Microphone), 1.0);
-        assert_eq!(loudness(&[-1.0; 64], Scale::Microphone), 1.0);
+        assert_eq!(loudness(rms(&[1.0; 64]), Scale::Microphone), 1.0);
+        assert_eq!(loudness(rms(&[-1.0; 64]), Scale::Microphone), 1.0);
     }
 
     #[test]
     fn media_speech_moves_the_system_audio_meter_without_pinning_it() {
         // Median RMS of speech played at a normal volume.
-        let level = loudness(&[0.16; 64], Scale::SystemAudio);
+        let level = loudness(0.16, Scale::SystemAudio);
         assert!(level > 0.5 && level < 0.9, "media speech reads {level}");
     }
 }

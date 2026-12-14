@@ -19,19 +19,29 @@ struct StatusPillView: View {
         let state = pill.state
         let label = pill.label
         HStack(spacing: 7) {
-            Mark(state: state, level: level, voice: pill.voice, capturedOn: pill.capturedOn)
+            Mark(
+                state: state, level: level, voice: pill.voice, capturedOn: pill.capturedOn,
+                isTooQuiet: pill.isTooQuiet)
             if label != nil || state.since != nil {
                 HStack(spacing: 4) {
                     if let label {
                         Text(label)
                     }
-                    if let since = state.since {
-                        if label != nil {
-                            Text("·")
-                        }
+                    if label != nil, state.since != nil {
+                        Text("·")
+                    }
+                    // The hint takes the clock's place: the faint ribbon
+                    // still moves, so the recording reads as running.
+                    if pill.isTooQuiet {
+                        Text(Pill.tooQuiet)
+                            .foregroundStyle(OverlayStyle.dimInk)
+                            .transition(.opacity)
+                    } else if let since = state.since {
                         Text(since, style: .timer)
+                            .transition(.opacity)
                     }
                 }
+                .animation(OverlayStyle.tooQuietFade, value: pill.isTooQuiet)
                 .font(OverlayStyle.labelFont)
                 .monospacedDigit()
                 .foregroundStyle(OverlayStyle.ink)
@@ -195,6 +205,7 @@ private struct Mark: View {
     let level: LiveLevel
     let voice: VoiceEmphasis?
     let capturedOn: CapturedOn?
+    let isTooQuiet: Bool
 
     var body: some View {
         switch state {
@@ -209,7 +220,7 @@ private struct Mark: View {
                     Glyph(name: capturedOn.symbol, tint: OverlayStyle.dimInk)
                         .accessibilityLabel(capturedOn.accessibilityLabel)
                 }
-                Ribbon(state: state, level: level, voice: voice)
+                Ribbon(state: state, level: level, voice: voice, isTooQuiet: isTooQuiet)
             }
         case .delivering:
             Bar(tint: state.tint)

@@ -7,6 +7,11 @@ struct Pill: Equatable {
     let glows: Bool
     let capturedOn: CapturedOn?
     let vocabulary: VocabularyReadiness?
+    /// Only while recording: once it stops, how loud it was no longer matters.
+    let isTooQuiet: Bool
+
+    /// Shown in the clock's place while the recording is too quiet.
+    static let tooQuiet = "too quiet"
 
     var label: String? { state.label(prompt: prompt) }
 }
@@ -95,6 +100,7 @@ extension Pill {
             voice: voice,
             glows: Self.glows(run: selection.run, chat: press.askRecording, prompt: prompt),
             capturedOn: press.capturedOn,
-            vocabulary: press.vocabulary)
+            vocabulary: press.vocabulary,
+            isTooQuiet: press.isTooQuiet && selection.state.isRecording)
     }
 }

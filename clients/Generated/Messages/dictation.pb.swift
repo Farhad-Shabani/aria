@@ -163,6 +163,50 @@ public nonisolated enum Aria_Daemon_V1_VocabularyReadiness: SwiftProtobuf.Enum, 
 
 }
 
+/// Whether a recording's microphone is loud enough to hear speech.
+public nonisolated enum Aria_Daemon_V1_Loudness: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// Nothing over -50 dBFS in any 100 ms since the recording began, a second
+  /// or more in.
+  case tooQuiet // = 1
+
+  /// Louder since. A recording turns too quiet at most once.
+  case audible // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .tooQuiet
+    case 2: self = .audible
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .tooQuiet: return 1
+    case .audible: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_Loudness] = [
+    .unspecified,
+    .tooQuiet,
+    .audible,
+  ]
+
+}
+
 public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
@@ -198,6 +242,10 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
   /// The press's project names changed readiness. A press without a project
   /// sends none.
   case vocabulary // = 13
+
+  /// The recording turned too quiet, or audible again after. A recording
+  /// audible from the start sends none. Recording carries on either way.
+  case loudness // = 14
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -220,6 +268,7 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
     case 11: self = .returnDropped
     case 12: self = .capturing
     case 13: self = .vocabulary
+    case 14: self = .loudness
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -240,6 +289,7 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
     case .returnDropped: return 11
     case .capturing: return 12
     case .vocabulary: return 13
+    case .loudness: return 14
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -260,6 +310,7 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
     .returnDropped,
     .capturing,
     .vocabulary,
+    .loudness,
   ]
 
 }
@@ -687,8 +738,8 @@ public nonisolated struct Aria_Daemon_V1_DictationEvent: Sendable {
   // methods supported on all messages.
 
   /// Set on DICTATION_STAGE_RECORDING: what `Stop` takes. Set on
-  /// DICTATION_STAGE_CAPTURING and DICTATION_STAGE_VOCABULARY: the recording
-  /// the event is about.
+  /// DICTATION_STAGE_CAPTURING, DICTATION_STAGE_VOCABULARY and
+  /// DICTATION_STAGE_LOUDNESS: the recording the event is about.
   public var recordingID: UInt64 = 0
 
   /// Set on DICTATION_STAGE_RECORDING: how the press delivers. A request to
@@ -759,6 +810,9 @@ public nonisolated struct Aria_Daemon_V1_DictationEvent: Sendable {
 
   /// Set on DICTATION_STAGE_VOCABULARY.
   public var readiness: Aria_Daemon_V1_VocabularyReadiness = .unspecified
+
+  /// Set on DICTATION_STAGE_LOUDNESS.
+  public var loudness: Aria_Daemon_V1_Loudness = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -912,8 +966,12 @@ nonisolated extension Aria_Daemon_V1_VocabularyReadiness: SwiftProtobuf._ProtoNa
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0VOCABULARY_READINESS_UNSPECIFIED\0\u{1}VOCABULARY_READINESS_LOADING\0\u{1}VOCABULARY_READINESS_READY\0\u{1}VOCABULARY_READINESS_EMPTY\0")
 }
 
+nonisolated extension Aria_Daemon_V1_Loudness: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LOUDNESS_UNSPECIFIED\0\u{1}LOUDNESS_TOO_QUIET\0\u{1}LOUDNESS_AUDIBLE\0")
+}
+
 nonisolated extension Aria_Daemon_V1_DictationStage: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0DICTATION_STAGE_UNSPECIFIED\0\u{1}DICTATION_STAGE_RECORDING\0\u{1}DICTATION_STAGE_TRANSCRIBING\0\u{1}DICTATION_STAGE_DELIVERING\0\u{1}DICTATION_STAGE_DELIVERED\0\u{1}DICTATION_STAGE_CANCELLED\0\u{1}DICTATION_STAGE_FAILED\0\u{1}DICTATION_STAGE_SEGMENT_TRANSCRIBED\0\u{1}DICTATION_STAGE_SEGMENT_DELIVERED\0\u{1}DICTATION_STAGE_SPEAKER_CHANGED\0\u{1}DICTATION_STAGE_SEGMENT_QUEUED\0\u{1}DICTATION_STAGE_RETURN_DROPPED\0\u{1}DICTATION_STAGE_CAPTURING\0\u{1}DICTATION_STAGE_VOCABULARY\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0DICTATION_STAGE_UNSPECIFIED\0\u{1}DICTATION_STAGE_RECORDING\0\u{1}DICTATION_STAGE_TRANSCRIBING\0\u{1}DICTATION_STAGE_DELIVERING\0\u{1}DICTATION_STAGE_DELIVERED\0\u{1}DICTATION_STAGE_CANCELLED\0\u{1}DICTATION_STAGE_FAILED\0\u{1}DICTATION_STAGE_SEGMENT_TRANSCRIBED\0\u{1}DICTATION_STAGE_SEGMENT_DELIVERED\0\u{1}DICTATION_STAGE_SPEAKER_CHANGED\0\u{1}DICTATION_STAGE_SEGMENT_QUEUED\0\u{1}DICTATION_STAGE_RETURN_DROPPED\0\u{1}DICTATION_STAGE_CAPTURING\0\u{1}DICTATION_STAGE_VOCABULARY\0\u{1}DICTATION_STAGE_LOUDNESS\0")
 }
 
 nonisolated extension Aria_Daemon_V1_DeliveryOutcome: SwiftProtobuf._ProtoNameProviding {
@@ -1355,7 +1413,7 @@ nonisolated extension Aria_Daemon_V1_StopDictationResponse: SwiftProtobuf.Messag
 
 nonisolated extension Aria_Daemon_V1_DictationEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DictationEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}error_code\0\u{3}recording_id\0\u{1}outcome\0\u{3}word_count\0\u{3}speaker_name\0\u{1}heard\0\u{3}delivery_mode\0\u{1}route\0\u{1}device\0\u{1}phone\0\u{1}remote\0\u{1}readiness\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}error_code\0\u{3}recording_id\0\u{1}outcome\0\u{3}word_count\0\u{3}speaker_name\0\u{1}heard\0\u{3}delivery_mode\0\u{1}route\0\u{1}device\0\u{1}phone\0\u{1}remote\0\u{1}readiness\0\u{1}loudness\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1413,6 +1471,7 @@ nonisolated extension Aria_Daemon_V1_DictationEvent: SwiftProtobuf.Message, Swif
         }
       }()
       case 14: try { try decoder.decodeSingularEnumField(value: &self.readiness) }()
+      case 15: try { try decoder.decodeSingularEnumField(value: &self.loudness) }()
       default: break
       }
     }
@@ -1471,6 +1530,9 @@ nonisolated extension Aria_Daemon_V1_DictationEvent: SwiftProtobuf.Message, Swif
     if self.readiness != .unspecified {
       try visitor.visitSingularEnumField(value: self.readiness, fieldNumber: 14)
     }
+    if self.loudness != .unspecified {
+      try visitor.visitSingularEnumField(value: self.loudness, fieldNumber: 15)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1487,6 +1549,7 @@ nonisolated extension Aria_Daemon_V1_DictationEvent: SwiftProtobuf.Message, Swif
     if lhs.errorCode != rhs.errorCode {return false}
     if lhs.microphone != rhs.microphone {return false}
     if lhs.readiness != rhs.readiness {return false}
+    if lhs.loudness != rhs.loudness {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

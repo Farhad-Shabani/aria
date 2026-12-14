@@ -91,6 +91,7 @@ impl Cue {
             // The start cue played at the press.
             | DictationStage::Capturing { .. }
             | DictationStage::Vocabulary { .. }
+            | DictationStage::Loudness { .. }
             | DictationStage::Transcribing
             | DictationStage::Delivering
             | DictationStage::SegmentTranscribed { .. }
