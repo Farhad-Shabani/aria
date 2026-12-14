@@ -1,15 +1,23 @@
 //! The chat service: one prompt to an assistant, answered with a ticket; the
 //! reply follows on the event stream.
 
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
 
 use aria_kit::cancel::CancelToken;
-use tokio_util::sync::CancellationToken;
+use tokio::sync::{mpsc, watch};
+use tokio_stream::Stream;
+use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio_util::task::TaskTracker;
 use tonic::{Request, Response, Status};
 
 use super::super::chat::ChatError;
 use crate::ipc::wire;
-use aria_assistant::chat::{AskCall, DeliverCall, PromptCall, Ticket};
+use aria_assistant::chat::{
+    AskCall, DeliverCall, PromptCall, SignInMethod, SignInProgress, Ticket,
+};
 use aria_assistant::prompts::{PromptDraft, PromptSource};
 use aria_settings::config::AssistantId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
@@ -17,7 +25,17 @@ use aria_settings::{ChatKey, ChatName, PromptId};
 
 use super::super::chat::{ChatHandle, ChatRuntime};
 use super::super::host::DaemonLifetime;
+use super::super::server::ActivityGuard;
+use super::super::tasks::RuntimeTasks;
 use super::invalid_request;
+
+/// The one link or code a sign-in offers, and its result or error, so
+/// neither ever waits on the client.
+const SIGN_IN_EVENTS: usize = 2;
+
+/// How long a check waits for a sign-in's CLI to stop. Past it, the assistant
+/// is busy.
+const STOPPING_SIGN_IN_WAIT: Duration = Duration::from_secs(3);
 
 pub(in crate::daemon) struct ChatRpc {
     chat: ChatHandle,
@@ -26,6 +44,8 @@ pub(in crate::daemon) struct ChatRpc {
     runtime: Arc<ChatRuntime>,
     lifetime: DaemonLifetime,
     shutdown: CancellationToken,
+    jobs: TaskTracker,
+    sign_ins: SignIns,
 }
 
 impl ChatRpc {
@@ -33,14 +53,101 @@ impl ChatRpc {
         chat: ChatHandle,
         runtime: Arc<ChatRuntime>,
         lifetime: DaemonLifetime,
-        shutdown: CancellationToken,
+        tasks: &RuntimeTasks,
     ) -> Self {
         Self {
             chat,
             runtime,
             lifetime,
-            shutdown,
+            shutdown: tasks.cancellation(),
+            jobs: tasks.tracker(),
+            sign_ins: SignIns::default(),
         }
+    }
+}
+
+/// The sign-in this daemon runs, if one is. A daemon runs one at a time: the
+/// CLIs' callback ports and credential stores are shared, so a second one is
+/// refused rather than queued.
+#[derive(Default)]
+struct SignIns(Arc<watch::Sender<Option<SignIn>>>);
+
+struct SignIn {
+    assistant_id: AssistantId,
+    cancellation: CancellationToken,
+}
+
+impl SignIns {
+    fn admit(
+        &self,
+        assistant_id: AssistantId,
+        cancellation: &CancellationToken,
+    ) -> Option<SignInPermit> {
+        let admitted = self.0.send_if_modified(|running| {
+            if running.is_some() {
+                return false;
+            }
+            *running = Some(SignIn {
+                assistant_id,
+                cancellation: cancellation.clone(),
+            });
+            true
+        });
+        admitted.then(|| SignInPermit(Arc::clone(&self.0)))
+    }
+
+    // A check after a hang-up can arrive on another connection before the
+    // daemon sees the hang-up. Every check waits out a cancelled sign-in. A
+    // `wait_for_sign_in` check also waits out one not yet cancelled.
+    async fn is_signing_in(
+        &self,
+        assistant_id: AssistantId,
+        wait_for_sign_in: bool,
+        shutdown: &CancellationToken,
+    ) -> bool {
+        let mut running = self.0.subscribe();
+        let settled = running.wait_for(|running| match running {
+            Some(sign_in) if sign_in.assistant_id == assistant_id => {
+                !wait_for_sign_in && !sign_in.cancellation.is_cancelled()
+            }
+            Some(_) | None => true,
+        });
+        tokio::select! {
+            settled = tokio::time::timeout(STOPPING_SIGN_IN_WAIT, settled) => match settled {
+                Ok(Ok(running)) => running
+                    .as_ref()
+                    .is_some_and(|sign_in| sign_in.assistant_id == assistant_id),
+                Ok(Err(_)) | Err(_) => true,
+            },
+            () = shutdown.cancelled() => true,
+        }
+    }
+}
+
+/// Admits the next sign-in once dropped.
+struct SignInPermit(Arc<watch::Sender<Option<SignIn>>>);
+
+impl Drop for SignInPermit {
+    fn drop(&mut self) {
+        self.0.send_replace(None);
+    }
+}
+
+/// What a sign-in sends its client. Dropping it, as a hang-up does, cancels
+/// the sign-in.
+pub(in crate::daemon) struct SignInEvents {
+    events: mpsc::Receiver<Result<wire::SignInAssistantResponse, Status>>,
+    _cancel_on_drop: DropGuard,
+}
+
+impl Stream for SignInEvents {
+    type Item = Result<wire::SignInAssistantResponse, Status>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        self.events.poll_recv(context)
     }
 }
 
@@ -76,6 +183,99 @@ impl wire::chat_service_server::ChatService for ChatRpc {
             .map_err(|error| super::failed(METHOD, &ChatError::Assistant(error)))?;
         super::served(METHOD);
         Ok(Response::new(models.into()))
+    }
+
+    async fn check_assistant(
+        &self,
+        request: Request<wire::CheckAssistantRequest>,
+    ) -> Result<Response<wire::CheckAssistantResponse>, Status> {
+        const METHOD: &str = "ChatService/CheckAssistant";
+        let (assistant_id, wait_for_sign_in) =
+            <(AssistantId, bool)>::try_from(request.into_inner())
+                .map_err(|error| invalid_request(METHOD, &error))?;
+        // A check during a sign-in is refused. The status is changing, and
+        // the sign-in ends with a fresh check.
+        if self
+            .sign_ins
+            .is_signing_in(assistant_id, wait_for_sign_in, &self.shutdown)
+            .await
+        {
+            return Err(super::failed(METHOD, &ChatError::SigningIn));
+        }
+        let runtime = Arc::clone(&self.runtime);
+        let cancellation = self.shutdown.child_token();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let cancel = CancelToken::from_fn(move || cancellation.is_cancelled());
+        let status =
+            super::blocking(METHOD, move || runtime.check_ready(assistant_id, &cancel)).await?;
+        super::served(METHOD);
+        Ok(Response::new((assistant_id, status).into()))
+    }
+
+    type SignInStream = SignInEvents;
+
+    async fn sign_in(
+        &self,
+        mut request: Request<wire::SignInAssistantRequest>,
+    ) -> Result<Response<Self::SignInStream>, Status> {
+        const METHOD: &str = "ChatService/SignIn";
+        // Kept by the worker: an on-demand daemon otherwise sees the
+        // handler return and shuts down while the user approves.
+        let activity = ActivityGuard::take(&mut request);
+        if activity.is_none() {
+            tracing::warn!(
+                method = METHOD,
+                "no activity guard; an on-demand daemon may idle out"
+            );
+        }
+        let (assistant_id, method) = <(AssistantId, SignInMethod)>::try_from(request.into_inner())
+            .map_err(|error| invalid_request(METHOD, &error))?;
+        let cancellation = self.shutdown.child_token();
+        let permit = self
+            .sign_ins
+            .admit(assistant_id, &cancellation)
+            .ok_or_else(|| super::failed(METHOD, &ChatError::SignInRunning))?;
+
+        let (events, receiver) = mpsc::channel(SIGN_IN_EVENTS);
+        let stream = SignInEvents {
+            events: receiver,
+            _cancel_on_drop: cancellation.clone().drop_guard(),
+        };
+        let runtime = Arc::clone(&self.runtime);
+        // Both guards stay until the CLI is stopped, even after a hang-up:
+        // the next sign-in must not race this one's cleanup.
+        self.jobs.spawn(async move {
+            let _activity = activity;
+            let progress_events = events.clone();
+            let signed_in = super::blocking(METHOD, move || {
+                let cancel = CancelToken::from_fn({
+                    let cancellation = cancellation.clone();
+                    move || cancellation.is_cancelled()
+                });
+                // The CLI never waits on the client. A client that is gone,
+                // or whose buffer is full, can't finish this sign-in.
+                let mut progress = |progress: SignInProgress| {
+                    if progress_events.try_send(Ok(progress.into())).is_err() {
+                        cancellation.cancel();
+                    }
+                };
+                runtime.sign_in(assistant_id, method, &cancel, &mut progress)
+            })
+            .await;
+            // Before the answer, so a client that has it can sign in again.
+            drop(permit);
+            let message = match signed_in {
+                Ok(Ok(status)) => {
+                    super::served(METHOD);
+                    Ok((assistant_id, status).into())
+                }
+                Ok(Err(error)) => Err(super::failed(METHOD, &ChatError::SignIn(error))),
+                Err(panicked) => Err(panicked),
+            };
+            // A client that hung up has nobody to tell.
+            let _ = events.send(message).await;
+        });
+        Ok(Response::new(stream))
     }
 
     async fn ask(
@@ -310,28 +510,28 @@ impl ChatRpc {
 mod tests {
     use std::path::Path;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     use aria_platform::delivery::DeliveryOutcome;
+    use tokio_stream::StreamExt;
 
     use super::*;
-    use aria_assistant::chat::{AssistantError, AssistantStatus};
+    use aria_assistant::chat::{AssistantError, AssistantReadiness, AssistantStatus, SignInError};
 
-    use crate::daemon::chat::{Log, logging_assistants, runtime_with};
+    use crate::daemon::chat::{AssistantOverrides, Log, logging_assistants, runtime_with};
+    use crate::daemon::session::STARTUP_TIMEOUT;
     use crate::daemon::tasks::Supervised;
-    use crate::daemon::testing::code;
+    use crate::daemon::testing::{HostedDaemon, client_runtime, code};
     use crate::ipc::wire::chat_service_server::ChatService;
+    use crate::ipc::wire::sign_in_assistant_response::Event;
 
     fn rpc(directory: &Path, lifetime: DaemonLifetime) -> (Arc<ChatRuntime>, ChatRpc) {
         let log = Arc::new(Mutex::new(Log::default()));
         let (runtime, _events) = runtime_with(directory, logging_assistants(&log));
         let runtime = Arc::new(runtime);
         let (handle, _actor) = crate::daemon::chat::channel(Arc::clone(&runtime));
-        let rpc = ChatRpc::new(
-            handle,
-            Arc::clone(&runtime),
-            lifetime,
-            tokio_util::sync::CancellationToken::new(),
-        );
+        let rpc = ChatRpc::new(handle, Arc::clone(&runtime), lifetime, &RuntimeTasks::new());
         (runtime, rpc)
     }
 
@@ -351,9 +551,10 @@ mod tests {
     fn harness(runtime: ChatRuntime, lifetime: DaemonLifetime) -> Harness {
         let runtime = Arc::new(runtime);
         let (handle, actor) = crate::daemon::chat::channel(Arc::clone(&runtime));
-        let shutdown = tokio_util::sync::CancellationToken::new();
+        let tasks = RuntimeTasks::new();
+        let shutdown = tasks.cancellation();
         let actor = tokio::spawn(actor.run(shutdown.clone()));
-        let rpc = ChatRpc::new(handle, runtime, lifetime, shutdown.clone());
+        let rpc = ChatRpc::new(handle, runtime, lifetime, &tasks);
         Harness {
             rpc,
             shutdown,
@@ -775,5 +976,891 @@ mod tests {
             ]
         );
         harness.stop().await;
+    }
+
+    type Checks = Arc<Mutex<Vec<AssistantId>>>;
+
+    /// Checks answer by `status`, and each one is recorded in `checked`.
+    fn checking(
+        assistants: &mut AssistantOverrides,
+        checked: &Checks,
+        status: impl Fn(AssistantId) -> AssistantStatus + Send + Sync + 'static,
+    ) {
+        let checked = Arc::clone(checked);
+        assistants.ready = Box::new(move |assistant_id, _cancel| {
+            checked
+                .lock()
+                .expect("the checks are not poisoned")
+                .push(assistant_id);
+            status(assistant_id)
+        });
+    }
+
+    fn codex_signed_out(assistant_id: AssistantId) -> AssistantStatus {
+        match assistant_id {
+            AssistantId::Codex => AssistantStatus::SignedOut { fix: "sign in" },
+            AssistantId::ClaudeCode | AssistantId::LocalModel => AssistantStatus::Ready,
+        }
+    }
+
+    /// An on-demand service whose assistants `script` sets up.
+    fn signing<T>(
+        directory: &Path,
+        script: impl FnOnce(&mut AssistantOverrides) -> T,
+    ) -> (ChatRpc, T) {
+        let (mut runtime, _events) = runtime_with(directory, logging_assistants(&Arc::default()));
+        let scripted = script(
+            runtime
+                .assistant_overrides
+                .as_mut()
+                .expect("a test runtime"),
+        );
+        let runtime = Arc::new(runtime);
+        let (handle, _actor) = crate::daemon::chat::channel(Arc::clone(&runtime));
+        let tasks = RuntimeTasks::new();
+        let rpc = ChatRpc::new(handle, runtime, DaemonLifetime::OnDemand, &tasks);
+        (rpc, scripted)
+    }
+
+    /// A sign-in that waits for the test, handing it the cancel token as
+    /// the CLI would start.
+    struct Parked {
+        started: tokio::sync::mpsc::UnboundedReceiver<CancelToken>,
+        release: std::sync::mpsc::Sender<()>,
+    }
+
+    impl Parked {
+        async fn started(&mut self) -> CancelToken {
+            tokio::time::timeout(Duration::from_secs(1), self.started.recv())
+                .await
+                .expect("the sign-in starts")
+                .expect("a cancel token")
+        }
+    }
+
+    fn parking(assistants: &mut AssistantOverrides) -> Parked {
+        let (started, starts) = tokio::sync::mpsc::unbounded_channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let released = Mutex::new(released);
+        assistants.sign_in = Box::new(move |_assistant_id, _method, cancel, _progress| {
+            started.send(cancel.clone()).expect("the test waits");
+            released
+                .lock()
+                .expect("the release is not poisoned")
+                .recv()
+                .expect("the test releases the sign-in");
+            if cancel.is_cancelled() {
+                Err(SignInError::Cancelled)
+            } else {
+                Ok(())
+            }
+        });
+        Parked {
+            started: starts,
+            release,
+        }
+    }
+
+    fn sign_in_request(
+        assistant_id: wire::AssistantId,
+        method: wire::SignInMethod,
+    ) -> Request<wire::SignInAssistantRequest> {
+        Request::new(wire::SignInAssistantRequest {
+            assistant_id: assistant_id.into(),
+            method: method.into(),
+        })
+    }
+
+    fn check_request(assistant_id: wire::AssistantId) -> Request<wire::CheckAssistantRequest> {
+        Request::new(wire::CheckAssistantRequest {
+            assistant_id: assistant_id.into(),
+            wait_for_sign_in: false,
+        })
+    }
+
+    fn row(assistant_id: AssistantId, status: AssistantStatus) -> Result<Event, RpcErrorCode> {
+        Ok(Event::Assistant(wire::Assistant::from((
+            assistant_id,
+            status,
+        ))))
+    }
+
+    fn refusal(signed_in: Result<Response<SignInEvents>, Status>) -> RpcErrorCode {
+        match signed_in {
+            Ok(_) => panic!("the sign-in was admitted"),
+            Err(status) => code(&status),
+        }
+    }
+
+    /// Everything the sign-in sends, up to the end of its stream.
+    async fn drained(
+        signed_in: Result<Response<SignInEvents>, Status>,
+    ) -> Vec<Result<Event, RpcErrorCode>> {
+        signed_in
+            .expect("the sign-in is admitted")
+            .into_inner()
+            .map(|sent| match sent {
+                Ok(response) => Ok(response.event.expect("an event")),
+                Err(status) => Err(code(&status)),
+            })
+            .collect()
+            .await
+    }
+
+    #[tokio::test]
+    async fn checking_an_assistant_checks_only_that_one() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let checked = Checks::default();
+        let (rpc, ()) = signing(directory.path(), |assistants| {
+            checking(assistants, &checked, codex_signed_out);
+        });
+
+        let response = rpc
+            .check_assistant(check_request(wire::AssistantId::Codex))
+            .await
+            .expect("checks")
+            .into_inner();
+
+        assert_eq!(
+            response.assistant,
+            Some(wire::Assistant::from((
+                AssistantId::Codex,
+                AssistantStatus::SignedOut { fix: "sign in" }
+            )))
+        );
+        assert_eq!(*checked.lock().unwrap(), [AssistantId::Codex]);
+    }
+
+    #[tokio::test]
+    async fn a_request_naming_nothing_to_check_or_sign_in_is_refused_before_any_check() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let checked = Checks::default();
+        let signed_in = Arc::new(AtomicUsize::new(0));
+        let (rpc, ()) = signing(directory.path(), |assistants| {
+            checking(assistants, &checked, codex_signed_out);
+            let signed_in = Arc::clone(&signed_in);
+            assistants.sign_in = Box::new(move |_assistant_id, _method, _cancel, _progress| {
+                signed_in.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            });
+        });
+        let codex = wire::AssistantId::Codex as i32;
+        let browser = wire::SignInMethod::Browser as i32;
+
+        for assistant_id in [0, 99] {
+            let refused = rpc
+                .check_assistant(Request::new(wire::CheckAssistantRequest {
+                    assistant_id,
+                    wait_for_sign_in: false,
+                }))
+                .await
+                .expect_err("names no assistant");
+            assert_eq!(code(&refused), RpcErrorCode::InvalidRequest);
+        }
+        for (assistant_id, method) in [
+            (0, browser),
+            (99, browser),
+            (codex, 0),
+            (codex, 99),
+            (wire::AssistantId::LocalModel as i32, browser),
+            (
+                wire::AssistantId::ClaudeCode as i32,
+                wire::SignInMethod::DeviceCode as i32,
+            ),
+        ] {
+            let refused = rpc
+                .sign_in(Request::new(wire::SignInAssistantRequest {
+                    assistant_id,
+                    method,
+                }))
+                .await;
+            assert_eq!(
+                refusal(refused),
+                RpcErrorCode::InvalidRequest,
+                "{assistant_id} by {method}"
+            );
+        }
+        assert!(checked.lock().unwrap().is_empty());
+        assert_eq!(signed_in.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_starts_only_from_a_fresh_sign_out() {
+        let cases: [(fn() -> AssistantStatus, _); 3] = [
+            (|| AssistantStatus::Ready, Some(AssistantStatus::Ready)),
+            (
+                || AssistantStatus::Unchecked(AssistantError::Failed("unreadable".to_owned())),
+                Some(AssistantStatus::Unchecked(AssistantError::Failed(
+                    "unreadable".to_owned(),
+                ))),
+            ),
+            (
+                || AssistantStatus::NotInstalled {
+                    binary: "codex".into(),
+                },
+                None,
+            ),
+        ];
+        for (status, answered) in cases {
+            let directory = tempfile::tempdir().expect("test directory");
+            let checked = Checks::default();
+            let signed_in = Arc::new(AtomicUsize::new(0));
+            let (rpc, ()) = signing(directory.path(), |assistants| {
+                checking(assistants, &checked, move |_| status());
+                let signed_in = Arc::clone(&signed_in);
+                assistants.sign_in = Box::new(move |_assistant_id, _method, _cancel, _progress| {
+                    signed_in.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                });
+            });
+
+            let sent = drained(
+                rpc.sign_in(sign_in_request(
+                    wire::AssistantId::Codex,
+                    wire::SignInMethod::Browser,
+                ))
+                .await,
+            )
+            .await;
+
+            let expected = match answered {
+                Some(status) => row(AssistantId::Codex, status),
+                None => Err(RpcErrorCode::AssistantUnavailable),
+            };
+            assert_eq!(sent, [expected]);
+            assert_eq!(*checked.lock().unwrap(), [AssistantId::Codex]);
+            assert_eq!(signed_in.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_sends_what_the_cli_offers_then_the_assistant_checked_after() {
+        let device_code = SignInProgress::DeviceCode {
+            verification_url: "https://auth.openai.com/codex/device".to_owned(),
+            user_code: "ABCD-1234".to_owned(),
+        };
+        let link = CODEX_LINK.to_owned();
+        for (method, offered, event) in [
+            (
+                wire::SignInMethod::Browser,
+                SignInProgress::Link(link.clone()),
+                Event::Link(link.clone()),
+            ),
+            (
+                wire::SignInMethod::DeviceCode,
+                device_code,
+                Event::DeviceCode(wire::SignInDeviceCode {
+                    verification_url: "https://auth.openai.com/codex/device".to_owned(),
+                    user_code: "ABCD-1234".to_owned(),
+                }),
+            ),
+        ] {
+            let directory = tempfile::tempdir().expect("test directory");
+            let checked = Checks::default();
+            let signed_in = Arc::new(AtomicBool::new(false));
+            let (rpc, ()) = signing(directory.path(), |assistants| {
+                checking(assistants, &checked, {
+                    let signed_in = Arc::clone(&signed_in);
+                    move |assistant_id| {
+                        if signed_in.load(Ordering::SeqCst) {
+                            AssistantStatus::Ready
+                        } else {
+                            codex_signed_out(assistant_id)
+                        }
+                    }
+                });
+                let signed_in = Arc::clone(&signed_in);
+                assistants.sign_in = Box::new(move |_assistant_id, _method, _cancel, progress| {
+                    progress(offered.clone());
+                    signed_in.store(true, Ordering::SeqCst);
+                    Ok(())
+                });
+            });
+
+            let sent = drained(
+                rpc.sign_in(sign_in_request(wire::AssistantId::Codex, method))
+                    .await,
+            )
+            .await;
+
+            assert_eq!(
+                sent,
+                [Ok(event), row(AssistantId::Codex, AssistantStatus::Ready)]
+            );
+            assert_eq!(
+                *checked.lock().unwrap(),
+                [AssistantId::Codex, AssistantId::Codex],
+                "checked before and after"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_running_sign_in_turns_away_a_second_and_a_check_of_its_assistant() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let (rpc, mut parked) = signing(directory.path(), |assistants| {
+            checking(assistants, &Checks::default(), codex_signed_out);
+            parking(assistants)
+        });
+        let running = rpc
+            .sign_in(sign_in_request(
+                wire::AssistantId::Codex,
+                wire::SignInMethod::Browser,
+            ))
+            .await;
+        let cancel = parked.started().await;
+
+        let second = rpc
+            .sign_in(sign_in_request(
+                wire::AssistantId::ClaudeCode,
+                wire::SignInMethod::Browser,
+            ))
+            .await;
+        let signing_in = rpc
+            .check_assistant(check_request(wire::AssistantId::Codex))
+            .await
+            .expect_err("Codex is signing in");
+        let other = rpc
+            .check_assistant(check_request(wire::AssistantId::ClaudeCode))
+            .await
+            .expect("another assistant checks")
+            .into_inner();
+
+        assert_eq!(refusal(second), RpcErrorCode::Busy);
+        assert_eq!(code(&signing_in), RpcErrorCode::Busy);
+        assert_eq!(
+            other.assistant,
+            Some(wire::Assistant::from((
+                AssistantId::ClaudeCode,
+                AssistantStatus::Ready
+            )))
+        );
+        assert!(!cancel.is_cancelled(), "a refusal leaves the first running");
+        parked.release.send(()).expect("the sign-in waits");
+        assert_eq!(
+            drained(running).await,
+            [row(
+                AssistantId::Codex,
+                AssistantStatus::SignedOut { fix: "sign in" }
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn hanging_up_cancels_the_sign_in_and_frees_the_daemon_once_its_cli_stops() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let (rpc, mut parked) = signing(directory.path(), |assistants| {
+            checking(assistants, &Checks::default(), codex_signed_out);
+            parking(assistants)
+        });
+        let next = || {
+            rpc.sign_in(sign_in_request(
+                wire::AssistantId::ClaudeCode,
+                wire::SignInMethod::Browser,
+            ))
+        };
+        let running = rpc
+            .sign_in(sign_in_request(
+                wire::AssistantId::Codex,
+                wire::SignInMethod::Browser,
+            ))
+            .await
+            .expect("the sign-in is admitted");
+        let cancel = parked.started().await;
+
+        drop(running);
+
+        assert!(cancel.is_cancelled());
+        assert_eq!(
+            refusal(next().await),
+            RpcErrorCode::Busy,
+            "the CLI has not stopped yet"
+        );
+        parked.release.send(()).expect("the sign-in waits");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let admitted = loop {
+            match next().await {
+                Ok(admitted) => break admitted,
+                Err(status) if code(&status) == RpcErrorCode::Busy && Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(status) => panic!("the next sign-in is refused: {status}"),
+            }
+        };
+        assert_eq!(
+            drained(Ok(admitted)).await,
+            [row(AssistantId::ClaudeCode, AssistantStatus::Ready)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cleanup_check_waits_but_never_cancels_another_clients_login() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let (rpc, ()) = signing(directory.path(), |assistants| {
+            assistants.ready = Box::new(|_, _| panic!("must not probe during login"));
+        });
+        let cancellation = CancellationToken::new();
+        let _permit = rpc
+            .sign_ins
+            .admit(AssistantId::Codex, &cancellation)
+            .unwrap();
+        let mut request = check_request(wire::AssistantId::Codex);
+        request.get_mut().wait_for_sign_in = true;
+        let start = tokio::time::Instant::now();
+        let busy = rpc.check_assistant(request).await.unwrap_err();
+        assert_eq!(code(&busy), RpcErrorCode::Busy);
+        assert_eq!(start.elapsed(), STOPPING_SIGN_IN_WAIT);
+        assert!(!cancellation.is_cancelled());
+    }
+
+    #[test]
+    fn a_cleanup_check_on_another_connection_can_arrive_before_the_hang_up() {
+        let mut assistants = AssistantOverrides::faking(logging_assistants(&Arc::default()));
+        let stopped = Arc::new(AtomicBool::new(false));
+        assistants.ready = Box::new({
+            let stopped = Arc::clone(&stopped);
+            move |id, _| {
+                if stopped.load(Ordering::Acquire) {
+                    AssistantStatus::Ready
+                } else {
+                    codex_signed_out(id)
+                }
+            }
+        });
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        assistants.sign_in = Box::new(move |_, _, cancel, _| {
+            started.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !cancel.is_cancelled() && Instant::now() < deadline {
+                std::thread::park_timeout(Duration::from_millis(5));
+            }
+            assert!(cancel.is_cancelled());
+            stopped.store(true, Ordering::Release);
+            Err(SignInError::Cancelled)
+        });
+        let daemon = HostedDaemon::chatting(assistants);
+        client_runtime().block_on(async {
+            use wire::chat_service_client::ChatServiceClient;
+
+            let mut login = ChatServiceClient::new(daemon.channel().await);
+            let mut checks = ChatServiceClient::new(daemon.channel().await);
+            let mut ordinary = checks.clone();
+            let codex = wire::AssistantId::Codex;
+            let stream = login
+                .sign_in(sign_in_request(codex, wire::SignInMethod::Browser))
+                .await
+                .expect("sign-in admitted");
+            starts.recv().await.expect("the worker started");
+            let mut request = check_request(codex);
+            request.get_mut().wait_for_sign_in = true;
+            let check = checks.check_assistant(request);
+            tokio::pin!(check);
+            tokio::select! {
+                biased;
+                result = &mut check => panic!("checked during login: {result:?}"),
+                result = ordinary.check_assistant(check_request(codex)) => {
+                    assert_eq!(code(&result.unwrap_err()), RpcErrorCode::Busy);
+                }
+            }
+            drop(stream);
+            drop(login);
+            let row = check.await.unwrap().into_inner().assistant.unwrap();
+            assert_eq!(row.status(), wire::AssistantStatus::Ready);
+        });
+        daemon.stop();
+    }
+
+    #[tokio::test]
+    async fn a_check_right_after_a_hang_up_answers_once_the_cli_stops() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (rpc, mut started) = signing(directory.path(), |assistants| {
+            assistants.ready = Box::new({
+                let (stopped, seen) = (Arc::clone(&stopped), Arc::clone(&seen));
+                move |assistant_id, _cancel| {
+                    seen.lock()
+                        .expect("the checks are not poisoned")
+                        .push(stopped.load(Ordering::SeqCst));
+                    codex_signed_out(assistant_id)
+                }
+            });
+            let (starts, started) = tokio::sync::mpsc::unbounded_channel();
+            assistants.sign_in = Box::new(move |_assistant_id, _method, cancel, _progress| {
+                starts.send(()).expect("the test waits");
+                while !cancel.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                // A CLI slow to stop, as Codex cancelling its login is.
+                std::thread::sleep(Duration::from_millis(300));
+                stopped.store(true, Ordering::SeqCst);
+                Err(SignInError::Cancelled)
+            });
+            started
+        });
+        let running = rpc
+            .sign_in(sign_in_request(
+                wire::AssistantId::Codex,
+                wire::SignInMethod::Browser,
+            ))
+            .await
+            .expect("the sign-in is admitted");
+        tokio::time::timeout(Duration::from_secs(1), started.recv())
+            .await
+            .expect("the sign-in starts");
+
+        let live = rpc
+            .check_assistant(check_request(wire::AssistantId::Codex))
+            .await
+            .expect_err("Codex is signing in");
+        drop(running);
+        let after = rpc
+            .check_assistant(check_request(wire::AssistantId::Codex))
+            .await
+            .expect("the check waits for the cancelled sign-in")
+            .into_inner();
+
+        assert_eq!(code(&live), RpcErrorCode::Busy);
+        assert_eq!(
+            after.assistant,
+            Some(wire::Assistant::from((
+                AssistantId::Codex,
+                AssistantStatus::SignedOut { fix: "sign in" }
+            )))
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [false, true],
+            "checked before the sign-in, then once its CLI stopped"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_way_a_sign_in_fails_answers_with_its_code() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let failures = [
+            (
+                SignInError::Missing {
+                    binary: "codex".into(),
+                },
+                RpcErrorCode::AssistantUnavailable,
+            ),
+            (SignInError::Unsupported, RpcErrorCode::Unsupported),
+            (SignInError::Failed, RpcErrorCode::AssistantFailed),
+            (
+                SignInError::Timeout(Duration::from_secs(600)),
+                RpcErrorCode::AssistantTimeout,
+            ),
+            (SignInError::Cancelled, RpcErrorCode::Cancelled),
+            (SignInError::Cleanup, RpcErrorCode::Internal),
+        ];
+        let (errors, codes): (Vec<_>, Vec<_>) = failures.into_iter().rev().unzip();
+        let (rpc, ()) = signing(directory.path(), |assistants| {
+            checking(assistants, &Checks::default(), codex_signed_out);
+            let errors = Mutex::new(errors);
+            assistants.sign_in = Box::new(move |_assistant_id, _method, _cancel, _progress| {
+                Err(errors
+                    .lock()
+                    .expect("the errors are not poisoned")
+                    .pop()
+                    .expect("one error per sign-in"))
+            });
+        });
+
+        for code in codes.into_iter().rev() {
+            let sent = drained(
+                rpc.sign_in(sign_in_request(
+                    wire::AssistantId::Codex,
+                    wire::SignInMethod::Browser,
+                ))
+                .await,
+            )
+            .await;
+            assert_eq!(sent, [Err(code)]);
+        }
+    }
+
+    #[test]
+    fn an_on_demand_daemon_stays_up_through_a_sign_in_and_idles_out_after() {
+        let (started, starts) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let signed_in = Arc::new(AtomicBool::new(false));
+        let mut assistants = AssistantOverrides::faking(logging_assistants(&Arc::default()));
+        assistants.ready = Box::new({
+            let signed_in = Arc::clone(&signed_in);
+            move |assistant_id, _cancel| {
+                if signed_in.load(Ordering::SeqCst) {
+                    AssistantStatus::Ready
+                } else {
+                    codex_signed_out(assistant_id)
+                }
+            }
+        });
+        // A daemon that idles out cancels the sign-in, so the stream ends
+        // with an error instead.
+        assistants.sign_in = Box::new(move |_assistant_id, _method, cancel, _progress| {
+            started.send(()).expect("the test waits");
+            let released = released.lock().expect("the release is not poisoned");
+            while !cancel.is_cancelled() {
+                if released.recv_timeout(Duration::from_millis(10)).is_ok() {
+                    signed_in.store(true, Ordering::SeqCst);
+                    return Ok(());
+                }
+            }
+            Err(SignInError::Cancelled)
+        });
+        let daemon = HostedDaemon::chatting(assistants);
+        let client = client_runtime();
+
+        let sent = client.block_on(async {
+            let mut chat =
+                wire::chat_service_client::ChatServiceClient::new(daemon.channel().await);
+            let mut stream = chat
+                .sign_in(wire::SignInAssistantRequest {
+                    assistant_id: wire::AssistantId::Codex.into(),
+                    method: wire::SignInMethod::Browser.into(),
+                })
+                .await
+                .expect("the sign-in is admitted")
+                .into_inner();
+            starts
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the sign-in starts");
+            tokio::time::sleep(STARTUP_TIMEOUT + Duration::from_secs(1)).await;
+            release.send(()).expect("the sign-in waits");
+            let mut sent = Vec::new();
+            while let Some(response) = stream.message().await.expect("the sign-in ends cleanly") {
+                sent.push(response.event);
+            }
+            sent
+        });
+        drop(client);
+
+        assert_eq!(
+            sent,
+            [Some(Event::Assistant(wire::Assistant::from((
+                AssistantId::Codex,
+                AssistantStatus::Ready
+            ))))]
+        );
+        let (joined, exited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            daemon.join();
+            joined.send(())
+        });
+        exited
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the idle daemon exits on its own");
+    }
+
+    #[test]
+    fn a_panicking_sign_in_fails_internal_and_frees_the_daemon() {
+        let mut assistants = AssistantOverrides::faking(logging_assistants(&Arc::default()));
+        assistants.ready = Box::new(|assistant_id, _cancel| codex_signed_out(assistant_id));
+        assistants.sign_in = Box::new(|_assistant_id, _method, _cancel, _progress| {
+            panic!("the sign-in's worker panics")
+        });
+        let daemon = HostedDaemon::chatting(assistants);
+        let client = client_runtime();
+
+        let (failed, next) = client.block_on(async {
+            let mut chat =
+                wire::chat_service_client::ChatServiceClient::new(daemon.channel().await);
+            let sign_in = |assistant_id: wire::AssistantId| wire::SignInAssistantRequest {
+                assistant_id: assistant_id.into(),
+                method: wire::SignInMethod::Browser.into(),
+            };
+            let failed = chat
+                .sign_in(sign_in(wire::AssistantId::Codex))
+                .await
+                .expect("the sign-in is admitted")
+                .into_inner()
+                .message()
+                .await
+                .expect_err("the worker panicked");
+            let next = chat
+                .sign_in(sign_in(wire::AssistantId::ClaudeCode))
+                .await
+                .expect("the next sign-in is admitted")
+                .into_inner()
+                .message()
+                .await
+                .expect("the next sign-in ends cleanly")
+                .and_then(|response| response.event);
+            (failed, next)
+        });
+        drop(client);
+
+        assert_eq!(code(&failed), RpcErrorCode::Internal);
+        assert_eq!(
+            next,
+            Some(Event::Assistant(wire::Assistant::from((
+                AssistantId::ClaudeCode,
+                AssistantStatus::Ready
+            ))))
+        );
+        let (joined, exited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            daemon.join();
+            joined.send(())
+        });
+        exited
+            .recv_timeout(Duration::from_secs(5))
+            .expect("nothing the panic left holds the daemon up");
+    }
+
+    #[tokio::test]
+    async fn shutdown_keeps_the_socket_until_a_disconnected_sign_in_stops() {
+        use aria_primitives::local_socket::{ExclusiveListener, LocalSocketError};
+
+        let directory = tempfile::tempdir().expect("test directory");
+        let path = directory.path().join("socket");
+        let lock = directory.path().join("lock");
+        let bind = || ExclusiveListener::bind(&path, &lock);
+        let socket = bind().expect("the daemon owns the socket");
+        let tasks = RuntimeTasks::new();
+        let (mut runtime, _events) =
+            runtime_with(directory.path(), logging_assistants(&Arc::default()));
+        let assistants = runtime
+            .assistant_overrides
+            .as_mut()
+            .expect("a test runtime");
+        checking(assistants, &Checks::default(), codex_signed_out);
+        let mut parked = parking(assistants);
+        let runtime = Arc::new(runtime);
+        let (handle, _actor) = crate::daemon::chat::channel(Arc::clone(&runtime));
+        let rpc = ChatRpc::new(handle, runtime, DaemonLifetime::OnDemand, &tasks);
+        let running = rpc
+            .sign_in(sign_in_request(
+                wire::AssistantId::Codex,
+                wire::SignInMethod::Browser,
+            ))
+            .await
+            .expect("the sign-in is admitted");
+        let cancel = parked.started().await;
+        drop(running);
+        assert!(cancel.is_cancelled());
+
+        // No connections or actors remain to hold up shutdown.
+        let shutdown = async move {
+            tasks.request_stop();
+            tasks.wait().await;
+            drop(socket);
+        };
+        tokio::pin!(shutdown);
+        tokio::select! {
+            biased;
+            () = &mut shutdown => panic!("shutdown skipped the sign-in's cleanup"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(matches!(bind(), Err(LocalSocketError::AlreadyOwned)));
+
+        parked.release.send(()).expect("the sign-in waits");
+        tokio::time::timeout(Duration::from_secs(1), shutdown)
+            .await
+            .expect("shutdown finishes after cleanup");
+        bind().expect("a replacement can now own the socket");
+    }
+
+    const CODEX_LINK: &str = "https://auth.openai.com/oauth/authorize?state=s&redirect_uri=http://127.0.0.1:1455/auth/callback";
+
+    #[test]
+    fn a_session_checks_and_signs_in_through_the_calls_settings_makes() {
+        let mut assistants = AssistantOverrides::faking(logging_assistants(&Arc::default()));
+        let signed_in = Arc::new(AtomicBool::new(false));
+        assistants.ready = Box::new({
+            let signed_in = Arc::clone(&signed_in);
+            move |assistant_id, _cancel| {
+                if signed_in.load(Ordering::SeqCst) {
+                    AssistantStatus::Ready
+                } else {
+                    codex_signed_out(assistant_id)
+                }
+            }
+        });
+        assistants.sign_in = Box::new(move |_assistant_id, _method, _cancel, progress| {
+            progress(SignInProgress::Link(CODEX_LINK.to_owned()));
+            signed_in.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let daemon = HostedDaemon::chatting(assistants);
+        let session = daemon.session();
+        let mut offered = Vec::new();
+
+        let listed = session.list_assistants();
+        let before = session.check_assistant(AssistantId::Codex);
+        let after = session.sign_in(AssistantId::Codex, SignInMethod::Browser, |progress| {
+            offered.push(progress);
+        });
+
+        drop(session);
+        daemon.stop();
+        let listed: Vec<_> = listed
+            .expect("the list answers")
+            .into_iter()
+            .map(|assistant| (assistant.assistant_id, assistant.readiness))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (AssistantId::ClaudeCode, AssistantReadiness::Ready),
+                (AssistantId::Codex, AssistantReadiness::SignedOut),
+                (AssistantId::LocalModel, AssistantReadiness::Ready),
+            ]
+        );
+        let before = before.expect("the check answers");
+        assert_eq!(
+            (before.readiness, before.fix.as_deref()),
+            (AssistantReadiness::SignedOut, Some("sign in"))
+        );
+        assert_eq!(offered, [SignInProgress::Link(CODEX_LINK.to_owned())]);
+        assert_eq!(
+            after.expect("the sign-in ends").readiness,
+            AssistantReadiness::Ready
+        );
+    }
+
+    #[test]
+    fn the_daemon_ends_a_sign_in_whose_offer_fails_its_checks() {
+        let mut assistants = AssistantOverrides::faking(logging_assistants(&Arc::default()));
+        assistants.ready = Box::new(|assistant_id, _cancel| codex_signed_out(assistant_id));
+        let (cancelled, observed) = std::sync::mpsc::channel();
+        assistants.sign_in = Box::new(move |_assistant_id, _method, cancel, progress| {
+            progress(SignInProgress::Link(
+                "https://evil.example/oauth/authorize?state=s".to_owned(),
+            ));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !cancel.is_cancelled() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cancelled
+                .send(cancel.is_cancelled())
+                .expect("the test waits");
+            Err(SignInError::Cancelled)
+        });
+        let daemon = HostedDaemon::chatting(assistants);
+        let session = daemon.session();
+        let mut offered = Vec::new();
+
+        let refused = session.sign_in(AssistantId::Codex, SignInMethod::Browser, |progress| {
+            offered.push(progress);
+        });
+
+        let stopped = observed
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the sign-in ends");
+        drop(session);
+        daemon.stop();
+        assert!(
+            matches!(
+                &refused,
+                Err(crate::ipc::ClientError::Rpc(failure))
+                    if failure.code == RpcErrorCode::AssistantFailed
+            ),
+            "{refused:?}"
+        );
+        assert!(offered.is_empty());
+        assert!(stopped, "the daemon stopped the assistant's sign-in");
     }
 }

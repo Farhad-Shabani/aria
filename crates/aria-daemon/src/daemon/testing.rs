@@ -46,6 +46,11 @@ impl HostedDaemon {
         Self::serve(|paths| assembly::build_scripted(paths, Box::new(executor)))
     }
 
+    /// Assistants answer as `assistants` script them, never through a CLI.
+    pub(in crate::daemon) fn chatting(assistants: super::chat::AssistantOverrides) -> Self {
+        Self::serve(|paths| assembly::build_chatting(paths, assistants))
+    }
+
     fn serve(
         build: impl FnOnce(&PreparedRuntimePaths) -> Result<Server, super::DaemonError>,
     ) -> Self {
@@ -86,6 +91,11 @@ impl HostedDaemon {
 
     pub(in crate::daemon) fn stop(self) {
         self.runtime.stop().expect("the daemon stops cleanly");
+    }
+
+    /// Waits for the daemon to exit without asking it to, as an idle one does.
+    pub(in crate::daemon) fn join(self) {
+        self.runtime.join().expect("the daemon exits cleanly");
     }
 }
 

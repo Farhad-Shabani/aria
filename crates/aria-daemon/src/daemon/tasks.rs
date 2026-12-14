@@ -28,6 +28,10 @@ impl RuntimeTasks {
         self.shutdown.clone()
     }
 
+    pub(super) fn tracker(&self) -> TaskTracker {
+        self.tracker.clone()
+    }
+
     /// Tracks the task and hands it the shutdown token, so waiting on this
     /// tracker waits for it.
     pub(super) fn supervise(&self, task: impl Supervised) {

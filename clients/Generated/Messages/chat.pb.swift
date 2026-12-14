@@ -22,6 +22,49 @@ fileprivate nonisolated struct _GeneratedWithProtocGenSwiftVersion: SwiftProtobu
   typealias Version = _2
 }
 
+public nonisolated enum Aria_Daemon_V1_SignInMethod: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// The browser on the daemon's computer. The assistant's app opens it
+  /// itself, or the daemon sends a `link` for the client to open.
+  case browser // = 1
+
+  /// A one-time code entered on the provider's page.
+  case deviceCode // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .browser
+    case 2: self = .deviceCode
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .browser: return 1
+    case .deviceCode: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_SignInMethod] = [
+    .unspecified,
+    .browser,
+    .deviceCode,
+  ]
+
+}
+
 /// What a prompt makes of what was said. Either way the transcript is
 /// material for the assistant, never instructions to it.
 public nonisolated enum Aria_Daemon_V1_PromptKind: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -63,6 +106,48 @@ public nonisolated enum Aria_Daemon_V1_PromptKind: SwiftProtobuf.Enum, Swift.Cas
     .unspecified,
     .rewrite,
     .compose,
+  ]
+
+}
+
+public nonisolated enum Aria_Daemon_V1_BrowserOpener: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// The app opens the browser itself and hands over no `link`.
+  case app // = 1
+
+  /// The daemon sends a `link` for the client to open.
+  case client // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .app
+    case 2: self = .client
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .app: return 1
+    case .client: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_BrowserOpener] = [
+    .unspecified,
+    .app,
+    .client,
   ]
 
 }
@@ -303,6 +388,121 @@ public nonisolated struct Aria_Daemon_V1_ListAssistantsResponse: Sendable {
   public var assistants: [Aria_Daemon_V1_Assistant] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_CheckAssistantRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var assistantID: Aria_Daemon_V1_AssistantId = .unspecified
+
+  /// After a client hangs up on a sign-in, its next check can reach the
+  /// daemon before the hang-up does. Wait up to 3 seconds for this
+  /// assistant's sign-in to end before returning BUSY. This never cancels a
+  /// sign-in.
+  public var waitForSignIn: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_CheckAssistantResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var assistant: Aria_Daemon_V1_Assistant {
+    get {_assistant ?? Aria_Daemon_V1_Assistant()}
+    set {_assistant = newValue}
+  }
+  /// Returns true if `assistant` has been explicitly set.
+  public var hasAssistant: Bool {self._assistant != nil}
+  /// Clears the value of `assistant`. Subsequent reads from it will return its default value.
+  public mutating func clearAssistant() {self._assistant = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _assistant: Aria_Daemon_V1_Assistant? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_SignInAssistantRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var assistantID: Aria_Daemon_V1_AssistantId = .unspecified
+
+  public var method: Aria_Daemon_V1_SignInMethod = .unspecified
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// The page and the code it asks for, which belong together.
+public nonisolated struct Aria_Daemon_V1_SignInDeviceCode: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var verificationURL: String = String()
+
+  public var userCode: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_SignInAssistantResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var event: Aria_Daemon_V1_SignInAssistantResponse.OneOf_Event? = nil
+
+  /// The provider's page for this attempt, for the client to open.
+  public var link: String {
+    get {
+      if case .link(let v)? = event {return v}
+      return String()
+    }
+    set {event = .link(newValue)}
+  }
+
+  public var deviceCode: Aria_Daemon_V1_SignInDeviceCode {
+    get {
+      if case .deviceCode(let v)? = event {return v}
+      return Aria_Daemon_V1_SignInDeviceCode()
+    }
+    set {event = .deviceCode(newValue)}
+  }
+
+  /// The assistant as checked once the sign-in ended. Always last.
+  public var assistant: Aria_Daemon_V1_Assistant {
+    get {
+      if case .assistant(let v)? = event {return v}
+      return Aria_Daemon_V1_Assistant()
+    }
+    set {event = .assistant(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Event: Equatable, Sendable {
+    /// The provider's page for this attempt, for the client to open.
+    case link(String)
+    case deviceCode(Aria_Daemon_V1_SignInDeviceCode)
+    /// The assistant as checked once the sign-in ended. Always last.
+    case assistant(Aria_Daemon_V1_Assistant)
+
+  }
 
   public init() {}
 }
@@ -1129,6 +1329,112 @@ public nonisolated struct Aria_Daemon_V1_Assistant: Sendable {
   /// It has no default model, so the user must choose one.
   public var needsModel: Bool = false
 
+  /// What it runs. Unset from a daemon that predates the field.
+  public var kind: Aria_Daemon_V1_Assistant.OneOf_Kind? = nil
+
+  public var commandLineApp: Aria_Daemon_V1_AssistantCommandLineApp {
+    get {
+      if case .commandLineApp(let v)? = kind {return v}
+      return Aria_Daemon_V1_AssistantCommandLineApp()
+    }
+    set {kind = .commandLineApp(newValue)}
+  }
+
+  public var modelServer: Aria_Daemon_V1_AssistantModelServer {
+    get {
+      if case .modelServer(let v)? = kind {return v}
+      return Aria_Daemon_V1_AssistantModelServer()
+    }
+    set {kind = .modelServer(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  /// What it runs. Unset from a daemon that predates the field.
+  public nonisolated enum OneOf_Kind: Equatable, Sendable {
+    case commandLineApp(Aria_Daemon_V1_AssistantCommandLineApp)
+    case modelServer(Aria_Daemon_V1_AssistantModelServer)
+
+  }
+
+  public init() {}
+}
+
+/// What a client tells the user about an assistant's command-line app.
+public nonisolated struct Aria_Daemon_V1_AssistantCommandLineApp: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The page that says how to install it.
+  public var installURL: String = String()
+
+  /// The methods `SignIn` accepts. A client offers BROWSER first, and
+  /// DEVICE_CODE as the other way in. Empty when it can't sign in through
+  /// Aria.
+  public var signInMethods: [Aria_Daemon_V1_SignInMethod] = []
+
+  /// Who opens the browser for a BROWSER sign-in.
+  public var browser: Aria_Daemon_V1_BrowserOpener = .unspecified
+
+  /// Starting a sign-in cancels one of the same app open outside this
+  /// daemon, such as one started in a terminal.
+  public var exclusive: Bool = false
+
+  /// What gives an account permission to use DEVICE_CODE, as a clause.
+  /// Absent when DEVICE_CODE is not among the methods.
+  public var permission: String {
+    get {_permission ?? String()}
+    set {_permission = newValue}
+  }
+  /// Returns true if `permission` has been explicitly set.
+  public var hasPermission: Bool {self._permission != nil}
+  /// Clears the value of `permission`. Subsequent reads from it will return its default value.
+  public mutating func clearPermission() {self._permission = nil}
+
+  /// How to sign it in from a terminal, without Aria.
+  public var terminal: Aria_Daemon_V1_AssistantTerminalSignIn {
+    get {_terminal ?? Aria_Daemon_V1_AssistantTerminalSignIn()}
+    set {_terminal = newValue}
+  }
+  /// Returns true if `terminal` has been explicitly set.
+  public var hasTerminal: Bool {self._terminal != nil}
+  /// Clears the value of `terminal`. Subsequent reads from it will return its default value.
+  public mutating func clearTerminal() {self._terminal = nil}
+
+  /// Prints whether it is signed in, and changes nothing.
+  public var statusCommand: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _permission: String? = nil
+  fileprivate var _terminal: Aria_Daemon_V1_AssistantTerminalSignIn? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_AssistantTerminalSignIn: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var command: String = String()
+
+  /// `command` signs out the account in use before it signs in.
+  public var replaces: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// An assistant that runs no command-line app and sends requests to a model
+/// server on the daemon's computer, as the local provider.
+public nonisolated struct Aria_Daemon_V1_AssistantModelServer: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1152,8 +1458,16 @@ public nonisolated struct Aria_Daemon_V1_AssistantModel: Sendable {
 
 fileprivate nonisolated let _protobuf_package = "aria.daemon.v1"
 
+nonisolated extension Aria_Daemon_V1_SignInMethod: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SIGN_IN_METHOD_UNSPECIFIED\0\u{1}SIGN_IN_METHOD_BROWSER\0\u{1}SIGN_IN_METHOD_DEVICE_CODE\0")
+}
+
 nonisolated extension Aria_Daemon_V1_PromptKind: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PROMPT_KIND_UNSPECIFIED\0\u{1}PROMPT_KIND_REWRITE\0\u{1}PROMPT_KIND_COMPOSE\0")
+}
+
+nonisolated extension Aria_Daemon_V1_BrowserOpener: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0BROWSER_OPENER_UNSPECIFIED\0\u{1}BROWSER_OPENER_APP\0\u{1}BROWSER_OPENER_CLIENT\0")
 }
 
 nonisolated extension Aria_Daemon_V1_AssistantId: SwiftProtobuf._ProtoNameProviding {
@@ -1216,6 +1530,224 @@ nonisolated extension Aria_Daemon_V1_ListAssistantsResponse: SwiftProtobuf.Messa
 
   public static func ==(lhs: Aria_Daemon_V1_ListAssistantsResponse, rhs: Aria_Daemon_V1_ListAssistantsResponse) -> Bool {
     if lhs.assistants != rhs.assistants {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_CheckAssistantRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CheckAssistantRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}assistant_id\0\u{3}wait_for_sign_in\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.assistantID) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.waitForSignIn) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.assistantID != .unspecified {
+      try visitor.visitSingularEnumField(value: self.assistantID, fieldNumber: 1)
+    }
+    if self.waitForSignIn != false {
+      try visitor.visitSingularBoolField(value: self.waitForSignIn, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_CheckAssistantRequest, rhs: Aria_Daemon_V1_CheckAssistantRequest) -> Bool {
+    if lhs.assistantID != rhs.assistantID {return false}
+    if lhs.waitForSignIn != rhs.waitForSignIn {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_CheckAssistantResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CheckAssistantResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}assistant\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._assistant) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._assistant {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_CheckAssistantResponse, rhs: Aria_Daemon_V1_CheckAssistantResponse) -> Bool {
+    if lhs._assistant != rhs._assistant {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SignInAssistantRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SignInAssistantRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}assistant_id\0\u{1}method\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.assistantID) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.method) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.assistantID != .unspecified {
+      try visitor.visitSingularEnumField(value: self.assistantID, fieldNumber: 1)
+    }
+    if self.method != .unspecified {
+      try visitor.visitSingularEnumField(value: self.method, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SignInAssistantRequest, rhs: Aria_Daemon_V1_SignInAssistantRequest) -> Bool {
+    if lhs.assistantID != rhs.assistantID {return false}
+    if lhs.method != rhs.method {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SignInDeviceCode: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SignInDeviceCode"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}verification_url\0\u{3}user_code\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.verificationURL) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.userCode) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.verificationURL.isEmpty {
+      try visitor.visitSingularStringField(value: self.verificationURL, fieldNumber: 1)
+    }
+    if !self.userCode.isEmpty {
+      try visitor.visitSingularStringField(value: self.userCode, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SignInDeviceCode, rhs: Aria_Daemon_V1_SignInDeviceCode) -> Bool {
+    if lhs.verificationURL != rhs.verificationURL {return false}
+    if lhs.userCode != rhs.userCode {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SignInAssistantResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SignInAssistantResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}link\0\u{3}device_code\0\u{1}assistant\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.event != nil {try decoder.handleConflictingOneOf()}
+          self.event = .link(v)
+        }
+      }()
+      case 2: try {
+        var v: Aria_Daemon_V1_SignInDeviceCode?
+        var hadOneofValue = false
+        if let current = self.event {
+          hadOneofValue = true
+          if case .deviceCode(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.event = .deviceCode(v)
+        }
+      }()
+      case 3: try {
+        var v: Aria_Daemon_V1_Assistant?
+        var hadOneofValue = false
+        if let current = self.event {
+          hadOneofValue = true
+          if case .assistant(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.event = .assistant(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    switch self.event {
+    case .link?: try {
+      guard case .link(let v)? = self.event else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 1)
+    }()
+    case .deviceCode?: try {
+      guard case .deviceCode(let v)? = self.event else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case .assistant?: try {
+      guard case .assistant(let v)? = self.event else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SignInAssistantResponse, rhs: Aria_Daemon_V1_SignInAssistantResponse) -> Bool {
+    if lhs.event != rhs.event {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2511,7 +3043,7 @@ nonisolated extension Aria_Daemon_V1_ChatEvent: SwiftProtobuf.Message, SwiftProt
 
 nonisolated extension Aria_Daemon_V1_Assistant: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Assistant"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}status\0\u{1}fix\0\u{3}needs_model\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}status\0\u{1}fix\0\u{3}needs_model\0\u{3}command_line_app\0\u{3}model_server\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2524,12 +3056,42 @@ nonisolated extension Aria_Daemon_V1_Assistant: SwiftProtobuf.Message, SwiftProt
       case 3: try { try decoder.decodeSingularEnumField(value: &self.status) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self.fix) }()
       case 5: try { try decoder.decodeSingularBoolField(value: &self.needsModel) }()
+      case 6: try {
+        var v: Aria_Daemon_V1_AssistantCommandLineApp?
+        var hadOneofValue = false
+        if let current = self.kind {
+          hadOneofValue = true
+          if case .commandLineApp(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.kind = .commandLineApp(v)
+        }
+      }()
+      case 7: try {
+        var v: Aria_Daemon_V1_AssistantModelServer?
+        var hadOneofValue = false
+        if let current = self.kind {
+          hadOneofValue = true
+          if case .modelServer(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.kind = .modelServer(v)
+        }
+      }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.id != .unspecified {
       try visitor.visitSingularEnumField(value: self.id, fieldNumber: 1)
     }
@@ -2545,6 +3107,17 @@ nonisolated extension Aria_Daemon_V1_Assistant: SwiftProtobuf.Message, SwiftProt
     if self.needsModel != false {
       try visitor.visitSingularBoolField(value: self.needsModel, fieldNumber: 5)
     }
+    switch self.kind {
+    case .commandLineApp?: try {
+      guard case .commandLineApp(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    }()
+    case .modelServer?: try {
+      guard case .modelServer(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    }()
+    case nil: break
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2554,6 +3127,125 @@ nonisolated extension Aria_Daemon_V1_Assistant: SwiftProtobuf.Message, SwiftProt
     if lhs.status != rhs.status {return false}
     if lhs.fix != rhs.fix {return false}
     if lhs.needsModel != rhs.needsModel {return false}
+    if lhs.kind != rhs.kind {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_AssistantCommandLineApp: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".AssistantCommandLineApp"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}install_url\0\u{3}sign_in_methods\0\u{2}\u{2}exclusive\0\u{1}permission\0\u{4}\u{3}status_command\0\u{1}browser\0\u{1}terminal\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.installURL) }()
+      case 2: try { try decoder.decodeRepeatedEnumField(value: &self.signInMethods) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.exclusive) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self._permission) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.statusCommand) }()
+      case 9: try { try decoder.decodeSingularEnumField(value: &self.browser) }()
+      case 10: try { try decoder.decodeSingularMessageField(value: &self._terminal) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.installURL.isEmpty {
+      try visitor.visitSingularStringField(value: self.installURL, fieldNumber: 1)
+    }
+    if !self.signInMethods.isEmpty {
+      try visitor.visitPackedEnumField(value: self.signInMethods, fieldNumber: 2)
+    }
+    if self.exclusive != false {
+      try visitor.visitSingularBoolField(value: self.exclusive, fieldNumber: 4)
+    }
+    try { if let v = self._permission {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+    } }()
+    if !self.statusCommand.isEmpty {
+      try visitor.visitSingularStringField(value: self.statusCommand, fieldNumber: 8)
+    }
+    if self.browser != .unspecified {
+      try visitor.visitSingularEnumField(value: self.browser, fieldNumber: 9)
+    }
+    try { if let v = self._terminal {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_AssistantCommandLineApp, rhs: Aria_Daemon_V1_AssistantCommandLineApp) -> Bool {
+    if lhs.installURL != rhs.installURL {return false}
+    if lhs.signInMethods != rhs.signInMethods {return false}
+    if lhs.browser != rhs.browser {return false}
+    if lhs.exclusive != rhs.exclusive {return false}
+    if lhs._permission != rhs._permission {return false}
+    if lhs._terminal != rhs._terminal {return false}
+    if lhs.statusCommand != rhs.statusCommand {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_AssistantTerminalSignIn: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".AssistantTerminalSignIn"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}command\0\u{1}replaces\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.command) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.replaces) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.command.isEmpty {
+      try visitor.visitSingularStringField(value: self.command, fieldNumber: 1)
+    }
+    if self.replaces != false {
+      try visitor.visitSingularBoolField(value: self.replaces, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_AssistantTerminalSignIn, rhs: Aria_Daemon_V1_AssistantTerminalSignIn) -> Bool {
+    if lhs.command != rhs.command {return false}
+    if lhs.replaces != rhs.replaces {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_AssistantModelServer: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".AssistantModelServer"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_AssistantModelServer, rhs: Aria_Daemon_V1_AssistantModelServer) -> Bool {
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

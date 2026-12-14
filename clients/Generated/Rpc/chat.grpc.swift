@@ -48,6 +48,32 @@ public enum Aria_Daemon_V1_ChatService: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "CheckAssistant" metadata.
+        public enum CheckAssistant: Sendable {
+            /// Request type for "CheckAssistant".
+            public typealias Input = Aria_Daemon_V1_CheckAssistantRequest
+            /// Response type for "CheckAssistant".
+            public typealias Output = Aria_Daemon_V1_CheckAssistantResponse
+            /// Descriptor for "CheckAssistant".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.ChatService"),
+                method: "CheckAssistant",
+                type: .unary
+            )
+        }
+        /// Namespace for "SignIn" metadata.
+        public enum SignIn: Sendable {
+            /// Request type for "SignIn".
+            public typealias Input = Aria_Daemon_V1_SignInAssistantRequest
+            /// Response type for "SignIn".
+            public typealias Output = Aria_Daemon_V1_SignInAssistantResponse
+            /// Descriptor for "SignIn".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.ChatService"),
+                method: "SignIn",
+                type: .serverStreaming
+            )
+        }
         /// Namespace for "Ask" metadata.
         public enum Ask: Sendable {
             /// Request type for "Ask".
@@ -208,6 +234,8 @@ public enum Aria_Daemon_V1_ChatService: Sendable {
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             ListAssistants.descriptor,
             ListModels.descriptor,
+            CheckAssistant.descriptor,
+            SignIn.descriptor,
             Ask.descriptor,
             Cancel.descriptor,
             ListPendingAsks.descriptor,
@@ -275,6 +303,59 @@ extension Aria_Daemon_V1_ChatService {
             deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ListAssistantModelsResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListAssistantModelsResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "CheckAssistant" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Check one assistant, as `ListAssistants` would. Starts no sign-in. An
+        /// > assistant still signing in refuses with BUSY.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_CheckAssistantRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_CheckAssistantRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_CheckAssistantResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func checkAssistant<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_CheckAssistantRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_CheckAssistantRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_CheckAssistantResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_CheckAssistantResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "SignIn" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Sign an assistant's command-line app in through its own login, after a
+        /// > fresh check finds it signed out. The app keeps the credentials. The
+        /// > stream sends at most one `link` or `device_code`, then ends with
+        /// > the freshly checked assistant. A missing app ends the stream with
+        /// > ASSISTANT_UNAVAILABLE. Any other status but signed out ends it at once
+        /// > with that assistant. A second sign-in while one runs refuses with BUSY.
+        /// > Hanging up cancels it. Served only on the unix socket.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_SignInAssistantRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_SignInAssistantRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_SignInAssistantResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func signIn<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_SignInAssistantRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_SignInAssistantRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_SignInAssistantResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.StreamingClientResponse<Aria_Daemon_V1_SignInAssistantResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
         /// Call the "Ask" method.
@@ -653,6 +734,79 @@ extension Aria_Daemon_V1_ChatService {
             try await self.client.unary(
                 request: request,
                 descriptor: Aria_Daemon_V1_ChatService.Method.ListModels.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "CheckAssistant" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Check one assistant, as `ListAssistants` would. Starts no sign-in. An
+        /// > assistant still signing in refuses with BUSY.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_CheckAssistantRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_CheckAssistantRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_CheckAssistantResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func checkAssistant<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_CheckAssistantRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_CheckAssistantRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_CheckAssistantResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_CheckAssistantResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_ChatService.Method.CheckAssistant.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "SignIn" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Sign an assistant's command-line app in through its own login, after a
+        /// > fresh check finds it signed out. The app keeps the credentials. The
+        /// > stream sends at most one `link` or `device_code`, then ends with
+        /// > the freshly checked assistant. A missing app ends the stream with
+        /// > ASSISTANT_UNAVAILABLE. Any other status but signed out ends it at once
+        /// > with that assistant. A second sign-in while one runs refuses with BUSY.
+        /// > Hanging up cancels it. Served only on the unix socket.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_SignInAssistantRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_SignInAssistantRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_SignInAssistantResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func signIn<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_SignInAssistantRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_SignInAssistantRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_SignInAssistantResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.StreamingClientResponse<Aria_Daemon_V1_SignInAssistantResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.serverStreaming(
+                request: request,
+                descriptor: Aria_Daemon_V1_ChatService.Method.SignIn.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -1153,6 +1307,69 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
         )
     }
 
+    /// Call the "CheckAssistant" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Check one assistant, as `ListAssistants` would. Starts no sign-in. An
+    /// > assistant still signing in refuses with BUSY.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_CheckAssistantRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func checkAssistant<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_CheckAssistantRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_CheckAssistantResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.checkAssistant(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_CheckAssistantRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_CheckAssistantResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "SignIn" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Sign an assistant's command-line app in through its own login, after a
+    /// > fresh check finds it signed out. The app keeps the credentials. The
+    /// > stream sends at most one `link` or `device_code`, then ends with
+    /// > the freshly checked assistant. A missing app ends the stream with
+    /// > ASSISTANT_UNAVAILABLE. Any other status but signed out ends it at once
+    /// > with that assistant. A second sign-in while one runs refuses with BUSY.
+    /// > Hanging up cancels it. Served only on the unix socket.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_SignInAssistantRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func signIn<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_SignInAssistantRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.StreamingClientResponse<Aria_Daemon_V1_SignInAssistantResponse>) async throws -> Result
+    ) async throws -> Result where Result: Sendable {
+        try await self.signIn(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_SignInAssistantRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_SignInAssistantResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
     /// Call the "Ask" method.
     ///
     /// > Source IDL Documentation:
@@ -1587,6 +1804,77 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
             metadata: metadata
         )
         return try await self.listModels(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "CheckAssistant" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Check one assistant, as `ListAssistants` would. Starts no sign-in. An
+    /// > assistant still signing in refuses with BUSY.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func checkAssistant<Result>(
+        _ message: Aria_Daemon_V1_CheckAssistantRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_CheckAssistantResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_CheckAssistantRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.checkAssistant(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "SignIn" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Sign an assistant's command-line app in through its own login, after a
+    /// > fresh check finds it signed out. The app keeps the credentials. The
+    /// > stream sends at most one `link` or `device_code`, then ends with
+    /// > the freshly checked assistant. A missing app ends the stream with
+    /// > ASSISTANT_UNAVAILABLE. Any other status but signed out ends it at once
+    /// > with that assistant. A second sign-in while one runs refuses with BUSY.
+    /// > Hanging up cancels it. Served only on the unix socket.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func signIn<Result>(
+        _ message: Aria_Daemon_V1_SignInAssistantRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.StreamingClientResponse<Aria_Daemon_V1_SignInAssistantResponse>) async throws -> Result
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_SignInAssistantRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.signIn(
             request: request,
             options: options,
             onResponse: handleResponse

@@ -92,7 +92,10 @@ impl AssistantId {
 
     /// The local provider has no default model.
     pub const fn needs_model(self) -> bool {
-        matches!(self, Self::LocalModel)
+        match self {
+            Self::LocalModel => true,
+            Self::ClaudeCode | Self::Codex => false,
+        }
     }
 }
 

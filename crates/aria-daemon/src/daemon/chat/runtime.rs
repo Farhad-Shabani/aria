@@ -16,7 +16,8 @@ use aria_assistant::chat::{
     ChatStageKind, ChatSubscribers, ChatTarget, ClaudeCodeAssistant, CodexAssistant, DeliverCall,
     LocalAssistant, Projects, PromptCall, PromptChoice, PromptInput, PromptInstructions,
     PromptRequest, PromptRun, Recalled, RenameError, Session, SessionHistory, SessionKey,
-    SessionSpec, SessionStore, Step, StepSink, Ticket, quoted, read_instructions,
+    SessionSpec, SessionStore, SignInError, SignInMethod, SignInProgress, Step, StepSink, Ticket,
+    quoted, read_instructions, validate_offer,
 };
 use aria_assistant::memory::MemoryConfig;
 use aria_assistant::memory::{DB_FILE, Store, load_profile_block};
@@ -39,6 +40,7 @@ use aria_voice::history::{HistoryContent, HistoryEntry, HistoryError, NewAsk};
 use aria_voice::speaker::{ProfileStore, Role};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
@@ -213,14 +215,18 @@ impl ChatRuntime {
             return (overrides.models)(assistant_id, cancel);
         }
         match assistant_id {
-            AssistantId::ClaudeCode => {
-                ClaudeCodeAssistant::new(CLAUDE_BINARY.into()).models(cancel)
-            }
-            AssistantId::Codex => {
-                CodexAssistant::new(CODEX_BINARY.into(), self.codex_home.clone()).models(cancel)
-            }
+            AssistantId::ClaudeCode => Self::claude().models(cancel),
+            AssistantId::Codex => self.codex().models(cancel),
             AssistantId::LocalModel => self.local(None).models(cancel),
         }
+    }
+
+    fn claude() -> ClaudeCodeAssistant {
+        ClaudeCodeAssistant::new(CLAUDE_BINARY.into())
+    }
+
+    fn codex(&self) -> CodexAssistant {
+        CodexAssistant::new(CODEX_BINARY.into(), self.codex_home.clone())
     }
 
     /// The local assistant on the provider frozen at startup, with the model
@@ -259,18 +265,96 @@ impl ChatRuntime {
             .collect()
     }
 
-    fn check_ready(&self, assistant_id: AssistantId, cancel: &CancelToken) -> AssistantStatus {
+    pub(in crate::daemon) fn check_ready(
+        &self,
+        assistant_id: AssistantId,
+        cancel: &CancelToken,
+    ) -> AssistantStatus {
         #[cfg(test)]
         if let Some(overrides) = &self.assistant_overrides {
             return (overrides.ready)(assistant_id, cancel);
         }
         match assistant_id {
-            AssistantId::ClaudeCode => {
-                ClaudeCodeAssistant::new(CLAUDE_BINARY.into()).check_ready(cancel)
-            }
-            AssistantId::Codex => CodexAssistant::new(CODEX_BINARY.into(), self.codex_home.clone())
-                .check_ready(cancel),
+            AssistantId::ClaudeCode => Self::claude().check_ready(cancel),
+            AssistantId::Codex => self.codex().check_ready(cancel),
             AssistantId::LocalModel => self.local(None).check_ready(cancel),
+        }
+    }
+
+    /// Runs the CLI's login only if a fresh check finds the assistant signed
+    /// out, then answers with another check. A missing CLI fails as
+    /// `Missing`. Any other status answers at once.
+    pub(in crate::daemon) fn sign_in(
+        &self,
+        assistant_id: AssistantId,
+        method: SignInMethod,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(SignInProgress),
+    ) -> Result<AssistantStatus, SignInError> {
+        let check = || {
+            if cancel.is_cancelled() {
+                return Err(SignInError::Cancelled);
+            }
+            let status = self.check_ready(assistant_id, cancel);
+            if cancel.is_cancelled()
+                || matches!(
+                    status,
+                    AssistantStatus::Unchecked(AssistantError::Cancelled)
+                )
+            {
+                return Err(SignInError::Cancelled);
+            }
+            Ok(status)
+        };
+        match check()? {
+            AssistantStatus::SignedOut { .. } => {}
+            AssistantStatus::NotInstalled { binary } => {
+                return Err(SignInError::Missing { binary });
+            }
+            status => return Ok(status),
+        }
+        // An offer that fails the assistant's checks is never sent. The
+        // sign-in can't finish without it, so it ends.
+        let refused = Arc::new(AtomicBool::new(false));
+        let stop = CancelToken::from_fn({
+            let refused = Arc::clone(&refused);
+            let cancel = cancel.clone();
+            move || refused.load(Ordering::Relaxed) || cancel.is_cancelled()
+        });
+        let mut pass_valid = |offer: SignInProgress| {
+            if validate_offer(&offer, assistant_id) {
+                progress(offer);
+            } else {
+                refused.store(true, Ordering::Relaxed);
+            }
+        };
+        let signed_in = self.sign_in_cli(assistant_id, method, &stop, &mut pass_valid);
+        if refused.load(Ordering::Relaxed) {
+            tracing::warn!(
+                assistant = assistant_id.name(),
+                "a sign-in offer failed its checks and was not sent"
+            );
+            return Err(SignInError::Failed);
+        }
+        signed_in?;
+        check()
+    }
+
+    fn sign_in_cli(
+        &self,
+        assistant_id: AssistantId,
+        method: SignInMethod,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(SignInProgress),
+    ) -> Result<(), SignInError> {
+        #[cfg(test)]
+        if let Some(overrides) = &self.assistant_overrides {
+            return (overrides.sign_in)(assistant_id, method, cancel, progress);
+        }
+        match assistant_id {
+            AssistantId::ClaudeCode => Self::claude().sign_in(method, cancel, progress),
+            AssistantId::Codex => self.codex().sign_in(method, cancel, progress),
+            AssistantId::LocalModel => self.local(None).sign_in(method, cancel, progress),
         }
     }
 
@@ -401,18 +485,8 @@ impl ChatRuntime {
             return;
         }
         match job.assistant_id() {
-            AssistantId::ClaudeCode => self.execute_with(
-                |_| ClaudeCodeAssistant::new(CLAUDE_BINARY.into()),
-                ticket,
-                job,
-                control,
-            ),
-            AssistantId::Codex => self.execute_with(
-                |_| CodexAssistant::new(CODEX_BINARY.into(), self.codex_home.clone()),
-                ticket,
-                job,
-                control,
-            ),
+            AssistantId::ClaudeCode => self.execute_with(|_| Self::claude(), ticket, job, control),
+            AssistantId::Codex => self.execute_with(|_| self.codex(), ticket, job, control),
             AssistantId::LocalModel => {
                 self.execute_with(|history| self.local(history), ticket, job, control);
             }
@@ -848,7 +922,7 @@ impl ChatRuntime {
         assistant
             .run_prompt(&run, cancel, timeout)
             .map_err(|error| {
-                ChatError::Assistant(diagnosed(assistant, request.assistant_id, error, cancel))
+                ChatError::Assistant(diagnose(assistant, request.assistant_id, error, cancel).error)
             })
     }
 
@@ -895,15 +969,16 @@ impl ChatRuntime {
             model_id: request.model_id.as_deref(),
             resume: resume.as_deref(),
         });
-        let prompted = session
-            .prompt(prompt, steps, cancel, timeout)
-            .map_err(|error| diagnosed(assistant, request.assistant_id, error, cancel));
-        // The assistant may have deleted the session it was asked to resume.
-        // Kept, its id would fail every later chat on this key.
-        if resume.is_some() && matches!(prompted, Err(AssistantError::Failed(_))) {
-            self.sessions.forget(&key)?;
-        }
-        let text = prompted?;
+        let text = match session.prompt(prompt, steps, cancel, timeout) {
+            Ok(text) => text,
+            Err(error) => {
+                let diagnosis = diagnose(assistant, request.assistant_id, error, cancel);
+                if resume.is_some() && diagnosis.forget_session {
+                    self.sessions.forget(&key)?;
+                }
+                return Err(diagnosis.error.into());
+            }
+        };
         let resume = session.resume_id().map(str::to_owned);
         if let Some(id) = &resume {
             self.sessions.record(key, id)?;
@@ -1015,33 +1090,40 @@ impl StepSink for StepRelay<'_> {
     }
 }
 
+struct Diagnosis {
+    error: AssistantError,
+    forget_session: bool,
+}
+
 /// A failed run may mean the CLI is signed out, and an HTTP error may mean
 /// the model server lacks the model. The error text differs across versions
 /// and servers, so the readiness check decides.
-fn diagnosed<A: Assistant>(
+fn diagnose<A: Assistant>(
     assistant: &A,
     assistant_id: AssistantId,
     error: AssistantError,
     cancel: &CancelToken,
-) -> AssistantError {
-    if !matches!(
+) -> Diagnosis {
+    let status = matches!(
         error,
         AssistantError::Failed(_) | AssistantError::Provider(ProviderError::HttpStatus)
-    ) {
-        return error;
-    }
-    match assistant.check_ready(cancel) {
-        AssistantStatus::SignedOut { fix } => AssistantError::SignedOut {
+    )
+    .then(|| assistant.check_ready(cancel));
+    // A ready CLI may have deleted the session. An unchecked one may
+    // simply be unable to read its credentials.
+    let forget_session = matches!(error, AssistantError::Failed(_))
+        && matches!(status, Some(AssistantStatus::Ready));
+    let error = match status {
+        Some(AssistantStatus::SignedOut { fix }) => AssistantError::SignedOut {
             assistant: assistant_id,
             fix,
         },
-        AssistantStatus::ModelMissing { model } => AssistantError::ModelMissing { model },
-        AssistantStatus::Ready
-        | AssistantStatus::NotInstalled { .. }
-        | AssistantStatus::NotConfigured { .. }
-        | AssistantStatus::ModelUnset { .. }
-        | AssistantStatus::Unreachable { .. }
-        | AssistantStatus::Unchecked(_) => error,
+        Some(AssistantStatus::ModelMissing { model }) => AssistantError::ModelMissing { model },
+        _ => error,
+    };
+    Diagnosis {
+        error,
+        forget_session,
     }
 }
 
@@ -1278,6 +1360,14 @@ pub(super) mod tests {
     type CheckReady = dyn Fn(AssistantId, &CancelToken) -> AssistantStatus + Send + Sync;
     type DeliverText =
         dyn Fn(&DeliverCall, &JobControl) -> Result<DeliveryOutcome, ChatError> + Send + Sync;
+    type SignInCli = dyn Fn(
+            AssistantId,
+            SignInMethod,
+            &CancelToken,
+            &mut dyn FnMut(SignInProgress),
+        ) -> Result<(), SignInError>
+        + Send
+        + Sync;
 
     pub(in crate::daemon) struct AssistantOverrides {
         pub(super) execute: Box<ExecuteAssistant>,
@@ -1285,6 +1375,33 @@ pub(super) mod tests {
         pub(in crate::daemon) ready: Box<CheckReady>,
         /// `None` types for real.
         pub(in crate::daemon) deliver: Option<Box<DeliverText>>,
+        pub(in crate::daemon) sign_in: Box<SignInCli>,
+    }
+
+    impl AssistantOverrides {
+        /// Every assistant is one `assistant_factory` builds, and every CLI
+        /// signs in at once.
+        pub(in crate::daemon) fn faking<A: Assistant + 'static>(
+            assistant_factory: impl Fn(AssistantId) -> A + Send + Sync + 'static,
+        ) -> Self {
+            let assistant_factory = Arc::new(assistant_factory);
+            let for_execution = Arc::clone(&assistant_factory);
+            let for_models = Arc::clone(&assistant_factory);
+            Self {
+                execute: Box::new(move |runtime, ticket, job, cancel| {
+                    let assistant_id = job.assistant_id();
+                    runtime.execute_with(|_| for_execution(assistant_id), ticket, job, cancel);
+                }),
+                models: Box::new(move |assistant_id, cancel| {
+                    for_models(assistant_id).models(cancel)
+                }),
+                ready: Box::new(move |assistant_id, cancel| {
+                    assistant_factory(assistant_id).check_ready(cancel)
+                }),
+                deliver: None,
+                sign_in: Box::new(|_assistant_id, _method, _cancel, _progress| Ok(())),
+            }
+        }
     }
 
     /// Records what it was asked and answers with a fresh id each turn.
@@ -1300,6 +1417,18 @@ pub(super) mod tests {
 
     impl Assistant for FakeAssistant {
         type Session = FakeSession;
+
+        const KIND: aria_assistant::chat::AssistantKind =
+            aria_assistant::chat::AssistantKind::ModelServer;
+
+        fn sign_in(
+            &self,
+            _method: SignInMethod,
+            _cancel: &CancelToken,
+            _progress: &mut dyn FnMut(SignInProgress),
+        ) -> Result<(), SignInError> {
+            Err(SignInError::Unsupported)
+        }
 
         fn models(&self, _cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
             Ok(Vec::new())
@@ -1390,9 +1519,6 @@ pub(super) mod tests {
     ) {
         let (events, received) = channel();
         let (wake, woken) = mpsc::channel(1);
-        let assistant_factory = Arc::new(assistant_factory);
-        let for_execution = Arc::clone(&assistant_factory);
-        let for_models = Arc::clone(&assistant_factory);
         let cache = Arc::new(
             SettingsCache::open(
                 aria_settings::default_path(directory),
@@ -1419,19 +1545,7 @@ pub(super) mod tests {
             folders: ChatFolders::open(directory.join(CHAT_FOLDERS_FILE)),
             held: HeldQuotes::default(),
             typing: TypingTurns::default(),
-            assistant_overrides: Some(AssistantOverrides {
-                execute: Box::new(move |runtime, ticket, job, cancel| {
-                    let assistant_id = job.assistant_id();
-                    runtime.execute_with(|_| for_execution(assistant_id), ticket, job, cancel);
-                }),
-                models: Box::new(move |assistant_id, cancel| {
-                    for_models(assistant_id).models(cancel)
-                }),
-                ready: Box::new(move |assistant_id, cancel| {
-                    assistant_factory(assistant_id).check_ready(cancel)
-                }),
-                deliver: None,
-            }),
+            assistant_overrides: Some(AssistantOverrides::faking(assistant_factory)),
         };
         (runtime, received, woken)
     }
@@ -1486,6 +1600,53 @@ pub(super) mod tests {
             tap_cancels: false,
             escape_cancels: false,
             output_mode: Some(OutputMode::InsertOrCopy),
+        }
+    }
+
+    #[test]
+    fn cancelling_either_readiness_check_cancels_sign_in() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        for after_login in [false, true] {
+            for cancelled_check in [
+                |_: &CancelToken| AssistantStatus::Unchecked(AssistantError::Cancelled),
+                |cancel: &CancelToken| {
+                    cancel.cancel();
+                    AssistantStatus::SignedOut { fix: "sign in" }
+                },
+                |cancel: &CancelToken| {
+                    cancel.cancel();
+                    AssistantStatus::Ready
+                },
+            ] {
+                let home = tempfile::tempdir().unwrap();
+                let (mut runtime, _events) =
+                    runtime_with(home.path(), logging_assistants(&Arc::default()));
+                let overrides = runtime.assistant_overrides.as_mut().unwrap();
+                let logged_in = Arc::new(AtomicBool::new(false));
+                let checked = Arc::clone(&logged_in);
+                overrides.ready = Box::new(move |_, cancel| {
+                    if after_login && !checked.load(Ordering::SeqCst) {
+                        return AssistantStatus::SignedOut { fix: "sign in" };
+                    }
+                    cancelled_check(cancel)
+                });
+                let started = Arc::clone(&logged_in);
+                overrides.sign_in = Box::new(move |_, _, _, _| {
+                    started.store(true, Ordering::SeqCst);
+                    Ok(())
+                });
+
+                let result = runtime.sign_in(
+                    AssistantId::Codex,
+                    SignInMethod::Browser,
+                    &CancelToken::new(),
+                    &mut |_| {},
+                );
+
+                assert_eq!(logged_in.load(Ordering::SeqCst), after_login);
+                assert!(matches!(result, Err(SignInError::Cancelled)), "{result:?}");
+            }
         }
     }
 
@@ -2525,12 +2686,13 @@ pub(super) mod tests {
 
     #[test]
     fn a_server_error_for_a_model_the_server_lacks_says_to_load_it() {
-        let error = diagnosed(
+        let error = diagnose(
             &ServerWithout("qwen"),
             AssistantId::LocalModel,
             AssistantError::Provider(ProviderError::HttpStatus),
             &CancelToken::never(),
-        );
+        )
+        .error;
 
         assert!(
             matches!(&error, AssistantError::ModelMissing { model } if model == "qwen"),
@@ -2547,6 +2709,18 @@ pub(super) mod tests {
 
     impl Assistant for ServerWithout {
         type Session = FailingSession;
+
+        const KIND: aria_assistant::chat::AssistantKind =
+            aria_assistant::chat::AssistantKind::ModelServer;
+
+        fn sign_in(
+            &self,
+            _method: SignInMethod,
+            _cancel: &CancelToken,
+            _progress: &mut dyn FnMut(SignInProgress),
+        ) -> Result<(), SignInError> {
+            Err(SignInError::Unsupported)
+        }
 
         fn models(&self, _cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
             Ok(Vec::new())
@@ -2578,6 +2752,18 @@ pub(super) mod tests {
 
     impl Assistant for FailingAssistant {
         type Session = FailingSession;
+
+        const KIND: aria_assistant::chat::AssistantKind =
+            aria_assistant::chat::AssistantKind::ModelServer;
+
+        fn sign_in(
+            &self,
+            _method: SignInMethod,
+            _cancel: &CancelToken,
+            _progress: &mut dyn FnMut(SignInProgress),
+        ) -> Result<(), SignInError> {
+            Err(SignInError::Unsupported)
+        }
 
         fn models(&self, _cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
             Err(AssistantError::Failed("down".to_owned()))
@@ -3302,6 +3488,91 @@ pub(super) mod tests {
         assert!(record.contains("session-1"), "{record}");
     }
 
+    fn codex_turn_with_unreadable_credentials(work: &Path) -> ChatStageKind {
+        use aria_primitives::process::{self, Bounds, Capture};
+        use std::process::Command;
+
+        let binary = work.join("codex");
+        // A child writes the executable so concurrent forks cannot inherit
+        // a writable descriptor and make Linux refuse to execute it.
+        let written = process::run(
+            Command::new("/usr/bin/tee").env_clear().arg(&binary),
+            br#"#!/bin/sh
+case "$*" in
+    *"mcp list --json") echo '[]' ;;
+    *"exec "*)
+        /bin/cat >/dev/null
+        echo '{"type":"turn.failed","error":{"message":"provider-secret"}}'
+        exit 1 ;;
+    "login status")
+        : > "$0.checked"
+        echo 'Error checking login status: credential-secret' >&2
+        exit 1 ;;
+    *) exit 9 ;;
+esac
+"#,
+            Bounds {
+                timeout: Duration::from_secs(5),
+                stdout: Capture::KeepHead(0),
+                stderr: Capture::KeepHead(0),
+            },
+            &CancelToken::never(),
+        )
+        .expect("writes the fake Codex CLI");
+        assert!(written.status.success());
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = work.join(".codex");
+        let (runtime, events) = runtime_with(work, move |_| {
+            CodexAssistant::new(binary.clone(), home.clone())
+        });
+        let mut ask = request("two", work, false);
+        ask.assistant_id = AssistantId::Codex;
+        let outcome = run(&runtime, &events, 2, ask);
+        assert!(work.join("codex.checked").exists());
+        outcome
+    }
+
+    #[test]
+    fn an_unchecked_codex_failure_keeps_provider_text_out_of_the_event() {
+        let directory = tempfile::tempdir().unwrap();
+        let outcome = codex_turn_with_unreadable_credentials(directory.path());
+        let ChatStageKind::Failed { code, message } = outcome else {
+            panic!("unexpected {outcome:?}");
+        };
+        assert_eq!(code, RpcErrorCode::AssistantFailed);
+        assert_eq!(
+            message,
+            "the assistant failed: the provider reported an error"
+        );
+    }
+
+    #[test]
+    fn a_chat_resumes_after_credentials_become_readable_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let work = directory.path();
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, events) = runtime_with(work, logging_assistants(&log));
+        let ask = |text| ChatRequest {
+            assistant_id: AssistantId::Codex,
+            ..request(text, work, false)
+        };
+
+        assert_eq!(replied(run(&runtime, &events, 1, ask("one"))), "reply 1");
+        let failure = codex_turn_with_unreadable_credentials(work);
+        assert!(matches!(
+            failure,
+            ChatStageKind::Failed {
+                code: RpcErrorCode::AssistantFailed,
+                ..
+            }
+        ));
+        assert_eq!(replied(run(&runtime, &events, 3, ask("three"))), "reply 2");
+        assert_eq!(
+            log.lock().unwrap().sessions,
+            [None, Some("session-1".to_owned())]
+        );
+    }
+
     #[test]
     fn a_failed_resume_forgets_the_session() {
         let directory = tempfile::tempdir().expect("test directory");
@@ -3502,6 +3773,18 @@ pub(super) mod tests {
 
     impl Assistant for ParkedAssistant {
         type Session = ParkedSession;
+
+        const KIND: aria_assistant::chat::AssistantKind =
+            aria_assistant::chat::AssistantKind::ModelServer;
+
+        fn sign_in(
+            &self,
+            _method: SignInMethod,
+            _cancel: &CancelToken,
+            _progress: &mut dyn FnMut(SignInProgress),
+        ) -> Result<(), SignInError> {
+            Err(SignInError::Unsupported)
+        }
 
         fn models(&self, _cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
             Err(AssistantError::Failed(

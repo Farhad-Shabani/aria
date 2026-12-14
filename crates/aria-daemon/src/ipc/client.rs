@@ -3,7 +3,10 @@
 //! Synchronous: each client owns a single-threaded tokio runtime and blocks on it.
 
 use super::{protocol, wire};
-use aria_assistant::chat::{AskCall, AssistantModel, ChatStage, ChatTarget, PromptCall, Ticket};
+use aria_assistant::chat::{
+    AskCall, AssistantModel, ChatStage, ChatTarget, CheckedAssistant, PromptCall, SignInMethod,
+    SignInProgress, Ticket,
+};
 use aria_platform::hotkey::HotkeyState;
 
 use crate::daemon::ExecutableState;
@@ -37,7 +40,12 @@ const SPEECH_BASE_TIMEOUT: Duration = Duration::from_secs(45);
 const SPEECH_TIMEOUT_BYTES_PER_SECOND: u64 = 10;
 /// For everything that answers immediately: settings, subscriptions.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(40);
+/// Listing an assistant's models, or checking it: the local provider's
+/// check lists its models.
+const ASSISTANT_QUERY_TIMEOUT: Duration = Duration::from_secs(40);
+/// Longer than the daemon's own sign-in limit, so it fires only if the
+/// daemon never ends the sign-in.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 /// A refresh walks the project folder and compiles its names.
 const VOCABULARY_REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 /// Stop waits for the system transcription's final decode to drain.
@@ -334,10 +342,8 @@ impl DaemonClient {
     /// Runs one press to its end. Each stage passes through `observe`
     /// first, so a caller can act on the recording's start and end.
     ///
-    /// One deadline spans the whole press, from opening the call to its
-    /// last message. The daemon ends a press sooner itself; this is the
-    /// backstop for one that stopped answering. tonic's own timeout would
-    /// not do: it covers the call only until the stream is handed back.
+    /// The daemon ends a press sooner itself. The deadline is the backstop
+    /// for one that stopped answering.
     pub(crate) fn request_dictation(
         &self,
         request: DictationRequest,
@@ -345,33 +351,38 @@ impl DaemonClient {
     ) -> Result<DictationOutcome, ClientError> {
         let mut dictation =
             wire::dictation_service_client::DictationServiceClient::new(self.channel.clone());
+        let messages = self.open_stream(
+            DICTATION_TIMEOUT,
+            dictation.start(wire::StartDictationRequest::from(request)),
+        )?;
+        outcome_from(messages, observe)
+    }
+
+    /// Opens a server stream under one deadline that spans the whole call,
+    /// from opening it to its last message. tonic's own timeout would not
+    /// do: it covers the call only until the stream is handed back.
+    fn open_stream<T>(
+        &self,
+        timeout: Duration,
+        open: impl std::future::Future<
+            Output = Result<tonic::Response<tonic::Streaming<T>>, tonic::Status>,
+        >,
+    ) -> Result<DeadlineStream<'_, T>, ClientError> {
         // Built inside the runtime: the timer needs its driver.
         let (deadline, opened) = self.runtime.block_on(async {
-            let deadline = tokio::time::Instant::now() + DICTATION_TIMEOUT;
-            let opened = tokio::time::timeout_at(
-                deadline,
-                dictation.start(wire::StartDictationRequest::from(request)),
-            )
-            .await;
-            (deadline, opened)
+            let deadline = tokio::time::Instant::now() + timeout;
+            (deadline, tokio::time::timeout_at(deadline, open).await)
         });
-        let mut stream = opened
-            .map_err(|_elapsed| ClientError::Timeout(DICTATION_TIMEOUT))?
+        let stream = opened
+            .map_err(|_elapsed| ClientError::Timeout(timeout))?
             .map_err(status_error)?
             .into_inner();
-
-        let messages = std::iter::from_fn(|| {
-            let next = self
-                .runtime
-                .block_on(async { tokio::time::timeout_at(deadline, stream.message()).await });
-            match next {
-                Ok(Ok(Some(message))) => Some(Ok(message)),
-                Ok(Ok(None)) => None,
-                Ok(Err(status)) => Some(Err(status_error(status))),
-                Err(_elapsed) => Some(Err(ClientError::Timeout(DICTATION_TIMEOUT))),
-            }
-        });
-        outcome_from(messages, observe)
+        Ok(DeadlineStream {
+            stream,
+            deadline,
+            timeout,
+            runtime: &self.runtime,
+        })
     }
 
     pub(crate) fn request_speech(
@@ -413,13 +424,75 @@ impl DaemonClient {
     ) -> Result<Vec<AssistantModel>, ClientError> {
         let mut chat = wire::chat_service_client::ChatServiceClient::new(self.channel.clone());
         let response = self.call(
-            MODEL_LIST_TIMEOUT,
+            ASSISTANT_QUERY_TIMEOUT,
             wire::ListAssistantModelsRequest {
                 assistant_id: wire::AssistantId::from(assistant_id) as i32,
             },
             |request| chat.list_models(request),
         )?;
         Ok(response.try_into()?)
+    }
+
+    /// Checks one assistant, as `ListAssistants` would. Starts no sign-in.
+    pub(crate) fn check_assistant(
+        &self,
+        assistant_id: AssistantId,
+    ) -> Result<CheckedAssistant, ClientError> {
+        let mut chat = wire::chat_service_client::ChatServiceClient::new(self.channel.clone());
+        let response = self.call(
+            ASSISTANT_QUERY_TIMEOUT,
+            wire::CheckAssistantRequest {
+                assistant_id: wire::AssistantId::from(assistant_id) as i32,
+                wait_for_sign_in: false,
+            },
+            |request| chat.check_assistant(request),
+        )?;
+        let checked = CheckedAssistant::try_from(
+            response
+                .assistant
+                .ok_or(protocol::ProtocolError::MissingBody("checked assistant"))?,
+        )?;
+        if checked.assistant_id != assistant_id {
+            return Err(ClientError::MalformedResponse(
+                "the daemon checked another assistant".to_owned(),
+            ));
+        }
+        Ok(checked)
+    }
+
+    pub(crate) fn list_assistants(&self) -> Result<Vec<CheckedAssistant>, ClientError> {
+        let mut chat = wire::chat_service_client::ChatServiceClient::new(self.channel.clone());
+        let response = self.call(
+            ASSISTANT_QUERY_TIMEOUT,
+            wire::ListAssistantsRequest {},
+            |request| chat.list_assistants(request),
+        )?;
+        Ok(response.try_into()?)
+    }
+
+    /// Runs one sign-in to its end and returns the assistant as the daemon
+    /// checked it after. `progress` gets the validated link or code at most
+    /// once, and never from an app that opens its own browser.
+    pub(crate) fn sign_in(
+        &self,
+        assistant_id: AssistantId,
+        method: SignInMethod,
+        progress: impl FnMut(SignInProgress),
+    ) -> Result<CheckedAssistant, ClientError> {
+        let mut chat = wire::chat_service_client::ChatServiceClient::new(self.channel.clone());
+        let request = wire::SignInAssistantRequest {
+            assistant_id: wire::AssistantId::from(assistant_id) as i32,
+            method: wire::SignInMethod::from(method) as i32,
+        };
+        let mut messages = self.open_stream(SIGN_IN_TIMEOUT, chat.sign_in(request))?;
+        let signed_in = signed_in_from(&mut messages, assistant_id, method, progress);
+        if signed_in.is_err() {
+            // Hanging up cancels the sign-in. The reset a dropped stream
+            // queues leaves only while the runtime runs, so run it once.
+            drop(messages);
+            self.runtime.block_on(tokio::task::yield_now());
+        }
+        signed_in
     }
 
     /// Where a chat goes when the caller has no working directory.
@@ -872,6 +945,86 @@ fn outcome_from(
     ))
 }
 
+/// The rules one sign-in's stream follows: at most one link or code, of the
+/// kind asked for, then the asked-for assistant, last. An offer passes the
+/// checks the daemon made before it is handed over. An event this build
+/// can't read is skipped. An error after the assistant wins, since only a
+/// stream that ends cleanly stands by its result.
+fn signed_in_from(
+    messages: impl IntoIterator<Item = Result<wire::SignInAssistantResponse, ClientError>>,
+    assistant_id: AssistantId,
+    method: SignInMethod,
+    mut progress: impl FnMut(SignInProgress),
+) -> Result<CheckedAssistant, ClientError> {
+    let malformed = |what: &str| ClientError::MalformedResponse(format!("the sign-in sent {what}"));
+    let mut progressed = false;
+    let mut checked = None;
+    for message in messages {
+        let Some(event) = message?.event else {
+            continue;
+        };
+        if checked.is_some() {
+            return Err(malformed("an event after its result"));
+        }
+        let offered = match protocol::SignInEvent::try_from(event)? {
+            protocol::SignInEvent::Checked(assistant) => {
+                if assistant.assistant_id != assistant_id {
+                    return Err(malformed("another assistant"));
+                }
+                checked = Some(assistant);
+                continue;
+            }
+            protocol::SignInEvent::Offered(offered) => offered,
+        };
+        let asked_for = matches!(
+            (&offered, method),
+            (SignInProgress::Link(_), SignInMethod::Browser)
+                | (SignInProgress::DeviceCode { .. }, SignInMethod::DeviceCode)
+        );
+        if !asked_for || progressed {
+            return Err(malformed("an offer it never asked for"));
+        }
+        progressed = true;
+        // A link from an app that opens its own browser is dropped unseen:
+        // nothing is left to open, and Aria has no checks for it.
+        let opens_own_browser = aria_assistant::chat::AssistantKind::of(assistant_id)
+            .command_line_app()
+            .is_some_and(|app| app.browser == aria_assistant::chat::BrowserOpener::App);
+        if matches!(offered, SignInProgress::Link(_)) && opens_own_browser {
+            continue;
+        }
+        if !aria_assistant::chat::validate_offer(&offered, assistant_id) {
+            return Err(malformed("an offer that fails its checks"));
+        }
+        progress(offered);
+    }
+    checked.ok_or_else(|| malformed("no result"))
+}
+
+/// A server stream's messages, each awaited under the stream's one deadline.
+struct DeadlineStream<'a, T> {
+    stream: tonic::Streaming<T>,
+    deadline: tokio::time::Instant,
+    timeout: Duration,
+    runtime: &'a ClientRuntime,
+}
+
+impl<T> Iterator for DeadlineStream<'_, T> {
+    type Item = Result<T, ClientError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let next = self.runtime.block_on(async {
+            tokio::time::timeout_at(self.deadline, self.stream.message()).await
+        });
+        match next {
+            Ok(Ok(Some(message))) => Some(Ok(message)),
+            Ok(Ok(None)) => None,
+            Ok(Err(status)) => Some(Err(status_error(status))),
+            Err(_elapsed) => Some(Err(ClientError::Timeout(self.timeout))),
+        }
+    }
+}
+
 /// A subscribed stream, yielding stages until the daemon closes it.
 pub struct EventStream {
     // Declared before the runtime so it drops first.
@@ -1019,6 +1172,183 @@ fn speech_model_status(status: ServingStatus) -> Option<SpeechModelStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use aria_assistant::chat::AssistantReadiness;
+
+    const CODEX_LINK: &str = "https://auth.openai.com/oauth/authorize?state=s&redirect_uri=http://127.0.0.1:1455/auth/callback";
+
+    type SignInMessage = Result<wire::SignInAssistantResponse, ClientError>;
+
+    fn sent(event: wire::sign_in_assistant_response::Event) -> SignInMessage {
+        Ok(wire::SignInAssistantResponse { event: Some(event) })
+    }
+
+    fn link(url: &str) -> SignInMessage {
+        sent(wire::sign_in_assistant_response::Event::Link(
+            url.to_owned(),
+        ))
+    }
+
+    fn code(user_code: &str) -> SignInMessage {
+        sent(wire::sign_in_assistant_response::Event::DeviceCode(
+            wire::SignInDeviceCode {
+                verification_url: "https://auth.openai.com/codex/device".to_owned(),
+                user_code: user_code.to_owned(),
+            },
+        ))
+    }
+
+    fn checked(assistant_id: AssistantId, status: wire::AssistantStatus) -> SignInMessage {
+        sent(wire::sign_in_assistant_response::Event::Assistant(
+            wire::Assistant {
+                id: wire::AssistantId::from(assistant_id) as i32,
+                name: assistant_id.display_name().to_owned(),
+                status: status as i32,
+                fix: String::new(),
+                needs_model: false,
+                kind: None,
+            },
+        ))
+    }
+
+    fn read(
+        messages: Vec<SignInMessage>,
+        assistant_id: AssistantId,
+        method: SignInMethod,
+    ) -> (Result<CheckedAssistant, ClientError>, Vec<SignInProgress>) {
+        let mut offered = Vec::new();
+        let result = signed_in_from(messages, assistant_id, method, |progress| {
+            offered.push(progress);
+        });
+        (result, offered)
+    }
+
+    #[test]
+    fn a_sign_in_hands_over_its_offer_then_ends_with_the_checked_assistant() {
+        let codex = AssistantId::Codex;
+        let ready = wire::AssistantStatus::Ready;
+
+        let (browser, links) = read(
+            vec![link(CODEX_LINK), checked(codex, ready)],
+            codex,
+            SignInMethod::Browser,
+        );
+        let (device, codes) = read(
+            vec![
+                Ok(wire::SignInAssistantResponse { event: None }),
+                code("ABCD-1234"),
+                checked(codex, wire::AssistantStatus::SignedOut),
+                Ok(wire::SignInAssistantResponse { event: None }),
+            ],
+            codex,
+            SignInMethod::DeviceCode,
+        );
+        // Claude Code opens its own browser, so a link from it is dropped.
+        let (claude, nothing) = read(
+            vec![
+                link("https://claude.ai/oauth/authorize?code=true"),
+                checked(AssistantId::ClaudeCode, ready),
+            ],
+            AssistantId::ClaudeCode,
+            SignInMethod::Browser,
+        );
+
+        assert_eq!(browser.unwrap().readiness, AssistantReadiness::Ready);
+        assert_eq!(links, [SignInProgress::Link(CODEX_LINK.to_owned())]);
+        assert_eq!(device.unwrap().readiness, AssistantReadiness::SignedOut);
+        assert!(
+            matches!(&codes[..], [SignInProgress::DeviceCode { user_code, .. }] if user_code == "ABCD-1234")
+        );
+        assert_eq!(claude.unwrap().assistant_id, AssistantId::ClaudeCode);
+        assert!(nothing.is_empty());
+    }
+
+    #[test]
+    fn an_offer_the_daemon_could_not_make_is_never_handed_over() {
+        let codex = AssistantId::Codex;
+        let ready = || checked(codex, wire::AssistantStatus::Ready);
+        let browser = SignInMethod::Browser;
+        let cases = [
+            (
+                vec![
+                    link("https://evil.example/oauth/authorize?state=s"),
+                    ready(),
+                ],
+                codex,
+                browser,
+            ),
+            (
+                vec![link(&CODEX_LINK.replace("1455", "9999")), ready()],
+                codex,
+                browser,
+            ),
+            (vec![code("abcd"), ready()], codex, SignInMethod::DeviceCode),
+            (vec![code("ABCD"), ready()], codex, browser),
+            (
+                vec![link(CODEX_LINK), ready()],
+                codex,
+                SignInMethod::DeviceCode,
+            ),
+        ];
+        for (messages, assistant_id, method) in cases {
+            let (result, offered) = read(messages, assistant_id, method);
+
+            assert!(
+                matches!(result, Err(ClientError::MalformedResponse(_))),
+                "{result:?}"
+            );
+            assert!(offered.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_stream_breaking_the_order_is_malformed() {
+        let codex = AssistantId::Codex;
+        let ready = || checked(codex, wire::AssistantStatus::Ready);
+        for messages in [
+            vec![],
+            vec![link(CODEX_LINK)],
+            vec![link(CODEX_LINK), link(CODEX_LINK), ready()],
+            vec![ready(), ready()],
+            vec![ready(), link(CODEX_LINK)],
+            vec![checked(
+                AssistantId::ClaudeCode,
+                wire::AssistantStatus::Ready,
+            )],
+            vec![checked(codex, wire::AssistantStatus::Unspecified)],
+        ] {
+            let (result, _) = read(messages, codex, SignInMethod::Browser);
+
+            assert!(
+                matches!(result, Err(ClientError::MalformedResponse(_))),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_error_after_the_result_wins() {
+        let codex = AssistantId::Codex;
+        let (result, _) = read(
+            vec![
+                checked(codex, wire::AssistantStatus::Ready),
+                Err(ClientError::Rpc(RpcFailure::new(
+                    RpcErrorCode::Internal,
+                    "taken back",
+                ))),
+            ],
+            codex,
+            SignInMethod::Browser,
+        );
+
+        assert!(matches!(
+            result,
+            Err(ClientError::Rpc(RpcFailure {
+                code: RpcErrorCode::Internal,
+                ..
+            }))
+        ));
+    }
 
     #[test]
     fn the_dictation_status_reads_as_the_speech_model_status() {

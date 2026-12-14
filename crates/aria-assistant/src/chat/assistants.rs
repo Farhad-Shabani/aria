@@ -12,19 +12,23 @@
 //! Codex prompt run keeps the AGENTS.md files out.
 
 use std::borrow::Cow;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
+use aria_primitives::error_chain;
 use serde::Deserialize;
 
-use super::process::{Output, run_cli};
+use super::cli_child::{self, Capture, CliError, Exited, Input};
+use super::process::run_cli;
 use super::prompt_run::{self, PromptRun};
+use super::sign_in::{self, SIGN_IN_TIMEOUT};
 use super::{
-    Assistant, AssistantError, AssistantModel, AssistantStatus, Session, SessionSpec, Step,
-    StepSink,
+    Assistant, AssistantError, AssistantKind, AssistantModel, AssistantStatus, BrowserOpener,
+    CommandLineApp, Session, SessionSpec, SignInError, SignInMethod, SignInProgress, Step,
+    StepSink, TerminalSignIn,
 };
 
 pub const CLAUDE_BINARY: &str = "claude";
@@ -120,6 +124,35 @@ impl ClaudeCodeAssistant {
 impl Assistant for ClaudeCodeAssistant {
     type Session = CliSession;
 
+    const KIND: AssistantKind = AssistantKind::CommandLineApp(CommandLineApp {
+        install_url: "https://code.claude.com/docs/en/setup",
+        sign_in_methods: &[SignInMethod::Browser],
+        browser: BrowserOpener::App,
+        exclusive: false,
+        permission: None,
+        terminal: TerminalSignIn {
+            command: "claude auth login",
+            replaces: false,
+        },
+        status_command: "claude auth status",
+    });
+
+    /// Runs `claude auth login`, which opens the browser itself, so
+    /// `progress` is never called.
+    fn sign_in(
+        &self,
+        method: SignInMethod,
+        cancel: &CancelToken,
+        _progress: &mut dyn FnMut(SignInProgress),
+    ) -> Result<(), SignInError> {
+        sign_in::claude::sign_in(
+            Cli::Claude.command(&self.binary),
+            method,
+            SIGN_IN_TIMEOUT,
+            cancel,
+        )
+    }
+
     fn models(&self, cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
         let mut command = Cli::Claude.command(&self.binary);
         command.arg("-p");
@@ -150,7 +183,7 @@ impl Assistant for ClaudeCodeAssistant {
         cancel: &CancelToken,
         timeout: Duration,
     ) -> Result<String, AssistantError> {
-        let run = run_directory()?;
+        let run = run_directory("aria-prompt-")?;
         let mut command = claude_prompt_command(&self.binary, run.path(), request.model_id);
         let output = run_cli(&mut command, &request.prompt(), |_| {}, cancel, timeout)?;
         output.reply(parse_claude_prompt(&output.stdout))
@@ -177,6 +210,39 @@ impl CodexAssistant {
 impl Assistant for CodexAssistant {
     type Session = CliSession;
 
+    const KIND: AssistantKind = AssistantKind::CommandLineApp(CommandLineApp {
+        install_url: "https://learn.chatgpt.com/docs/codex/cli",
+        sign_in_methods: &[SignInMethod::Browser, SignInMethod::DeviceCode],
+        browser: BrowserOpener::Client,
+        exclusive: true,
+        permission: Some(
+            "turn on device code sign-in in your ChatGPT security settings, or ask your \
+             workspace administrator",
+        ),
+        terminal: TerminalSignIn {
+            command: "codex login",
+            replaces: true,
+        },
+        status_command: "codex login status",
+    });
+
+    /// Signs in through `codex app-server`, in the Codex home the daemon's
+    /// environment names.
+    fn sign_in(
+        &self,
+        method: SignInMethod,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(SignInProgress),
+    ) -> Result<(), SignInError> {
+        sign_in::codex::sign_in(
+            Cli::Codex.command(&self.binary),
+            method,
+            SIGN_IN_TIMEOUT,
+            cancel,
+            progress,
+        )
+    }
+
     fn models(&self, cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
         let mut command = Cli::Codex.command(&self.binary);
         command.args(["debug", "models"]);
@@ -199,7 +265,7 @@ impl Assistant for CodexAssistant {
         cancel: &CancelToken,
         timeout: Duration,
     ) -> Result<String, AssistantError> {
-        let run = run_directory()?;
+        let run = run_directory("aria-prompt-")?;
         let schema = run.path().join("schema.json");
         std::fs::write(&schema, prompt_run::SCHEMA).map_err(AssistantError::RunDirectory)?;
         let home = codex_home_for(run.path(), &self.user_home)?;
@@ -210,11 +276,11 @@ impl Assistant for CodexAssistant {
     }
 }
 
-/// An empty directory of Aria's own for one prompt run, so no checkout's
+/// An empty directory of Aria's own for one CLI run, so no checkout's
 /// instructions or settings reach the assistant. Removed when dropped.
-fn run_directory() -> Result<tempfile::TempDir, AssistantError> {
+fn run_directory(prefix: &str) -> Result<tempfile::TempDir, AssistantError> {
     tempfile::Builder::new()
-        .prefix("aria-prompt-")
+        .prefix(prefix)
         .tempdir()
         .map_err(AssistantError::RunDirectory)
 }
@@ -327,23 +393,17 @@ fn codex_prompt_command(
     exec
 }
 
-/// Both status commands exit 1 when signed out; a signal or any other code
-/// says nothing about the login.
-const SIGNED_OUT_EXIT_CODE: i32 = 1;
+/// Fixed, since the CLI's own output may hold account details.
+const UNFAMILIAR_STATUS: &str = "its status check gave an answer Aria doesn’t recognize";
+const UNREADABLE_STATUS: &str = "its status check couldn’t be read";
 
-fn status_from(checked: Result<Output, AssistantError>, fix: &'static str) -> AssistantStatus {
-    match checked {
-        Ok(output) if output.status.success() => AssistantStatus::Ready,
-        Ok(output) if output.status.code() == Some(SIGNED_OUT_EXIT_CODE) => {
-            AssistantStatus::SignedOut { fix }
-        }
-        Ok(output) => AssistantStatus::Unchecked(AssistantError::Failed(format!(
-            "its status check ended with {}",
-            output.status
-        ))),
-        Err(AssistantError::Missing { binary }) => AssistantStatus::NotInstalled { binary },
-        Err(error) => AssistantStatus::Unchecked(error),
-    }
+/// `claude auth status` as a signed-out CLI prints it. A repeated `loggedIn`
+/// or `authMethod` is refused rather than read either way.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaudeAuthStatus {
+    logged_in: bool,
+    auth_method: String,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -354,18 +414,82 @@ enum Cli {
 
 impl Cli {
     fn command(self, binary: &Path) -> Command {
+        self.command_with(binary, std::env::vars_os())
+    }
+
+    /// `binary` with only the variables of `environment` this CLI needs.
+    fn command_with(
+        self,
+        binary: &Path,
+        environment: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Command {
         let mut command = Command::new(binary);
         command
             .env_clear()
-            .envs(std::env::vars_os().filter(|(name, _)| self.needs(name)));
+            .envs(environment.into_iter().filter(|(name, _)| self.needs(name)));
         command
     }
 
     fn check_ready(self, binary: &Path, cancel: &CancelToken) -> AssistantStatus {
+        self.check_ready_within(binary, READY_CHECK_TIMEOUT, cancel)
+    }
+
+    fn check_ready_within(
+        self,
+        binary: &Path,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> AssistantStatus {
+        let directory = match run_directory("aria-status-") {
+            Ok(directory) => directory,
+            Err(error) => return AssistantStatus::Unchecked(error),
+        };
         let mut command = self.command(binary);
-        command.args(self.status_args());
-        let checked = run_cli(&mut command, "", |_| {}, cancel, READY_CHECK_TIMEOUT);
-        status_from(checked, self.sign_in_fix())
+        command
+            .args(self.status_args())
+            .current_dir(directory.path());
+        let deadline = Instant::now() + timeout;
+        match cli_child::run(&mut command, Input::Null, Capture::Keep, deadline, cancel) {
+            Ok(exited) => self.status_from(&exited),
+            Err(CliError::Missing) => AssistantStatus::NotInstalled {
+                binary: binary.to_owned(),
+            },
+            Err(CliError::Cancelled) => AssistantStatus::Unchecked(AssistantError::Cancelled),
+            Err(CliError::TimedOut) => AssistantStatus::Unchecked(AssistantError::Timeout(timeout)),
+            Err(error) => {
+                tracing::warn!(error = %error_chain(&error), "an assistant's status check failed");
+                AssistantStatus::Unchecked(AssistantError::Failed(UNREADABLE_STATUS.to_owned()))
+            }
+        }
+    }
+
+    /// Both CLIs also exit 1 when they can't read their credentials, so
+    /// only exit 1 with the exact signed-out answer is a sign-out.
+    fn status_from(self, exited: &Exited) -> AssistantStatus {
+        match (exited.output_complete, exited.status.code()) {
+            (true, Some(0)) => AssistantStatus::Ready,
+            (true, Some(1)) if self.says_signed_out(&exited.stdout, &exited.stderr) => {
+                AssistantStatus::SignedOut {
+                    fix: self.sign_in_fix(),
+                }
+            }
+            _ => AssistantStatus::Unchecked(AssistantError::Failed(UNFAMILIAR_STATUS.to_owned())),
+        }
+    }
+
+    fn says_signed_out(self, stdout: &[u8], stderr: &[u8]) -> bool {
+        match self {
+            Self::Claude => {
+                let Ok(stdout) = str::from_utf8(stdout) else {
+                    return false;
+                };
+                stderr.trim_ascii().is_empty()
+                    && stdout.trim_ascii_start().starts_with('{')
+                    && serde_json::from_str::<ClaudeAuthStatus>(stdout)
+                        .is_ok_and(|status| !status.logged_in && status.auth_method == "none")
+            }
+            Self::Codex => stdout.is_empty() && stderr.trim_ascii() == b"Not logged in",
+        }
     }
 
     fn status_args(self) -> [&'static str; 2] {
@@ -779,6 +903,54 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::chat::cli_child::testing::{
+        PATIENCE, detach_a_pipe_holder, fake_executable, stop_the_pipe_holder,
+    };
+
+    #[test]
+    fn each_command_line_app_names_the_status_command_its_check_runs() {
+        for (cli, binary, kind) in [
+            (Cli::Claude, CLAUDE_BINARY, &ClaudeCodeAssistant::KIND),
+            (Cli::Codex, CODEX_BINARY, &CodexAssistant::KIND),
+        ] {
+            let app = kind.command_line_app().expect("a CLI assistant has an app");
+
+            assert_eq!(
+                app.status_command,
+                format!("{binary} {}", cli.status_args().join(" "))
+            );
+        }
+    }
+
+    /// Settings refuses the whole assistant list when one of these fails.
+    #[test]
+    fn every_command_line_app_passes_the_checks_settings_makes() {
+        let plain = |text: &str, banned: &str| {
+            !text
+                .chars()
+                .any(|character| character.is_control() || banned.contains(character))
+        };
+        for &assistant_id in aria_settings::config::AssistantId::ALL {
+            assert!(plain(assistant_id.display_name(), "[]<>`"));
+            let Some(app) = AssistantKind::of(assistant_id).command_line_app() else {
+                continue;
+            };
+            assert!(app.install_url.starts_with("https://") && plain(app.install_url, " "));
+            for command in [app.terminal.command, app.status_command] {
+                assert!(command.len() <= 200 && plain(command, "`"), "{command}");
+            }
+            if let Some(permission) = app.permission {
+                assert!(
+                    permission.len() <= 300 && plain(permission, "[]<>`"),
+                    "{permission}"
+                );
+            }
+            assert_eq!(
+                app.permission.is_some(),
+                app.sign_in_methods.contains(&SignInMethod::DeviceCode)
+            );
+        }
+    }
 
     #[test]
     fn model_discovery_uses_each_assistants_configured_binary() {
@@ -796,50 +968,297 @@ mod tests {
         }
     }
 
+    /// A stand-in CLI whose status command runs `body`. Any other command
+    /// exits 9.
+    fn status_cli(directory: &Path, cli: Cli, body: &str) -> PathBuf {
+        let name = format!("{cli:?}-{}", directory.read_dir().unwrap().count());
+        let args = cli.status_args().join(" ");
+        fake_executable(
+            directory,
+            &name,
+            &format!("[ \"$*\" = '{args}' ] || exit 9\n{body}"),
+        )
+    }
+
     #[test]
-    fn the_status_command_decides_readiness() {
+    fn only_the_exact_signed_out_answer_is_a_sign_out() {
+        const SIGNED_OUT: &str =
+            r#"{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty"}"#;
         let directory = tempfile::tempdir().unwrap();
-        let script = |name: &str, body: &str| fake_executable(directory.path(), name, body);
-        let claude = script("claude", r#"[ "$*" = "auth status" ]"#);
-        let codex = script("codex", r#"[ "$*" = "login status" ]"#);
-        let signed_out = script("signed-out", "exit 1");
-        let broken = script("broken", "exit 2");
-        let killed = script("killed", "kill -9 $$");
+        let never = CancelToken::never();
+        let claude_says = |stdout: &str, stderr: &str, code: i32| {
+            format!("printf '%s' '{stdout}'; printf '%s' '{stderr}' >&2; exit {code}")
+        };
+        let cases = [
+            (Cli::Claude, "exit 0".to_owned(), "ready"),
+            (Cli::Claude, claude_says("secret", "secret", 0), "ready"),
+            (Cli::Claude, claude_says(SIGNED_OUT, "", 1), "signed out"),
+            (
+                Cli::Claude,
+                claude_says(&format!("\n{SIGNED_OUT}\n\n"), "\n", 1),
+                "signed out",
+            ),
+            (
+                Cli::Claude,
+                "printf '{\\n  \"loggedIn\": false,\\n  \"authMethod\": \"none\"\\n}\\n'; exit 1"
+                    .to_owned(),
+                "signed out",
+            ),
+            (Cli::Claude, "exit 1".to_owned(), "unchecked"),
+            (
+                Cli::Claude,
+                claude_says(&SIGNED_OUT[..30], "", 1),
+                "unchecked",
+            ),
+            (
+                Cli::Claude,
+                r#"printf '{"loggedIn":false,"authMethod":"none","apiProvider":"\377"}'; exit 1"#
+                    .to_owned(),
+                "unchecked",
+            ),
+            (Cli::Claude, claude_says("secret", "", 1), "unchecked"),
+            (
+                Cli::Claude,
+                claude_says(r#"{"loggedIn":true,"authMethod":"none"}"#, "", 1),
+                "unchecked",
+            ),
+            (
+                Cli::Claude,
+                claude_says(r#"{"loggedIn":false,"authMethod":"secret"}"#, "", 1),
+                "unchecked",
+            ),
+            (
+                Cli::Claude,
+                claude_says(r#"{"loggedIn":"false","authMethod":"none"}"#, "", 1),
+                "unchecked",
+            ),
+            (
+                Cli::Claude,
+                claude_says(r#"{"loggedIn":false}"#, "", 1),
+                "unchecked",
+            ),
+            (
+                Cli::Claude,
+                claude_says(
+                    r#"{"loggedIn":false,"loggedIn":true,"authMethod":"none"}"#,
+                    "",
+                    1,
+                ),
+                "unchecked",
+            ),
+            (
+                Cli::Claude,
+                claude_says(&format!("{SIGNED_OUT}{SIGNED_OUT}"), "", 1),
+                "unchecked",
+            ),
+            (
+                Cli::Claude,
+                claude_says(r#"[false,"none"]"#, "", 1),
+                "unchecked",
+            ),
+            (
+                Cli::Claude,
+                claude_says(SIGNED_OUT, "secret: keychain unreadable", 1),
+                "unchecked",
+            ),
+            (Cli::Claude, claude_says(SIGNED_OUT, "", 2), "unchecked"),
+            (Cli::Claude, "kill -9 $$".to_owned(), "unchecked"),
+            (Cli::Codex, "exit 0".to_owned(), "ready"),
+            (
+                Cli::Codex,
+                "echo 'Not logged in' >&2; exit 1".to_owned(),
+                "signed out",
+            ),
+            (
+                Cli::Codex,
+                "printf '  Not logged in \\r\\n\\n' >&2; exit 1".to_owned(),
+                "signed out",
+            ),
+            (Cli::Codex, "exit 1".to_owned(), "unchecked"),
+            (
+                Cli::Codex,
+                "echo 'Not logged in'; exit 1".to_owned(),
+                "unchecked",
+            ),
+            (
+                Cli::Codex,
+                "echo secret; echo 'Not logged in' >&2; exit 1".to_owned(),
+                "unchecked",
+            ),
+            (
+                Cli::Codex,
+                "echo 'Error checking login status: secret' >&2; exit 1".to_owned(),
+                "unchecked",
+            ),
+            (
+                Cli::Codex,
+                "echo 'Not logged in.' >&2; exit 1".to_owned(),
+                "unchecked",
+            ),
+            (
+                Cli::Codex,
+                "echo 'Not logged in' >&2; exit 2".to_owned(),
+                "unchecked",
+            ),
+        ];
+        for (cli, body, expected) in cases {
+            let status = cli.check_ready(&status_cli(directory.path(), cli, &body), &never);
+
+            let found = match &status {
+                AssistantStatus::Ready => "ready",
+                AssistantStatus::SignedOut { fix } => {
+                    assert_eq!(*fix, cli.sign_in_fix());
+                    "signed out"
+                }
+                AssistantStatus::Unchecked(AssistantError::Failed(_)) => "unchecked",
+                other => panic!("{cli:?} `{body}`: {other:?}"),
+            };
+            assert_eq!(found, expected, "{cli:?} `{body}`");
+            let fix = status.fix().unwrap_or_default();
+            assert!(!fix.contains("secret"), "{cli:?} `{body}`: {fix}");
+        }
+    }
+
+    #[test]
+    fn a_status_check_that_cannot_finish_is_unchecked_or_not_installed() {
+        let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("missing");
+        let slow = status_cli(directory.path(), Cli::Codex, "sleep 30");
+        let flooding = status_cli(directory.path(), Cli::Codex, "yes secret");
         let never = CancelToken::never();
         let cancelled = CancelToken::new();
         cancelled.cancel();
 
         assert!(matches!(
-            Cli::Claude.check_ready(&claude, &never),
-            AssistantStatus::Ready
-        ));
-        assert!(matches!(
-            Cli::Codex.check_ready(&codex, &never),
-            AssistantStatus::Ready
-        ));
-        assert!(matches!(
-            Cli::Claude.check_ready(&signed_out, &never),
-            AssistantStatus::SignedOut { fix } if fix.contains("/login")
-        ));
-        assert!(matches!(
-            Cli::Codex.check_ready(&signed_out, &never),
-            AssistantStatus::SignedOut { fix } if fix.contains("codex login")
-        ));
-        for unknown in [&broken, &killed] {
-            assert!(matches!(
-                Cli::Claude.check_ready(unknown, &never),
-                AssistantStatus::Unchecked(AssistantError::Failed(_))
-            ));
-        }
-        assert!(matches!(
             Cli::Claude.check_ready(&missing, &never),
             AssistantStatus::NotInstalled { binary } if binary == missing
         ));
         assert!(matches!(
-            Cli::Claude.check_ready(&claude, &cancelled),
+            Cli::Codex.check_ready(&slow, &cancelled),
             AssistantStatus::Unchecked(AssistantError::Cancelled)
         ));
+        assert!(matches!(
+            Cli::Codex.check_ready_within(&slow, Duration::from_millis(200), &never),
+            AssistantStatus::Unchecked(AssistantError::Timeout(_))
+        ));
+        let flooded = Cli::Codex.check_ready(&flooding, &never);
+        assert!(
+            matches!(&flooded, AssistantStatus::Unchecked(AssistantError::Failed(message)) if !message.contains("secret")),
+            "{flooded:?}"
+        );
+    }
+
+    #[test]
+    fn a_status_with_either_pipe_still_open_is_unchecked_without_waiting() {
+        for (redirect, code) in [("1", 1), ("2", 1), ("1", 0)] {
+            let directory = tempfile::tempdir().unwrap();
+            let body = format!(
+                "echo 'Not logged in' >&2\nexec {redirect}>/dev/null\n{}\nexit {code}",
+                detach_a_pipe_holder(directory.path())
+            );
+            let codex = status_cli(directory.path(), Cli::Codex, &body);
+            let started = Instant::now();
+
+            let status = Cli::Codex.check_ready(&codex, &CancelToken::never());
+
+            stop_the_pipe_holder(directory.path());
+            assert!(
+                matches!(
+                    status,
+                    AssistantStatus::Unchecked(AssistantError::Failed(_))
+                ),
+                "{body}: {status:?}"
+            );
+            assert!(started.elapsed() < READY_CHECK_TIMEOUT);
+        }
+    }
+
+    #[test]
+    fn a_status_check_runs_in_a_directory_of_its_own_that_is_gone_after() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("cwd");
+        let codex = status_cli(
+            directory.path(),
+            Cli::Codex,
+            &format!("pwd > '{}'", log.display()),
+        );
+
+        let status = Cli::Codex.check_ready(&codex, &CancelToken::never());
+
+        assert!(matches!(status, AssistantStatus::Ready), "{status:?}");
+        let cwd = std::fs::read_to_string(&log).unwrap();
+        let cwd = Path::new(cwd.trim());
+        assert_ne!(cwd, std::env::current_dir().unwrap());
+        assert!(
+            cwd.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("aria-status-")),
+            "{}",
+            cwd.display()
+        );
+        assert!(!cwd.exists());
+    }
+
+    /// The environment comes in as the daemon's would, without changing
+    /// this process's, which other tests share.
+    #[test]
+    fn claude_signs_in_with_only_the_environment_it_needs() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("env");
+        let claude = fake_executable(
+            directory.path(),
+            "claude",
+            &format!("env > '{}'", log.display()),
+        );
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let environment = [
+            ("PATH", path.as_os_str()),
+            ("HOME", OsStr::new("/home/aria")),
+            ("ANTHROPIC_API_KEY", OsStr::new("kept")),
+            ("ARIA_TEST_UNRELATED_SECRET", OsStr::new("secret")),
+            ("CLAUDECODE", OsStr::new("1")),
+        ]
+        .map(|(name, value)| (OsString::from(name), value.to_owned()));
+        let command = Cli::Claude.command_with(&claude, environment);
+
+        sign_in::claude::sign_in(
+            command,
+            SignInMethod::Browser,
+            PATIENCE,
+            &CancelToken::never(),
+        )
+        .expect("the sign-in succeeds");
+
+        let env = std::fs::read_to_string(&log).unwrap();
+        let names: Vec<&str> = env
+            .lines()
+            .filter_map(|line| line.split_once('=').map(|(name, _)| name))
+            .collect();
+        for kept in ["PATH", "HOME", "ANTHROPIC_API_KEY"] {
+            assert!(names.contains(&kept), "{kept}: {names:?}");
+        }
+        for dropped in ["ARIA_TEST_UNRELATED_SECRET", "CLAUDECODE"] {
+            assert!(!names.contains(&dropped), "{dropped}: {names:?}");
+        }
+    }
+
+    #[test]
+    fn claude_signs_in_without_offering_anything() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = fake_executable(
+            directory.path(),
+            "claude",
+            "[ \"$*\" = 'auth login' ] || exit 9\necho https://claude.ai/oauth/authorize?code=true",
+        );
+        let mut offered = 0;
+
+        let signed_in = ClaudeCodeAssistant::new(claude).sign_in(
+            SignInMethod::Browser,
+            &CancelToken::never(),
+            &mut |_| offered += 1,
+        );
+
+        assert!(signed_in.is_ok(), "{signed_in:?}");
+        assert_eq!(offered, 0);
     }
 
     fn argv(command: &Command) -> Vec<String> {
@@ -937,29 +1356,6 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
                 log = log.display()
             ),
         )
-    }
-
-    fn fake_executable(directory: &Path, name: &str, body: &str) -> PathBuf {
-        // On Linux, running a file fails with "Text file busy" while any
-        // process holds it open for writing. A child another test forks
-        // keeps this process's open files until it execs. So a shell
-        // writes the script, and this process never opens it.
-        let path = directory.join(name);
-        let mut command = Command::new("/bin/sh");
-        command
-            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-            .arg(&path);
-        let script = format!("#!/bin/sh\n{body}\n");
-        let written = run_cli(
-            &mut command,
-            &script,
-            |_| {},
-            &CancelToken::never(),
-            Duration::from_secs(10),
-        )
-        .unwrap();
-        assert!(written.status.success(), "{}", written.status);
-        path
     }
 
     /// The logged arguments, split at `exec`: the settings before it, and

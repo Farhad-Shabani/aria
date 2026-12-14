@@ -10,6 +10,17 @@ import "aria/daemon/v1/errors.proto";
 service ChatService {
   rpc ListAssistants(ListAssistantsRequest) returns (ListAssistantsResponse);
   rpc ListModels(ListAssistantModelsRequest) returns (ListAssistantModelsResponse);
+  // Check one assistant, as `ListAssistants` would. Starts no sign-in. An
+  // assistant still signing in refuses with BUSY.
+  rpc CheckAssistant(CheckAssistantRequest) returns (CheckAssistantResponse);
+  // Sign an assistant's command-line app in through its own login, after a
+  // fresh check finds it signed out. The app keeps the credentials. The
+  // stream sends at most one `link` or `device_code`, then ends with
+  // the freshly checked assistant. A missing app ends the stream with
+  // ASSISTANT_UNAVAILABLE. Any other status but signed out ends it at once
+  // with that assistant. A second sign-in while one runs refuses with BUSY.
+  // Hanging up cancels it. Served only on the unix socket.
+  rpc SignIn(SignInAssistantRequest) returns (stream SignInAssistantResponse);
   // Answers with a ticket as soon as the daemon takes the ask. The reply
   // follows as a `ChatEvent` under that ticket. Asks run side by side, except
   // that asks on one chat take turns. Served only by a persistent daemon. An
@@ -70,6 +81,49 @@ message ListAssistantsRequest {}
 
 message ListAssistantsResponse {
   repeated Assistant assistants = 1;
+}
+
+message CheckAssistantRequest {
+  AssistantId assistant_id = 1;
+  // After a client hangs up on a sign-in, its next check can reach the
+  // daemon before the hang-up does. Wait up to 3 seconds for this
+  // assistant's sign-in to end before returning BUSY. This never cancels a
+  // sign-in.
+  bool wait_for_sign_in = 2;
+}
+
+message CheckAssistantResponse {
+  Assistant assistant = 1;
+}
+
+enum SignInMethod {
+  SIGN_IN_METHOD_UNSPECIFIED = 0;
+  // The browser on the daemon's computer. The assistant's app opens it
+  // itself, or the daemon sends a `link` for the client to open.
+  SIGN_IN_METHOD_BROWSER = 1;
+  // A one-time code entered on the provider's page.
+  SIGN_IN_METHOD_DEVICE_CODE = 2;
+}
+
+message SignInAssistantRequest {
+  AssistantId assistant_id = 1;
+  SignInMethod method = 2;
+}
+
+// The page and the code it asks for, which belong together.
+message SignInDeviceCode {
+  string verification_url = 1;
+  string user_code = 2;
+}
+
+message SignInAssistantResponse {
+  oneof event {
+    // The provider's page for this attempt, for the client to open.
+    string link = 1;
+    SignInDeviceCode device_code = 2;
+    // The assistant as checked once the sign-in ended. Always last.
+    Assistant assistant = 3;
+  }
 }
 
 message ListAssistantModelsRequest {
@@ -372,7 +426,52 @@ message Assistant {
   string fix = 4;
   // It has no default model, so the user must choose one.
   bool needs_model = 5;
+  // What it runs. Unset from a daemon that predates the field.
+  oneof kind {
+    AssistantCommandLineApp command_line_app = 6;
+    AssistantModelServer model_server = 7;
+  }
 }
+
+// What a client tells the user about an assistant's command-line app.
+message AssistantCommandLineApp {
+  // The page that says how to install it.
+  string install_url = 1;
+  // The methods `SignIn` accepts. A client offers BROWSER first, and
+  // DEVICE_CODE as the other way in. Empty when it can't sign in through
+  // Aria.
+  repeated SignInMethod sign_in_methods = 2;
+  // Who opens the browser for a BROWSER sign-in.
+  BrowserOpener browser = 9;
+  // Starting a sign-in cancels one of the same app open outside this
+  // daemon, such as one started in a terminal.
+  bool exclusive = 4;
+  // What gives an account permission to use DEVICE_CODE, as a clause.
+  // Absent when DEVICE_CODE is not among the methods.
+  optional string permission = 5;
+  // How to sign it in from a terminal, without Aria.
+  AssistantTerminalSignIn terminal = 10;
+  // Prints whether it is signed in, and changes nothing.
+  string status_command = 8;
+}
+
+enum BrowserOpener {
+  BROWSER_OPENER_UNSPECIFIED = 0;
+  // The app opens the browser itself and hands over no `link`.
+  BROWSER_OPENER_APP = 1;
+  // The daemon sends a `link` for the client to open.
+  BROWSER_OPENER_CLIENT = 2;
+}
+
+message AssistantTerminalSignIn {
+  string command = 1;
+  // `command` signs out the account in use before it signs in.
+  bool replaces = 2;
+}
+
+// An assistant that runs no command-line app and sends requests to a model
+// server on the daemon's computer, as the local provider.
+message AssistantModelServer {}
 
 message AssistantModel {
   string id = 1;
