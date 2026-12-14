@@ -224,7 +224,9 @@ pub(super) fn wait_for_reply(
     // Everything before prints first: an armed phase holds the terminal raw,
     // where a plain newline does not return the carriage.
     let mut working = interrupt.asking(pending_ticket);
+    let mut assistant_id = None;
     let reply = pending.reply(|stage| {
+        assistant_id = Some(stage.assistant_id);
         let ticket = stage.ticket;
         match &stage.kind {
             ChatStageKind::Working(step) => {
@@ -255,7 +257,29 @@ pub(super) fn wait_for_reply(
             code: RpcErrorCode::Cancelled,
             ..
         })) if working.cancelled() => std::process::exit(INTERRUPTED),
-        reply => Ok(reply?),
+        Err(error) => Err(next_step(&error, assistant_id).unwrap_or_else(|| error.into())),
+        Ok(reply) => Ok(reply),
+    }
+}
+
+/// Puts a failed chat in terms of what to run next. A signed-out chat points
+/// to `aria assistant sign-in` in place of the daemon's hint, which names
+/// the assistant's own login command. Several causes share
+/// `AssistantUnavailable`, and the status check names the one at hand.
+fn next_step(error: &ReplyError, assistant_id: Option<AssistantId>) -> Option<anyhow::Error> {
+    let ReplyError::Failed(RpcFailure { code, .. }) = error else {
+        return None;
+    };
+    let assistant_id = assistant_id?;
+    match code {
+        RpcErrorCode::AssistantSignedOut => {
+            Some(anyhow::anyhow!(super::assistant::signed_out(assistant_id)))
+        }
+        RpcErrorCode::AssistantUnavailable => Some(anyhow::anyhow!(
+            "{error}; for what to do next, run {}",
+            super::assistant::status_command(assistant_id)
+        )),
+        _ => None,
     }
 }
 
@@ -316,6 +340,43 @@ mod tests {
                 "1"
             ])
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_failed_reply_says_what_to_run_next_and_others_pass_through() {
+        let failed = |code, message: &str| ReplyError::Failed(RpcFailure::new(code, message));
+        let next = |code, message| {
+            next_step(&failed(code, message), Some(AssistantId::Codex))
+                .map(|error| error.to_string())
+        };
+
+        assert_eq!(
+            next(
+                RpcErrorCode::AssistantSignedOut,
+                "Codex isn't signed in; run `codex login` in Terminal"
+            )
+            .as_deref(),
+            Some("Codex isn't signed in; run `aria assistant sign-in --assistant codex`")
+        );
+        assert_eq!(
+            next(
+                RpcErrorCode::AssistantUnavailable,
+                "assistant executable codex was not found"
+            )
+            .as_deref(),
+            Some(
+                "assistant executable codex was not found; for what to do next, run `aria \
+                 assistant status --assistant codex`"
+            )
+        );
+        assert_eq!(next(RpcErrorCode::AssistantFailed, "it failed"), None);
+        assert!(
+            next_step(
+                &failed(RpcErrorCode::AssistantUnavailable, "not found"),
+                None
+            )
+            .is_none()
         );
     }
 }

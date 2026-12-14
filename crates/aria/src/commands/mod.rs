@@ -135,7 +135,7 @@ enum Command {
         #[arg(long, conflicts_with_all = ["mode", "stream"])]
         history_only: bool,
     },
-    /// List what an assistant offers
+    /// Check, sign in, or list the models of an assistant
     Assistant {
         #[command(subcommand)]
         command: assistant::AssistantCommand,
@@ -267,9 +267,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             no_project,
             history_only,
         } => dictate::run(mode, toggle, stream, no_project, history_only),
-        Command::Assistant {
-            command: assistant::AssistantCommand::Models { assistant_id, json },
-        } => assistant::models(assistant_id, json),
+        Command::Assistant { command } => assistant::run(command),
         Command::Ask(args) => ask::run(args),
         Command::Transcribe { command } => transcribe::run(command),
         Command::Speaker { command } => speaker::run(command),
