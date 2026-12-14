@@ -81,11 +81,6 @@ fn expand_term_variants(term: &str) -> Vec<String> {
     if segments.len() > MAX_SEGMENTS {
         return Vec::new();
     }
-    let between_digits = |at: usize| {
-        at > 0
-            && is_digits(&segments[at - 1])
-            && segments.get(at + 1).is_some_and(|next| is_digits(next))
-    };
     let mut names_symbol = false;
     let options: Vec<Renderings> = segments
         .iter()
@@ -109,8 +104,8 @@ fn expand_term_variants(term: &str) -> Vec<String> {
                     .filter(|&name| name != spoken)
                     .map(str::to_owned)
                     .collect();
-                if symbol == '.' && between_digits(at) {
-                    alternatives.push("point".to_owned());
+                if let Some(point) = symbol_words::decimal_point_name(&segments, at) {
+                    alternatives.push(point.to_owned());
                 }
                 Renderings {
                     spoken: spoken.to_owned(),

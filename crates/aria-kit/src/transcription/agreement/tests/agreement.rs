@@ -290,6 +290,7 @@ fn a_word_said_again_after_itself_is_not_its_spelling() {
     "open press dot rs now"
 )]
 #[case::a_symbol_with_two_names("run /review*3", "run forward slash review now", "run /review now")]
+#[case::a_decimal_point("v1.5*4", "v one point five now", "v1.5 now")]
 fn a_word_said_again_in_the_words_that_spell_it_out_is_not_typed_again(
     #[case] first: &str,
     #[case] later: &str,

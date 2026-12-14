@@ -246,6 +246,14 @@ pub(super) fn listed_names(character: char) -> Vec<&'static str> {
     }
 }
 
+pub(super) fn decimal_point_name(parts: &[impl AsRef<str>], at: usize) -> Option<&'static str> {
+    let [before, dot, after] = parts.get(at.checked_sub(1)?..=at + 1)? else {
+        return None;
+    };
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    (dot.as_ref() == "." && digits(before.as_ref()) && digits(after.as_ref())).then_some("point")
+}
+
 /// A recognizer's word for `-`. Dictation's own name for `-` is "hyphen".
 pub(super) const DASH: &str = "dash";
 

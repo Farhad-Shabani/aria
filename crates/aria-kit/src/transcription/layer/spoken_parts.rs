@@ -20,6 +20,12 @@ struct Part {
     end: usize,
 }
 
+impl AsRef<str> for Part {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
 impl Part {
     fn is_one_letter(&self) -> bool {
         let mut characters = self.text.chars();
@@ -122,9 +128,16 @@ impl SpokenParts {
             if count > 0 && words[count - 1].ends_sentence {
                 return None;
             }
+            let at = self.parts.len() - unsaid.parts.len();
             if let Some(name) = unsaid.symbol_name(&words[count..]) {
                 unsaid.say_symbols(name.typed)?;
                 count += name.word_count;
+            } else if let [part] = words[count].parts.as_slice()
+                && let Some(point) = symbol_words::decimal_point_name(&self.parts, at)
+                && part.text == point
+            {
+                unsaid.say_symbols(".")?;
+                count += 1;
             } else {
                 unsaid.say_word(&words[count])?;
                 count += 1;
@@ -219,6 +232,7 @@ mod tests {
     #[case::letters_before_a_symbol("QA2-step", &["Q", "A", "two", "dash", "step"])]
     #[case::letters_opening_a_longer_word("QA2-step", &["Q", "A2-step"])]
     #[case::a_digit_inside("i18n", &["i", "eighteen", "n"])]
+    #[case::decimal_parts("v1.5.12", &["v", "one", "point", "five", "point", "twelve"])]
     #[case::a_name_of_two_words("src/main", &["src", "forward", "slash", "main"])]
     #[case::marks_around_it("(2-step),", &["two", "dash", "step"])]
     #[case::a_final_sigma("ΑΣ", &["Α", "Σ"])]
@@ -242,6 +256,8 @@ mod tests {
     #[rstest]
     #[case::words_run_together("cannot", &["can", "not"])]
     #[case::a_symbol_never_said("e-mail", &["e", "mail"])]
+    #[case::point_after_letters("press.rs", &["press", "point", "rs"])]
+    #[case::point_before_letters("v1.rs", &["v", "one", "point", "rs"])]
     #[case::a_sentence_end_inside("B2", &["B.", "Two"])]
     #[case::a_symbol_with_no_name("C++17", &["C", "seventeen"])]
     #[case::another_symbol_with_no_name("C17", &["C#", "seventeen"])]
