@@ -221,7 +221,7 @@ fn a_buffer_decodes_alone_once_its_engine_times_no_words() {
             }
         },
         |state| {
-            if state.buffer.lookback.is_some() {
+            if state.buffer.agreement.lookback.is_some() {
                 cut = Some(state.buffer.start() as usize);
             }
         },
@@ -240,11 +240,17 @@ fn a_buffer_decodes_alone_once_its_engine_times_no_words() {
 }
 
 #[rstest::rstest]
-#[case::plain("cargo")]
-#[case::deferred_period("cargo.")]
-fn a_joined_filename_across_a_pause_keeps_the_extension_once(#[case] stem: &'static str) {
+#[case::plain("cargo", 3.0)]
+#[case::deferred_period("cargo.", 3.0)]
+#[case::unconfirmed_tail("cargo.", 2.0)]
+fn a_joined_filename_across_a_pause_keeps_the_extension_once(
+    #[case] stem: &'static str,
+    #[case] seconds: f32,
+) {
     let spoken: [Spoken; 2] = [(stem, 8_000, 0.0, 0.4), (".toml", 7_000, 1.5, 1.9)];
-    let run = replay(cadence(20_000), &spoken, 3.0, |window| {
+    let audio = spoken_audio(&spoken, seconds);
+    let (mut recording, pace) = paced(strides(&audio));
+    let decode = |window: &[f32]| {
         let (words, timings) = whole_words(&spoken, window);
         if words.len() == 2 {
             let joined = TimedWord {
@@ -255,9 +261,49 @@ fn a_joined_filename_across_a_pause_keeps_the_extension_once(#[case] stem: &'sta
         } else {
             Hypothesis::with_words(words.join(" "), timings)
         }
-    });
+    };
+    let run = run(
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        decode,
+        |state| {
+            if state.finished {
+                let delivered = &state.buffer.agreement.delivered;
+                assert_eq!(
+                    delivered
+                        .iter()
+                        .map(|word| word.text.as_str())
+                        .collect::<Vec<_>>(),
+                    ["cargo", ".toml"]
+                );
+            }
+        },
+    );
     assert_eq!(run.segments, [stem, ".toml"]);
     assert_eq!(run.ended_before[1], Some(false));
+}
+
+#[rstest::rstest]
+#[case::continues("one", Some(false))]
+#[case::ends("one.", Some(true))]
+#[case::unknown("", None)]
+fn a_waiting_tail_uses_the_last_lookback_even_when_it_adds_no_words(
+    #[case] last: &str,
+    #[case] ended: Option<bool>,
+) {
+    const SPOKEN: [Spoken; 2] = [("one.", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    let run = replay(cadence(20_000), &SPOKEN, 2.1, |window| {
+        let (words, mut timings) = whole_words(&SPOKEN, window);
+        if window.len() == sample_at(2.1) {
+            timings.truncate(usize::from(!last.is_empty()));
+            Hypothesis::with_words(last, timings)
+        } else {
+            Hypothesis::with_words(words.join(" "), timings)
+        }
+    });
+    assert_eq!(run.segments, ["one.", "two"]);
+    assert_eq!(run.ended_before, [None, ended]);
 }
 
 #[test]
