@@ -11,6 +11,7 @@
 //! and Codex's AGENTS.md from the user's Codex home and the checkout. A
 //! Codex prompt run keeps the AGENTS.md files out.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -500,16 +501,21 @@ pub(crate) struct Reply {
     session_id: String,
 }
 
+fn provider_failure() -> AssistantError {
+    AssistantError::Failed("the provider reported an error".to_owned())
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type")]
-enum ClaudeEnvelope {
+enum ClaudeEnvelope<'a> {
     #[serde(rename = "result")]
     Result {
         #[serde(default)]
         is_error: bool,
-        #[serde(default)]
-        result: String,
-        session_id: String,
+        #[serde(borrow, default)]
+        result: Cow<'a, str>,
+        #[serde(borrow)]
+        session_id: Cow<'a, str>,
     },
     #[serde(other)]
     Other,
@@ -523,7 +529,7 @@ pub(crate) fn parse_claude(stdout: &str) -> Result<Reply, AssistantError> {
         .rev()
         .find(|line| !line.trim().is_empty())
         .unwrap_or_default();
-    let envelope: ClaudeEnvelope = serde_json::from_str(last)
+    let envelope: ClaudeEnvelope<'_> = serde_json::from_str(last)
         .map_err(|_| AssistantError::Malformed("the result is not an envelope".to_owned()))?;
     let ClaudeEnvelope::Result {
         is_error,
@@ -536,12 +542,11 @@ pub(crate) fn parse_claude(stdout: &str) -> Result<Reply, AssistantError> {
         ));
     };
     if is_error {
-        // On an error the result field is the reason, not a reply.
-        return Err(AssistantError::Failed(result));
+        return Err(provider_failure());
     }
     Ok(Reply {
-        text: result,
-        session_id,
+        text: result.into_owned(),
+        session_id: session_id.into_owned(),
     })
 }
 
@@ -552,8 +557,6 @@ enum ClaudePromptEnvelope {
     Result {
         #[serde(default)]
         is_error: bool,
-        #[serde(default)]
-        result: String,
         structured_output: Option<serde_json::Value>,
     },
     #[serde(other)]
@@ -567,7 +570,6 @@ fn parse_claude_prompt(stdout: &str) -> Result<String, AssistantError> {
         .map_err(|_| AssistantError::Malformed("the output is not an envelope".to_owned()))?;
     let ClaudePromptEnvelope::Result {
         is_error,
-        result,
         structured_output,
     } = envelope
     else {
@@ -576,7 +578,7 @@ fn parse_claude_prompt(stdout: &str) -> Result<String, AssistantError> {
         ));
     };
     if is_error {
-        return Err(AssistantError::Failed(result));
+        return Err(provider_failure());
     }
     let answer = structured_output.ok_or_else(|| {
         AssistantError::Malformed("the result has no structured output".to_owned())
@@ -595,16 +597,8 @@ enum CodexEvent {
     ItemCompleted { item: CodexItem },
     #[serde(rename = "turn.completed")]
     TurnCompleted,
-    #[serde(rename = "turn.failed")]
-    TurnFailed {
-        #[serde(default)]
-        error: CodexError,
-    },
-    #[serde(rename = "error")]
-    Error {
-        #[serde(default)]
-        message: String,
-    },
+    #[serde(rename = "turn.failed", alias = "error")]
+    Failed,
     #[serde(other)]
     Other,
 }
@@ -626,12 +620,6 @@ enum CodexItem {
     Other,
 }
 
-#[derive(Default, Deserialize)]
-struct CodexError {
-    #[serde(default)]
-    message: String,
-}
-
 fn parse_codex(stdout: &str, resumed: Option<&str>) -> Result<Reply, AssistantError> {
     let mut thread_id = resumed.map(str::to_owned);
     let mut text = None;
@@ -641,8 +629,7 @@ fn parse_codex(stdout: &str, resumed: Option<&str>) -> Result<Reply, AssistantEr
             CodexEvent::ItemCompleted {
                 item: CodexItem::AgentMessage { text: message },
             } => text = Some(message),
-            CodexEvent::TurnFailed { error } => return Err(AssistantError::Failed(error.message)),
-            CodexEvent::Error { message } => return Err(AssistantError::Failed(message)),
+            CodexEvent::Failed => return Err(provider_failure()),
             CodexEvent::ItemStarted { .. }
             | CodexEvent::ItemCompleted { .. }
             | CodexEvent::TurnCompleted
@@ -667,8 +654,7 @@ fn parse_codex_prompt(stdout: &str) -> Result<String, AssistantError> {
                 item: CodexItem::AgentMessage { text },
             } => last_message = Some(text),
             CodexEvent::TurnCompleted => completed = true,
-            CodexEvent::TurnFailed { error } => return Err(AssistantError::Failed(error.message)),
-            CodexEvent::Error { message } => return Err(AssistantError::Failed(message)),
+            CodexEvent::Failed => return Err(provider_failure()),
             CodexEvent::ThreadStarted { .. }
             | CodexEvent::ItemStarted { .. }
             | CodexEvent::ItemCompleted { .. }
@@ -972,7 +958,7 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
             Duration::from_secs(10),
         )
         .unwrap();
-        assert!(written.status.success(), "{}", written.stderr);
+        assert!(written.status.success(), "{}", written.status);
         path
     }
 
@@ -1152,7 +1138,7 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
                     .current_dir(workdir.path());
                 let output =
                     run_cli(&mut command, "", |_| {}, &never, Duration::from_secs(60)).unwrap();
-                assert!(output.status.success(), "{}", output.stderr);
+                assert!(output.status.success(), "{}", output.status);
                 serde_json::from_str::<Vec<serde_json::Value>>(&output.stdout).unwrap()
             };
 
@@ -1177,12 +1163,27 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
     }
 
     #[test]
-    fn a_claude_error_envelope_is_a_failure_with_its_reason() {
-        let stdout = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in","session_id":"abc-123"}"#;
+    fn provider_messages_stay_out_of_chat_and_prompt_failures() {
+        let claude = r#"{"type":"result","subtype":"success","is_error":true,"result":"secret token","session_id":"abc-123"}"#;
+        let failed = concat!(
+            r#"{"type":"thread.started","thread_id":"t-1"}"#,
+            "\n",
+            r#"{"type":"turn.failed","error":{"message":"secret token"}}"#,
+        );
+        let error = r#"{"type":"error","message":"secret token"}"#;
 
-        match parse_claude(stdout).expect_err("the envelope should fail") {
-            AssistantError::Failed(reason) => assert_eq!(reason, "Not logged in"),
-            other => panic!("unexpected {other:?}"),
+        for failure in [
+            parse_claude(claude).unwrap_err(),
+            parse_claude_prompt(claude).unwrap_err(),
+            parse_codex(failed, None).unwrap_err(),
+            parse_codex_prompt(failed).unwrap_err(),
+            parse_codex(error, None).unwrap_err(),
+            parse_codex_prompt(error).unwrap_err(),
+        ] {
+            assert!(matches!(
+                failure,
+                AssistantError::Failed(reason) if reason == "the provider reported an error"
+            ));
         }
     }
 
@@ -1373,20 +1374,6 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
     }
 
     #[test]
-    fn a_failed_codex_turn_is_a_failure() {
-        let stdout = concat!(
-            r#"{"type":"thread.started","thread_id":"t-1"}"#,
-            "\n",
-            r#"{"type":"turn.failed","error":{"message":"quota"}}"#,
-        );
-
-        match parse_codex(stdout, None).expect_err("the turn should fail") {
-            AssistantError::Failed(reason) => assert_eq!(reason, "quota"),
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[test]
     fn malformed_codex_output_is_not_quoted_back() {
         let stdout = "the user's secret reply\n";
 
@@ -1470,11 +1457,11 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
 
     #[test]
     fn a_claude_prompt_run_without_an_answer_fails() {
-        let failed = r#"{"type":"result","is_error":true,"result":"not logged in"}"#;
-        match parse_claude_prompt(failed).expect_err("is_error") {
-            AssistantError::Failed(reason) => assert_eq!(reason, "not logged in"),
-            other => panic!("unexpected {other:?}"),
-        }
+        let failed = r#"{"type":"result","is_error":true,"result":"secret token"}"#;
+        assert!(matches!(
+            parse_claude_prompt(failed),
+            Err(AssistantError::Failed(reason)) if !reason.contains("secret")
+        ));
 
         for stdout in [
             r#"{"type":"result","is_error":false,"result":"Sure! Here it is."}"#,
@@ -1514,7 +1501,7 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
         let unfinished = message.to_owned();
         let failed = format!(
             "{message}\n{}",
-            r#"{"type":"turn.failed","error":{"message":"quota"}}"#
+            r#"{"type":"turn.failed","error":{"message":"secret token"}}"#
         );
         let prose = format!(
             "{}\n{}",
@@ -1528,7 +1515,7 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
         ));
         assert!(matches!(
             parse_codex_prompt(&failed),
-            Err(AssistantError::Failed(reason)) if reason == "quota"
+            Err(AssistantError::Failed(reason)) if !reason.contains("secret")
         ));
         assert!(matches!(
             parse_codex_prompt(&prose),

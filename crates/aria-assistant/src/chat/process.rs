@@ -8,29 +8,21 @@ use aria_kit::primitives::process::{self, Bounds, Capture, RunError};
 
 use super::AssistantError;
 
-/// How much of a failed run's stderr `failure` quotes. Raw stdout is never
-/// quoted: it may hold the reply.
-const STDERR_QUOTE_BYTES: usize = 1_000;
-
-/// How much stderr is kept at all: diagnostics are only ever quoted from
-/// the tail, so the rest is dropped as it arrives.
-const STDERR_KEEP_BYTES: usize = 64 * 1024;
-
 /// Caps retained stdout; exceeding it requests termination of the child.
 const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
-/// The status is the assistant's; whether the output counts as a reply is for
-/// its parser to say.
+/// The status is the assistant's. Whether the output counts as a reply is
+/// for its parser to say. Stderr is drained and discarded: a failure reaches
+/// chat events and logs, and stderr can carry anything back.
 #[derive(Debug)]
 pub(crate) struct Output {
     pub(crate) status: ExitStatus,
     pub(crate) stdout: String,
-    pub(crate) stderr: String,
 }
 
 impl Output {
-    /// A run that died before writing its reply explains itself on stderr;
-    /// one that wrote it is explained by what it wrote.
+    /// A run that died before writing its reply is known by its exit. One
+    /// that wrote it is explained by what it wrote.
     pub(crate) fn reply<T>(&self, parsed: Result<T, AssistantError>) -> Result<T, AssistantError> {
         match parsed {
             Err(AssistantError::Malformed(_)) if !self.status.success() => Err(self.failure()),
@@ -40,13 +32,7 @@ impl Output {
 
     /// The failure a run reports when its output holds no better reason.
     fn failure(&self) -> AssistantError {
-        let stderr = self.stderr.trim();
-        let start = stderr.len().saturating_sub(STDERR_QUOTE_BYTES);
-        let quoted = match stderr.get(start..) {
-            Some(tail) if !tail.is_empty() => tail,
-            _ => "no diagnostics",
-        };
-        AssistantError::Failed(format!("exited with {}: {quoted}", self.status))
+        AssistantError::Failed(format!("exited with {}", self.status))
     }
 }
 
@@ -63,7 +49,7 @@ pub(crate) fn run_cli(
     let bounds = Bounds {
         timeout,
         stdout: Capture::FailAbove(MAX_OUTPUT_BYTES),
-        stderr: Capture::KeepTail(STDERR_KEEP_BYTES),
+        stderr: Capture::KeepHead(0),
     };
     let mut lines = Lines {
         pending: Vec::new(),
@@ -87,7 +73,6 @@ pub(crate) fn run_cli(
     Ok(Output {
         status: output.status,
         stdout: text(output.stdout),
-        stderr: text(output.stderr),
     })
 }
 
@@ -228,29 +213,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_tail_of_stderr_is_kept() {
-        let mut command = sh("yes | head -c 200000 >&2; printf end >&2; exit 1");
-
+    fn a_failure_names_the_exit_and_quotes_neither_pipe() {
+        let mut command = sh("echo secret-out; echo secret-err >&2; exit 3");
         let output = run_cli(&mut command, "", |_| {}, &CancelToken::never(), PATIENCE)
             .expect("the run should end");
 
-        assert!(output.stderr.len() <= STDERR_KEEP_BYTES);
-        assert!(output.stderr.ends_with("end"));
-    }
+        let error = output
+            .reply::<()>(Err(AssistantError::Malformed("no envelope".to_owned())))
+            .expect_err("a failed run with no reply fails");
 
-    #[test]
-    fn a_failure_quotes_stderr_and_never_stdout() {
-        let mut command = sh("echo secret; echo boom >&2; exit 3");
-        let output = run_cli(&mut command, "", |_| {}, &CancelToken::never(), PATIENCE)
-            .expect("the run should end");
-
-        assert!(!output.status.success());
-        let message = output.failure().to_string();
-        assert!(message.contains("boom"), "{message}");
-        assert!(
-            !message.contains("secret"),
-            "stdout must stay out: {message}"
-        );
+        let message = error.to_string();
+        assert!(matches!(error, AssistantError::Failed(_)), "{error:?}");
+        assert!(message.contains("exit status: 3"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
     }
 
     #[test]
