@@ -329,7 +329,15 @@ impl PersonalRules {
                     .zip(form)
                     .all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
             {
-                return Ok(Some((form.len(), correct)));
+                // A form can start inside its own spelling: “5 release” in “.5 release”.
+                let mut before = chars[..position].iter().rev();
+                let (symbols, word) = correct.split_at(correct.find(is_word).unwrap_or(0));
+                let typed = if symbols.chars().rev().all(|c| before.next() == Some(&c)) {
+                    word
+                } else {
+                    correct
+                };
+                return Ok(Some((form.len(), typed)));
             }
         }
         Ok(None)
@@ -1309,6 +1317,19 @@ mod tests {
         let accented = "e\u{301}db2 db2e\u{301}";
         let (text, _) = apply_corrections(accented, &pairs(&[("db2", "x")]), &[]);
         assert_eq!(text, accented);
+    }
+
+    #[test]
+    fn a_spoken_form_does_not_repeat_the_terms_leading_symbols() {
+        let rules = PersonalRules::new(strings(&[".5 release", "--v2"]), vec![]);
+        for (heard, expected) in [
+            ("(.5 release)", "(.5 release)"),
+            ("five release", ".5 release"),
+            ("use .five release", "use .5 release"),
+            ("use --v two", "use --v2"),
+        ] {
+            assert_eq!(rules.apply(heard).0, expected, "{heard}");
+        }
     }
 
     #[test]

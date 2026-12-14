@@ -691,6 +691,7 @@ pub(super) mod tests {
     #[case::with_every_word(&["dot com bubble", "example.com"], "the example dot com bubble burst")]
     #[case::beside_numbers(&["one dot two dot three"], "say one dot two dot three now")]
     #[case::decimal_in_a_phrase(&[".5 to .9"], "range two .5 to .9")]
+    #[case::decimal_with_a_spoken_form(&[".5 release"], "version two .5 release")]
     #[case::overlapping_another_phrase(
         &["red dot com report", "report dot com two"],
         "red dot com report dot com two"
