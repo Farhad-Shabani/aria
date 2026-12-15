@@ -172,7 +172,6 @@ impl HeardBoundary {
         }
     }
 
-    /// The same reading, without its mark.
     #[must_use]
     pub(crate) fn unmarked(self) -> Self {
         match self {
@@ -194,8 +193,6 @@ impl HeardBoundary {
 }
 
 impl SentenceBoundary {
-    /// The boundary before text typed after `text`, as `text` itself
-    /// closes: see [`HeardBoundary::after`].
     pub(crate) fn after(text: &str) -> Self {
         match closing(text) {
             Some((_, mark)) => Self::Marked(mark),
@@ -203,13 +200,11 @@ impl SentenceBoundary {
         }
     }
 
-    /// Whether the sentence before ended, with or without a mark.
     pub(crate) fn ended(self) -> bool {
         matches!(self, Self::Ended | Self::Marked(_))
     }
 }
 
-/// The last word of `text` and the one mark that closes it as a sentence.
 fn closing(text: &str) -> Option<(&str, ClosingMark)> {
     let last = text.chars().next_back()?;
     let mark = ClosingMark::from_char(last)?;
