@@ -3,7 +3,7 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
-use super::super::sentences::{Punctuated, SentenceBoundary, SentenceEnds};
+use super::super::sentences::{HeardBoundary, Punctuated, SentenceBoundary, SentenceEnds};
 use super::super::spacing::{Attachment, Caret, Ending, Lead, Spacing};
 use super::correction::Preceding;
 use super::deferred::{DeferredWords, Unheld};
@@ -13,13 +13,13 @@ use super::{Corrected, VocabularyMatcher, Writing};
 /// holding back what the next segment may still change.
 ///
 /// ```
-/// use aria_kit::transcription::{SegmentCorrector, SentenceBoundary, VocabularyMatcher};
+/// use aria_kit::transcription::{HeardBoundary, SegmentCorrector, VocabularyMatcher};
 ///
 /// let vocabulary = VocabularyMatcher::default();
 /// let mut corrector = SegmentCorrector::new(&vocabulary);
-/// let typed = corrector.push("open user underscore", None).unwrap();
+/// let typed = corrector.push("open user underscore", &HeardBoundary::Unknown).unwrap();
 /// assert_eq!(typed.text, "open user");
-/// let typed = corrector.push("id.", Some(SentenceBoundary::GoesOn)).unwrap();
+/// let typed = corrector.push("id.", &HeardBoundary::GoesOn).unwrap();
 /// assert_eq!(typed.text, "_id");
 /// let end = corrector.finish();
 /// assert_eq!(end.mark.unwrap().text, ".");
@@ -78,21 +78,15 @@ impl<'a> SegmentCorrector<'a> {
 
     /// The text to type for `segment`: the words held before it, then its
     /// own up to those the next segment may still change. `None` when it
-    /// has nothing to type. `boundary_before` is how the decode heard the
-    /// word before `segment`. A mark it wrote there is typed only when that
-    /// word is the last one pushed.
+    /// has nothing to type. `heard_before` is how the decode heard the word
+    /// before `segment`. A mark it wrote there is typed only when that word
+    /// is the last one pushed.
     #[must_use = "the corrector counts the text as typed"]
-    pub fn push(
-        &mut self,
-        segment: &str,
-        boundary_before: Option<SentenceBoundary>,
-    ) -> Option<Punctuated> {
+    pub fn push(&mut self, segment: &str, heard_before: &HeardBoundary) -> Option<Punctuated> {
         let boundary_before = match self.mark_timing {
-            MarkTiming::Deferred => {
-                boundary_before.map(|boundary| boundary.kept_after(&self.last_word))
-            }
+            MarkTiming::Deferred => heard_before.after_word(&self.last_word),
             // Every mark stays as decoded, so no reading drops a held one.
-            MarkTiming::AsDecoded => None,
+            MarkTiming::AsDecoded => SentenceBoundary::Unknown,
         };
         if let Some(last) = segment.split_whitespace().next_back() {
             self.last_word.clear();
@@ -100,10 +94,7 @@ impl<'a> SegmentCorrector<'a> {
         }
         // Held words can't go on into a new sentence, so they're corrected
         // on their own first: "H T T P", then "S now" after a sentence end.
-        let ended = if boundary_before
-            .as_ref()
-            .is_some_and(SentenceBoundary::ended)
-        {
+        let ended = if boundary_before.ended() {
             self.words.finish().and_then(|held| self.correct(held))
         } else {
             None
@@ -166,7 +157,7 @@ impl<'a> SegmentCorrector<'a> {
         let before = preceding(
             &self.text,
             &self.sentences,
-            unheld.boundary_before.as_ref(),
+            unheld.boundary_before,
             self.after_symbol,
         );
         let (corrected, after_symbol) = self.vocabulary.correct_spoken_after_with_phrases(
@@ -186,7 +177,7 @@ impl<'a> SegmentCorrector<'a> {
     fn punctuate(
         &mut self,
         corrected: Corrected,
-        boundary_before: Option<SentenceBoundary>,
+        boundary_before: SentenceBoundary,
     ) -> Option<Punctuated> {
         if corrected.text.is_empty() {
             return None;
@@ -261,11 +252,11 @@ fn joined(first: Punctuated, next: Punctuated) -> Punctuated {
 
 /// What sits before a streamed segment typed after `typed`. It is
 /// [`Preceding::SentenceEnd`] when `boundary_before` says a sentence
-/// ended, or when it is `None` and `sentences` holds back a closing mark.
+/// ended, or when it is unknown and `sentences` holds back a closing mark.
 fn preceding<'a>(
     typed: &'a str,
     sentences: &SentenceEnds,
-    boundary_before: Option<&SentenceBoundary>,
+    boundary_before: SentenceBoundary,
     after_symbol: bool,
 ) -> Preceding<'a> {
     if typed.is_empty() {
@@ -306,7 +297,7 @@ pub(super) mod tests {
 
     fn typed(corrector: &mut SegmentCorrector<'_>, segment: &str, ended: Option<bool>) -> String {
         corrector
-            .push(segment, ended.map(Into::into))
+            .push(segment, &ended.into())
             .map(|punctuated| punctuated.text)
             .unwrap_or_default()
     }
@@ -317,14 +308,8 @@ pub(super) mod tests {
         let mut corrector = SegmentCorrector::new(&vocabulary);
         assert_eq!(typed(&mut corrector, "We should.", None), "We should");
 
-        assert_eq!(
-            corrector.push("", Some(SentenceBoundary::Ended(None))),
-            None
-        );
-        assert_eq!(
-            corrector.push("twenty", Some(SentenceBoundary::Ended(None))),
-            None
-        );
+        assert_eq!(corrector.push("", &HeardBoundary::Ended), None);
+        assert_eq!(corrector.push("twenty", &HeardBoundary::Ended), None);
 
         let end = corrector.finish();
         assert_eq!(end.words.map(|words| words.text).as_deref(), Some(". 20"));
@@ -336,7 +321,7 @@ pub(super) mod tests {
     fn a_streamed_segment_leaves_its_end_open() {
         let vocabulary = VocabularyMatcher::default();
         let mut corrector = SegmentCorrector::new(&vocabulary);
-        let open_src = corrector.push("open src", None).unwrap();
+        let open_src = corrector.push("open src", &HeardBoundary::Unknown).unwrap();
         assert_eq!(open_src.spacing.ending, Ending::Open);
         let end = corrector.finish();
         assert_eq!(end.text, "open src");
@@ -347,7 +332,7 @@ pub(super) mod tests {
         let vocabulary = VocabularyMatcher::default();
         let mut corrector = SegmentCorrector::keeping_marks(&vocabulary);
         let should = corrector
-            .push("We should.", Some(SentenceBoundary::GoesOn))
+            .push("We should.", &HeardBoundary::GoesOn)
             .unwrap();
         assert_eq!(should.text, "We should.");
         assert_eq!(should.spacing.ending, Ending::Spaced);
@@ -378,7 +363,7 @@ pub(super) mod tests {
         let mut prose = SegmentCorrector::new(&vocabulary).with_writing(Writing::Prose);
         let mut commands = SegmentCorrector::new(&vocabulary);
         for corrector in [&mut prose, &mut commands] {
-            let _ = corrector.push("and forward slash or", None);
+            let _ = corrector.push("and forward slash or", &HeardBoundary::Unknown);
         }
         assert_eq!(prose.finish().text, "and/or");
         assert_eq!(commands.finish().text, "and /or");
@@ -388,34 +373,39 @@ pub(super) mod tests {
     fn a_period_decoded_after_its_word_was_typed_still_reaches_the_text() {
         let vocabulary = VocabularyMatcher::default();
         let mut plain = SegmentCorrector::new(&vocabulary);
-        let _ = plain.push("it works", None);
-        let _ = plain.push("But why", Some(SentenceBoundary::after("Works.")));
+        let _ = plain.push("it works", &HeardBoundary::Unknown);
+        let _ = plain.push("But why", &HeardBoundary::after("Works."));
         assert_eq!(plain.finish().text, "it works. But why");
         // Held words go out first, and the mark follows them.
         let mut held = SegmentCorrector::new(&vocabulary);
-        let _ = held.push("it is twenty", None);
-        let _ = held.push("Then go", Some(SentenceBoundary::after("twenty.")));
+        let _ = held.push("it is twenty", &HeardBoundary::Unknown);
+        let _ = held.push("Then go", &HeardBoundary::after("twenty."));
         assert_eq!(held.finish().text, "it is 20. Then go");
     }
 
     #[test]
     fn a_mark_decoded_on_a_word_that_was_not_the_last_pushed_is_not_typed() {
         let vocabulary = VocabularyMatcher::default();
-        let late = || Some(SentenceBoundary::after("stop!"));
+        let late = HeardBoundary::after("stop!");
         let mut dropped = SegmentCorrector::new(&vocabulary);
-        let _ = dropped.push("I said", None);
-        let _ = dropped.push("And left", late());
+        let _ = dropped.push("I said", &HeardBoundary::Unknown);
+        let _ = dropped.push("And left", &late);
         assert_eq!(dropped.finish().text, "I said And left");
         // A segment with no words left is not the last word either.
         let mut emptied = SegmentCorrector::new(&vocabulary);
-        let _ = emptied.push("please stop", None);
-        let _ = emptied.push("", Some(SentenceBoundary::GoesOn));
-        let _ = emptied.push("And left", Some(SentenceBoundary::after("um!")));
+        let _ = emptied.push("please stop", &HeardBoundary::Unknown);
+        let _ = emptied.push("", &HeardBoundary::GoesOn);
+        let _ = emptied.push("And left", &HeardBoundary::after("um!"));
         assert_eq!(emptied.finish().text, "please stop And left");
+        // A word spelled nearly the same is another word.
+        let mut respelled = SegmentCorrector::new(&vocabulary);
+        let _ = respelled.push("We'll", &HeardBoundary::Unknown);
+        let _ = respelled.push("see", &HeardBoundary::after("Well."));
+        assert_eq!(respelled.finish().text, "We'll see");
         // Held words are still the last pushed once they go out.
         let mut held = SegmentCorrector::new(&vocabulary);
-        let _ = held.push("it is twenty", None);
-        let _ = held.push("Then go", late());
+        let _ = held.push("it is twenty", &HeardBoundary::Unknown);
+        let _ = held.push("Then go", &late);
         assert_eq!(held.finish().text, "it is 20 Then go");
     }
 
@@ -428,10 +418,10 @@ pub(super) mod tests {
     ) {
         let vocabulary = listing(&[]);
         let mut corrector = SegmentCorrector::new(&vocabulary).with_writing(Writing::Commands);
-        let _ = corrector.push("use H T T P", None);
+        let _ = corrector.push("use H T T P", &HeardBoundary::Unknown);
 
         let next = corrector
-            .push("S now", sentence_ended_before.map(Into::into))
+            .push("S now", &sentence_ended_before.into())
             .unwrap();
 
         assert_eq!(next.text, typed);
@@ -466,7 +456,7 @@ pub(super) mod tests {
     ) -> String {
         let mut corrector = SegmentCorrector::new(vocabulary).with_writing(writing);
         for (piece, sentence_ended_before) in pieces {
-            let _ = corrector.push(piece, sentence_ended_before.map(Into::into));
+            let _ = corrector.push(piece, &(*sentence_ended_before).into());
         }
         corrector.finish().text
     }
@@ -958,10 +948,10 @@ pub(super) mod tests {
     fn a_dot_ending_a_segment_waits_for_the_next(#[case] pieces: &[&str], #[case] typed: &str) {
         let vocabulary = VocabularyMatcher::new(["press.rs"]).unwrap();
         let mut corrector = SegmentCorrector::new(&vocabulary);
-        let first = corrector.push(pieces[0], None).unwrap();
+        let first = corrector.push(pieces[0], &HeardBoundary::Unknown).unwrap();
         assert!(!first.text.contains("dot") && !first.text.contains('.'));
         for piece in &pieces[1..] {
-            let _ = corrector.push(piece, None);
+            let _ = corrector.push(piece, &HeardBoundary::Unknown);
         }
         assert_eq!(corrector.finish().text, typed);
     }
@@ -992,8 +982,8 @@ pub(super) mod tests {
     fn a_segment_break_does_not_start_a_filename(#[case] first: &str, #[case] expected: &str) {
         let vocabulary = listing(&["Cargo.toml"]);
         let mut corrector = SegmentCorrector::new(&vocabulary);
-        let _ = corrector.push(first, None);
-        let _ = corrector.push("cargo.toml", Some(SentenceBoundary::GoesOn));
+        let _ = corrector.push(first, &HeardBoundary::Unknown);
+        let _ = corrector.push("cargo.toml", &HeardBoundary::GoesOn);
         assert_eq!(corrector.text(), expected);
         assert_eq!(corrector.finish().text, expected);
     }
@@ -1002,8 +992,8 @@ pub(super) mod tests {
     fn a_split_opening_bracket_still_allows_a_filename() {
         let vocabulary = listing(&["Cargo.toml"]);
         let mut corrector = SegmentCorrector::new(&vocabulary);
-        let _ = corrector.push("open (", None);
-        let _ = corrector.push("cargo.toml", Some(SentenceBoundary::GoesOn));
+        let _ = corrector.push("open (", &HeardBoundary::Unknown);
+        let _ = corrector.push("cargo.toml", &HeardBoundary::GoesOn);
         assert!(corrector.release_paused().is_none());
         assert_eq!(corrector.finish().text, "open (Cargo.toml");
     }
@@ -1040,9 +1030,9 @@ pub(super) mod tests {
     ) {
         let vocabulary = listing(&["Cargo.toml", "README.md"]);
         let mut corrector = SegmentCorrector::new(&vocabulary);
-        let _ = corrector.push(first, None);
+        let _ = corrector.push(first, &HeardBoundary::Unknown);
         let _ = corrector.release_paused();
-        let _ = corrector.push(next, Some(SentenceBoundary::GoesOn));
+        let _ = corrector.push(next, &HeardBoundary::GoesOn);
         assert_eq!(corrector.finish().text, expected);
     }
 
@@ -1050,7 +1040,7 @@ pub(super) mod tests {
     fn finishing_after_a_pause_restores_the_listed_filename() {
         let vocabulary = listing(&["My_App.py"]);
         let mut corrector = SegmentCorrector::new(&vocabulary);
-        let _ = corrector.push("run my_app.PY", None);
+        let _ = corrector.push("run my_app.PY", &HeardBoundary::Unknown);
         assert!(corrector.release_paused().is_none());
         assert_eq!(corrector.text(), "run");
         assert_eq!(corrector.finish().text, "run My_App.py");
@@ -1066,7 +1056,7 @@ pub(super) mod tests {
     ) {
         let vocabulary = listing(names);
         let mut corrector = SegmentCorrector::new(&vocabulary);
-        assert!(corrector.push(heard, None).is_none());
+        assert!(corrector.push(heard, &HeardBoundary::Unknown).is_none());
         assert_eq!(corrector.release_paused().unwrap().text, heard);
         assert_eq!(corrector.finish().text, heard);
     }
@@ -1081,7 +1071,10 @@ pub(super) mod tests {
     ) {
         let vocabulary = VocabularyMatcher::default();
         let mut corrector = SegmentCorrector::new(&vocabulary);
-        assert_eq!(corrector.push(heard, None).unwrap().text, typed);
+        assert_eq!(
+            corrector.push(heard, &HeardBoundary::Unknown).unwrap().text,
+            typed
+        );
 
         let released = corrector.release_paused().unwrap();
 

@@ -1175,6 +1175,7 @@ fn remove_form(
 mod tests {
     use super::super::VocabularyMatcher;
     use super::*;
+    use crate::transcription::HeardBoundary;
     use crate::transcription::layer::SegmentCorrector;
 
     const NAMES: &[&str] = &[
@@ -1306,7 +1307,11 @@ mod tests {
                 let mut corrector = SegmentCorrector::new(matcher);
                 let typed: Vec<Option<String>> = words
                     .iter()
-                    .map(|word| corrector.push(word, None).map(|typed| typed.text))
+                    .map(|word| {
+                        corrector
+                            .push(word, &HeardBoundary::Unknown)
+                            .map(|typed| typed.text)
+                    })
                     .collect();
                 (typed, corrector.finish().text)
             };

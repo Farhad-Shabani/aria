@@ -2,6 +2,7 @@
 //! per-project matcher typed for the same parts.
 
 use aria_kit::cancel::CancelToken;
+use aria_kit::transcription::HeardBoundary;
 use aria_kit::transcription::layer::SegmentCorrector;
 use aria_kit::transcription::layer::VocabularyMatcher;
 use aria_kit::transcription::layer::vocabulary::{
@@ -130,7 +131,11 @@ fn trace(matcher: &VocabularyMatcher) -> Vec<String> {
             let mut corrector = SegmentCorrector::new(matcher);
             let typed: Vec<Option<String>> = cut
                 .iter()
-                .map(|segment| corrector.push(segment, None).map(|typed| typed.text))
+                .map(|segment| {
+                    corrector
+                        .push(segment, &HeardBoundary::Unknown)
+                        .map(|typed| typed.text)
+                })
                 .collect();
             let end = corrector.finish();
             lines.push(format!("{cut:?} -> {typed:?} {:?}", end.text));

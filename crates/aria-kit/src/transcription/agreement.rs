@@ -8,7 +8,7 @@ use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
 
 use super::layer::SpokenParts;
-use super::sentences::{SentenceBoundary, goes_on, without_closing_mark};
+use super::sentences::{HeardBoundary, ends_sentence, without_closing_mark};
 use super::{
     ChunkStep, Horizon, Hypothesis, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
     TranscriptSegment, TranscriptUpdate, TranscriptionError, check_cancelled,
@@ -91,7 +91,7 @@ struct Lookback {
     /// changes as it grows, and a start found again would move with it.
     from: u64,
     /// How the latest decode wrote the last word before the cut.
-    boundary_at_cut: Option<SentenceBoundary>,
+    boundary_at_cut: Option<HeardBoundary>,
 }
 
 #[derive(Clone, Copy)]
@@ -603,7 +603,7 @@ impl AgreementState {
                 // mark written on it here is not known to be on that word.
                 lookback.boundary_at_cut = buffer_words
                     .checked_sub(1)
-                    .map(|before| SentenceBoundary::after(&words[before].text).unmarked());
+                    .map(|before| HeardBoundary::from(Some(ends_sentence(&words[before].text))));
             }
             words.drain(..buffer_words);
         }
@@ -1416,8 +1416,11 @@ impl Agreement {
         let start = range.start;
         let segment = segment_of(&self.candidate[range.clone()])?;
         let at_cut = self.lookback.take().and_then(|cut| cut.boundary_at_cut);
-        let before = self.boundary_before(&self.candidate, start).or(at_cut);
-        if goes_on(before.as_ref())
+        let before = self
+            .boundary_before(&self.candidate, start)
+            .or(at_cut)
+            .unwrap_or_default();
+        if before == HeardBoundary::GoesOn
             && let Some(last) = self.delivered.last_mut()
         {
             last.text.truncate(without_closing_mark(&last.text).len());
@@ -1430,12 +1433,11 @@ impl Agreement {
 
     /// How the decode wrote the word before `at`. Its mark stays only when
     /// the words before `at` are the buffer's delivered words, in place, so
-    /// the marked word is the last one delivered. `None` when `at` opens
-    /// `words`.
-    fn boundary_before(&self, words: &[Word], at: usize) -> Option<SentenceBoundary> {
-        let marked = &words[at.checked_sub(1)?].text;
-        let boundary = SentenceBoundary::after(marked);
-        if boundary == SentenceBoundary::GoesOn {
+    /// the marked word sits where the last one delivered does. `None` when
+    /// `at` opens `words`.
+    fn boundary_before(&self, words: &[Word], at: usize) -> Option<HeardBoundary> {
+        let boundary = HeardBoundary::after(&words[at.checked_sub(1)?].text);
+        if boundary == HeardBoundary::GoesOn {
             return Some(boundary);
         }
         let own = &self.delivered[self.carried..];
@@ -1443,11 +1445,10 @@ impl Agreement {
             && own.iter().zip(words).all(|(delivered, heard)| {
                 spoken_chars(&delivered.text).eq(spoken_chars(&heard.text))
             });
-        Some(match own.last() {
-            // Agreement reads past case and punctuation; the marked word
-            // must be the same word, so "Well." does not end "We'll".
-            Some(last) if in_place => boundary.kept_after(&last.text),
-            _ => boundary.unmarked(),
+        Some(if in_place {
+            boundary
+        } else {
+            boundary.unmarked()
         })
     }
 

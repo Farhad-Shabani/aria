@@ -43,7 +43,7 @@ struct Held {
     /// Bytes at the start belonging to a listed phrase that began in released text.
     phrase_prefix: usize,
     /// How the decode heard the word before the first held word.
-    boundary_before: Option<SentenceBoundary>,
+    boundary_before: SentenceBoundary,
 }
 
 /// Text a stream can type now, once [`DeferredWords`] has taken its share.
@@ -53,7 +53,7 @@ pub(super) struct Unheld {
     pub(super) phrase_edges: PhraseEdges,
     /// How the decode heard the word before `text`. Words held from an
     /// earlier segment keep that segment's reading.
-    pub(super) boundary_before: Option<SentenceBoundary>,
+    pub(super) boundary_before: SentenceBoundary,
 }
 
 impl DeferredWords {
@@ -70,8 +70,8 @@ impl DeferredWords {
     pub(super) fn hold<'t>(
         &mut self,
         text: &str,
-        boundary_before: Option<SentenceBoundary>,
-        before: impl FnOnce(Option<&SentenceBoundary>) -> Preceding<'t>,
+        boundary_before: SentenceBoundary,
+        before: impl FnOnce(SentenceBoundary) -> Preceding<'t>,
         vocabulary: &VocabularyMatcher,
         writing: Writing,
     ) -> Unheld {
@@ -85,7 +85,7 @@ impl DeferredWords {
         }
         let mut unheld = self.release(text, boundary_before, vocabulary);
         let unmarked = without_closing_mark(&unheld.text);
-        let before = before(unheld.boundary_before.as_ref());
+        let before = before(unheld.boundary_before);
         let from = vocabulary.spoken_deferred_from(
             unmarked,
             before,
@@ -103,8 +103,8 @@ impl DeferredWords {
             words: held.to_owned(),
             phrase_prefix,
             boundary_before: match rest {
-                "" => unheld.boundary_before.clone(),
-                rest => Some(SentenceBoundary::after(rest)),
+                "" => unheld.boundary_before,
+                rest => SentenceBoundary::after(rest),
             },
         });
         unheld.text.truncate(rest.len());
@@ -155,7 +155,7 @@ impl DeferredWords {
     fn release(
         &mut self,
         text: &str,
-        boundary_before: Option<SentenceBoundary>,
+        boundary_before: SentenceBoundary,
         vocabulary: &VocabularyMatcher,
     ) -> Unheld {
         let Some(held) = self.held.take() else {
@@ -165,7 +165,7 @@ impl DeferredWords {
                 boundary_before,
             };
         };
-        let words = if goes_on(boundary_before.as_ref()) {
+        let words = if goes_on(boundary_before) {
             without_closing_mark(&held.words)
         } else {
             &held.words
@@ -208,7 +208,7 @@ mod tests {
     fn hold(
         words: &mut DeferredWords,
         text: &str,
-        boundary_before: Option<SentenceBoundary>,
+        boundary_before: SentenceBoundary,
         vocabulary: &VocabularyMatcher,
     ) -> Unheld {
         words.hold(
@@ -229,7 +229,7 @@ mod tests {
             words
                 .hold(
                     "user underscore",
-                    None,
+                    SentenceBoundary::Unknown,
                     |_| Preceding::Start,
                     &vocabulary,
                     writing
@@ -239,7 +239,13 @@ mod tests {
         );
         let before = Preceding::Text("user");
         let next = words
-            .hold("id", None, |_| before, &vocabulary, writing)
+            .hold(
+                "id",
+                SentenceBoundary::Unknown,
+                |_| before,
+                &vocabulary,
+                writing,
+            )
             .text;
         assert_eq!(next, "underscore id");
         let corrected = vocabulary
@@ -255,25 +261,22 @@ mod tests {
     fn a_whole_held_segment_keeps_its_reading() {
         let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
-        assert_eq!(hold(&mut words, "Hello.", None, &vocabulary).text, "Hello.");
         assert_eq!(
-            hold(
-                &mut words,
-                "Twenty",
-                Some(SentenceBoundary::Ended(None)),
-                &vocabulary
-            )
-            .text,
+            hold(&mut words, "Hello.", SentenceBoundary::Unknown, &vocabulary).text,
+            "Hello."
+        );
+        assert_eq!(
+            hold(&mut words, "Twenty", SentenceBoundary::Ended, &vocabulary).text,
             ""
         );
         let unheld = hold(
             &mut words,
             "one apples.",
-            Some(SentenceBoundary::GoesOn),
+            SentenceBoundary::GoesOn,
             &vocabulary,
         );
         assert_eq!(unheld.text, "Twenty one apples.");
-        assert_eq!(unheld.boundary_before, Some(SentenceBoundary::Ended(None)));
+        assert_eq!(unheld.boundary_before, SentenceBoundary::Ended);
     }
 
     #[test]
@@ -284,20 +287,18 @@ mod tests {
             hold(
                 &mut words,
                 "It is. Twenty",
-                Some(SentenceBoundary::GoesOn),
+                SentenceBoundary::GoesOn,
                 &vocabulary
             )
             .text,
             "It is."
         );
-        let unheld = hold(
-            &mut words,
-            "apples.",
-            Some(SentenceBoundary::GoesOn),
-            &vocabulary,
-        );
+        let unheld = hold(&mut words, "apples.", SentenceBoundary::GoesOn, &vocabulary);
         assert_eq!(unheld.text, "Twenty apples.");
-        assert_eq!(unheld.boundary_before, Some(SentenceBoundary::after("is.")));
+        assert_eq!(
+            unheld.boundary_before,
+            SentenceBoundary::Marked(super::super::super::ClosingMark::Period)
+        );
     }
 
     #[test]
@@ -305,7 +306,13 @@ mod tests {
         let vocabulary = listing(&["db2"]);
         let mut words = DeferredWords::default();
         assert_eq!(
-            hold(&mut words, "run d b two", None, &vocabulary).text,
+            hold(
+                &mut words,
+                "run d b two",
+                SentenceBoundary::Unknown,
+                &vocabulary
+            )
+            .text,
             "run d b two"
         );
         assert!(words.finish().is_none());
@@ -316,7 +323,10 @@ mod tests {
         let vocabulary = VocabularyMatcher::new(["Area Fifty One"]).unwrap();
         let mut words = DeferredWords::default();
         let heard = "visit area fifty one";
-        assert_eq!(hold(&mut words, heard, None, &vocabulary).text, heard);
+        assert_eq!(
+            hold(&mut words, heard, SentenceBoundary::Unknown, &vocabulary).text,
+            heard
+        );
         assert!(words.finish().is_none());
     }
 
@@ -325,11 +335,17 @@ mod tests {
         let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
         assert_eq!(
-            hold(&mut words, "I have twenty.", None, &vocabulary).text,
+            hold(
+                &mut words,
+                "I have twenty.",
+                SentenceBoundary::Unknown,
+                &vocabulary
+            )
+            .text,
             "I have"
         );
         assert_eq!(
-            hold(&mut words, "", Some(SentenceBoundary::GoesOn), &vocabulary).text,
+            hold(&mut words, "", SentenceBoundary::GoesOn, &vocabulary).text,
             ""
         );
         assert_eq!(words.finish().unwrap().text, "twenty.");
@@ -340,14 +356,26 @@ mod tests {
         let v = listing(&["PostgreSQL"]);
         for name in ["Pablo", "Priya", "PyTorch", "postgr2"] {
             assert_eq!(
-                hold(&mut DeferredWords::default(), name, None, &v).text,
+                hold(
+                    &mut DeferredWords::default(),
+                    name,
+                    SentenceBoundary::Unknown,
+                    &v
+                )
+                .text,
                 name
             );
         }
         // No ASCII word can supply a listed word's full-width digit.
         let wide = listing(&["Nvidia\u{ff12}"]);
         assert_eq!(
-            hold(&mut DeferredWords::default(), "nvid", None, &wide).text,
+            hold(
+                &mut DeferredWords::default(),
+                "nvid",
+                SentenceBoundary::Unknown,
+                &wide
+            )
+            .text,
             "nvid"
         );
         for (start, end) in [("use postgre", "sql"), ("use pyst", "gresql")] {
@@ -363,13 +391,19 @@ mod tests {
         let vocabulary = listing(&["ID"]);
         let mut words = DeferredWords::default();
         assert_eq!(
-            hold(&mut words, "set x='server", None, &vocabulary).text,
+            hold(
+                &mut words,
+                "set x='server",
+                SentenceBoundary::Unknown,
+                &vocabulary
+            )
+            .text,
             "set"
         );
         let released = hold(
             &mut words,
             "one two three four five six seven eight nine",
-            None,
+            SentenceBoundary::Unknown,
             &vocabulary,
         );
         assert!(released.text.starts_with("x='server one two"));
@@ -401,14 +435,24 @@ mod tests {
     fn a_pause_releases_held_words_but_a_slash_waits_for_its_word() {
         let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
-        let typed = hold(&mut words, "open src forward slash", None, &vocabulary);
+        let typed = hold(
+            &mut words,
+            "open src forward slash",
+            SentenceBoundary::Unknown,
+            &vocabulary,
+        );
         assert_eq!(typed.text, "open src");
         assert!(words.release_paused(&vocabulary, &typed.text).is_none());
-        let next = hold(&mut words, "main", None, &vocabulary);
+        let next = hold(&mut words, "main", SentenceBoundary::Unknown, &vocabulary);
         assert_eq!(next.text, "forward slash main");
 
         let mut words = DeferredWords::default();
-        let typed = hold(&mut words, "version two dot", None, &vocabulary);
+        let typed = hold(
+            &mut words,
+            "version two dot",
+            SentenceBoundary::Unknown,
+            &vocabulary,
+        );
         assert_eq!(typed.text, "version");
         let released = words
             .release_paused(&vocabulary, &typed.text)
@@ -445,13 +489,13 @@ mod tests {
     ) {
         let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
-        let first = hold(&mut words, said, None, &vocabulary);
+        let first = hold(&mut words, said, SentenceBoundary::Unknown, &vocabulary);
         assert_eq!(first.text, typed);
         assert!(words.release_paused(&vocabulary, &first.text).is_none());
         let next = hold(
             &mut words,
             after_the_pause,
-            Some(SentenceBoundary::GoesOn),
+            SentenceBoundary::GoesOn,
             &vocabulary,
         );
         assert_eq!(next.text, released);
@@ -496,7 +540,13 @@ mod tests {
         let vocabulary = VocabularyMatcher::new(["New York City"]).unwrap();
         let mut words = DeferredWords::default();
         assert_eq!(
-            hold(&mut words, "visit new york", None, &vocabulary).text,
+            hold(
+                &mut words,
+                "visit new york",
+                SentenceBoundary::Unknown,
+                &vocabulary
+            )
+            .text,
             "visit new york"
         );
         assert!(words.finish().is_none());
@@ -507,10 +557,16 @@ mod tests {
         let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
         let nine = "one two three four five six seven eight nine";
-        assert_eq!(hold(&mut words, nine, None, &vocabulary).text, nine);
+        assert_eq!(
+            hold(&mut words, nine, SentenceBoundary::Unknown, &vocabulary).text,
+            nine
+        );
         assert!(words.finish().is_none());
         let eight = "one two three four five six seven eight";
-        assert_eq!(hold(&mut words, eight, None, &vocabulary).text, "");
+        assert_eq!(
+            hold(&mut words, eight, SentenceBoundary::Unknown, &vocabulary).text,
+            ""
+        );
     }
 
     #[test]

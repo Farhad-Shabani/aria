@@ -112,7 +112,7 @@ message InferenceSegment {
   // The word that mark was written on, without the mark. Present only with
   // closing_mark_before. A mark without it comes from a sender that
   // predates this field, and is not typed.
-  optional string closing_word_before = 7;
+  optional string marked_word_before = 7;
 }
 
 enum ClosingMark {

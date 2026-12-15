@@ -1050,7 +1050,7 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
     /// Types `text`, what is left of `heard` once cleaned.
     fn push(&mut self, heard: &TranscriptSegment, text: &str) -> Option<Punctuated> {
         self.vocabulary();
-        let typed = self.corrector.push(text, heard.boundary_before().cloned());
+        let typed = self.corrector.push(text, heard.boundary_before());
         self.held_since = self.corrector.is_holding().then(Instant::now);
         typed
     }
@@ -1933,7 +1933,7 @@ fn map_sink_error(error: impl Into<DictationError>, control: &ExecutionControl) 
 
 #[cfg(test)]
 mod tests {
-    use aria_kit::transcription::SentenceBoundary;
+    use aria_kit::transcription::{ClosingMark, HeardBoundary, MarkedWord};
 
     use super::*;
     use crate::dictation::FixedNames;
@@ -5842,18 +5842,18 @@ mod tests {
         let log = CallLog::default();
         let mut sinks = (log.history(), log.cursor());
         sinks.dictation_started(&settings, &control).unwrap();
-        let late = |word| Some(SentenceBoundary::after(word));
+        let late = |word| HeardBoundary::Marked(MarkedWord::new(word, ClosingMark::Question));
         // Each "?" was decoded on a filler that cleanup took out: a whole
         // segment while "twenty" was held, a segment's last word, and an
         // "hm" spelled like the "H&M" left before it.
         for (text, cleaned, before) in [
-            ("we need twenty", "we need twenty", None),
-            ("um", "", Some(SentenceBoundary::GoesOn)),
-            ("copies", "copies", late("um?")),
-            ("of the um", "of the", Some(SentenceBoundary::GoesOn)),
-            ("file", "file", late("um?")),
-            ("for H&M hm", "for H&M", Some(SentenceBoundary::GoesOn)),
-            ("stores", "stores", late("hm?")),
+            ("we need twenty", "we need twenty", HeardBoundary::Unknown),
+            ("um", "", HeardBoundary::GoesOn),
+            ("copies", "copies", late("um")),
+            ("of the um", "of the", HeardBoundary::GoesOn),
+            ("file", "file", late("um")),
+            ("for H&M hm", "for H&M", HeardBoundary::GoesOn),
+            ("stores", "stores", late("hm")),
         ] {
             let mut heard = heard(text);
             heard.segment = heard.segment.with_boundary_before(before);
@@ -5955,9 +5955,9 @@ mod tests {
         // Each segment after the first was decoded with the audio before
         // its cut, so the model heard the sentence so far.
         for (text, ended_before) in [
-            ("with the capital character.", None),
-            ("while it shouldn't.", Some(SentenceBoundary::GoesOn)),
-            ("Ship it.", Some(SentenceBoundary::Ended(None))),
+            ("with the capital character.", HeardBoundary::Unknown),
+            ("while it shouldn't.", HeardBoundary::GoesOn),
+            ("Ship it.", HeardBoundary::Ended),
         ] {
             let mut heard = heard(text);
             heard.segment = heard.segment.with_boundary_before(ended_before);
@@ -6488,8 +6488,8 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         for (text, sentence_ended_before) in [
-            ("I have twenty.", None),
-            ("one apple.", Some(SentenceBoundary::GoesOn)),
+            ("I have twenty.", HeardBoundary::Unknown),
+            ("one apple.", HeardBoundary::GoesOn),
         ] {
             let mut heard = heard(text);
             heard.segment = heard.segment.with_boundary_before(sentence_ended_before);
