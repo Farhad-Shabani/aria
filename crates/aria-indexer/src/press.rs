@@ -4,6 +4,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
+use aria_kit::transcription::FavoredWords;
 use aria_platform::delivery::Destination;
 use aria_settings::Directory;
 
@@ -121,6 +122,10 @@ impl PressVocabulary {
             cancel: self.cancel.clone(),
             reply,
         });
+    }
+
+    pub fn favored(&self) -> FavoredWords {
+        self.runtime.favored()
     }
 
     /// The project's newest names ready now, else the personal words now.

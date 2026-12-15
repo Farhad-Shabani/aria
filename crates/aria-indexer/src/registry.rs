@@ -11,6 +11,7 @@ use super::{
     select,
 };
 use aria_kit::cancel::{CancelToken, Deadline};
+use aria_kit::transcription::FavoredWords;
 use aria_kit::transcription::layer::vocabulary::{
     Holders, MatchError, NameTable, PersonalRules, SLOTS, Slot, TableWatch, VocabularyMatcher,
 };
@@ -265,12 +266,19 @@ enum Turn {
     Taken,
 }
 
+enum DictionaryState {
+    Changed,
+    Unconfirmed,
+    Current,
+}
+
 struct Registry {
     entries: HashMap<ProjectRoot, Entry>,
     /// The `None` key queues the personal rules' rebuild.
     pending: HashMap<Option<ProjectRoot>, Queued>,
     next_order: u64,
     last_attempt: HashMap<ProjectRoot, Instant>,
+    dictionary: DictionaryState,
     personal: Arc<VocabularyMatcher>,
     personal_revision: u64,
     /// Every project's names, built under the rules of `table_revision`.
@@ -782,6 +790,7 @@ impl Runtime {
                 pending: HashMap::new(),
                 next_order: 0,
                 last_attempt: HashMap::new(),
+                dictionary: DictionaryState::Unconfirmed,
                 personal: Arc::clone(&empty),
                 personal_revision: 0,
                 table: NameTable::new(personal.clone()),
@@ -963,6 +972,14 @@ impl Runtime {
         self.names(project.as_ref())
     }
 
+    pub fn favored(&self) -> FavoredWords {
+        let registry = self.registry();
+        match registry.dictionary {
+            DictionaryState::Current => registry.personal.favored(),
+            DictionaryState::Changed | DictionaryState::Unconfirmed => FavoredWords::default(),
+        }
+    }
+
     /// Personal words only, with no project.
     pub fn personal(&self) -> Arc<VocabularyMatcher> {
         Arc::clone(&self.registry().personal)
@@ -1005,7 +1022,10 @@ impl Runtime {
 
     /// Queues the personal rules' rebuild, for a change to their sources.
     pub fn rebuild_personal(&self) {
-        let queued = self.enqueue(&mut self.registry(), None, None, Refresh::Now, None);
+        let mut registry = self.registry();
+        registry.dictionary = DictionaryState::Changed;
+        let queued = self.enqueue(&mut registry, None, None, Refresh::Now, None);
+        drop(registry);
         if let Err(error) = queued.and_then(|()| self.wake()) {
             tracing::debug!(error = %error_chain(&error), "personal vocabulary rebuild not queued");
         }
@@ -1431,11 +1451,13 @@ fn fits(used: usize, bytes: usize) -> bool {
 pub(crate) mod tests {
     use super::worker::{Retry, within_budget};
     use super::*;
-    use crate::Completeness;
     use crate::extract::LocalExtractor;
     use crate::names::Lists;
     use crate::project::Identity;
-    use crate::{Candidate, Coverage, Discovery, Source, SourceKind, discover::LocalCollector};
+    use crate::{
+        Candidate, Completeness, Coverage, Discovery, PressVocabulary, Source, SourceKind,
+        discover::LocalCollector,
+    };
     use aria_kit::transcription::Writing;
     use aria_platform::sqlite::{AtRest, AtRestError};
     use std::path::Path;
@@ -2181,6 +2203,65 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_rejected_dictionary_keeps_spellings_but_stops_favoring_words_on_every_press() {
+        use std::fmt::Write;
+
+        let root = tempfile::tempdir().unwrap();
+        let dictionary = root.path().join("dictionary.txt");
+        let selected = project(root.path(), "aria-kit");
+        let (runtime, mut worker) = local_runtime(root.path());
+        edit_dictionary(root.path(), &mut worker, "vex16\n");
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let mut named =
+            PressVocabulary::for_project(Arc::clone(&runtime), found(&runtime, &selected));
+        let personal = PressVocabulary::off(Arc::clone(&runtime));
+        assert!(named.names().term_count() > 0);
+        assert!(named.favored().iter().eq(["vex16"]));
+
+        let mut oversized = String::new();
+        for index in 0..100_000 {
+            writeln!(oversized, "term{index:05}").unwrap();
+        }
+        for replacement in ["not\ta word", &oversized] {
+            std::fs::write(&dictionary, replacement).unwrap();
+            assert!(worker.refresh_personal().is_err());
+            assert_eq!(personal.favored().iter().next(), None);
+            assert_eq!(named.favored().iter().next(), None);
+            assert_eq!(runtime.favored().iter().next(), None);
+            assert_eq!(
+                named.names().correct("vex sixteen").as_deref(),
+                Some("vex16")
+            );
+
+            edit_dictionary(root.path(), &mut worker, "vex16\n");
+            assert!(personal.favored().iter().eq(["vex16"]));
+            assert!(named.favored().iter().eq(["vex16"]));
+        }
+
+        let mut large = String::new();
+        for index in 0..10_000 {
+            writeln!(large, "db{index}").unwrap();
+        }
+        edit_dictionary(root.path(), &mut worker, &large);
+        assert_eq!(named.favored().iter().next(), Some("db0"));
+        assert!(!named.favored().iter().any(|word| word == "vex16"));
+    }
+
+    #[test]
+    fn a_cancelled_reload_favors_neither_dictionary() {
+        let root = tempfile::tempdir().unwrap();
+        let (runtime, mut worker) = local_runtime(root.path());
+        edit_dictionary(root.path(), &mut worker, "db2\n");
+        std::fs::write(root.path().join("dictionary.txt"), "vex16\n").unwrap();
+        runtime.stop();
+
+        assert!(matches!(worker.refresh_personal(), Err(Error::Cancelled)));
+        let mut press = PressVocabulary::off(runtime);
+        assert_eq!(press.favored().iter().next(), None);
+        assert_eq!(press.names().correct("d b two").as_deref(), Some("db2"));
+    }
+
+    #[test]
     fn pairs_that_failed_to_read_come_back_with_no_edit() {
         let temporary = tempfile::tempdir().unwrap();
         let dictionary = temporary.path().join("dictionary.txt");
@@ -2262,16 +2343,20 @@ pub(crate) mod tests {
         std::fs::write(root.path().join("dictionary.txt"), "db2\n").unwrap();
         let (runtime, mut worker) = local_runtime(root.path());
         worker.initialize_personal().unwrap();
+        let names = PressVocabulary::off(Arc::clone(&runtime));
+        assert!(names.favored().iter().eq(["db2"]));
         assert_eq!(
             runtime.remove_word("db2").unwrap(),
             RemoveWordOutcome::Removed
         );
+        assert_eq!(names.favored().iter().next(), None);
         assert_eq!(
             runtime.remove_word("db2").unwrap(),
             RemoveWordOutcome::NotListed
         );
         assert!(runtime.list_words().unwrap().is_empty());
         worker.refresh_personal().unwrap();
+        assert_eq!(names.favored().iter().next(), None);
         assert_eq!(press(&runtime, None).correct("d b two"), None);
     }
 
@@ -3864,6 +3949,7 @@ pub(crate) mod tests {
 
         let personal = press(&runtime, None);
         let named = press(&runtime, Some(&selected));
+        let removed = runtime.remove_word("db2");
 
         // The rebuild goes on before any assertion can unwind, since the
         // worker's join waits for it.
@@ -3873,6 +3959,8 @@ pub(crate) mod tests {
         let refreshed = runtime.refresh(Some(selected), &CancelToken::never());
         drop(thread);
         refreshed.unwrap();
+        assert_eq!(removed.unwrap(), RemoveWordOutcome::Removed);
+        assert!(!runtime.favored().iter().any(|word| word == "db2"));
         assert_eq!(personal.correct("vexy").as_deref(), Some("db2"));
         assert!(named.term_count() > 0);
         assert_eq!(personal.correct("vex sixteen"), None);

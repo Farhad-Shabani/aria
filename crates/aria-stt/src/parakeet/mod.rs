@@ -34,8 +34,9 @@ use aria_kit::backend::onnx::{environment, without_environment_providers};
 use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
-    Cadence, Engine, Hypothesis, Language, Recognizer, Stream, StreamingEngine, TimedWord,
-    TranscriptionError, WindowOpening, check_cancelled, validate_model_directory, word_timings,
+    Cadence, Engine, FavoredWords, Hypothesis, Language, Recognizer, Stream, StreamingEngine,
+    TimedWord, TranscriptionError, WindowOpening, check_cancelled, validate_model_directory,
+    word_timings,
 };
 
 /// Names this engine under `stt.backend` and in its own errors.
@@ -101,8 +102,52 @@ pub const MODEL: &[ModelDownload] = &[
 /// The twenty-second cap bounds re-decode cost.
 pub const CADENCE: Cadence = Cadence::from_millis(500, 20000);
 
+// Higher values cause long lists to substitute similar-sounding ordinary words.
+const FAVOR_STRENGTH: f32 = 1.0;
+const MAX_FAVORED_WORDS: usize = 1_000;
+
 pub struct Parakeet {
-    model: Mutex<Box<ParakeetTDT>>,
+    model: Mutex<ParakeetModel>,
+}
+
+struct ParakeetModel {
+    decoder: Box<ParakeetTDT>,
+    hotwords: AppliedHotwords,
+}
+
+#[derive(Default)]
+struct AppliedHotwords {
+    applied: Vec<String>,
+}
+
+impl AppliedHotwords {
+    // Skip unchanged lists because `set_hotwords` scans the full model vocabulary.
+    fn next_phrases<'a>(&mut self, words: &'a FavoredWords) -> Option<Vec<&'a str>> {
+        if words.iter().nth(MAX_FAVORED_WORDS).is_some() {
+            if self.applied.is_empty() {
+                return None;
+            }
+            self.applied.clear();
+            return Some(Vec::new());
+        }
+        // Partial windows can complete symbol-joined names before the speaker
+        // says the suffix, so leave them to spelling correction.
+        let eligible = |word: &&str| {
+            word.chars()
+                .all(|c| c.is_alphanumeric() || c.is_whitespace())
+        };
+        if self
+            .applied
+            .iter()
+            .map(String::as_str)
+            .eq(words.iter().filter(eligible))
+        {
+            return None;
+        }
+        let phrases: Vec<&str> = words.iter().filter(eligible).collect();
+        self.applied = phrases.iter().map(|&phrase| phrase.to_owned()).collect();
+        Some(phrases)
+    }
 }
 
 #[derive(Clone)]
@@ -166,7 +211,10 @@ impl Engine for Parakeet {
         .map_err(|source| load_error(BackendError::engine(source)))?;
         check_cancelled(cancel)?;
         Ok(Self {
-            model: Mutex::new(Box::new(model)),
+            model: Mutex::new(ParakeetModel {
+                decoder: Box::new(model),
+                hotwords: AppliedHotwords::default(),
+            }),
         })
     }
 }
@@ -201,7 +249,7 @@ impl Recognizer for Parakeet {
             .model
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (text, tokens) = decode_window(&mut model, samples)?;
+        let (text, tokens) = decode_window(&mut model.decoder, samples)?;
         check_cancelled(cancel)?;
         let words = word_timings(tokens.iter().map(|token| {
             let timing = TimedWord {
@@ -211,6 +259,21 @@ impl Recognizer for Parakeet {
             (token.text.as_str(), timing)
         }));
         Ok(Hypothesis::with_words(text, words))
+    }
+
+    /// Accepts up to 1,000 entries and favors only phrases of letters, digits,
+    /// and whitespace. A longer list clears the previous favored words.
+    fn favor(&self, words: &FavoredWords, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        check_cancelled(cancel)?;
+        let mut model = self
+            .model
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        check_cancelled(cancel)?;
+        if let Some(phrases) = model.hotwords.next_phrases(words) {
+            model.decoder.set_hotwords(&phrases, FAVOR_STRENGTH);
+        }
+        check_cancelled(cancel)
     }
 }
 
@@ -268,6 +331,53 @@ fn decode_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_reach_the_model_only_when_they_change() {
+        let mut hotwords = AppliedHotwords::default();
+        let listed = FavoredWords::new(["Qwen", "tmux"]);
+
+        assert_eq!(hotwords.next_phrases(&FavoredWords::default()), None);
+        assert_eq!(hotwords.next_phrases(&listed), Some(vec!["Qwen", "tmux"]));
+        assert_eq!(
+            hotwords.next_phrases(&FavoredWords::new(["Qwen", "tmux"])),
+            None
+        );
+        assert_eq!(
+            hotwords.next_phrases(&FavoredWords::default()),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn a_listed_suffix_cannot_decide_what_the_speaker_has_not_said_yet() {
+        let mut hotwords = AppliedHotwords::default();
+        let mixed = FavoredWords::new(["Qwen2", "alpha beta", "alpha.org", "alpha.com", "RMA-DM"]);
+
+        assert_eq!(
+            hotwords.next_phrases(&mixed),
+            Some(vec!["Qwen2", "alpha beta"])
+        );
+        assert_eq!(
+            hotwords.next_phrases(&FavoredWords::new(["alpha.org"])),
+            Some(vec![])
+        );
+        assert_eq!(hotwords.next_phrases(&FavoredWords::new(["RMA-DM"])), None);
+    }
+
+    #[test]
+    fn a_large_dictionary_clears_the_previous_boost_without_favoring_a_subset() {
+        let mut hotwords = AppliedHotwords::default();
+        let words = |n| FavoredWords::new((0..n).map(|i| format!("term{i}")));
+
+        assert_eq!(
+            hotwords.next_phrases(&words(1_000)).map(|p| p.len()),
+            Some(1_000)
+        );
+        assert_eq!(hotwords.next_phrases(&words(1_001)), Some(vec![]));
+        assert_eq!(hotwords.next_phrases(&words(1_002)), None);
+        assert_eq!(hotwords.next_phrases(&words(1)), Some(vec!["term0"]));
+    }
 
     #[test]
     fn a_new_config_keeps_the_joint_on_the_cpu() {

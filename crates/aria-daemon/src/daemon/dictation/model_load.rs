@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use aria_kit::cancel::CancelToken;
 use aria_kit::primitives::slot::Slot;
-use aria_kit::transcription::{ChunkStream, Hypothesis, Language, Recognizer, TranscriptionError};
+use aria_kit::transcription::{
+    ChunkStream, FavoredWords, Hypothesis, Language, Recognizer, TranscriptionError,
+};
 
 type Build<E> = dyn Fn(&CancelToken) -> Result<E, TranscriptionError> + Send + Sync;
 
@@ -225,6 +227,10 @@ impl<E: Recognizer> Recognizer for ModelLoad<E> {
     ) -> Result<Option<Box<dyn ChunkStream>>, TranscriptionError> {
         self.get(cancel)?.open_stream(language, cancel)
     }
+
+    fn favor(&self, words: &FavoredWords, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        self.get(cancel)?.favor(words, cancel)
+    }
 }
 
 #[cfg(test)]
@@ -330,6 +336,57 @@ mod tests {
         finish.send(()).unwrap();
         reload.join().unwrap().unwrap();
         assert_eq!(*model.get(&CancelToken::never()).unwrap(), 5);
+    }
+
+    #[test]
+    fn favored_words_load_the_model_once_and_reach_it() {
+        #[derive(Default)]
+        struct Remembering(std::sync::Mutex<Vec<FavoredWords>>);
+
+        impl Recognizer for Remembering {
+            fn validate_language(
+                &self,
+                _language: &Language,
+                _cancel: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                Ok(())
+            }
+
+            fn recognize_with(
+                &self,
+                _samples: &[f32],
+                _language: &Language,
+                _cancel: &CancelToken,
+            ) -> Result<Hypothesis, TranscriptionError> {
+                unreachable!("nothing is decoded")
+            }
+
+            fn favor(
+                &self,
+                words: &FavoredWords,
+                _cancel: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                self.0.lock().unwrap().push(words.clone());
+                Ok(())
+            }
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let build_attempts = Arc::clone(&attempts);
+        let model = ModelLoad::new(move |_cancel| {
+            build_attempts.fetch_add(1, Ordering::SeqCst);
+            Ok(Remembering::default())
+        });
+        let words = FavoredWords::new(["Qwen"]);
+
+        model.favor(&words, &CancelToken::never()).unwrap();
+        model
+            .validate_language(&Language::Automatic, &CancelToken::never())
+            .unwrap();
+
+        let loaded = model.get(&CancelToken::never()).unwrap();
+        assert_eq!(*loaded.0.lock().unwrap(), [words]);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
     }
 
     #[test]

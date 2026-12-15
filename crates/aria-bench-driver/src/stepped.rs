@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use aria_kit::audio::{Recording, RecordingReader};
 use aria_kit::cancel::CancelToken;
+use aria_kit::transcription::FavoredWords;
 use aria_voice::stt::{ChunkStream, Emitted, Hypothesis, Language, Recognizer, TranscriptionError};
 
 /// Where finished decodes send the permits that release a stepped replay's
@@ -92,6 +93,10 @@ impl<R: Recognizer> Recognizer for Stepped<R> {
             inner,
             step: self.step.clone(),
         })))
+    }
+
+    fn favor(&self, words: &FavoredWords, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        self.inner.favor(words, cancel)
     }
 }
 
@@ -193,6 +198,48 @@ mod tests {
         assert_eq!(waiting.try_recv(), Ok(()));
         assert_eq!(waiting.try_recv(), Ok(()));
         assert_eq!(waiting.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn stepped_forwards_favored_words() {
+        #[derive(Default)]
+        struct Remembering(Mutex<Vec<FavoredWords>>);
+
+        impl Recognizer for Remembering {
+            fn validate_language(
+                &self,
+                _language: &Language,
+                _cancel: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                Ok(())
+            }
+
+            fn recognize_with(
+                &self,
+                _samples: &[f32],
+                _language: &Language,
+                _cancel: &CancelToken,
+            ) -> Result<Hypothesis, TranscriptionError> {
+                unreachable!("nothing is decoded")
+            }
+
+            fn favor(
+                &self,
+                words: &FavoredWords,
+                _cancel: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                self.0.lock().unwrap().push(words.clone());
+                Ok(())
+            }
+        }
+
+        let inner = Arc::new(Remembering::default());
+        let stepped = Stepped::new(Arc::clone(&inner), Step::default());
+        let words = FavoredWords::new(["Qwen"]);
+
+        stepped.favor(&words, &CancelToken::never()).unwrap();
+
+        assert_eq!(*inner.0.lock().unwrap(), [words]);
     }
 
     #[test]

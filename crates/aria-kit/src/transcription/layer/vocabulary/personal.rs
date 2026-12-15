@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::cancel::CancelToken;
+use crate::transcription::FavoredWords;
 
 use super::super::claim::{Claimed, Place, Word};
 use super::super::deferred::MAX_HELD_WORDS;
@@ -31,7 +32,7 @@ pub struct PersonalRules {
 
 #[derive(Default, PartialEq)]
 struct Rules {
-    terms: Vec<String>,
+    terms: Arc<[String]>,
     known: Vec<Vec<char>>,
     forms: Forms,
     /// Where each pair sits in `forms`, ordered by its spoken side with
@@ -92,6 +93,10 @@ impl PersonalRules {
             return Err(MatchError::TooLarge);
         }
         Ok(rules.finish())
+    }
+
+    pub(super) fn favored(&self) -> FavoredWords {
+        FavoredWords::shared(Arc::clone(&self.rules.terms))
     }
 
     pub fn estimated_bytes(&self) -> usize {
@@ -178,7 +183,7 @@ impl Rules {
         Self {
             known: known(&terms),
             acronyms: acronyms(&terms),
-            terms,
+            terms: terms.into(),
             ..Self::default()
         }
     }
@@ -193,7 +198,7 @@ impl Rules {
     /// What the rules cost without the lookup built from them.
     fn stored_bytes(&self) -> usize {
         size_of::<Self>()
-            + self.terms.capacity() * std::mem::size_of::<String>()
+            + self.terms.len() * size_of::<String>()
             + self.terms.iter().map(String::capacity).sum::<usize>()
             + self.known.capacity() * std::mem::size_of::<Vec<char>>()
             + self.acronyms.capacity() * std::mem::size_of::<usize>()
@@ -1223,6 +1228,18 @@ mod tests {
             .unwrap()
             .of("aria dash kit");
         assert_eq!(respellings.len(), MAX_RESPELLINGS);
+    }
+
+    #[test]
+    fn rules_that_differ_only_in_learned_pairs_favor_equal_words() {
+        let terms = || vec!["db9".to_owned(), "vex16".to_owned()];
+        let learned = vec![("db two".to_owned(), "db9".to_owned())];
+
+        let before = PersonalRules::new(terms(), vec![]);
+        let after = PersonalRules::new(terms(), learned);
+
+        assert!(before != after);
+        assert_eq!(before.favored(), after.favored());
     }
 
     #[test]

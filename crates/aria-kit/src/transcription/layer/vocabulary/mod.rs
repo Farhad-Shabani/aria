@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::ops::Range;
 
 use crate::cancel::CancelToken;
+use crate::transcription::FavoredWords;
 
 pub(super) mod built_in;
 mod fuzzy;
@@ -191,6 +192,11 @@ impl VocabularyMatcher {
 
     fn personal(&self) -> &PersonalRules {
         self.table.personal()
+    }
+
+    /// Returns only personal words, excluding project names.
+    pub fn favored(&self) -> FavoredWords {
+        self.personal().favored()
     }
 
     pub fn correct(&self, text: &str) -> Option<String> {
@@ -1035,6 +1041,19 @@ mod tests {
             .map(|(spoken, target)| ((*spoken).to_owned(), (*target).to_owned()))
             .collect();
         PersonalRules::new(vec![], learned)
+    }
+
+    #[test]
+    fn a_matcher_favors_its_personal_words_and_no_project_names() {
+        let personal = PersonalRules::new(vec!["Qwen".into(), "db2".into()], vec![]);
+
+        let matcher = compile(&["aria-kit"], personal);
+
+        assert_eq!(
+            matcher.favored().iter().collect::<Vec<_>>(),
+            ["Qwen", "db2"]
+        );
+        assert_eq!(VocabularyMatcher::default().favored().iter().count(), 0);
     }
 
     fn compile(names: &[&str], personal: PersonalRules) -> VocabularyMatcher {

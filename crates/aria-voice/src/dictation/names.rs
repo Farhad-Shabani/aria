@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use aria_kit::transcription::FavoredWords;
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 use aria_platform::delivery::Destination;
 
@@ -20,6 +21,10 @@ pub trait PressNames {
     /// tells a change by pointer.
     fn names(&mut self) -> Arc<VocabularyMatcher>;
 
+    fn favored(&self) -> FavoredWords {
+        FavoredWords::default()
+    }
+
     /// The press's project root, once known.
     fn project(&self) -> Option<PathBuf>;
 
@@ -36,6 +41,10 @@ impl PressNames for FixedNames {
 
     fn names(&mut self) -> Arc<VocabularyMatcher> {
         Arc::clone(&self.0)
+    }
+
+    fn favored(&self) -> FavoredWords {
+        self.0.favored()
     }
 
     fn project(&self) -> Option<PathBuf> {
