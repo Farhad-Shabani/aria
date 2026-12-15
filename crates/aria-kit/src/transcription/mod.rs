@@ -1,6 +1,7 @@
 //! The speech-to-text contract engine crates implement.
 
 mod agreement;
+mod favored;
 mod heard;
 pub mod layer;
 mod native;
@@ -15,6 +16,7 @@ mod tests {
     mod horizon;
 }
 
+pub use favored::FavoredWords;
 pub use heard::{Heard, HeardUpdate, next_heard, next_heard_update, next_heard_update_within};
 pub use layer::{
     Backtrack, Corrected, JoinSymbols, Layer, Layered, RemoveHesitations, RemoveRepeats,
@@ -39,9 +41,9 @@ pub use session::Session;
 /// dependency.
 pub mod prelude {
     pub use super::{
-        Backtrack, Caret, JoinSymbols, Language, Layer, RemoveHesitations, RemoveRepeats, Session,
-        Streaming, Transcript, TranscriptSegment, Transcription, TranscriptionError,
-        VocabularyMatcher, Whole,
+        Backtrack, Caret, FavoredWords, JoinSymbols, Language, Layer, RemoveHesitations,
+        RemoveRepeats, Session, Streaming, Transcript, TranscriptSegment, Transcription,
+        TranscriptionError, VocabularyMatcher, Whole,
     };
     pub use crate::audio::RecordingReader;
     #[cfg(all(feature = "microphone", not(target_family = "wasm")))]
@@ -109,6 +111,14 @@ pub trait Recognizer: Send + Sync + 'static {
     ) -> Result<Option<OperationSource>, TranscriptionError> {
         let _ = (language, incremental, cancel);
         Ok(None)
+    }
+
+    /// Applies `words` to subsequent decodes until replaced. All callers of one
+    /// recognizer share this state. The default implementation ignores `words`,
+    /// so wrapper recognizers must forward this call.
+    fn favor(&self, words: &FavoredWords, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        let _ = (words, cancel);
+        Ok(())
     }
 }
 
@@ -202,6 +212,10 @@ impl<T: Recognizer + ?Sized> Recognizer for std::sync::Arc<T> {
     ) -> Result<Option<OperationSource>, TranscriptionError> {
         (**self).open_operation(language, incremental, cancel)
     }
+
+    fn favor(&self, words: &FavoredWords, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        (**self).favor(words, cancel)
+    }
 }
 
 impl<T: Recognizer + ?Sized> Recognizer for Box<T> {
@@ -237,6 +251,10 @@ impl<T: Recognizer + ?Sized> Recognizer for Box<T> {
         cancel: &CancelToken,
     ) -> Result<Option<OperationSource>, TranscriptionError> {
         (**self).open_operation(language, incremental, cancel)
+    }
+
+    fn favor(&self, words: &FavoredWords, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        (**self).favor(words, cancel)
     }
 }
 
@@ -674,6 +692,15 @@ impl<T, M: Mode, L: Layer> Transcription<T, M, L> {
 }
 
 impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
+    /// Applies `words` to later operations until replaced.
+    pub fn favor(
+        &self,
+        words: &FavoredWords,
+        cancel: &CancelToken,
+    ) -> Result<(), TranscriptionError> {
+        self.recognizer.favor(words, cancel)
+    }
+
     /// Starts an operation without a cancellation token.
     pub fn start<'a>(
         &'a self,
@@ -2060,6 +2087,50 @@ mod coordinator_tests {
         ) -> Result<Option<Box<dyn ChunkStream>>, TranscriptionError> {
             Ok(Some(Box::new(HelloStream)))
         }
+    }
+
+    #[test]
+    fn a_boxed_or_shared_recognizer_still_receives_favored_words() {
+        #[derive(Default)]
+        struct Remembering(Mutex<Vec<FavoredWords>>);
+
+        impl Recognizer for Remembering {
+            fn validate_language(
+                &self,
+                _language: &Language,
+                _cancel: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                Ok(())
+            }
+
+            fn recognize_with(
+                &self,
+                _samples: &[f32],
+                _language: &Language,
+                _cancel: &CancelToken,
+            ) -> Result<Hypothesis, TranscriptionError> {
+                unreachable!("nothing is decoded")
+            }
+
+            fn favor(
+                &self,
+                words: &FavoredWords,
+                _cancel: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                self.0.lock().unwrap().push(words.clone());
+                Ok(())
+            }
+        }
+
+        let recognizer = Arc::new(Remembering::default());
+        let words = FavoredWords::new(["Qwen", "tmux"]);
+        let boxed: Box<dyn Recognizer> = Box::new(Arc::clone(&recognizer));
+
+        Transcription::complete(boxed)
+            .favor(&words, &CancelToken::never())
+            .expect("the words are taken");
+
+        assert_eq!(*recognizer.0.lock().unwrap(), [words]);
     }
 
     #[test]

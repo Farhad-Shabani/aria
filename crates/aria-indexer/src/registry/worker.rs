@@ -6,18 +6,18 @@ use std::time::{Duration, Instant};
 
 use aria_kit::cancel::{CancelToken, Deadline};
 use aria_kit::transcription::layer::vocabulary::{
-    NameTable, PersonalRules, Slot, VocabularyMatcher,
+    MatchError, NameTable, PersonalRules, Slot, VocabularyMatcher,
 };
 use aria_platform::volume::Mounts;
 use aria_primitives::error_chain;
 use aria_primitives::thread::lower_scheduling_class;
 
 use super::memory::Memory;
-use super::personal::{Pairs, PersonalSources, SourcesStamp};
+use super::personal::{Pairs, PersonalError, PersonalSources, SourcesStamp};
 use super::{
-    Command, Entry, Error, LIVE_BYTES, MAX_PERSONAL_RETRY, MAX_PROJECTS, PERSONAL_RETRY,
-    REFRESH_BUDGET, REFRESH_INTERVAL, Removed, Requester, Runtime, SCAN_BUDGET, SOURCES_POLL,
-    SlotUse, fits,
+    Command, DictionaryState, Entry, Error, LIVE_BYTES, MAX_PERSONAL_RETRY, MAX_PROJECTS,
+    PERSONAL_RETRY, REFRESH_BUDGET, REFRESH_INTERVAL, Removed, Requester, Runtime, SCAN_BUDGET,
+    SOURCES_POLL, SlotUse, fits,
 };
 use crate::collection::Collector;
 use crate::names::ProjectNames;
@@ -209,7 +209,9 @@ impl<C: Collector> Worker<C> {
     /// Reads only the sources' stamps, never a file.
     pub(super) fn check_sources(&self) {
         let retry_due = self.retry.is_some_and(|retry| Instant::now() >= retry.at);
-        if retry_due || self.stamp.as_ref() != Some(&self.sources.stamp()) {
+        // A save can share a running job's queue entry or find the queue full.
+        let changed = matches!(self.runtime.registry().dictionary, DictionaryState::Changed);
+        if changed || retry_due || self.stamp.as_ref() != Some(&self.sources.stamp()) {
             self.runtime.rebuild_personal();
         }
     }
@@ -219,9 +221,16 @@ impl<C: Collector> Worker<C> {
     /// and rules that found no room, are read again on their own, since no
     /// save may come to bring them back.
     pub(super) fn refresh_personal(&mut self) -> Result<(), Error> {
+        self.runtime.registry().dictionary = DictionaryState::Unconfirmed;
         let stamp = self.sources.stamp();
         let result = self.compile_personal();
         self.stamp = Some(stamp);
+        if result.is_ok() {
+            let mut registry = self.runtime.registry();
+            if matches!(registry.dictionary, DictionaryState::Unconfirmed) {
+                registry.dictionary = DictionaryState::Current;
+            }
+        }
         self.retry = match result {
             Ok(Pairs::LeftOut) | Err(Error::TooLarge | Error::OutOfTime) => {
                 Some(Retry::after(self.retry))
@@ -236,7 +245,13 @@ impl<C: Collector> Worker<C> {
     /// turn, and presses use personal words until it is rebuilt.
     fn compile_personal(&mut self) -> Result<Pairs, Error> {
         let cancel = self.control(Arc::new(AtomicBool::new(false)), Deadline::never());
-        let (rules, pairs) = self.sources.rules(&cancel).map_err(Error::unavailable)?;
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let (rules, pairs) = self.sources.rules(&cancel).map_err(|error| match error {
+            PersonalError::Rules(MatchError::Cancelled) => Error::Cancelled,
+            error => Error::unavailable(error),
+        })?;
         if rules == self.personal {
             return Ok(pairs);
         }
@@ -257,7 +272,8 @@ impl<C: Collector> Worker<C> {
         let mut registry = self.runtime.registry();
         let rebuilt = match rebuilt {
             Ok(rebuilt) if base.watch().watches(&registry.table) => Some(rebuilt),
-            Ok(_) | Err(Error::Cancelled) => None,
+            Ok(_) => None,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(error) => {
                 registry.rebuild_failed = Some(Instant::now());
                 tracing::warn!(

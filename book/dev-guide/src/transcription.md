@@ -79,6 +79,11 @@ A matcher doesn't train or prompt the model. With
 [`Transcription::streaming`](https://docs.rs/aria-kit/latest/aria_kit/transcription/struct.Transcription.html),
 layers run on each segment, so a name split across two segments stays as said.
 
+To favor words during recognition, pass them to
+[`Transcription::favor`](https://docs.rs/aria-kit/latest/aria_kit/transcription/struct.Transcription.html#method.favor).
+Only [Parakeet](./engines.md#speech-to-text) supports favored words. Parakeet on
+MLX and the other engines ignore them.
+
 The
 [`transcribe.rs`](https://github.com/Farhad-Shabani/aria/blob/main/crates/aria-stt/examples/transcribe.rs)
 example takes names on its command line. You can also test a matcher without a

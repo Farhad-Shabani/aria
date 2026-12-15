@@ -11,7 +11,7 @@ use aria_indexer::{
     Activity, Completeness, PersonalSources, PressVocabulary, Readiness, Runtime, Status,
 };
 use aria_kit::cancel::{CancelToken, Deadline};
-use aria_kit::transcription::VocabularyMatcher;
+use aria_kit::transcription::{FavoredWords, VocabularyMatcher};
 use aria_platform::delivery::Destination;
 use aria_settings::{Directory, SettingsCache, SettingsStore};
 use aria_voice::dictation::{PressNames, VocabularyReadiness};
@@ -147,6 +147,10 @@ impl PressNames for Vocabulary {
 
     fn names(&mut self) -> Arc<VocabularyMatcher> {
         Arc::clone(&self.names)
+    }
+
+    fn favored(&self) -> FavoredWords {
+        self.names.favored()
     }
 
     fn project(&self) -> Option<PathBuf> {

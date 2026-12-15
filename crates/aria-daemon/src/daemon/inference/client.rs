@@ -1533,6 +1533,7 @@ mod tests {
                     &Language::Automatic,
                     true,
                     Some(&matcher),
+                    &matcher.favored(),
                     &aria_voice::dictation::Cleanup {
                         enabled: true,
                         fillers: true,

@@ -15,6 +15,7 @@ use super::DictationSetup;
 use aria_indexer::Runtime as VocabularyRuntime;
 use aria_indexer::{PressVocabulary, Readiness};
 use aria_kit::audio::{CaptureError, RecordingReader, WakeWordControl, WakeWordMonitor};
+use aria_kit::transcription::FavoredWords;
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 use aria_platform::delivery::{DeliveryError, DeliveryFactory, Destination, PlatformTextDelivery};
 use aria_settings::Directory;
@@ -90,6 +91,10 @@ impl PressNames for IndexedNames {
         self.0.names()
     }
 
+    fn favored(&self) -> FavoredWords {
+        self.0.favored()
+    }
+
     fn project(&self) -> Option<PathBuf> {
         self.0.project()
     }
@@ -137,12 +142,14 @@ where
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
         let vocabulary = self.vocabulary.folder_names(project, cancel);
+        let favored = self.vocabulary.favored();
         self.suspended(|| {
             self.pipeline.transcribe(
                 recording,
                 language,
                 own_voice_only,
                 Some(&vocabulary),
+                &favored,
                 cleanup,
                 self.engine,
                 cancel,
@@ -760,6 +767,7 @@ pub(super) fn transcribe_retry(
     let names = setup
         .vocabulary
         .folder_names(settings.project.folder(), cancel);
+    let favored = setup.vocabulary.favored();
     let (diarizer, segmenter) = if settings.own_voice_only {
         speaker::tracking_models(&setup.speaker)
     } else {
@@ -773,7 +781,8 @@ pub(super) fn transcribe_retry(
         recording,
         &settings.stt_language,
         settings.own_voice_only,
-        Some(names.as_ref()),
+        Some(&names),
+        &favored,
         &settings.cleanup,
         engine,
         cancel,

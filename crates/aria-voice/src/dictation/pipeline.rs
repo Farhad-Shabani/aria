@@ -9,7 +9,8 @@ use aria_kit::speaker::Embedder;
 use aria_kit::speaker::{Admission, Gate, Released, Speaker, Timeline, TurnFeed};
 use aria_kit::transcription::layer::Layer;
 use aria_kit::transcription::{
-    Attachment, Punctuated, SegmentCorrector, Spacing, StreamEnd, Writing, check_cancelled,
+    Attachment, FavoredWords, Punctuated, SegmentCorrector, Spacing, StreamEnd, Writing,
+    check_cancelled,
 };
 use aria_kit::transcription::{Heard, SentenceBoundary};
 use aria_kit::voice_activity::{SileroVad, SpeechDetector, VoiceActivityDetector};
@@ -333,6 +334,7 @@ where
         language: &Language,
         own_voice_only: bool,
         vocabulary: Option<&VocabularyMatcher>,
+        favored: &FavoredWords,
         cleanup: &Cleanup,
         engine: &'static str,
         cancel: &CancelToken,
@@ -342,6 +344,7 @@ where
             recording,
             language,
             own_voice_only,
+            favored,
             CorrectionSettings {
                 cleanup,
                 vocabulary,
@@ -362,6 +365,7 @@ where
         recording: &mut RecordingReader,
         language: &Language,
         own_voice_only: bool,
+        favored: &FavoredWords,
         correction: CorrectionSettings<'_>,
         cancel: &CancelToken,
     ) -> Result<(CorrectedTranscript, Option<&'static str>), DictationError> {
@@ -396,6 +400,7 @@ where
         if cancel.is_cancelled() {
             return Err(DictationError::Cancelled);
         }
+        self.transcription.favor(favored, cancel)?;
         let mut operation = self.transcription.start_with(language, cancel)?;
         let (transcript, served_by) = match timeline {
             Some(timeline) => {
@@ -750,6 +755,9 @@ where
             let control = Arc::clone(control);
             board.token(move || control.should_stop())
         };
+        self.transcription
+            .favor(&names.favored(), &cancel)
+            .map_err(started)?;
         let operation = self
             .transcription
             .start_with(&settings.stt_language, &cancel)
@@ -2234,6 +2242,7 @@ mod tests {
                 &Language::Automatic,
                 own_voice_only,
                 None,
+                &FavoredWords::default(),
                 &Cleanup::default(),
                 "test",
                 cancel,
@@ -3549,6 +3558,118 @@ mod tests {
         assert_eq!(end.text, "it is twenty");
     }
 
+    struct Told(Arc<Mutex<Vec<String>>>);
+
+    impl Recognizer for Told {
+        fn validate_language(
+            &self,
+            _language: &Language,
+            _cancel: &CancelToken,
+        ) -> Result<(), TranscriptionError> {
+            Ok(())
+        }
+
+        fn recognize_with(
+            &self,
+            _samples: &[f32],
+            _language: &Language,
+            _cancel: &CancelToken,
+        ) -> Result<Hypothesis, TranscriptionError> {
+            self.0.lock().unwrap().push("decode".to_owned());
+            Ok(Hypothesis::new("hello"))
+        }
+
+        fn favor(
+            &self,
+            words: &aria_kit::transcription::FavoredWords,
+            _cancel: &CancelToken,
+        ) -> Result<(), TranscriptionError> {
+            let words: Vec<&str> = words.iter().collect();
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("favor:{}", words.join(",")));
+            Ok(())
+        }
+    }
+
+    fn personal(words: &[&str]) -> Arc<VocabularyMatcher> {
+        let words = words.iter().map(|&word| word.to_owned()).collect();
+        let rules = aria_kit::transcription::layer::vocabulary::PersonalRules::new(words, vec![]);
+        Arc::new(VocabularyMatcher::compile(&[], rules).unwrap())
+    }
+
+    #[test]
+    fn a_press_favors_its_personal_words_before_its_first_decode() {
+        let (_directory, capture) = judged_capture();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sinks = CallLog::default();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::complete(Told(Arc::clone(&log))),
+            (sinks.history(), sinks.cursor()),
+        );
+
+        pipeline
+            .execute(
+                settings(DeliveryMode::Complete, OutputMode::Insert),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(StopMode::Manual),
+                &DictationEventEmitter::unsubscribed(),
+                &mut FixedNames(personal(&["Qwen", "tmux"])),
+            )
+            .unwrap();
+
+        assert_eq!(*log.lock().unwrap(), ["favor:Qwen,tmux", "decode"]);
+    }
+
+    #[test]
+    fn transcribing_a_recording_favors_its_vocabulary_or_no_words() {
+        let (_directory, capture) = capture();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::complete(Told(Arc::clone(&log))),
+            UnreachableSink,
+        );
+        let listed = personal(&["Qwen"]);
+
+        for (vocabulary, favored) in [
+            (Some(&*listed), listed.favored()),
+            (Some(&*listed), FavoredWords::default()),
+            (None, listed.favored()),
+            (None, FavoredWords::default()),
+        ] {
+            let mut recording = RecordingReader::from_samples(&[0.5; 1600]);
+            pipeline
+                .transcribe(
+                    &mut recording,
+                    &Language::Automatic,
+                    false,
+                    vocabulary,
+                    &favored,
+                    &Cleanup::default(),
+                    "test",
+                    &CancelToken::new(),
+                )
+                .unwrap();
+        }
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "favor:Qwen",
+                "decode",
+                "favor:",
+                "decode",
+                "favor:Qwen",
+                "decode",
+                "favor:",
+                "decode"
+            ]
+        );
+    }
+
     #[test]
     fn a_press_finds_its_project_once_started_and_names_it_before_it_finishes() {
         let (_directory, capture) = judged_capture();
@@ -4074,6 +4195,7 @@ mod tests {
                     &Language::Automatic,
                     false,
                     None,
+                    &FavoredWords::default(),
                     &every_pass,
                     "test",
                     &cancel,
