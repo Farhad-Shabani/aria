@@ -342,7 +342,14 @@ fn corrected_stream(
         .iter()
         .enumerate()
         .filter_map(|(index, input)| {
-            corrector.push(input, sentence_ended_before.get(index).copied().flatten())
+            corrector.push(
+                input,
+                sentence_ended_before
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .map(Into::into),
+            )
         })
         .map(|typed| typed.text)
         .collect();

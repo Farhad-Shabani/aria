@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::{Tally, Timeline};
 use crate::audio::canonical_samples;
 use crate::speaker::Label;
-use crate::transcription::Heard;
+use crate::transcription::{Heard, SentenceBoundary};
 use crate::voice_activity::SpeechMap;
 
 /// Under [`Admission::Spoken`], a segment with less speech than this, whose
@@ -42,6 +42,9 @@ pub struct Gate {
     /// A whole segment was dropped since the last release, so the next
     /// one's reading describes words that never went out.
     dropped_since_release: bool,
+    /// The last release lost its last words, so a mark the next one's
+    /// reading carries is on a word that never went out.
+    tail_dropped: bool,
 }
 
 /// The decoder's latest provisional text.
@@ -91,6 +94,7 @@ impl Gate {
             provisional: None,
             previous_speech: 0,
             dropped_since_release: false,
+            tail_dropped: false,
         }
     }
 
@@ -183,7 +187,7 @@ impl Gate {
             if spoken {
                 let mut heard = heard;
                 if std::mem::take(&mut self.dropped_since_release) {
-                    heard.segment = heard.segment.with_sentence_ended_before(None);
+                    heard.segment = heard.segment.with_boundary_before(None);
                 }
                 decision.released.push(Released::new(heard, timeline));
             } else {
@@ -218,8 +222,12 @@ impl Gate {
                 heard.window = segment.span().unwrap_or(heard.window);
             }
             if std::mem::take(&mut self.dropped_since_release) {
-                segment = segment.with_sentence_ended_before(None);
+                segment = segment.with_boundary_before(None);
+            } else if std::mem::take(&mut self.tail_dropped) {
+                let before = segment.boundary_before().map(SentenceBoundary::unmarked);
+                segment = segment.with_boundary_before(before);
             }
+            self.tail_dropped = segment.word_spans().is_some() && keep.last() == Some(&false);
             heard.segment = segment;
             decision.released.push(Released::new(heard, timeline));
         }
@@ -384,7 +392,9 @@ mod tests {
         let mut gate = Gate::new(Admission::Spoken, 0);
         let went_on = |text, window| {
             let mut heard = heard_text(text, window);
-            heard.segment = heard.segment.with_sentence_ended_before(Some(false));
+            heard.segment = heard
+                .segment
+                .with_boundary_before(Some(SentenceBoundary::GoesOn));
             heard
         };
         gate.hold(heard_text("It ended.", seconds(0.0, 1.0)));
@@ -647,7 +657,9 @@ mod tests {
         let mut held = Gate::new(Admission::OwnerOnly, 0);
         held.hold(heard_text("before", seconds(5.0, 5.5)));
         let mut owner = heard_text("owner", seconds(6.0, 7.0));
-        owner.segment = owner.segment.with_sentence_ended_before(Some(false));
+        owner.segment = owner
+            .segment
+            .with_boundary_before(Some(SentenceBoundary::GoesOn));
         held.hold(owner);
 
         let decision = held.decide(&timeline, None);
@@ -667,6 +679,55 @@ mod tests {
         assert_eq!(
             decision.released[0].heard.segment.sentence_ended_before(),
             None
+        );
+    }
+
+    #[test]
+    fn a_release_after_a_segment_lost_its_last_words_loses_the_mark_read_on_them() {
+        use crate::transcription::TranscriptSegment;
+
+        let timeline = finished_timeline(
+            &[
+                (seconds(0.0, 1.0), Judgment::Owner),
+                (seconds(1.0, 2.0), Judgment::Other),
+                (seconds(2.0, 3.0), Judgment::Owner),
+            ],
+            3 * SECOND as u64,
+        );
+        let timed = |text: &str, words: Vec<std::ops::Range<u64>>, window: std::ops::Range<u64>| {
+            let segment = TranscriptSegment::new(text, Some(window.clone()))
+                .unwrap()
+                .with_word_spans(words)
+                .unwrap();
+            Heard {
+                span: segment.span(),
+                window,
+                segment,
+            }
+        };
+        let mut held = Gate::new(Admission::OwnerOnly, 0);
+        held.hold(timed(
+            "open the stop",
+            vec![seconds(0.0, 0.4), seconds(0.4, 0.9), seconds(1.2, 1.8)],
+            seconds(0.0, 1.8),
+        ));
+        // Read against the guest's "stop!", which never goes out.
+        let mut file = timed("file", vec![seconds(2.2, 2.8)], seconds(2.2, 2.8));
+        file.segment = file
+            .segment
+            .with_boundary_before(Some(SentenceBoundary::ExclamationMark));
+        held.hold(file);
+
+        let released = release(&mut held, &timeline);
+
+        let texts: Vec<&str> = released
+            .iter()
+            .map(|heard| heard.segment.as_str())
+            .collect();
+        assert_eq!(texts, ["open the", "file"]);
+        assert_eq!(
+            released[1].segment.boundary_before(),
+            Some(SentenceBoundary::Ended)
         );
     }
 }

@@ -105,6 +105,17 @@ message InferenceSegment {
   // Whether the word before the segment ended a sentence, as the decode
   // that delivered it heard. Absent when unknown.
   optional bool sentence_ended_before = 5;
+  // The mark the decode wrote to end that sentence. Present only when
+  // sentence_ended_before is true, and absent then when the decode wrote
+  // none or the sender predates this field.
+  optional ClosingMark closing_mark_before = 6;
+}
+
+enum ClosingMark {
+  CLOSING_MARK_UNSPECIFIED = 0;
+  CLOSING_MARK_PERIOD = 1;
+  CLOSING_MARK_QUESTION = 2;
+  CLOSING_MARK_EXCLAMATION = 3;
 }
 
 message InferenceSpan {

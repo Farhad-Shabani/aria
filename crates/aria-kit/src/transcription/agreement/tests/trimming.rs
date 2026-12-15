@@ -169,7 +169,7 @@ fn a_buffer_after_a_cut_hears_its_lookback_and_reads_the_boundary() {
 
     // Only a decode that heard "one" too writes "two" that way.
     assert_eq!(run.segments, ["one.", "two"]);
-    assert_eq!(run.ended_before, [None, Some(false)]);
+    assert_eq!(run.ended_before, [None, Some(SentenceBoundary::GoesOn)]);
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn a_joined_filename_across_a_pause_keeps_the_extension_once(
         },
     );
     assert_eq!(run.segments, [stem, ".toml"]);
-    assert_eq!(run.ended_before[1], Some(false));
+    assert_eq!(run.ended_before[1], Some(SentenceBoundary::GoesOn));
 }
 
 #[rstest::rstest]
@@ -303,7 +303,7 @@ fn a_waiting_tail_uses_the_last_lookback_even_when_it_adds_no_words(
         }
     });
     assert_eq!(run.segments, ["one.", "two"]);
-    assert_eq!(run.ended_before, [None, ended]);
+    assert_eq!(run.ended_before, [None, ended.map(SentenceBoundary::from)]);
 }
 
 #[test]
@@ -1663,5 +1663,48 @@ fn a_pause_cut_needs_a_real_pause_at_the_tail() {
     assert!(
         Loudness::of(&speech).trailing_pause().is_none(),
         "constant speech has no pause"
+    );
+}
+
+#[test]
+fn a_mark_read_at_a_cut_never_reaches_the_words_after_it() {
+    // After the cut, one decode hears "file" go on from "the". A later
+    // one loses "file" and ends the sentence on "the". "the" went out
+    // before the cut, so that period may not follow it.
+    const SPOKEN: [Spoken; 3] = [
+        ("open", 8_000, 0.0, 0.4),
+        ("the", 7_000, 0.5, 0.8),
+        ("file", 6_000, 2.3, 2.7),
+    ];
+    let mut heard_file = 0;
+    let run = replay(cadence(20_000), &SPOKEN, 4.0, |window| {
+        let (words, timings) = whole_words(&SPOKEN, window);
+        let text = match words.as_slice() {
+            ["open"] => "open",
+            ["open", "the"] => "open the",
+            ["open", "the", "file"] | ["the", "file"] => {
+                heard_file += 1;
+                if heard_file == 1 {
+                    return Hypothesis::with_words(words.join(" "), timings);
+                }
+                let kept = timings[..timings.len() - 1].to_vec();
+                let mut text = words[..words.len() - 1].join(" ");
+                text.push('.');
+                return Hypothesis::with_words(text, kept);
+            }
+            ["file"] => "File.",
+            _ => "",
+        };
+        Hypothesis::with_words(text, timings)
+    });
+
+    assert_eq!(run.segments, ["open", "the", "file"]);
+    assert_eq!(
+        run.ended_before,
+        [
+            None,
+            Some(SentenceBoundary::GoesOn),
+            Some(SentenceBoundary::Ended)
+        ]
     );
 }

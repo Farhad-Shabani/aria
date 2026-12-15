@@ -1,4 +1,4 @@
-use super::super::sentences::{ends_sentence, goes_on, without_closing_mark};
+use super::super::sentences::{SentenceBoundary, goes_on, without_closing_mark};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
 use super::correction::{PhraseEdges, Preceding};
 use super::{VocabularyMatcher, Writing, letters, symbols};
@@ -42,8 +42,8 @@ struct Held {
     words: String,
     /// Bytes at the start belonging to a listed phrase that began in released text.
     phrase_prefix: usize,
-    /// Whether a sentence ended before the first held word.
-    sentence_ended_before: Option<bool>,
+    /// How the decode heard the word before the first held word.
+    boundary_before: Option<SentenceBoundary>,
 }
 
 /// Text a stream can type now, once [`DeferredWords`] has taken its share.
@@ -51,9 +51,9 @@ struct Held {
 pub(super) struct Unheld {
     pub(super) text: String,
     pub(super) phrase_edges: PhraseEdges,
-    /// Whether a sentence ended before `text`. Words held from an earlier
-    /// segment keep that segment's reading.
-    pub(super) sentence_ended_before: Option<bool>,
+    /// How the decode heard the word before `text`. Words held from an
+    /// earlier segment keep that segment's reading.
+    pub(super) boundary_before: Option<SentenceBoundary>,
 }
 
 impl DeferredWords {
@@ -61,7 +61,7 @@ impl DeferredWords {
     /// the next segment may still change. The steps of
     /// [`VocabularyMatcher::correct_spoken`] say which those are: each defers its
     /// own words. The held words keep their closing mark unless
-    /// `sentence_ended_before` says the sentence goes on.
+    /// `boundary_before` says the sentence goes on.
     ///
     /// `before` gives what the released text is typed after, from whether
     /// a sentence ended before it. The steps read the text after it, as
@@ -70,8 +70,8 @@ impl DeferredWords {
     pub(super) fn hold<'t>(
         &mut self,
         text: &str,
-        sentence_ended_before: Option<bool>,
-        before: impl FnOnce(Option<bool>) -> Preceding<'t>,
+        boundary_before: Option<SentenceBoundary>,
+        before: impl FnOnce(Option<SentenceBoundary>) -> Preceding<'t>,
         vocabulary: &VocabularyMatcher,
         writing: Writing,
     ) -> Unheld {
@@ -80,12 +80,12 @@ impl DeferredWords {
             return Unheld {
                 text: String::new(),
                 phrase_edges: PhraseEdges::default(),
-                sentence_ended_before,
+                boundary_before,
             };
         }
-        let mut unheld = self.release(text, sentence_ended_before, vocabulary);
+        let mut unheld = self.release(text, boundary_before, vocabulary);
         let unmarked = without_closing_mark(&unheld.text);
-        let before = before(unheld.sentence_ended_before);
+        let before = before(unheld.boundary_before);
         let from = vocabulary.spoken_deferred_from(
             unmarked,
             before,
@@ -102,9 +102,9 @@ impl DeferredWords {
         self.held = Some(Held {
             words: held.to_owned(),
             phrase_prefix,
-            sentence_ended_before: match rest {
-                "" => unheld.sentence_ended_before,
-                rest => Some(ends_sentence(rest)),
+            boundary_before: match rest {
+                "" => unheld.boundary_before,
+                rest => Some(SentenceBoundary::after(rest)),
             },
         });
         unheld.text.truncate(rest.len());
@@ -145,7 +145,7 @@ impl DeferredWords {
         self.held.take().map(|held| Unheld {
             text: held.words,
             phrase_edges: PhraseEdges::prefix(held.phrase_prefix),
-            sentence_ended_before: held.sentence_ended_before,
+            boundary_before: held.boundary_before,
         })
     }
 
@@ -155,17 +155,17 @@ impl DeferredWords {
     fn release(
         &mut self,
         text: &str,
-        sentence_ended_before: Option<bool>,
+        boundary_before: Option<SentenceBoundary>,
         vocabulary: &VocabularyMatcher,
     ) -> Unheld {
         let Some(held) = self.held.take() else {
             return Unheld {
                 text: text.to_owned(),
                 phrase_edges: PhraseEdges::default(),
-                sentence_ended_before,
+                boundary_before,
             };
         };
-        let words = if goes_on(sentence_ended_before) {
+        let words = if goes_on(boundary_before) {
             without_closing_mark(&held.words)
         } else {
             &held.words
@@ -173,7 +173,7 @@ impl DeferredWords {
         Unheld {
             text: joined(words, text, vocabulary),
             phrase_edges: PhraseEdges::prefix(held.phrase_prefix.min(words.len())),
-            sentence_ended_before: held.sentence_ended_before,
+            boundary_before: held.boundary_before,
         }
     }
 }
@@ -208,12 +208,12 @@ mod tests {
     fn hold(
         words: &mut DeferredWords,
         text: &str,
-        sentence_ended_before: Option<bool>,
+        boundary_before: Option<SentenceBoundary>,
         vocabulary: &VocabularyMatcher,
     ) -> Unheld {
         words.hold(
             text,
-            sentence_ended_before,
+            boundary_before,
             |_| Preceding::Start,
             vocabulary,
             Writing::Commands,
@@ -256,10 +256,24 @@ mod tests {
         let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
         assert_eq!(hold(&mut words, "Hello.", None, &vocabulary).text, "Hello.");
-        assert_eq!(hold(&mut words, "Twenty", Some(true), &vocabulary).text, "");
-        let unheld = hold(&mut words, "one apples.", Some(false), &vocabulary);
+        assert_eq!(
+            hold(
+                &mut words,
+                "Twenty",
+                Some(SentenceBoundary::Ended),
+                &vocabulary
+            )
+            .text,
+            ""
+        );
+        let unheld = hold(
+            &mut words,
+            "one apples.",
+            Some(SentenceBoundary::GoesOn),
+            &vocabulary,
+        );
         assert_eq!(unheld.text, "Twenty one apples.");
-        assert_eq!(unheld.sentence_ended_before, Some(true));
+        assert_eq!(unheld.boundary_before, Some(SentenceBoundary::Ended));
     }
 
     #[test]
@@ -267,12 +281,23 @@ mod tests {
         let vocabulary = VocabularyMatcher::default();
         let mut words = DeferredWords::default();
         assert_eq!(
-            hold(&mut words, "It is. Twenty", Some(false), &vocabulary).text,
+            hold(
+                &mut words,
+                "It is. Twenty",
+                Some(SentenceBoundary::GoesOn),
+                &vocabulary
+            )
+            .text,
             "It is."
         );
-        let unheld = hold(&mut words, "apples.", Some(false), &vocabulary);
+        let unheld = hold(
+            &mut words,
+            "apples.",
+            Some(SentenceBoundary::GoesOn),
+            &vocabulary,
+        );
         assert_eq!(unheld.text, "Twenty apples.");
-        assert_eq!(unheld.sentence_ended_before, Some(true));
+        assert_eq!(unheld.boundary_before, Some(SentenceBoundary::Period));
     }
 
     #[test]
@@ -303,7 +328,10 @@ mod tests {
             hold(&mut words, "I have twenty.", None, &vocabulary).text,
             "I have"
         );
-        assert_eq!(hold(&mut words, "", Some(false), &vocabulary).text, "");
+        assert_eq!(
+            hold(&mut words, "", Some(SentenceBoundary::GoesOn), &vocabulary).text,
+            ""
+        );
         assert_eq!(words.finish().unwrap().text, "twenty.");
     }
 
@@ -420,7 +448,12 @@ mod tests {
         let first = hold(&mut words, said, None, &vocabulary);
         assert_eq!(first.text, typed);
         assert!(words.release_paused(&vocabulary, &first.text).is_none());
-        let next = hold(&mut words, after_the_pause, Some(false), &vocabulary);
+        let next = hold(
+            &mut words,
+            after_the_pause,
+            Some(SentenceBoundary::GoesOn),
+            &vocabulary,
+        );
         assert_eq!(next.text, released);
     }
 

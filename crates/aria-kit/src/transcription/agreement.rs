@@ -8,7 +8,7 @@ use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
 
 use super::layer::SpokenParts;
-use super::sentences::{ends_sentence, goes_on, without_closing_mark};
+use super::sentences::{SentenceBoundary, goes_on, without_closing_mark};
 use super::{
     ChunkStep, Horizon, Hypothesis, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
     TranscriptSegment, TranscriptUpdate, TranscriptionError, check_cancelled,
@@ -91,7 +91,7 @@ struct Lookback {
     /// changes as it grows, and a start found again would move with it.
     from: u64,
     /// How the latest decode wrote the last word before the cut.
-    sentence_ended_at_cut: Option<bool>,
+    boundary_at_cut: Option<SentenceBoundary>,
 }
 
 #[derive(Clone, Copy)]
@@ -599,7 +599,11 @@ impl AgreementState {
                 "lookback split"
             );
             if let Some(lookback) = &mut self.buffer.agreement.lookback {
-                lookback.sentence_ended_at_cut = ended_before(&words, buffer_words);
+                // The word before the cut went out in an earlier decode, so a
+                // mark written on it here is not known to be on that word.
+                lookback.boundary_at_cut = buffer_words
+                    .checked_sub(1)
+                    .map(|before| SentenceBoundary::after(&words[before].text).unmarked());
             }
             words.drain(..buffer_words);
         }
@@ -970,7 +974,7 @@ impl Agreement {
             start,
             lookback: Some(Lookback {
                 from: lookback,
-                sentence_ended_at_cut: None,
+                boundary_at_cut: None,
             }),
             delivered,
             delivered_through: self.delivered_through,
@@ -1410,21 +1414,47 @@ impl Agreement {
             return None;
         }
         let start = range.start;
-        let words = &self.candidate[range];
-        let segment = segment_of(words)?;
-        let at_cut = self
-            .lookback
-            .take()
-            .and_then(|cut| cut.sentence_ended_at_cut);
-        let ended_before = ended_before(&self.candidate, start).or(at_cut);
-        if goes_on(ended_before)
+        let segment = segment_of(&self.candidate[range.clone()])?;
+        let at_cut = self.lookback.take().and_then(|cut| cut.boundary_at_cut);
+        let before = self.boundary_before(&self.candidate, start).or(at_cut);
+        if goes_on(before)
             && let Some(last) = self.delivered.last_mut()
         {
             last.text.truncate(without_closing_mark(&last.text).len());
         }
+        let words = &self.candidate[range];
         self.delivered_through = ends_at(words, self.delivered_through);
         self.delivered.extend_from_slice(words);
-        Some(segment.with_sentence_ended_before(ended_before))
+        Some(segment.with_boundary_before(before))
+    }
+
+    /// How the decode wrote the word before `at`. Its mark stays only when
+    /// the words before `at` are the buffer's delivered words, in place, so
+    /// the marked word is the last one delivered. `None` when `at` opens
+    /// `words`.
+    fn boundary_before(&self, words: &[Word], at: usize) -> Option<SentenceBoundary> {
+        let marked = &words[at.checked_sub(1)?].text;
+        let boundary = SentenceBoundary::after(marked);
+        if boundary == SentenceBoundary::GoesOn {
+            return Some(boundary);
+        }
+        let own = &self.delivered[self.carried..];
+        // Agreement reads past case and punctuation; the marked word must
+        // be the same word, so "Well." does not end "We'll".
+        let in_place = own.len() == at
+            && own.last().is_some_and(|last| {
+                let last = without_closing_mark(&last.text);
+                let marked = without_closing_mark(marked);
+                last.to_lowercase() == marked.to_lowercase()
+            })
+            && own.iter().zip(words).all(|(delivered, heard)| {
+                spoken_chars(&delivered.text).eq(spoken_chars(&heard.text))
+            });
+        Some(if in_place {
+            boundary
+        } else {
+            boundary.unmarked()
+        })
     }
 
     fn tail_range(&self, skipped: Option<u64>) -> std::ops::Range<usize> {
@@ -1578,18 +1608,16 @@ fn lcp(previous: &[Word], current: &[Word]) -> usize {
         .count()
 }
 
-fn ended_before(words: &[Word], at: usize) -> Option<bool> {
-    at.checked_sub(1)
-        .map(|before| ends_sentence(&words[before].text))
-}
-
 /// A final period can change between decodes, but `toml` cannot confirm `.toml`.
 fn spoken(word: &str) -> String {
+    spoken_chars(word).collect()
+}
+
+fn spoken_chars(word: &str) -> impl Iterator<Item = char> + '_ {
     word.trim_end_matches(|c: char| !c.is_alphanumeric())
         .chars()
         .filter(|&c| c == '.' || c.is_alphanumeric())
         .flat_map(char::to_lowercase)
-        .collect()
 }
 
 /// No time on wasm, where `Instant::now` panics.

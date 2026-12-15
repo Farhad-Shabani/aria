@@ -5,6 +5,7 @@ use crate::inference::{
     Strategy,
 };
 use crate::ipc::wire;
+use aria_kit::transcription::SentenceBoundary;
 use aria_voice::stt::{TranscriptSegment, TranscriptUpdate};
 
 use super::ProtocolError;
@@ -146,6 +147,10 @@ impl From<Event> for wire::InferenceResponse {
                     TranscriptUpdate::Finalized(segment) => {
                         wire::inference_update::Body::Finalized(wire::InferenceSegment {
                             sentence_ended_before: segment.sentence_ended_before(),
+                            closing_mark_before: segment
+                                .boundary_before()
+                                .and_then(wire_closing_mark)
+                                .map(Into::into),
                             source_window: segment.source_window().map(wire_span),
                             words: segment
                                 .word_spans()
@@ -262,7 +267,34 @@ fn finalized(
             .with_source_window(window.start_sample..window.end_sample)
             .map_err(|_| ProtocolError::InvalidInference)?;
     }
-    Ok(finalized.with_sentence_ended_before(segment.sentence_ended_before))
+    let boundary = match (segment.sentence_ended_before, segment.closing_mark_before) {
+        (None, None) => None,
+        (Some(false), None) => Some(SentenceBoundary::GoesOn),
+        (Some(true), None) => Some(SentenceBoundary::Ended),
+        (Some(true), Some(mark)) => Some(closing_mark(mark)?),
+        (None | Some(false), Some(_)) => return Err(ProtocolError::InvalidInference),
+    };
+    Ok(finalized.with_boundary_before(boundary))
+}
+
+fn wire_closing_mark(boundary: SentenceBoundary) -> Option<wire::ClosingMark> {
+    match boundary {
+        SentenceBoundary::Period => Some(wire::ClosingMark::Period),
+        SentenceBoundary::QuestionMark => Some(wire::ClosingMark::Question),
+        SentenceBoundary::ExclamationMark => Some(wire::ClosingMark::Exclamation),
+        SentenceBoundary::GoesOn | SentenceBoundary::Ended => None,
+    }
+}
+
+/// A mark this build doesn't know reads as a sentence end with none to type.
+fn closing_mark(mark: i32) -> Result<SentenceBoundary, ProtocolError> {
+    match wire::ClosingMark::try_from(mark) {
+        Ok(wire::ClosingMark::Unspecified) => Err(ProtocolError::InvalidInference),
+        Ok(wire::ClosingMark::Period) => Ok(SentenceBoundary::Period),
+        Ok(wire::ClosingMark::Question) => Ok(SentenceBoundary::QuestionMark),
+        Ok(wire::ClosingMark::Exclamation) => Ok(SentenceBoundary::ExclamationMark),
+        Err(_) => Ok(SentenceBoundary::Ended),
+    }
 }
 
 fn valid_engine(engine: &str) -> bool {
@@ -402,6 +434,75 @@ mod tests {
         assert!(Event::try_from(invalid).is_err());
     }
 
+    fn decoded_segment(response: wire::InferenceResponse) -> TranscriptSegment {
+        let Event::Update {
+            update: TranscriptUpdate::Finalized(segment),
+            ..
+        } = Event::try_from(response).unwrap()
+        else {
+            panic!("a finalized segment stays finalized");
+        };
+        segment
+    }
+
+    #[test]
+    fn inference_carries_the_boundary_before_a_segment() {
+        let sent = |boundary| {
+            wire::InferenceResponse::from(Event::Update {
+                update: TranscriptUpdate::Finalized(
+                    TranscriptSegment::new("one", None)
+                        .unwrap()
+                        .with_boundary_before(boundary),
+                ),
+                retained_from: 0,
+                read_to: 0,
+                completed: None,
+            })
+        };
+        for boundary in [
+            None,
+            Some(SentenceBoundary::GoesOn),
+            Some(SentenceBoundary::Ended),
+            Some(SentenceBoundary::QuestionMark),
+        ] {
+            assert_eq!(decoded_segment(sent(boundary)).boundary_before(), boundary);
+        }
+        let mut goes_on = sent(Some(SentenceBoundary::GoesOn));
+        assert_eq!(
+            finalized_mut(&mut goes_on).sentence_ended_before,
+            Some(false)
+        );
+        assert_eq!(finalized_mut(&mut goes_on).closing_mark_before, None);
+
+        let question = sent(Some(SentenceBoundary::QuestionMark));
+        // A sender older than the mark still reads as a sentence end.
+        let mut older = question.clone();
+        finalized_mut(&mut older).closing_mark_before = None;
+        assert_eq!(
+            decoded_segment(older).boundary_before(),
+            Some(SentenceBoundary::Ended)
+        );
+        // A mark from a newer sender still ends the sentence, with none typed.
+        let mut newer = question.clone();
+        finalized_mut(&mut newer).closing_mark_before = Some(99);
+        assert_eq!(
+            decoded_segment(newer).boundary_before(),
+            Some(SentenceBoundary::Ended)
+        );
+        let period = wire::ClosingMark::Period.into();
+        let unspecified = wire::ClosingMark::Unspecified.into();
+        for (ended, mark) in [
+            (Some(true), unspecified),
+            (Some(false), period),
+            (None, period),
+        ] {
+            let mut invalid = question.clone();
+            finalized_mut(&mut invalid).sentence_ended_before = ended;
+            finalized_mut(&mut invalid).closing_mark_before = Some(mark);
+            assert!(Event::try_from(invalid).is_err(), "{ended:?} {mark}");
+        }
+    }
+
     #[test]
     fn inference_preserves_word_spans_and_rejects_invalid_alignment() {
         let event = Event::Update {
@@ -411,25 +512,16 @@ mod tests {
                     .with_word_spans(vec![12..16, 18..24])
                     .unwrap()
                     .with_source_window(8..32)
-                    .unwrap()
-                    .with_sentence_ended_before(Some(false)),
+                    .unwrap(),
             ),
             retained_from: 8,
             read_to: 32,
             completed: None,
         };
         let response = wire::InferenceResponse::from(event);
-        let Event::Update {
-            update: TranscriptUpdate::Finalized(segment),
-            ..
-        } = Event::try_from(response.clone()).unwrap()
-        else {
-            panic!("a finalized segment stays finalized");
-        };
+        let segment = decoded_segment(response.clone());
         assert_eq!(segment.word_spans(), Some(&[12..16, 18..24][..]));
         assert_eq!(segment.source_window(), Some(8..32));
-        assert_eq!(segment.sentence_ended_before(), Some(false));
-
         let mut one_word_short = response.clone();
         finalized_mut(&mut one_word_short).words = vec![wire_span(12..16)];
         assert!(Event::try_from(one_word_short).is_err());
@@ -452,6 +544,7 @@ mod tests {
                 wire::InferenceSegment {
                     text: "private words".into(),
                     sentence_ended_before: None,
+                    closing_mark_before: None,
                     source_window: None,
                     words: Vec::new(),
                     span: Some(wire::InferenceSpan {

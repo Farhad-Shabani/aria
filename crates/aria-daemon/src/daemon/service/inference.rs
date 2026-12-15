@@ -180,7 +180,7 @@ struct Output {
 
 enum Stage {
     Streaming,
-    Draining(wire::InferenceResponse),
+    Draining(Box<wire::InferenceResponse>),
     Done,
 }
 
@@ -209,7 +209,7 @@ impl Stream for Output {
             if let Poll::Ready(result) = Pin::new(&mut self.terminal).poll(context) {
                 match result {
                     Ok(Ok(transcript)) => {
-                        self.stage = Stage::Draining(Event::Complete(transcript).into());
+                        self.stage = Stage::Draining(Box::new(Event::Complete(transcript).into()));
                     }
                     failure => {
                         self.stage = Stage::Done;
@@ -235,7 +235,7 @@ impl Stream for Output {
         match self.updates.poll_recv(context) {
             Poll::Ready(Some(event)) => Poll::Ready(Some(Ok(event.into()))),
             Poll::Ready(None) => match std::mem::replace(&mut self.stage, Stage::Done) {
-                Stage::Draining(complete) => Poll::Ready(Some(Ok(complete))),
+                Stage::Draining(complete) => Poll::Ready(Some(Ok(*complete))),
                 streaming => {
                     self.stage = streaming;
                     Poll::Pending

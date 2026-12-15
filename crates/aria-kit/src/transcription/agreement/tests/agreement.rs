@@ -1388,3 +1388,96 @@ fn eight_words_are_invented_only_when_faster_than_anyone_speaks() {
     assert!(!crammed(&said(0.12)), "a fast phrase is speech");
     assert!(crammed(&said(0.05)));
 }
+
+#[test]
+fn a_mark_written_after_its_word_went_out_comes_with_the_next_words() {
+    // "works" went out with no mark. A later decode ends the sentence
+    // there, so the words after it carry the mark it wrote.
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, heard(&["it", "works"]));
+    let next = confirmed(&mut agreement, heard(&["it", "works?", "But", "why"])).unwrap();
+
+    assert_eq!(next.as_str(), "But why");
+    assert_eq!(next.boundary_before(), Some(SentenceBoundary::QuestionMark));
+}
+
+#[test]
+fn a_mark_after_a_reworded_delivered_word_stays_behind() {
+    // The decode says the delivered words again, but not as they went
+    // out, so it is not known to be reading the words that were typed.
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, heard(&["we", "should", "go", "now"]));
+    let next = confirmed(
+        &mut agreement,
+        heard(&["we", "should", "leave", "now.", "Yes"]),
+    );
+    assert_eq!(
+        next.map(|next| (next.as_str().to_owned(), next.boundary_before())),
+        Some(("Yes".to_owned(), Some(SentenceBoundary::Ended)))
+    );
+}
+
+#[test]
+fn a_mark_written_on_a_word_other_than_the_last_delivered_stays_behind() {
+    // "the" went out. The next decode drops it and ends the sentence on
+    // "finished", which is not where the typed text stops.
+    let mut agreement = Agreement::default();
+    agreement.agree(heard(&["We", "finished", "the"]), None);
+    agreement.agree(heard(&["We", "finished", "the", "report"]), None);
+    let (next, _) = agreement.agree(heard(&["We", "finished.", "report"]), None);
+    let next = next.expect("the decode delivers the word after the drop");
+
+    assert_eq!(next.as_str(), "report");
+    assert_eq!(next.boundary_before(), Some(SentenceBoundary::Ended));
+}
+
+#[test]
+fn a_late_mark_on_the_last_delivered_word_in_another_case_comes_through() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, heard(&["It", "works"]));
+    let next = confirmed(&mut agreement, heard(&["it", "WORKS!", "Then"])).unwrap();
+    assert_eq!(
+        next.boundary_before(),
+        Some(SentenceBoundary::ExclamationMark)
+    );
+}
+
+#[test]
+fn a_mark_on_an_earlier_copy_of_the_last_delivered_word_stays_behind() {
+    // "to" ends the delivered words twice over. The next decode drops
+    // "talk to" and ends the sentence on the first "to".
+    let mut agreement = Agreement::default();
+    confirmed(
+        &mut agreement,
+        spoken_at(&[
+            ("I", 0.0, 0.2),
+            ("wanted", 0.2, 0.5),
+            ("to", 0.5, 0.6),
+            ("talk", 0.6, 0.9),
+            ("to", 0.9, 1.0),
+        ]),
+    );
+    let later = spoken_at(&[
+        ("I", 0.0, 0.2),
+        ("wanted", 0.2, 0.5),
+        ("to.", 0.5, 0.6),
+        ("Sam", 1.1, 1.4),
+    ]);
+    let next = confirmed(&mut agreement, later).expect("the decode delivers the name");
+
+    assert_eq!(next.as_str(), "Sam");
+    assert_eq!(next.boundary_before(), Some(SentenceBoundary::Ended));
+}
+
+#[test]
+fn a_mark_on_a_word_spelled_like_the_last_delivered_one_stays_behind() {
+    // "We'll" went out. The next decode hears "Well." there instead.
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, heard(&["We'll"]));
+    agreement.agree(heard(&["We'll", "see"]), None);
+    let (next, _) = agreement.agree(heard(&["Well.", "see"]), None);
+    let next = next.expect("the decode confirms the word after it");
+
+    assert_eq!(next.as_str(), "see");
+    assert_eq!(next.boundary_before(), Some(SentenceBoundary::Ended));
+}
