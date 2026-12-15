@@ -1119,7 +1119,7 @@ mod history_tests {
             language: &Language,
             own_voice_only: bool,
             project: Option<&aria_settings::Directory>,
-            _: aria_voice::dictation::Cleanup,
+            _: &aria_voice::dictation::Cleanup,
             _: &CancelToken,
         ) -> Result<Transcribed, DictationError> {
             assert!(recording.ended_at().is_some());

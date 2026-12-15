@@ -26,7 +26,6 @@ use super::limits::MAX_CHAT_TIMEOUT;
 use super::{ApplicationOverrides, Chord, Modifiers, Prompts, Settings, Shortcut};
 use super::{DeliveryMode, MAX_DICTATION_TIMEOUT};
 use super::{InvalidValue, Key, MAX_SETTINGS_BYTES, ParseError, SettingsError};
-use super::{LlmCleanupTarget, LocalProvider};
 use crate::config::{
     DEFAULT_ASSISTANT_TIMEOUT, DEFAULT_DELIVERY_TIMEOUT, DEFAULT_OVERALL_TIMEOUT,
     DEFAULT_RECORDING_TIMEOUT, backend, tts_backend, wake_backend,
@@ -1089,8 +1088,6 @@ impl SettingsFile {
 
     pub(crate) fn check(&self) -> Result<Choices, SettingsError> {
         let settings = Settings::from_file(self)?;
-        let provider = self.validate_provider()?;
-        let cleanup = self.validate_dictation(provider.clone())?;
         let timeouts = self.validate_timeouts()?;
         let system_transcription = self.validate_system_transcription()?;
         let assistant_timeout = self.validate_assistant()?;
@@ -1109,46 +1106,10 @@ impl SettingsFile {
             voices,
             rate: settings.tts_rate,
             timeouts,
-            provider,
-            cleanup,
             capture,
             wake,
             assistant_timeout,
         })
-    }
-
-    fn validate_provider(&self) -> Result<Option<LocalProvider>, SettingsError> {
-        self.provider
-            .endpoint
-            .as_deref()
-            .map(LocalProvider::new)
-            .transpose()
-            .map_err(|source| invalid(Key::ProviderEndpoint, InvalidValue::Provider(source)))
-    }
-
-    fn validate_dictation(
-        &self,
-        provider: Option<LocalProvider>,
-    ) -> Result<Option<LlmCleanupTarget>, SettingsError> {
-        let Some(model) = &self.dictation.cleanup.llm.model else {
-            return Ok(None);
-        };
-        let Some(provider) = provider else {
-            return Err(invalid(
-                Key::DictationCleanupLlmModel,
-                InvalidValue::NeedsKey(Key::ProviderEndpoint),
-            ));
-        };
-        LlmCleanupTarget::new(provider, model)
-            .map(Some)
-            .map_err(|_| {
-                let value = if model.is_empty() {
-                    InvalidValue::Empty
-                } else {
-                    InvalidValue::ModelId
-                };
-                invalid(Key::DictationCleanupLlmModel, value)
-            })
     }
 
     fn validate_timeouts(&self) -> Result<DictationTimeouts, SettingsError> {
@@ -2299,14 +2260,19 @@ pub(super) mod tests {
 
     #[test]
     fn the_cleanup_target_is_built_from_its_model_and_the_provider() {
-        assert!(load("").settings.choices().cleanup.is_none());
+        let target = |text: &str| {
+            Settings::from_file(&load(text).settings)
+                .unwrap()
+                .cleanup_target()
+        };
+        assert!(target("").is_none());
         let llm = "[dictation.cleanup.llm]\nmodel = \"local-model\"\n\
                    [provider]\nendpoint = \"http://127.0.0.1:8080/v1/chat/completions\"\n";
         assert_eq!(
-            load(llm).settings.choices().cleanup,
+            target(llm),
             Some(
-                LlmCleanupTarget::new(
-                    LocalProvider::new("http://127.0.0.1:8080/v1/chat/completions").unwrap(),
+                crate::LlmCleanupTarget::new(
+                    crate::LocalProvider::new("http://127.0.0.1:8080/v1/chat/completions").unwrap(),
                     "local-model"
                 )
                 .unwrap()

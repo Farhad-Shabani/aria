@@ -5,5 +5,5 @@ mod client;
 mod error;
 mod stream;
 
-pub use client::Client;
+pub use client::{Client, ModelCheck};
 pub use error::ProviderError;

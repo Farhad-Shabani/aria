@@ -79,7 +79,8 @@ enum SettingsRow: CaseIterable, Identifiable {
     var keywords: [String] {
         switch self {
         case .openAtLogin: ["Startup", "login items"]
-        case .assistant: ["chat", "Claude", "Codex", "model"]
+        case .assistant:
+            ["chat", "Claude", "Codex", "model", "Local Provider", "model server", "Ollama", "port", "endpoint"]
         case .showStatusPill: ["On Screen", "indicator"]
         case .showInlinePreview: ["On Screen", "cursor", "ghost"]
         case .showCaptions: ["On Screen", "subtitles", "transcript"]

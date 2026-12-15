@@ -16,7 +16,9 @@ fn cleanup_for(endpoint: &str) -> (tempfile::TempDir, LlmCleanup) {
     (home, cleanup)
 }
 
-fn serve(handler: impl FnOnce(TcpStream) + Send + 'static) -> (String, thread::JoinHandle<()>) {
+pub(crate) fn serve(
+    handler: impl FnOnce(TcpStream) + Send + 'static,
+) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!(
         "http://{}/v1/chat/completions",
@@ -52,7 +54,7 @@ fn accept(listener: &TcpListener) -> TcpStream {
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> serde_json::Value {
+pub(crate) fn read_request(stream: &mut TcpStream) -> serde_json::Value {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
@@ -81,14 +83,14 @@ fn read_request(stream: &mut TcpStream) -> serde_json::Value {
     serde_json::from_slice(&body).unwrap()
 }
 
-fn completion(content: &str) -> serde_json::Value {
+pub(crate) fn completion(content: &str) -> serde_json::Value {
     serde_json::json!({"choices": [{
         "finish_reason": "stop",
         "message": {"role": "assistant", "content": content}
     }]})
 }
 
-fn respond(stream: &mut TcpStream, body: &str) {
+pub(crate) fn respond(stream: &mut TcpStream, body: &str) {
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -507,38 +509,18 @@ fn an_unfaithful_answer_keeps_the_text() {
 }
 
 #[test]
-fn readiness_needs_the_server_to_list_the_model() {
-    for (listed, model, expected) in [
-        (
-            r#"{"data":[{"id":"qwen2.5:3b"},{"id":"other"}]}"#,
-            "qwen2.5:3b",
-            None,
-        ),
-        (
-            r#"{"data":[{"id":"other"}]}"#,
-            "qwen2.5:3b",
-            Some("model_missing"),
-        ),
-        ("not json", "qwen2.5:3b", Some("invalid_response")),
-    ] {
-        let (endpoint, worker) = serve(move |mut stream| {
-            let mut line = String::new();
-            BufReader::new(&mut stream).read_line(&mut line).unwrap();
-            assert_eq!(line, "GET /v1/models HTTP/1.1\r\n");
-            respond(&mut stream, listed);
-        });
-        let result = LlmCleanup::check_ready(&target(&endpoint, model));
-        assert_eq!(result.err().map(|error| error.category()), expected);
-        worker.join().unwrap();
-    }
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!(
-        "http://{}/v1/chat/completions",
-        closed.local_addr().unwrap()
+fn readiness_fails_when_the_server_answers_without_a_model_list() {
+    let (endpoint, worker) = serve(move |mut stream| {
+        let mut line = String::new();
+        BufReader::new(&mut stream).read_line(&mut line).unwrap();
+        assert_eq!(line, "GET /v1/models HTTP/1.1\r\n");
+        respond(&mut stream, "not json");
+    });
+    assert_eq!(
+        LlmCleanup::check_ready(&target(&endpoint, "qwen2.5:3b")),
+        ModelCheck::Failed(ProviderError::InvalidResponse)
     );
-    drop(closed);
-    let down = LlmCleanup::check_ready(&target(&endpoint, "local"));
-    assert_eq!(down.err().map(|error| error.category()), Some("transport"));
+    worker.join().unwrap();
 }
 
 #[test]

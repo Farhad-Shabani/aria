@@ -61,6 +61,19 @@ public enum Aria_Daemon_V1_ChatService: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "FindModelServers" metadata.
+        public enum FindModelServers: Sendable {
+            /// Request type for "FindModelServers".
+            public typealias Input = Aria_Daemon_V1_FindModelServersRequest
+            /// Response type for "FindModelServers".
+            public typealias Output = Aria_Daemon_V1_FindModelServersResponse
+            /// Descriptor for "FindModelServers".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.ChatService"),
+                method: "FindModelServers",
+                type: .unary
+            )
+        }
         /// Namespace for "SignIn" metadata.
         public enum SignIn: Sendable {
             /// Request type for "SignIn".
@@ -235,6 +248,7 @@ public enum Aria_Daemon_V1_ChatService: Sendable {
             ListAssistants.descriptor,
             ListModels.descriptor,
             CheckAssistant.descriptor,
+            FindModelServers.descriptor,
             SignIn.descriptor,
             Ask.descriptor,
             Cancel.descriptor,
@@ -327,6 +341,30 @@ extension Aria_Daemon_V1_ChatService {
             deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_CheckAssistantResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_CheckAssistantResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "FindModelServers" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Probes common loopback ports for model lists only. Served only on the
+        /// > unix socket.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_FindModelServersRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_FindModelServersRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_FindModelServersResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func findModelServers<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_FindModelServersRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_FindModelServersRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_FindModelServersResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_FindModelServersResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
         /// Call the "SignIn" method.
@@ -769,6 +807,41 @@ extension Aria_Daemon_V1_ChatService {
             try await self.client.unary(
                 request: request,
                 descriptor: Aria_Daemon_V1_ChatService.Method.CheckAssistant.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "FindModelServers" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Probes common loopback ports for model lists only. Served only on the
+        /// > unix socket.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_FindModelServersRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_FindModelServersRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_FindModelServersResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func findModelServers<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_FindModelServersRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_FindModelServersRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_FindModelServersResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_FindModelServersResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_ChatService.Method.FindModelServers.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -1337,6 +1410,36 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
         )
     }
 
+    /// Call the "FindModelServers" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Probes common loopback ports for model lists only. Served only on the
+    /// > unix socket.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_FindModelServersRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func findModelServers<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_FindModelServersRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_FindModelServersResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.findModelServers(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_FindModelServersRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_FindModelServersResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
     /// Call the "SignIn" method.
     ///
     /// > Source IDL Documentation:
@@ -1838,6 +1941,40 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
             metadata: metadata
         )
         return try await self.checkAssistant(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "FindModelServers" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Probes common loopback ports for model lists only. Served only on the
+    /// > unix socket.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func findModelServers<Result>(
+        _ message: Aria_Daemon_V1_FindModelServersRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_FindModelServersResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_FindModelServersRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.findModelServers(
             request: request,
             options: options,
             onResponse: handleResponse

@@ -105,8 +105,9 @@ Kokoro, run `aria setup` again to download its files, or fix their paths, then
   Assistant** flags a missing install or sign-in and rechecks when you return.
   To sign in from there, see
   [Sign in to your assistant](./chat.md#sign-in-to-your-assistant).
-- **Local Provider:** Check that your local model server is running and
-  `provider.endpoint` is set in `~/.aria/settings.toml`.
+- **Local Provider:** Check that your model server is running. On a Mac,
+  **Settings → General → Assistant** shows its port under **Model Server**.
+  On Linux, check `provider.endpoint` in `~/.aria/settings.toml`.
 - **Voice vs. text:** Try [a typed request](./chat.md#ask-in-a-terminal) first.
   If typing works but speaking doesn't, check your microphone and speech model.
 

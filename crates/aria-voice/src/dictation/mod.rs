@@ -43,7 +43,7 @@ use level::meter;
 pub use llm::{LlmCleanup, LlmCleanupError};
 pub use names::{FixedNames, PressNames};
 pub use pipeline::DictationPipeline;
-pub use rewrites::{Cleanup, ConfiguredLayers, Rewrites};
+pub use rewrites::{Cleanup, Rewrites};
 pub use transcripts::{
     Delivered, DeliveryOutcome, ReturnOffer, TranscriptSink, Utterance, word_count,
 };
@@ -204,11 +204,11 @@ impl DictationSettings {
     }
 
     pub(crate) fn correction<'a>(
-        &self,
+        &'a self,
         vocabulary: Option<&'a aria_kit::transcription::layer::vocabulary::VocabularyMatcher>,
     ) -> rewrites::CorrectionSettings<'a> {
         rewrites::CorrectionSettings {
-            cleanup: self.cleanup,
+            cleanup: &self.cleanup,
             vocabulary,
             writing: self.writing(),
         }

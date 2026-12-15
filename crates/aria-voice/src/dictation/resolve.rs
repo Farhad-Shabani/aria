@@ -53,6 +53,7 @@ impl DictationSettings {
         } else {
             DeliveryMode::Complete
         };
+        let cleanup_target = settings.cleanup_target();
         Self {
             history_enabled: settings.history_enabled,
             history_keep_audio: settings.history_keep_audio,
@@ -71,6 +72,7 @@ impl DictationSettings {
                 fillers: settings.cleanup_fillers,
                 backtrack: settings.cleanup_backtrack,
                 llm: settings.cleanup_llm_enabled,
+                target: cleanup_target,
             },
             route,
             project: if settings.vocabulary_enabled {

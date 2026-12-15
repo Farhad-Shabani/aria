@@ -628,6 +628,18 @@ public nonisolated struct Aria_Daemon_V1_Settings: @unchecked Sendable {
     set {_uniqueStorage()._ttsRate = newValue}
   }
 
+  /// The model server Local Provider and cleanup's model run on, such as
+  /// "http://127.0.0.1:11434/v1/chat/completions". Absent when none is set,
+  /// and for a paired phone.
+  public var providerEndpoint: String {
+    get {_storage._providerEndpoint ?? String()}
+    set {_uniqueStorage()._providerEndpoint = newValue}
+  }
+  /// Returns true if `providerEndpoint` has been explicitly set.
+  public var hasProviderEndpoint: Bool {_storage._providerEndpoint != nil}
+  /// Clears the value of `providerEndpoint`. Subsequent reads from it will return its default value.
+  public mutating func clearProviderEndpoint() {_uniqueStorage()._providerEndpoint = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -902,6 +914,17 @@ public nonisolated struct Aria_Daemon_V1_SettingsPatch: @unchecked Sendable {
   public var hasTtsRate: Bool {_storage._ttsRate != nil}
   /// Clears the value of `ttsRate`. Subsequent reads from it will return its default value.
   public mutating func clearTtsRate() {_uniqueStorage()._ttsRate = nil}
+
+  /// Only the Mac sets it. HTTP on a loopback address and an explicit port,
+  /// ending in /v1/chat/completions. Empty clears it.
+  public var providerEndpoint: String {
+    get {_storage._providerEndpoint ?? String()}
+    set {_uniqueStorage()._providerEndpoint = newValue}
+  }
+  /// Returns true if `providerEndpoint` has been explicitly set.
+  public var hasProviderEndpoint: Bool {_storage._providerEndpoint != nil}
+  /// Clears the value of `providerEndpoint`. Subsequent reads from it will return its default value.
+  public mutating func clearProviderEndpoint() {_uniqueStorage()._providerEndpoint = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1575,7 +1598,7 @@ nonisolated extension Aria_Daemon_V1_AssistantModelSetting: SwiftProtobuf.Messag
 
 nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Settings"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}silence_duration_ms\0\u{3}mute_sound\0\u{3}stt_language\0\u{3}own_voice_only\0\u{3}vocabulary_enabled\0\u{3}vocabulary_dir\0\u{3}assistant_id\0\u{3}assistant_models\0\u{3}output_mode\0\u{3}delivery_mode\0\u{3}aria_key\0\u{3}ask_shortcut\0\u{3}prompt_list_shortcut\0\u{1}prompts\0\u{3}application_overrides\0\u{3}history_enabled\0\u{3}history_keep_audio\0\u{3}auto_stop_ms\0\u{3}memory_enabled\0\u{3}cleanup_backtrack\0\u{3}tts_rate\0\u{3}cleanup_enabled\0\u{3}cleanup_fillers\0\u{3}cleanup_llm_enabled\0\u{3}return_sends\0\u{1}microphone\0\u{3}phone_submits\0\u{3}hold_microphone\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}silence_duration_ms\0\u{3}mute_sound\0\u{3}stt_language\0\u{3}own_voice_only\0\u{3}vocabulary_enabled\0\u{3}vocabulary_dir\0\u{3}assistant_id\0\u{3}assistant_models\0\u{3}output_mode\0\u{3}delivery_mode\0\u{3}aria_key\0\u{3}ask_shortcut\0\u{3}prompt_list_shortcut\0\u{1}prompts\0\u{3}application_overrides\0\u{3}history_enabled\0\u{3}history_keep_audio\0\u{3}auto_stop_ms\0\u{3}memory_enabled\0\u{3}cleanup_backtrack\0\u{3}tts_rate\0\u{3}cleanup_enabled\0\u{3}cleanup_fillers\0\u{3}cleanup_llm_enabled\0\u{3}return_sends\0\u{1}microphone\0\u{3}phone_submits\0\u{3}hold_microphone\0\u{3}provider_endpoint\0")
 
   fileprivate class _StorageClass {
     var _outputMode: Aria_Daemon_V1_OutputMode = .unspecified
@@ -1606,6 +1629,7 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
     var _phoneSubmits: Bool = false
     var _sttLanguage: String = String()
     var _ttsRate: Double = 0
+    var _providerEndpoint: String? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1644,6 +1668,7 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
       _phoneSubmits = source._phoneSubmits
       _sttLanguage = source._sttLanguage
       _ttsRate = source._ttsRate
+      _providerEndpoint = source._providerEndpoint
     }
   }
 
@@ -1690,6 +1715,7 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
         case 26: try { try decoder.decodeSingularStringField(value: &_storage._microphone) }()
         case 27: try { try decoder.decodeSingularBoolField(value: &_storage._phoneSubmits) }()
         case 28: try { try decoder.decodeSingularBoolField(value: &_storage._holdMicrophone) }()
+        case 29: try { try decoder.decodeSingularStringField(value: &_storage._providerEndpoint) }()
         default: break
         }
       }
@@ -1786,6 +1812,9 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
       if _storage._holdMicrophone != false {
         try visitor.visitSingularBoolField(value: _storage._holdMicrophone, fieldNumber: 28)
       }
+      try { if let v = _storage._providerEndpoint {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 29)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1823,6 +1852,7 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
         if _storage._phoneSubmits != rhs_storage._phoneSubmits {return false}
         if _storage._sttLanguage != rhs_storage._sttLanguage {return false}
         if _storage._ttsRate != rhs_storage._ttsRate {return false}
+        if _storage._providerEndpoint != rhs_storage._providerEndpoint {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -1834,7 +1864,7 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SettingsPatch"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}silence_duration_ms\0\u{3}mute_sound\0\u{3}stt_language\0\u{3}own_voice_only\0\u{3}vocabulary_enabled\0\u{3}vocabulary_dir\0\u{3}assistant_id\0\u{3}assistant_models\0\u{3}output_mode\0\u{3}delivery_mode\0\u{3}aria_key\0\u{3}ask_shortcut\0\u{3}prompt_list_shortcut\0\u{1}prompts\0\u{3}application_overrides\0\u{3}history_enabled\0\u{3}history_keep_audio\0\u{3}auto_stop_ms\0\u{3}memory_enabled\0\u{3}cleanup_backtrack\0\u{3}tts_rate\0\u{3}cleanup_enabled\0\u{3}cleanup_fillers\0\u{3}cleanup_llm_enabled\0\u{3}return_sends\0\u{1}microphone\0\u{3}phone_submits\0\u{3}hold_microphone\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}silence_duration_ms\0\u{3}mute_sound\0\u{3}stt_language\0\u{3}own_voice_only\0\u{3}vocabulary_enabled\0\u{3}vocabulary_dir\0\u{3}assistant_id\0\u{3}assistant_models\0\u{3}output_mode\0\u{3}delivery_mode\0\u{3}aria_key\0\u{3}ask_shortcut\0\u{3}prompt_list_shortcut\0\u{1}prompts\0\u{3}application_overrides\0\u{3}history_enabled\0\u{3}history_keep_audio\0\u{3}auto_stop_ms\0\u{3}memory_enabled\0\u{3}cleanup_backtrack\0\u{3}tts_rate\0\u{3}cleanup_enabled\0\u{3}cleanup_fillers\0\u{3}cleanup_llm_enabled\0\u{3}return_sends\0\u{1}microphone\0\u{3}phone_submits\0\u{3}hold_microphone\0\u{3}provider_endpoint\0")
 
   fileprivate class _StorageClass {
     var _outputMode: Aria_Daemon_V1_OutputMode? = nil
@@ -1865,6 +1895,7 @@ nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, Swift
     var _phoneSubmits: Bool? = nil
     var _sttLanguage: String? = nil
     var _ttsRate: Double? = nil
+    var _providerEndpoint: String? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1903,6 +1934,7 @@ nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, Swift
       _phoneSubmits = source._phoneSubmits
       _sttLanguage = source._sttLanguage
       _ttsRate = source._ttsRate
+      _providerEndpoint = source._providerEndpoint
     }
   }
 
@@ -1949,6 +1981,7 @@ nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, Swift
         case 26: try { try decoder.decodeSingularStringField(value: &_storage._microphone) }()
         case 27: try { try decoder.decodeSingularBoolField(value: &_storage._phoneSubmits) }()
         case 28: try { try decoder.decodeSingularBoolField(value: &_storage._holdMicrophone) }()
+        case 29: try { try decoder.decodeSingularStringField(value: &_storage._providerEndpoint) }()
         default: break
         }
       }
@@ -2045,6 +2078,9 @@ nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, Swift
       try { if let v = _storage._holdMicrophone {
         try visitor.visitSingularBoolField(value: v, fieldNumber: 28)
       } }()
+      try { if let v = _storage._providerEndpoint {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 29)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2082,6 +2118,7 @@ nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, Swift
         if _storage._phoneSubmits != rhs_storage._phoneSubmits {return false}
         if _storage._sttLanguage != rhs_storage._sttLanguage {return false}
         if _storage._ttsRate != rhs_storage._ttsRate {return false}
+        if _storage._providerEndpoint != rhs_storage._providerEndpoint {return false}
         return true
       }
       if !storagesAreEqual {return false}

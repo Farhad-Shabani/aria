@@ -13,6 +13,9 @@ service ChatService {
   // Check one assistant, as `ListAssistants` would. Starts no sign-in. An
   // assistant still signing in refuses with BUSY.
   rpc CheckAssistant(CheckAssistantRequest) returns (CheckAssistantResponse);
+  // Probes common loopback ports for model lists only. Served only on the
+  // unix socket.
+  rpc FindModelServers(FindModelServersRequest) returns (FindModelServersResponse);
   // Sign an assistant's command-line app in through its own login, after a
   // fresh check finds it signed out. The app keeps the credentials. The
   // stream sends at most one `link` or `device_code`, then ends with
@@ -102,6 +105,19 @@ message CheckAssistantRequest {
 
 message CheckAssistantResponse {
   Assistant assistant = 1;
+}
+
+message FindModelServersRequest {}
+
+message FindModelServersResponse {
+  // Ordered by preference.
+  repeated FoundModelServer servers = 1;
+}
+
+message FoundModelServer {
+  // Settings.provider_endpoint for this server.
+  string endpoint = 1;
+  uint32 model_count = 2;
 }
 
 enum SignInMethod {
@@ -463,7 +479,9 @@ message AssistantTerminalSignIn {
 }
 
 // An assistant backed by a model server on the daemon's computer, with no CLI.
-message AssistantModelServer {}
+message AssistantModelServer {
+  string setup_url = 1;
+}
 
 message AssistantModel {
   string id = 1;

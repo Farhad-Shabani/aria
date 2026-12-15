@@ -148,13 +148,15 @@ impl LiveHarness {
             | Key::DictationVocabularyDir
             | Key::HistoryEnabled
             | Key::HistoryKeepAudio
-            | Key::ApplicationOverrides => self.next_press(),
+            | Key::ApplicationOverrides
+            | Key::DictationCleanupLlmModel => self.next_press(),
             // The app and a chat read these from the settings.
             Key::AssistantId
             | Key::AssistantModels
             | Key::ShortcutsAsk
             | Key::ShortcutsPromptList
             | Key::Prompts
+            | Key::ProviderEndpoint
             // A relayed recording reads it from the settings at admission.
             | Key::PhoneSubmits => self.next_setting_read(),
             Key::ShortcutsAriaKey => format!("{:?}", *self.cache.aria_key().borrow()),
@@ -178,9 +180,7 @@ impl LiveHarness {
             | Key::SttDevice
             | Key::SttInterpreter
             | Key::SttRunsOn => self.next_engine(),
-            Key::ProviderEndpoint
-            | Key::DictationCleanupLlmModel
-            | Key::MemoryDir
+            Key::MemoryDir
             | Key::PhoneEnabled
             | Key::PhonePort
             | Key::WakeEnabled
@@ -227,6 +227,8 @@ fn entry(key: Key, id: &str, literal: &str) -> Patch {
     patch.set_below(key, vec![id.to_owned()], literal.parse().unwrap());
     patch
 }
+
+const ENDPOINT: &str = "http://127.0.0.1:11434/v1/chat/completions";
 
 /// An edit that changes what `key` holds from `BASE`.
 fn change(key: Key) -> Patch {
@@ -285,9 +287,13 @@ fn change(key: Key) -> Patch {
         | Key::DictationCleanupFillers
         | Key::DictationCleanupBacktrack
         | Key::DictationCleanupLlmEnabled => set(key, false),
-        Key::ProviderEndpoint
-        | Key::DictationCleanupLlmModel
-        | Key::MemoryDir
+        Key::ProviderEndpoint => set(key, ENDPOINT),
+        Key::DictationCleanupLlmModel => {
+            let mut patch = set(Key::ProviderEndpoint, ENDPOINT);
+            patch.set(key, "a-model");
+            patch
+        }
+        Key::MemoryDir
         | Key::PhoneEnabled
         | Key::PhonePort
         | Key::WakeEnabled

@@ -150,25 +150,31 @@ it remembers a chat only while **Save history** is on.
 **A cloud model sends your request off your computer.** Choose a model that runs
 on your computer.
 
-1. Download a model:
+Download a model:
 
-   ```sh
-   ollama pull qwen2.5:3b
-   ```
+```sh
+ollama pull qwen2.5:3b
+```
 
-2. Add these lines to your settings file:
+On a Mac:
 
-   ```toml
-   [provider]
-   endpoint = "http://127.0.0.1:11434/v1/chat/completions"
+1. Choose **Local Provider** in **Settings → General → Assistant**.
+2. Choose your model under **Model**.
 
-   [assistant.models]
-   local-model = "qwen2.5:3b"
-   ```
+You should see your server's port under **Model Server**. To use another port,
+enter it there and press **Return**.
 
-3. [Restart Aria](./settings.md#apply-changes).
-4. On a Mac, choose **Local Provider** in **Settings → General → Assistant**. On
-   Linux, run `aria settings set assistant.id local-model`.
+On Linux, add these lines to your settings file:
+
+```toml
+[provider]
+endpoint = "http://127.0.0.1:11434/v1/chat/completions"
+
+[assistant.models]
+local-model = "qwen2.5:3b"
+```
+
+Then run `aria settings set assistant.id local-model`.
 
 If a chat can't start its assistant, see
 [Troubleshooting](./troubleshooting.md#chat-cant-start). Next, turn what you say

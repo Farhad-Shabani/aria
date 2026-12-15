@@ -32,8 +32,8 @@ use aria_provider::ProviderError;
 use aria_settings::config::AssistantId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_settings::{
-    ApplicationId, ChatKey, ChatName, Prompt, PromptId, PromptKind, Quote, SettingsCache,
-    SettingsStore,
+    ApplicationId, ChatKey, ChatName, LocalProvider, Prompt, PromptId, PromptKind, Quote,
+    SettingsCache, SettingsStore,
 };
 use aria_voice::config::SpeakerConfig;
 use aria_voice::history::{HistoryContent, HistoryEntry, HistoryError, NewAsk};
@@ -55,21 +55,28 @@ pub(super) const CHAT_FOLDERS_FILE: &str = "chat-folders.json";
 
 pub(in crate::daemon) enum ChatJob {
     Ask(AskJob),
-    Prompt(PromptRequest),
+    Prompt(PromptJob),
+}
+
+/// Binds `provider` at admission so later setting changes don't redirect it.
+#[derive(Debug)]
+pub(in crate::daemon) struct PromptJob {
+    pub(in crate::daemon) request: PromptRequest,
+    provider: Option<LocalProvider>,
 }
 
 impl ChatJob {
     pub(in crate::daemon) fn assistant_id(&self) -> AssistantId {
         match self {
             Self::Ask(job) => job.assistant_id,
-            Self::Prompt(request) => request.assistant_id,
+            Self::Prompt(job) => job.request.assistant_id,
         }
     }
 
     pub(in crate::daemon) fn tap_cancels(&self) -> bool {
         match self {
             Self::Ask(job) => job.tap_cancels,
-            Self::Prompt(request) => request.tap_cancels,
+            Self::Prompt(job) => job.request.tap_cancels,
         }
     }
 
@@ -78,20 +85,27 @@ impl ChatJob {
     pub(in crate::daemon) fn escape_cancels(&self) -> bool {
         match self {
             Self::Ask(_) => false,
-            Self::Prompt(request) => request.escape_cancels,
+            Self::Prompt(job) => job.request.escape_cancels,
+        }
+    }
+
+    fn provider(&self) -> Option<&LocalProvider> {
+        match self {
+            Self::Ask(job) => job.provider.as_ref(),
+            Self::Prompt(job) => job.provider.as_ref(),
         }
     }
 }
 
-/// An ask on its way through its chat's lane: its model bound and
-/// its chat named. A named chat's folder is read only once
-/// the ask's turn comes, so a delete admitted ahead of it is seen.
+/// An ask queued on its chat's lane, with its model, server, and chat bound.
+/// A named chat's folder is read on its turn so an earlier delete is seen.
 #[derive(Debug)]
 pub(in crate::daemon) struct AskJob {
     text: String,
     place: Place,
     assistant_id: AssistantId,
     model_id: Option<String>,
+    provider: Option<LocalProvider>,
     new_session: bool,
     output_mode: Option<OutputMode>,
     own_voice: bool,
@@ -217,7 +231,7 @@ impl ChatRuntime {
         match assistant_id {
             AssistantId::ClaudeCode => Self::claude().models(cancel),
             AssistantId::Codex => self.codex().models(cancel),
-            AssistantId::LocalModel => self.local(None).models(cancel),
+            AssistantId::LocalModel => self.local().models(cancel),
         }
     }
 
@@ -229,19 +243,20 @@ impl ChatRuntime {
         CodexAssistant::new(CODEX_BINARY.into(), self.codex_home.clone())
     }
 
-    /// The local assistant on the provider frozen at startup, with the model
-    /// the settings name now. It recalls a session's asks only from `history`.
-    fn local<'a>(&self, history: Option<&'a HistoryStore>) -> LocalAssistant<SavedHistory<'a>> {
-        let model = self.settings.snapshot().ok().and_then(|snapshot| {
-            snapshot
-                .settings
-                .model_id(AssistantId::LocalModel)
-                .map(str::to_owned)
-        });
+    /// Reads live settings with no history. Never call for an admitted job.
+    fn local(&self) -> LocalAssistant<SavedHistory<'static>> {
+        let settings = self
+            .settings
+            .snapshot()
+            .ok()
+            .map(|snapshot| snapshot.settings);
+        let settings = settings.as_ref();
         LocalAssistant::new(
-            self.cache.effective().choices().provider.as_ref(),
-            model,
-            SavedHistory { history },
+            settings.and_then(|settings| settings.provider_endpoint.as_ref()),
+            settings
+                .and_then(|settings| settings.model_id(AssistantId::LocalModel))
+                .map(str::to_owned),
+            SavedHistory { history: None },
         )
     }
 
@@ -277,7 +292,7 @@ impl ChatRuntime {
         match assistant_id {
             AssistantId::ClaudeCode => Self::claude().check_ready(cancel),
             AssistantId::Codex => self.codex().check_ready(cancel),
-            AssistantId::LocalModel => self.local(None).check_ready(cancel),
+            AssistantId::LocalModel => self.local().check_ready(cancel),
         }
     }
 
@@ -351,7 +366,7 @@ impl ChatRuntime {
         match assistant_id {
             AssistantId::ClaudeCode => Self::claude().sign_in(method, cancel, progress),
             AssistantId::Codex => self.codex().sign_in(method, cancel, progress),
-            AssistantId::LocalModel => self.local(None).sign_in(method, cancel, progress),
+            AssistantId::LocalModel => self.local().sign_in(method, cancel, progress),
         }
     }
 
@@ -367,16 +382,13 @@ impl ChatRuntime {
             own_voice,
             tap_cancels,
         } = call;
-        let model_id = match model_id {
-            Some(model_id) => Some(model_id),
-            None => self
-                .settings
-                .snapshot()
-                .map_err(ChatError::Settings)?
-                .settings
-                .model_id(assistant_id)
-                .map(str::to_owned),
-        };
+        let settings = self
+            .settings
+            .snapshot()
+            .map_err(ChatError::Settings)?
+            .settings;
+        let model_id = model_id.or_else(|| settings.model_id(assistant_id).map(str::to_owned));
+        let provider = settings.provider_endpoint;
         let (place, new_session) = match chat {
             ChatChoice::Folder {
                 workdir,
@@ -422,6 +434,7 @@ impl ChatRuntime {
             place,
             assistant_id,
             model_id,
+            provider,
             new_session,
             output_mode,
             own_voice,
@@ -485,7 +498,15 @@ impl ChatRuntime {
             AssistantId::ClaudeCode => self.execute_with(|_| Self::claude(), ticket, job, control),
             AssistantId::Codex => self.execute_with(|_| self.codex(), ticket, job, control),
             AssistantId::LocalModel => {
-                self.execute_with(|history| self.local(history), ticket, job, control);
+                let provider = job.provider().cloned();
+                self.execute_with(
+                    |history| {
+                        LocalAssistant::new(provider.as_ref(), None, SavedHistory { history })
+                    },
+                    ticket,
+                    job,
+                    control,
+                );
             }
         }
     }
@@ -508,7 +529,7 @@ impl ChatRuntime {
         // no entry saves nothing, so it doesn't read the settings.
         let reads_history = match &job {
             ChatJob::Ask(_) => true,
-            ChatJob::Prompt(request) => request.entry.is_some(),
+            ChatJob::Prompt(job) => job.request.entry.is_some(),
         };
         let history = match reads_history.then(|| self.enabled_history()).transpose() {
             Ok(history) => history.flatten(),
@@ -521,7 +542,7 @@ impl ChatRuntime {
             ChatJob::Ask(job) => self
                 .resolve(job)
                 .and_then(|request| self.ask(&assistant, &mut steps, request, history, control)),
-            ChatJob::Prompt(request) => self.run_prompt(&assistant, request, history, control),
+            ChatJob::Prompt(job) => self.run_prompt(&assistant, job.request, history, control),
         };
         self.report(ticket, assistant_id, outcome);
     }
@@ -582,10 +603,10 @@ impl ChatRuntime {
 
     /// The prompt and assistant as stored now. A later edit applies to the next run. A one-off
     /// prompt needs no stored prompt.
-    pub(in crate::daemon) fn prompt_request(
+    pub(in crate::daemon) fn prepare_prompt(
         &self,
         call: PromptCall,
-    ) -> Result<PromptRequest, ChatError> {
+    ) -> Result<PromptJob, ChatError> {
         let snapshot = self.settings.snapshot().map_err(ChatError::Settings)?;
         let (name, kind, instructions) = match call.prompt {
             PromptChoice::Stored(id) => {
@@ -621,7 +642,7 @@ impl ChatRuntime {
                 (text, Some(id))
             }
         };
-        Ok(PromptRequest {
+        let request = PromptRequest {
             text,
             name,
             entry,
@@ -633,6 +654,10 @@ impl ChatRuntime {
             tap_cancels: call.tap_cancels,
             escape_cancels: call.escape_cancels,
             output_mode: call.output_mode,
+        };
+        Ok(PromptJob {
+            request,
+            provider: snapshot.settings.provider_endpoint,
         })
     }
 
@@ -1414,7 +1439,9 @@ pub(super) mod tests {
         type Session = FakeSession;
 
         const KIND: aria_assistant::chat::AssistantKind =
-            aria_assistant::chat::AssistantKind::ModelServer;
+            aria_assistant::chat::AssistantKind::ModelServer(aria_assistant::chat::ModelServer {
+                setup_url: "https://example.com/setup",
+            });
 
         fn sign_in(
             &self,
@@ -1703,6 +1730,97 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_local_models_server_is_bound_at_admission() {
+        use aria_settings::SettingsPatch;
+        let home = tempfile::tempdir().unwrap();
+        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let server = |port: u16| {
+            LocalProvider::new(&format!("http://127.0.0.1:{port}/v1/chat/completions")).unwrap()
+        };
+        let point_at = |port| {
+            runtime
+                .settings
+                .modify(SettingsPatch {
+                    provider_endpoint: Some(Some(server(port))),
+                    ..Default::default()
+                })
+                .unwrap();
+        };
+        point_at(11434);
+        let local = AskCall {
+            assistant_id: AssistantId::LocalModel,
+            ..call("hello", home.path())
+        };
+        let admitted = ChatJob::Ask(runtime.prepare_ask(local).unwrap());
+        let one_off = PromptCall {
+            input: PromptInput::Text("hello".to_owned()),
+            prompt: PromptChoice::OneOff(
+                aria_assistant::chat::Instructions::new("Polish it.".to_owned()).unwrap(),
+            ),
+            application: None,
+            tap_cancels: false,
+            escape_cancels: false,
+            output_mode: None,
+        };
+        let prompt = ChatJob::Prompt(runtime.prepare_prompt(one_off).unwrap());
+
+        point_at(1234);
+
+        assert_eq!(admitted.provider(), Some(&server(11434)));
+        assert_eq!(prompt.provider(), Some(&server(11434)));
+    }
+
+    #[test]
+    fn a_local_model_ask_reaches_the_server_it_was_admitted_with() {
+        use aria_settings::SettingsPatch;
+        let home = tempfile::tempdir().unwrap();
+        let (mut runtime, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        runtime.assistant_overrides = None;
+        let hanging_up = || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let (hit, hits) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let _ = hit.send(());
+                    drop(stream);
+                }
+            });
+            let server =
+                LocalProvider::new(&format!("http://{address}/v1/chat/completions")).unwrap();
+            (server, hits)
+        };
+        let (admitted_server, admitted_hits) = hanging_up();
+        let (later_server, later_hits) = hanging_up();
+        let point_at = |server: &LocalProvider| {
+            runtime
+                .settings
+                .modify(SettingsPatch {
+                    provider_endpoint: Some(Some(server.clone())),
+                    ..Default::default()
+                })
+                .unwrap();
+        };
+        point_at(&admitted_server);
+        let job = runtime
+            .prepare_ask(AskCall {
+                assistant_id: AssistantId::LocalModel,
+                model_id: Some("qwen".to_owned()),
+                ..call("hello", home.path())
+            })
+            .unwrap();
+        point_at(&later_server);
+
+        run(&runtime, &events, 1, job);
+
+        assert!(
+            admitted_hits.try_recv().is_ok(),
+            "the admitted server is asked"
+        );
+        assert!(later_hits.try_recv().is_err(), "the current server is not");
+    }
+
+    #[test]
     fn prompts_and_chat_targets_share_the_saved_assistant() {
         use aria_settings::{Prompt, PromptId, Prompts, SettingsPatch};
 
@@ -1745,14 +1863,14 @@ pub(super) mod tests {
             output_mode: None,
         };
         assert_eq!(
-            runtime.prompt_request(call()).unwrap().assistant_id,
+            runtime.prepare_prompt(call()).unwrap().request.assistant_id,
             AssistantId::Codex
         );
         assert_eq!(
             runtime.resolve_target().unwrap().assistant_id,
             AssistantId::Codex
         );
-        let admitted = runtime.prompt_request(call()).unwrap();
+        let admitted = runtime.prepare_prompt(call()).unwrap().request;
         assert_eq!(admitted.model_id.as_deref(), Some("codex-choice"));
         runtime
             .settings
@@ -1762,7 +1880,7 @@ pub(super) mod tests {
             })
             .unwrap();
         assert_eq!(
-            runtime.prompt_request(call()).unwrap().assistant_id,
+            runtime.prepare_prompt(call()).unwrap().request.assistant_id,
             AssistantId::ClaudeCode
         );
         assert_eq!(
@@ -1772,7 +1890,12 @@ pub(super) mod tests {
         assert_eq!(admitted.assistant_id, AssistantId::Codex);
         assert_eq!(admitted.model_id.as_deref(), Some("codex-choice"));
         assert_eq!(
-            runtime.prompt_request(call()).unwrap().model_id.as_deref(),
+            runtime
+                .prepare_prompt(call())
+                .unwrap()
+                .request
+                .model_id
+                .as_deref(),
             Some("claude-choice")
         );
     }
@@ -1813,17 +1936,18 @@ pub(super) mod tests {
             output_mode: None,
         };
         let request = runtime
-            .prompt_request(call("on"))
-            .expect("an enabled prompt");
+            .prepare_prompt(call("on"))
+            .expect("an enabled prompt")
+            .request;
         assert_eq!(
             request.instructions,
             PromptInstructions::File(home.path().join("on.md"))
         );
         assert!(matches!(
-            runtime.prompt_request(call("off")),
+            runtime.prepare_prompt(call("off")),
             Err(ChatError::PromptOff)
         ));
-        let gone = runtime.prompt_request(call("gone"));
+        let gone = runtime.prepare_prompt(call("gone"));
         assert!(matches!(gone, Err(ChatError::UnknownPrompt)));
         assert_eq!(
             gone.as_ref().map_err(RpcErrorCode::from).err(),
@@ -2445,14 +2569,16 @@ pub(super) mod tests {
                 ..SettingsPatch::default()
             })
             .expect("stored");
-        runtime.prompt_request(PromptCall {
-            input: PromptInput::Entry(entry),
-            prompt: PromptChoice::Stored(PromptId::new("polish").expect("id")),
-            application: None,
-            tap_cancels: false,
-            escape_cancels: false,
-            output_mode: None,
-        })
+        runtime
+            .prepare_prompt(PromptCall {
+                input: PromptInput::Entry(entry),
+                prompt: PromptChoice::Stored(PromptId::new("polish").expect("id")),
+                application: None,
+                tap_cancels: false,
+                escape_cancels: false,
+                output_mode: None,
+            })
+            .map(|job| job.request)
     }
 
     fn run_on(
@@ -2512,7 +2638,7 @@ pub(super) mod tests {
 
         // No prompt is stored: a one-off needs none.
         let request = runtime
-            .prompt_request(PromptCall {
+            .prepare_prompt(PromptCall {
                 input: PromptInput::Entry(entry),
                 prompt: PromptChoice::OneOff(
                     Instructions::new("\n  List the action items. \nKeep it short.".into())
@@ -2523,7 +2649,8 @@ pub(super) mod tests {
                 escape_cancels: false,
                 output_mode: None,
             })
-            .expect("the run is admitted");
+            .expect("the run is admitted")
+            .request;
         assert_eq!(
             (request.name.as_str(), request.kind),
             ("List the action items.", PromptKind::Compose)
@@ -2702,7 +2829,9 @@ pub(super) mod tests {
         type Session = FailingSession;
 
         const KIND: aria_assistant::chat::AssistantKind =
-            aria_assistant::chat::AssistantKind::ModelServer;
+            aria_assistant::chat::AssistantKind::ModelServer(aria_assistant::chat::ModelServer {
+                setup_url: "https://example.com/setup",
+            });
 
         fn sign_in(
             &self,
@@ -2745,7 +2874,9 @@ pub(super) mod tests {
         type Session = FailingSession;
 
         const KIND: aria_assistant::chat::AssistantKind =
-            aria_assistant::chat::AssistantKind::ModelServer;
+            aria_assistant::chat::AssistantKind::ModelServer(aria_assistant::chat::ModelServer {
+                setup_url: "https://example.com/setup",
+            });
 
         fn sign_in(
             &self,
@@ -2807,6 +2938,15 @@ pub(super) mod tests {
         move |_assistant_id| FakeAssistant(Arc::clone(&log))
     }
 
+    impl From<PromptRequest> for PromptJob {
+        fn from(request: PromptRequest) -> Self {
+            Self {
+                request,
+                provider: None,
+            }
+        }
+    }
+
     impl From<ChatRequest> for AskJob {
         fn from(request: ChatRequest) -> Self {
             Self {
@@ -2817,6 +2957,7 @@ pub(super) mod tests {
                 },
                 assistant_id: request.assistant_id,
                 model_id: request.model_id,
+                provider: None,
                 new_session: request.new_session,
                 output_mode: request.output_mode,
                 own_voice: request.own_voice,
@@ -3766,7 +3907,9 @@ esac
         type Session = ParkedSession;
 
         const KIND: aria_assistant::chat::AssistantKind =
-            aria_assistant::chat::AssistantKind::ModelServer;
+            aria_assistant::chat::AssistantKind::ModelServer(aria_assistant::chat::ModelServer {
+                setup_url: "https://example.com/setup",
+            });
 
         fn sign_in(
             &self,

@@ -1,29 +1,91 @@
 //! A model on the local provider. It answers from what it knows and the
 //! asks of its session. It has no tools, so it never reads the project.
 
+use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
 use aria_primitives::cancel::CancelToken;
-use aria_provider::{Client, ProviderError};
+use aria_provider::{Client, ModelCheck, ProviderError};
 use aria_settings::{LocalProvider, Quote};
 use serde_json::{Value, json};
 
 use super::prompt_run::{SCHEMA, answer_text};
 use super::{
-    Assistant, AssistantError, AssistantKind, AssistantModel, AssistantStatus, PromptRun, Session,
-    SessionSpec, SignInError, SignInMethod, SignInProgress, StepSink, quoted,
+    Assistant, AssistantError, AssistantKind, AssistantModel, AssistantStatus, ModelServer,
+    PromptRun, Session, SessionSpec, SignInError, SignInMethod, SignInProgress, StepSink, quoted,
 };
 
 /// Named apart from the impl, whose history type a lookup can't name.
-pub(super) const KIND: AssistantKind = AssistantKind::ModelServer;
+pub(super) const KIND: AssistantKind = AssistantKind::ModelServer(ModelServer {
+    setup_url: "https://docs.ariavoice.dev/user-guide/chat.html#use-a-local-model",
+});
 
 /// How long a readiness check or a model list may take.
 const LIST_BUDGET: Duration = Duration::from_secs(3);
 /// Far more than any reply. Counts the event stream's bytes, not just the reply.
 const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
-const NO_ENDPOINT: &str = "set provider.endpoint in the settings file";
+const NO_ENDPOINT: &str =
+    "run `aria settings set provider.endpoint http://127.0.0.1:PORT/v1/chat/completions`";
 const NO_MODEL: &str =
     "add local-model = \"MODEL_ID\" under [assistant.models] in the settings file";
+/// The default ports of common model servers, in the order they are offered:
+/// Ollama, LM Studio, vLLM, then llama-server's older and current defaults.
+const COMMON_PORTS: [NonZeroU16; 5] = [
+    NonZeroU16::new(11434).unwrap(),
+    NonZeroU16::new(1234).unwrap(),
+    NonZeroU16::new(8000).unwrap(),
+    NonZeroU16::new(8080).unwrap(),
+    NonZeroU16::new(9931).unwrap(),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundModelServer {
+    pub provider: LocalProvider,
+    pub model_count: usize,
+}
+
+/// Returns answering local servers in preference order. Sends only model-list
+/// requests.
+pub fn find_model_servers(cancel: &CancelToken) -> Result<Vec<FoundModelServer>, AssistantError> {
+    find_model_servers_with(&COMMON_PORTS, cancel)
+}
+
+fn find_model_servers_with(
+    ports: &[NonZeroU16],
+    cancel: &CancelToken,
+) -> Result<Vec<FoundModelServer>, AssistantError> {
+    if cancel.is_cancelled() {
+        return Err(AssistantError::Cancelled);
+    }
+    let deadline = Instant::now() + LIST_BUDGET;
+    let found = std::thread::scope(|scope| {
+        let probes: Vec<_> = ports
+            .iter()
+            .map(|&port| scope.spawn(move || probe(port, deadline)))
+            .collect();
+        probes
+            .into_iter()
+            .filter_map(|probe| {
+                probe
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    if cancel.is_cancelled() {
+        return Err(AssistantError::Cancelled);
+    }
+    Ok(found)
+}
+
+fn probe(port: NonZeroU16, deadline: Instant) -> Option<FoundModelServer> {
+    let provider = LocalProvider::loopback(port);
+    let models = provider.client().models(deadline).ok()?;
+    Some(FoundModelServer {
+        provider,
+        model_count: models.len(),
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
@@ -54,7 +116,7 @@ impl<H: SessionHistory> LocalAssistant<H> {
     /// `model` is the one `[assistant.models] local-model` names.
     pub fn new(provider: Option<&LocalProvider>, model: Option<String>, history: H) -> Self {
         Self {
-            client: provider.map(|provider| Client::new(provider.endpoint(), provider.listing())),
+            client: provider.map(LocalProvider::client),
             model,
             history,
         }
@@ -108,17 +170,19 @@ impl<H: SessionHistory> Assistant for LocalAssistant<H> {
             // A server that isn't running is the problem to fix first. Any
             // answer, even an error, shows that it runs.
             return match client.models(deadline) {
-                Err(ProviderError::Transport | ProviderError::Timeout) => unreachable(),
+                Err(error) if error.is_unreachable() => unreachable(),
                 _ => AssistantStatus::ModelUnset { fix: NO_MODEL },
             };
         };
-        match client.serves(model, deadline) {
-            Ok(true) => AssistantStatus::Ready,
-            Ok(false) => AssistantStatus::ModelMissing {
+        match client.check(model, deadline) {
+            ModelCheck::Listed => AssistantStatus::Ready,
+            ModelCheck::NotListed => AssistantStatus::ModelMissing {
                 model: model.clone(),
             },
-            Err(ProviderError::Transport | ProviderError::Timeout) => unreachable(),
-            Err(error) => AssistantStatus::Unchecked(AssistantError::Provider(error)),
+            ModelCheck::Unreachable(_) => unreachable(),
+            ModelCheck::Failed(error) => {
+                AssistantStatus::Unchecked(AssistantError::Provider(error))
+            }
         }
     }
 
@@ -560,5 +624,67 @@ mod tests {
             error,
             AssistantError::Provider(ProviderError::Transport)
         ));
+    }
+
+    fn port_of(provider: &LocalProvider) -> NonZeroU16 {
+        let address = provider
+            .endpoint()
+            .strip_prefix("http://127.0.0.1:")
+            .unwrap();
+        address.split('/').next().unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn finding_servers_keeps_the_ones_that_list_models_in_port_order() {
+        let (two, _) = serve(|_path, _body| listing(&["qwen", "llama"]));
+        let (none_yet, _) = serve(|_path, _body| json_reply(&json!({ "data": null })));
+        let (failing, _) = serve(|_path, _body| {
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+        });
+        let (garbled, _) = serve(|_path, _body| {
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_owned()
+        });
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = NonZeroU16::new(closed.local_addr().unwrap().port()).unwrap();
+        drop(closed);
+        let ports = [
+            port_of(&failing),
+            port_of(&two),
+            closed_port,
+            port_of(&garbled),
+            port_of(&none_yet),
+        ];
+
+        let found = find_model_servers_with(&ports, &CancelToken::never()).unwrap();
+
+        assert_eq!(
+            found,
+            [
+                FoundModelServer {
+                    provider: two,
+                    model_count: 2
+                },
+                FoundModelServer {
+                    provider: none_yet,
+                    model_count: 0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn finding_servers_ends_within_its_budget_when_a_port_never_answers() {
+        // Connections queue in the backlog, and nothing ever answers them.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let started = Instant::now();
+
+        let found = find_model_servers_with(
+            &[NonZeroU16::new(silent.local_addr().unwrap().port()).unwrap()],
+            &CancelToken::never(),
+        )
+        .unwrap();
+
+        assert!(found.is_empty());
+        assert!(started.elapsed() < LIST_BUDGET + Duration::from_secs(1));
     }
 }

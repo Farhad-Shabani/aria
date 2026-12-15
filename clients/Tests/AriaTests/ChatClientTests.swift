@@ -60,15 +60,39 @@ final class ChatClientTests: XCTestCase {
         codex.commandLineApp = codexApp()
         codex.commandLineApp.signInMethods += [.unspecified, .UNRECOGNIZED(9)]
         var local = assistant(.localModel, name: "Local Provider")
-        local.modelServer = Aria_Daemon_V1_AssistantModelServer()
+        local.modelServer.setupURL = "https://docs.ariavoice.dev/user-guide/chat.html#use-a-local-model"
         let assistants = try ChatClient.assistants(from: [codex, local, assistant(.claudeCode, name: "Claude Code")])
-        XCTAssertEqual(assistants.map(\.kind), [.commandLineApp(.codex), .modelServer, nil])
+        let guide = URL(string: "https://docs.ariavoice.dev/user-guide/chat.html#use-a-local-model")
+        XCTAssertEqual(
+            assistants.map(\.kind), [.commandLineApp(.codex), .modelServer(.init(setupURL: guide)), nil])
 
         codex.commandLineApp.installURL = ""
         codex.commandLineApp.clearPermission()
         let bare = try ChatClient.assistants(from: [codex]).first?.commandLineApp
         XCTAssertNil(bare?.installURL)
         XCTAssertNil(bare?.permission)
+        local.modelServer.setupURL = ""
+        XCTAssertNil(try ChatClient.assistants(from: [local]).first?.modelServer?.setupURL)
+    }
+
+    func testASetupPageSettingsCantOpenSafelyIsInvalid() {
+        var local = assistant(.localModel, name: "Local Provider")
+        local.modelServer.setupURL = "http://docs.ariavoice.dev/user-guide/"
+        XCTAssertThrowsError(try ChatClient.assistants(from: [local])) {
+            XCTAssertEqual($0 as? DaemonFailure, .invalidResponse)
+        }
+    }
+
+    func testAFoundServerNeedsALoopbackEndpoint() throws {
+        let found = try FoundModelServer(
+            .with {
+                $0.endpoint = "http://127.0.0.1:11434/v1/chat/completions"
+                $0.modelCount = 3
+            })
+        XCTAssertEqual(
+            found, FoundModelServer(endpoint: "http://127.0.0.1:11434/v1/chat/completions", port: 11434, modelCount: 3))
+        XCTAssertThrowsError(
+            try FoundModelServer(.with { $0.endpoint = "http://192.168.0.1:11434/v1/chat/completions" }))
     }
 
     func testTextThatWouldRenderAsMarkdownInANoticeIsInvalid() {

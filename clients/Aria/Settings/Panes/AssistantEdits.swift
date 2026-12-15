@@ -29,9 +29,11 @@ enum AssistantEdits {
 struct AssistantChoice: Equatable {
     let assistantID: Aria_Daemon_V1_AssistantId
     let modelID: String?
+    let providerEndpoint: String
 
     init(_ settings: Aria_Daemon_V1_Settings) {
         assistantID = settings.assistantID
         modelID = AssistantEdits.modelID(in: settings)
+        providerEndpoint = settings.providerEndpoint
     }
 }

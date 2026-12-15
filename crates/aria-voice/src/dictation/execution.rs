@@ -82,7 +82,7 @@ pub trait DictationExecutor: Send + Sync + 'static {
         language: &Language,
         own_voice_only: bool,
         project: Option<&aria_settings::Directory>,
-        cleanup: Cleanup,
+        cleanup: &Cleanup,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError>;
 
@@ -117,7 +117,7 @@ impl<E: DictationExecutor + ?Sized> DictationExecutor for Box<E> {
         language: &Language,
         own_voice_only: bool,
         project: Option<&aria_settings::Directory>,
-        cleanup: Cleanup,
+        cleanup: &Cleanup,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
         (**self).transcribe(
@@ -1089,7 +1089,7 @@ where
         language: &Language,
         own_voice_only: bool,
         project: Option<&aria_settings::Directory>,
-        cleanup: Cleanup,
+        cleanup: &Cleanup,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
         self.executor.transcribe(
@@ -1484,7 +1484,7 @@ mod tests {
             language: &Language,
             own_voice_only: bool,
             project: Option<&aria_settings::Directory>,
-            cleanup: Cleanup,
+            cleanup: &Cleanup,
             cancel: &CancelToken,
         ) -> Result<Transcribed, DictationError> {
             self.recorder.transcribe(
@@ -1938,7 +1938,7 @@ mod tests {
                 _: &Language,
                 _: bool,
                 _: Option<&aria_settings::Directory>,
-                _: Cleanup,
+                _: &Cleanup,
                 _: &CancelToken,
             ) -> Result<Transcribed, DictationError> {
                 panic!("this test executes local recording");

@@ -9,8 +9,8 @@ use crate::daemon::{
 use aria_assistant::chat::{
     AskCall, AssistantKind, AssistantModel, AssistantReadiness, AssistantStatus, BrowserOpener,
     ChatChoice, ChatReply, ChatStage, ChatStageKind, ChatTarget, CheckedAssistant, CommandLineApp,
-    DeliverCall, Instructions, PendingAsk, PromptCall, PromptChoice, PromptInput, SignInMethod,
-    SignInProgress, Step, Ticket,
+    DeliverCall, FoundModelServer, Instructions, PendingAsk, PromptCall, PromptChoice, PromptInput,
+    SignInMethod, SignInProgress, Step, Ticket,
 };
 use aria_assistant::prompts::{NewSource, PromptContents, PromptDraft, PromptSource};
 use aria_kit::audio::{
@@ -25,9 +25,9 @@ use aria_settings::config::AssistantId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_settings::{
     ApplicationId, ApplicationOverride, ApplicationOverrides, ChatKey, ChatName, ChatNameError,
-    Chord, ChordError, DeliveryMode, DictationOverrides, Modifiers, OverrideError, Position,
-    Prompt, PromptError, PromptId, PromptKind, Prompts, Quote, QuoteError, Settings, SettingsFault,
-    SettingsPatch, SettingsSnapshot, SettingsStatus, Shortcut, StreamingSupport,
+    Chord, ChordError, DeliveryMode, DictationOverrides, LocalProvider, Modifiers, OverrideError,
+    Position, Prompt, PromptError, PromptId, PromptKind, Prompts, Quote, QuoteError, Settings,
+    SettingsFault, SettingsPatch, SettingsSnapshot, SettingsStatus, Shortcut, StreamingSupport,
     StreamingUnavailable, StreamingUnavailableOutput, UpdateResult,
 };
 use aria_voice::dictation::{
@@ -3065,6 +3065,8 @@ impl TryFrom<wire::SettingsSnapshot> for SettingsSnapshot {
                 cleanup_fillers: settings.cleanup_fillers,
                 cleanup_backtrack: settings.cleanup_backtrack,
                 cleanup_llm_enabled: settings.cleanup_llm_enabled,
+                // File-only setting, not carried on the wire.
+                cleanup_llm_model: None,
                 own_voice_only: settings.own_voice_only,
                 vocabulary_enabled: settings.vocabulary_enabled,
                 vocabulary_dir: settings
@@ -3102,6 +3104,11 @@ impl TryFrom<wire::SettingsSnapshot> for SettingsSnapshot {
                 stt_language: settings.stt_language.parse()?,
                 tts_rate: SpeakingRate::new(settings.tts_rate as f32)
                     .map_err(ProtocolError::InvalidSpeakingRate)?,
+                provider_endpoint: settings
+                    .provider_endpoint
+                    .as_deref()
+                    .map(LocalProvider::new)
+                    .transpose()?,
             },
         })
     }
@@ -3183,10 +3190,26 @@ impl From<(AssistantId, AssistantStatus)> for wire::Assistant {
                 AssistantKind::CommandLineApp(app) => {
                     wire::assistant::Kind::CommandLineApp(app.into())
                 }
-                AssistantKind::ModelServer => {
-                    wire::assistant::Kind::ModelServer(wire::AssistantModelServer {})
+                AssistantKind::ModelServer(server) => {
+                    wire::assistant::Kind::ModelServer(wire::AssistantModelServer {
+                        setup_url: server.setup_url.to_owned(),
+                    })
                 }
             }),
+        }
+    }
+}
+
+impl From<Vec<FoundModelServer>> for wire::FindModelServersResponse {
+    fn from(servers: Vec<FoundModelServer>) -> Self {
+        Self {
+            servers: servers
+                .into_iter()
+                .map(|server| wire::FoundModelServer {
+                    endpoint: server.provider.endpoint().to_owned(),
+                    model_count: u32::try_from(server.model_count).unwrap_or(u32::MAX),
+                })
+                .collect(),
         }
     }
 }
@@ -3419,6 +3442,9 @@ impl From<SettingsPatch> for wire::SettingsPatch {
                 .stt_language
                 .map(|language| language.as_str().to_owned()),
             tts_rate: patch.tts_rate.map(|rate| f64::from(rate.get())),
+            provider_endpoint: patch.provider_endpoint.map(|provider| {
+                provider.map_or_else(String::new, |provider| provider.endpoint().to_owned())
+            }),
         }
     }
 }
@@ -3540,6 +3566,11 @@ impl From<&SettingsSnapshot> for wire::SettingsSnapshot {
                 phone_submits: snapshot.settings.phone_submits,
                 stt_language: snapshot.settings.stt_language.as_str().to_owned(),
                 tts_rate: f64::from(snapshot.settings.tts_rate.get()),
+                provider_endpoint: snapshot
+                    .settings
+                    .provider_endpoint
+                    .as_ref()
+                    .map(|provider| provider.endpoint().to_owned()),
             }),
             streaming_unavailable: snapshot
                 .streaming_unavailable
@@ -3656,6 +3687,16 @@ impl TryFrom<wire::SettingsPatch> for SettingsPatch {
                 .tts_rate
                 .map(|rate| {
                     SpeakingRate::new(rate as f32).map_err(ProtocolError::InvalidSpeakingRate)
+                })
+                .transpose()?,
+            provider_endpoint: patch
+                .provider_endpoint
+                .map(|endpoint| {
+                    if endpoint.is_empty() {
+                        Ok(None)
+                    } else {
+                        LocalProvider::new(&endpoint).map(Some)
+                    }
                 })
                 .transpose()?,
         })
@@ -4294,6 +4335,8 @@ pub enum ProtocolError {
     InvalidVocabularyCount(&'static str, u64),
     #[error(transparent)]
     InvalidVocabularyDir(#[from] aria_settings::DirectoryError),
+    #[error("provider.endpoint: {0}")]
+    InvalidProviderEndpoint(#[from] aria_settings::LocalProviderError),
     #[error("invalid {field} value {value}")]
     InvalidEnum { field: &'static str, value: i32 },
     #[error("{} can't sign in that way from Aria", .0.display_name())]
@@ -4517,6 +4560,44 @@ mod tests {
             ..Default::default()
         };
         assert!(SettingsPatch::try_from(refused).is_err());
+    }
+
+    #[test]
+    fn a_provider_endpoint_round_trips_clears_when_empty_and_refuses_a_remote_host() {
+        let provider = LocalProvider::new("http://127.0.0.1:11434/v1/chat/completions").unwrap();
+        let snapshot = SettingsSnapshot {
+            settings: Settings {
+                provider_endpoint: Some(provider.clone()),
+                ..Settings::default()
+            },
+            ..SettingsSnapshot::default()
+        };
+        let decoded = SettingsSnapshot::try_from(wire::SettingsSnapshot::from(&snapshot)).unwrap();
+        assert_eq!(decoded.settings.provider_endpoint, Some(provider.clone()));
+        for endpoint in [Some(provider), None] {
+            let patch = SettingsPatch {
+                provider_endpoint: Some(endpoint),
+                ..SettingsPatch::default()
+            };
+            assert_eq!(
+                SettingsPatch::try_from(wire::SettingsPatch::from(patch.clone())).unwrap(),
+                patch
+            );
+        }
+        for refused in [
+            "http://localhost:11434/v1/chat/completions",
+            "http://192.168.0.1:11434/v1/chat/completions",
+        ] {
+            let error = SettingsPatch::try_from(wire::SettingsPatch {
+                provider_endpoint: Some(refused.to_owned()),
+                ..Default::default()
+            })
+            .unwrap_err();
+            assert!(
+                error.to_string().starts_with("provider.endpoint: "),
+                "{refused}: {error}"
+            );
+        }
     }
 
     #[test]

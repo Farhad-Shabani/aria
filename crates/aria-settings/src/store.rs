@@ -56,6 +56,7 @@ pub struct SettingsPatch {
     pub phone_submits: Option<bool>,
     pub stt_language: Option<Language>,
     pub tts_rate: Option<SpeakingRate>,
+    pub provider_endpoint: Option<Option<super::LocalProvider>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -253,6 +254,7 @@ impl SettingsPatch {
             cleanup_llm_enabled: self
                 .cleanup_llm_enabled
                 .unwrap_or(current.cleanup_llm_enabled),
+            cleanup_llm_model: current.cleanup_llm_model.clone(),
             vocabulary_enabled: self
                 .vocabulary_enabled
                 .unwrap_or(current.vocabulary_enabled),
@@ -281,6 +283,9 @@ impl SettingsPatch {
                 .stt_language
                 .unwrap_or_else(|| current.stt_language.clone()),
             tts_rate: self.tts_rate.unwrap_or(current.tts_rate),
+            provider_endpoint: self
+                .provider_endpoint
+                .unwrap_or_else(|| current.provider_endpoint.clone()),
         }
     }
 }
@@ -363,6 +368,40 @@ mod tests {
         assert_eq!(settings.model_id(AssistantId::ClaudeCode), None);
         assert_eq!(settings.model_id(AssistantId::Codex), Some("codex-example"));
         assert_eq!(settings.assistant_id, Some(AssistantId::Codex));
+    }
+
+    #[test]
+    fn an_endpoint_is_set_and_cleared_but_stays_while_cleanup_uses_it() {
+        let provider =
+            super::super::LocalProvider::new("http://127.0.0.1:11434/v1/chat/completions").unwrap();
+        let (_home, path, store) = new_store();
+        let set = |endpoint| SettingsPatch {
+            provider_endpoint: Some(endpoint),
+            ..Default::default()
+        };
+
+        update(&store, set(Some(provider.clone())));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[provider]"), "{text}");
+        update(&store, set(None));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("endpoint"), "{text}");
+
+        update(&store, set(Some(provider.clone())));
+        std::fs::write(
+            &path,
+            format!(
+                "{}[dictation.cleanup.llm]\nmodel = \"qwen\"\n",
+                std::fs::read_to_string(&path).unwrap()
+            ),
+        )
+        .unwrap();
+        let reopened = SettingsStore::open(&path).unwrap();
+        assert!(reopened.update(revision(&reopened), set(None)).is_err());
+        assert_eq!(
+            reopened.snapshot().unwrap().settings.provider_endpoint,
+            Some(provider)
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Bounds the settings file checks and the features enforce.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 pub const MAX_DICTATION_TIMEOUT: Duration = Duration::from_secs(660);
@@ -43,17 +44,29 @@ impl LocalProvider {
             .ok_or(LocalProviderError)?;
         Ok(Self {
             endpoint: endpoint.to_owned(),
-            listing: format!("http://{address}/v1/models"),
+            listing: listing(address),
         })
+    }
+
+    pub fn loopback(port: NonZeroU16) -> Self {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port.get()));
+        Self {
+            endpoint: format!("http://{address}/v1/chat/completions"),
+            listing: listing(address),
+        }
     }
 
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
 
-    pub fn listing(&self) -> &str {
-        &self.listing
+    pub fn client(&self) -> aria_provider::Client {
+        aria_provider::Client::new(&self.endpoint, &self.listing)
     }
+}
+
+fn listing(address: SocketAddr) -> String {
+    format!("http://{address}/v1/models")
 }
 
 /// What cleanup's local model runs on: the local provider and the model
@@ -66,13 +79,18 @@ pub struct LlmCleanupTarget {
 
 impl LlmCleanupTarget {
     pub fn new(provider: LocalProvider, model: &str) -> Result<Self, InvalidModelId> {
-        if model.is_empty() || !is_valid_model_id(model) {
-            return Err(InvalidModelId);
-        }
+        Self::check_model(model)?;
         Ok(Self {
             provider,
             model: model.to_owned(),
         })
+    }
+
+    pub(crate) fn check_model(model: &str) -> Result<(), InvalidModelId> {
+        if model.is_empty() || !is_valid_model_id(model) {
+            return Err(InvalidModelId);
+        }
+        Ok(())
     }
 
     pub fn provider(&self) -> &LocalProvider {
@@ -107,7 +125,7 @@ mod tests {
                 "http://[::1]:8080/v1/models",
             ),
         ] {
-            assert_eq!(LocalProvider::new(endpoint).unwrap().listing(), listing);
+            assert_eq!(LocalProvider::new(endpoint).unwrap().listing, listing);
         }
     }
 

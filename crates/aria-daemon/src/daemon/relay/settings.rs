@@ -98,8 +98,8 @@ impl wire::settings_service_server::SettingsService for LanSettings {
     }
 }
 
-/// Paths, app bundle IDs and device ids can identify a person.
-/// Keep the folder field present so the phone can offer to clear it.
+/// Strips Mac-only choices and identifying fields (paths, bundle IDs, device
+/// IDs). Keeps `vocabulary_dir` present so the phone can offer to clear it.
 fn without_mac_choices(snapshot: &mut wire::SettingsSnapshot) {
     snapshot.transcripts_dir = String::new();
     if let Some(settings) = &mut snapshot.settings {
@@ -109,6 +109,7 @@ fn without_mac_choices(snapshot: &mut wire::SettingsSnapshot) {
         }
         settings.prompts = Some(wire::Prompts::default());
         settings.application_overrides = Some(wire::ApplicationOverrides::default());
+        settings.provider_endpoint = None;
     }
 }
 
@@ -147,6 +148,7 @@ pub(super) fn scoped(patch: wire::SettingsPatch) -> Result<wire::SettingsPatch, 
         phone_submits,
         stt_language,
         tts_rate,
+        provider_endpoint,
     } = patch;
     let written = [
         (Key::DictationOutputMode, output_mode.is_some()),
@@ -186,6 +188,7 @@ pub(super) fn scoped(patch: wire::SettingsPatch) -> Result<wire::SettingsPatch, 
         (Key::PhoneSubmits, phone_submits.is_some()),
         (Key::SttLanguage, stt_language.is_some()),
         (Key::TtsRate, tts_rate.is_some()),
+        (Key::ProviderEndpoint, provider_endpoint.is_some()),
     ];
     if let Some((key, _)) = written
         .iter()
@@ -378,6 +381,7 @@ mod tests {
                 vocabulary_dir: Some("/Users/you/project".to_owned()),
                 microphone: "coreaudio:00-11-22-33-44-55:input".to_owned(),
                 phone_submits: true,
+                provider_endpoint: Some("http://127.0.0.1:11434/v1/chat/completions".to_owned()),
                 ..Default::default()
             }),
         };
@@ -394,6 +398,7 @@ mod tests {
             settings.application_overrides,
             Some(wire::ApplicationOverrides::default())
         );
+        assert_eq!(settings.provider_endpoint, None);
         assert!(
             settings.phone_submits,
             "the phone shows whether it may press Return"
@@ -457,6 +462,10 @@ mod tests {
             },
             wire::SettingsPatch {
                 microphone: Some("coreaudio:BuiltInMicrophoneDevice".to_owned()),
+                ..Default::default()
+            },
+            wire::SettingsPatch {
+                provider_endpoint: Some("http://127.0.0.1:8080/v1/chat/completions".to_owned()),
                 ..Default::default()
             },
             wire::SettingsPatch {

@@ -515,7 +515,7 @@ impl DictationExecutor for RecordsUntilStopped {
         _language: &Language,
         _own_voice_only: bool,
         _project: Option<&aria_settings::Directory>,
-        _cleanup: super::Cleanup,
+        _cleanup: &super::Cleanup,
         _cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
         Ok(Transcribed {
@@ -560,7 +560,7 @@ impl DictationExecutor for PressSpy {
         _language: &Language,
         _own_voice_only: bool,
         _project: Option<&aria_settings::Directory>,
-        _cleanup: super::Cleanup,
+        _cleanup: &super::Cleanup,
         _cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
         panic!("a press never retries history");

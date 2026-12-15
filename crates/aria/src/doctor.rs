@@ -15,7 +15,7 @@ use aria_kit::segmentation::Engine as SegmentationEngine;
 use aria_kit::speaker::Engine as SpeakerEngine;
 use aria_platform::hotkey::{HotkeyState, PlatformHotkeyListener};
 use aria_platform::runtime::{PreparedRuntimePaths, RuntimeError};
-use aria_provider::ProviderError;
+use aria_provider::ModelCheck;
 use aria_segmentation::pyannote::Pyannote;
 use aria_settings::WakeEngine;
 use aria_settings::config::ConfigError;
@@ -98,7 +98,7 @@ pub fn diagnose() -> Report {
                 config.as_ref().ok().map(|config| &config.wake),
             ),
             aria_key(),
-            cleanup_model(config.as_ref().ok().map(|config| &config.dictation)),
+            cleanup_model(),
         ],
     }
 }
@@ -522,26 +522,26 @@ fn remap_detail(key: &str, destination: &str, senders: &[&str]) -> String {
 /// The model is optional, and every warning still types the rule-cleaned
 /// text, so none of them fails. Each press decides whether it delivers
 /// whole, so this doesn't judge delivery.
-fn cleanup_model(dictation: Option<&DictationConfig>) -> Check {
-    let Some(dictation) = dictation else {
+fn cleanup_model() -> Check {
+    let Ok((settings, home)) =
+        loaded(|settings, home| Ok((Settings::from_file(settings)?, home.to_path_buf())))
+    else {
         return Check::warning(CLEANUP_MODEL, SETTINGS_FAILED);
     };
-    let Some(target) = &dictation.cleanup_llm else {
+    let Some(target) = settings.cleanup_target() else {
         return Check::ok(CLEANUP_MODEL, "not set; cleanup uses its rules only");
     };
-    match loaded(|settings, _home| {
-        let settings = Settings::from_file(settings)?;
-        Ok(settings.cleanup_enabled && settings.cleanup_llm_enabled)
-    }) {
-        Ok(cleanup) => cleanup_check(target, cleanup, || LlmCleanup::check_ready(target)),
-        Err(_) => Check::warning(CLEANUP_MODEL, SETTINGS_FAILED),
-    }
+    let cleanup = settings.cleanup_enabled && settings.cleanup_llm_enabled;
+    cleanup_check(&target, cleanup, || {
+        LlmCleanup::read_prompt(&home)?;
+        Ok(LlmCleanup::check_ready(&target))
+    })
 }
 
 fn cleanup_check(
     target: &LlmCleanupTarget,
     cleanup: bool,
-    ready: impl FnOnce() -> Result<(), LlmCleanupError>,
+    ready: impl FnOnce() -> Result<ModelCheck, LlmCleanupError>,
 ) -> Check {
     let model = target.model();
     if !cleanup {
@@ -551,25 +551,23 @@ fn cleanup_check(
         );
     }
     let endpoint = target.provider().endpoint();
+    let warning = |problem: String| {
+        Check::warning(
+            CLEANUP_MODEL,
+            format!("{problem}; dictation types the rule-cleaned text"),
+        )
+    };
     match ready() {
-        Ok(()) => Check::ok(
+        Ok(ModelCheck::Listed) => Check::ok(
             CLEANUP_MODEL,
             format!("{model} at {endpoint}; skipped for text typed while you speak"),
         ),
-        Err(LlmCleanupError::ModelMissing) => Check::warning(
-            CLEANUP_MODEL,
-            format!("{endpoint} doesn't list {model}; dictation types the rule-cleaned text"),
-        ),
-        Err(
-            error @ (LlmCleanupError::Timeout | LlmCleanupError::Server(ProviderError::Transport)),
-        ) => Check::warning(
-            CLEANUP_MODEL,
-            format!("{endpoint} doesn't answer ({error}); dictation types the rule-cleaned text"),
-        ),
-        Err(error) => Check::warning(
-            CLEANUP_MODEL,
-            format!("{endpoint} answered, but {error}; dictation types the rule-cleaned text"),
-        ),
+        Ok(ModelCheck::NotListed) => warning(format!("{endpoint} doesn't list {model}")),
+        Ok(ModelCheck::Unreachable(error)) => {
+            warning(format!("{endpoint} doesn't answer ({error})"))
+        }
+        Ok(ModelCheck::Failed(error)) => warning(format!("{endpoint} answered, but {error}")),
+        Err(error) => warning(format!("{model} is set, but {error}")),
     }
 }
 
@@ -603,6 +601,7 @@ mod tests {
 
     use crate::audio::ReplayPace;
     use crate::audio::canonical_fixture;
+    use aria_provider::ProviderError;
 
     use super::*;
 
@@ -635,40 +634,45 @@ mod tests {
         )
         .unwrap();
         let cases = [
-            (false, None, Status::Warning, "its model is off"),
+            (
+                false,
+                Ok(ModelCheck::Listed),
+                Status::Warning,
+                "its model is off",
+            ),
             (
                 true,
-                Some(LlmCleanupError::ModelMissing),
+                Ok(ModelCheck::NotListed),
                 Status::Warning,
                 "doesn't list qwen2.5:3b",
             ),
             (
                 true,
-                Some(LlmCleanupError::Server(ProviderError::Transport)),
+                Ok(ModelCheck::Unreachable(ProviderError::Transport)),
                 Status::Warning,
                 "doesn't answer",
             ),
             (
                 true,
-                Some(LlmCleanupError::from(ProviderError::Timeout)),
-                Status::Warning,
-                "doesn't answer",
-            ),
-            (
-                true,
-                Some(LlmCleanupError::Server(ProviderError::HttpStatus)),
+                Ok(ModelCheck::Failed(ProviderError::HttpStatus)),
                 Status::Warning,
                 "answered, but",
             ),
             (
                 true,
-                None,
+                Err(LlmCleanupError::PromptRead),
+                Status::Warning,
+                "qwen2.5:3b is set, but",
+            ),
+            (
+                true,
+                Ok(ModelCheck::Listed),
                 Status::Ok,
                 "qwen2.5:3b at http://127.0.0.1:11434",
             ),
         ];
-        for (cleanup, failure, status, detail) in cases {
-            let check = cleanup_check(&target, cleanup, || failure.map_or(Ok(()), Err));
+        for (cleanup, ready, status, detail) in cases {
+            let check = cleanup_check(&target, cleanup, || ready);
             assert_eq!(check.status, status, "{detail}");
             assert!(check.detail.contains(detail), "{}", check.detail);
         }

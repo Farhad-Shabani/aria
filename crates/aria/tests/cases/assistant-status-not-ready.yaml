@@ -17,7 +17,7 @@ expect:
     - run: [assistant, status]
       exit: failure
       stdout_contains:
-        - "Local Provider isn't set up; set provider.endpoint in the settings file"
+        - "Local Provider isn't set up; run `aria settings set provider.endpoint http://127.0.0.1:PORT/v1/chat/completions`; see https://docs.ariavoice.dev/user-guide/chat.html#use-a-local-model"
     - run: [assistant, status, --json]
       exit: failure
       stdout_contains:
