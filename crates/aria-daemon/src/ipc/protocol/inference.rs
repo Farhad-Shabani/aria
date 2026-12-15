@@ -5,7 +5,7 @@ use crate::inference::{
     Strategy,
 };
 use crate::ipc::wire;
-use aria_kit::transcription::SentenceBoundary;
+use aria_kit::transcription::{ClosingMark, HeardBoundary, MarkedWord};
 use aria_voice::stt::{TranscriptSegment, TranscriptUpdate};
 
 use super::ProtocolError;
@@ -145,12 +145,12 @@ impl From<Event> for wire::InferenceResponse {
                         wire::inference_update::Body::Provisional(text)
                     }
                     TranscriptUpdate::Finalized(segment) => {
+                        let marked = segment.boundary_before().marked_word();
                         wire::inference_update::Body::Finalized(wire::InferenceSegment {
                             sentence_ended_before: segment.sentence_ended_before(),
-                            closing_mark_before: segment
-                                .boundary_before()
-                                .and_then(wire_closing_mark)
-                                .map(Into::into),
+                            closing_mark_before: marked
+                                .map(|marked| wire_closing_mark(marked.mark()).into()),
+                            marked_word_before: marked.map(|marked| marked.word().to_owned()),
                             source_window: segment.source_window().map(wire_span),
                             words: segment
                                 .word_spans()
@@ -267,33 +267,46 @@ fn finalized(
             .with_source_window(window.start_sample..window.end_sample)
             .map_err(|_| ProtocolError::InvalidInference)?;
     }
-    let boundary = match (segment.sentence_ended_before, segment.closing_mark_before) {
-        (None, None) => None,
-        (Some(false), None) => Some(SentenceBoundary::GoesOn),
-        (Some(true), None) => Some(SentenceBoundary::Ended),
-        (Some(true), Some(mark)) => Some(closing_mark(mark)?),
-        (None | Some(false), Some(_)) => return Err(ProtocolError::InvalidInference),
+    let boundary = match (
+        segment.sentence_ended_before,
+        segment.closing_mark_before,
+        segment.marked_word_before,
+    ) {
+        (ended, None, None) => ended.into(),
+        (Some(true), Some(mark), word) => match marked_word(mark, word)? {
+            Some(marked) => HeardBoundary::Marked(marked),
+            None => HeardBoundary::Ended,
+        },
+        _ => return Err(ProtocolError::InvalidInference),
     };
     Ok(finalized.with_boundary_before(boundary))
 }
 
-fn wire_closing_mark(boundary: SentenceBoundary) -> Option<wire::ClosingMark> {
-    match boundary {
-        SentenceBoundary::Period => Some(wire::ClosingMark::Period),
-        SentenceBoundary::QuestionMark => Some(wire::ClosingMark::Question),
-        SentenceBoundary::ExclamationMark => Some(wire::ClosingMark::Exclamation),
-        SentenceBoundary::GoesOn | SentenceBoundary::Ended => None,
+fn wire_closing_mark(mark: ClosingMark) -> wire::ClosingMark {
+    match mark {
+        ClosingMark::Period => wire::ClosingMark::Period,
+        ClosingMark::Question => wire::ClosingMark::Question,
+        ClosingMark::Exclamation => wire::ClosingMark::Exclamation,
     }
 }
 
-/// A mark this build doesn't know reads as a sentence end with none to type.
-fn closing_mark(mark: i32) -> Result<SentenceBoundary, ProtocolError> {
-    match wire::ClosingMark::try_from(mark) {
-        Ok(wire::ClosingMark::Unspecified) => Err(ProtocolError::InvalidInference),
-        Ok(wire::ClosingMark::Period) => Ok(SentenceBoundary::Period),
-        Ok(wire::ClosingMark::Question) => Ok(SentenceBoundary::QuestionMark),
-        Ok(wire::ClosingMark::Exclamation) => Ok(SentenceBoundary::ExclamationMark),
-        Err(_) => Ok(SentenceBoundary::Ended),
+/// `None` for a mark this build doesn't know, or one without its word: the
+/// sentence still ends there, with no mark to type.
+fn marked_word(mark: i32, word: Option<String>) -> Result<Option<MarkedWord>, ProtocolError> {
+    let mark = match wire::ClosingMark::try_from(mark) {
+        Ok(wire::ClosingMark::Unspecified) => return Err(ProtocolError::InvalidInference),
+        Ok(wire::ClosingMark::Period) => Some(ClosingMark::Period),
+        Ok(wire::ClosingMark::Question) => Some(ClosingMark::Question),
+        Ok(wire::ClosingMark::Exclamation) => Some(ClosingMark::Exclamation),
+        Err(_) => None,
+    };
+    match word {
+        Some(word) if word.is_empty() || word.len() > MAX_TEXT_BYTES => {
+            Err(ProtocolError::InvalidInference)
+        }
+        word => Ok(mark
+            .zip(word)
+            .map(|(mark, word)| MarkedWord::new(word, mark))),
     }
 }
 
@@ -459,36 +472,48 @@ mod tests {
                 completed: None,
             })
         };
+        let marked = HeardBoundary::Marked(MarkedWord::new("works", ClosingMark::Question));
         for boundary in [
-            None,
-            Some(SentenceBoundary::GoesOn),
-            Some(SentenceBoundary::Ended),
-            Some(SentenceBoundary::QuestionMark),
+            HeardBoundary::Unknown,
+            HeardBoundary::GoesOn,
+            HeardBoundary::Ended,
+            marked.clone(),
         ] {
-            assert_eq!(decoded_segment(sent(boundary)).boundary_before(), boundary);
+            assert_eq!(
+                decoded_segment(sent(boundary.clone())).boundary_before(),
+                &boundary
+            );
         }
-        let mut goes_on = sent(Some(SentenceBoundary::GoesOn));
+        let mut goes_on = sent(HeardBoundary::GoesOn);
         assert_eq!(
             finalized_mut(&mut goes_on).sentence_ended_before,
             Some(false)
         );
         assert_eq!(finalized_mut(&mut goes_on).closing_mark_before, None);
 
-        let question = sent(Some(SentenceBoundary::QuestionMark));
-        // A sender older than the mark still reads as a sentence end.
-        let mut older = question.clone();
-        finalized_mut(&mut older).closing_mark_before = None;
+        let question = sent(marked);
         assert_eq!(
-            decoded_segment(older).boundary_before(),
-            Some(SentenceBoundary::Ended)
+            finalized_mut(&mut question.clone()).marked_word_before,
+            Some("works".to_owned())
         );
-        // A mark from a newer sender still ends the sentence, with none typed.
+        let ended = HeardBoundary::Ended;
+        // A sender older than the mark's word still reads as a sentence
+        // end, with no mark typed.
+        let mut older = question.clone();
+        finalized_mut(&mut older).marked_word_before = None;
+        assert_eq!(decoded_segment(older).boundary_before(), &ended);
+        // A mark from a newer sender does too.
         let mut newer = question.clone();
         finalized_mut(&mut newer).closing_mark_before = Some(99);
-        assert_eq!(
-            decoded_segment(newer).boundary_before(),
-            Some(SentenceBoundary::Ended)
-        );
+        assert_eq!(decoded_segment(newer).boundary_before(), &ended);
+        for word in [String::new(), "x".repeat(MAX_TEXT_BYTES + 1)] {
+            let mut invalid = question.clone();
+            finalized_mut(&mut invalid).marked_word_before = Some(word);
+            assert!(Event::try_from(invalid).is_err());
+        }
+        let mut markless = question.clone();
+        finalized_mut(&mut markless).closing_mark_before = None;
+        assert!(Event::try_from(markless).is_err());
         let period = wire::ClosingMark::Period.into();
         let unspecified = wire::ClosingMark::Unspecified.into();
         for (ended, mark) in [
@@ -545,6 +570,7 @@ mod tests {
                     text: "private words".into(),
                     sentence_ended_before: None,
                     closing_mark_before: None,
+                    marked_word_before: None,
                     source_window: None,
                     words: Vec::new(),
                     span: Some(wire::InferenceSpan {

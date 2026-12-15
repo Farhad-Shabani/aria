@@ -109,6 +109,10 @@ message InferenceSegment {
   // sentence_ended_before is true, and absent then when the decode wrote
   // none or the sender predates this field.
   optional ClosingMark closing_mark_before = 6;
+  // The word that mark was written on, without the mark. Present only with
+  // closing_mark_before. A mark without it comes from a sender that
+  // predates this field, and is not typed.
+  optional string marked_word_before = 7;
 }
 
 enum ClosingMark {

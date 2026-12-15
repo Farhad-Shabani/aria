@@ -251,6 +251,7 @@ impl<'t> Marks<'t> {
 mod tests {
     use rstest::rstest;
 
+    use super::super::super::HeardBoundary;
     use super::super::corrector::tests::{listing, streamed};
     use super::super::vocabulary::PersonalRules;
     use super::super::{SegmentCorrector, VocabularyMatcher, Writing};
@@ -338,9 +339,9 @@ mod tests {
     fn letters_ending_on_a_word_wait_through_a_pause() {
         let vocabulary = listing(&[]);
         let mut corrector = SegmentCorrector::new(&vocabulary).with_writing(Writing::Commands);
-        let _ = corrector.push("option C I", None);
+        let _ = corrector.push("option C I", &HeardBoundary::Unknown);
         assert!(corrector.release_paused().is_none());
-        let _ = corrector.push("think", None);
+        let _ = corrector.push("think", &HeardBoundary::Unknown);
 
         assert_eq!(corrector.finish().text, "option C I think");
     }
@@ -349,7 +350,7 @@ mod tests {
     fn a_longer_run_ending_on_a_letter_word_types_after_a_pause() {
         let vocabulary = listing(&[]);
         let mut corrector = SegmentCorrector::new(&vocabulary).with_writing(Writing::Commands);
-        let _ = corrector.push("send it to the C E O", None);
+        let _ = corrector.push("send it to the C E O", &HeardBoundary::Unknown);
 
         assert_eq!(
             corrector

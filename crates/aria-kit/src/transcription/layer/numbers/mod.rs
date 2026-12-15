@@ -831,6 +831,7 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
 mod tests {
     use rstest::rstest;
 
+    use super::super::super::SentenceBoundary;
     use super::super::correction::Preceding;
     use super::super::corrector::tests::{listing, streamed};
     use super::super::deferred::DeferredWords;
@@ -1111,7 +1112,7 @@ mod tests {
     fn a_capital_no_more_speech_gives_a_name_types_at_once(#[case] text: &str) {
         let unheld = DeferredWords::default().hold(
             text,
-            None,
+            SentenceBoundary::Unknown,
             |_| Preceding::Start,
             &VocabularyMatcher::default(),
             Writing::Commands,

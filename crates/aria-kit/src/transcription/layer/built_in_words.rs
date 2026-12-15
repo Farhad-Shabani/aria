@@ -212,6 +212,7 @@ fn spells_on_from(text: &str, beside: &Word<'_>, edge: &Word<'_>) -> bool {
 mod tests {
     use rstest::rstest;
 
+    use super::super::super::SentenceBoundary;
     use super::super::correction::Preceding;
     use super::super::corrector::tests::listing;
     use super::super::deferred::DeferredWords;
@@ -315,7 +316,7 @@ mod tests {
         let mut words = DeferredWords::default();
         let unheld = words.hold(
             text,
-            None,
+            SentenceBoundary::Unknown,
             |_| Preceding::Start,
             &VocabularyMatcher::default(),
             Writing::Commands,
@@ -328,7 +329,7 @@ mod tests {
         let mut words = DeferredWords::default();
         let unheld = words.hold(
             "2",
-            None,
+            SentenceBoundary::Unknown,
             |_| Preceding::Text("E"),
             &VocabularyMatcher::default(),
             Writing::Commands,

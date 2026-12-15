@@ -169,7 +169,10 @@ fn a_buffer_after_a_cut_hears_its_lookback_and_reads_the_boundary() {
 
     // Only a decode that heard "one" too writes "two" that way.
     assert_eq!(run.segments, ["one.", "two"]);
-    assert_eq!(run.ended_before, [None, Some(SentenceBoundary::GoesOn)]);
+    assert_eq!(
+        run.ended_before,
+        [HeardBoundary::Unknown, HeardBoundary::GoesOn]
+    );
 }
 
 #[test]
@@ -281,7 +284,7 @@ fn a_joined_filename_across_a_pause_keeps_the_extension_once(
         },
     );
     assert_eq!(run.segments, [stem, ".toml"]);
-    assert_eq!(run.ended_before[1], Some(SentenceBoundary::GoesOn));
+    assert_eq!(run.ended_before[1], HeardBoundary::GoesOn);
 }
 
 #[rstest::rstest]
@@ -303,7 +306,7 @@ fn a_waiting_tail_uses_the_last_lookback_even_when_it_adds_no_words(
         }
     });
     assert_eq!(run.segments, ["one.", "two"]);
-    assert_eq!(run.ended_before, [None, ended.map(SentenceBoundary::from)]);
+    assert_eq!(run.ended_before, [HeardBoundary::Unknown, ended.into()]);
 }
 
 #[test]
@@ -979,7 +982,10 @@ fn an_untimed_lookback_decode_makes_the_buffers_decode_alone() {
     });
 
     assert_eq!(run.segments, ["one.", "Two."]);
-    assert_eq!(run.ended_before, [None, None]);
+    assert_eq!(
+        run.ended_before,
+        [HeardBoundary::Unknown, HeardBoundary::Unknown]
+    );
 }
 
 /// Loud speech, a pause, then `after`, with a decode that hears a
@@ -1702,9 +1708,9 @@ fn a_mark_read_at_a_cut_never_reaches_the_words_after_it() {
     assert_eq!(
         run.ended_before,
         [
-            None,
-            Some(SentenceBoundary::GoesOn),
-            Some(SentenceBoundary::Ended)
+            HeardBoundary::Unknown,
+            HeardBoundary::GoesOn,
+            HeardBoundary::Ended
         ]
     );
 }
