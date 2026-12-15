@@ -23,7 +23,8 @@ pub use layer::{
     SegmentCorrector, StreamEnd, VocabularyMatcher, Writing,
 };
 pub use sentences::{
-    Punctuated, SentenceBoundary, SentenceEnds, ends_sentence, without_closing_mark,
+    ClosingMark, MarkedWord, Punctuated, SentenceBoundary, SentenceEnds, ends_sentence,
+    without_closing_mark,
 };
 pub use spacing::{Attachment, Caret, Ending, Lead, Spacing};
 
@@ -1139,14 +1140,14 @@ impl TranscriptSegment {
     /// How the decode that delivered this segment heard the boundary before
     /// it. A streamed segment decoded with the audio before its cut carries
     /// the model's own reading. `None` when unknown.
-    pub fn boundary_before(&self) -> Option<SentenceBoundary> {
-        self.boundary_before
+    pub fn boundary_before(&self) -> Option<&SentenceBoundary> {
+        self.boundary_before.as_ref()
     }
 
     /// Whether the word before this segment ended a sentence, as
     /// [`boundary_before`](Self::boundary_before) reads it.
     pub fn sentence_ended_before(&self) -> Option<bool> {
-        self.boundary_before.map(SentenceBoundary::ended)
+        self.boundary_before.as_ref().map(SentenceBoundary::ended)
     }
 
     #[must_use]
@@ -1229,7 +1230,7 @@ impl TranscriptSegment {
         let mut segment = Self::timed(&words)?;
         segment.source_window.clone_from(&self.source_window);
         // The reading describes the word before the first one.
-        segment.boundary_before = self.boundary_before.filter(|_| keep[0]);
+        segment.boundary_before = self.boundary_before.clone().filter(|_| keep[0]);
         Some(segment)
     }
 

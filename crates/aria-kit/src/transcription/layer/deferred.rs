@@ -71,7 +71,7 @@ impl DeferredWords {
         &mut self,
         text: &str,
         boundary_before: Option<SentenceBoundary>,
-        before: impl FnOnce(Option<SentenceBoundary>) -> Preceding<'t>,
+        before: impl FnOnce(Option<&SentenceBoundary>) -> Preceding<'t>,
         vocabulary: &VocabularyMatcher,
         writing: Writing,
     ) -> Unheld {
@@ -85,7 +85,7 @@ impl DeferredWords {
         }
         let mut unheld = self.release(text, boundary_before, vocabulary);
         let unmarked = without_closing_mark(&unheld.text);
-        let before = before(unheld.boundary_before);
+        let before = before(unheld.boundary_before.as_ref());
         let from = vocabulary.spoken_deferred_from(
             unmarked,
             before,
@@ -103,7 +103,7 @@ impl DeferredWords {
             words: held.to_owned(),
             phrase_prefix,
             boundary_before: match rest {
-                "" => unheld.boundary_before,
+                "" => unheld.boundary_before.clone(),
                 rest => Some(SentenceBoundary::after(rest)),
             },
         });
@@ -165,7 +165,7 @@ impl DeferredWords {
                 boundary_before,
             };
         };
-        let words = if goes_on(boundary_before) {
+        let words = if goes_on(boundary_before.as_ref()) {
             without_closing_mark(&held.words)
         } else {
             &held.words
@@ -260,7 +260,7 @@ mod tests {
             hold(
                 &mut words,
                 "Twenty",
-                Some(SentenceBoundary::Ended),
+                Some(SentenceBoundary::Ended(None)),
                 &vocabulary
             )
             .text,
@@ -273,7 +273,7 @@ mod tests {
             &vocabulary,
         );
         assert_eq!(unheld.text, "Twenty one apples.");
-        assert_eq!(unheld.boundary_before, Some(SentenceBoundary::Ended));
+        assert_eq!(unheld.boundary_before, Some(SentenceBoundary::Ended(None)));
     }
 
     #[test]
@@ -297,7 +297,7 @@ mod tests {
             &vocabulary,
         );
         assert_eq!(unheld.text, "Twenty apples.");
-        assert_eq!(unheld.boundary_before, Some(SentenceBoundary::Period));
+        assert_eq!(unheld.boundary_before, Some(SentenceBoundary::after("is.")));
     }
 
     #[test]

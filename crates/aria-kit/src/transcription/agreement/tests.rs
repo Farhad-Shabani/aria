@@ -109,7 +109,7 @@ fn run_within(
                     "segment {span:?} lies outside its source window {window:?}"
                 );
             }
-            run.ended_before.push(segment.boundary_before());
+            run.ended_before.push(segment.boundary_before().cloned());
             run.segments.push(segment.into_text());
         }
         // A trailing pending-tail step carries no transcript; like

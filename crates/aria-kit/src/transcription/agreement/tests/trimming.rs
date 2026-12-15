@@ -1704,7 +1704,7 @@ fn a_mark_read_at_a_cut_never_reaches_the_words_after_it() {
         [
             None,
             Some(SentenceBoundary::GoesOn),
-            Some(SentenceBoundary::Ended)
+            Some(SentenceBoundary::Ended(None))
         ]
     );
 }

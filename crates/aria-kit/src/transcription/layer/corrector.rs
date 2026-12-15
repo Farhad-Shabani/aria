@@ -34,6 +34,9 @@ pub struct SegmentCorrector<'a> {
     sentences: SentenceEnds,
     /// Everything typed so far, spaced as typed.
     text: String,
+    /// The last word pushed, as heard. A mark a later decode wrote on
+    /// another word is on one that was dropped or rewritten on its way here.
+    last_word: String,
 }
 
 impl<'a> SegmentCorrector<'a> {
@@ -58,6 +61,7 @@ impl<'a> SegmentCorrector<'a> {
             after_symbol: false,
             sentences: SentenceEnds::default(),
             text: String::new(),
+            last_word: String::new(),
         }
     }
 
@@ -75,7 +79,8 @@ impl<'a> SegmentCorrector<'a> {
     /// The text to type for `segment`: the words held before it, then its
     /// own up to those the next segment may still change. `None` when it
     /// has nothing to type. `boundary_before` is how the decode heard the
-    /// word before `segment`.
+    /// word before `segment`. A mark it wrote there is typed only when that
+    /// word is the last one pushed.
     #[must_use = "the corrector counts the text as typed"]
     pub fn push(
         &mut self,
@@ -83,13 +88,22 @@ impl<'a> SegmentCorrector<'a> {
         boundary_before: Option<SentenceBoundary>,
     ) -> Option<Punctuated> {
         let boundary_before = match self.mark_timing {
-            MarkTiming::Deferred => boundary_before,
+            MarkTiming::Deferred => {
+                boundary_before.map(|boundary| boundary.kept_after(&self.last_word))
+            }
             // Every mark stays as decoded, so no reading drops a held one.
             MarkTiming::AsDecoded => None,
         };
+        if let Some(last) = segment.split_whitespace().next_back() {
+            self.last_word.clear();
+            self.last_word.push_str(last);
+        }
         // Held words can't go on into a new sentence, so they're corrected
         // on their own first: "H T T P", then "S now" after a sentence end.
-        let ended = if boundary_before.is_some_and(SentenceBoundary::ended) {
+        let ended = if boundary_before
+            .as_ref()
+            .is_some_and(SentenceBoundary::ended)
+        {
             self.words.finish().and_then(|held| self.correct(held))
         } else {
             None
@@ -152,7 +166,7 @@ impl<'a> SegmentCorrector<'a> {
         let before = preceding(
             &self.text,
             &self.sentences,
-            unheld.boundary_before,
+            unheld.boundary_before.as_ref(),
             self.after_symbol,
         );
         let (corrected, after_symbol) = self.vocabulary.correct_spoken_after_with_phrases(
@@ -251,7 +265,7 @@ fn joined(first: Punctuated, next: Punctuated) -> Punctuated {
 fn preceding<'a>(
     typed: &'a str,
     sentences: &SentenceEnds,
-    boundary_before: Option<SentenceBoundary>,
+    boundary_before: Option<&SentenceBoundary>,
     after_symbol: bool,
 ) -> Preceding<'a> {
     if typed.is_empty() {
@@ -303,9 +317,12 @@ pub(super) mod tests {
         let mut corrector = SegmentCorrector::new(&vocabulary);
         assert_eq!(typed(&mut corrector, "We should.", None), "We should");
 
-        assert_eq!(corrector.push("", Some(SentenceBoundary::Ended)), None);
         assert_eq!(
-            corrector.push("twenty", Some(SentenceBoundary::Ended)),
+            corrector.push("", Some(SentenceBoundary::Ended(None))),
+            None
+        );
+        assert_eq!(
+            corrector.push("twenty", Some(SentenceBoundary::Ended(None))),
             None
         );
 
@@ -370,16 +387,36 @@ pub(super) mod tests {
     #[test]
     fn a_period_decoded_after_its_word_was_typed_still_reaches_the_text() {
         let vocabulary = VocabularyMatcher::default();
-        let ended = Some(SentenceBoundary::Period);
         let mut plain = SegmentCorrector::new(&vocabulary);
         let _ = plain.push("it works", None);
-        let _ = plain.push("But why", ended);
+        let _ = plain.push("But why", Some(SentenceBoundary::after("Works.")));
         assert_eq!(plain.finish().text, "it works. But why");
         // Held words go out first, and the mark follows them.
         let mut held = SegmentCorrector::new(&vocabulary);
         let _ = held.push("it is twenty", None);
-        let _ = held.push("Then go", ended);
+        let _ = held.push("Then go", Some(SentenceBoundary::after("twenty.")));
         assert_eq!(held.finish().text, "it is 20. Then go");
+    }
+
+    #[test]
+    fn a_mark_decoded_on_a_word_that_was_not_the_last_pushed_is_not_typed() {
+        let vocabulary = VocabularyMatcher::default();
+        let late = || Some(SentenceBoundary::after("stop!"));
+        let mut dropped = SegmentCorrector::new(&vocabulary);
+        let _ = dropped.push("I said", None);
+        let _ = dropped.push("And left", late());
+        assert_eq!(dropped.finish().text, "I said And left");
+        // A segment with no words left is not the last word either.
+        let mut emptied = SegmentCorrector::new(&vocabulary);
+        let _ = emptied.push("please stop", None);
+        let _ = emptied.push("", Some(SentenceBoundary::GoesOn));
+        let _ = emptied.push("And left", Some(SentenceBoundary::after("um!")));
+        assert_eq!(emptied.finish().text, "please stop And left");
+        // Held words are still the last pushed once they go out.
+        let mut held = SegmentCorrector::new(&vocabulary);
+        let _ = held.push("it is twenty", None);
+        let _ = held.push("Then go", late());
+        assert_eq!(held.finish().text, "it is 20 Then go");
     }
 
     #[rstest]

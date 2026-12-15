@@ -1417,7 +1417,7 @@ impl Agreement {
         let segment = segment_of(&self.candidate[range.clone()])?;
         let at_cut = self.lookback.take().and_then(|cut| cut.boundary_at_cut);
         let before = self.boundary_before(&self.candidate, start).or(at_cut);
-        if goes_on(before)
+        if goes_on(before.as_ref())
             && let Some(last) = self.delivered.last_mut()
         {
             last.text.truncate(without_closing_mark(&last.text).len());
@@ -1439,21 +1439,15 @@ impl Agreement {
             return Some(boundary);
         }
         let own = &self.delivered[self.carried..];
-        // Agreement reads past case and punctuation; the marked word must
-        // be the same word, so "Well." does not end "We'll".
         let in_place = own.len() == at
-            && own.last().is_some_and(|last| {
-                let last = without_closing_mark(&last.text);
-                let marked = without_closing_mark(marked);
-                last.to_lowercase() == marked.to_lowercase()
-            })
             && own.iter().zip(words).all(|(delivered, heard)| {
                 spoken_chars(&delivered.text).eq(spoken_chars(&heard.text))
             });
-        Some(if in_place {
-            boundary
-        } else {
-            boundary.unmarked()
+        Some(match own.last() {
+            // Agreement reads past case and punctuation; the marked word
+            // must be the same word, so "Well." does not end "We'll".
+            Some(last) if in_place => boundary.kept_after(&last.text),
+            _ => boundary.unmarked(),
         })
     }
 

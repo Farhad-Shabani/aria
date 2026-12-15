@@ -1398,7 +1398,10 @@ fn a_mark_written_after_its_word_went_out_comes_with_the_next_words() {
     let next = confirmed(&mut agreement, heard(&["it", "works?", "But", "why"])).unwrap();
 
     assert_eq!(next.as_str(), "But why");
-    assert_eq!(next.boundary_before(), Some(SentenceBoundary::QuestionMark));
+    assert_eq!(
+        next.boundary_before(),
+        Some(&SentenceBoundary::after("works?"))
+    );
 }
 
 #[test]
@@ -1412,8 +1415,8 @@ fn a_mark_after_a_reworded_delivered_word_stays_behind() {
         heard(&["we", "should", "leave", "now.", "Yes"]),
     );
     assert_eq!(
-        next.map(|next| (next.as_str().to_owned(), next.boundary_before())),
-        Some(("Yes".to_owned(), Some(SentenceBoundary::Ended)))
+        next.map(|next| (next.as_str().to_owned(), next.boundary_before().cloned())),
+        Some(("Yes".to_owned(), Some(SentenceBoundary::Ended(None))))
     );
 }
 
@@ -1428,7 +1431,7 @@ fn a_mark_written_on_a_word_other_than_the_last_delivered_stays_behind() {
     let next = next.expect("the decode delivers the word after the drop");
 
     assert_eq!(next.as_str(), "report");
-    assert_eq!(next.boundary_before(), Some(SentenceBoundary::Ended));
+    assert_eq!(next.boundary_before(), Some(&SentenceBoundary::Ended(None)));
 }
 
 #[test]
@@ -1438,7 +1441,7 @@ fn a_late_mark_on_the_last_delivered_word_in_another_case_comes_through() {
     let next = confirmed(&mut agreement, heard(&["it", "WORKS!", "Then"])).unwrap();
     assert_eq!(
         next.boundary_before(),
-        Some(SentenceBoundary::ExclamationMark)
+        Some(&SentenceBoundary::after("WORKS!"))
     );
 }
 
@@ -1466,7 +1469,7 @@ fn a_mark_on_an_earlier_copy_of_the_last_delivered_word_stays_behind() {
     let next = confirmed(&mut agreement, later).expect("the decode delivers the name");
 
     assert_eq!(next.as_str(), "Sam");
-    assert_eq!(next.boundary_before(), Some(SentenceBoundary::Ended));
+    assert_eq!(next.boundary_before(), Some(&SentenceBoundary::Ended(None)));
 }
 
 #[test]
@@ -1479,5 +1482,5 @@ fn a_mark_on_a_word_spelled_like_the_last_delivered_one_stays_behind() {
     let next = next.expect("the decode confirms the word after it");
 
     assert_eq!(next.as_str(), "see");
-    assert_eq!(next.boundary_before(), Some(SentenceBoundary::Ended));
+    assert_eq!(next.boundary_before(), Some(&SentenceBoundary::Ended(None)));
 }

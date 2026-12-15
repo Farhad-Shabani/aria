@@ -22,7 +22,7 @@ use super::spacing::{Attachment, Ending, Lead, Spacing, unspaced_script};
 /// assert_eq!(first.spacing.ending, Ending::MarkDeferred);
 /// let goes_on = sentences.punctuate("ship it", auto, Some(SentenceBoundary::GoesOn));
 /// assert_eq!(goes_on.text, "ship it");
-/// let late = sentences.punctuate("Then rest.", auto, Some(SentenceBoundary::Period));
+/// let late = sentences.punctuate("Then rest.", auto, Some(SentenceBoundary::after("it.")));
 /// assert_eq!(late.text, ". Then rest");
 /// assert_eq!(sentences.finish().unwrap(), ".");
 /// ```
@@ -34,49 +34,34 @@ pub struct SentenceEnds {
 }
 
 /// How the decode that delivered a segment heard the boundary before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SentenceBoundary {
     /// The sentence before goes on into the segment.
     GoesOn,
-    /// A sentence ended, with no mark to type there: the reading came
-    /// without one, or a stage removed it because its word never went out.
-    Ended,
+    /// A sentence ended, on the word and mark the decode wrote there.
+    /// `None` when it wrote no mark, or none known to be on a word that
+    /// went out.
+    Ended(Option<MarkedWord>),
+}
+
+/// The word a decode ended a sentence on, and the mark it wrote there.
+/// Words can be dropped or rewritten before they are typed, so the mark is
+/// typed only after this word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedWord {
+    word: Box<str>,
+    mark: ClosingMark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosingMark {
     Period,
     QuestionMark,
     ExclamationMark,
 }
 
-impl From<bool> for SentenceBoundary {
-    fn from(ended: bool) -> Self {
-        if ended { Self::Ended } else { Self::GoesOn }
-    }
-}
-
-impl SentenceBoundary {
-    /// How a decode that wrote `text` before a segment heard the boundary:
-    /// ended by the one mark that closes `text`, and going on after a mark
-    /// inside the last word, as in "U.S." or "...", or after anything else.
-    pub(crate) fn after(text: &str) -> Self {
-        let Some(mark) = text.chars().next_back() else {
-            return Self::GoesOn;
-        };
-        let Some(boundary) = Self::from_closing_mark(mark) else {
-            return Self::GoesOn;
-        };
-        let kept = &text[..text.len() - mark.len_utf8()];
-        let last_word = kept.rsplit(char::is_whitespace).next().unwrap_or_default();
-        let closes = !last_word.is_empty()
-            && !last_word.ends_with(['.', '?', '!'])
-            && !(mark == '.' && (last_word.contains('.') || ABBREVIATIONS.contains(&last_word)));
-        if closes { boundary } else { Self::GoesOn }
-    }
-
-    /// Whether the sentence before ended, with or without a mark.
-    pub fn ended(self) -> bool {
-        self != Self::GoesOn
-    }
-
-    fn from_closing_mark(mark: char) -> Option<Self> {
+impl ClosingMark {
+    fn from_char(mark: char) -> Option<Self> {
         match mark {
             '.' => Some(Self::Period),
             '?' => Some(Self::QuestionMark),
@@ -85,21 +70,100 @@ impl SentenceBoundary {
         }
     }
 
-    fn closing_mark(self) -> Option<char> {
+    pub fn as_char(self) -> char {
         match self {
-            Self::Period => Some('.'),
-            Self::QuestionMark => Some('?'),
-            Self::ExclamationMark => Some('!'),
-            Self::GoesOn | Self::Ended => None,
+            Self::Period => '.',
+            Self::QuestionMark => '?',
+            Self::ExclamationMark => '!',
+        }
+    }
+}
+
+impl MarkedWord {
+    pub fn new(word: &str, mark: ClosingMark) -> Self {
+        Self {
+            word: word.into(),
+            mark,
         }
     }
 
-    /// The same reading, without the mark it carries. A stage that drops
-    /// the word before a segment strips the mark read on that word.
+    pub fn word(&self) -> &str {
+        &self.word
+    }
+
+    pub fn mark(&self) -> ClosingMark {
+        self.mark
+    }
+
+    fn is(&self, word: &str) -> bool {
+        without_closing_mark(word).to_lowercase() == self.word.to_lowercase()
+    }
+}
+
+impl From<bool> for SentenceBoundary {
+    fn from(ended: bool) -> Self {
+        if ended {
+            Self::Ended(None)
+        } else {
+            Self::GoesOn
+        }
+    }
+}
+
+impl SentenceBoundary {
+    /// How a decode that wrote `text` before a segment heard the boundary:
+    /// ended by the one mark that closes `text`, and going on after a mark
+    /// inside the last word, as in "U.S." or "...", or after anything else.
+    pub fn after(text: &str) -> Self {
+        match closing(text) {
+            Some((word, mark)) => Self::Ended(Some(MarkedWord::new(word, mark))),
+            None => Self::GoesOn,
+        }
+    }
+
+    /// Whether the sentence before ended, with or without a mark.
+    pub fn ended(&self) -> bool {
+        matches!(self, Self::Ended(_))
+    }
+
+    pub fn marked_word(&self) -> Option<&MarkedWord> {
+        match self {
+            Self::Ended(marked) => marked.as_ref(),
+            Self::GoesOn => None,
+        }
+    }
+
+    fn closing_mark(&self) -> Option<char> {
+        self.marked_word().map(|marked| marked.mark.as_char())
+    }
+
+    /// The same reading, its mark kept only when `last_word` is the word
+    /// the decode wrote it on.
     #[must_use]
-    pub fn unmarked(self) -> Self {
+    pub(crate) fn kept_after(self, last_word: &str) -> Self {
+        match self {
+            Self::Ended(Some(marked)) if !marked.is(last_word) => Self::Ended(None),
+            kept => kept,
+        }
+    }
+
+    /// The same reading, without its mark.
+    #[must_use]
+    pub(crate) fn unmarked(self) -> Self {
         Self::from(self.ended())
     }
+}
+
+/// The last word of `text` and the one mark that closes it as a sentence.
+fn closing(text: &str) -> Option<(&str, ClosingMark)> {
+    let last = text.chars().next_back()?;
+    let mark = ClosingMark::from_char(last)?;
+    let kept = &text[..text.len() - last.len_utf8()];
+    let word = kept.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let closes = !word.is_empty()
+        && !word.ends_with(['.', '?', '!'])
+        && !(last == '.' && (word.contains('.') || ABBREVIATIONS.contains(&word)));
+    closes.then_some((word, mark))
 }
 
 /// What the last segment's end owes the next segment.
@@ -143,7 +207,7 @@ impl SentenceEnds {
         before: Option<SentenceBoundary>,
     ) -> Punctuated {
         let mark = match (std::mem::take(&mut self.owed), before) {
-            (Owed::Mark(mark), before) if !goes_on(before) => Some(mark),
+            (Owed::Mark(mark), before) if !goes_on(before.as_ref()) => Some(mark),
             (Owed::LateMark, Some(boundary)) if text.starts_with(spaced_word_char) => {
                 boundary.closing_mark()
             }
@@ -153,10 +217,10 @@ impl SentenceEnds {
             Some(mark) => (format!("{mark} {text}"), Lead::DeferredEnding),
             None => (text.to_owned(), Lead::Own),
         };
-        let ending = match SentenceBoundary::after(&text).closing_mark() {
-            Some(mark) => {
+        let ending = match closing(&text) {
+            Some((_, mark)) => {
                 text.pop();
-                self.owed = Owed::Mark(mark);
+                self.owed = Owed::Mark(mark.as_char());
                 Ending::MarkDeferred
             }
             None => {
@@ -182,10 +246,9 @@ impl SentenceEnds {
 
     /// Whether a segment read as `before` goes on from the text before it.
     /// Without a reading, it does unless a closing mark waits.
-    pub(crate) fn reads_on(&self, before: Option<SentenceBoundary>) -> bool {
+    pub(crate) fn reads_on(&self, before: Option<&SentenceBoundary>) -> bool {
         match before {
-            Some(SentenceBoundary::GoesOn) => true,
-            Some(_) => false,
+            Some(before) => !before.ended(),
             None => !self.is_deferring(),
         }
     }
@@ -202,8 +265,8 @@ impl SentenceEnds {
 /// Whether a segment read as `before` goes on with the sentence before it,
 /// so that sentence's closing mark drops. Only a reading says so: without
 /// one, the mark stays as the recognizer wrote it.
-pub(crate) fn goes_on(before: Option<SentenceBoundary>) -> bool {
-    before == Some(SentenceBoundary::GoesOn)
+pub(crate) fn goes_on(before: Option<&SentenceBoundary>) -> bool {
+    before == Some(&SentenceBoundary::GoesOn)
 }
 
 /// A letter or digit of a script written with spaces between words, the
@@ -215,14 +278,14 @@ fn spaced_word_char(character: char) -> bool {
 
 /// Whether `word` ends a sentence: a lone mark, not "U.S." or "etc.".
 pub fn ends_sentence(word: &str) -> bool {
-    SentenceBoundary::after(word).ended()
+    closing(word).is_some()
 }
 
 /// `text` without the mark that ends it as a sentence.
 pub fn without_closing_mark(text: &str) -> &str {
-    match SentenceBoundary::after(text) {
-        SentenceBoundary::GoesOn => text,
-        _ => &text[..text.len() - 1],
+    match closing(text) {
+        Some(_) => &text[..text.len() - 1],
+        None => text,
     }
 }
 
@@ -280,13 +343,13 @@ mod tests {
         assert_eq!(
             after(
                 "I think we should.",
-                Some(SentenceBoundary::Ended),
+                Some(SentenceBoundary::Ended(None)),
                 "Ship it."
             ),
             opened_with_mark(". Ship it", Ending::MarkDeferred)
         );
         assert_eq!(
-            after("Really?", Some(SentenceBoundary::Ended), "Yes!"),
+            after("Really?", Some(SentenceBoundary::Ended(None)), "Yes!"),
             opened_with_mark("? Yes", Ending::MarkDeferred)
         );
     }
@@ -354,8 +417,8 @@ mod tests {
     fn a_reading_says_whether_the_next_text_reads_on() {
         let mut sentences = SentenceEnds::default();
         let _ = sentences.punctuate("We should go.", Attachment::Auto, None);
-        assert!(sentences.reads_on(Some(SentenceBoundary::GoesOn)));
-        assert!(!sentences.reads_on(Some(SentenceBoundary::Ended)));
+        assert!(sentences.reads_on(Some(&SentenceBoundary::GoesOn)));
+        assert!(!sentences.reads_on(Some(&SentenceBoundary::Ended(None))));
         assert!(!sentences.reads_on(None));
         let _ = sentences.punctuate("now", Attachment::Auto, Some(SentenceBoundary::GoesOn));
         assert!(sentences.reads_on(None));
@@ -365,7 +428,11 @@ mod tests {
     fn an_owed_mark_meets_the_text_before_it() {
         let mut sentences = SentenceEnds::default();
         let _ = sentences.punctuate("okay.", Attachment::Auto, None);
-        let next = sentences.punctuate("/help", Attachment::Spaced, Some(SentenceBoundary::Ended));
+        let next = sentences.punctuate(
+            "/help",
+            Attachment::Spaced,
+            Some(SentenceBoundary::Ended(None)),
+        );
         let typed = Caret::between("okay", "").insert_with(&next.text, next.spacing);
         assert_eq!(format!("okay{typed}"), "okay. /help");
 
@@ -387,20 +454,20 @@ mod tests {
     fn a_mark_the_recognizer_wrote_late_follows_the_bare_word_it_ends() {
         let opening = |previous, before| after(previous, before, "But why").text;
         assert_eq!(
-            opening("it works", Some(SentenceBoundary::Period)),
+            opening("it works", Some(SentenceBoundary::after("works."))),
             ". But why"
         );
         assert_eq!(
-            opening("it works", Some(SentenceBoundary::QuestionMark)),
+            opening("it works", Some(SentenceBoundary::after("works?"))),
             "? But why"
         );
         assert_eq!(
-            opening("version 2", Some(SentenceBoundary::ExclamationMark)),
+            opening("version 2", Some(SentenceBoundary::after("works!"))),
             "! But why"
         );
         // No mark to type: an older server, a sentence that goes on, no reading.
         assert_eq!(
-            opening("it works", Some(SentenceBoundary::Ended)),
+            opening("it works", Some(SentenceBoundary::Ended(None))),
             "But why"
         );
         assert_eq!(
@@ -410,17 +477,20 @@ mod tests {
         assert_eq!(opening("it works", None), "But why");
         // Text already ending on a mark or symbol owes none.
         assert_eq!(
-            opening("it works,", Some(SentenceBoundary::Period)),
+            opening("it works,", Some(SentenceBoundary::after("works."))),
             "But why"
         );
         assert_eq!(
-            opening("see the U.S.", Some(SentenceBoundary::Period)),
+            opening("see the U.S.", Some(SentenceBoundary::after("works."))),
             "But why"
         );
-        assert_eq!(opening("open (", Some(SentenceBoundary::Period)), "But why");
+        assert_eq!(
+            opening("open (", Some(SentenceBoundary::after("works."))),
+            "But why"
+        );
         // A held mark wins over the late one.
         assert_eq!(
-            opening("is it?", Some(SentenceBoundary::Period)),
+            opening("is it?", Some(SentenceBoundary::after("works."))),
             "? But why"
         );
         // A late mark sits only between words of a script written with
@@ -428,18 +498,23 @@ mod tests {
         assert_eq!(
             after(
                 "She said “stop",
-                Some(SentenceBoundary::ExclamationMark),
+                Some(SentenceBoundary::after("works!")),
                 "” and left"
             )
             .text,
             "” and left"
         );
         assert_eq!(
-            after("你好", Some(SentenceBoundary::ExclamationMark), "世界").text,
+            after("你好", Some(SentenceBoundary::after("works!")), "世界").text,
             "世界"
         );
         assert_eq!(
-            after("it works", Some(SentenceBoundary::Period), "../src").text,
+            after(
+                "it works",
+                Some(SentenceBoundary::after("works.")),
+                "../src"
+            )
+            .text,
             "../src"
         );
     }
@@ -447,7 +522,7 @@ mod tests {
     #[test]
     fn a_late_mark_needs_a_bare_word_typed_before_it_and_never_types_at_the_end() {
         let mut sentences = SentenceEnds::default();
-        let ended = Some(SentenceBoundary::Period);
+        let ended = Some(SentenceBoundary::after("works."));
         assert_eq!(
             sentences.punctuate("But", Attachment::Auto, ended).text,
             "But"
