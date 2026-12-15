@@ -204,7 +204,7 @@ impl SentenceBoundary {
     }
 
     /// Whether the sentence before ended, with or without a mark.
-    pub fn ended(self) -> bool {
+    pub(crate) fn ended(self) -> bool {
         matches!(self, Self::Ended | Self::Marked(_))
     }
 }
