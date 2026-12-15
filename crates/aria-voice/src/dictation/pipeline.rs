@@ -7,11 +7,11 @@ use aria_kit::cancel::CancelToken;
 use aria_kit::segmentation::Segmenter;
 use aria_kit::speaker::Embedder;
 use aria_kit::speaker::{Admission, Gate, Released, Speaker, Timeline, TurnFeed};
-use aria_kit::transcription::Heard;
 use aria_kit::transcription::layer::Layer;
 use aria_kit::transcription::{
     Attachment, Punctuated, SegmentCorrector, Spacing, StreamEnd, Writing, check_cancelled,
 };
+use aria_kit::transcription::{Heard, SentenceBoundary};
 use aria_kit::voice_activity::{SileroVad, SpeechDetector, VoiceActivityDetector};
 
 use crate::hearing::{
@@ -962,9 +962,7 @@ where
         // Nothing fails after this check: the words `push` takes back would
         // be lost.
         check_cancelled(cancel)?;
-        Ok(published
-            .ends
-            .push(&text, heard.segment.sentence_ended_before()))
+        Ok(published.ends.push(&heard.segment, &text))
     }
 }
 
@@ -976,6 +974,9 @@ struct SegmentEnds<'a, N> {
     names: Names<'a, N>,
     /// When a segment last left words held, so a pause is noticed.
     held_since: Option<Instant>,
+    /// Cleanup took out the last segment's last word, so a mark the next
+    /// segment's reading carries is on a word never typed.
+    lost_last_word: bool,
 }
 
 /// A press's names, read before each correction, and the readiness last
@@ -1022,6 +1023,7 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
             corrector,
             names,
             held_since: None,
+            lost_last_word: false,
         }
     }
 
@@ -1041,9 +1043,17 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
         self.names.current.insert(next)
     }
 
-    fn push(&mut self, text: &str, sentence_ended_before: Option<bool>) -> Option<Punctuated> {
+    /// Types `text`, what is left of `heard` once cleaned.
+    fn push(&mut self, heard: &TranscriptSegment, text: &str) -> Option<Punctuated> {
+        let before = heard.boundary_before();
+        let before = match self.lost_last_word {
+            true => before.map(SentenceBoundary::unmarked),
+            false => before,
+        };
+        self.lost_last_word =
+            heard.as_str().split_whitespace().next_back() != text.split_whitespace().next_back();
         self.vocabulary();
-        let typed = self.corrector.push(text, sentence_ended_before);
+        let typed = self.corrector.push(text, before);
         self.held_since = self.corrector.is_holding().then(Instant::now);
         typed
     }
@@ -3303,9 +3313,7 @@ mod tests {
         S: TranscriptSink,
         S::Error: Into<DictationError>,
     {
-        let typed = published
-            .ends
-            .push(text, heard.segment.sentence_ended_before());
+        let typed = published.ends.push(&heard.segment, text);
         published.publish(heard, typed, None, sinks)
     }
 
@@ -3502,7 +3510,15 @@ mod tests {
         let mut reads = 0;
         let mut read = ReadNames(|| in_turn(&mut reads, &[&first, &twenty]));
         let mut ends = switching(&mut read);
-        assert_eq!(ends.push("it is twenty", None).unwrap().text, "it is");
+        assert_eq!(
+            ends.push(
+                &TranscriptSegment::new("it is twenty", None).unwrap(),
+                "it is twenty"
+            )
+            .unwrap()
+            .text,
+            "it is"
+        );
 
         let released = ends.release_paused().unwrap();
 
@@ -3518,7 +3534,15 @@ mod tests {
         let mut reads = 0;
         let mut read = ReadNames(|| in_turn(&mut reads, &[&first, &twenty]));
         let mut ends = switching(&mut read);
-        assert_eq!(ends.push("it is twenty", None).unwrap().text, "it is");
+        assert_eq!(
+            ends.push(
+                &TranscriptSegment::new("it is twenty", None).unwrap(),
+                "it is twenty"
+            )
+            .unwrap()
+            .text,
+            "it is"
+        );
 
         let end = ends.finish();
 
@@ -5696,6 +5720,45 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_read_on_a_filler_cleanup_took_out_is_not_typed() {
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let events = DictationEventEmitter::unsubscribed();
+        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+        let mut published =
+            Published::new(&settings, no_terms(), &control, &events, Instant::now());
+        let log = CallLog::default();
+        let mut sinks = (log.history(), log.cursor());
+        sinks.dictation_started(&settings, &control).unwrap();
+        let late = Some(SentenceBoundary::QuestionMark);
+        // Each "?" was decoded on a filler that cleanup took out: a whole
+        // segment while "twenty" was held, a segment's last word, and an
+        // "hm" spelled like the "H&M" left before it.
+        for (text, cleaned, before) in [
+            ("we need twenty", "we need twenty", None),
+            ("um", "", Some(SentenceBoundary::GoesOn)),
+            ("copies", "copies", late),
+            ("of the um", "of the", Some(SentenceBoundary::GoesOn)),
+            ("file", "file", late),
+            ("for H&M hm", "for H&M", Some(SentenceBoundary::GoesOn)),
+            ("stores", "stores", late),
+        ] {
+            let mut heard = heard(text);
+            heard.segment = heard.segment.with_boundary_before(before);
+            publish_corrected(&mut published, heard, cleaned, &mut sinks).unwrap();
+        }
+        let whole = Transcript::new("we need twenty copies of the file for H&M stores").unwrap();
+
+        published
+            .finish(finished(whole), false, &mut sinks)
+            .unwrap();
+
+        assert_eq!(
+            delivered(&log.entries()),
+            "we need 20 copies of the file for H&M stores"
+        );
+    }
+
+    #[test]
     fn one_speech_frame_preserves_a_short_word_in_each_delivery_mode() {
         struct OneFrame(bool);
         impl VoiceActivityDetector for OneFrame {
@@ -5780,11 +5843,11 @@ mod tests {
         // its cut, so the model heard the sentence so far.
         for (text, ended_before) in [
             ("with the capital character.", None),
-            ("while it shouldn't.", Some(false)),
-            ("Ship it.", Some(true)),
+            ("while it shouldn't.", Some(SentenceBoundary::GoesOn)),
+            ("Ship it.", Some(SentenceBoundary::Ended)),
         ] {
             let mut heard = heard(text);
-            heard.segment = heard.segment.with_sentence_ended_before(ended_before);
+            heard.segment = heard.segment.with_boundary_before(ended_before);
             publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
         }
         let whole = Transcript::new("unused").unwrap();
@@ -6311,12 +6374,12 @@ mod tests {
         let mut sinks = (log.history(), log.cursor());
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        for (text, sentence_ended_before) in [("I have twenty.", None), ("one apple.", Some(false))]
-        {
+        for (text, sentence_ended_before) in [
+            ("I have twenty.", None),
+            ("one apple.", Some(SentenceBoundary::GoesOn)),
+        ] {
             let mut heard = heard(text);
-            heard.segment = heard
-                .segment
-                .with_sentence_ended_before(sentence_ended_before);
+            heard.segment = heard.segment.with_boundary_before(sentence_ended_before);
             publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
         }
 

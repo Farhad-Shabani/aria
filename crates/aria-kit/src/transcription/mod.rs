@@ -20,7 +20,9 @@ pub use layer::{
     Backtrack, Corrected, JoinSymbols, Layer, Layered, RemoveHesitations, RemoveRepeats,
     SegmentCorrector, StreamEnd, VocabularyMatcher, Writing,
 };
-pub use sentences::{Punctuated, SentenceEnds, ends_sentence, without_closing_mark};
+pub use sentences::{
+    Punctuated, SentenceBoundary, SentenceEnds, ends_sentence, without_closing_mark,
+};
 pub use spacing::{Attachment, Caret, Ending, Lead, Spacing};
 
 use std::path::PathBuf;
@@ -1047,9 +1049,7 @@ pub struct TranscriptSegment {
     /// Where each word of `text` sits, in order, when every word was timed.
     /// Cleared whenever the text is rewritten.
     word_spans: Option<Vec<std::ops::Range<u64>>>,
-    /// Whether the word before this segment ended a sentence. `None` when
-    /// no decode read that boundary.
-    sentence_ended_before: Option<bool>,
+    boundary_before: Option<SentenceBoundary>,
 }
 
 impl TranscriptSegment {
@@ -1066,7 +1066,7 @@ impl TranscriptSegment {
             span,
             word_spans: None,
             source_window: None,
-            sentence_ended_before: None,
+            boundary_before: None,
         })
     }
 
@@ -1077,7 +1077,7 @@ impl TranscriptSegment {
             span,
             word_spans: None,
             source_window: None,
-            sentence_ended_before: None,
+            boundary_before: None,
         })
     }
 
@@ -1090,7 +1090,7 @@ impl TranscriptSegment {
             span: Some(span),
             word_spans: Some(words.iter().map(|(_, span)| span.clone()).collect()),
             source_window: None,
-            sentence_ended_before: None,
+            boundary_before: None,
         })
     }
 
@@ -1109,16 +1109,22 @@ impl TranscriptSegment {
         self.word_spans.as_deref()
     }
 
-    /// Whether the word before this segment ended a sentence, as the decode
-    /// that delivered it heard. A streamed segment decoded with the audio
-    /// before its cut carries the model's own reading. `None` when unknown.
+    /// How the decode that delivered this segment heard the boundary before
+    /// it. A streamed segment decoded with the audio before its cut carries
+    /// the model's own reading. `None` when unknown.
+    pub fn boundary_before(&self) -> Option<SentenceBoundary> {
+        self.boundary_before
+    }
+
+    /// Whether the word before this segment ended a sentence, as
+    /// [`boundary_before`](Self::boundary_before) reads it.
     pub fn sentence_ended_before(&self) -> Option<bool> {
-        self.sentence_ended_before
+        self.boundary_before.map(SentenceBoundary::ended)
     }
 
     #[must_use]
-    pub fn with_sentence_ended_before(mut self, ended: Option<bool>) -> Self {
-        self.sentence_ended_before = ended;
+    pub fn with_boundary_before(mut self, boundary: Option<SentenceBoundary>) -> Self {
+        self.boundary_before = boundary;
         self
     }
 
@@ -1196,7 +1202,7 @@ impl TranscriptSegment {
         let mut segment = Self::timed(&words)?;
         segment.source_window.clone_from(&self.source_window);
         // The reading describes the word before the first one.
-        segment.sentence_ended_before = self.sentence_ended_before.filter(|_| keep[0]);
+        segment.boundary_before = self.boundary_before.filter(|_| keep[0]);
         Some(segment)
     }
 
