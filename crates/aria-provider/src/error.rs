@@ -19,6 +19,10 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
+    pub fn is_unreachable(self) -> bool {
+        matches!(self, Self::Transport | Self::Timeout)
+    }
+
     pub fn category(&self) -> &'static str {
         match self {
             Self::Cancelled => "cancelled",

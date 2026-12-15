@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use aria_assistant::chat::{DeliverCall, PendingAsk, PromptRequest, SessionKey, Ticket};
+use aria_assistant::chat::{DeliverCall, PendingAsk, SessionKey, Ticket};
 use aria_platform::delivery::{DeliveryError, DeliveryOutcome};
 use aria_settings::{ChatKey, ChatName};
 
@@ -27,7 +27,7 @@ use super::super::operation::{CallError, Reply, call, cancellable_call, panic_me
 use super::super::tasks::Supervised;
 use super::control::JobControl;
 use super::error::ChatError;
-use super::runtime::{AskJob, ChatJob, ChatRuntime};
+use super::runtime::{AskJob, ChatJob, ChatRuntime, PromptJob};
 
 /// A handoff slot, not a work queue: the lanes inside the actor are.
 const COMMAND_CAPACITY: usize = 1;
@@ -204,9 +204,9 @@ impl ChatHandle {
     /// event, as for a chat.
     pub(in crate::daemon) async fn run_prompt(
         &self,
-        request: PromptRequest,
+        job: PromptJob,
     ) -> Result<Ticket, ChatCallError> {
-        self.submit(ChatJob::Prompt(request)).await
+        self.submit(ChatJob::Prompt(job)).await
     }
 
     async fn submit(&self, job: ChatJob) -> Result<Ticket, ChatCallError> {
@@ -729,7 +729,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, channel as std_channel};
     use std::time::Duration;
 
-    use aria_assistant::chat::{ChatRequest, ChatStageKind};
+    use aria_assistant::chat::{ChatRequest, ChatStageKind, PromptRequest};
     use aria_platform::delivery::OutputMode;
     use aria_settings::rpc::RpcErrorCode;
 
@@ -1330,12 +1330,12 @@ mod tests {
 
         let older = harness
             .handle
-            .run_prompt(pressed_prompt())
+            .run_prompt(pressed_prompt().into())
             .await
             .expect("taken");
         let newer = harness
             .handle
-            .run_prompt(pressed_prompt())
+            .run_prompt(pressed_prompt().into())
             .await
             .expect("taken");
         assert!(started_within(&harness.started, PATIENCE).is_some());
@@ -1357,7 +1357,7 @@ mod tests {
 
         let typing = harness
             .handle
-            .run_prompt(pressed_prompt())
+            .run_prompt(pressed_prompt().into())
             .await
             .expect("taken");
         assert!(started_within(&harness.started, PATIENCE).is_some());
@@ -1384,7 +1384,7 @@ mod tests {
 
         harness
             .handle
-            .run_prompt(pressed_prompt())
+            .run_prompt(pressed_prompt().into())
             .await
             .expect("taken");
         assert!(started_within(&harness.started, PATIENCE).is_some());
@@ -1406,10 +1406,13 @@ mod tests {
             .expect("the pressed ask is taken");
         harness
             .handle
-            .run_prompt(PromptRequest {
-                tap_cancels: true,
-                ..prompt(Some(OutputMode::InsertOrCopy))
-            })
+            .run_prompt(
+                PromptRequest {
+                    tap_cancels: true,
+                    ..prompt(Some(OutputMode::InsertOrCopy))
+                }
+                .into(),
+            )
             .await
             .expect("the tap-only prompt run is taken");
         assert!(started_within(&harness.started, PATIENCE).is_some());
@@ -1443,12 +1446,12 @@ mod tests {
 
         let first = harness
             .handle
-            .run_prompt(prompt(Some(OutputMode::InsertOrCopy)))
+            .run_prompt(prompt(Some(OutputMode::InsertOrCopy)).into())
             .await
             .expect("the first is taken");
         let second = harness
             .handle
-            .run_prompt(prompt(Some(OutputMode::Insert)))
+            .run_prompt(prompt(Some(OutputMode::Insert)).into())
             .await
             .expect("the second is taken");
         let mut started = [
@@ -1480,7 +1483,7 @@ mod tests {
 
         let typing = harness
             .handle
-            .run_prompt(prompt(Some(OutputMode::InsertOrCopy)))
+            .run_prompt(prompt(Some(OutputMode::InsertOrCopy)).into())
             .await
             .expect("the typing run is taken");
         assert_eq!(started_within(&harness.started, PATIENCE), Some(typing.0));

@@ -57,13 +57,17 @@ struct AssistantSettings: View {
                         Text(requirement)
                     }
                 }
+                if catalog.failure == nil, selected?.modelServer != nil {
+                    ModelServerSection(editor: editor)
+                }
                 // Both lists come from the daemon, so one failure covers both.
                 if catalog.failure == nil, let selected, let modelID = AssistantEdits.modelID(in: editor.snapshot) {
                     AssistantModelSection(
                         assistant: selected,
                         modelID: editor.binding(modelID) { value, patch in
                             AssistantEdits.setModelID(value, for: selected.id, in: &patch)
-                        }
+                        },
+                        modelServer: settings.confirmed?.providerEndpoint ?? ""
                     )
                     .id(selected.id)
                 }
@@ -121,6 +125,9 @@ private struct AssistantStatus: View {
                         }
                     } else if assistant.status.canTryAgain || assistant.status == .signedOut {
                         Button("Try Again") { Task { await catalog.refresh(selected: assistant.id) } }
+                    }
+                    if let page = assistant.setupPage {
+                        Button("Open Setup Guide") { openURL(page) }
                     }
                 }
                 .disabled(catalog.isLoading)
@@ -249,8 +256,17 @@ extension Assistant {
             guard let command = commandLineApp?.statusCommand, !command.isEmpty else { return fixSentence }
             let check = "To check it in Terminal, run `\(command)`."
             return fixSentence.isEmpty ? check : fixSentence + " " + check
+        case .notConfigured where modelServer != nil:
+            return "Choose a model server below, or enter its port."
         default:
             return fixSentence
+        }
+    }
+
+    var setupPage: URL? {
+        switch status {
+        case .notConfigured, .unreachable, .modelMissing: modelServer?.setupURL
+        case .ready, .notInstalled, .signedOut, .modelUnset, .unchecked: nil
         }
     }
 

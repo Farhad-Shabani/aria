@@ -70,20 +70,17 @@ such as `qwen2.5:3b`:
 ollama pull qwen2.5:3b
 ```
 
-Add these lines to your settings file, then restart Aria:
+Cleanup uses the same [model server](./chat.md#use-a-local-model) as Chat. Once
+it's set up, run:
 
-```toml
-[provider]
-endpoint = "http://127.0.0.1:11434/v1/chat/completions"
-
-[dictation.cleanup.llm]
-model = "qwen2.5:3b"
+```sh
+aria settings set dictation.cleanup.llm.model qwen2.5:3b
 ```
 
 The model runs only while **Clean up text** is on and **Deliver** is **After
 recording stops**. It skips dictations under 4 words. If it's slow, or adds
 words you didn't say, you get the text without it. To check the setup, run `aria
 doctor` and look for the `cleanup model` line. To turn the model off and keep
-these lines, add `enabled = false` under `[dictation.cleanup.llm]`.
+your choice, run `aria settings set dictation.cleanup.llm.enabled off`.
 
 Next, [start dictation with your voice](./wake-word.md).

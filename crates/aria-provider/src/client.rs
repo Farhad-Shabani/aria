@@ -9,6 +9,15 @@ use crate::error::transport_error;
 
 const MAX_MODEL_LIST_BYTES: usize = 256 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelCheck {
+    Listed,
+    NotListed,
+    Unreachable(ProviderError),
+    /// The server answered, but not with a usable model list.
+    Failed(ProviderError),
+}
+
 /// One server's chat-completions endpoint and model list. The caller
 /// decides which addresses are allowed and checks both first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,11 +65,16 @@ impl Client {
     }
 
     /// Whether the server lists `model`. Spends no tokens.
-    pub fn serves(&self, model: &str, deadline: Instant) -> Result<bool, ProviderError> {
+    pub fn check(&self, model: &str, deadline: Instant) -> ModelCheck {
         // Ollama lists "llama3.2:latest" and serves it as "llama3.2".
         let latest = format!("{model}:latest");
         let serves = |id: &str| id == model || (!model.contains(':') && id == latest);
-        Ok(self.models(deadline)?.iter().any(|id| serves(id)))
+        match self.models(deadline) {
+            Ok(ids) if ids.iter().any(|id| serves(id)) => ModelCheck::Listed,
+            Ok(_) => ModelCheck::NotListed,
+            Err(error) if error.is_unreachable() => ModelCheck::Unreachable(error),
+            Err(error) => ModelCheck::Failed(error),
+        }
     }
 
     /// Sends `request`, which must set `"stream": false`, and returns the
@@ -228,11 +242,13 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{listed}",
             listed.len()
         ));
-        let served = client
-            .serves(model, Instant::now() + Duration::from_secs(3))
-            .unwrap();
+        let check = client.check(model, Instant::now() + Duration::from_secs(3));
         worker.join().unwrap();
-        served
+        match check {
+            ModelCheck::Listed => true,
+            ModelCheck::NotListed => false,
+            other => panic!("{other:?}"),
+        }
     }
 
     fn reply(content: &str) -> serde_json::Value {

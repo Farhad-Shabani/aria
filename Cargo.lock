@@ -436,6 +436,7 @@ dependencies = [
  "aria-kit",
  "aria-platform",
  "aria-primitives",
+ "aria-provider",
  "http",
  "rustix",
  "serde",

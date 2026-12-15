@@ -122,6 +122,7 @@ extension Aria_Daemon_V1_SettingsPatch {
         if hasPromptListShortcut { patch.promptListShortcut = promptListShortcut }
         if hasSttLanguage { patch.sttLanguage = sttLanguage }
         if hasTtsRate { patch.ttsRate = ttsRate }
+        if hasProviderEndpoint { patch.providerEndpoint = providerEndpoint }
     }
 
     func apply(to settings: inout Aria_Daemon_V1_Settings) {
@@ -170,5 +171,12 @@ extension Aria_Daemon_V1_SettingsPatch {
         if hasPromptListShortcut { settings.promptListShortcut = promptListShortcut }
         if hasSttLanguage { settings.sttLanguage = sttLanguage }
         if hasTtsRate { settings.ttsRate = ttsRate }
+        if hasProviderEndpoint {
+            if providerEndpoint.isEmpty {
+                settings.clearProviderEndpoint()
+            } else {
+                settings.providerEndpoint = providerEndpoint
+            }
+        }
     }
 }

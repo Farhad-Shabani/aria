@@ -780,32 +780,6 @@ mod tests {
         assert!(restart.is_empty(), "{restart:?}");
     }
 
-    /// The live switch decides, and the frozen table goes unused.
-    #[test]
-    fn turning_cleanup_off_leaves_the_frozen_llm_unused_and_loadable() {
-        let llm = "[dictation.cleanup.llm]\nmodel = \"m\"\n\
-                   [provider]\nendpoint = \"http://127.0.0.1:1/v1/chat/completions\"\n";
-        let dir = tempfile::tempdir().unwrap();
-        let store = store(
-            dir.path(),
-            &format!("[dictation.cleanup]\nenabled = true\n{llm}"),
-        );
-
-        hand_edit(&store, "[dictation.cleanup]\nenabled = false\n");
-        reloaded(store.poll().expect("polls"));
-
-        let effective = store.effective();
-        let frozen = effective
-            .choices()
-            .cleanup
-            .as_ref()
-            .expect("the table stays");
-        assert_eq!(
-            frozen.provider().endpoint(),
-            "http://127.0.0.1:1/v1/chat/completions"
-        );
-    }
-
     #[test]
     fn a_write_from_another_process_reaches_the_status_with_its_revision() {
         let dir = tempfile::tempdir().unwrap();

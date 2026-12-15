@@ -27,6 +27,7 @@ pub(crate) const CLEANED: Cleanup = Cleanup {
     fillers: true,
     backtrack: true,
     llm: false,
+    target: None,
 };
 
 pub(crate) enum NameSource {

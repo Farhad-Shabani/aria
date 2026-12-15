@@ -82,7 +82,9 @@ Chats send your request to the assistant you chose.
   and keeps the credentials. Aria passes its sign-in page or one-time code to
   Settings or your terminal and doesn't save either.
 - **Local Provider:** Sends your request to `provider.endpoint`, plus the chat
-  so far when history is on. That server decides where the text goes next.
+  so far when history is on. If `provider.endpoint` isn't set on a Mac, Settings
+  picks the first server that answers on a common port. That server decides
+  where the text goes next.
 - **History and deletion:** With history on, Aria keeps chats for up to 30 days.
   Clearing history or deleting a chat leaves your assistant's own records.
 - **Chats from history or prompts:** Starting a chat from an entry sends that

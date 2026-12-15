@@ -206,6 +206,23 @@ impl wire::chat_service_server::ChatService for ChatRpc {
         Ok(Response::new((assistant_id, status).into()))
     }
 
+    async fn find_model_servers(
+        &self,
+        _request: Request<wire::FindModelServersRequest>,
+    ) -> Result<Response<wire::FindModelServersResponse>, Status> {
+        const METHOD: &str = "ChatService/FindModelServers";
+        let cancellation = self.shutdown.child_token();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let cancel = CancelToken::from_fn(move || cancellation.is_cancelled());
+        let servers = super::blocking(METHOD, move || {
+            aria_assistant::chat::find_model_servers(&cancel)
+        })
+        .await?
+        .map_err(|error| super::failed(METHOD, &ChatError::Assistant(error)))?;
+        super::served(METHOD);
+        Ok(Response::new(servers.into()))
+    }
+
     type SignInStream = SignInEvents;
 
     async fn sign_in(
@@ -390,10 +407,10 @@ impl wire::chat_service_server::ChatService for ChatRpc {
         let call = PromptCall::try_from(request.into_inner())
             .map_err(|error| invalid_request(METHOD, &error))?;
         let runtime = Arc::clone(&self.runtime);
-        let request = super::blocking(METHOD, move || runtime.prompt_request(call))
+        let job = super::blocking(METHOD, move || runtime.prepare_prompt(call))
             .await?
             .map_err(|error| super::failed(METHOD, &error))?;
-        match self.chat.run_prompt(request).await {
+        match self.chat.run_prompt(job).await {
             Ok(ticket) => {
                 tracing::info!(method = METHOD, status = "ok", %ticket, "request served");
                 Ok(Response::new(ticket.into()))

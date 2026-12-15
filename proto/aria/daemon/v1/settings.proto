@@ -196,6 +196,13 @@ message Settings {
 
   // A multiplier on the voice's natural pace, 0.25 to 4 inclusive.
   double tts_rate = 21;
+
+  // Local model
+
+  // The model server Local Provider and cleanup's model run on, such as
+  // "http://127.0.0.1:11434/v1/chat/completions". Absent when none is set,
+  // and for a paired phone.
+  optional string provider_endpoint = 29;
 }
 
 // Absent fields are unchanged. Explicit UNSPECIFIED mode values are invalid.
@@ -271,6 +278,12 @@ message SettingsPatch {
 
   // 0.25 to 4 inclusive.
   optional double tts_rate = 21;
+
+  // Local model
+
+  // Only the Mac sets it. HTTP on a loopback address and an explicit port,
+  // ending in /v1/chat/completions. Empty clears it.
+  optional string provider_endpoint = 29;
 }
 
 // A Markdown file that says what to make of a recording, and the chord

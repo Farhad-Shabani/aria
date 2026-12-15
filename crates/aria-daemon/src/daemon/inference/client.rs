@@ -1533,11 +1533,12 @@ mod tests {
                     &Language::Automatic,
                     true,
                     Some(&matcher),
-                    aria_voice::dictation::Cleanup {
+                    &aria_voice::dictation::Cleanup {
                         enabled: true,
                         fillers: true,
                         backtrack: false,
                         llm: true,
+                        target: None,
                     },
                     "test",
                     &CancelToken::never(),

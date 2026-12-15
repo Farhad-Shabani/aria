@@ -387,6 +387,11 @@ fn fix(checked: &CheckedAssistant) -> Option<String> {
         AssistantReadiness::NotInstalled => {
             app(assistant_id).map(|app| format!("see {}", app.install_url))
         }
+        AssistantReadiness::NotConfigured
+        | AssistantReadiness::Unreachable
+        | AssistantReadiness::ModelMissing => AssistantKind::of(assistant_id)
+            .model_server()
+            .map(|server| format!("see {}", server.setup_url)),
         AssistantReadiness::Unchecked => app(assistant_id)
             .map(|app| format!("to check it yourself, run `{}`", app.status_command)),
         _ => None,
@@ -470,6 +475,14 @@ mod tests {
                 Some("install the `claude` command"),
                 "Claude Code isn't installed; install the `claude` command; see \
                  https://code.claude.com/docs/en/setup",
+            ),
+            (
+                AssistantId::LocalModel,
+                AssistantReadiness::Unreachable,
+                Some("start the model server at http://127.0.0.1:11434/v1/chat/completions"),
+                "Local Provider isn't answering; start the model server at \
+                 http://127.0.0.1:11434/v1/chat/completions; see \
+                 https://docs.ariavoice.dev/user-guide/chat.html#use-a-local-model",
             ),
             (
                 AssistantId::Codex,

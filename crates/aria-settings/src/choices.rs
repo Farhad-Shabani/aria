@@ -6,7 +6,7 @@ use aria_kit::synthesis::SpeakingRate;
 use aria_kit::transcription::{Language, LanguageCode};
 
 use super::{ApplicationOverrides, Choices, Chord, Prompts};
-use super::{SettingsError, is_valid_model_id};
+use super::{LlmCleanupTarget, LocalProvider, SettingsError, is_valid_model_id};
 use crate::config::AssistantId;
 use crate::rpc::RpcErrorCode;
 use aria_kit::audio::{AutoStop, SilenceDuration};
@@ -36,6 +36,8 @@ pub struct Settings {
     pub cleanup_backtrack: bool,
     /// Runs the local model, while cleanup is on and one is set.
     pub cleanup_llm_enabled: bool,
+    /// Requires `provider_endpoint`.
+    pub cleanup_llm_model: Option<String>,
     pub vocabulary_enabled: bool,
     pub vocabulary_dir: Option<super::Directory>,
     pub history_enabled: bool,
@@ -53,6 +55,7 @@ pub struct Settings {
     pub phone_submits: bool,
     pub stt_language: Language,
     pub tts_rate: SpeakingRate,
+    pub provider_endpoint: Option<LocalProvider>,
 }
 
 impl Settings {
@@ -61,6 +64,11 @@ impl Settings {
             .get(&assistant_id)
             .map(String::as_str)
             .filter(|id| !id.is_empty())
+    }
+
+    pub fn cleanup_target(&self) -> Option<LlmCleanupTarget> {
+        let model = self.cleanup_llm_model.as_deref()?;
+        LlmCleanupTarget::new(self.provider_endpoint.clone()?, model).ok()
     }
 
     pub(crate) fn validate_assistant_models(&self) -> Result<(), StoreError> {
@@ -134,6 +142,7 @@ impl Default for Settings {
             cleanup_fillers: true,
             cleanup_backtrack: true,
             cleanup_llm_enabled: true,
+            cleanup_llm_model: None,
             vocabulary_enabled: true,
             vocabulary_dir: None,
             history_enabled: true,
@@ -149,6 +158,7 @@ impl Default for Settings {
             phone_submits: true,
             stt_language: Language::Specific(LanguageCode::english()),
             tts_rate: SpeakingRate::standard(),
+            provider_endpoint: None,
         }
     }
 }

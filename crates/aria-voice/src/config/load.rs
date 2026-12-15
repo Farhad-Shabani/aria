@@ -231,7 +231,6 @@ impl DictationConfig {
             },
             stt: SttBackend::load(settings, home, pairing, auto),
             dictation_timeouts: choices.timeouts,
-            cleanup_llm: choices.cleanup.clone(),
         }
     }
 }
@@ -377,18 +376,6 @@ mod tests {
         assert_eq!(engine(server), backend::PARAKEET);
         let moonshine = format!("{server}[transcription]\nbackend = \"moonshine\"\n");
         assert_eq!(engine(&moonshine), backend::MOONSHINE);
-    }
-
-    #[test]
-    fn the_cleanup_model_is_the_settings_choice() {
-        let settings = file(
-            "[dictation.cleanup.llm]\nmodel = \"local-model\"\n\
-             [provider]\nendpoint = \"http://127.0.0.1:8080/v1/chat/completions\"\n",
-        );
-
-        let config = DictationConfig::load(&settings, &test_home(), None, SttDevice::Cpu);
-
-        assert_eq!(config.cleanup_llm, settings.choices().cleanup);
     }
 
     #[test]

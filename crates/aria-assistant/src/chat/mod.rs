@@ -39,7 +39,10 @@ use aria_settings::{ChatKey, ChatName, PromptKind, Quote};
 pub use assistants::{CLAUDE_BINARY, CODEX_BINARY, ClaudeCodeAssistant, CodexAssistant};
 pub(crate) use assistants::{claude_without_tools, parse_claude};
 pub use folders::{ChatFolders, RenameError, StartError};
-pub use local::{Ask, LocalAssistant, LocalSession, Recalled, SessionHistory};
+pub use local::{
+    Ask, FoundModelServer, LocalAssistant, LocalSession, Recalled, SessionHistory,
+    find_model_servers,
+};
 pub(crate) use process::run_cli;
 pub use projects::{Ambiguous, DiscoverError, Focus, Mention, Project, Projects, ProjectsError};
 pub use prompt_run::{
@@ -427,7 +430,7 @@ pub trait Assistant: Send + Sync {
 #[derive(Debug, PartialEq, Eq)]
 pub enum AssistantKind {
     CommandLineApp(CommandLineApp),
-    ModelServer,
+    ModelServer(ModelServer),
 }
 
 impl AssistantKind {
@@ -442,7 +445,14 @@ impl AssistantKind {
     pub fn command_line_app(&self) -> Option<&CommandLineApp> {
         match self {
             Self::CommandLineApp(app) => Some(app),
-            Self::ModelServer => None,
+            Self::ModelServer(_) => None,
+        }
+    }
+
+    pub fn model_server(&self) -> Option<&ModelServer> {
+        match self {
+            Self::CommandLineApp(_) => None,
+            Self::ModelServer(server) => Some(server),
         }
     }
 
@@ -450,6 +460,11 @@ impl AssistantKind {
         self.command_line_app()
             .is_some_and(|app| app.sign_in_methods.contains(&method))
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ModelServer {
+    pub setup_url: &'static str,
 }
 
 #[derive(Debug, PartialEq, Eq)]

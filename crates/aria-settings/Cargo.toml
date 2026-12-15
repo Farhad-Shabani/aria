@@ -18,6 +18,7 @@ test-util = [  ]
 aria-kit        = { workspace = true }
 aria-platform   = { workspace = true }
 aria-primitives = { workspace = true }
+aria-provider   = { workspace = true }
 http            = "1"
 rustix          = { workspace = true, features = [ "fs", "process", "system", "termios" ] }
 serde           = { workspace = true }

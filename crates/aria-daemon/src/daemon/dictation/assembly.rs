@@ -22,10 +22,10 @@ use aria_settings::config::ConfigError;
 use aria_settings::rpc::RpcErrorCode;
 use aria_voice::config::{DictationConfig, PairingId, SpeakerConfig, SttBackend, SttConfig};
 use aria_voice::dictation::{
-    Cleanup, ConfiguredLayers, Cursor, DictationCoordinator, DictationError, DictationEventEmitter,
+    Cleanup, Cursor, DictationCoordinator, DictationError, DictationEventEmitter,
     DictationExecutor, DictationPipeline, DictationPolicy, DictationPolicyError, DictationSettings,
-    Executed, ExecutionControl, LlmCleanupError, PressAudio, PressNames, ProjectLookup, Rewrites,
-    SoundMuting, Transcribed, VocabularyReadiness,
+    Executed, ExecutionControl, PressAudio, PressNames, ProjectLookup, Rewrites, SoundMuting,
+    Transcribed, VocabularyReadiness,
 };
 use aria_voice::stt::{
     Language, Mode, Recognizer, Streaming, Transcription, TranscriptionError, Whole,
@@ -49,16 +49,8 @@ type Sinks = (History, Cursor<PlatformTextDelivery>);
 
 struct EngineExecution<T: Recognizer, M: Mode> {
     engine: &'static str,
-    pipeline: DictationPipeline<
-        Arc<CaptureBackend>,
-        SileroVad,
-        WeSpeaker,
-        Pyannote,
-        T,
-        M,
-        ConfiguredLayers,
-        Sinks,
-    >,
+    pipeline:
+        DictationPipeline<Arc<CaptureBackend>, SileroVad, WeSpeaker, Pyannote, T, M, (), Sinks>,
     wake: Option<WakeWordControl>,
     /// Read before every press: a voice enrolled since the daemon started
     /// must be recognized without restarting it.
@@ -141,7 +133,7 @@ where
         language: &Language,
         own_voice_only: bool,
         project: Option<&Directory>,
-        cleanup: Cleanup,
+        cleanup: &Cleanup,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
         let vocabulary = self.vocabulary.folder_names(project, cancel);
@@ -167,7 +159,6 @@ impl From<&DictationInitializationError> for RpcErrorCode {
     fn from(error: &DictationInitializationError) -> Self {
         match error {
             DictationInitializationError::Config(_)
-            | DictationInitializationError::Cleanup(_)
             | DictationInitializationError::Policy(_)
             | DictationInitializationError::WakeConfiguration(_)
             | DictationInitializationError::WakeModel(_) => Self::Internal,
@@ -182,9 +173,6 @@ impl From<&DictationInitializationError> for RpcErrorCode {
 pub enum DictationInitializationError {
     #[error("failed to resolve the dictation settings")]
     Config(#[source] ConfigError),
-
-    #[error("failed to prepare dictation cleanup")]
-    Cleanup(#[source] LlmCleanupError),
 
     #[error("failed to initialize audio capture")]
     Capture(#[source] CaptureError),
@@ -316,7 +304,7 @@ struct ExecutionParts {
     wake: Option<WakeWordControl>,
     speaker: SpeakerConfig,
     vocabulary: Arc<VocabularyRuntime>,
-    rewrites: Rewrites<ConfiguredLayers>,
+    rewrites: Rewrites,
 }
 
 impl ExecutionParts {
@@ -494,7 +482,7 @@ impl DictationExecutor for EngineSlot {
         language: &Language,
         own_voice_only: bool,
         project: Option<&Directory>,
-        cleanup: Cleanup,
+        cleanup: &Cleanup,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
         self.current().built_now()?.executor.transcribe(
@@ -590,7 +578,7 @@ impl DictationEngine {
             &settings.stt_language,
             settings.own_voice_only,
             settings.project.folder(),
-            settings.cleanup,
+            &settings.cleanup,
             cancel,
         )
     }
@@ -634,8 +622,6 @@ pub(super) struct EngineParts {
     wake: Option<WakeWordControl>,
     speaker: SpeakerConfig,
     vocabulary: Arc<VocabularyRuntime>,
-    /// For cleanup, whose keys wait for a restart.
-    dictation: DictationConfig,
     home: PathBuf,
 }
 
@@ -650,8 +636,7 @@ impl EngineParts {
             wake: self.wake.clone(),
             speaker: self.speaker.clone(),
             vocabulary: Arc::clone(&self.vocabulary),
-            rewrites: Rewrites::load(&self.dictation, &self.home)
-                .map_err(|error| DictationError::Transcription(error.into()))?,
+            rewrites: Rewrites::from_home(&self.home),
         };
         Ok(Built {
             name: selected.name,
@@ -681,16 +666,13 @@ pub(super) fn build_dictation(
     microphone: Arc<Gate>,
     sound_muting: SoundMuting,
 ) -> Result<BuiltDictation, DictationInitializationError> {
-    let rewrites =
-        Rewrites::load(&setup.dictation, home).map_err(DictationInitializationError::Cleanup)?;
-    let dictation = setup.dictation.clone();
+    let rewrites = Rewrites::from_home(home);
     let DictationSetup {
         dictation:
             DictationConfig {
                 capture,
                 stt,
                 dictation_timeouts: timeouts,
-                cleanup_llm: _,
             },
         wake,
         speaker,
@@ -729,7 +711,6 @@ pub(super) fn build_dictation(
         wake: wake_control.clone(),
         speaker: speaker.clone(),
         vocabulary: Arc::clone(&vocabulary),
-        dictation,
         home: home.to_path_buf(),
     };
     let slot = EngineSlot::new(DictationEngine::new(
@@ -774,9 +755,7 @@ pub(super) fn transcribe_retry(
     settings: &DictationSettings,
     cancel: &CancelToken,
 ) -> Result<Transcribed, DictationError> {
-    let config = &setup.dictation;
-    let rewrites = Rewrites::load(config, &setup.home)
-        .map_err(|error| DictationError::Transcription(error.into()))?;
+    let rewrites = Rewrites::from_home(&setup.home);
     let (transcription, engine) = retry_transcription(&setup.home, target, cancel)?;
     let names = setup
         .vocabulary
@@ -795,7 +774,7 @@ pub(super) fn transcribe_retry(
         &settings.stt_language,
         settings.own_voice_only,
         Some(names.as_ref()),
-        settings.cleanup,
+        &settings.cleanup,
         engine,
         cancel,
     )
@@ -880,7 +859,7 @@ pub(in crate::daemon::dictation) mod tests {
             _: &Language,
             _: bool,
             _: Option<&aria_settings::Directory>,
-            _: Cleanup,
+            _: &Cleanup,
             _: &CancelToken,
         ) -> Result<Transcribed, DictationError> {
             panic!("these tests only press");
@@ -906,7 +885,7 @@ pub(in crate::daemon::dictation) mod tests {
             _: &Language,
             _: bool,
             _: Option<&aria_settings::Directory>,
-            _: Cleanup,
+            _: &Cleanup,
             _: &CancelToken,
         ) -> Result<Transcribed, DictationError> {
             panic!("these tests only preload");
@@ -1234,58 +1213,6 @@ pub(in crate::daemon::dictation) mod tests {
         assert!(matches!(
             outcome,
             Err(DictationInitializationError::Capture(_))
-        ));
-    }
-
-    #[test]
-    fn capture_free_retry_validates_cleanup_before_model_loading() {
-        let home = tempfile::tempdir().unwrap();
-        let prompts = home.path().join(".aria/prompts");
-        std::fs::create_dir_all(&prompts).unwrap();
-        std::fs::write(prompts.join("cleanup.md"), [0xff]).unwrap();
-        let home_dir = home.path().to_owned();
-        let mut config = dictation_config(&home_dir);
-        config.cleanup_llm = Some(
-            aria_settings::LlmCleanupTarget::new(
-                aria_settings::LocalProvider::new("http://127.0.0.1:8080/v1/chat/completions")
-                    .unwrap(),
-                "test",
-            )
-            .unwrap(),
-        );
-        let speaker =
-            SpeakerConfig::load(&aria_settings::SettingsFile::default().speaker, &home_dir);
-        let (vocabulary, _worker) = vocabulary_runtime(home.path());
-        let audio = aria_kit::audio::canonical_fixture(home.path());
-        let mut recording = RecordingReader::from_wav_file(&audio).unwrap();
-        let settings = DictationSettings::resolve(
-            aria_settings::Settings::default(),
-            aria_voice::dictation::DictationRequest::new(
-                aria_voice::dictation::StopMode::OnSilence,
-            ),
-            None,
-        );
-        let SttBackend::Local(engine) = config.stt.clone() else {
-            panic!("the default backend is local");
-        };
-        let target = RetryTarget::Local(engine);
-        let result = transcribe_retry(
-            &super::super::runtime::RetrySetup {
-                dictation: config,
-                speaker,
-                vocabulary,
-                home: home.path().to_owned(),
-            },
-            target,
-            &mut recording,
-            &settings,
-            &CancelToken::never(),
-        );
-        assert!(matches!(
-            result,
-            Err(DictationError::Transcription(
-                TranscriptionError::Processing(aria_kit::transcription::layer::Error::Failed(error))
-            )) if matches!(error.downcast_ref::<LlmCleanupError>(), Some(LlmCleanupError::PromptRead))
         ));
     }
 

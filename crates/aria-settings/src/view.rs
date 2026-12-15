@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::{ApplicationId, ApplicationOverride, ApplicationOverrides, Prompt, PromptId, Prompts};
-use super::{DictationOverrides, Settings};
+use super::{DictationOverrides, LlmCleanupTarget, LocalProvider, Settings};
 use aria_kit::synthesis::SpeakingRate;
 
 use super::{
@@ -27,8 +27,19 @@ impl Settings {
             phone,
             prompts,
             application_overrides,
+            provider,
             ..
         } = settings;
+        let provider_endpoint = provider
+            .endpoint
+            .as_deref()
+            .map(LocalProvider::new)
+            .transpose()
+            .map_err(|source| invalid(Key::ProviderEndpoint, InvalidValue::Provider(source)))?;
+        let cleanup_llm_model = cleanup_llm_model(
+            dictation.cleanup.llm.model.as_deref(),
+            provider_endpoint.as_ref(),
+        )?;
         Ok(Self {
             output_mode: dictation
                 .output_mode
@@ -81,6 +92,7 @@ impl Settings {
                 .llm
                 .enabled
                 .unwrap_or(defaults.cleanup_llm_enabled),
+            cleanup_llm_model,
             vocabulary_enabled: dictation
                 .vocabulary
                 .enabled
@@ -129,8 +141,31 @@ impl Settings {
                     .map_err(|source| invalid(Key::TtsRate, InvalidValue::SpeakingRate(source)))?,
                 None => defaults.tts_rate,
             },
+            provider_endpoint,
         })
     }
+}
+
+fn cleanup_llm_model(
+    model: Option<&str>,
+    provider: Option<&LocalProvider>,
+) -> Result<Option<String>, SettingsError> {
+    let Some(model) = model else {
+        return Ok(None);
+    };
+    let refused = |value| Err(invalid(Key::DictationCleanupLlmModel, value));
+    if provider.is_none() {
+        return refused(InvalidValue::NeedsKey(Key::ProviderEndpoint));
+    }
+    LlmCleanupTarget::check_model(model).map_err(|_| {
+        let reason = if model.is_empty() {
+            InvalidValue::Empty
+        } else {
+            InvalidValue::ModelId
+        };
+        invalid(Key::DictationCleanupLlmModel, reason)
+    })?;
+    Ok(Some(model.to_owned()))
 }
 
 /// The keys whose values differ between `current` and `next`. Destructured
@@ -150,6 +185,7 @@ pub(super) fn patch(current: &Settings, next: &Settings) -> Result<Patch, Settin
         cleanup_fillers,
         cleanup_backtrack,
         cleanup_llm_enabled,
+        cleanup_llm_model,
         vocabulary_enabled,
         vocabulary_dir,
         history_enabled,
@@ -165,6 +201,7 @@ pub(super) fn patch(current: &Settings, next: &Settings) -> Result<Patch, Settin
         phone_submits,
         stt_language,
         tts_rate,
+        provider_endpoint,
     } = next;
     let mut patch = Patch::new();
     if *output_mode != current.output_mode {
@@ -215,6 +252,12 @@ pub(super) fn patch(current: &Settings, next: &Settings) -> Result<Patch, Settin
     }
     if *cleanup_llm_enabled != current.cleanup_llm_enabled {
         patch.set(Key::DictationCleanupLlmEnabled, *cleanup_llm_enabled);
+    }
+    if *cleanup_llm_model != current.cleanup_llm_model {
+        match cleanup_llm_model {
+            Some(model) => patch.set(Key::DictationCleanupLlmModel, model.as_str()),
+            None => patch.reset(Key::DictationCleanupLlmModel),
+        };
     }
     if *vocabulary_enabled != current.vocabulary_enabled {
         patch.set(Key::DictationVocabularyEnabled, *vocabulary_enabled);
@@ -281,6 +324,12 @@ pub(super) fn patch(current: &Settings, next: &Settings) -> Result<Patch, Settin
     }
     if *tts_rate != current.tts_rate {
         patch.set(Key::TtsRate, rate_for_the_file(*tts_rate));
+    }
+    if *provider_endpoint != current.provider_endpoint {
+        match provider_endpoint {
+            Some(provider) => patch.set(Key::ProviderEndpoint, provider.endpoint()),
+            None => patch.reset(Key::ProviderEndpoint),
+        };
     }
     Ok(patch)
 }
@@ -451,6 +500,11 @@ mod tests {
             cleanup_backtrack: false,
             cleanup_fillers: false,
             cleanup_llm_enabled: false,
+            cleanup_llm_model: Some("qwen2.5:3b".to_owned()),
+            provider_endpoint: Some(
+                crate::LocalProvider::new("http://127.0.0.1:11434/v1/chat/completions")
+                    .expect("valid"),
+            ),
             cleanup_enabled: true,
             tts_rate: SpeakingRate::new(1.5).expect("valid"),
             mute_sound: true,

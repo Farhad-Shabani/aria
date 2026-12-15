@@ -333,7 +333,7 @@ where
         language: &Language,
         own_voice_only: bool,
         vocabulary: Option<&VocabularyMatcher>,
-        cleanup: Cleanup,
+        cleanup: &Cleanup,
         engine: &'static str,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
@@ -611,7 +611,7 @@ where
         let mut whole = recording.fork_window();
         // Only a transcript delivered whole reaches the model.
         if settings.delivery_mode == DeliveryMode::Complete {
-            self.rewrites.prepare(settings.cleanup);
+            self.rewrites.prepare(&settings.cleanup);
         }
 
         let result = (|| {
@@ -795,7 +795,7 @@ where
         let deliver = |published: &mut Published<'_, N>, sinks: &mut S, released: Released| {
             let Released { heard, speaker, .. } = released;
             let typed = self
-                .rewritten(&heard, published, settings.cleanup, &cancel)
+                .rewritten(&heard, published, &settings.cleanup, &cancel)
                 .map_err(|error| {
                     published
                         .delivery
@@ -940,7 +940,7 @@ where
             }
             .cloned();
             let typed = self
-                .rewritten(&heard, &mut published, settings.cleanup, cancel)
+                .rewritten(&heard, &mut published, &settings.cleanup, cancel)
                 .map_err(started)?;
             published.publish(heard, typed, speaker, sinks)?;
         }
@@ -954,7 +954,7 @@ where
         &self,
         heard: &Heard,
         published: &mut Published<'_, N>,
-        cleanup: Cleanup,
+        cleanup: &Cleanup,
         cancel: &CancelToken,
     ) -> Result<Option<Punctuated>, TranscriptionError> {
         let mut text = heard.segment.as_str().to_owned();
@@ -2166,6 +2166,7 @@ mod tests {
             fillers: true,
             backtrack,
             llm: true,
+            target: None,
         };
         settings
     }
@@ -2223,7 +2224,7 @@ mod tests {
                 &Language::Automatic,
                 own_voice_only,
                 None,
-                Cleanup::default(),
+                &Cleanup::default(),
                 "test",
                 cancel,
             )
@@ -4038,6 +4039,7 @@ mod tests {
             fillers: true,
             backtrack: true,
             llm: true,
+            target: None,
         };
         let mut recording = RecordingReader::from_samples(&[0.5; 1600]);
         let cancel = CancelToken::new();
@@ -4048,7 +4050,7 @@ mod tests {
                     &Language::Automatic,
                     false,
                     None,
-                    every_pass,
+                    &every_pass,
                     "test",
                     &cancel,
                 )
@@ -6032,7 +6034,7 @@ mod tests {
         });
 
         let rewritten =
-            pipeline.rewritten(&heard("one"), &mut published, settings.cleanup, &cancel);
+            pipeline.rewritten(&heard("one"), &mut published, &settings.cleanup, &cancel);
 
         assert!(rewritten.is_err());
         assert!(published.ends.is_holding());

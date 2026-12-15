@@ -22,12 +22,21 @@ struct Assistant: Equatable, Sendable {
 
     enum Kind: Equatable, Sendable {
         case commandLineApp(CommandLineApp)
-        case modelServer
+        case modelServer(ModelServer)
     }
 
     var commandLineApp: CommandLineApp? {
         guard case .commandLineApp(let app) = kind else { return nil }
         return app
+    }
+
+    var modelServer: ModelServer? {
+        guard case .modelServer(let server) = kind else { return nil }
+        return server
+    }
+
+    struct ModelServer: Equatable, Sendable {
+        let setupURL: URL?
     }
 
     struct CommandLineApp: Equatable, Sendable {
@@ -91,7 +100,7 @@ struct Assistant: Equatable, Sendable {
         let kind: Kind?
         switch wire.kind {
         case .commandLineApp(let app): kind = .commandLineApp(try CommandLineApp(app))
-        case .modelServer: kind = .modelServer
+        case .modelServer(let server): kind = .modelServer(ModelServer(setupURL: try Self.page(server.setupURL)))
         case nil: kind = nil
         }
         self.init(
@@ -101,6 +110,14 @@ struct Assistant: Equatable, Sendable {
     fileprivate static func hasMarkdownSyntax(_ text: String) -> Bool {
         text.contains { "[]<>`".contains($0) }
     }
+
+    fileprivate static func page(_ text: String) throws -> URL? {
+        if text.isEmpty { return nil }
+        guard let parts = URLComponents(string: text), parts.scheme == "https", parts.host?.isEmpty == false,
+            let url = parts.url
+        else { throw DaemonFailure.invalidResponse }
+        return url
+    }
 }
 
 extension Assistant.CommandLineApp {
@@ -108,16 +125,7 @@ extension Assistant.CommandLineApp {
     private static let maximumPermissionLength = 300
 
     init(_ wire: Aria_Daemon_V1_AssistantCommandLineApp) throws {
-        let installURL: URL?
-        if wire.installURL.isEmpty {
-            installURL = nil
-        } else {
-            // Settings opens this page.
-            guard let parts = URLComponents(string: wire.installURL), parts.scheme == "https",
-                parts.host?.isEmpty == false, let url = parts.url
-            else { throw DaemonFailure.invalidResponse }
-            installURL = url
-        }
+        let installURL = try Assistant.page(wire.installURL)
         // Settings renders the commands inside Markdown code spans.
         for command in [wire.terminal.command, wire.statusCommand] {
             guard command.utf8.count <= Self.maximumCommandLength, !command.contains("`"),
@@ -161,6 +169,19 @@ extension Assistant.CommandLineApp {
 struct AssistantModel: Equatable, Sendable {
     let id: String
     let name: String
+}
+
+struct FoundModelServer: Equatable, Sendable {
+    let endpoint: String
+    let port: Int
+    let modelCount: Int
+}
+
+extension FoundModelServer {
+    init(_ wire: Aria_Daemon_V1_FoundModelServer) throws {
+        guard let port = ProviderEndpoint.port(of: wire.endpoint) else { throw DaemonFailure.invalidResponse }
+        self.init(endpoint: wire.endpoint, port: port, modelCount: Int(wire.modelCount))
+    }
 }
 
 /// Where a new chat goes: the project in front, and the assistant chosen in settings.
@@ -312,6 +333,15 @@ enum ChatClient {
             try await Aria_Daemon_V1_ChatService.Client(wrapping: client)
                 .listModels(request: ClientRequest(message: sent), options: options) {
                     try $0.message.models.map { AssistantModel(id: $0.id, name: $0.name) }
+                }
+        }
+    }
+
+    static func modelServers() async throws -> [FoundModelServer] {
+        try await DaemonTransport.call { client, options in
+            try await Aria_Daemon_V1_ChatService.Client(wrapping: client)
+                .findModelServers(request: ClientRequest(message: .init()), options: options) {
+                    try $0.message.servers.map(FoundModelServer.init)
                 }
         }
     }

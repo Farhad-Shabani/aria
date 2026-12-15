@@ -10,7 +10,7 @@ use aria_kit::transcription::{
     layer::{self, Layer},
 };
 use aria_primitives::cancel::CancelToken;
-use aria_provider::{Client, ProviderError};
+use aria_provider::{Client, ModelCheck, ProviderError};
 use serde::Deserialize;
 
 use aria_settings::LlmCleanupTarget;
@@ -45,8 +45,6 @@ pub enum LlmCleanupError {
     InvalidResponse,
     #[error("cleanup response adds words or symbols the transcript doesn't have")]
     Unfaithful,
-    #[error("cleanup server doesn't list the model")]
-    ModelMissing,
 }
 
 /// A server timeout is the cleanup's own timeout, so each meaning keeps
@@ -76,7 +74,6 @@ impl LlmCleanupError {
             Self::Server(error) => error.category(),
             Self::InvalidResponse => "invalid_response",
             Self::Unfaithful => "unfaithful",
-            Self::ModelMissing => "model_missing",
         }
     }
 }
@@ -85,32 +82,43 @@ impl LlmCleanupError {
 pub struct LlmCleanup {
     model: String,
     client: Client,
-    prompt: String,
+    prompt: Arc<str>,
     /// Set while a warm-up runs, so presses never stack them.
     warming: Arc<AtomicBool>,
 }
 
 impl LlmCleanup {
     pub fn new(target: &LlmCleanupTarget, home: &Path) -> Result<Self, LlmCleanupError> {
-        Ok(Self {
+        Ok(Self::with_prompt(
+            target,
+            Self::read_prompt(home)?,
+            Arc::default(),
+        ))
+    }
+
+    pub(crate) fn with_prompt(
+        target: &LlmCleanupTarget,
+        prompt: Arc<str>,
+        warming: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
             model: target.model().to_owned(),
-            client: client(target),
-            prompt: build_prompt(home)?,
-            warming: Arc::new(AtomicBool::new(false)),
-        })
+            client: target.provider().client(),
+            prompt,
+            warming,
+        }
+    }
+
+    pub fn read_prompt(home: &Path) -> Result<Arc<str>, LlmCleanupError> {
+        build_prompt(home).map(Arc::from)
     }
 
     /// Whether the server answers and lists the model. Spends no tokens.
-    pub fn check_ready(target: &LlmCleanupTarget) -> Result<(), LlmCleanupError> {
-        let deadline = Instant::now() + REQUEST_BUDGET;
-        if client(target)
-            .serves(target.model(), deadline)
-            .map_err(LlmCleanupError::from)?
-        {
-            Ok(())
-        } else {
-            Err(LlmCleanupError::ModelMissing)
-        }
+    pub fn check_ready(target: &LlmCleanupTarget) -> ModelCheck {
+        target
+            .provider()
+            .client()
+            .check(target.model(), Instant::now() + REQUEST_BUDGET)
     }
 
     fn rewrite(
@@ -145,7 +153,7 @@ impl LlmCleanup {
         serde_json::json!({
             "model": self.model,
             "messages": [
-                { "role": "system", "content": self.prompt },
+                { "role": "system", "content": &*self.prompt },
                 { "role": "user", "content": text }
             ],
             "stream": false,
@@ -234,10 +242,6 @@ pub(super) fn failure_category(error: &TranscriptionError) -> Option<&'static st
         TranscriptionError::Processing(layer::Error::TooLarge) => Some("processing_size"),
         _ => None,
     }
-}
-
-fn client(target: &LlmCleanupTarget) -> Client {
-    Client::new(target.provider().endpoint(), target.provider().listing())
 }
 
 fn server_error(error: ProviderError) -> TranscriptionError {
@@ -366,4 +370,4 @@ fn parse_rewritten(content: &str) -> Result<String, LlmCleanupError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
