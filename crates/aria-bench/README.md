@@ -19,6 +19,7 @@ Only prose requires an exact match (`Read and/or write.`). The driver applies No
 | Compare with a saved pull request run | `just accuracy-check /absolute/path/to/base-run "" small` |
 
 For saved runs, use the folder from the `accuracy-check` artifact.
+CI measures it on Linux x64, so on another platform compare with the base commit instead.
 If the artifact lacks `short/`, compare with the base commit instead.
 
 Open `candidate/` in the printed run folder for LibriSpeech scores.
@@ -41,7 +42,7 @@ On `main`, CI also checks the full list.
 Inconclusive comparisons fail. One extra word error can make the small sample inconclusive.
 CI compares totals for each written metric. Removing a repeated word can improve the text while raising spoken WER.
 
-CI skips the macOS benchmark when the [speech inputs](scripts/accuracy-inputs.sh) match the base commit.
+CI skips the accuracy benchmark when the [speech inputs](scripts/accuracy-inputs.sh) match the base commit.
 Include new dependencies that affect accuracy in that list.
 
 **Standard** checks the small sample, short phrases and dictation. It checks prose only for the candidate.
@@ -49,8 +50,8 @@ Include new dependencies that affect accuracy in that list.
 On `main`, **Full LibriSpeech** checks the full list in parallel.
 
 CI reuses a baseline from `main` or the same pull request when the inputs, runner image and corpus match.
-Otherwise, pull requests measure the base before the candidate on one Mac.
-On `main`, separate Macs measure the base and candidate in parallel.
+Otherwise, pull requests measure the base before the candidate on one Linux runner.
+On `main`, separate Linux runners measure the base and candidate in parallel.
 The same scorer evaluates both runs.
 If the base predates the driver, CI warns and skips the comparison.
 
