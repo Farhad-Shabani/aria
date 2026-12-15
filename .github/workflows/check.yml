@@ -35,6 +35,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq cmake clang libasound2-dev pkg-config espeak-ng xvfb
+      - name: Test accuracy run isolation
+        run: bash crates/aria-bench/tests/accuracy.sh
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
