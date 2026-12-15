@@ -1,4 +1,5 @@
 use super::*;
+use crate::transcription::{ClosingMark, MarkedWord};
 
 fn heard(list: &[&str]) -> Vec<Word> {
     list.iter().map(|word| Word::new(*word, None)).collect()
@@ -1398,7 +1399,10 @@ fn a_mark_written_after_its_word_went_out_comes_with_the_next_words() {
     let next = confirmed(&mut agreement, heard(&["it", "works?", "But", "why"])).unwrap();
 
     assert_eq!(next.as_str(), "But why");
-    assert_eq!(next.boundary_before(), &HeardBoundary::after("works?"));
+    assert_eq!(
+        next.boundary_before(),
+        &HeardBoundary::Marked(MarkedWord::new("works", ClosingMark::Question))
+    );
 }
 
 #[test]
@@ -1436,7 +1440,10 @@ fn a_late_mark_on_the_last_delivered_word_in_another_case_comes_through() {
     let mut agreement = Agreement::default();
     confirmed(&mut agreement, heard(&["It", "works"]));
     let next = confirmed(&mut agreement, heard(&["it", "WORKS!", "Then"])).unwrap();
-    assert_eq!(next.boundary_before(), &HeardBoundary::after("WORKS!"));
+    assert_eq!(
+        next.boundary_before(),
+        &HeardBoundary::Marked(MarkedWord::new("WORKS", ClosingMark::Exclamation))
+    );
 }
 
 #[test]
