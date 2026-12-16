@@ -316,6 +316,31 @@ fn regrouping_a_revised_suffix_keeps_the_next_word(
 }
 
 #[test]
+fn a_merged_run_followed_by_old_audio_does_not_place_the_decode() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, timed(&["use", "the", "A", "I"]));
+    let later = timed(&["use", "the", "AI", "again", "now"]);
+    assert_eq!(agreement.repeated(&later, 2), Some(0));
+}
+
+#[rstest::rstest]
+#[case::untimed_revision(".new", None)]
+#[case::later_revision(".new", Some(16_000..21_000))]
+#[case::later_repeat(".toml", Some(16_000..21_000))]
+fn an_untimed_stem_does_not_hide_a_new_extension(
+    #[case] extension: &str,
+    #[case] span: Option<std::ops::Range<u64>>,
+) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(JOINED));
+    let later = vec![Word::new("cargo", None), Word::new(extension, span)];
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some(extension)
+    );
+}
+
+#[test]
 fn a_word_after_the_filename_is_not_a_revision_of_its_extension() {
     let mut agreement = Agreement::default();
     confirmed(&mut agreement, spoken_at(JOINED));
@@ -853,6 +878,39 @@ fn timed(list: &[&str]) -> Vec<Word> {
             )
         })
         .collect()
+}
+
+/// "call the A P I", then "call the API now".
+fn letters_run_together(with_timings: bool) -> (Vec<Word>, Vec<Word>) {
+    let mut said = timed(&["call", "the", "A", "P", "I", "now"]);
+    let (start, end) = (
+        said[2].span.clone().unwrap().start,
+        said[4].span.clone().unwrap().end,
+    );
+    let mut merged = vec![
+        said[0].clone(),
+        said[1].clone(),
+        Word::new("API", Some(start..end)),
+        said[5].clone(),
+    ];
+    said.truncate(5);
+    if !with_timings {
+        for word in said.iter_mut().chain(&mut merged) {
+            word.span = None;
+        }
+    }
+    (said, merged)
+}
+
+#[rstest::rstest]
+fn a_tail_after_typed_letters_run_together_keeps_its_new_words(
+    #[values(true, false)] with_timings: bool,
+) {
+    let (letters, merged) = letters_run_together(with_timings);
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, letters);
+    agreement.agree(merged, None);
+    assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("now"));
 }
 
 #[test]
