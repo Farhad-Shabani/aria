@@ -316,6 +316,31 @@ fn regrouping_a_revised_suffix_keeps_the_next_word(
 }
 
 #[test]
+fn a_merged_run_followed_by_old_audio_does_not_place_the_decode() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, timed(&["use", "the", "A", "I"]));
+    let later = timed(&["use", "the", "AI", "again", "now"]);
+    assert_eq!(agreement.repeated(&later, 2), Some(0));
+}
+
+#[rstest::rstest]
+#[case::untimed_revision(".new", None)]
+#[case::later_revision(".new", Some(16_000..21_000))]
+#[case::later_repeat(".toml", Some(16_000..21_000))]
+fn an_untimed_stem_does_not_hide_a_new_extension(
+    #[case] extension: &str,
+    #[case] span: Option<std::ops::Range<u64>>,
+) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(JOINED));
+    let later = vec![Word::new("cargo", None), Word::new(extension, span)];
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some(extension)
+    );
+}
+
+#[test]
 fn a_word_after_the_filename_is_not_a_revision_of_its_extension() {
     let mut agreement = Agreement::default();
     confirmed(&mut agreement, spoken_at(JOINED));

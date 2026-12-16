@@ -1324,10 +1324,12 @@ impl Agreement {
         let carried = &self.delivered[self.delivered.len().saturating_sub(CARRIED_WORDS)..];
         for count in (least..=carried.len().min(words.len())).rev() {
             for at in (0..=carried.len() - count).rev() {
-                let rest = carried.len() - at - count;
-                if let Some(end) = self.opening_run(&carried[at..at + count], rest, words) {
-                    return said_through(&carried[at + count..], &words[end..])
-                        .map(|past| end + past);
+                let (run, rest) = carried[at..].split_at(count);
+                for end in self.opening_runs(run, words) {
+                    let through = end + said_through(rest, &words[end..])?;
+                    if self.emitted == 0 || self.opens_new_audio(words, through) {
+                        return Some(through);
+                    }
                 }
             }
         }
@@ -1343,18 +1345,20 @@ impl Agreement {
     /// end.
     ///
     /// Once this buffer has delivered words, a full carried run may sit
-    /// anywhere in its decode. Any run then counts only when new audio
-    /// follows it and the `rest` of the carried words: an earlier copy of
-    /// the phrase is followed by delivered audio. A fresh buffer repeats
-    /// only a fragment at its opening.
-    fn opening_run(&self, run: &[Word], rest: usize, words: &[Word]) -> Option<usize> {
+    /// anywhere in its decode. A fresh buffer repeats only a fragment
+    /// at its opening.
+    fn opening_runs<'a>(
+        &'a self,
+        run: &'a [Word],
+        words: &'a [Word],
+    ) -> impl Iterator<Item = usize> + 'a {
         let count = run.len();
         let reach = if count >= CARRIED_WORDS && self.emitted > 0 {
             words.len()
         } else {
             count + REPEAT_REACH
         };
-        let before_delivered_end = |word: &Word, edge: fn(&std::ops::Range<u64>) -> u64| match (
+        let before_delivered_end = move |word: &Word, edge: fn(&std::ops::Range<u64>) -> u64| match (
             &word.span,
             self.delivered_through,
         ) {
@@ -1362,12 +1366,12 @@ impl Agreement {
             (None, _) => true,
             _ => false,
         };
-        let last_delivered = |word: &Word| {
+        let last_delivered = move |word: &Word| {
             self.delivered
                 .last()
                 .is_some_and(|last| spoken(&last.text) == spoken(&word.text))
         };
-        (count..=reach.min(words.len())).find(|&end| {
+        (count..=reach.min(words.len())).filter(move |&end| {
             let first = &words[end - count];
             let last = &words[end - 1];
             lcp(run, &words[end - count..]) == count
@@ -1375,7 +1379,6 @@ impl Agreement {
                 && (count > 1
                     || last_delivered(last)
                     || before_delivered_end(last, |span| span.end))
-                && (self.emitted == 0 || self.opens_new_audio(words, end + rest))
         })
     }
 
@@ -1606,16 +1609,18 @@ fn lcp(previous: &[Word], current: &[Word]) -> usize {
 /// delivered word, however reworded, or several it runs together, as `API`
 /// says "A P I". `None` when `words` end first.
 fn said_through(delivered: &[Word], words: &[Word]) -> Option<usize> {
+    let parts: Vec<_> = delivered
+        .iter()
+        .map(|word| SpokenParts::of(&word.text))
+        .collect();
     let mut was = 0;
     for (said, word) in words.iter().enumerate() {
         if was >= delivered.len() {
             return Some(said);
         }
-        let parts: Vec<SpokenParts> = delivered[was..]
-            .iter()
-            .map(|word| SpokenParts::of(&word.text))
-            .collect();
-        was += SpokenParts::of(&word.text).said_in(&parts).unwrap_or(1);
+        was += SpokenParts::of(&word.text)
+            .said_in(&parts[was..])
+            .unwrap_or(1);
     }
     (was >= delivered.len()).then_some(words.len())
 }

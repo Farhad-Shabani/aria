@@ -329,16 +329,7 @@ impl Spellings {
                     decode: column..column + now,
                     revised,
                 };
-                let untimed = expected[spelling.expected.clone()]
-                    .iter()
-                    .chain(&decode[spelling.decode.clone()])
-                    .any(|word| word.span.is_none());
-                if untimed
-                    || spelling.overlaps(expected, decode, Word::shares_audio)
-                        && (!revised
-                            || expected[row + before - 1]
-                                .overlaps_past_drift(&decode[column + now - 1]))
-                {
+                if spelling.matches_audio(expected, decode) {
                     ending_at[row + before].push(spelling);
                 }
             }
@@ -355,6 +346,23 @@ struct Spelling {
 }
 
 impl Spelling {
+    fn matches_audio(&self, expected: &[Word], decode: &[Word]) -> bool {
+        let left = &expected[self.expected.clone()];
+        let right = &decode[self.decode.clone()];
+        if self.revised {
+            return left[left.len() - 1].overlaps_past_drift(&right[right.len() - 1])
+                && self.overlaps(expected, decode, Word::shares_audio);
+        }
+        let compatible = |a: &[Word], b: &[Word]| {
+            a.iter().all(|word| {
+                word.span.is_none()
+                    || b.iter().all(|other| other.span.is_none())
+                    || b.iter().any(|other| word.shares_audio(other))
+            })
+        };
+        compatible(left, right) && compatible(right, left)
+    }
+
     fn overlaps(
         &self,
         expected: &[Word],
