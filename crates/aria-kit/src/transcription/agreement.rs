@@ -1314,21 +1314,20 @@ impl Agreement {
         Some(start)
     }
 
-    /// How many opening words of `words` were delivered already, going by
-    /// the last delivered words: a run of them found in the opening, as
-    /// long a run as possible, as late in the delivered words as possible.
-    /// Everything before the run went out earlier, and so did whatever
-    /// delivered words follow it, however the decode now hears them. Runs
-    /// shorter than `least` do not count. Zero when none turn up: the
-    /// decode opened past them. `None` when the decode ends before the
-    /// delivered words do.
+    /// How many opening words of `words` were delivered already. It finds
+    /// the longest, latest run of the last delivered words in the opening,
+    /// of at least `least` words. Every delivered word after the run counts
+    /// as said too, however the decode words it now. Zero when no run turns
+    /// up, since the decode opened past them. `None` when the decode ends
+    /// before the delivered words do.
     fn repeated(&self, words: &[Word], least: usize) -> Option<usize> {
         let carried = &self.delivered[self.delivered.len().saturating_sub(CARRIED_WORDS)..];
         for count in (least..=carried.len().min(words.len())).rev() {
             for at in (0..=carried.len() - count).rev() {
                 let rest = carried.len() - at - count;
                 if let Some(end) = self.opening_run(&carried[at..at + count], rest, words) {
-                    return (end + rest <= words.len()).then_some(end + rest);
+                    return said_through(&carried[at + count..], &words[end..])
+                        .map(|past| end + past);
                 }
             }
         }
@@ -1601,6 +1600,24 @@ fn lcp(previous: &[Word], current: &[Word]) -> usize {
         .zip(current)
         .take_while(|(left, right)| spoken(&left.text) == spoken(&right.text))
         .count()
+}
+
+/// How many opening words of `words` say `delivered`. Each word says one
+/// delivered word, however reworded, or several it runs together, as `API`
+/// says "A P I". `None` when `words` end first.
+fn said_through(delivered: &[Word], words: &[Word]) -> Option<usize> {
+    let mut was = 0;
+    for (said, word) in words.iter().enumerate() {
+        if was >= delivered.len() {
+            return Some(said);
+        }
+        let parts: Vec<SpokenParts> = delivered[was..]
+            .iter()
+            .map(|word| SpokenParts::of(&word.text))
+            .collect();
+        was += SpokenParts::of(&word.text).said_in(&parts).unwrap_or(1);
+    }
+    (was >= delivered.len()).then_some(words.len())
 }
 
 /// A final period can change between decodes, but `toml` cannot confirm `.toml`.

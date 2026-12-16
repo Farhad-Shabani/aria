@@ -855,6 +855,39 @@ fn timed(list: &[&str]) -> Vec<Word> {
         .collect()
 }
 
+/// "call the A P I", then "call the API now".
+fn letters_run_together(with_timings: bool) -> (Vec<Word>, Vec<Word>) {
+    let mut said = timed(&["call", "the", "A", "P", "I", "now"]);
+    let (start, end) = (
+        said[2].span.clone().unwrap().start,
+        said[4].span.clone().unwrap().end,
+    );
+    let mut merged = vec![
+        said[0].clone(),
+        said[1].clone(),
+        Word::new("API", Some(start..end)),
+        said[5].clone(),
+    ];
+    said.truncate(5);
+    if !with_timings {
+        for word in said.iter_mut().chain(&mut merged) {
+            word.span = None;
+        }
+    }
+    (said, merged)
+}
+
+#[rstest::rstest]
+fn a_tail_after_typed_letters_run_together_keeps_its_new_words(
+    #[values(true, false)] with_timings: bool,
+) {
+    let (letters, merged) = letters_run_together(with_timings);
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, letters);
+    agreement.agree(merged, None);
+    assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("now"));
+}
+
 #[test]
 fn a_revised_word_in_a_delivered_slot_is_not_taken_for_a_dropped_one() {
     let mut agreement = Agreement::default();

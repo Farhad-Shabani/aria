@@ -17,11 +17,11 @@ pub(super) struct Opening {
 impl Opening {
     /// Lines `decode` up with `expected`, in order, so the fewest words
     /// differ. A `clipped` first word may be missing at no cost, and so may
-    /// the decode words its end was heard as ([`ClippedEnd`]). A timed
-    /// word doesn't differ from timed words that spell it out over its
-    /// audio, as `2-step` and "two dash step", nor `1` from "one". Decode
-    /// words don't spell out the last expected word when a word of `next`
-    /// needs one of them to be said again ([`said_again`]). The "I" of
+    /// the decode words its end was heard as ([`ClippedEnd`]). A word
+    /// doesn't differ from words that spell it out, as `2-step` and "two
+    /// dash step", nor `1` from "one", unless timings place them apart.
+    /// Decode words don't spell out the last expected word when a word of
+    /// `next` needs one of them to be said again ([`said_again`]). The "I" of
     /// "plan AI, I think" is no letter of `AI`.
     ///
     /// Ties go first to the new words closest to `next`, which tell a
@@ -329,10 +329,15 @@ impl Spellings {
                     decode: column..column + now,
                     revised,
                 };
-                if spelling.overlaps(expected, decode, Word::shares_audio)
-                    && (!revised
-                        || expected[row + before - 1]
-                            .overlaps_past_drift(&decode[column + now - 1]))
+                let untimed = expected[spelling.expected.clone()]
+                    .iter()
+                    .chain(&decode[spelling.decode.clone()])
+                    .any(|word| word.span.is_none());
+                if untimed
+                    || spelling.overlaps(expected, decode, Word::shares_audio)
+                        && (!revised
+                            || expected[row + before - 1]
+                                .overlaps_past_drift(&decode[column + now - 1]))
                 {
                     ending_at[row + before].push(spelling);
                 }
