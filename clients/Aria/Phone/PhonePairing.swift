@@ -45,7 +45,7 @@ final class PhonePairing: ObservableObject {
 
     private let poller: StatusPoller
     private let daemon: PairingDaemon
-    /// Goes up each time this object restarts the daemon or revokes a device. A
+    /// Goes up each time this object restarts the daemon or revokes phones. A
     /// poll that started before sees a different number and drops its answer.
     private var generation = 0
     /// The daemon's pairing count at the last poll. Nil until one answers.

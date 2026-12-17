@@ -303,8 +303,6 @@ mod tests {
     use super::*;
     use tonic::codegen::http;
 
-    /// Registration stand-in so tests can build the relay router without a
-    /// model.
     struct SilentRelay;
 
     #[tonic::async_trait]
