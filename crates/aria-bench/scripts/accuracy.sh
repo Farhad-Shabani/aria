@@ -227,7 +227,6 @@ case "${1:-}" in
     --stage)
         run=${2:?missing run folder}
         role=${3:?missing role}
-        # A run without a base commit has no measured results to stage.
         if [ ! -d "$run/$role" ]; then exit 0; fi
         read -ra groups < "$run/groups"
         for group in "${groups[@]}"; do

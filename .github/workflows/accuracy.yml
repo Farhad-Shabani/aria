@@ -210,15 +210,13 @@ jobs:
           name: accuracy-check
           path: ${{ env.RUN_DIR }}/candidate
           if-no-files-found: ignore
-      # A failed measurement never reaches the merged candidate folder.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && github.event_name == 'pull_request'
         with:
           name: accuracy-pairs
           path: ${{ env.RUN_DIR }}/pairs
           if-no-files-found: ignore
-      # GitHub can assign each group a different image, so this job cannot know which groups miss the cache.
-      # It builds the base driver without checking the cache.
+      # Any group can still miss its baseline cache, so always build the base driver.
       - name: Prepare drivers and recordings
         id: prepare
         if: github.event_name == 'push'
