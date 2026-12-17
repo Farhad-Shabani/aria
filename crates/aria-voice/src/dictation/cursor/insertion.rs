@@ -1,10 +1,12 @@
-use super::{DeliveryError, DeliveryOutcome, Target, TextDelivery, Utterance};
+use super::{DeliveryError, DeliveryOutcome, Held, Target, TextDelivery, Utterance};
 use aria_kit::transcription::{Caret, Lead, Spacing};
 
 #[derive(Default)]
 pub(super) struct Insertion {
     position: Position,
     queue: Vec<Queued>,
+    /// `Held::Nothing` whenever `queue` is empty.
+    held: Held,
 }
 
 #[derive(Default)]
@@ -20,20 +22,40 @@ struct Queued {
     spacing: Spacing,
 }
 
+/// Which delivery call posts the text. Only streamed segments start the caret watch.
+#[derive(Clone, Copy)]
+pub(super) enum Post {
+    Segment,
+    Whole,
+}
+
 impl Insertion {
     pub(super) fn is_queueing(&self) -> bool {
         !self.queue.is_empty()
+    }
+
+    pub(super) fn queued_segments(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub(super) fn held(&self) -> Held {
+        self.held
     }
 
     pub(super) fn is_after_text(&self) -> bool {
         matches!(self.position, Position::AfterText(_))
     }
 
-    pub(super) fn enqueue(&mut self, utterance: Utterance<'_>) {
+    pub(super) fn enqueue(&mut self, utterance: Utterance<'_>, held: Held) {
         self.queue.push(Queued {
             text: utterance.text.to_owned(),
             spacing: utterance.spacing,
         });
+        self.held = self.held.max(held);
+    }
+
+    pub(super) fn hold_for_person(&mut self) {
+        self.held = Held::OnPerson;
     }
 
     pub(super) fn type_text<D: TextDelivery>(
@@ -41,13 +63,14 @@ impl Insertion {
         next: Option<&Utterance<'_>>,
         target: &Target<D>,
         delivery: &D,
+        post: Post,
         should_cancel: impl Fn() -> bool,
-    ) -> Result<Option<DeliveryOutcome>, DeliveryError> {
+    ) -> Result<DeliveryOutcome, DeliveryError> {
         let outcome = self.following(target, delivery, |insertion| {
             let moved = matches!(insertion.position, Position::Followed(_));
             let mut words = insertion.words(next, moved).peekable();
             if words.peek().is_none() {
-                return Ok(None);
+                return Err(DeliveryError::CaretMoved);
             }
             target.policy.confirm_front(delivery)?;
             let mut caret = match insertion.position {
@@ -57,11 +80,14 @@ impl Insertion {
             let text: String = words
                 .map(|(text, spacing)| caret.insert_with(text, spacing))
                 .collect();
-            let outcome = delivery.deliver(&target.prepared, &text, &should_cancel)?;
+            let outcome = match post {
+                Post::Segment => delivery.deliver_segment(&target.prepared, &text, &should_cancel),
+                Post::Whole => delivery.deliver(&target.prepared, &text, &should_cancel),
+            }?;
             insertion.position = Position::AfterText(caret);
-            Ok(Some(outcome.into()))
+            Ok(outcome.into())
         })?;
-        self.queue.clear();
+        self.clear();
         Ok(outcome)
     }
 
@@ -108,8 +134,13 @@ impl Insertion {
             .words(None, true)
             .map(|(text, spacing)| caret.insert_with(text, spacing))
             .collect();
-        self.queue.clear();
+        self.clear();
         text
+    }
+
+    fn clear(&mut self) {
+        self.queue.clear();
+        self.held = Held::Nothing;
     }
 
     fn words<'a>(
@@ -123,10 +154,11 @@ impl Insertion {
             .map(|item| (item.text.as_str(), item.spacing))
             .chain(next.map(|item| (item.text, item.spacing)));
         let first = words.next().and_then(|(mut text, mut spacing)| {
-            if drop_owed_mark && spacing.lead == Lead::DeferredEnding {
-                if let Some(rest) = text.strip_prefix(['.', '?', '!']) {
-                    text = rest.trim_start();
-                }
+            if drop_owed_mark
+                && spacing.lead == Lead::DeferredEnding
+                && let Some(rest) = text.strip_prefix(['.', '?', '!'])
+            {
+                text = rest.trim_start();
                 spacing.lead = Lead::Own;
                 if text.is_empty() {
                     return None;

@@ -26,7 +26,7 @@ mod placement;
 mod terminal;
 mod window;
 
-use anchor::{Anchoring, LastLook, Post};
+use anchor::{Anchoring, FocusLoss, LastLook, Observation, Post};
 use paste::{Front, Paste, Tab};
 
 /// Typing waits on the text field read. An app's first answer took over
@@ -114,6 +114,25 @@ pub struct Destination {
 }
 
 impl Destination {
+    fn record_insertion(
+        &self,
+        text: &str,
+        result: Result<DeliveryOutcome, DeliveryError>,
+        observation: Observation,
+        anchoring: &mut Anchoring,
+    ) -> Result<DeliveryOutcome, DeliveryError> {
+        let outcome = result.map_err(|error| match error {
+            DeliveryError::TargetChanged => focus_lost(anchoring, self.route.lets_text_wait()),
+            error => error,
+        })?;
+        let observation = match self.route {
+            Route::Keys { .. } => observation,
+            _ => Observation::OnNextPost,
+        };
+        anchoring.after_typing(text, observation);
+        Ok(outcome)
+    }
+
     fn choose(process: u32) -> Self {
         // Woken as the press starts, so its fields are readable by the time
         // text arrives.
@@ -288,6 +307,61 @@ impl MacOsTextDelivery {
         validate_timeout(timeout)?;
         Ok(Self { timeout })
     }
+
+    /// Types `text`. A streamed segment that lands in a bound field by keys
+    /// starts a watch for it, before the next segment can look.
+    fn post_text(
+        &self,
+        prepared: &MacOsDeliveryTarget,
+        text: &str,
+        observation: Observation,
+        should_cancel: impl Fn() -> bool,
+    ) -> Result<DeliveryOutcome, DeliveryError> {
+        validate_text(text)?;
+        if should_cancel() {
+            return Err(DeliveryError::Cancelled);
+        }
+
+        autoreleasepool(|_| match prepared {
+            MacOsDeliveryTarget::ApplicationAndSubmit { submission, .. }
+                if submission.get() == Submission::Spent =>
+            {
+                Err(DeliveryError::SubmissionSpent)
+            }
+            MacOsDeliveryTarget::Application {
+                destination,
+                anchoring,
+            }
+            | MacOsDeliveryTarget::ApplicationAndSubmit {
+                destination,
+                anchoring,
+                ..
+            } => {
+                let mut anchoring = anchoring.borrow_mut();
+                let result = insert(
+                    destination,
+                    Some((&mut anchoring, Post::Segment)),
+                    text,
+                    self.timeout,
+                    &should_cancel,
+                    observe,
+                );
+                destination.record_insertion(text, result, observation, &mut anchoring)
+            }
+            MacOsDeliveryTarget::ApplicationOrClipboard(destination) => insert_or_copy(
+                destination,
+                text,
+                self.timeout,
+                &should_cancel,
+                observe,
+                &NSPasteboard::generalPasteboard(),
+            ),
+            MacOsDeliveryTarget::Clipboard => {
+                write_transcript(&NSPasteboard::generalPasteboard(), text)
+                    .map(|()| DeliveryOutcome::Copied)
+            }
+        })
+    }
 }
 
 impl TextDelivery for MacOsTextDelivery {
@@ -407,57 +481,35 @@ impl TextDelivery for MacOsTextDelivery {
         text: &str,
         should_cancel: impl Fn() -> bool,
     ) -> Result<DeliveryOutcome, DeliveryError> {
-        validate_text(text)?;
-        if should_cancel() {
-            return Err(DeliveryError::Cancelled);
-        }
+        self.post_text(prepared, text, Observation::OnNextPost, should_cancel)
+    }
 
-        autoreleasepool(|_| match prepared {
-            MacOsDeliveryTarget::ApplicationAndSubmit { submission, .. }
-                if submission.get() == Submission::Spent =>
-            {
-                Err(DeliveryError::SubmissionSpent)
+    fn deliver_segment(
+        &self,
+        prepared: &Self::Prepared,
+        text: &str,
+        should_cancel: impl Fn() -> bool,
+    ) -> Result<DeliveryOutcome, DeliveryError> {
+        let on_loss = match prepared {
+            MacOsDeliveryTarget::ApplicationAndSubmit { .. } => FocusLoss::Stop,
+            _ => FocusLoss::Recheck,
+        };
+        self.post_text(
+            prepared,
+            text,
+            Observation::Background(on_loss),
+            should_cancel,
+        )
+    }
+
+    fn insertion_pending(&self, prepared: &Self::Prepared) -> bool {
+        match prepared {
+            MacOsDeliveryTarget::Application { anchoring, .. }
+            | MacOsDeliveryTarget::ApplicationAndSubmit { anchoring, .. } => {
+                anchoring.borrow_mut().insertion_pending()
             }
-            MacOsDeliveryTarget::Application {
-                destination,
-                anchoring,
-            }
-            | MacOsDeliveryTarget::ApplicationAndSubmit {
-                destination,
-                anchoring,
-                ..
-            } => {
-                let mut anchoring = anchoring.borrow_mut();
-                let outcome = insert(
-                    destination,
-                    Some((&mut anchoring, Post::Segment)),
-                    text,
-                    self.timeout,
-                    &should_cancel,
-                    observe,
-                )
-                .map_err(|error| match error {
-                    DeliveryError::TargetChanged => {
-                        focus_lost(&anchoring, destination.route.lets_text_wait())
-                    }
-                    error => error,
-                })?;
-                anchoring.after_typing(text);
-                Ok(outcome)
-            }
-            MacOsDeliveryTarget::ApplicationOrClipboard(destination) => insert_or_copy(
-                destination,
-                text,
-                self.timeout,
-                &should_cancel,
-                observe,
-                &NSPasteboard::generalPasteboard(),
-            ),
-            MacOsDeliveryTarget::Clipboard => {
-                write_transcript(&NSPasteboard::generalPasteboard(), text)
-                    .map(|()| DeliveryOutcome::Copied)
-            }
-        })
+            _ => false,
+        }
     }
 
     fn deliver_closing_space(
@@ -1029,7 +1081,7 @@ mod tests {
     const TEST_TIMEOUT: Duration = Duration::from_secs(2);
     const PREPARED_TARGET: u32 = 4321;
 
-    fn keys() -> Destination {
+    pub(super) fn keys() -> Destination {
         Destination {
             process: PREPARED_TARGET,
             application: None,

@@ -45,7 +45,7 @@ pub use names::{FixedNames, PressNames};
 pub use pipeline::DictationPipeline;
 pub use rewrites::{Cleanup, Rewrites};
 pub use transcripts::{
-    Delivered, DeliveryOutcome, ReturnOffer, TranscriptSink, Utterance, word_count,
+    Delivered, DeliveryOutcome, Held, ReturnOffer, TranscriptSink, Utterance, word_count,
 };
 
 /// Names one recording for as long as the daemon that took it runs. What
