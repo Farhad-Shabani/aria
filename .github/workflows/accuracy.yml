@@ -86,7 +86,7 @@ jobs:
           FIXTURES: ${{ hashFiles('crates/aria-bench/corpus/dictation/**', 'crates/aria-bench/scripts/accuracy.sh', 'crates/aria-bench/src/speech/corpus/builders/noise.rs') }}
         run: |
           LISTS=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists)
-          corpus="$LISTS-$FIXTURES"
+          corpus="$MODEL_KEY-$LISTS-$FIXTURES"
           {
             echo "lists=$LISTS"
             echo "base=$corpus-$BASE_INPUTS"
