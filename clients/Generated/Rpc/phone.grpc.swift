@@ -220,8 +220,8 @@ extension Aria_Daemon_V1_RelayService {
         /// > at its result.
         /// > The Mac answers a recording's requests for 5 minutes after it ends, so
         /// > a client whose answer went missing can ask again. Over, a recording no
-        /// > longer counts toward its phone's four, and the Mac keeps the answers of
-        /// > only the 16 latest per phone. A Return offer that lapsed is not offered
+        /// > longer counts toward its device's four, and the Mac keeps the answers of
+        /// > only the 16 latest per device. A Return offer that lapsed is not offered
         /// > again: such answers carry COMPLETED without `return_offer`.
         /// > A paired Watch's own certificate reaches this call and nothing else on
         /// > the LAN.
@@ -423,8 +423,8 @@ extension Aria_Daemon_V1_RelayService {
         /// > at its result.
         /// > The Mac answers a recording's requests for 5 minutes after it ends, so
         /// > a client whose answer went missing can ask again. Over, a recording no
-        /// > longer counts toward its phone's four, and the Mac keeps the answers of
-        /// > only the 16 latest per phone. A Return offer that lapsed is not offered
+        /// > longer counts toward its device's four, and the Mac keeps the answers of
+        /// > only the 16 latest per device. A Return offer that lapsed is not offered
         /// > again: such answers carry COMPLETED without `return_offer`.
         /// > A paired Watch's own certificate reaches this call and nothing else on
         /// > the LAN.
@@ -615,8 +615,8 @@ extension Aria_Daemon_V1_RelayService.ClientProtocol {
     /// > at its result.
     /// > The Mac answers a recording's requests for 5 minutes after it ends, so
     /// > a client whose answer went missing can ask again. Over, a recording no
-    /// > longer counts toward its phone's four, and the Mac keeps the answers of
-    /// > only the 16 latest per phone. A Return offer that lapsed is not offered
+    /// > longer counts toward its device's four, and the Mac keeps the answers of
+    /// > only the 16 latest per device. A Return offer that lapsed is not offered
     /// > again: such answers carry COMPLETED without `return_offer`.
     /// > A paired Watch's own certificate reaches this call and nothing else on
     /// > the LAN.
@@ -810,8 +810,8 @@ extension Aria_Daemon_V1_RelayService.ClientProtocol {
     /// > at its result.
     /// > The Mac answers a recording's requests for 5 minutes after it ends, so
     /// > a client whose answer went missing can ask again. Over, a recording no
-    /// > longer counts toward its phone's four, and the Mac keeps the answers of
-    /// > only the 16 latest per phone. A Return offer that lapsed is not offered
+    /// > longer counts toward its device's four, and the Mac keeps the answers of
+    /// > only the 16 latest per device. A Return offer that lapsed is not offered
     /// > again: such answers carry COMPLETED without `return_offer`.
     /// > A paired Watch's own certificate reaches this call and nothing else on
     /// > the LAN.
