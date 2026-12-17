@@ -29,11 +29,13 @@ other devices.
 Record in Aria for iPhone or on your Apple Watch. Your Mac types the text into
 the app in front, and the status pill shows the device's icon.
 
-Your Apple Watch keeps sending with your wrist down when it pairs directly
-with your Mac and can reach it over Wi-Fi. Otherwise it sends through your
-iPhone, which waits until you raise your wrist.
-Your iPhone pairs its Apple Watch with your Mac for you. The Watch gets its own
-key, which can only send recordings.
+Your iPhone pairs its Apple Watch with your Mac when you open Aria for iPhone.
+The Watch gets its own key, which can only send recordings. It sends straight
+to your Mac and keeps sending with your wrist down. When it can't reach your
+Mac, it says why.
+
+Keep your iPhone on the same Wi-Fi as your Mac. With your iPhone nearby, the
+Watch's traffic goes through it.
 
 If your Mac is already recording, it refuses the device's recording. Tap the
 Aria key to stop a device's recording, or press **Esc** to cancel it.
