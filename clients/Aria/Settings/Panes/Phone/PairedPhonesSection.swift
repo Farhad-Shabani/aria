@@ -35,18 +35,22 @@ struct PairedPhonesSection: View {
         }
     }
 
-    // The Watch pairs through its phone and goes with its revoke, so it
-    // shares the phone's row rather than taking one of its own.
+    // A Watch pairs through its phone and is revoked with it, so it shows in
+    // the phone's row.
     private func row(_ phone: PairedPhone) -> some View {
         LabeledContent {
-            Button("Revoke…", role: .destructive) { confirming = phone }
-                .disabled(!canRevoke)
+            HStack(spacing: 12) {
+                if let watch = phone.watch {
+                    Label(watch.name, systemImage: "applewatch")
+                        .foregroundStyle(.secondary)
+                        .help("Paired through this iPhone")
+                }
+                Button("Revoke…", role: .destructive) { confirming = phone }
+                    .disabled(!canRevoke)
+            }
         } label: {
             Label {
                 Text(phone.name)
-                if let watch = phone.watch {
-                    Text("With \(Image(systemName: "applewatch")) \(watch.name)")
-                }
                 if let pairedAt = phone.pairedAt {
                     Text("Paired \(pairedAt.formatted(date: .abbreviated, time: .omitted))")
                 }
