@@ -230,6 +230,14 @@ impl DictationRuntime {
         });
     }
 
+    #[cfg(test)]
+    pub(in crate::daemon) fn execute_pushed_with(&mut self, executor: RuntimeExecutor) {
+        self.execute_with(executor);
+        if let CoordinatorState::Ready(ready) = &mut self.coordinator {
+            ready.takes_pushed = true;
+        }
+    }
+
     /// Startup checks the model's files here, so a daemon that cannot recognize
     /// speech says so before it accepts a press. The caller runs the returned
     /// monitor and engine follower, which loads the model. A runtime dictates

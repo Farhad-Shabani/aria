@@ -29,6 +29,10 @@ other devices.
 Record in Aria for iPhone or on your Apple Watch. Your Mac types the text into
 the app in front, and the status pill shows the device's icon.
 
+Your Apple Watch keeps sending with your wrist down when it pairs directly
+with your Mac and can reach it over Wi-Fi. Otherwise it sends through your
+iPhone, which waits until you raise your wrist.
+
 If your Mac is already recording, it refuses the device's recording. Tap the
 Aria key to stop a device's recording, or press **Esc** to cancel it.
 
@@ -47,8 +51,13 @@ after 10 minutes without a touch or a recording.
 
 ## Unpair
 
-**Revoke…** beside a phone unpairs it, and **Revoke All…** unpairs every phone.
-A revoked phone scans a new code to pair again. Turning off **Phone pairing**
-keeps paired phones for next time.
+**Revoke…** beside a phone unpairs it and its Apple Watch, and **Revoke All…**
+unpairs every phone. A revoked phone scans a new code to pair again. Turning off
+**Phone pairing** keeps paired phones for next time.
+
+Your iPhone pairs its Apple Watch with your Mac for you. The Watch gets its own
+key, which can only send recordings. **Revoke…** beside the Watch stops it
+sending straight to your Mac. It then sends through your iPhone. To let it send
+straight again, revoke its iPhone and pair the iPhone again.
 
 Next, see what the [status pill](./status-pill.md) tells you.

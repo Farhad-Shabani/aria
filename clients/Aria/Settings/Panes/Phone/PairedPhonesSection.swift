@@ -1,11 +1,46 @@
 import SwiftUI
 
-/// The phones your Mac pins, each with its own Revoke.
 struct PairedPhonesSection: View {
+    private enum Device {
+        case phone(PairedPhone)
+        case watch(PairedWatch)
+
+        var name: String {
+            switch self {
+            case .phone(let phone): phone.name
+            case .watch(let watch): watch.name
+            }
+        }
+
+        var pairedAt: Date? {
+            switch self {
+            case .phone(let phone): phone.pairedAt
+            case .watch(let watch): watch.pairedAt
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .phone: "iphone"
+            case .watch: "applewatch"
+            }
+        }
+
+        var revokeMessage: String {
+            switch self {
+            case .phone: "It scans a new code to pair again."
+            case .watch: "It still sends recordings through your iPhone."
+            }
+        }
+    }
+
+    private static let watchInset: CGFloat = 26
+
     let phones: PhonePairing.PhoneList
     let canRevoke: Bool
-    let revoke: (PairedPhone) -> Void
-    @State private var confirming: PairedPhone?
+    let revokePhone: (PairedPhone) -> Void
+    let revokeWatch: (PairedWatch) -> Void
+    @State private var confirming: Device?
 
     var body: some View {
         Section("Paired Phones") {
@@ -20,7 +55,11 @@ struct PairedPhonesSection: View {
                     .foregroundStyle(.secondary)
             case .listed(let listed):
                 ForEach(listed) { phone in
-                    row(phone)
+                    row(.phone(phone))
+                    if let watch = phone.watch {
+                        row(.watch(watch))
+                            .padding(.leading, Self.watchInset)
+                    }
                 }
             }
         }
@@ -28,25 +67,30 @@ struct PairedPhonesSection: View {
             Text("Revoke “\(confirming?.name ?? "")”?"),
             isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
             presenting: confirming
-        ) { phone in
-            Button("Revoke", role: .destructive) { revoke(phone) }
-        } message: { _ in
-            Text("It scans a new code to pair again.")
+        ) { device in
+            Button("Revoke", role: .destructive) {
+                switch device {
+                case .phone(let phone): revokePhone(phone)
+                case .watch(let watch): revokeWatch(watch)
+                }
+            }
+        } message: { device in
+            Text(device.revokeMessage)
         }
     }
 
-    private func row(_ phone: PairedPhone) -> some View {
+    private func row(_ device: Device) -> some View {
         LabeledContent {
-            Button("Revoke…", role: .destructive) { confirming = phone }
+            Button("Revoke…", role: .destructive) { confirming = device }
                 .disabled(!canRevoke)
         } label: {
             Label {
-                Text(phone.name)
-                if let pairedAt = phone.pairedAt {
+                Text(device.name)
+                if let pairedAt = device.pairedAt {
                     Text("Paired \(pairedAt.formatted(date: .abbreviated, time: .omitted))")
                 }
             } icon: {
-                Image(systemName: "iphone")
+                Image(systemName: device.systemImage)
             }
         }
     }

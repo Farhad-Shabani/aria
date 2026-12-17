@@ -45,7 +45,7 @@ final class PhonePairing: ObservableObject {
 
     private let poller: StatusPoller
     private let daemon: PairingDaemon
-    /// Goes up each time this object restarts the daemon or revokes phones. A
+    /// Goes up each time this object restarts the daemon or revokes a device. A
     /// poll that started before sees a different number and drops its answer.
     private var generation = 0
     /// The daemon's pairing count at the last poll. Nil until one answers.
@@ -236,6 +236,18 @@ final class PhonePairing: ObservableObject {
         await listPhones()
     }
 
+    func revoke(_ watch: PairedWatch) async {
+        generation += 1
+        do {
+            try await daemon.revokeWatch(watch.fingerprint)
+            actionError = nil
+        } catch {
+            log.error("Revoking a watch failed: \(String(describing: error), privacy: .private)")
+            actionError = Self.revokeWatchFailure(for: error)
+        }
+        await listPhones()
+    }
+
     nonisolated static func revokeFailure(for error: any Error) -> String {
         if error as? DaemonFailure == .refused(.durabilityUnconfirmed) {
             return "Your phones are revoked only until Aria restarts. Try again."
@@ -248,6 +260,13 @@ final class PhonePairing: ObservableObject {
             return "Your iPhone is revoked only until Aria restarts. Try again."
         }
         return "Aria couldn’t revoke your iPhone. Try again."
+    }
+
+    nonisolated static func revokeWatchFailure(for error: any Error) -> String {
+        if error as? DaemonFailure == .refused(.durabilityUnconfirmed) {
+            return "Aria couldn’t save the change. If your Apple Watch reappears after Aria restarts, revoke it again."
+        }
+        return "Aria couldn’t revoke your Apple Watch. Try again."
     }
 
     /// The poller refuses a restart while it is already starting or stopping

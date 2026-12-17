@@ -292,6 +292,7 @@ dependencies = [
  "aria-wake",
  "futures-util",
  "getrandom 0.4.3",
+ "http-body-util",
  "prost",
  "prost-types",
  "protox",
@@ -317,6 +318,7 @@ dependencies = [
  "tonic-prost-build",
  "tonic-reflection",
  "tonic-types",
+ "tonic-web",
  "tower",
  "tracing",
  "tracing-subscriber",
@@ -4619,6 +4621,24 @@ dependencies = [
  "prost",
  "prost-types",
  "tonic",
+]
+
+[[package]]
+name = "tonic-web"
+version = "0.14.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "323c7492987fadf7b27005a4597c977ffa51907a146621273bda37e231aff406"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "http-body",
+ "pin-project",
+ "tokio-stream",
+ "tonic",
+ "tower-layer",
+ "tower-service",
+ "tracing",
 ]
 
 [[package]]

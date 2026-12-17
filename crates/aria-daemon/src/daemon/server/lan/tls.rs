@@ -55,8 +55,8 @@ impl Handshake {
     }
 
     /// `admitted` connections past a handshake bounded by `timeout`,
-    /// `concurrent` at a time. A paired phone's connection lasts until the
-    /// phone is revoked. A phone admitted on a code, not its pin, gets
+    /// `concurrent` at a time. A paired phone's or Watch's connection lasts
+    /// until it loses its pin. A phone admitted on a code, not its pin, gets
     /// `lease` to pair.
     pub(super) fn secured(
         self,
@@ -147,8 +147,9 @@ pub(in crate::daemon) fn secured(
         .filter_map(future::ready)
 }
 
-/// Lets a paired phone finish the handshake, or any phone while a pairing
-/// code is live. The signature checks prove it holds its certificate's key.
+/// Lets a paired phone or its Watch finish the handshake, or any phone
+/// while a pairing code is live. The signature checks prove it holds its
+/// certificate's key.
 #[derive(Debug)]
 struct PhoneVerifier {
     phones: Arc<Phones>,

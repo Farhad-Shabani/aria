@@ -17,8 +17,15 @@ struct PairedPhone: Equatable, Identifiable, Sendable {
     let hardwareModel: String?
     /// Nil for a phone that paired before your Mac recorded it.
     let pairedAt: Date?
+    let watch: PairedWatch?
 
     var id: Data { fingerprint }
+}
+
+struct PairedWatch: Equatable, Sendable {
+    let fingerprint: Data
+    let hardwareModel: String?
+    let pairedAt: Date?
 }
 
 /// The daemon's PairingAdminService, registered only while the relay runs.
@@ -48,12 +55,7 @@ enum PairingAdminClient {
         try await DaemonTransport.call { client, options in
             try await Aria_Daemon_V1_PairingAdminService.Client(wrapping: client)
                 .listPhones(request: ClientRequest(message: .init()), options: options) { response in
-                    try response.message.phones.map { phone in
-                        PairedPhone(
-                            fingerprint: phone.fingerprint,
-                            hardwareModel: phone.hardwareModel.isEmpty ? nil : phone.hardwareModel,
-                            pairedAt: phone.hasPairTime ? phone.pairTime.date : nil)
-                    }
+                    try response.message.phones.map(PairedPhone.init)
                 }
         }
     }
@@ -65,5 +67,33 @@ enum PairingAdminClient {
             try await Aria_Daemon_V1_PairingAdminService.Client(wrapping: client)
                 .revokePhone(request: ClientRequest(message: request), options: options) { _ = try $0.message }
         }
+    }
+
+    static func revokeWatch(_ fingerprint: Data) async throws {
+        var request = Aria_Daemon_V1_RevokeWatchRequest()
+        request.fingerprint = fingerprint
+        try await DaemonTransport.call { client, options in
+            try await Aria_Daemon_V1_PairingAdminService.Client(wrapping: client)
+                .revokeWatch(request: ClientRequest(message: request), options: options) { _ = try $0.message }
+        }
+    }
+}
+
+extension PairedPhone {
+    init(_ phone: Aria_Daemon_V1_PairedPhone) {
+        self.init(
+            fingerprint: phone.fingerprint,
+            hardwareModel: phone.hardwareModel.isEmpty ? nil : phone.hardwareModel,
+            pairedAt: phone.hasPairTime ? phone.pairTime.date : nil,
+            watch: phone.hasWatch ? PairedWatch(phone.watch) : nil)
+    }
+}
+
+extension PairedWatch {
+    init(_ watch: Aria_Daemon_V1_PairedWatch) {
+        self.init(
+            fingerprint: watch.fingerprint,
+            hardwareModel: watch.hardwareModel.isEmpty ? nil : watch.hardwareModel,
+            pairedAt: watch.hasPairTime ? watch.pairTime.date : nil)
     }
 }

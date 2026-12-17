@@ -98,7 +98,8 @@ final class PhonePairingTests: XCTestCase {
             setPairing: { _ in },
             revokePhones: {},
             listPhones: { [] },
-            revokePhone: { _ in }
+            revokePhone: { _ in },
+            revokeWatch: { _ in }
         )
         let control = FakeDaemonControl()
         control.running = true
@@ -161,7 +162,8 @@ final class PhonePairingTests: XCTestCase {
             setPairing: { _ in },
             revokePhones: {},
             listPhones: { [] },
-            revokePhone: { _ in }
+            revokePhone: { _ in },
+            revokeWatch: { _ in }
         )
         let pairing = PhonePairing(
             poller: StatusPoller(client: FakeDaemonControl(), probeInterval: .milliseconds(1)), daemon: daemon)
@@ -243,13 +245,76 @@ final class PhonePairingTests: XCTestCase {
         XCTAssertEqual(pairing.actionError, "Your iPhone is revoked only until Aria restarts. Try again.")
     }
 
+    func testAListedPhoneCarriesItsWatchAndLeavesOutWhatTheDaemonDidNotSay() {
+        var watch = Aria_Daemon_V1_PairedWatch()
+        watch.fingerprint = Data(repeating: 9, count: 32)
+        watch.hardwareModel = "Watch7,3"
+        watch.pairTime = .init(date: Date(timeIntervalSince1970: 1_000))
+        var phone = Aria_Daemon_V1_PairedPhone()
+        phone.fingerprint = Data(repeating: 1, count: 32)
+        phone.watch = watch
+
+        XCTAssertEqual(
+            PairedPhone(phone).watch,
+            PairedWatch(
+                fingerprint: Data(repeating: 9, count: 32), hardwareModel: "Watch7,3",
+                pairedAt: Date(timeIntervalSince1970: 1_000)))
+        XCTAssertNil(PairedPhone(Aria_Daemon_V1_PairedPhone()).watch)
+        XCTAssertEqual(
+            PairedWatch(Aria_Daemon_V1_PairedWatch()),
+            PairedWatch(fingerprint: Data(), hardwareModel: nil, pairedAt: nil))
+    }
+
+    @MainActor
+    func testRevokingAWatchSendsItsFingerprintAndListsAgain() async {
+        let revoked = OSAllocatedUnfairLock<[Data]>(initialState: [])
+        let pairing = Self.pairing(
+            invites: [],
+            listPhones: { revoked.withLock { $0.isEmpty } ? [Self.phone(1, watch: 7)] : [Self.phone(1)] },
+            revokePhone: { _ in XCTFail("Revoking a Watch must leave its iPhone paired") },
+            revokeWatch: { fingerprint in revoked.withLock { $0.append(fingerprint) } })
+
+        await pairing.revoke(Self.watch(7))
+
+        XCTAssertEqual(revoked.withLock { $0 }, [Self.watch(7).fingerprint])
+        XCTAssertEqual(pairing.phones, .listed([Self.phone(1)]))
+        XCTAssertNil(pairing.actionError)
+    }
+
+    @MainActor
+    func testAnUnsavedWatchRevokeExplainsWhatToDoIfTheWatchReappears() async {
+        let pairing = Self.pairing(
+            invites: [],
+            revokeWatch: { _ in
+                throw DaemonFailure.refused(.durabilityUnconfirmed)
+            })
+
+        await pairing.revoke(Self.watch(7))
+
+        XCTAssertEqual(
+            pairing.actionError,
+            "Aria couldn’t save the change. If your Apple Watch reappears after Aria restarts, revoke it again.")
+    }
+
+    func testAnyOtherWatchRevokeFailureAsksToTryAgain() {
+        XCTAssertEqual(
+            PhonePairing.revokeWatchFailure(for: DaemonFailure.unavailable),
+            "Aria couldn’t revoke your Apple Watch. Try again.")
+    }
+
     func testAnyOtherRevokeFailureAsksToTryAgain() {
         XCTAssertEqual(
             PhonePairing.revokeFailure(for: DaemonFailure.unavailable), "Aria couldn’t revoke the phones. Try again.")
     }
 
-    private static func phone(_ index: UInt8) -> PairedPhone {
-        PairedPhone(fingerprint: Data(repeating: index, count: 32), hardwareModel: "iPhone18,1", pairedAt: nil)
+    private static func phone(_ index: UInt8, watch: UInt8? = nil) -> PairedPhone {
+        PairedPhone(
+            fingerprint: Data(repeating: index, count: 32), hardwareModel: "iPhone18,1", pairedAt: nil,
+            watch: watch.map(Self.watch))
+    }
+
+    private static func watch(_ index: UInt8) -> PairedWatch {
+        PairedWatch(fingerprint: Data(repeating: index, count: 32), hardwareModel: "Watch7,3", pairedAt: nil)
     }
 
     private static func invite(_ code: String) -> PairingInvite {
@@ -268,7 +333,8 @@ final class PhonePairingTests: XCTestCase {
         control: FakeDaemonControl = FakeDaemonControl(),
         revokePhones: @escaping @Sendable () async throws -> Void = {},
         listPhones: @escaping @Sendable () async throws -> [PairedPhone] = { [] },
-        revokePhone: @escaping @Sendable (Data) async throws -> Void = { _ in }
+        revokePhone: @escaping @Sendable (Data) async throws -> Void = { _ in },
+        revokeWatch: @escaping @Sendable (Data) async throws -> Void = { _ in }
     ) -> PhonePairing {
         let queue = OSAllocatedUnfairLock(initialState: invites)
         let daemon = PairingDaemon(
@@ -283,7 +349,8 @@ final class PhonePairingTests: XCTestCase {
             },
             revokePhones: revokePhones,
             listPhones: listPhones,
-            revokePhone: revokePhone
+            revokePhone: revokePhone,
+            revokeWatch: revokeWatch
         )
         return PhonePairing(poller: StatusPoller(client: control, probeInterval: .milliseconds(1)), daemon: daemon)
     }

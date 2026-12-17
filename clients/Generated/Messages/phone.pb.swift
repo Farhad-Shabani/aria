@@ -27,6 +27,56 @@ fileprivate nonisolated struct _GeneratedWithProtocGenSwiftVersion: SwiftProtobu
   typealias Version = _2
 }
 
+public nonisolated enum Aria_Daemon_V1_RelayPushAction: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+
+  /// Nothing: more audio follows.
+  case unspecified // = 0
+
+  /// Ends the recording, as `RelayStop` does.
+  case stop // = 1
+
+  /// Takes the Return offer, as `RelaySubmit` does.
+  case submit // = 2
+
+  /// Cancels the recording, as `RelayCancel` does.
+  case cancel // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .stop
+    case 2: self = .submit
+    case 3: self = .cancel
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .stop: return 1
+    case .submit: return 2
+    case .cancel: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_RelayPushAction] = [
+    .unspecified,
+    .stop,
+    .submit,
+    .cancel,
+  ]
+
+}
+
 public nonisolated enum Aria_Daemon_V1_RelayStage: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
@@ -133,6 +183,33 @@ public nonisolated enum Aria_Daemon_V1_AudioFormat: SwiftProtobuf.Enum, Swift.Ca
     .pcmS16Le,
   ]
 
+}
+
+public nonisolated struct Aria_Daemon_V1_PairWatchRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// SHA-256 of the Watch certificate's DER bytes, as the Mac pins it.
+  public var fingerprint: Data = Data()
+
+  /// The Watch's model identifier, as `PairRequest.hardware_model` takes it.
+  /// Empty when the iPhone doesn't say.
+  public var hardwareModel: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_PairWatchResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 public nonisolated struct Aria_Daemon_V1_PairRequest: Sendable {
@@ -269,6 +346,44 @@ public nonisolated struct Aria_Daemon_V1_PairedPhone: Sendable {
   /// Clears the value of `pairTime`. Subsequent reads from it will return its default value.
   public mutating func clearPairTime() {self._pairTime = nil}
 
+  /// The Watch this phone paired, if any.
+  public var watch: Aria_Daemon_V1_PairedWatch {
+    get {_watch ?? Aria_Daemon_V1_PairedWatch()}
+    set {_watch = newValue}
+  }
+  /// Returns true if `watch` has been explicitly set.
+  public var hasWatch: Bool {self._watch != nil}
+  /// Clears the value of `watch`. Subsequent reads from it will return its default value.
+  public mutating func clearWatch() {self._watch = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _pairTime: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _watch: Aria_Daemon_V1_PairedWatch? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_PairedWatch: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// SHA-256 of the Watch's certificate DER bytes, as the Mac pins it.
+  public var fingerprint: Data = Data()
+
+  /// As `PairWatchRequest.hardware_model` gave it. Empty when unknown.
+  public var hardwareModel: String = String()
+
+  public var pairTime: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_pairTime ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_pairTime = newValue}
+  }
+  /// Returns true if `pairTime` has been explicitly set.
+  public var hasPairTime: Bool {self._pairTime != nil}
+  /// Clears the value of `pairTime`. Subsequent reads from it will return its default value.
+  public mutating func clearPairTime() {self._pairTime = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -290,6 +405,29 @@ public nonisolated struct Aria_Daemon_V1_RevokePhoneRequest: Sendable {
 }
 
 public nonisolated struct Aria_Daemon_V1_RevokePhoneResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_RevokeWatchRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// As `PairedWatch.fingerprint` gives it.
+  public var fingerprint: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_RevokeWatchResponse: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
@@ -520,6 +658,46 @@ public nonisolated struct Aria_Daemon_V1_RelayCancel: Sendable {
   public init() {}
 }
 
+public nonisolated struct Aria_Daemon_V1_RelayPushRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Names the recording: 1 to 32 bytes the client picks at random.
+  public var recordingID: Data = Data()
+
+  /// This request's place in the recording, from 0.
+  public var index: UInt32 = 0
+
+  /// On index 0 only, as in `RelayStart`.
+  public var format: Aria_Daemon_V1_AudioFormat = .unspecified
+
+  public var device: Aria_Daemon_V1_RecordingDevice = .unspecified
+
+  /// PCM in the recording's format, in whole samples. May be empty.
+  public var audio: Data = Data()
+
+  /// What the request asks. CANCEL ignores `audio`.
+  public var action: Aria_Daemon_V1_RelayPushAction = .unspecified
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_RelayPushResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Every event of the recording so far, in order.
+  public var events: [Aria_Daemon_V1_RelayEvent] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct Aria_Daemon_V1_RelayEvent: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -604,11 +782,24 @@ public nonisolated struct Aria_Daemon_V1_ReturnOffer: Sendable {
   /// Clears the value of `applicationName`. Subsequent reads from it will return its default value.
   public mutating func clearApplicationName() {self._applicationName = nil}
 
+  /// How long the Mac keeps this offer open after sending COMPLETED, in
+  /// milliseconds. Absent from a Mac before it said, which keeps it 10
+  /// seconds.
+  public var lifetimeMs: UInt32 {
+    get {_lifetimeMs ?? 0}
+    set {_lifetimeMs = newValue}
+  }
+  /// Returns true if `lifetimeMs` has been explicitly set.
+  public var hasLifetimeMs: Bool {self._lifetimeMs != nil}
+  /// Clears the value of `lifetimeMs`. Subsequent reads from it will return its default value.
+  public mutating func clearLifetimeMs() {self._lifetimeMs = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _applicationName: String? = nil
+  fileprivate var _lifetimeMs: UInt32? = nil
 }
 
 public nonisolated struct Aria_Daemon_V1_PhoneMicrophoneRequest: Sendable {
@@ -757,12 +948,70 @@ public nonisolated struct Aria_Daemon_V1_PhoneMicrophoneStop: Sendable {
 
 fileprivate nonisolated let _protobuf_package = "aria.daemon.v1"
 
+nonisolated extension Aria_Daemon_V1_RelayPushAction: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0RELAY_PUSH_ACTION_UNSPECIFIED\0\u{1}RELAY_PUSH_ACTION_STOP\0\u{1}RELAY_PUSH_ACTION_SUBMIT\0\u{1}RELAY_PUSH_ACTION_CANCEL\0")
+}
+
 nonisolated extension Aria_Daemon_V1_RelayStage: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0RELAY_STAGE_UNSPECIFIED\0\u{1}RELAY_STAGE_TRANSCRIBING\0\u{1}RELAY_STAGE_COMPLETED\0\u{1}RELAY_STAGE_NO_SPEECH\0\u{1}RELAY_STAGE_OFFER_TAKEN\0\u{1}RELAY_STAGE_CONTINUED\0\u{1}RELAY_STAGE_RECORDING\0")
 }
 
 nonisolated extension Aria_Daemon_V1_AudioFormat: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0AUDIO_FORMAT_UNSPECIFIED\0\u{1}AUDIO_FORMAT_PCM_S16LE\0")
+}
+
+nonisolated extension Aria_Daemon_V1_PairWatchRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PairWatchRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}fingerprint\0\u{3}hardware_model\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.fingerprint) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.hardwareModel) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.fingerprint.isEmpty {
+      try visitor.visitSingularBytesField(value: self.fingerprint, fieldNumber: 1)
+    }
+    if !self.hardwareModel.isEmpty {
+      try visitor.visitSingularStringField(value: self.hardwareModel, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_PairWatchRequest, rhs: Aria_Daemon_V1_PairWatchRequest) -> Bool {
+    if lhs.fingerprint != rhs.fingerprint {return false}
+    if lhs.hardwareModel != rhs.hardwareModel {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_PairWatchResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PairWatchResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_PairWatchResponse, rhs: Aria_Daemon_V1_PairWatchResponse) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
 }
 
 nonisolated extension Aria_Daemon_V1_PairRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -981,6 +1230,55 @@ nonisolated extension Aria_Daemon_V1_ListPhonesResponse: SwiftProtobuf.Message, 
 
 nonisolated extension Aria_Daemon_V1_PairedPhone: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PairedPhone"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}fingerprint\0\u{3}hardware_model\0\u{3}pair_time\0\u{1}watch\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.fingerprint) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.hardwareModel) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._pairTime) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._watch) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.fingerprint.isEmpty {
+      try visitor.visitSingularBytesField(value: self.fingerprint, fieldNumber: 1)
+    }
+    if !self.hardwareModel.isEmpty {
+      try visitor.visitSingularStringField(value: self.hardwareModel, fieldNumber: 2)
+    }
+    try { if let v = self._pairTime {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._watch {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_PairedPhone, rhs: Aria_Daemon_V1_PairedPhone) -> Bool {
+    if lhs.fingerprint != rhs.fingerprint {return false}
+    if lhs.hardwareModel != rhs.hardwareModel {return false}
+    if lhs._pairTime != rhs._pairTime {return false}
+    if lhs._watch != rhs._watch {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_PairedWatch: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PairedWatch"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}fingerprint\0\u{3}hardware_model\0\u{3}pair_time\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
@@ -1014,7 +1312,7 @@ nonisolated extension Aria_Daemon_V1_PairedPhone: SwiftProtobuf.Message, SwiftPr
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: Aria_Daemon_V1_PairedPhone, rhs: Aria_Daemon_V1_PairedPhone) -> Bool {
+  public static func ==(lhs: Aria_Daemon_V1_PairedWatch, rhs: Aria_Daemon_V1_PairedWatch) -> Bool {
     if lhs.fingerprint != rhs.fingerprint {return false}
     if lhs.hardwareModel != rhs.hardwareModel {return false}
     if lhs._pairTime != rhs._pairTime {return false}
@@ -1067,6 +1365,55 @@ nonisolated extension Aria_Daemon_V1_RevokePhoneResponse: SwiftProtobuf.Message,
   }
 
   public static func ==(lhs: Aria_Daemon_V1_RevokePhoneResponse, rhs: Aria_Daemon_V1_RevokePhoneResponse) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RevokeWatchRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RevokeWatchRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}fingerprint\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.fingerprint) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.fingerprint.isEmpty {
+      try visitor.visitSingularBytesField(value: self.fingerprint, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RevokeWatchRequest, rhs: Aria_Daemon_V1_RevokeWatchRequest) -> Bool {
+    if lhs.fingerprint != rhs.fingerprint {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RevokeWatchResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RevokeWatchResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RevokeWatchResponse, rhs: Aria_Daemon_V1_RevokeWatchResponse) -> Bool {
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1447,6 +1794,91 @@ nonisolated extension Aria_Daemon_V1_RelayCancel: SwiftProtobuf.Message, SwiftPr
   }
 }
 
+nonisolated extension Aria_Daemon_V1_RelayPushRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RelayPushRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}recording_id\0\u{1}index\0\u{1}format\0\u{1}device\0\u{1}audio\0\u{1}action\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.recordingID) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.index) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.format) }()
+      case 4: try { try decoder.decodeSingularEnumField(value: &self.device) }()
+      case 5: try { try decoder.decodeSingularBytesField(value: &self.audio) }()
+      case 6: try { try decoder.decodeSingularEnumField(value: &self.action) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.recordingID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.recordingID, fieldNumber: 1)
+    }
+    if self.index != 0 {
+      try visitor.visitSingularUInt32Field(value: self.index, fieldNumber: 2)
+    }
+    if self.format != .unspecified {
+      try visitor.visitSingularEnumField(value: self.format, fieldNumber: 3)
+    }
+    if self.device != .unspecified {
+      try visitor.visitSingularEnumField(value: self.device, fieldNumber: 4)
+    }
+    if !self.audio.isEmpty {
+      try visitor.visitSingularBytesField(value: self.audio, fieldNumber: 5)
+    }
+    if self.action != .unspecified {
+      try visitor.visitSingularEnumField(value: self.action, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RelayPushRequest, rhs: Aria_Daemon_V1_RelayPushRequest) -> Bool {
+    if lhs.recordingID != rhs.recordingID {return false}
+    if lhs.index != rhs.index {return false}
+    if lhs.format != rhs.format {return false}
+    if lhs.device != rhs.device {return false}
+    if lhs.audio != rhs.audio {return false}
+    if lhs.action != rhs.action {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RelayPushResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RelayPushResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}events\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.events) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.events.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.events, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RelayPushResponse, rhs: Aria_Daemon_V1_RelayPushResponse) -> Bool {
+    if lhs.events != rhs.events {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Aria_Daemon_V1_RelayEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RelayEvent"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{1}submitted\0\u{3}return_offer\0\u{1}delivery\0\u{3}word_count\0\u{3}taken_bytes\0\u{3}quiet_limit_ms\0\u{3}history_enabled\0")
@@ -1523,7 +1955,7 @@ nonisolated extension Aria_Daemon_V1_RelayEvent: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension Aria_Daemon_V1_ReturnOffer: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ReturnOffer"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}application_name\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}application_name\0\u{3}lifetime_ms\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1532,6 +1964,7 @@ nonisolated extension Aria_Daemon_V1_ReturnOffer: SwiftProtobuf.Message, SwiftPr
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self._applicationName) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self._lifetimeMs) }()
       default: break
       }
     }
@@ -1545,11 +1978,15 @@ nonisolated extension Aria_Daemon_V1_ReturnOffer: SwiftProtobuf.Message, SwiftPr
     try { if let v = self._applicationName {
       try visitor.visitSingularStringField(value: v, fieldNumber: 1)
     } }()
+    try { if let v = self._lifetimeMs {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 2)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Daemon_V1_ReturnOffer, rhs: Aria_Daemon_V1_ReturnOffer) -> Bool {
     if lhs._applicationName != rhs._applicationName {return false}
+    if lhs._lifetimeMs != rhs._lifetimeMs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
