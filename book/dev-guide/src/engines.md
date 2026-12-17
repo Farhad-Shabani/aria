@@ -14,7 +14,7 @@ then wrap it in a [`Transcription`](https://docs.rs/aria-kit/latest/aria_kit/tra
 | Engine | Feature | Download | Text while speaking |
 |---|---|---|---|
 | Whisper | `whisper` | 874 MB | Yes |
-| Parakeet | `parakeet` | 2.5 GB | Yes |
+| Parakeet | `parakeet` | 801 MB | Yes |
 | Moonshine | `moonshine` | 67 MB | Yes |
 | Nemotron | `nemotron` | 2.5 GB | Yes |
 | Whisper on Candle | `whisper-candle` | 153 MB | No |
