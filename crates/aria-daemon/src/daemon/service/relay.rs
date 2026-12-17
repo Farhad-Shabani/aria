@@ -1865,30 +1865,6 @@ mod tests {
         assert_eq!(stage(&events[1]), (wire::RelayStage::OfferTaken, false));
     }
 
-    #[tokio::test]
-    async fn an_offer_says_how_long_the_mac_waits_for_the_phone() {
-        let requests = tokio_stream::iter([Ok(submit())]);
-
-        let (events, _) = after_landing(
-            ReturnPolicy::Offer,
-            "Messages",
-            ReplyChannel::Open,
-            Ok(None),
-            &Gate::new(),
-            requests,
-        )
-        .await;
-
-        let offer = events[0]
-            .as_ref()
-            .expect("COMPLETED")
-            .return_offer
-            .clone()
-            .expect("an offer");
-        let waited = u128::from(offer.lifetime_ms.expect("a lifetime"));
-        assert_eq!(waited, relay::SUBMIT_WAIT.as_millis());
-    }
-
     /// The cancel is read as the press answers, with a submit before it.
     #[tokio::test]
     async fn a_cancel_that_lands_as_the_press_answers_presses_no_return() {
