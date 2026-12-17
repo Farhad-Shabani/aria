@@ -52,19 +52,42 @@ struct PairedPhonesSection: View {
                     Text(details.joined(separator: " · "))
                 }
             } icon: {
-                // One width for every row, so the names line up with or
-                // without a Watch.
-                ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: "iphone")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if phone.watch != nil {
-                        Image(systemName: "applewatch")
-                            .imageScale(.small)
-                            .offset(y: 2)
-                    }
-                }
-                .frame(width: 24)
+                DeviceIcon(hasWatch: phone.watch != nil)
             }
         }
+    }
+}
+
+/// The phone, with its Watch over the lower corner, cut out of the phone
+/// so the two outlines don't cross. One width for every row, so the names
+/// line up with or without a Watch.
+private struct DeviceIcon: View {
+    private static let watch = Image(systemName: "applewatch")
+    private static let watchSize: CGFloat = 8
+
+    let hasWatch: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Image(systemName: "iphone")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .mask {
+                    ZStack(alignment: .bottomTrailing) {
+                        Rectangle()
+                        if hasWatch {
+                            Self.watch
+                                .font(.system(size: Self.watchSize))
+                                .hidden()
+                                .background(RoundedRectangle(cornerRadius: 3).padding(-1.5))
+                                .blendMode(.destinationOut)
+                        }
+                    }
+                    .compositingGroup()
+                }
+            if hasWatch {
+                Self.watch.font(.system(size: Self.watchSize))
+            }
+        }
+        .frame(width: 18)
     }
 }
