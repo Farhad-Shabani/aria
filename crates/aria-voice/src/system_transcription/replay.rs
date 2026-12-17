@@ -57,7 +57,7 @@ fn replay() {
     };
     let config = SystemTranscriptionConfig {
         engine: SystemTranscriptionEngine::new(SttConfig::Parakeet {
-            model_directory: models.join("parakeet/parakeet-tdt-0.6b-v3"),
+            model_directory: models.join(aria_settings::config::model_folder::PARAKEET),
             device: SttDevice::Cpu,
         })
         .unwrap(),

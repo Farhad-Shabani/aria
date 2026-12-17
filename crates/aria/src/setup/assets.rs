@@ -23,6 +23,9 @@ pub struct Asset {
     /// Each engine's `MODEL`, paired with the folder under the models
     /// directory its files land in.
     pub(super) folders: &'static [(&'static str, &'static [ModelDownload])],
+    /// Previous default folders that still belong to this asset for existing
+    /// installs, so setup treats them as managed rather than external.
+    pub(super) legacy_folders: &'static [&'static str],
 }
 
 impl Asset {
@@ -46,6 +49,7 @@ pub(super) const WHISPER: Asset = Asset {
     title: "Whisper large-v3-turbo",
     default: true,
     folders: &[(model_folder::WHISPER, aria_stt::whisper::MODEL)],
+    legacy_folders: &[],
 };
 
 pub(super) const WHISPER_CANDLE: Asset = Asset {
@@ -56,6 +60,7 @@ pub(super) const WHISPER_CANDLE: Asset = Asset {
         model_folder::WHISPER_CANDLE,
         aria_stt::whisper_candle::MODEL,
     )],
+    legacy_folders: &[],
 };
 
 pub(super) const PARAKEET: Asset = Asset {
@@ -63,6 +68,7 @@ pub(super) const PARAKEET: Asset = Asset {
     title: "Parakeet TDT 0.6B",
     default: true,
     folders: &[(model_folder::PARAKEET, aria_stt::parakeet::MODEL)],
+    legacy_folders: &[model_folder::PARAKEET_LEGACY],
 };
 
 pub(super) const MOONSHINE: Asset = Asset {
@@ -70,6 +76,7 @@ pub(super) const MOONSHINE: Asset = Asset {
     title: "Moonshine base",
     default: true,
     folders: &[(model_folder::MOONSHINE, aria_stt::moonshine::MODEL)],
+    legacy_folders: &[],
 };
 
 pub(super) const NEMOTRON: Asset = Asset {
@@ -77,6 +84,7 @@ pub(super) const NEMOTRON: Asset = Asset {
     title: "Nemotron streaming 0.6B",
     default: true,
     folders: &[(model_folder::NEMOTRON, aria_stt::nemotron::MODEL)],
+    legacy_folders: &[],
 };
 
 pub(super) const KOKORO: Asset = Asset {
@@ -84,6 +92,7 @@ pub(super) const KOKORO: Asset = Asset {
     title: "Kokoro TTS",
     default: true,
     folders: &[(model_folder::KOKORO, aria_tts::kokoro::MODEL)],
+    legacy_folders: &[],
 };
 
 pub(super) const QWEN: Asset = Asset {
@@ -97,6 +106,7 @@ pub(super) const QWEN: Asset = Asset {
             aria_tts::qwen::model_files::SPEECH_TOKENIZER,
         ),
     ],
+    legacy_folders: &[],
 };
 
 /// The embedding model an enrollment needs. Named because setup only offers
@@ -111,6 +121,7 @@ pub(super) const EXTRAS: [Asset; 2] = [
         title: "Speaker recognition",
         default: true,
         folders: &[(model_folder::SPEAKER, aria_speaker::wespeaker::MODEL)],
+        legacy_folders: &[],
     },
     Asset {
         name: "segmentation",
@@ -120,6 +131,7 @@ pub(super) const EXTRAS: [Asset; 2] = [
             model_folder::SEGMENTATION,
             aria_segmentation::pyannote::MODEL,
         )],
+        legacy_folders: &[],
     },
 ];
 
@@ -134,6 +146,10 @@ pub(super) fn holds(models: &Path, asset: &Asset, path: &Path) -> bool {
     asset
         .files()
         .any(|(relative, _)| models.join(relative).starts_with(path))
+        || asset
+            .legacy_folders
+            .iter()
+            .any(|folder| path.starts_with(models.join(folder)))
 }
 
 /// Whether any of the asset's files, finished or `.part`, is on disk.

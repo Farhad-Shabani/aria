@@ -9,7 +9,9 @@ use super::{
     SttConfig, SttDevice, SystemTranscriptionConfig, SystemTranscriptionEngine, TtsBackend,
     TtsConfig, TtsFallback, TtsModel,
 };
-use aria_settings::config::{ConfigError, backend, model_file, model_folder, model_location};
+use aria_settings::config::{
+    ConfigError, backend, model_file, model_folder, model_location, models_dir,
+};
 use aria_settings::{
     CaptureChoice, CheckedSettings, DeviceName, InvalidValue, Key, LocalStt, PaceName, RunsOn,
     Speaker, SttChoice, SttDeviceName, TtsEngine, TtsFallbackName,
@@ -290,7 +292,7 @@ impl SttConfig {
                 model_directory: model_location(model, model_folder::WHISPER_CANDLE, home),
             },
             LocalStt::Parakeet => Self::Parakeet {
-                model_directory: model_location(model, model_folder::PARAKEET, home),
+                model_directory: parakeet_model_location(model, home),
                 device,
             },
             LocalStt::Moonshine => Self::Moonshine {
@@ -301,6 +303,27 @@ impl SttConfig {
             },
         }
     }
+}
+
+/// Uses an existing legacy FP32 Parakeet folder until the default 8-bit folder
+/// has every file, so upgrades keep working before setup runs again.
+fn parakeet_model_location(model: Option<&Path>, home: &Path) -> PathBuf {
+    if let Some(path) = model {
+        return path.to_path_buf();
+    }
+    let models = models_dir(home);
+    let primary = models.join(model_folder::PARAKEET);
+    if aria_stt::parakeet::MODEL
+        .iter()
+        .all(|file| primary.join(file.file_name).is_file())
+    {
+        return primary;
+    }
+    let legacy = models.join(model_folder::PARAKEET_LEGACY);
+    if legacy.join("vocab.txt").is_file() {
+        return legacy;
+    }
+    primary
 }
 
 /// The defaults of an engine a caller names, not the file.
@@ -425,7 +448,7 @@ mod tests {
                 "parakeet",
                 SttConfig::Parakeet {
                     model_directory: PathBuf::from(
-                        "/home/user/.aria/models/parakeet/parakeet-tdt-0.6b-v3",
+                        "/home/user/.aria/models/parakeet/parakeet-tdt-0.6b-v3-w8",
                     ),
                     device: SttDevice::Cpu,
                 },
@@ -499,7 +522,7 @@ mod tests {
             system_transcription.engine,
             SystemTranscriptionEngine::new(SttConfig::Parakeet {
                 model_directory: PathBuf::from(
-                    "/home/user/.aria/models/parakeet/parakeet-tdt-0.6b-v3"
+                    "/home/user/.aria/models/parakeet/parakeet-tdt-0.6b-v3-w8"
                 ),
                 device: SttDevice::Cpu,
             })
@@ -618,12 +641,12 @@ mod tests {
                 LoadedModel {
                     section: Section::Stt,
                     engine: Some(backend::PARAKEET),
-                    path: models.join("parakeet/parakeet-tdt-0.6b-v3"),
+                    path: models.join("parakeet/parakeet-tdt-0.6b-v3-w8"),
                 },
                 LoadedModel {
                     section: Section::SystemTranscription,
                     engine: Some(backend::PARAKEET),
-                    path: models.join("parakeet/parakeet-tdt-0.6b-v3"),
+                    path: models.join("parakeet/parakeet-tdt-0.6b-v3-w8"),
                 },
                 LoadedModel {
                     section: Section::Speaker,
@@ -741,6 +764,48 @@ mod tests {
             SystemTranscriptionConfig::load(&defaults, &home_dir).unwrap(),
             SystemTranscriptionConfig::load(&empty, &home_dir).unwrap()
         );
+    }
+
+    #[test]
+    fn parakeet_falls_back_to_legacy_folder_until_default_is_complete() {
+        let home = tempfile::tempdir().unwrap();
+        let models = models_dir(home.path());
+        let primary = models.join(model_folder::PARAKEET);
+        let legacy = models.join(model_folder::PARAKEET_LEGACY);
+        let resolve = |override_path: Option<&Path>| match SttConfig::local(
+            LocalStt::Parakeet,
+            override_path,
+            SttDevice::Cpu,
+            home.path(),
+        ) {
+            SttConfig::Parakeet {
+                model_directory, ..
+            } => model_directory,
+            other => panic!("expected parakeet config, got {other:?}"),
+        };
+
+        // Neither folder present: point at the new default.
+        assert_eq!(resolve(None), primary);
+
+        // Existing legacy install on disk: keep using it.
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("vocab.txt"), b"").unwrap();
+        assert_eq!(resolve(None), legacy);
+
+        // Partial download in the new default folder must not shadow legacy.
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::write(primary.join("vocab.txt"), b"").unwrap();
+        assert_eq!(resolve(None), legacy);
+
+        // Once every file of the new default is present, switch to it.
+        for file in aria_stt::parakeet::MODEL {
+            std::fs::write(primary.join(file.file_name), b"").unwrap();
+        }
+        assert_eq!(resolve(None), primary);
+
+        // An explicit override still wins over both.
+        let custom = home.path().join("custom-tdt");
+        assert_eq!(resolve(Some(&custom)), custom);
     }
 
     #[test]

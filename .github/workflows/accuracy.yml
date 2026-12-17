@@ -16,7 +16,7 @@ env:
   # whisper.cpp otherwise compiles for the build machine's CPU, and a cached
   # build restored on a runner with an older CPU dies with SIGILL.
   GGML_NATIVE: "OFF"
-  MODEL_KEY: parakeet-tdt-0.6b-v3-8f23f0c0
+  MODEL_KEY: parakeet-tdt-0.6b-v3-w8-44ef7e90
   RUN_DIR: ${{ github.workspace }}/build/accuracy-${{ github.run_id }}
   SUITE: ${{ github.event_name == 'pull_request' && 'small' || 'both' }}
   BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}

@@ -201,7 +201,8 @@ const MODELS_DIR: &str = ".aria/models";
 pub mod model_folder {
     pub const WHISPER: &str = "whisper";
     pub const WHISPER_CANDLE: &str = "whisper-candle/tiny.en";
-    pub const PARAKEET: &str = "parakeet/parakeet-tdt-0.6b-v3";
+    pub const PARAKEET: &str = "parakeet/parakeet-tdt-0.6b-v3-w8";
+    pub const PARAKEET_LEGACY: &str = "parakeet/parakeet-tdt-0.6b-v3";
     pub const MOONSHINE: &str = "moonshine/base";
     pub const NEMOTRON: &str = "nemotron/nemotron-speech-streaming-en-0.6b";
     pub const QWEN: &str = "qwen/qwen3-tts-0.6b-customvoice";

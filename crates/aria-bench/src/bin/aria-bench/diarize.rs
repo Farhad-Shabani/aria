@@ -37,7 +37,7 @@ pub(crate) struct Cli {
     #[arg(long, default_value = model!("kokoro/voices.bin"))]
     kokoro_voices: String,
     /// Parakeet model directory
-    #[arg(long, default_value = model!("parakeet/parakeet-tdt-0.6b-v3"))]
+    #[arg(long, default_value = model!("parakeet/parakeet-tdt-0.6b-v3-w8"))]
     parakeet: String,
     /// Run parakeet on the GPU instead of the CPU
     #[arg(long)]
