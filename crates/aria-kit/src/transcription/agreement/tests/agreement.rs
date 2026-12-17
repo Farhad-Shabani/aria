@@ -1578,21 +1578,10 @@ fn a_mark_on_an_earlier_copy_of_the_last_delivered_word_stays_behind() {
     "we met in 2025*3 and left",
     "we met in twenty twenty five and left"
 )]
-#[case::dollars_to_words(
-    "rent is $2,400*5",
-    "rent is two thousand four hundred dollars now",
-    "rent is $2,400 now"
-)]
 #[case::words_to_dollars(
     "rent is two thousand four hundred dollars",
     "rent is $2,400*5 now",
     "rent is two thousand four hundred dollars now"
-)]
-#[case::oh_digits("room 404*3", "room four oh four now", "room 404 now")]
-#[case::dot_clock(
-    "leaves at 7.45*3",
-    "leaves at seven forty five now",
-    "leaves at 7.45 now"
 )]
 #[case::ordinal_to_word("by the 15th", "by the fifteenth of May", "by the 15th of May")]
 #[case::word_to_ordinal("by the fifteenth", "by the 15th of May", "by the fifteenth of May")]

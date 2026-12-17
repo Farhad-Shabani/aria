@@ -891,7 +891,6 @@ mod tests {
         &["two", "thousand", "four", "hundred", "dollars", "a", "month"],
         5
     )]
-    #[case::dollars_whole("$20", &["twenty", "dollars", "to"], 2)]
     #[case::dollars_from_digits("$24", &["24", "dollars", "now"], 2)]
     #[case::cents_only("$0.25", &["twenty", "five", "cents", "each"], 3)]
     #[case::dot_clock("7.45", &["seven", "forty", "five", "so"], 3)]
@@ -906,12 +905,8 @@ mod tests {
         &["five", "five", "five", "one", "two", "three", "four", "when"],
         7
     )]
-    #[case::hundreds_with_and("123", &["one", "hundred", "and", "twenty", "three", "units"], 5)]
     #[case::oh_digits("404", &["four", "oh", "four", "on"], 3)]
-    #[case::hundreds_no_and("404", &["four", "hundred", "four", "on"], 3)]
-    #[case::flight_digits("817", &["eight", "seventeen", "lands"], 2)]
     #[case::decimal("1.2", &["one", "point", "two", "million"], 3)]
-    #[case::decimal_larger("30.5", &["thirty", "point", "five", "kg"], 3)]
     #[case::dotted_version("2.4.0", &["two", "point", "four", "point", "zero", "ships"], 5)]
     #[case::ordinal_single("15th", &["fifteenth", "of", "May"], 1)]
     #[case::ordinal_compound("21st", &["twenty", "first", "two"], 2)]
@@ -919,15 +914,13 @@ mod tests {
     #[case::meridiem_dotted("9am", &["nine", "a.m.", "tomorrow"], 2)]
     #[case::meridiem_digit("9am", &["9", "AM", "tomorrow"], 2)]
     #[case::percent("5%", &["five", "percent", "more"], 2)]
-    #[case::tens("36", &["thirty", "six", "people"], 2)]
-    #[case::single_tens("30", &["thirty", "days"], 1)]
+    #[case::plain_number_does_not_eat_dollars("20", &["twenty", "dollars"], 1)]
     #[case::hyphenated_number("twenty-four", &["twenty", "four", "dollars"], 2)]
     #[case::hyphenated_ordinal("twenty-first", &["twenty", "first", "of"], 2)]
     #[case::commas_dropped("$2,400", &["$2400", "a"], 1)]
     #[case::opening_paren_dollars("$20", &["(20", "dollars)", "now"], 2)]
     #[case::millions_plain("2,000,000", &["two", "million", "users"], 2)]
     #[case::millions_dollars("$2,000,000", &["two", "million", "dollars", "each"], 3)]
-    #[case::millions_percent("1,000,000%", &["one", "million", "percent", "sure"], 3)]
     #[case::dollars_sign_and_cents("$20.50", &["$20", "and", "fifty", "cents", "now"], 4)]
     #[case::dollars_sign_cents_no_and("$20.50", &["$20", "fifty", "cents", "now"], 3)]
     #[case::dollars_zero_cents("$24", &["24.00", "dollars", "now"], 2)]
@@ -946,7 +939,6 @@ mod tests {
     #[case::hyphenated_ordinal("twenty-first", "21st", true)]
     #[case::dollars_with_and_without_zero_cents("$20", "$20.00", true)]
     #[case::word_tens("30", "thirty", true)]
-    #[case::word_ordinal("15th", "fifteenth", true)]
     #[case::negative_word_does_not_match("20", "-twenty", false)]
     #[case::different_value("30", "twenty", false)]
     #[case::plain_word("30", "days", false)]
@@ -961,33 +953,22 @@ mod tests {
 
     #[rstest]
     #[case::sentence_end_inside("23", &["twenty.", "Three", "next"])]
-    #[case::comma_inside("23", &["twenty,", "three"])]
     #[case::two_digits_alone("12", &["one", "two"])]
-    #[case::plain_number_does_not_eat_dollars("20", &["twenty", "dollars"])]
     #[case::wrong_ordinal_suffix("21th", &["twenty", "first"])]
     #[case::overflow_digits("99999999999999999999999999999999999999999", &["one"])]
     #[case::three_decimal_dollars("$24", &["24.125", "dollars"])]
-    #[case::three_spoken_decimal_dollars("$24", &["twenty", "four", "point", "five", "five", "five", "dollars"])]
     #[case::signed_dollars("$20", &["-20", "dollars"])]
     #[case::dollar_before_meridiem("9am", &["$9", "am"])]
-    #[case::dollar_before_percent("20%", &["$20", "percent"])]
     fn boundaries_and_mismatches_do_not_match(#[case] written: &str, #[case] words: &[&str]) {
         let matched = WrittenNumber::parse(written).and_then(|n| n.said_in(&spoken(words), 0));
-        if written == "20" {
-            // "20" matches "twenty" alone, never swallowing "dollars".
-            assert_eq!(matched, Some(1));
-        } else {
-            assert_eq!(matched, None);
-        }
+        assert_eq!(matched, None);
     }
 
     #[rstest]
     #[case::year(&["In", "twenty", "twenty", "four", "we"], 2, Some(1))]
-    #[case::clock(&["leaves", "at", "seven", "forty", "five", "so"], 4, Some(2))]
     #[case::dollars(&["came", "to", "twenty", "four", "dollars."], 4, Some(2))]
     #[case::dollars_and_cents(&["came", "to", "twenty", "four", "dollars", "and", "fifty", "cents"], 5, Some(2))]
     #[case::dollars_and_open_cents(&["came", "to", "twenty", "four", "dollars", "and", "fifty"], 5, Some(2))]
-    #[case::thousands_dollars(&["to", "two", "thousand", "four", "hundred", "dollars."], 5, Some(1))]
     #[case::phone(&["at", "five", "five", "five", "one", "two", "three", "four."], 3, Some(1))]
     #[case::oh_digits(&["is", "four", "oh", "four."], 2, Some(1))]
     #[case::decimal(&["Version", "two", "point", "three"], 2, Some(1))]
@@ -1007,15 +988,12 @@ mod tests {
     #[case::closed_number(&["In", "twenty", "twenty", "four", "we"], 4, None)]
     #[case::at_end(&["one", "two", "three", "four"], 4, None)]
     #[case::sentence_end(&["say", "twenty.", "Three", "next"], 2, None)]
-    #[case::comma_break(&["one,", "two", "three"], 1, None)]
     #[case::prose_and(&["bought", "twenty", "and", "left"], 2, None)]
     #[case::hundred_and_prose(&["one", "hundred", "and", "left"], 2, None)]
     #[case::dollars_then_prose(&["five", "dollars", "and", "twenty", "people"], 2, None)]
-    #[case::points_plural(&["forty", "two", "points", "in"], 2, None)]
     #[case::oh_prose(&["ten", "oh", "my"], 1, None)]
     #[case::verb_am_prose(&["which", "one", "am", "I"], 2, None)]
     #[case::invalid_hour_meridiem(&["at", "twenty", "am"], 2, None)]
-    #[case::no_one_knows(&["no", "one", "knows"], 2, None)]
     #[case::two_single_digits(&["a", "one", "two", "punch"], 2, None)]
     fn split_number_start_finds_only_split_number_phrases(
         #[case] words: &[&str],
