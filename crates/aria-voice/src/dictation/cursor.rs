@@ -3,18 +3,20 @@ mod insertion;
 use super::execution::{ArmedReturn, TakenReturn};
 use super::{
     Delivered, DeliveryMode, DeliveryOutcome, DictationError, DictationSettings, ExecutionControl,
-    ReturnOffer, TranscriptSink, Utterance,
+    Held, ReturnOffer, TranscriptSink, Utterance,
 };
 use aria_platform::delivery::{
     DeliveryError, Finished, OutputMode, Placement, TargetPolicy, TextDelivery,
 };
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use insertion::Insertion;
 
-/// The frontmost app as a transcript sink. Streaming types each segment as
-/// it arrives; complete types the whole transcript once. A transcript-only
-/// press binds no target and types nothing.
+pub(super) const QUEUE_RETRY: Duration = Duration::from_millis(250);
+
+/// Streaming can queue segments. Complete mode types the transcript once.
+/// A transcript-only press binds no target and types nothing.
 pub struct Cursor<D: TextDelivery> {
     /// Shared with the offered Return, which presses after the press ends.
     delivery: Arc<D>,
@@ -137,6 +139,7 @@ struct Session<D: TextDelivery> {
     plan: Plan,
     control: Arc<ExecutionControl>,
     insertion: Insertion,
+    retried: Option<Instant>,
     stage: Stage,
     delivered: Option<Delivered>,
 }
@@ -147,6 +150,12 @@ enum Stage {
     Interrupted,
     Finished,
     Offer,
+}
+
+enum Text<'a> {
+    Words(Utterance<'a>),
+    ClosingMark(Utterance<'a>),
+    Queued,
 }
 
 impl<D: TextDelivery> Session<D> {
@@ -160,6 +169,14 @@ impl<D: TextDelivery> Session<D> {
 
     fn is_queueing(&self) -> bool {
         self.is_typing() && self.insertion.is_queueing()
+    }
+
+    fn held(&self) -> Held {
+        if self.is_typing() {
+            self.insertion.held()
+        } else {
+            Held::Nothing
+        }
     }
 
     fn start(
@@ -183,51 +200,80 @@ impl<D: TextDelivery> Session<D> {
             plan,
             control: Arc::clone(control),
             insertion: Insertion::default(),
+            retried: None,
             stage: Stage::Typing(armed),
             delivered: None,
         })
     }
 
-    fn retry(&mut self, delivery: &D) -> Result<(), DeliveryError> {
-        if !self.is_queueing() {
+    fn segment(&mut self, utterance: Utterance<'_>, delivery: &D) -> Result<(), DeliveryError> {
+        if !delivery.insertion_pending(&self.target.prepared) {
+            return self.type_text(Text::Words(utterance), delivery);
+        }
+        self.insertion.enqueue(utterance, Held::OnField);
+        Ok(())
+    }
+
+    fn retry(&mut self, now: Instant, delivery: &D) -> Result<(), DeliveryError> {
+        // Checking a pending insertion must not start the retry timer.
+        if !self.is_queueing() || delivery.insertion_pending(&self.target.prepared) {
             return Ok(());
         }
+        if self
+            .retried
+            .is_some_and(|at| now.duration_since(at) < QUEUE_RETRY)
+        {
+            return Ok(());
+        }
+        self.retried = Some(now);
         // Skip field reads while another app has focus. Submission must detect focus loss.
         if self.plan.waits_for_focus()
             && let Some(app) = delivery.target_application(&self.target.prepared)
             && delivery.frontmost().as_ref() != Some(app)
         {
+            self.insertion.hold_for_person();
             return Ok(());
         }
-        self.type_text(None, delivery)
+        self.type_text(Text::Queued, delivery)
     }
 
-    fn type_text(
-        &mut self,
-        next: Option<Utterance<'_>>,
-        delivery: &D,
-    ) -> Result<(), DeliveryError> {
-        let posted = self.insertion.type_text(
-            next.as_ref(),
-            &self.target,
-            delivery,
-            should_cancel(&self.control),
-        );
+    fn type_text(&mut self, text: Text<'_>, delivery: &D) -> Result<(), DeliveryError> {
+        let (next, has_words) = match text {
+            Text::Words(words) => (Some(words), true),
+            Text::ClosingMark(mark) => (Some(mark), self.insertion.is_queueing()),
+            Text::Queued if !self.insertion.is_queueing() => return Ok(()),
+            Text::Queued => (None, true),
+        };
+        let streaming = self.is_streaming();
+        let prepared = &self.target.prepared;
+        let cancel = should_cancel(&self.control);
+        let posted = self
+            .insertion
+            .type_text(next.as_ref(), &self.target, delivery, |text| {
+                if streaming {
+                    delivery.deliver_segment(prepared, text, &cancel)
+                } else {
+                    delivery.deliver(prepared, text, &cancel)
+                }
+            });
         match posted {
-            Ok(Some(outcome)) => {
+            Ok(outcome) => {
+                self.retried = None;
                 self.delivered = Some(Delivered {
                     outcome,
                     words: None,
                 });
             }
-            Ok(None) => {}
-            Err(error) if self.plan.keeps_queue(&error) => {
-                if let Some(utterance) = next {
-                    self.insertion.enqueue(utterance);
-                }
-            }
+            Err(error) if self.plan.keeps_queue(&error) => match next {
+                Some(utterance) if has_words => self.insertion.enqueue(utterance, Held::OnPerson),
+                Some(_) => return Err(error),
+                None => self.insertion.hold_for_person(),
+            },
             Err(error) => {
                 self.stage = Stage::Interrupted;
+                if !has_words && self.plan.output() == OutputMode::InsertAndSubmit {
+                    self.control.drop_submitted_return();
+                }
                 return Err(error);
             }
         }
@@ -254,9 +300,9 @@ impl<D: TextDelivery> Session<D> {
 
     fn complete(&mut self, utterance: Utterance<'_>, delivery: &D) -> Result<(), DeliveryError> {
         match self.plan {
-            Plan::Complete(_) => self.type_text(Some(utterance), delivery)?,
+            Plan::Complete(_) => self.type_text(Text::Words(utterance), delivery)?,
             Plan::Streaming(leftover) | Plan::StreamingSubmit(leftover) => {
-                self.type_text(None, delivery)?;
+                self.type_text(Text::Queued, delivery)?;
                 if let Err(error) = self.leave_queue(leftover, delivery) {
                     self.stage = Stage::Interrupted;
                     return Err(error);
@@ -333,6 +379,15 @@ impl<D: TextDelivery> Session<D> {
             Stage::Offer | Stage::Finished => return None,
             Stage::Typing(_) | Stage::Interrupted => {}
         }
+        // Preserve the original error. Never submit a partial transcript.
+        if result.is_err()
+            && !matches!(result, Err(DictationError::Cancelled))
+            && !self.control.should_stop()
+            && self.held() == Held::OnField
+            && let Err(error) = self.type_text(Text::Queued, delivery)
+        {
+            tracing::warn!(%error, "could not type queued words after dictation failed");
+        }
         // Cancelling must not join the last word to the next one.
         let _ = self.insertion.type_closing_space(&self.target, &**delivery);
         if let Some(taken) = self.disarm()
@@ -380,7 +435,16 @@ where
         if let Some(session) = &mut self.session
             && session.is_streaming()
         {
-            session.type_text(Some(utterance), &*self.delivery)?;
+            session.segment(utterance, &*self.delivery)?;
+        }
+        Ok(())
+    }
+
+    fn close_sentence(&mut self, mark: Utterance<'_>) -> Result<(), DeliveryError> {
+        if let Some(session) = &mut self.session
+            && session.is_streaming()
+        {
+            session.type_text(Text::ClosingMark(mark), &*self.delivery)?;
         }
         Ok(())
     }
@@ -398,13 +462,13 @@ where
         self.session.as_ref()?.delivered
     }
 
-    fn is_queueing(&self) -> bool {
-        self.session.as_ref().is_some_and(Session::is_queueing)
+    fn held(&self) -> Held {
+        self.session.as_ref().map_or(Held::Nothing, Session::held)
     }
 
-    fn retry(&mut self) -> Result<(), DeliveryError> {
+    fn retry(&mut self, now: Instant) -> Result<(), DeliveryError> {
         if let Some(session) = &mut self.session {
-            session.retry(&*self.delivery)?;
+            session.retry(now, &*self.delivery)?;
         }
         Ok(())
     }
@@ -477,6 +541,7 @@ mod tests {
         caret_reads: std::sync::atomic::AtomicUsize,
         /// The person moved the caret: posts refuse until it is followed.
         moved: std::sync::atomic::AtomicBool,
+        pending: std::sync::atomic::AtomicBool,
         /// The person selected text: posts refuse, and nothing follows.
         selected: std::sync::atomic::AtomicBool,
     }
@@ -490,6 +555,11 @@ mod tests {
         fn select(&self, selected: bool) {
             self.selected
                 .store(selected, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn set_pending(&self, pending: bool) {
+            self.pending
+                .store(pending, std::sync::atomic::Ordering::Relaxed);
         }
 
         fn refuses_caret(&self) -> Result<(), DeliveryError> {
@@ -515,6 +585,10 @@ mod tests {
         type Prepared = PreparedField;
         const DEFAULT_MODE: OutputMode = OutputMode::Insert;
         const OUTLIVES_PROCESS: bool = true;
+
+        fn insertion_pending(&self, _: &PreparedField) -> bool {
+            self.pending.load(std::sync::atomic::Ordering::Relaxed)
+        }
 
         fn frontmost(&self) -> Option<Application> {
             self.front_reads
@@ -627,6 +701,7 @@ mod tests {
             caret: std::sync::Mutex::new(Caret::default()),
             caret_reads: std::sync::atomic::AtomicUsize::new(0),
             moved: std::sync::atomic::AtomicBool::new(false),
+            pending: std::sync::atomic::AtomicBool::new(false),
             selected: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -657,10 +732,6 @@ mod tests {
         cursor.segment(first).unwrap();
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
         (log, cursor)
-    }
-
-    fn left_after_hello(mode: OutputMode) -> (CallLog, Cursor<Wandering>) {
-        left_after(mode, Utterance::anonymous("hello"))
     }
 
     fn app(name: &str, bundle_id: &str) -> Application {
@@ -713,11 +784,11 @@ mod tests {
             cursor.delivery.leave(refusal);
 
             cursor.segment(Utterance::anonymous("hello")).unwrap();
-            assert!(cursor.is_queueing());
+            assert_eq!(cursor.held(), Held::OnPerson);
             cursor.delivery.come_back();
-            cursor.retry().unwrap();
+            cursor.retry(Instant::now()).unwrap();
 
-            assert!(!cursor.is_queueing());
+            assert_eq!(cursor.held(), Held::Nothing);
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
         }
     }
@@ -739,13 +810,41 @@ mod tests {
         cursor.segment(Utterance::anonymous("there")).unwrap();
 
         cursor.delivery.come_back();
-        cursor.retry().unwrap();
-        assert!(cursor.is_queueing(), "another app is still in front");
+        let start = Instant::now();
+        cursor.retry(start).unwrap();
+        assert_eq!(
+            cursor.held(),
+            Held::OnPerson,
+            "another app is still in front"
+        );
 
         *cursor.delivery.front.lock().unwrap() = Some(app("com.notes", "com.notes"));
-        cursor.retry().unwrap();
+        cursor.retry(start + QUEUE_RETRY).unwrap();
 
-        assert!(!cursor.is_queueing());
+        assert_eq!(cursor.held(), Held::Nothing);
+        assert_eq!(
+            log.entries(),
+            ["prepare:Insert", "deliver:hello", "deliver: there"]
+        );
+    }
+
+    #[test]
+    fn a_queue_refused_on_retry_waits_on_the_person_then_types_once() {
+        let (log, mut cursor, _) = streaming_at(OutputMode::Insert, Caret::default());
+        cursor.segment(Utterance::anonymous("hello")).unwrap();
+        cursor.delivery.set_pending(true);
+        cursor.segment(Utterance::anonymous("there")).unwrap();
+        assert_eq!(cursor.held(), Held::OnField);
+
+        cursor.delivery.set_pending(false);
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
+        let start = Instant::now();
+        cursor.retry(start).unwrap();
+        assert_eq!(cursor.held(), Held::OnPerson);
+
+        cursor.delivery.come_back();
+        cursor.retry(start + QUEUE_RETRY).unwrap();
+        assert_eq!(cursor.held(), Held::Nothing);
         assert_eq!(
             log.entries(),
             ["prepare:Insert", "deliver:hello", "deliver: there"]
@@ -825,13 +924,118 @@ mod tests {
         for mode in [OutputMode::Insert, OutputMode::InsertOrCopy] {
             let (log, mut cursor) = left_after(mode, deferring("we should"));
 
-            cursor.segment(opened_with_mark(".")).unwrap();
+            assert!(matches!(
+                cursor.close_sentence(opened_with_mark(".")),
+                Err(DeliveryError::TargetChanged)
+            ));
+            assert_eq!(cursor.held(), Held::Nothing);
+            cursor.delivery.come_back();
             cursor
                 .completed(Utterance::anonymous("we should."))
                 .unwrap();
+            cursor.dictation_finished(Ok(()));
 
+            assert!(cursor.take_return_offer().is_some());
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:we should"]);
         }
+    }
+
+    #[test]
+    fn a_refused_mark_allows_submission_only_after_the_selection_clears() {
+        enum AfterRefusal {
+            Cleared,
+            StillSelected,
+            Cancelled,
+        }
+        use AfterRefusal::{Cancelled, Cleared, StillSelected};
+
+        for next in [Cleared, StillSelected, Cancelled] {
+            let (log, mut cursor, control) = typed(OutputMode::InsertAndSubmit, deferring("hello"));
+            cursor.delivery.select(true);
+            assert!(matches!(
+                cursor.close_sentence(opened_with_mark(".")),
+                Err(DeliveryError::TextSelected)
+            ));
+            assert_eq!(cursor.held(), Held::Nothing);
+
+            let whole = Utterance::anonymous("hello.");
+            match next {
+                Cleared => {
+                    cursor.delivery.select(false);
+                    cursor.completed(whole).unwrap();
+                    assert_eq!(
+                        log.entries(),
+                        ["prepare:InsertAndSubmit", "deliver:hello", "submit"]
+                    );
+                    assert!(!control.return_dropped());
+                }
+                StillSelected => {
+                    cursor.completed(whole).unwrap();
+                    assert_eq!(log.entries(), ["prepare:InsertAndSubmit", "deliver:hello"]);
+                    assert!(control.return_dropped());
+                }
+                Cancelled => {
+                    cursor.delivery.select(false);
+                    assert!(control.cancel());
+                    assert!(matches!(
+                        cursor.completed(whole),
+                        Err(DeliveryError::Cancelled)
+                    ));
+                    assert_eq!(log.entries(), ["prepare:InsertAndSubmit", "deliver:hello"]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_taken_return_survives_a_refused_lone_mark() {
+        let (log, mut cursor, control) = typed(OutputMode::Insert, deferring("hello"));
+        assert!(control.take_return());
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
+        assert!(matches!(
+            cursor.close_sentence(opened_with_mark(".")),
+            Err(DeliveryError::TargetChanged)
+        ));
+        cursor.delivery.come_back();
+        cursor.completed(Utterance::anonymous("hello.")).unwrap();
+
+        assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
+        assert!(!control.return_dropped());
+    }
+
+    #[test]
+    fn losing_the_submission_target_at_the_lone_mark_drops_the_return() {
+        let (log, mut cursor, control) = typed(OutputMode::InsertAndSubmit, deferring("hello"));
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
+        assert!(matches!(
+            cursor.close_sentence(opened_with_mark(".")),
+            Err(DeliveryError::TargetChanged)
+        ));
+        cursor.delivery.come_back();
+        cursor.completed(Utterance::anonymous("hello.")).unwrap();
+
+        assert_eq!(log.entries(), ["prepare:InsertAndSubmit", "deliver:hello"]);
+        assert!(control.return_dropped());
+    }
+
+    #[test]
+    fn a_refused_mark_stays_with_unsent_words() {
+        let (log, mut cursor, _) = typed(OutputMode::Insert, streamed("hello"));
+        cursor.delivery.set_pending(true);
+        cursor.segment(deferring("there")).unwrap();
+        cursor.delivery.select(true);
+        cursor.close_sentence(opened_with_mark(".")).unwrap();
+        assert_eq!(cursor.held(), Held::OnPerson);
+
+        cursor.delivery.select(false);
+        cursor.delivery.set_pending(false);
+        cursor
+            .completed(Utterance::anonymous("hello there."))
+            .unwrap();
+        assert_eq!(
+            log.entries(),
+            ["prepare:Insert", "deliver:hello", "deliver: there."]
+        );
     }
 
     #[test]
@@ -869,14 +1073,14 @@ mod tests {
 
     #[test]
     fn text_decoded_away_is_typed_with_the_next_segment_once_focus_returns() {
-        let (log, mut cursor) = left_after_hello(OutputMode::Insert);
+        let (log, mut cursor) = left_after(OutputMode::Insert, Utterance::anonymous("hello"));
 
         cursor.segment(Utterance::anonymous("there")).unwrap();
-        assert!(cursor.is_queueing());
+        assert_eq!(cursor.held(), Held::OnPerson);
         cursor.delivery.come_back();
         cursor.segment(Utterance::anonymous("again")).unwrap();
 
-        assert!(!cursor.is_queueing());
+        assert_eq!(cursor.held(), Held::Nothing);
         assert_eq!(
             log.entries(),
             ["prepare:Insert", "deliver:hello", "deliver: there again"]
@@ -885,7 +1089,7 @@ mod tests {
 
     #[test]
     fn queued_text_is_typed_when_focus_returns_before_the_press_ends() {
-        let (log, mut cursor) = left_after_hello(OutputMode::InsertOrCopy);
+        let (log, mut cursor) = left_after(OutputMode::InsertOrCopy, Utterance::anonymous("hello"));
 
         cursor.segment(Utterance::anonymous("there")).unwrap();
         cursor.delivery.come_back();
@@ -905,7 +1109,7 @@ mod tests {
 
     #[test]
     fn text_queued_when_the_press_ends_is_copied_under_insert_or_copy() {
-        let (log, mut cursor) = left_after_hello(OutputMode::InsertOrCopy);
+        let (log, mut cursor) = left_after(OutputMode::InsertOrCopy, Utterance::anonymous("hello"));
 
         cursor.segment(Utterance::anonymous("over there")).unwrap();
         cursor
@@ -975,14 +1179,78 @@ mod tests {
 
         cursor.segment(Utterance::anonymous("hello")).unwrap();
 
-        assert!(cursor.is_queueing());
+        assert_eq!(cursor.held(), Held::OnPerson);
         assert_eq!(log.entries(), ["prepare:Insert"]);
+    }
+
+    #[test]
+    fn a_failed_stream_flushes_only_field_held_words_without_submitting() {
+        let (log, mut cursor, control) =
+            typed(OutputMode::InsertAndSubmit, Utterance::anonymous("first"));
+        cursor.delivery.set_pending(true);
+        cursor.segment(Utterance::anonymous("second")).unwrap();
+        assert!(control.take_return());
+        cursor.dictation_finished(Err(&DictationError::Transcription(
+            crate::stt::TranscriptionError::NoNativeStream,
+        )));
+
+        assert_eq!(
+            log.entries(),
+            [
+                "prepare:InsertAndSubmit",
+                "deliver:first",
+                "deliver: second"
+            ]
+        );
+        assert!(control.return_dropped());
+    }
+
+    #[test]
+    fn cancelling_does_not_flush_field_held_words() {
+        let (log, mut cursor, control) = typed(OutputMode::Insert, Utterance::anonymous("first"));
+        cursor.delivery.set_pending(true);
+        cursor.segment(Utterance::anonymous("second")).unwrap();
+        assert!(control.cancel());
+        cursor.dictation_finished(Err(&DictationError::Cancelled));
+
+        assert_eq!(log.entries(), ["prepare:Insert", "deliver:first"]);
+    }
+
+    #[test]
+    fn a_slow_post_holds_only_unsent_words_then_follows_the_new_caret_once() {
+        for mode in [OutputMode::Insert, OutputMode::InsertAndSubmit] {
+            let (log, mut cursor, _) = typed(mode, Utterance::anonymous("hello"));
+            cursor.delivery.set_pending(true);
+            let now = Instant::now();
+            for word in ["one", "two", "three", "four", "five", "six"] {
+                cursor.segment(Utterance::anonymous(word)).unwrap();
+                cursor.retry(now).unwrap();
+            }
+            assert_eq!(cursor.held(), Held::OnField);
+            assert_eq!(
+                log.entries(),
+                [&format!("prepare:{mode:?}"), "deliver:hello"]
+            );
+            cursor.delivery.move_caret(Caret::between("(", ""));
+            cursor.delivery.set_pending(false);
+            cursor.retry(now).unwrap();
+            cursor.retry(now + QUEUE_RETRY).unwrap();
+            assert_eq!(cursor.held(), Held::Nothing);
+            assert_eq!(
+                log.entries(),
+                [
+                    &format!("prepare:{mode:?}"),
+                    "deliver:hello",
+                    "deliver:one two three four five six"
+                ]
+            );
+        }
     }
 
     #[test]
     fn a_caret_the_person_moved_takes_the_next_words() {
         for mode in [OutputMode::Insert, OutputMode::InsertAndSubmit] {
-            let (log, mut cursor) = typed(mode, Utterance::anonymous("hello"));
+            let (log, mut cursor, _) = typed(mode, Utterance::anonymous("hello"));
             cursor.delivery.move_caret(Caret::between("(", ""));
 
             cursor.segment(Utterance::anonymous("there")).unwrap();
@@ -1002,7 +1270,7 @@ mod tests {
 
     #[test]
     fn the_mark_owed_to_earlier_text_stays_with_it_when_the_caret_moves() {
-        let (log, mut cursor) = typed(OutputMode::Insert, deferring("we should"));
+        let (log, mut cursor, _) = typed(OutputMode::Insert, deferring("we should"));
         cursor.delivery.move_caret(Caret::between("(", ""));
 
         cursor.segment(opened_with_mark(". Ship it")).unwrap();
@@ -1015,7 +1283,7 @@ mod tests {
 
     #[test]
     fn a_moved_caret_keeps_a_leading_mark_the_text_before_never_owned() {
-        let (log, mut cursor) = typed(OutputMode::Insert, deferring("rename it to main"));
+        let (log, mut cursor, _) = typed(OutputMode::Insert, deferring("rename it to main"));
         cursor.delivery.move_caret(Caret::between("(", ""));
 
         cursor.segment(Utterance::anonymous(".rs now")).unwrap();
@@ -1032,7 +1300,7 @@ mod tests {
 
     #[test]
     fn a_dropped_owed_mark_leaves_the_words_their_own_spacing() {
-        let (log, mut cursor) = typed(OutputMode::Insert, deferring("okay"));
+        let (log, mut cursor, _) = typed(OutputMode::Insert, deferring("okay"));
         cursor.delivery.move_caret(Caret::between("cd", ""));
 
         cursor
@@ -1079,7 +1347,10 @@ mod tests {
     }
 
     /// A streaming press in `output` that typed `first` into its field.
-    fn typed(output: OutputMode, first: Utterance<'_>) -> (CallLog, Cursor<Wandering>) {
+    fn typed(
+        output: OutputMode,
+        first: Utterance<'_>,
+    ) -> (CallLog, Cursor<Wandering>, Arc<ExecutionControl>) {
         let log = CallLog::default();
         let mut cursor = Cursor::new(wandering(&log));
         let control = ExecutionControl::for_test(StopMode::Manual);
@@ -1087,17 +1358,17 @@ mod tests {
             .dictation_started(&settings(DeliveryMode::Streaming, output), &control)
             .unwrap();
         cursor.segment(first).unwrap();
-        (log, cursor)
+        (log, cursor, control)
     }
 
     #[test]
     fn selected_text_holds_the_words_in_every_streaming_output() {
         for output in [OutputMode::Insert, OutputMode::InsertAndSubmit] {
-            let (log, mut cursor) = typed(output, Utterance::anonymous("hello"));
+            let (log, mut cursor, _) = typed(output, Utterance::anonymous("hello"));
             cursor.delivery.select(true);
 
             cursor.segment(Utterance::anonymous("there")).unwrap();
-            assert!(cursor.is_queueing());
+            assert_eq!(cursor.held(), Held::OnPerson);
             cursor.delivery.select(false);
             cursor.delivery.move_caret(Caret::between("(", ""));
             cursor.segment(Utterance::anonymous("again")).unwrap();
@@ -1145,7 +1416,7 @@ mod tests {
 
     #[test]
     fn the_owed_mark_follows_its_sentence_when_the_caret_comes_back() {
-        let (log, mut cursor) = typed(OutputMode::Insert, deferring("we should"));
+        let (log, mut cursor, _) = typed(OutputMode::Insert, deferring("we should"));
         cursor.delivery.select(true);
 
         cursor.segment(opened_with_mark(". Ship it")).unwrap();
@@ -1164,12 +1435,12 @@ mod tests {
 
     #[test]
     fn words_typed_at_a_followed_caret_restore_the_return_offer() {
-        let (log, mut cursor) = typed(OutputMode::Insert, deferring("we should"));
+        let (log, mut cursor, _) = typed(OutputMode::Insert, deferring("we should"));
         cursor.delivery.select(true);
         cursor.segment(opened_with_mark(". Ship it")).unwrap();
         cursor.delivery.select(false);
         cursor.delivery.move_caret(Caret::between("(", ""));
-        cursor.retry().unwrap();
+        cursor.retry(Instant::now()).unwrap();
         cursor
             .completed(Utterance::anonymous("we should. Ship it"))
             .unwrap();
@@ -1190,7 +1461,8 @@ mod tests {
 
     #[test]
     fn a_moved_caret_still_gets_the_submission() {
-        let (log, mut cursor) = typed(OutputMode::InsertAndSubmit, Utterance::anonymous("hello"));
+        let (log, mut cursor, _) =
+            typed(OutputMode::InsertAndSubmit, Utterance::anonymous("hello"));
         cursor.delivery.move_caret(Caret::between("x", ""));
 
         cursor.completed(Utterance::anonymous("hello")).unwrap();
@@ -1203,10 +1475,13 @@ mod tests {
 
     #[test]
     fn a_lone_owed_mark_after_a_moved_caret_is_dropped_not_typed() {
-        let (log, mut cursor) = typed(OutputMode::InsertAndSubmit, deferring("hello"));
+        let (log, mut cursor, _) = typed(OutputMode::InsertAndSubmit, deferring("hello"));
         cursor.delivery.move_caret(Caret::between("x", ""));
 
-        cursor.segment(opened_with_mark(".")).unwrap();
+        assert!(matches!(
+            cursor.close_sentence(opened_with_mark(".")),
+            Err(DeliveryError::CaretMoved)
+        ));
         cursor.completed(Utterance::anonymous("hello.")).unwrap();
 
         assert_eq!(
@@ -1270,11 +1545,14 @@ mod tests {
 
         *cursor.delivery.front.lock().unwrap() = Some(app("Safari", "com.apple.Safari"));
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
-        assert!(matches!(cursor.retry(), Err(DeliveryError::TargetChanged)));
+        assert!(matches!(
+            cursor.retry(Instant::now()),
+            Err(DeliveryError::TargetChanged)
+        ));
         *cursor.delivery.front.lock().unwrap() = Some(app("Messages", "com.apple.MobileSMS"));
         cursor.delivery.come_back();
         cursor.delivery.select(false);
-        cursor.retry().unwrap();
+        cursor.retry(Instant::now()).unwrap();
         cursor
             .completed(Utterance::anonymous("hello world"))
             .unwrap();
@@ -1284,10 +1562,13 @@ mod tests {
 
     #[test]
     fn a_caret_followed_with_nothing_typed_there_offers_no_return() {
-        let (log, mut cursor) = typed(OutputMode::Insert, deferring("hello"));
+        let (log, mut cursor, _) = typed(OutputMode::Insert, deferring("hello"));
         cursor.delivery.move_caret(Caret::between("x", ""));
 
-        cursor.segment(opened_with_mark(".")).unwrap();
+        assert!(matches!(
+            cursor.close_sentence(opened_with_mark(".")),
+            Err(DeliveryError::CaretMoved)
+        ));
         cursor.completed(Utterance::anonymous("hello.")).unwrap();
         cursor.dictation_finished(Ok(()));
 
@@ -1302,11 +1583,11 @@ mod tests {
             (OutputMode::InsertAndSubmit, || DeliveryError::TargetChanged),
         ];
         for (mode, refusal) in cases {
-            let (log, mut cursor) = left_after_hello(mode);
+            let (log, mut cursor) = left_after(mode, Utterance::anonymous("hello"));
             cursor.delivery.leave(refusal);
 
             assert!(cursor.segment(Utterance::anonymous("there")).is_err());
-            assert!(!cursor.is_queueing());
+            assert_eq!(cursor.held(), Held::Nothing);
             assert!(!cursor.session.as_ref().unwrap().insertion.is_queueing());
             cursor.delivery.come_back();
             cursor
@@ -1713,11 +1994,11 @@ mod tests {
             )
             .unwrap();
         cursor.segment(streamed("hello")).unwrap();
-        assert!(cursor.is_queueing());
+        assert_eq!(cursor.held(), Held::OnPerson);
 
         *cursor.delivery.front.lock().unwrap() = Some(notes.clone());
         cursor.delivery.come_back();
-        cursor.retry().unwrap();
+        cursor.retry(Instant::now()).unwrap();
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
         cursor.completed(Utterance::anonymous("hello")).unwrap();
         cursor.dictation_finished(Ok(()));
@@ -1969,7 +2250,7 @@ mod tests {
     fn unrestricted_typing_never_queries_the_frontmost_app() {
         use std::sync::atomic::Ordering;
 
-        let (log, mut cursor) = typed(OutputMode::Insert, streamed("hello"));
+        let (log, mut cursor, _) = typed(OutputMode::Insert, streamed("hello"));
         cursor.segment(streamed("there")).unwrap();
         cursor
             .completed(Utterance::anonymous("hello there"))
@@ -1989,10 +2270,11 @@ mod tests {
         *cursor.delivery.caret.lock().unwrap() = Caret::between("x", "notes");
         cursor.segment(streamed("hello")).unwrap();
         cursor.segment(streamed("there")).unwrap();
-        cursor.retry().unwrap();
+        let start = Instant::now();
+        cursor.retry(start).unwrap();
         cursor.delivery.select(false);
         *cursor.delivery.caret.lock().unwrap() = Caret::between("(", "");
-        cursor.retry().unwrap();
+        cursor.retry(start + QUEUE_RETRY).unwrap();
         cursor.segment(streamed("again")).unwrap();
         cursor
             .completed(Utterance::anonymous("hello there again"))

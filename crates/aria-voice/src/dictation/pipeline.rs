@@ -38,8 +38,8 @@ use super::rewrites::{self, CorrectedTranscript, CorrectionSettings};
 use super::{
     CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
     DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, GhostSnapshot,
-    HeardSpeaker, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer, StopMode,
-    Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
+    HeardSpeaker, Held, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer,
+    StopMode, Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
 
@@ -835,7 +835,7 @@ where
                 }
             }
             published.ends.names.announce();
-            published.delivery.retry(sinks);
+            published.delivery.retry(Instant::now(), sinks);
             Ok(())
         };
         let ended = std::thread::scope(|scope| {
@@ -1089,9 +1089,6 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
     }
 }
 
-/// The least time between two tries of queued text.
-const QUEUE_RETRY: Duration = Duration::from_millis(250);
-
 /// How long the audio stays silent before held words go out, or, with no
 /// detector, how long they wait. By then the speaker has moved on.
 const HELD_WAIT: Duration = Duration::from_millis(1500);
@@ -1112,9 +1109,8 @@ struct Delivery<'a> {
     /// lands.
     heard_to: u64,
     failure: Option<DictationError>,
-    /// When queued text last tried to type, so a silent return is noticed
-    /// without asking on every wake.
-    retried: Option<Instant>,
+    /// Clients need `SegmentDelivered` when a retry clears a reported wait.
+    waiting: bool,
     caption: Option<CaptionSnapshot>,
     completion: Completion,
     control: &'a ExecutionControl,
@@ -1149,7 +1145,7 @@ impl<'a, N: PressNames> Published<'a, N> {
                 ghost: None,
                 heard_to: 0,
                 failure: None,
-                retried: None,
+                waiting: false,
                 caption: settings
                     .route
                     .delivers()
@@ -1339,10 +1335,10 @@ impl Delivery<'_> {
             return Err(log_delivery_error(self.started_at.elapsed(), error));
         }
         let typed_at = Instant::now();
+        let held = sinks.held();
+        self.announce(&typed.text, spacing, speaker, held);
         // Queued text lands later, on a retry, so it was not typed here.
-        let is_typed = self.streaming && !sinks.is_queueing();
-        self.announce(&typed.text, spacing, speaker, sinks);
-        if is_typed {
+        if self.streaming && held == Held::Nothing {
             // After the text and its announcement, so neither waits on the log.
             tracing::info!(
                 stage = "delivery",
@@ -1365,32 +1361,20 @@ impl Delivery<'_> {
             .emit(GhostSnapshot::empty(self.control.recording_id()));
     }
 
-    /// Types queued text once its field has focus again, on any wake of the
-    /// hearing loop rather than only with a new segment.
-    fn retry<S>(&mut self, sinks: &mut S)
+    fn retry<S>(&mut self, now: Instant, sinks: &mut S)
     where
         S: TranscriptSink,
         S::Error: Into<DictationError>,
     {
-        if !self.streaming || self.failure.is_some() || !sinks.is_queueing() {
+        if !self.streaming || self.failure.is_some() {
             return;
         }
-        let now = Instant::now();
-        if self
-            .retried
-            .is_some_and(|at| now.duration_since(at) < QUEUE_RETRY)
-        {
-            return;
-        }
-        self.retried = Some(now);
-        if let Err(error) = sinks.retry() {
+        if let Err(error) = sinks.retry(now) {
             let error = stopped_partway(map_sink_error(error, self.control), sinks);
             self.give_up(log_delivery_error(self.started_at.elapsed(), error));
             return;
         }
-        if !sinks.is_queueing() {
-            self.events.emit(DictationStage::SegmentDelivered);
-        }
+        self.report_held(sinks.held(), true);
     }
 
     /// Types the mark the last segment owes. A failure is only logged,
@@ -1414,8 +1398,8 @@ impl Delivery<'_> {
             span: None,
             spacing: mark.spacing,
         };
-        let words_waited = sinks.is_queueing();
-        if let Err(error) = sinks.segment(utterance) {
+        let words_waited = sinks.held() != Held::Nothing;
+        if let Err(error) = sinks.close_sentence(utterance) {
             if words_waited {
                 let error = stopped_partway(map_sink_error(error, self.control), sinks);
                 self.failure = Some(log_delivery_error(self.started_at.elapsed(), error));
@@ -1428,18 +1412,10 @@ impl Delivery<'_> {
             );
             return;
         }
-        self.announce(&mark.text, mark.spacing, None, sinks);
+        self.announce(&mark.text, mark.spacing, None, sinks.held());
     }
 
-    /// Tells clients what was published, and when streaming, whether it
-    /// was typed or waits for its field to regain focus.
-    fn announce<S: TranscriptSink>(
-        &mut self,
-        text: &str,
-        spacing: Spacing,
-        speaker: Option<SpeakerName>,
-        sinks: &S,
-    ) {
+    fn announce(&mut self, text: &str, spacing: Spacing, speaker: Option<SpeakerName>, held: Held) {
         if let Some(caption) = &mut self.caption {
             let spaced = Caret::between(&caption.finalized, "").insert_with(text, spacing);
             caption.finalized = caption_suffix(&format!("{}{spaced}", caption.finalized));
@@ -1450,14 +1426,26 @@ impl Delivery<'_> {
             speaker,
         });
         if self.streaming {
-            self.events.emit(if sinks.is_queueing() {
-                DictationStage::SegmentQueued
-            } else {
-                DictationStage::SegmentDelivered
-            });
+            self.report_held(held, false);
             self.events
                 .emit(GhostSnapshot::empty(self.control.recording_id()));
         }
+    }
+
+    /// Tells clients whether words wait on the person. A slow field alone
+    /// shouldn't prompt the person to act. A retry types no new segment, so
+    /// it tells them only of a change.
+    fn report_held(&mut self, held: Held, retried: bool) {
+        let waiting = held == Held::OnPerson;
+        if retried && waiting == self.waiting {
+            return;
+        }
+        self.waiting = waiting;
+        self.events.emit(if waiting {
+            DictationStage::SegmentQueued
+        } else {
+            DictationStage::SegmentDelivered
+        });
     }
 
     /// `typed` is every segment's text, spaced as the cursor typed it. Text
@@ -1757,6 +1745,11 @@ where
         self.1.segment(utterance).map_err(Into::into)
     }
 
+    fn close_sentence(&mut self, mark: Utterance<'_>) -> Result<(), DictationError> {
+        self.0.close_sentence(mark.clone()).map_err(Into::into)?;
+        self.1.close_sentence(mark).map_err(Into::into)
+    }
+
     fn completed(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
         self.0.completed(utterance.clone()).map_err(Into::into)?;
         self.1.completed(utterance).map_err(Into::into)
@@ -1771,13 +1764,13 @@ where
         self.0.delivered().or(self.1.delivered())
     }
 
-    fn is_queueing(&self) -> bool {
-        self.0.is_queueing() || self.1.is_queueing()
+    fn held(&self) -> Held {
+        self.0.held().max(self.1.held())
     }
 
-    fn retry(&mut self) -> Result<(), DictationError> {
-        self.0.retry().map_err(Into::into)?;
-        self.1.retry().map_err(Into::into)
+    fn retry(&mut self, now: Instant) -> Result<(), DictationError> {
+        self.0.retry(now).map_err(Into::into)?;
+        self.1.retry(now).map_err(Into::into)
     }
 
     fn placement(&self) -> Option<Placement> {
@@ -1937,10 +1930,11 @@ mod tests {
 
     use super::*;
     use crate::dictation::FixedNames;
+    use crate::dictation::cursor::QUEUE_RETRY;
     use crate::dictation::testing::FinalLayer;
     use crate::dictation::testing::{
         CallLog, FieldWithText, Hypotheses, Loud, Operations, PLACED, PlacedDelivery,
-        RecordingDelivery, settings, timed,
+        RecordingDelivery, RecordingSink, settings, timed,
     };
     use crate::dictation::{Cursor, RecordingId};
     use crate::speaker::testing::{OWN, Voice, diarizer, tracker};
@@ -5479,15 +5473,7 @@ mod tests {
         assert_eq!(log.entries(), ["segment:red", "segment:green"]);
         drop(published);
         drop(events);
-        let typed: Vec<_> = stages
-            .iter()
-            .filter(|stage| {
-                matches!(
-                    stage,
-                    DictationStage::SegmentDelivered | DictationStage::SegmentQueued
-                )
-            })
-            .collect();
+        let typed = delivery_stages(stages);
         assert_eq!(
             typed,
             [
@@ -5497,16 +5483,33 @@ mod tests {
         );
     }
 
+    fn delivery_stages(stages: std::sync::mpsc::Receiver<DictationStage>) -> Vec<DictationStage> {
+        stages
+            .into_iter()
+            .filter(|stage| {
+                matches!(
+                    stage,
+                    DictationStage::SegmentDelivered | DictationStage::SegmentQueued
+                )
+            })
+            .collect()
+    }
+
     /// Refuses as if focus moved on the calls in `away`, and types the rest.
     struct AwayFor {
-        away: std::ops::Range<usize>,
-        calls: std::sync::atomic::AtomicUsize,
+        away: &'static [usize],
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        pending: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl TextDelivery for AwayFor {
         type Prepared = ();
         const DEFAULT_MODE: OutputMode = OutputMode::Insert;
         const OUTLIVES_PROCESS: bool = true;
+
+        fn insertion_pending(&self, _: &()) -> bool {
+            self.pending.load(std::sync::atomic::Ordering::Relaxed)
+        }
 
         fn frontmost(&self) -> Option<aria_platform::delivery::Application> {
             None
@@ -5563,21 +5566,35 @@ mod tests {
         }
     }
 
+    fn retry_stream<'a>(
+        control: &'a Arc<ExecutionControl>,
+        events: &'a DictationEventEmitter,
+        away: &'static [usize],
+    ) -> (
+        Published<'a, FixedNames>,
+        (RecordingSink, Cursor<AwayFor>),
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let settings = streaming();
+        let published = Published::new(&settings, no_terms(), control, events, Instant::now());
+        let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut sinks = (
+            CallLog::default().history(),
+            Cursor::new(AwayFor {
+                away,
+                calls: Arc::default(),
+                pending: Arc::clone(&pending),
+            }),
+        );
+        sinks.dictation_started(&settings, control).unwrap();
+        (published, sinks, pending)
+    }
+
     #[test]
     fn queued_text_types_on_a_silent_return_at_most_once_per_interval() {
         let control = ExecutionControl::for_test(StopMode::Manual);
         let (events, stages) = stage_events();
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let mut sinks = (
-            CallLog::default().history(),
-            Cursor::new(AwayFor {
-                away: 1..3,
-                calls: std::sync::atomic::AtomicUsize::new(0),
-            }),
-        );
-        sinks.dictation_started(&settings, &control).unwrap();
+        let (mut published, mut sinks, _) = retry_stream(&control, &events, &[1, 2]);
         for text in ["red", "green"] {
             let heard = heard(text);
             publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
@@ -5585,29 +5602,49 @@ mod tests {
 
         // The first retry is still refused. A second one within the interval
         // would type, so a queue still waiting proves it never asked.
-        published.delivery.retry(&mut sinks);
-        published.delivery.retry(&mut sinks);
-        assert!(sinks.is_queueing());
-        published.delivery.retried = None;
-        published.delivery.retry(&mut sinks);
-        assert!(!sinks.is_queueing());
+        let start = Instant::now();
+        published.delivery.retry(start, &mut sinks);
+        published
+            .delivery
+            .retry(start + QUEUE_RETRY - Duration::from_millis(1), &mut sinks);
+        assert_eq!(sinks.held(), Held::OnPerson);
+        published.delivery.retry(start + QUEUE_RETRY, &mut sinks);
+        assert_eq!(sinks.held(), Held::Nothing);
         drop(published);
         drop(events);
 
-        let typed: Vec<_> = stages
-            .iter()
-            .filter(|stage| {
-                matches!(
-                    stage,
-                    DictationStage::SegmentDelivered | DictationStage::SegmentQueued
-                )
-            })
-            .collect();
+        let typed = delivery_stages(stages);
         assert_eq!(
             typed,
             [
                 DictationStage::SegmentDelivered,
                 DictationStage::SegmentQueued,
+                DictationStage::SegmentDelivered
+            ]
+        );
+    }
+
+    #[test]
+    fn a_segment_held_for_confirmation_is_not_reported_waiting() {
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let (events, stages) = stage_events();
+        let (mut published, mut sinks, pending) = retry_stream(&control, &events, &[]);
+        publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
+        pending.store(true, std::sync::atomic::Ordering::Relaxed);
+        publish_corrected(&mut published, heard("green"), "green", &mut sinks).unwrap();
+        let now = Instant::now();
+        published.delivery.retry(now, &mut sinks);
+        assert_eq!(sinks.held(), Held::OnField);
+        pending.store(false, std::sync::atomic::Ordering::Relaxed);
+        published.delivery.retry(now, &mut sinks);
+        assert_eq!(sinks.held(), Held::Nothing);
+        drop(published);
+        drop(events);
+        let typed = delivery_stages(stages);
+        assert_eq!(
+            typed,
+            [
+                DictationStage::SegmentDelivered,
                 DictationStage::SegmentDelivered
             ]
         );
@@ -5717,6 +5754,97 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_closing_mark_behind_a_pending_post_fails_only_with_unsent_words() {
+        for unsent in [false, true] {
+            let control = ExecutionControl::for_test(StopMode::Manual);
+            let events = DictationEventEmitter::unsubscribed();
+            let settings = settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
+            let mut published =
+                Published::new(&settings, no_terms(), &control, &events, Instant::now());
+            let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut sinks = Cursor::new(AwayFor {
+                away: &[1],
+                calls: Arc::default(),
+                pending: Arc::clone(&pending),
+            });
+            sinks.dictation_started(&settings, &control).unwrap();
+            let first = if unsent { "hello" } else { "hello." };
+            publish_corrected(&mut published, heard(first), first, &mut sinks).unwrap();
+            pending.store(true, std::sync::atomic::Ordering::Relaxed);
+            if unsent {
+                publish_corrected(&mut published, heard("world."), "world.", &mut sinks).unwrap();
+            }
+            let result = published.finish(
+                finished(Transcript::new("unused").unwrap()),
+                false,
+                &mut sinks,
+            );
+            if unsent {
+                assert!(matches!(result, Err(DictationError::DeliveryInterrupted)));
+            } else {
+                assert!(result.is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn a_closing_mark_behind_a_pending_post_reaches_history_once_and_types_before_completion() {
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let events = DictationEventEmitter::unsubscribed();
+        let settings = streaming();
+        let mut published =
+            Published::new(&settings, no_terms(), &control, &events, Instant::now());
+        let log = CallLog::default();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut sinks = (
+            log.history(),
+            Cursor::new(AwayFor {
+                away: &[],
+                calls: Arc::clone(&calls),
+                pending: Arc::clone(&pending),
+            }),
+        );
+        sinks.dictation_started(&settings, &control).unwrap();
+        let heard = heard("we should.");
+        publish_corrected(&mut published, heard, "we should.", &mut sinks).unwrap();
+        pending.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        published.publish_ends(&mut sinks).unwrap();
+
+        assert_eq!(segments(&log), ["segment:we should", "segment:."]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_refused_period_is_not_retried_as_words_at_completion() {
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let events = DictationEventEmitter::unsubscribed();
+        let settings = settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
+        let mut published =
+            Published::new(&settings, no_terms(), &control, &events, Instant::now());
+        let mut sinks = Cursor::new(AnswersInTurn {
+            answers: vec![
+                None,
+                Some(|| DeliveryError::TextSelected),
+                Some(|| DeliveryError::TargetChanged),
+            ],
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        sinks.dictation_started(&settings, &control).unwrap();
+        publish_corrected(&mut published, heard("hello."), "hello.", &mut sinks).unwrap();
+
+        let result = published
+            .finish(
+                finished(Transcript::new("unused").unwrap()),
+                false,
+                &mut sinks,
+            )
+            .unwrap();
+        assert_eq!(result.finished.transcript.as_str(), "hello.");
+    }
+
+    #[test]
     fn queued_words_lost_with_the_closing_mark_fail_the_press() {
         let control = ExecutionControl::for_test(StopMode::Manual);
         let events = DictationEventEmitter::unsubscribed();
@@ -5735,13 +5863,14 @@ mod tests {
             }),
         );
         sinks.dictation_started(&settings, &control).unwrap();
-        for text in ["one", "two."] {
+        for text in ["red", "green."] {
             let heard = heard(text);
             publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
         }
+        assert_eq!(sinks.held(), Held::OnPerson);
 
         let result = published.finish(
-            finished(Transcript::new("one two.").unwrap()),
+            finished(Transcript::new("red green.").unwrap()),
             false,
             &mut sinks,
         );
@@ -5805,6 +5934,38 @@ mod tests {
             &mut sinks,
         );
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn words_needing_the_person_again_are_reported_waiting_again() {
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let (events, stages) = stage_events();
+        let (mut published, mut sinks, pending) = retry_stream(&control, &events, &[1, 3]);
+        for text in ["red", "green", "blue"] {
+            publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
+        }
+        pending.store(true, std::sync::atomic::Ordering::Relaxed);
+        publish_corrected(&mut published, heard("gold"), "gold", &mut sinks).unwrap();
+        pending.store(false, std::sync::atomic::Ordering::Relaxed);
+        let start = Instant::now();
+        published.delivery.retry(start, &mut sinks);
+        assert_eq!(sinks.held(), Held::OnPerson);
+        published.delivery.retry(start + QUEUE_RETRY, &mut sinks);
+        assert_eq!(sinks.held(), Held::Nothing);
+        drop(published);
+        drop(events);
+        let typed = delivery_stages(stages);
+        assert_eq!(
+            typed,
+            [
+                DictationStage::SegmentDelivered,
+                DictationStage::SegmentQueued,
+                DictationStage::SegmentDelivered,
+                DictationStage::SegmentDelivered,
+                DictationStage::SegmentQueued,
+                DictationStage::SegmentDelivered
+            ]
+        );
     }
 
     #[test]
@@ -6012,13 +6173,17 @@ mod tests {
     fn a_closing_period_that_fails_to_type_does_not_fail_the_press() {
         /// Rejects the closing period alone, as the cursor does once focus
         /// moved after the last segment.
-        struct FailingPeriod;
+        #[derive(Default)]
+        struct FailingPeriod {
+            refused: usize,
+        }
 
         impl TranscriptSink for FailingPeriod {
             type Error = DictationError;
 
             fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
                 if utterance.text == "." {
+                    self.refused += 1;
                     return Err(DictationError::DeliveryTargetChanged);
                 }
                 Ok(())
@@ -6034,14 +6199,14 @@ mod tests {
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
+        let mut sink = FailingPeriod::default();
         let heard = heard("we should.");
-        publish_corrected(&mut published, heard, "we should.", &mut FailingPeriod).unwrap();
+        publish_corrected(&mut published, heard, "we should.", &mut sink).unwrap();
         let whole = Transcript::new("unused").unwrap();
 
-        let result = published
-            .finish(finished(whole), false, &mut FailingPeriod)
-            .unwrap();
+        let result = published.finish(finished(whole), false, &mut sink).unwrap();
 
+        assert_eq!(sink.refused, 1);
         assert_eq!(result.finished.transcript.as_str(), "we should.");
     }
 

@@ -65,6 +65,16 @@ impl From<aria_platform::delivery::DeliveryOutcome> for DeliveryOutcome {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Held {
+    #[default]
+    Nothing,
+    /// The field may still be applying the previous insertion.
+    OnField,
+    /// The person may need to restore focus or clear a selection.
+    OnPerson,
+}
+
 /// Where a sink's text went, once any did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Delivered {
@@ -150,6 +160,12 @@ pub trait TranscriptSink {
 
     fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), Self::Error>;
 
+    /// Retry a refused mark only with unsent words. Retrying it alone at
+    /// completion can turn a missing mark into a failed press.
+    fn close_sentence(&mut self, mark: Utterance<'_>) -> Result<(), Self::Error> {
+        self.segment(mark)
+    }
+
     fn completed(&mut self, utterance: Utterance<'_>) -> Result<(), Self::Error>;
 
     /// The operation named the engine serving this dictation.
@@ -160,13 +176,13 @@ pub trait TranscriptSink {
         None
     }
 
-    /// Whether streamed text is waiting for its field to regain focus.
-    fn is_queueing(&self) -> bool {
-        false
+    /// Report only unsent words, not an insertion still under observation.
+    fn held(&self) -> Held {
+        Held::Nothing
     }
 
-    /// Tries queued text again, with no new segment to carry it.
-    fn retry(&mut self) -> Result<(), Self::Error> {
+    /// Use `now` to pace retries between segments.
+    fn retry(&mut self, _now: std::time::Instant) -> Result<(), Self::Error> {
         Ok(())
     }
 
