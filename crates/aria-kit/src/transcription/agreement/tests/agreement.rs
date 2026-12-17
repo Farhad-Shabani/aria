@@ -1212,20 +1212,20 @@ fn a_phrase_said_again_in_a_fresh_buffer_is_new_speech() {
 #[test]
 fn agreement_delivers_a_confirmed_prefix_once() {
     let mut agreement = Agreement::default();
-    let (first, standing) = agreement.agree(heard(&["one", "two"]), None);
+    let (first, standing) = agreement.agree(heard(&["alpha", "beta"]), None);
     assert_eq!(text_of(first), None, "one decode confirms nothing");
     assert_ne!(standing, Standing::Settled);
 
-    let (second, standing) = agreement.agree(heard(&["one", "two", "three"]), None);
-    assert_eq!(text_of(second).as_deref(), Some("one two"));
+    let (second, standing) = agreement.agree(heard(&["alpha", "beta", "gamma"]), None);
+    assert_eq!(text_of(second).as_deref(), Some("alpha beta"));
     assert_ne!(
         standing,
         Standing::Settled,
         "a decode that grew has not settled"
     );
 
-    let (third, standing) = agreement.agree(heard(&["one", "two", "three"]), None);
-    assert_eq!(text_of(third).as_deref(), Some("three"));
+    let (third, standing) = agreement.agree(heard(&["alpha", "beta", "gamma"]), None);
+    assert_eq!(text_of(third).as_deref(), Some("gamma"));
     assert_eq!(standing, Standing::Settled, "two identical decodes settle");
     assert_eq!(text_of(agreement.take_tail(None)), None);
 }
@@ -1565,4 +1565,190 @@ fn a_mark_on_an_earlier_copy_of_the_last_delivered_word_stays_behind() {
 
     assert_eq!(next.as_str(), "Sam");
     assert_eq!(next.boundary_before(), &HeardBoundary::Ended);
+}
+
+#[rstest::rstest]
+#[case::year_to_words(
+    "we met in 2025*3",
+    "we met in twenty twenty five and left",
+    "we met in 2025 and left"
+)]
+#[case::words_to_year(
+    "we met in twenty twenty five",
+    "we met in 2025*3 and left",
+    "we met in twenty twenty five and left"
+)]
+#[case::dollars_to_words(
+    "rent is $2,400*5",
+    "rent is two thousand four hundred dollars now",
+    "rent is $2,400 now"
+)]
+#[case::words_to_dollars(
+    "rent is two thousand four hundred dollars",
+    "rent is $2,400*5 now",
+    "rent is two thousand four hundred dollars now"
+)]
+#[case::oh_digits("room 404*3", "room four oh four now", "room 404 now")]
+#[case::dot_clock(
+    "leaves at 7.45*3",
+    "leaves at seven forty five now",
+    "leaves at 7.45 now"
+)]
+#[case::ordinal_to_word("by the 15th", "by the fifteenth of May", "by the 15th of May")]
+#[case::word_to_ordinal("by the fifteenth", "by the 15th of May", "by the fifteenth of May")]
+fn a_delivered_number_respelled_between_digits_and_words_does_not_repeat(
+    #[case] first: &str,
+    #[case] later: &str,
+    #[case] typed: &str,
+) {
+    assert_eq!(typed_from(first, later), typed);
+}
+
+#[test]
+fn an_untimed_respelled_year_does_not_repeat() {
+    let mut agreement = Agreement::default();
+    let first = heard(&["we", "met", "in", "2025"]);
+    let later = heard(&["we", "met", "in", "twenty", "twenty", "five", "and", "left"]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, first)).as_deref(),
+        Some("we met in 2025")
+    );
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some("and left")
+    );
+}
+
+#[test]
+fn a_respelled_decimal_within_timing_drift_does_not_duplicate_the_next_word() {
+    let mut agreement = Agreement::default();
+    confirmed(
+        &mut agreement,
+        spoken_at(&[
+            ("The", 0.24, 0.32),
+            ("population", 0.32, 0.80),
+            ("reached", 0.80, 1.12),
+            ("one", 1.12, 1.36),
+            ("point", 1.36, 1.60),
+            ("two", 1.60, 1.68),
+            ("million", 1.76, 2.00),
+        ]),
+    );
+    let respelled = spoken_at(&[
+        ("The", 0.00, 0.32),
+        ("population", 0.32, 0.80),
+        ("reached", 0.80, 1.20),
+        ("1.2", 1.36, 1.92),
+        ("million", 1.92, 2.24),
+        ("in", 2.24, 2.40),
+        ("2010.", 2.48, 2.88),
+    ]);
+
+    assert_eq!(
+        text_of(confirmed(&mut agreement, respelled)).as_deref(),
+        Some("in 2010.")
+    );
+}
+
+#[test]
+fn a_sentence_end_inside_a_respelled_number_keeps_the_next_word() {
+    let mut agreement = Agreement::default();
+    confirmed(
+        &mut agreement,
+        spoken_at(&[("say", 0.0, 0.2), ("23", 0.2, 0.6)]),
+    );
+    let later = spoken_at(&[
+        ("say", 0.0, 0.2),
+        ("twenty.", 0.2, 0.5),
+        ("Three", 0.6, 0.9),
+        ("next", 0.9, 1.2),
+    ]);
+
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some("Three next")
+    );
+}
+
+#[test]
+fn a_plain_number_does_not_swallow_a_new_currency_word() {
+    let mut agreement = Agreement::default();
+    confirmed(
+        &mut agreement,
+        spoken_at(&[("we", 0.0, 0.2), ("paid", 0.2, 0.4), ("20", 0.4, 0.7)]),
+    );
+    let later = spoken_at(&[
+        ("we", 0.0, 0.2),
+        ("paid", 0.2, 0.4),
+        ("twenty", 0.4, 0.7),
+        ("dollars", 0.7, 1.0),
+    ]);
+
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some("dollars")
+    );
+}
+
+#[test]
+fn a_genuinely_repeated_number_past_drift_survives() {
+    let mut agreement = Agreement::default();
+    confirmed(
+        &mut agreement,
+        spoken_at(&[("say", 0.0, 0.3), ("2025", 0.3, 0.9)]),
+    );
+    let later = spoken_at(&[
+        ("say", 0.0, 0.3),
+        ("2025", 0.3, 0.9),
+        ("twenty", 1.2, 1.5),
+        ("twenty", 1.5, 1.8),
+        ("five", 1.8, 2.1),
+    ]);
+
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some("twenty twenty five")
+    );
+}
+
+#[rstest::rstest]
+#[case::dollars("$20", "20", "dollars")]
+#[case::percent("5%", "5", "percent")]
+fn a_delivered_symbol_number_respelled_to_two_words_keeps_its_span(
+    #[case] delivered_token: &str,
+    #[case] first_word: &str,
+    #[case] unit_word: &str,
+) {
+    let mut agreement = Agreement::default();
+    let initial = spoken_at(&[("paid", 0.0, 0.4), (delivered_token, 0.4, 1.4)]);
+    let original_end = initial[1].span.as_ref().unwrap().end;
+    assert_eq!(
+        text_of(confirmed(&mut agreement, initial)).as_deref(),
+        Some(format!("paid {delivered_token}").as_str())
+    );
+    assert_eq!(agreement.delivered.through(), Some(original_end));
+
+    let respelled = spoken_at(&[
+        ("paid", 0.0, 0.4),
+        (first_word, 0.4, 0.7),
+        (unit_word, 0.7, 1.4),
+        ("now", 1.4, 1.8),
+    ]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, respelled)).as_deref(),
+        Some("now")
+    );
+    // Retiming must not shrink the delivered token's span to the first word alone.
+    assert!(agreement.delivered.words()[1].span.as_ref().unwrap().end >= original_end);
+}
+
+#[test]
+fn split_merged_expands_a_written_number_spanning_delivered_and_waiting_words() {
+    let last = spoken_at(&[("four", 0.0, 0.3)]).pop().unwrap();
+    let waiting = spoken_at(&[("fifty", 0.3, 0.6), ("later", 0.7, 1.0)]);
+    let mut current = spoken_at(&[("450", 0.0, 0.6), ("later", 0.7, 1.0)]);
+
+    assert!(decode::split_merged(&mut current, &last, &waiting));
+    let texts: Vec<&str> = current.iter().map(|word| word.text.as_str()).collect();
+    assert_eq!(texts, ["four", "fifty", "later"]);
 }

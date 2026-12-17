@@ -1,7 +1,10 @@
 mod clock;
 mod date;
 mod grammar;
+mod spoken;
 mod unit;
+
+pub(in crate::transcription) use spoken::{SpokenWords, WrittenNumber};
 
 use std::borrow::Cow;
 use std::ops::Range;

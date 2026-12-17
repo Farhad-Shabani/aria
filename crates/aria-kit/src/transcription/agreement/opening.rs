@@ -1,13 +1,15 @@
 use std::{cell::LazyCell, ops::Range};
 
-use super::{SpokenParts, Word, spoken};
+use super::{SpokenParts, SpokenWords, Word, WrittenNumber, spoken};
 
 /// How a decode opens with words it was expected to say again.
 pub(super) struct Opening {
     pub(super) words: usize,
     /// How many words differ between those and the expected ones.
     pub(super) revised: usize,
-    /// Each expected word said again, with the decode word saying it.
+    /// Earliest decode word matched to any expected word (one-to-one or spelling).
+    pub(super) first_said: Option<usize>,
+    /// Each one-to-one expected word said again, with the decode word saying it.
     pub(super) pairs: Vec<(usize, usize)>,
     /// `unlike_next[at]`: how many words differ between `next` and the
     /// opening of the decode from word `at`. Decode words past it are free.
@@ -128,6 +130,7 @@ impl Opening {
             .unwrap_or(0);
 
         let mut pairs = Vec::new();
+        let mut first_said = None;
         let (mut row, mut column) = (rows, words);
         while row > 0 {
             let here = cost[row][column];
@@ -135,6 +138,7 @@ impl Opening {
                 row -= 1;
                 column -= 1;
                 pairs.push((row, column));
+                first_said = Some(column);
             } else if row == 1 && clipped && (here == cost[0][column] || fragments == Some(column))
             {
                 break;
@@ -143,7 +147,7 @@ impl Opening {
             {
                 row = s.expected.start;
                 column = s.decode.start;
-                pairs.push((row, column));
+                first_said = Some(column);
             } else if here == add(cost[row - 1][column], unpaired) {
                 row -= 1;
             } else {
@@ -154,6 +158,7 @@ impl Opening {
         Self {
             words,
             revised: cost[rows][words][0],
+            first_said,
             pairs,
             unlike_next: after,
         }
@@ -305,23 +310,98 @@ impl Spellings {
                 .map(|word| SpokenParts::of(&word.text))
                 .collect()
         };
+        let written_of = |words: &[Word]| -> Option<Vec<Option<WrittenNumber>>> {
+            words
+                .iter()
+                .any(|word| word.text.bytes().any(|b| b.is_ascii_digit() || b == b'-'))
+                .then(|| {
+                    words
+                        .iter()
+                        .map(|word| WrittenNumber::parse(&word.text))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|parsed| parsed.iter().any(Option::is_some))
+        };
         let (was_parts, said_parts) = (parts_of(expected), parts_of(decode));
+        let (was_written, said_written) = (written_of(expected), written_of(decode));
+        let said_spoken = was_written
+            .as_ref()
+            .map(|_| SpokenWords::from_words(decode.iter().map(|word| word.text.as_str())));
+        let was_spoken = said_written
+            .as_ref()
+            .map(|_| SpokenWords::from_words(expected.iter().map(|word| word.text.as_str())));
         let (rows, columns) = (expected.len(), decode.len());
         let mut same = vec![vec![false; columns]; rows];
         let mut ending_at = vec![Vec::new(); rows + 1];
         for row in 0..rows {
+            let was_num = was_written
+                .as_ref()
+                .and_then(|written| written[row].as_ref());
             for column in 0..columns {
-                let said_in = was_parts[row].said_in(&said_parts[column..]);
-                same[row][column] = was[row] == said[column] || said_in == Some(1);
-                let (before, now, revised) = if let Some(count @ 2..) = said_in {
-                    (1, count, false)
-                } else if let Some(count @ 2..) = said_parts[column].said_in(&was_parts[row..]) {
-                    (count, 1, false)
-                } else if let Some(name) =
-                    SpokenParts::regrouped_name(&was_parts[row..], &said_parts[column..])
-                {
-                    name
+                let exact = was[row] == said[column];
+                let said_num = said_written
+                    .as_ref()
+                    .and_then(|written| written[column].as_ref());
+                same[row][column] = match (was_num, said_num) {
+                    (Some(left), Some(right)) => left.same_as(right),
+                    _ => {
+                        exact
+                            || was_parts[row].says_word(&said_parts[column])
+                            || said_parts[column].says_word(&was_parts[row])
+                            || was_num.is_some_and(|number| {
+                                said_spoken
+                                    .as_ref()
+                                    .is_some_and(|words| number.says_word(words, column))
+                            })
+                            || said_num.is_some_and(|number| {
+                                was_spoken
+                                    .as_ref()
+                                    .is_some_and(|words| number.says_word(words, row))
+                            })
+                    }
+                };
+                let same_part_count =
+                    was_parts[row].part_count() == said_parts[column].part_count();
+                let found = if !expected[row].lies_apart_from(&decode[column]) {
+                    let lexical = (!(exact && same_part_count))
+                        .then(|| {
+                            was_parts[row]
+                                .said_in(&said_parts[column..])
+                                .filter(|&count| count >= 2)
+                                .map(|count| (1, count, false))
+                                .or_else(|| {
+                                    said_parts[column]
+                                        .said_in(&was_parts[row..])
+                                        .filter(|&count| count >= 2)
+                                        .map(|count| (count, 1, false))
+                                })
+                        })
+                        .flatten();
+                    lexical
+                        .or_else(|| {
+                            was_num
+                                .zip(said_spoken.as_ref())
+                                .and_then(|(number, words)| number.said_in(words, column))
+                                .filter(|&count| count >= 2)
+                                .map(|count| (1, count, false))
+                        })
+                        .or_else(|| {
+                            said_num
+                                .zip(was_spoken.as_ref())
+                                .and_then(|(number, words)| number.said_in(words, row))
+                                .filter(|&count| count >= 2)
+                                .map(|count| (count, 1, false))
+                        })
                 } else {
+                    None
+                };
+                let Some((before, now, revised)) = found.or_else(|| {
+                    (!same_part_count)
+                        .then(|| {
+                            SpokenParts::regrouped_name(&was_parts[row..], &said_parts[column..])
+                        })
+                        .flatten()
+                }) else {
                     continue;
                 };
                 let spelling = Spelling {
@@ -353,14 +433,7 @@ impl Spelling {
             return left[left.len() - 1].overlaps_past_drift(&right[right.len() - 1])
                 && self.overlaps(expected, decode, Word::shares_audio);
         }
-        let compatible = |a: &[Word], b: &[Word]| {
-            a.iter().all(|word| {
-                word.span.is_none()
-                    || b.iter().all(|other| other.span.is_none())
-                    || b.iter().any(|other| word.shares_audio(other))
-            })
-        };
-        compatible(left, right) && compatible(right, left)
+        Word::runs_match_audio(left, right)
     }
 
     fn overlaps(

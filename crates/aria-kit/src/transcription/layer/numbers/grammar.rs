@@ -52,6 +52,24 @@ impl Number {
         read_all(&tokens, Parser::number).or_else(|| read_all(&tokens, Parser::year))
     }
 
+    pub(super) fn from_integer(whole: u128) -> Self {
+        Self {
+            whole,
+            fraction: None,
+            scale: None,
+            spoken: Spoken::Count,
+        }
+    }
+
+    pub(super) fn from_decimal(whole: u128, fraction: String) -> Self {
+        Self {
+            whole,
+            fraction: Some(fraction),
+            scale: None,
+            spoken: Spoken::Count,
+        }
+    }
+
     pub(super) fn spoken(&self) -> Spoken {
         self.spoken
     }
@@ -59,6 +77,15 @@ impl Number {
     /// The value, when digits alone write it.
     pub(super) fn integer(&self) -> Option<u128> {
         (self.fraction.is_none() && self.scale.is_none()).then_some(self.whole)
+    }
+
+    /// Whole and fraction digits when no scale word follows.
+    pub(super) fn decimal_parts(&self) -> Option<(u128, &str)> {
+        self.scale
+            .is_none()
+            .then_some(self.fraction.as_deref())
+            .flatten()
+            .map(|fraction| (self.whole, fraction))
     }
 
     /// How many digits follow the point, when the number ends on them.
@@ -127,25 +154,20 @@ fn read_all<'t, T>(
 
 impl Token {
     fn parse_all(words: &[&str]) -> Option<Vec<Self>> {
-        Some(
-            words
-                .iter()
-                .map(|word| Self::parse(word))
-                .collect::<Option<Vec<_>>>()?
-                .concat(),
-        )
-    }
-
-    /// The tokens one word in lowercase holds: "twenty-one" holds two.
-    fn parse(word: &str) -> Option<Vec<Self>> {
-        match word {
-            "point" => Some(vec![Self::Point]),
-            "and" => Some(vec![Self::And]),
-            word if is_oh(word) => Some(vec![Self::Oh]),
-            word => number_words_in(word)
-                .map(|word| word.map(Self::Word))
-                .collect(),
+        let mut tokens = Vec::with_capacity(words.len());
+        for &word in words {
+            match word {
+                "point" => tokens.push(Self::Point),
+                "and" => tokens.push(Self::And),
+                word if is_oh(word) => tokens.push(Self::Oh),
+                word => {
+                    for parsed in number_words_in(word) {
+                        tokens.push(Self::Word(parsed?));
+                    }
+                }
+            }
         }
+        Some(tokens)
     }
 
     fn opens_under_100(self) -> bool {

@@ -91,6 +91,23 @@ impl SpokenParts {
         }
     }
 
+    pub(in crate::transcription) fn part_count(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// Whether this word is said alone by `word`, as `1` is said by "one" or
+    /// `1.5` by "1point5".
+    pub(in crate::transcription) fn says_word(&self, word: &Self) -> bool {
+        if self.parts.is_empty() || word.parts.is_empty() {
+            return false;
+        }
+        if self.parts.len() == 1 && word.parts.len() == 1 {
+            return self.parts[0].text == word.parts[0].text;
+        }
+        self.match_prefix(std::slice::from_ref(word))
+            .is_some_and(|(_, matched)| matched.len() == self.parts.len())
+    }
+
     /// How many of `words`, from the first, say this word: three for
     /// `2-step` before "two", "dash", "step". `None` when none do, or when
     /// a sentence ends inside the run.
@@ -354,5 +371,22 @@ mod tests {
         for (a, b) in [(&written, &spoken), (&spoken, &written)] {
             assert_eq!(SpokenParts::regrouped_name(a, b), None);
         }
+    }
+
+    #[rstest]
+    #[case::digit_and_word("1", "one", true)]
+    #[case::decimal_point_name("1.5", "1point5", true)]
+    #[case::empty_left("C++17", "C++17", false)]
+    #[case::empty_right("hello", "...", false)]
+    #[case::different_words("hello", "world", false)]
+    fn says_word_checks_single_word_parts(
+        #[case] left: &str,
+        #[case] right: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            SpokenParts::of(left).says_word(&SpokenParts::of(right)),
+            expected
+        );
     }
 }

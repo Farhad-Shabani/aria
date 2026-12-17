@@ -1,0 +1,675 @@
+use super::super::claim::Parts;
+use super::super::number_words::{
+    compound_ordinal, is_number_word, is_oh, is_ordinal, ordinal_value,
+};
+use super::clock::Meridiem;
+use super::grammar::{self, Number};
+use super::is_in_digits;
+
+/// Bounds lookahead when matching a written number against spoken words.
+pub(super) const MAX_NUMBER_PHRASE_WORDS: usize = 12;
+
+const OPEN_MARKS: [char; 7] = ['"', '\'', '(', '[', '{', '\u{201c}', '\u{2018}'];
+const CLOSE_MARKS: [char; 13] = [
+    '.', ',', ';', ':', '!', '?', '"', '\'', ')', ']', '}', '\u{201d}', '\u{2019}',
+];
+
+/// Pre-tokenized spoken words for matching [`WrittenNumber`] values against a
+/// word slice without re-parsing per cell.
+pub(in crate::transcription) struct SpokenWords<'a> {
+    entries: Vec<SpokenEntry<'a>>,
+}
+
+struct SpokenEntry<'a> {
+    heard: &'a str,
+    core: String,
+    written: Option<WrittenNumber>,
+    breaks_before: bool,
+    breaks_after: bool,
+    opens_spoken: bool,
+    in_number_phrase: bool,
+}
+
+impl<'a> SpokenWords<'a> {
+    pub(in crate::transcription) fn from_words(words: impl IntoIterator<Item = &'a str>) -> Self {
+        let entries = words
+            .into_iter()
+            .map(|raw| {
+                let parts = Parts::of(raw);
+                let heard = &raw[parts.lead.len()..raw.len() - parts.trail.len()];
+                let written = WrittenNumber::parse(raw);
+                let opens_spoken = written.is_some()
+                    || is_number_word(&parts.core)
+                    || is_ordinal(&parts.core)
+                    || is_oh(&parts.core)
+                    || is_in_digits(&parts.core);
+                let in_number_phrase = opens_spoken || is_phrase_continuation(&parts.core, heard);
+                SpokenEntry {
+                    heard,
+                    core: parts.core,
+                    written,
+                    breaks_before: !parts.lead.is_empty(),
+                    breaks_after: !parts.trail.is_empty(),
+                    opens_spoken,
+                    in_number_phrase,
+                }
+            })
+            .collect();
+        Self { entries }
+    }
+
+    pub(in crate::transcription) fn from_leading(words: impl IntoIterator<Item = &'a str>) -> Self {
+        Self::from_words(words.into_iter().take(MAX_NUMBER_PHRASE_WORDS))
+    }
+}
+
+/// A single written number token parsed for spoken-equivalence matching.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::transcription) struct WrittenNumber {
+    kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kind {
+    Dollars {
+        whole: u128,
+        cents: Option<u8>,
+    },
+    Percent(Plain),
+    Ordinal(u128),
+    MeridiemTime {
+        hour: u128,
+        minutes: Option<u128>,
+        meridiem: Meridiem,
+    },
+    Clock {
+        hour: u128,
+        minutes: u128,
+    },
+    Plain(Plain),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Plain {
+    /// Whole count without leading zeros, as `2025` or `2,400`.
+    Integer { value: u128, digits: String },
+    /// Digit sequence read digit by digit, as `555-1234` or `02139`.
+    Digits(String),
+    /// Decimal or dot-separated clock time, as `1.2` or `7.45`.
+    Decimal { whole: u128, fraction: String },
+    /// Version with two or more dots, as `2.4.0`.
+    Dotted(String),
+}
+
+impl WrittenNumber {
+    pub(in crate::transcription) fn parse(word: &str) -> Option<Self> {
+        let raw = trim_outer_marks(word);
+        if raw.is_empty() || !raw.bytes().any(|b| b.is_ascii_digit() || b == b'-') {
+            return None;
+        }
+        if !raw.bytes().any(|b| b.is_ascii_digit()) {
+            return parse_hyphenated_word(raw).map(|kind| Self { kind });
+        }
+        let kind = parse_dollars(raw)
+            .or_else(|| parse_percent(raw))
+            .or_else(|| parse_meridiem_time(raw))
+            .or_else(|| parse_ordinal(raw))
+            .or_else(|| parse_clock(raw))
+            .or_else(|| parse_plain(raw).map(Kind::Plain))?;
+        Some(Self { kind })
+    }
+
+    /// Whether two written numbers represent the same value and kind, keeping
+    /// currency, percent, ordinal, and time forms distinct from plain numbers
+    /// while matching equivalent digit formats (`555-1234` and `5551234`,
+    /// `7.45` and `7:45`).
+    pub(in crate::transcription) fn same_as(&self, other: &Self) -> bool {
+        if self == other {
+            return true;
+        }
+        match (&self.kind, &other.kind) {
+            (Kind::Plain(Plain::Digits(a)), Kind::Plain(Plain::Integer { digits: b, .. }))
+            | (Kind::Plain(Plain::Integer { digits: a, .. }), Kind::Plain(Plain::Digits(b))) => {
+                a == b
+            }
+            (Kind::Clock { hour, minutes }, Kind::Plain(Plain::Decimal { whole, fraction }))
+            | (Kind::Plain(Plain::Decimal { whole, fraction }), Kind::Clock { hour, minutes }) => {
+                hour == whole
+                    && fraction.len() == 2
+                    && fraction.parse::<u128>().ok() == Some(*minutes)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `words` at `at` alone says this written number.
+    pub(in crate::transcription) fn says_word(&self, words: &SpokenWords<'_>, at: usize) -> bool {
+        let Some(entry) = words.entries.get(at) else {
+            return false;
+        };
+        if entry.core.is_empty() || !entry.opens_spoken {
+            return false;
+        }
+        if let Some(other) = &entry.written {
+            return self.same_as(other);
+        }
+        let core = [entry.core.as_str()];
+        self.matches_entries(std::slice::from_ref(entry), &core)
+    }
+
+    /// How many leading words of `words` from `from` say this written number,
+    /// taking the longest match within [`MAX_NUMBER_PHRASE_WORDS`] without
+    /// crossing sentence or clause punctuation.
+    pub(in crate::transcription) fn said_in(
+        &self,
+        words: &SpokenWords<'_>,
+        from: usize,
+    ) -> Option<usize> {
+        let first = words.entries.get(from)?;
+        if first.core.is_empty() || !first.opens_spoken {
+            return None;
+        }
+        if first
+            .written
+            .as_ref()
+            .is_some_and(|other| self.same_as(other))
+        {
+            return Some(1);
+        }
+        let limit = (words.entries.len() - from).min(MAX_NUMBER_PHRASE_WORDS);
+        let mut run_len = 0;
+        for offset in 0..limit {
+            let entry = &words.entries[from + offset];
+            if entry.core.is_empty()
+                || !entry.in_number_phrase
+                || (offset > 0 && entry.breaks_before)
+            {
+                break;
+            }
+            run_len = offset + 1;
+            if entry.breaks_after {
+                break;
+            }
+        }
+        if run_len == 0 {
+            return None;
+        }
+        let slice = &words.entries[from..from + run_len];
+        let mut cores = [""; MAX_NUMBER_PHRASE_WORDS];
+        for (slot, entry) in cores.iter_mut().zip(slice) {
+            *slot = entry.core.as_str();
+        }
+        let mut longest = None;
+        for len in 1..=run_len {
+            if self.matches_entries(&slice[..len], &cores[..len]) {
+                longest = Some(len);
+            }
+        }
+        longest
+    }
+
+    fn matches_entries(&self, words: &[SpokenEntry<'_>], cores: &[&str]) -> bool {
+        match &self.kind {
+            Kind::Dollars { whole, cents } => matches_dollars(*whole, *cents, cores),
+            Kind::Percent(plain) => matches_percent(plain, cores),
+            Kind::Ordinal(value) => matches_ordinal(*value, cores),
+            Kind::MeridiemTime {
+                hour,
+                minutes,
+                meridiem,
+            } => matches_meridiem_time(*hour, *minutes, *meridiem, words, cores),
+            Kind::Clock { hour, minutes } => grammar::clock(cores) == Some((*hour, Some(*minutes))),
+            Kind::Plain(plain) => matches_plain(plain, cores),
+        }
+    }
+}
+
+fn trim_outer_marks(word: &str) -> &str {
+    word.trim_start_matches(OPEN_MARKS)
+        .trim_end_matches(CLOSE_MARKS)
+}
+
+fn parse_hyphenated_word(raw: &str) -> Option<Kind> {
+    if !raw.contains('-') {
+        return None;
+    }
+    let lower = raw.to_lowercase();
+    if is_number_word(&lower) {
+        let value = Number::parse(&[lower.as_str()])?.integer()?;
+        return Some(Kind::Plain(Plain::Integer {
+            value,
+            digits: value.to_string(),
+        }));
+    }
+    if is_ordinal(&lower) {
+        return ordinal_value(&lower).map(Kind::Ordinal);
+    }
+    None
+}
+
+fn parse_dollars(raw: &str) -> Option<Kind> {
+    let body = raw.strip_prefix('$')?;
+    if let Some((whole_str, frac_str)) = body.split_once('.') {
+        let whole_digits = strip_thousands(whole_str)?;
+        if whole_digits.is_empty() || !is_ascii_digits(frac_str) {
+            return None;
+        }
+        let whole = whole_digits.parse::<u128>().ok()?;
+        let cents = match frac_str.len() {
+            1 => frac_str.parse::<u8>().ok()?.checked_mul(10)?,
+            2 => frac_str.parse::<u8>().ok()?,
+            _ => return None,
+        };
+        return Some(Kind::Dollars {
+            whole,
+            cents: Some(cents),
+        });
+    }
+    let whole_digits = strip_thousands(body)?;
+    let whole = whole_digits.parse::<u128>().ok()?;
+    Some(Kind::Dollars { whole, cents: None })
+}
+
+fn parse_percent(raw: &str) -> Option<Kind> {
+    let body = raw.strip_suffix('%')?;
+    let plain = parse_plain(body)?;
+    matches!(plain, Plain::Integer { .. } | Plain::Decimal { .. }).then_some(Kind::Percent(plain))
+}
+
+fn parse_meridiem_time(raw: &str) -> Option<Kind> {
+    let lower = raw.to_ascii_lowercase();
+    let (body, meridiem) = if let Some(body) = lower.strip_suffix("am") {
+        (body, Meridiem::Am)
+    } else {
+        (lower.strip_suffix("pm")?, Meridiem::Pm)
+    };
+    if let Some((hour, minutes)) =
+        parse_clock_parts(body, ':').or_else(|| parse_clock_parts(body, '.'))
+    {
+        return Some(Kind::MeridiemTime {
+            hour,
+            minutes: Some(minutes),
+            meridiem,
+        });
+    }
+    if !is_ascii_digits(body) {
+        return None;
+    }
+    let hour = body.parse::<u128>().ok()?;
+    (1..=12).contains(&hour).then_some(Kind::MeridiemTime {
+        hour,
+        minutes: None,
+        meridiem,
+    })
+}
+
+fn parse_ordinal(raw: &str) -> Option<Kind> {
+    let lower = raw.to_ascii_lowercase();
+    let (body, suffix) = ["st", "nd", "rd", "th"]
+        .into_iter()
+        .find_map(|suffix| lower.strip_suffix(suffix).map(|body| (body, suffix)))?;
+    let digits = strip_thousands(body)?;
+    let value = digits.parse::<u128>().ok()?;
+    if value == 0 {
+        return None;
+    }
+    let expected = match value % 100 {
+        11..=13 => "th",
+        _ => match value % 10 {
+            1 => "st",
+            2 => "nd",
+            3 => "rd",
+            _ => "th",
+        },
+    };
+    (suffix == expected).then_some(Kind::Ordinal(value))
+}
+
+fn parse_clock(raw: &str) -> Option<Kind> {
+    let (hour, minutes) = parse_clock_parts(raw, ':')?;
+    Some(Kind::Clock { hour, minutes })
+}
+
+fn parse_clock_parts(raw: &str, sep: char) -> Option<(u128, u128)> {
+    let (hour_str, min_str) = raw.split_once(sep)?;
+    if !is_ascii_digits(hour_str) || min_str.len() != 2 || !is_ascii_digits(min_str) {
+        return None;
+    }
+    let hour = hour_str.parse::<u128>().ok()?;
+    let minutes = min_str.parse::<u128>().ok()?;
+    ((1..=12).contains(&hour) && minutes < 60).then_some((hour, minutes))
+}
+
+fn parse_plain(raw: &str) -> Option<Plain> {
+    if raw.contains('-') {
+        let mut digits = String::new();
+        for part in raw.split('-') {
+            if !is_ascii_digits(part) {
+                return None;
+            }
+            digits.push_str(part);
+        }
+        return (digits.len() >= 3).then_some(Plain::Digits(digits));
+    }
+    if raw.contains('.') {
+        let parts: Vec<&str> = raw.split('.').collect();
+        if parts.len() == 2 {
+            let whole_digits = strip_thousands(parts[0])?;
+            let frac = parts[1];
+            if !is_ascii_digits(frac) {
+                return None;
+            }
+            let whole = whole_digits.parse::<u128>().ok()?;
+            return Some(Plain::Decimal {
+                whole,
+                fraction: frac.to_owned(),
+            });
+        }
+        if parts.len() >= 3 && parts.iter().all(|part| is_ascii_digits(part)) {
+            return Some(Plain::Dotted(raw.to_owned()));
+        }
+        return None;
+    }
+    let digits = strip_thousands(raw)?;
+    if digits.len() > 1 && digits.starts_with('0') {
+        return (digits.len() >= 3).then_some(Plain::Digits(digits));
+    }
+    let value = digits.parse::<u128>().ok()?;
+    Some(Plain::Integer { value, digits })
+}
+
+fn strip_thousands(raw: &str) -> Option<String> {
+    if !raw.contains(',') {
+        return is_ascii_digits(raw).then(|| raw.to_owned());
+    }
+    let mut parts = raw.split(',');
+    let first = parts.next()?;
+    if first.is_empty() || first.len() > 3 || !is_ascii_digits(first) {
+        return None;
+    }
+    let mut digits = String::from(first);
+    for group in parts {
+        if group.len() != 3 || !is_ascii_digits(group) {
+            return None;
+        }
+        digits.push_str(group);
+    }
+    Some(digits)
+}
+
+fn is_ascii_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn matches_plain(plain: &Plain, cores: &[&str]) -> bool {
+    match plain {
+        Plain::Integer { value, digits } => {
+            if Number::parse(cores).and_then(|number| number.integer()) == Some(*value) {
+                return true;
+            }
+            digits.len() >= 3 && grammar::digits(cores).as_deref() == Some(digits.as_str())
+        }
+        Plain::Digits(digits) => {
+            digits.len() >= 3 && grammar::digits(cores).as_deref() == Some(digits.as_str())
+        }
+        Plain::Decimal { whole, fraction } => {
+            if let Some(number) = Number::parse(cores)
+                && number.decimal_parts() == Some((*whole, fraction.as_str()))
+            {
+                return true;
+            }
+            if (1..=12).contains(whole)
+                && fraction.len() == 2
+                && let Ok(minutes) = fraction.parse::<u128>()
+                && minutes < 60
+                && grammar::clock(cores) == Some((*whole, Some(minutes)))
+            {
+                return true;
+            }
+            false
+        }
+        Plain::Dotted(expected) => grammar::dotted(cores).as_deref() == Some(expected.as_str()),
+    }
+}
+
+fn matches_dollars(whole: u128, cents: Option<u8>, cores: &[&str]) -> bool {
+    let Some((&last, before)) = cores.split_last() else {
+        return false;
+    };
+    if before.is_empty() {
+        return false;
+    }
+    if matches!(last, "dollar" | "dollars") {
+        let Some(number) = parse_amount_number(before) else {
+            return false;
+        };
+        if let Some(integer) = number.integer() {
+            return integer == whole && matches!(cents, None | Some(0));
+        }
+        if let Some((num_whole, frac)) = number.decimal_parts() {
+            let parsed_cents = match frac.len() {
+                1 => frac.parse::<u8>().ok().and_then(|d| d.checked_mul(10)),
+                2 => frac.parse::<u8>().ok(),
+                _ => None,
+            };
+            return num_whole == whole && parsed_cents == cents;
+        }
+        return false;
+    }
+    if matches!(last, "cent" | "cents") {
+        // Either "<cents> cents" (when whole == 0) or "<dollars> dollars [and] <cents> cents".
+        if let Some(dollar_at) = before
+            .iter()
+            .position(|word| matches!(*word, "dollar" | "dollars"))
+        {
+            let dollar_words = &before[..dollar_at];
+            let rest = &before[dollar_at + 1..];
+            let cent_words = rest.strip_prefix(&["and"]).unwrap_or(rest);
+            if dollar_words.is_empty() || cent_words.is_empty() {
+                return false;
+            }
+            let (Some(dollars), Some(cent_num)) = (
+                parse_amount_number(dollar_words),
+                parse_amount_number(cent_words),
+            ) else {
+                return false;
+            };
+            let parsed_cents = cent_num
+                .integer()
+                .filter(|&value| value < 100)
+                .and_then(|value| u8::try_from(value).ok());
+            return dollars.integer() == Some(whole)
+                && parsed_cents.is_some()
+                && parsed_cents == cents;
+        }
+        if whole == 0
+            && let Some(cent_num) = parse_amount_number(before).and_then(|number| number.integer())
+        {
+            return cents.is_some_and(|c| u128::from(c) == cent_num);
+        }
+    }
+    false
+}
+
+fn matches_percent(plain: &Plain, cores: &[&str]) -> bool {
+    let Some((&"percent", before)) = cores.split_last() else {
+        return false;
+    };
+    if before.is_empty() {
+        return false;
+    }
+    if before.len() == 1 && parse_plain(before[0]).as_ref() == Some(plain) {
+        return true;
+    }
+    matches_plain(plain, before)
+}
+
+fn matches_ordinal(value: u128, cores: &[&str]) -> bool {
+    match cores {
+        [single] => ordinal_value(single) == Some(value),
+        [tens, unit] => compound_ordinal(tens, unit) == Some(value),
+        _ => false,
+    }
+}
+
+fn matches_meridiem_time(
+    hour: u128,
+    minutes: Option<u128>,
+    meridiem: Meridiem,
+    words: &[SpokenEntry<'_>],
+    cores: &[&str],
+) -> bool {
+    let Some((last, _)) = words.split_last() else {
+        return false;
+    };
+    let Some((_, before_cores)) = cores.split_last() else {
+        return false;
+    };
+    if before_cores.is_empty() {
+        return false;
+    }
+    let Some((parsed_meridiem, _)) = Meridiem::parse(last.heard) else {
+        return false;
+    };
+    if parsed_meridiem != meridiem {
+        return false;
+    }
+    if before_cores.len() == 1 {
+        let single = before_cores[0];
+        if let Some((h, m)) =
+            parse_clock_parts(single, ':').or_else(|| parse_clock_parts(single, '.'))
+        {
+            return h == hour && minutes == Some(m);
+        }
+        if is_ascii_digits(single) && single.parse::<u128>().ok() == Some(hour) && minutes.is_none()
+        {
+            return true;
+        }
+    }
+    grammar::clock(before_cores) == Some((hour, minutes))
+}
+
+fn parse_amount_number(cores: &[&str]) -> Option<Number> {
+    if let Some(number) = Number::parse(cores) {
+        return Some(number);
+    }
+    if cores.len() == 1 {
+        match parse_plain(cores[0])? {
+            Plain::Integer { value, .. } => return Some(Number::from_integer(value)),
+            Plain::Decimal { whole, fraction } => {
+                return Some(Number::from_decimal(whole, fraction));
+            }
+            Plain::Digits(_) | Plain::Dotted(_) => {}
+        }
+    }
+    None
+}
+
+fn is_phrase_continuation(core: &str, heard: &str) -> bool {
+    matches!(
+        core,
+        "point" | "and" | "dollar" | "dollars" | "cent" | "cents" | "percent"
+    ) || Meridiem::parse(heard).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::{SpokenWords, WrittenNumber};
+
+    fn spoken<'a>(words: &[&'a str]) -> SpokenWords<'a> {
+        SpokenWords::from_words(words.iter().copied())
+    }
+
+    #[rstest]
+    #[case::year("2025", &["twenty", "twenty", "five", "and", "left"], 3)]
+    #[case::year_hyphenated("2024", &["twenty", "twenty-four", "we"], 2)]
+    #[case::year_counted("2003", &["two", "thousand", "and", "three", "then"], 4)]
+    #[case::dollars_and_cents(
+        "$24.50.",
+        &["twenty", "four", "dollars", "and", "fifty", "cents", "now"],
+        6
+    )]
+    #[case::dollars_thousands(
+        "$2,400",
+        &["two", "thousand", "four", "hundred", "dollars", "a", "month"],
+        5
+    )]
+    #[case::dollars_whole("$20", &["twenty", "dollars", "to"], 2)]
+    #[case::dollars_from_digits("$24", &["24", "dollars", "now"], 2)]
+    #[case::cents_only("$0.25", &["twenty", "five", "cents", "each"], 3)]
+    #[case::dot_clock("7.45", &["seven", "forty", "five", "so"], 3)]
+    #[case::colon_clock("3:30", &["three", "thirty", "to"], 2)]
+    #[case::phone_digits(
+        "5551234",
+        &["five", "five", "five", "one", "two", "three", "four", "when"],
+        7
+    )]
+    #[case::hyphenated_phone(
+        "555-1234",
+        &["five", "five", "five", "one", "two", "three", "four", "when"],
+        7
+    )]
+    #[case::hundreds_with_and("123", &["one", "hundred", "and", "twenty", "three", "units"], 5)]
+    #[case::oh_digits("404", &["four", "oh", "four", "on"], 3)]
+    #[case::hundreds_no_and("404", &["four", "hundred", "four", "on"], 3)]
+    #[case::flight_digits("817", &["eight", "seventeen", "lands"], 2)]
+    #[case::decimal("1.2", &["one", "point", "two", "million"], 3)]
+    #[case::decimal_larger("30.5", &["thirty", "point", "five", "kg"], 3)]
+    #[case::dotted_version("2.4.0", &["two", "point", "four", "point", "zero", "ships"], 5)]
+    #[case::ordinal_single("15th", &["fifteenth", "of", "May"], 1)]
+    #[case::ordinal_compound("21st", &["twenty", "first", "two"], 2)]
+    #[case::meridiem_word("9am.", &["nine", "am", "tomorrow"], 2)]
+    #[case::meridiem_dotted("9am", &["nine", "a.m.", "tomorrow"], 2)]
+    #[case::meridiem_digit("9am", &["9", "AM", "tomorrow"], 2)]
+    #[case::percent("5%", &["five", "percent", "more"], 2)]
+    #[case::tens("36", &["thirty", "six", "people"], 2)]
+    #[case::single_tens("30", &["thirty", "days"], 1)]
+    #[case::hyphenated_number("twenty-four", &["twenty", "four", "dollars"], 2)]
+    #[case::hyphenated_ordinal("twenty-first", &["twenty", "first", "of"], 2)]
+    #[case::commas_dropped("$2,400", &["$2400", "a"], 1)]
+    #[case::opening_paren_dollars("$20", &["(20", "dollars)", "now"], 2)]
+    fn a_written_number_matches_its_spoken_words(
+        #[case] written: &str,
+        #[case] words: &[&str],
+        #[case] count: usize,
+    ) {
+        let parsed = WrittenNumber::parse(written).expect("written number parses");
+        assert_eq!(parsed.said_in(&spoken(words), 0), Some(count));
+    }
+
+    #[rstest]
+    #[case::dot_and_colon_meridiem("9.30am", "9:30am", true)]
+    #[case::hyphenated_number("twenty-one", "21", true)]
+    #[case::hyphenated_ordinal("twenty-first", "21st", true)]
+    #[case::word_tens("30", "thirty", true)]
+    #[case::word_ordinal("15th", "fifteenth", true)]
+    #[case::different_value("30", "twenty", false)]
+    #[case::plain_word("30", "days", false)]
+    fn a_written_number_matches_a_single_word_or_not(
+        #[case] written: &str,
+        #[case] other: &str,
+        #[case] matches: bool,
+    ) {
+        let parsed = WrittenNumber::parse(written).expect("written number parses");
+        assert_eq!(parsed.says_word(&spoken(&[other]), 0), matches);
+    }
+
+    #[rstest]
+    #[case::sentence_end_inside("23", &["twenty.", "Three", "next"])]
+    #[case::comma_inside("23", &["twenty,", "three"])]
+    #[case::two_digits_alone("12", &["one", "two"])]
+    #[case::plain_number_does_not_eat_dollars("20", &["twenty", "dollars"])]
+    #[case::wrong_ordinal_suffix("21th", &["twenty", "first"])]
+    #[case::overflow_digits("99999999999999999999999999999999999999999", &["one"])]
+    fn boundaries_and_mismatches_do_not_match(#[case] written: &str, #[case] words: &[&str]) {
+        let matched = WrittenNumber::parse(written).and_then(|n| n.said_in(&spoken(words), 0));
+        if written == "20" {
+            // "20" matches "twenty" alone, never swallowing "dollars".
+            assert_eq!(matched, Some(1));
+        } else {
+            assert_eq!(matched, None);
+        }
+    }
+}

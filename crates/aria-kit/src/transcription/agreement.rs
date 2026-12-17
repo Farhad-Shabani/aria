@@ -7,7 +7,7 @@ use crate::audio::{RecordingReader, canonical_duration, canonical_samples};
 use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
 
-use super::layer::SpokenParts;
+use super::layer::{SpokenParts, SpokenWords, WrittenNumber};
 use super::sentences::{HeardBoundary, ends_sentence, without_closing_mark};
 use super::{
     ChunkStep, Horizon, Hypothesis, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
@@ -1034,9 +1034,8 @@ impl Agreement {
         let opening = Opening::of(expected.words, expected.clipped, self.waiting(), words, cut);
         if let Some(window) = lookback
             && let Some(span) = opening
-                .pairs
-                .first()
-                .and_then(|&(_, said)| words[said].span.as_ref())
+                .first_said
+                .and_then(|said| words[said].span.as_ref())
             && span.start >= self.start
         {
             // A match wholly inside the opening silence cannot be a new utterance.
@@ -1524,6 +1523,37 @@ impl Word {
             })
     }
 
+    /// Whether two word runs occupy compatible audio for an exact spelling match.
+    /// Untimed runs stay compatible; timed runs must overlap overall with no
+    /// word lying apart beyond [`Self::DRIFT`].
+    pub(super) fn runs_match_audio(left: &[Self], right: &[Self]) -> bool {
+        let span_of = |words: &[Self]| -> Option<std::ops::Range<u64>> {
+            words.iter().filter_map(|word| word.span.as_ref()).fold(
+                None,
+                |whole: Option<std::ops::Range<u64>>, span| {
+                    Some(match whole {
+                        Some(whole) => whole.start.min(span.start)..whole.end.max(span.end),
+                        None => span.clone(),
+                    })
+                },
+            )
+        };
+        let (Some(left_span), Some(right_span)) = (span_of(left), span_of(right)) else {
+            return true;
+        };
+        if left_span.start >= right_span.end || right_span.start >= left_span.end {
+            return false;
+        }
+        let near = |a: &[Self], b: &[Self]| {
+            a.iter().all(|word| {
+                word.span.is_none()
+                    || b.iter()
+                        .any(|other| other.span.is_some() && !word.lies_apart_from(other))
+            })
+        };
+        near(left, right) && near(right, left)
+    }
+
     /// This word, ending in the marks `word` ends in instead of its own.
     fn with_marks_of(mut self, word: &Self) -> Self {
         let unmarked = |text: &str| text.trim_end_matches(MARKS).len();
@@ -1569,23 +1599,51 @@ fn lcp(previous: &[Word], current: &[Word]) -> usize {
 }
 
 /// How many opening words of `words` say `delivered`. Each word says one
-/// delivered word, however reworded, or several it runs together, as `API`
-/// says "A P I". `None` when `words` end first.
+/// delivered word, however reworded, or matches a multi-word spelling in
+/// either direction, as `API` says "A P I" and `2025` says "twenty twenty
+/// five". `None` when `words` end first.
 fn said_through(delivered: &[Word], words: &[Word]) -> Option<usize> {
-    let parts: Vec<_> = delivered
+    let was_parts: Vec<_> = delivered
         .iter()
         .map(|word| SpokenParts::of(&word.text))
         .collect();
-    let mut was = 0;
-    for (said, word) in words.iter().enumerate() {
-        if was >= delivered.len() {
-            return Some(said);
+    let said_parts: Vec<_> = words
+        .iter()
+        .map(|word| SpokenParts::of(&word.text))
+        .collect();
+    let was_spoken = std::cell::LazyCell::new(|| {
+        SpokenWords::from_words(delivered.iter().map(|word| word.text.as_str()))
+    });
+    let (mut was, mut said) = (0, 0);
+    while was < delivered.len() {
+        if said >= words.len() {
+            return None;
         }
-        was += SpokenParts::of(&word.text)
-            .said_in(&parts[was..])
-            .unwrap_or(1);
+        if let Some(count @ 2..) = said_parts[said].said_in(&was_parts[was..]) {
+            was += count;
+            said += 1;
+        } else if let Some(count @ 2..) = was_parts[was].said_in(&said_parts[said..]) {
+            was += 1;
+            said += count;
+        } else if let Some(count @ 2..) =
+            WrittenNumber::parse(&words[said].text).and_then(|n| n.said_in(&was_spoken, was))
+        {
+            was += count;
+            said += 1;
+        } else if let Some(number) = WrittenNumber::parse(&delivered[was].text)
+            && let Some(count @ 2..) = number.said_in(
+                &SpokenWords::from_leading(words[said..].iter().map(|word| word.text.as_str())),
+                0,
+            )
+        {
+            was += 1;
+            said += count;
+        } else {
+            was += 1;
+            said += 1;
+        }
     }
-    (was >= delivered.len()).then_some(words.len())
+    Some(said)
 }
 
 /// A final period can change between decodes, but `toml` cannot confirm `.toml`.
