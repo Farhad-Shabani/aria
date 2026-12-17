@@ -1807,8 +1807,6 @@ fn a_tail_after_a_collapsed_number_keeps_the_word_after_it() {
 
 #[test]
 fn an_open_number_phrase_waits_before_confirmation_and_survives_respelling() {
-    // Reproduces clip 32: decodes 3 and 4 agree only on "twenty" because
-    // "twenty-four" becomes "twenty four", then decode 5 writes "2024".
     let mut agreement = Agreement::default();
     let mut typed = Vec::new();
     let decodes: [&[(&str, f32, f32)]; 5] = [
@@ -1859,7 +1857,6 @@ fn an_open_number_phrase_waits_before_confirmation_and_survives_respelling() {
 
 #[test]
 fn an_open_currency_phrase_waits_for_its_unit_before_respelling() {
-    // Reproduces clip 04: "twenty four" must wait while "dollars." continues it.
     let mut agreement = Agreement::default();
     let mut typed = Vec::new();
     let decodes: [&[(&str, f32, f32)]; 4] = [

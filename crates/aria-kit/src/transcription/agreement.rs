@@ -1075,8 +1075,9 @@ impl Agreement {
     /// Takes one decode. Returns the words it newly agrees on with the last
     /// one, and how the decode stands.
     ///
-    /// With `skipped`, where speech the decode skipped begins, only the
-    /// words before it go out: the ones past it would leave a hole behind.
+    /// Words past `skipped` wait so delivery leaves no hole behind. Agreed
+    /// words inside a split number phrase also wait until the phrase closes or
+    /// a pause ends it.
     fn agree(
         &mut self,
         current: Vec<Word>,
@@ -1398,9 +1399,9 @@ impl Agreement {
         }
     }
 
-    /// A decode that hears several words fewer than the last one did
-    /// dropped part of its window. It stays out of the record: settling on
-    /// it would cut audio it never heard.
+    /// Whether `current` dropped part of its window rather than collapsing
+    /// multi-word spellings. Aligns shorter decodes with [`Opening::of`] and
+    /// drops only when more than `TOLERATED_LOSS` words still differ.
     fn dropped_window(&self, current: &[Word]) -> bool {
         let lost = self.candidate.len().saturating_sub(current.len());
         if lost <= TOLERATED_LOSS {
@@ -1564,8 +1565,8 @@ impl Word {
     }
 
     /// Whether two word runs occupy compatible audio for an exact spelling match.
-    /// Untimed runs stay compatible; timed runs must overlap overall with no
-    /// word lying apart beyond [`Self::DRIFT`].
+    /// Either untimed run matches. Timed runs must overlap overall, and each timed
+    /// word must lie within [`Self::DRIFT`] of at least one timed word in the other run.
     fn runs_match_audio(left: &[Self], right: &[Self]) -> bool {
         let span_of = |words: &[Self]| -> Option<std::ops::Range<u64>> {
             words.iter().filter_map(|word| word.span.as_ref()).fold(
@@ -1657,8 +1658,8 @@ fn lcp(previous: &[Word], current: &[Word]) -> usize {
 
 /// How many opening words of `words` say `delivered`. Each word says one
 /// delivered word, however reworded, or matches a multi-word spelling in
-/// either direction, as `API` says "A P I" and `2025` says "twenty twenty
-/// five". `None` when `words` end first.
+/// either direction. Examples include `API` for "A P I" and `2025` for
+/// "twenty twenty five". Returns `None` when `words` end first.
 fn said_through(delivered: &[Word], words: &[Word]) -> Option<usize> {
     if delivered.is_empty() {
         return Some(0);

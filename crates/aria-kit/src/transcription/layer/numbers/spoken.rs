@@ -18,7 +18,7 @@ const CLOSE_MARKS: [char; 13] = [
 ];
 
 /// Pre-tokenized spoken words for matching [`WrittenNumber`] values against a
-/// word slice without re-parsing per cell.
+/// word slice without repeated parsing.
 pub(in crate::transcription) struct SpokenWords<'a> {
     entries: Vec<SpokenEntry<'a>>,
 }
