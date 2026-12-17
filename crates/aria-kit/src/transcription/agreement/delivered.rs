@@ -1,19 +1,39 @@
-use super::{Again, CARRIED_WORDS, HeardBoundary, Word, lcp, spoken_chars, without_closing_mark};
+use super::{CARRIED_WORDS, HeardBoundary, Word, lcp, spoken_chars, without_closing_mark};
 
-/// Delivered words a decode may hear again: the last ones from before the
-/// buffer's cut, then the buffer's own. Each keeps the timing of the latest
-/// decode that said it again unchanged. It also knows where their audio
-/// ends, which bounds every cut.
+/// Delivered words a decode may hear again: carried words from before
+/// the cut followed by this buffer's own.
 #[derive(Default)]
 pub(super) struct Delivered {
     words: Vec<Word>,
     /// How many of `words` went out before the buffer's cut.
     carried: usize,
-    /// The delivered end: the latest end a delivered word reached, or the
-    /// last word's end once a decode retimes it. `None` while the last
-    /// word out is untimed: its end is unknown, and a cut before it would
-    /// deliver it twice.
+    /// End of the last delivered word's audio, clamped against the prior
+    /// end on `push` and overwritten on `retime`. `None` when the last
+    /// delivered word is untimed so cuts do not drop or repeat it.
     through: Option<u64>,
+}
+
+/// Delivered slice a decode may hear again. Keeps `offset` private so
+/// retiming indices stay owned by [`Delivered`].
+pub(super) struct Expected<'a> {
+    offset: usize,
+    pub(super) words: &'a [Word],
+    pub(super) clipped: bool,
+}
+
+impl Expected<'_> {
+    pub(super) fn retiming(&self, pairs: &[(usize, usize)]) -> Retiming {
+        Retiming {
+            pairs: pairs
+                .iter()
+                .map(|&(was, said)| (self.offset + was, said))
+                .collect(),
+        }
+    }
+}
+
+pub(super) struct Retiming {
+    pairs: Vec<(usize, usize)>,
 }
 
 impl Delivered {
@@ -21,48 +41,76 @@ impl Delivered {
         &self.words
     }
 
+    pub(super) fn last(&self) -> Option<&Word> {
+        self.words.last()
+    }
+
     pub(super) fn through(&self) -> Option<u64> {
         self.through
     }
 
-    /// The words that went out before the buffer's cut.
-    pub(super) fn carried(&self) -> &[Word] {
-        &self.words[..self.carried]
-    }
-
-    /// The buffer's own delivered words.
     pub(super) fn own(&self) -> &[Word] {
         &self.words[self.carried..]
     }
 
-    /// Adds `words` as delivered, and moves the delivered end to the last
-    /// one's. When speech `GoesOn` across the boundary before them, the
-    /// last word delivered loses its closing mark.
-    pub(super) fn push(&mut self, words: &[Word], before: &HeardBoundary) {
-        if *before == HeardBoundary::GoesOn
-            && let Some(last) = self.words.last_mut()
-        {
-            last.text.truncate(without_closing_mark(&last.text).len());
+    pub(super) fn since_lookback(&self, from: u64) -> Expected<'_> {
+        let offset = self
+            .words
+            .iter()
+            .rposition(|word| word.span.as_ref().is_some_and(|span| span.end <= from))
+            .map_or(0, |before| before + 1);
+        let words = &self.words[offset..];
+        let clipped = words
+            .first()
+            .and_then(|word| word.span.as_ref())
+            .is_some_and(|span| span.start < from);
+        Expected {
+            offset,
+            words,
+            clipped,
         }
-        self.through = match words.last() {
-            Some(last) => last
-                .span
-                .as_ref()
-                .map(|span| span.end.max(self.through.unwrap_or(0))),
-            None => self.through,
+    }
+
+    pub(super) fn past_cut(&self, start: u64) -> Expected<'_> {
+        let offset = self.words[..self.carried]
+            .iter()
+            .rposition(|word| word.span.as_ref().is_none_or(|span| span.end <= start))
+            .map_or(0, |before| before + 1);
+        Expected {
+            offset,
+            words: &self.words[offset..],
+            clipped: false,
+        }
+    }
+
+    pub(super) fn push(&mut self, words: &[Word], before: &HeardBoundary) {
+        let Some(last) = words.last() else {
+            return;
         };
+        if *before == HeardBoundary::GoesOn
+            && let Some(prior) = self.words.last_mut()
+        {
+            prior.text.truncate(without_closing_mark(&prior.text).len());
+        }
+        self.through = last
+            .span
+            .as_ref()
+            .map(|span| span.end.max(self.through.unwrap_or(0)));
         self.words.extend_from_slice(words);
     }
 
-    /// Takes the latest decode's timing for each delivered word it says
-    /// again unchanged. The decode that delivered a word heard it at its
-    /// window's edge, where timing is worst.
-    pub(super) fn retime(&mut self, again: &Again, words: &[Word]) {
-        for &(delivered, said) in &again.pairs {
-            if lcp(&self.words[delivered..], &words[said..]) == 0 {
+    /// Overwrites delivered spans from a later decode because the decode
+    /// that delivered a word heard it at its window edge, where timing is
+    /// worst.
+    pub(super) fn retime(&mut self, retiming: &Retiming, words: &[Word]) {
+        for &(delivered, said) in &retiming.pairs {
+            let (Some(was), Some(heard)) = (self.words.get(delivered..), words.get(said..)) else {
+                continue;
+            };
+            if lcp(was, heard) == 0 {
                 continue;
             }
-            let Some(span) = &words[said].span else {
+            let Some(span) = &heard[0].span else {
                 continue;
             };
             self.words[delivered].span = Some(span.clone());
@@ -72,8 +120,6 @@ impl Delivered {
         }
     }
 
-    /// The history the next buffer keeps: the delivered words a decode
-    /// from `lookback` may hear again, never fewer than `CARRIED_WORDS`.
     pub(super) fn carry_past(mut self, lookback: u64) -> Self {
         let heard_again = self
             .words
@@ -89,18 +135,16 @@ impl Delivered {
         }
     }
 
-    /// How the decode wrote the word before `at`. Its mark stays only when
-    /// the words before `at` are the buffer's own delivered words, in
-    /// place, so the marked word sits where the last one delivered does.
-    /// `None` when `at` opens `words`.
-    pub(super) fn boundary_before(&self, words: &[Word], at: usize) -> Option<HeardBoundary> {
-        let boundary = HeardBoundary::after(&words[at.checked_sub(1)?].text);
+    /// Keeps a closing mark on the word ending `before` only when `before`
+    /// matches this buffer's delivered words in place.
+    pub(super) fn boundary_before(&self, before: &[Word]) -> Option<HeardBoundary> {
+        let boundary = HeardBoundary::after(&before.last()?.text);
         if boundary == HeardBoundary::GoesOn {
             return Some(boundary);
         }
         let own = self.own();
-        let in_place = own.len() == at
-            && own.iter().zip(words).all(|(delivered, heard)| {
+        let in_place = own.len() == before.len()
+            && own.iter().zip(before).all(|(delivered, heard)| {
                 spoken_chars(&delivered.text).eq(spoken_chars(&heard.text))
             });
         Some(if in_place {

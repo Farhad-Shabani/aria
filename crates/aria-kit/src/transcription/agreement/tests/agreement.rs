@@ -331,13 +331,32 @@ fn delivered_words_said_again_place_a_decode_by_text_under_timing_recovery() {
         spoken_at(&[("one", 0.0, 0.4), ("two", 0.5, 1.0)]),
     );
     agreement.timing_recovery = true;
-    // "two" is timed apart from its delivered audio, so the delivered
-    // audio, not the word, confirms where the new words begin.
-    let later = spoken_at(&[("one", 0.0, 0.4), ("two", 0.1, 0.3), ("three", 1.1, 1.4)]);
+    // "two" is timed apart from its delivered audio and "still" lies inside
+    // that audio, so recovery advances past "still" while keeping ByText.
+    let later = spoken_at(&[
+        ("one", 0.0, 0.4),
+        ("two", 0.1, 0.3),
+        ("still", 0.5, 0.8),
+        ("three", 1.1, 1.4),
+    ]);
     assert!(matches!(
-        agreement.placement(&later, None),
-        Some(Placement::ByText(2))
+        agreement.placement(&later),
+        Some(Placement::ByText {
+            first_new: 3,
+            retiming: Some(_),
+        })
     ));
+}
+
+#[test]
+fn pushing_no_words_leaves_the_last_delivered_mark_intact() {
+    let mut delivered = Delivered::default();
+    delivered.push(&spoken_at(&[("done.", 0.0, 0.4)]), &HeardBoundary::Unknown);
+    delivered.push(&[], &HeardBoundary::GoesOn);
+    assert_eq!(
+        delivered.last().map(|word| word.text.as_str()),
+        Some("done.")
+    );
 }
 
 #[rstest::rstest]
