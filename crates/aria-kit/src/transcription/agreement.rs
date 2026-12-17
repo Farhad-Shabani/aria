@@ -7,7 +7,7 @@ use crate::audio::{RecordingReader, canonical_duration, canonical_samples};
 use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
 
-use super::layer::{SpokenParts, SpokenWords, WrittenNumber};
+use super::layer::{SpokenParts, SpokenWords, WrittenNumber, split_number_start};
 use super::sentences::{HeardBoundary, ends_sentence, without_closing_mark};
 use super::{
     ChunkStep, Horizon, Hypothesis, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
@@ -1129,10 +1129,11 @@ impl Agreement {
         } else {
             first_new + lcp(self.waiting(), &current[first_new..])
         };
-        let deliverable = match skipped {
+        let before_skipped = match skipped {
             Some(at) => heard_before(&current[..agreed], at),
             None => agreed,
         };
+        let deliverable = before_split_number(&current, first_new, before_skipped);
         // A decode placed by timing alone has not agreed with anything yet.
         let settled = by_text
             && agreed == current.len()
@@ -1143,7 +1144,7 @@ impl Agreement {
         let confirmed = self.deliver(first_new..deliverable);
         let standing = match skipped {
             _ if settled => Standing::Settled,
-            Some(skipped) if agreed > deliverable => Standing::PastSkipped(skipped),
+            Some(skipped) if agreed > before_skipped => Standing::PastSkipped(skipped),
             _ => Standing::Current,
         };
         (confirmed, standing)
@@ -1579,6 +1580,23 @@ impl Word {
         self.text = format!("{}{marks}", &self.text[..unmarked(&self.text)]);
         self
     }
+}
+
+/// Pulls a delivery boundary back out of a spoken number phrase that straddles
+/// `split` in `current`, never moving before `start` or across a trim-length
+/// pause.
+fn before_split_number(current: &[Word], start: usize, split: usize) -> usize {
+    if split <= start || split >= current.len() {
+        return split;
+    }
+    let pause_gap = (loudness::TRIM_SILENCE_FRAMES * TRIM_FRAME_SAMPLES) as u64;
+    if let (Some(before), Some(after)) = (&current[split - 1].span, &current[split].span)
+        && after.start.saturating_sub(before.end) >= pause_gap
+    {
+        return split;
+    }
+    split_number_start(current.len(), |i| current[i].text.as_str(), split)
+        .map_or(split, |phrase| phrase.max(start))
 }
 
 /// One segment for a run of words. Its span is `None` when either end

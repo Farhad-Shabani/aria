@@ -1805,6 +1805,104 @@ fn a_tail_after_a_collapsed_number_keeps_the_word_after_it() {
     );
 }
 
+#[test]
+fn an_open_number_phrase_waits_before_confirmation_and_survives_respelling() {
+    // Reproduces clip 32: decodes 3 and 4 agree only on "twenty" because
+    // "twenty-four" becomes "twenty four", then decode 5 writes "2024".
+    let mut agreement = Agreement::default();
+    let mut typed = Vec::new();
+    let decodes: [&[(&str, f32, f32)]; 5] = [
+        &[("In", 0.0, 0.16), ("2025", 0.24, 0.80)],
+        &[
+            ("In", 0.08, 0.24),
+            ("twenty", 0.24, 0.40),
+            ("twenty-four", 0.48, 0.80),
+            ("we", 0.88, 1.04),
+            ("hired.", 1.04, 1.20),
+        ],
+        &[
+            ("In", 0.08, 0.24),
+            ("twenty", 0.24, 0.48),
+            ("twenty", 0.56, 0.72),
+            ("four", 0.72, 0.88),
+            ("we", 0.96, 1.04),
+            ("hired", 1.04, 1.36),
+            ("twelve", 1.36, 1.60),
+            ("new", 1.60, 1.76),
+        ],
+        &[
+            ("In", 0.0, 0.24),
+            ("2024", 0.32, 1.04),
+            ("we", 1.04, 1.20),
+            ("hired", 1.20, 1.52),
+            ("12", 1.60, 1.84),
+            ("new", 1.84, 2.00),
+            ("engines.", 2.00, 2.32),
+        ],
+        &[
+            ("In", 0.0, 0.24),
+            ("2024", 0.32, 1.04),
+            ("we", 1.12, 1.28),
+            ("hired", 1.28, 1.60),
+            ("twelve", 1.60, 2.00),
+            ("new", 2.00, 2.24),
+            ("engineers.", 2.24, 2.80),
+        ],
+    ];
+    for decode in decodes {
+        typed.extend(text_of(agreement.agree(spoken_at(decode), None).0));
+    }
+    typed.extend(text_of(agreement.take_tail(None)));
+
+    assert_eq!(typed.join(" "), "In 2024 we hired twelve new engineers.");
+}
+
+#[test]
+fn an_open_currency_phrase_waits_for_its_unit_before_respelling() {
+    // Reproduces clip 04: "twenty four" must wait while "dollars." continues it.
+    let mut agreement = Agreement::default();
+    let mut typed = Vec::new();
+    let decodes: [&[(&str, f32, f32)]; 4] = [
+        &[
+            ("The", 0.08, 0.16),
+            ("invoice", 0.16, 0.48),
+            ("came", 0.48, 0.64),
+            ("to", 0.64, 0.80),
+            ("twenty", 0.80, 0.96),
+            ("four.", 1.04, 1.12),
+        ],
+        &[
+            ("The", 0.08, 0.16),
+            ("invoice", 0.24, 0.56),
+            ("came", 0.56, 0.72),
+            ("to", 0.72, 0.88),
+            ("twenty", 0.88, 1.04),
+            ("four", 1.20, 1.36),
+            ("dollars.", 1.36, 1.52),
+        ],
+        &[
+            ("The", 0.08, 0.24),
+            ("invoice", 0.24, 0.64),
+            ("came", 0.64, 0.80),
+            ("to", 0.80, 1.04),
+            ("$24.50.", 1.12, 2.16),
+        ],
+        &[
+            ("The", 0.0, 0.24),
+            ("invoice", 0.24, 0.64),
+            ("came", 0.64, 0.88),
+            ("to", 0.88, 1.04),
+            ("$24.50.", 1.12, 2.56),
+        ],
+    ];
+    for decode in decodes {
+        typed.extend(text_of(agreement.agree(spoken_at(decode), None).0));
+    }
+    typed.extend(text_of(agreement.take_tail(None)));
+
+    assert_eq!(typed.join(" "), "The invoice came to $24.50.");
+}
+
 #[rstest::rstest]
 #[case::dollars("$20", "20", "dollars")]
 #[case::percent("5%", "5", "percent")]
@@ -1845,4 +1943,39 @@ fn split_merged_expands_a_written_number_spanning_delivered_and_waiting_words() 
     assert!(decode::split_merged(&mut current, &last, &waiting));
     let texts: Vec<&str> = current.iter().map(|word| word.text.as_str()).collect();
     assert_eq!(texts, ["four", "fifty", "later"]);
+}
+
+#[test]
+fn skipped_speech_inside_an_agreed_number_holds_the_whole_phrase_and_reports_past_skipped() {
+    let mut agreement = Agreement::default();
+    let words = spoken_at(&[
+        ("pay", 0.0, 0.2),
+        ("four", 0.2, 0.4),
+        ("hundred", 0.4, 0.6),
+        ("fifty", 0.6, 0.8),
+    ]);
+    let skipped = words[2].span.as_ref().unwrap().start;
+    agreement.agree(words.clone(), None);
+    let (segment, standing) = agreement.agree(words, Some(skipped));
+
+    assert_eq!(text_of(segment).as_deref(), Some("pay"));
+    assert_eq!(standing, Standing::PastSkipped(skipped));
+}
+
+#[test]
+fn number_holdback_alone_does_not_report_past_skipped() {
+    let mut agreement = Agreement::default();
+    let first = spoken_at(&[("pay", 0.0, 0.2), ("four", 0.2, 0.4), ("hundred", 0.4, 0.6)]);
+    let second = spoken_at(&[
+        ("pay", 0.0, 0.2),
+        ("four", 0.2, 0.4),
+        ("hundred", 0.4, 0.6),
+        ("fifty", 0.7, 0.9),
+    ]);
+    let skipped = second[3].span.as_ref().unwrap().start;
+    agreement.agree(first, None);
+    let (segment, standing) = agreement.agree(second, Some(skipped));
+
+    assert_eq!(text_of(segment).as_deref(), Some("pay"));
+    assert_eq!(standing, Standing::Current);
 }

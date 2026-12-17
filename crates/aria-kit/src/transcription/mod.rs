@@ -2173,9 +2173,9 @@ mod coordinator_tests {
             ) -> Result<Hypothesis, TranscriptionError> {
                 Ok(Hypothesis::new(
                     if self.0.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        "one two three"
+                        "alpha beta gamma"
                     } else {
-                        "one two"
+                        "alpha beta"
                     },
                 ))
             }
@@ -2188,20 +2188,20 @@ mod coordinator_tests {
         let mut operation = transcription.start(&Language::Automatic).expect("starts");
         capture.push(&[0.5; 1600]);
         assert!(
-            matches!(operation.next_update(&mut recording).expect("preview"), Some(TranscriptUpdate::Provisional { text, .. }) if text == "one two")
+            matches!(operation.next_update(&mut recording).expect("preview"), Some(TranscriptUpdate::Provisional { text, .. }) if text == "alpha beta")
         );
         capture.push(&[0.5; 1600]);
         capture.finish();
         recording.fill().expect("capture ended");
         assert!(
-            matches!(operation.next_update(&mut recording).expect("final"), Some(TranscriptUpdate::Finalized(segment)) if segment.as_str() == "one two")
+            matches!(operation.next_update(&mut recording).expect("final"), Some(TranscriptUpdate::Finalized(segment)) if segment.as_str() == "alpha beta")
         );
         assert_eq!(
             operation.completed().expect("already complete").as_str(),
-            "one two three"
+            "alpha beta gamma"
         );
         assert!(
-            matches!(operation.next_update(&mut recording).expect("tail"), Some(TranscriptUpdate::Finalized(segment)) if segment.as_str() == "three")
+            matches!(operation.next_update(&mut recording).expect("tail"), Some(TranscriptUpdate::Finalized(segment)) if segment.as_str() == "gamma")
         );
         assert!(
             matches!(operation.next_update(&mut recording).expect("clear"), Some(TranscriptUpdate::Provisional { text, .. }) if text.is_empty())

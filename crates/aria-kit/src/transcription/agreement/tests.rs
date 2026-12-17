@@ -283,7 +283,7 @@ fn cancellation_does_not_deliver_a_queued_preview() {
     let (mut recording, pace) = paced(vec![loud_batch(); 3]);
     let mut state = AgreementState::new(cadence(20_000), WindowOpening::Anywhere);
     let cancel = CancelToken::new();
-    let mut decode = scripted(&["one two", "one two three", "one two three"]);
+    let mut decode = scripted(&["alpha beta", "alpha beta gamma", "alpha beta gamma"]);
     for _ in 0..2 {
         state
             .next_with(&mut recording, &cancel, true, |samples| {

@@ -2,7 +2,7 @@ use super::{HEARD_MARGIN_FRAMES, SILENCE_FLOOR, TRIM_FRAME_SAMPLES};
 
 /// A pause must run this many frames before a cut trusts it: about 416 ms,
 /// longer than a stop closure.
-const TRIM_SILENCE_FRAMES: usize = 13;
+pub(super) const TRIM_SILENCE_FRAMES: usize = 13;
 /// A frame counts as quiet at or under this fraction of the buffer's loudest
 /// frame. In a noisy room nothing falls under it and every trim becomes a
 /// cap-forced cut.
