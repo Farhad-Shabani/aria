@@ -333,14 +333,13 @@ impl Spellings {
                 .as_ref()
                 .and_then(|written| written[row].as_ref());
             for column in 0..columns {
-                let exact = was[row] == said[column];
                 let said_num = said_written
                     .as_ref()
                     .and_then(|written| written[column].as_ref());
                 same[row][column] = match (was_num, said_num) {
                     (Some(left), Some(right)) => left == right,
                     _ => {
-                        exact
+                        was[row] == said[column]
                             || was_parts[row].said_by(&said_parts[column])
                             || was_num.is_some_and(|number| {
                                 said_spoken

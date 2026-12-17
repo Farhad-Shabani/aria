@@ -1253,18 +1253,6 @@ impl Agreement {
         self.in_delivered_audio(current).map(Placement::ByTiming)
     }
 
-    /// Places the unconfirmed tail on drain. Accepts one repeated word
-    /// without recovery checks and never moves before `words_out`.
-    fn tail_placement(&self, words: &[Word]) -> usize {
-        if self.words_out > 0 && !self.timing_recovery {
-            return self.words_out;
-        }
-        const TAIL_MIN_REPEATED_WORDS: usize = 1;
-        self.delivered_prefix(words, TAIL_MIN_REPEATED_WORDS)
-            .map_or(words.len(), |prefix| prefix.words)
-            .max(self.words_out)
-    }
-
     fn delivered_prefix(&self, words: &[Word], least_repeated: usize) -> Option<DeliveredPrefix> {
         if self.words_out > 0
             && let Some(again) = self.delivered_again(words, None)
@@ -1457,11 +1445,18 @@ impl Agreement {
     }
 
     fn tail_range(&self, skipped: Option<u64>) -> std::ops::Range<usize> {
-        let words = &self.candidate;
-        let undelivered = self.tail_placement(words);
+        // Under timing recovery or before words go out, accept one repeated
+        // word on drain without recovery checks, never moving before `words_out`.
+        let undelivered = if self.words_out > 0 && !self.timing_recovery {
+            self.words_out
+        } else {
+            self.delivered_prefix(&self.candidate, 1)
+                .map_or(self.candidate.len(), |prefix| prefix.words)
+                .max(self.words_out)
+        };
         let through = match skipped {
-            Some(at) => heard_before(words, at).max(undelivered),
-            None => words.len(),
+            Some(at) => heard_before(&self.candidate, at).max(undelivered),
+            None => self.candidate.len(),
         };
         undelivered..through
     }
