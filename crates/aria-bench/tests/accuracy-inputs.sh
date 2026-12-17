@@ -24,25 +24,20 @@ cd "$fixture"
 
 measurements() {
     echo "$1" > groups
-    echo "$2" > baseline
-    python3 "$matrix" . | jq -r 'to_entries[] | [.key, .value.role, .value.group] | join(" ")' | sort
+    python3 "$matrix" . | jq -r 'to_entries[] | [.key, .value] | join(" ")' | sort
 }
 
-measurements "sample lead3s" cached > actual
+measurements "librispeech sample lead3s" > actual
 diff -u - actual <<'EXPECTED'
-Candidate / Noisy lead-in candidate lead3s
-Candidate / Standard candidate sample
+Full LibriSpeech librispeech
+Noisy lead-in lead3s
+Standard sample
 EXPECTED
 
-measurements "librispeech sample lead3s" measured > actual
-diff -u - actual <<'EXPECTED'
-Base / Full LibriSpeech measured librispeech
-Base / Noisy lead-in measured lead3s
-Base / Standard measured sample
-Candidate / Full LibriSpeech candidate librispeech
-Candidate / Noisy lead-in candidate lead3s
-Candidate / Standard candidate sample
-EXPECTED
+export ImageOS=ubuntu26
+old=$(ImageVersion=20261129.15.1 bash "$inputs" --image)
+new=$(ImageVersion=20261214.36.1 bash "$inputs" --image)
+test "$old" != "$new"
 
 git init -q
 
