@@ -247,20 +247,13 @@ final class PhonePairingTests: XCTestCase {
         var watch = Aria_Daemon_V1_PairedWatch()
         watch.fingerprint = Data(repeating: 9, count: 32)
         watch.hardwareModel = "Watch7,3"
-        watch.pairTime = .init(date: Date(timeIntervalSince1970: 1_000))
         var phone = Aria_Daemon_V1_PairedPhone()
         phone.fingerprint = Data(repeating: 1, count: 32)
         phone.watch = watch
 
-        XCTAssertEqual(
-            PairedPhone(phone).watch,
-            PairedWatch(
-                fingerprint: Data(repeating: 9, count: 32), hardwareModel: "Watch7,3",
-                pairedAt: Date(timeIntervalSince1970: 1_000)))
+        XCTAssertEqual(PairedPhone(phone).watch, PairedWatch(hardwareModel: "Watch7,3"))
         XCTAssertNil(PairedPhone(Aria_Daemon_V1_PairedPhone()).watch)
-        XCTAssertEqual(
-            PairedWatch(Aria_Daemon_V1_PairedWatch()),
-            PairedWatch(fingerprint: Data(), hardwareModel: nil, pairedAt: nil))
+        XCTAssertEqual(PairedWatch(Aria_Daemon_V1_PairedWatch()), PairedWatch(hardwareModel: nil))
     }
 
     func testAnyOtherRevokeFailureAsksToTryAgain() {

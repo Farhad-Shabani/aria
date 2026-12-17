@@ -1,8 +1,6 @@
 import SwiftUI
 
 struct PairedPhonesSection: View {
-    private static let watchInset: CGFloat = 26
-
     let phones: PhonePairing.PhoneList
     let canRevoke: Bool
     let revoke: (PairedPhone) -> Void
@@ -20,18 +18,7 @@ struct PairedPhonesSection: View {
                 Text("No phones are paired.")
                     .foregroundStyle(.secondary)
             case .listed(let listed):
-                ForEach(listed) { phone in
-                    LabeledContent {
-                        Button("Revoke…", role: .destructive) { confirming = phone }
-                            .disabled(!canRevoke)
-                    } label: {
-                        device(phone.name, pairedAt: phone.pairedAt, systemImage: "iphone")
-                    }
-                    if let watch = phone.watch {
-                        device(watch.name, pairedAt: watch.pairedAt, systemImage: "applewatch")
-                            .padding(.leading, Self.watchInset)
-                    }
-                }
+                ForEach(listed, content: row)
             }
         }
         .confirmationDialog(
@@ -48,14 +35,24 @@ struct PairedPhonesSection: View {
         }
     }
 
-    private func device(_ name: String, pairedAt: Date?, systemImage: String) -> some View {
-        Label {
-            Text(name)
-            if let pairedAt {
-                Text("Paired \(pairedAt.formatted(date: .abbreviated, time: .omitted))")
+    // The Watch pairs through its phone and goes with its revoke, so it
+    // shares the phone's row rather than taking one of its own.
+    private func row(_ phone: PairedPhone) -> some View {
+        LabeledContent {
+            Button("Revoke…", role: .destructive) { confirming = phone }
+                .disabled(!canRevoke)
+        } label: {
+            Label {
+                Text(phone.name)
+                if let watch = phone.watch {
+                    Text("With \(Image(systemName: "applewatch")) \(watch.name)")
+                }
+                if let pairedAt = phone.pairedAt {
+                    Text("Paired \(pairedAt.formatted(date: .abbreviated, time: .omitted))")
+                }
+            } icon: {
+                Image(systemName: "iphone")
             }
-        } icon: {
-            Image(systemName: systemImage)
         }
     }
 }

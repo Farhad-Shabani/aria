@@ -27,6 +27,6 @@ final class PairedPhoneNameTests: XCTestCase {
     }
 
     private static func watch(_ hardwareModel: String?) -> PairedWatch {
-        PairedWatch(fingerprint: Data(count: 32), hardwareModel: hardwareModel, pairedAt: nil)
+        PairedWatch(hardwareModel: hardwareModel)
     }
 }

@@ -23,9 +23,7 @@ struct PairedPhone: Equatable, Identifiable, Sendable {
 }
 
 struct PairedWatch: Equatable, Sendable {
-    let fingerprint: Data
     let hardwareModel: String?
-    let pairedAt: Date?
 }
 
 /// The daemon's PairingAdminService, registered only while the relay runs.
@@ -82,9 +80,6 @@ extension PairedPhone {
 
 extension PairedWatch {
     init(_ watch: Aria_Daemon_V1_PairedWatch) {
-        self.init(
-            fingerprint: watch.fingerprint,
-            hardwareModel: watch.hardwareModel.isEmpty ? nil : watch.hardwareModel,
-            pairedAt: watch.hasPairTime ? watch.pairTime.date : nil)
+        self.init(hardwareModel: watch.hardwareModel.isEmpty ? nil : watch.hardwareModel)
     }
 }
