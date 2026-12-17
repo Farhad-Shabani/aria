@@ -22,19 +22,19 @@ use super::{
 };
 
 const KEPT_FOR: Duration = Duration::from_secs(5 * 60);
-const KEPT_PER_PHONE: usize = 16;
+const KEPT_PER_DEVICE: usize = 16;
 
 impl RelayRpc {
     pub(super) async fn take_push(
         &self,
-        phone: Option<[u8; 32]>,
+        device: Option<[u8; 32]>,
         mut request: wire::RelayPushRequest,
     ) -> Result<Vec<wire::RelayEvent>, Status> {
         let action = wire::RelayPushAction::try_from(request.action)
             .map_err(|_| refused(RelayError::UnknownAction))?;
         let recording =
             RecordingId::accept(std::mem::take(&mut request.recording_id)).map_err(refused)?;
-        let named = (phone, recording);
+        let named = (device, recording);
         let recording = match self
             .named_recordings
             .pushed(&named, action)
@@ -135,11 +135,11 @@ async fn run(
     named_recordings.keep_over(named);
 }
 
-/// Pushed recordings that are over, oldest first, each kept [`KEPT_FOR`].
-/// Each device keeps at most [`KEPT_PER_PHONE`], so a new one pushes out its
+/// Pushed recordings that ended, oldest first, each kept [`KEPT_FOR`].
+/// Each device keeps at most [`KEPT_PER_DEVICE`], so a new one pushes out its
 /// oldest.
 #[derive(Default)]
-pub(super) struct OverRecordings {
+pub(super) struct EndedRecordings {
     kept: VecDeque<Kept>,
     expiry: Option<tokio::task::JoinHandle<()>>,
 }
@@ -155,7 +155,7 @@ struct Kept {
     until: Instant,
 }
 
-impl OverRecordings {
+impl EndedRecordings {
     pub(super) fn get(&mut self, named: &Named) -> Option<&Retained> {
         self.forget_expired();
         self.kept
@@ -171,9 +171,9 @@ impl OverRecordings {
         recording: Retained,
     ) {
         self.forget_expired();
-        let is_phones = |kept: &Kept| kept.named.0 == named.0;
-        if self.kept.iter().filter(|kept| is_phones(kept)).count() >= KEPT_PER_PHONE
-            && let Some(oldest) = self.kept.iter().position(is_phones)
+        let is_same_device = |kept: &Kept| kept.named.0 == named.0;
+        if self.kept.iter().filter(|kept| is_same_device(kept)).count() >= KEPT_PER_DEVICE
+            && let Some(oldest) = self.kept.iter().position(is_same_device)
         {
             self.kept.remove(oldest);
         }
@@ -183,7 +183,7 @@ impl OverRecordings {
             recording,
             until,
         });
-        // Deadlines only move later, so one sleeper covers every phone,
+        // Deadlines only move later, so one sleeper covers every device,
         // even when an entry is evicted before its deadline.
         if self.expiry.is_none() {
             let owner = Arc::downgrade(owner);
@@ -194,10 +194,10 @@ impl OverRecordings {
                         return;
                     };
                     let mut recordings = owner.recordings();
-                    let over = &mut recordings.over;
-                    over.forget_expired();
-                    let Some(next) = over.kept.front() else {
-                        over.expiry = None;
+                    let ended = &mut recordings.ended;
+                    ended.forget_expired();
+                    let Some(next) = ended.kept.front() else {
+                        ended.expiry = None;
                         return;
                     };
                     until = next.until;
@@ -214,7 +214,7 @@ impl OverRecordings {
     }
 }
 
-impl Drop for OverRecordings {
+impl Drop for EndedRecordings {
     fn drop(&mut self) {
         if let Some(expiry) = self.expiry.take() {
             expiry.abort();
@@ -789,14 +789,14 @@ mod tests {
     async fn cancellations_before_request_zero_are_bounded_and_do_not_keep_the_service_alive() {
         let mac = Mac::start("");
         let named_recordings = Arc::downgrade(&mac.rpc.named_recordings);
-        for name in 0..=KEPT_PER_PHONE as u8 {
+        for name in 0..=KEPT_PER_DEVICE as u8 {
             let cancelled = mac.push_to(&[name], 1, &[], Cancel).await.unwrap_err();
             assert_eq!(code(&cancelled), RpcErrorCode::Cancelled);
         }
         tokio::task::yield_now().await;
         {
             let recordings = mac.rpc.named_recordings.recordings();
-            assert_eq!(recordings.over.kept.len(), KEPT_PER_PHONE);
+            assert_eq!(recordings.ended.kept.len(), KEPT_PER_DEVICE);
             assert!(recordings.held.is_empty());
         }
         drop(mac);
@@ -818,7 +818,7 @@ mod tests {
     #[tokio::test]
     async fn only_the_latest_recordings_that_are_over_are_kept() {
         let mac = Mac::start("");
-        for name in 0..=KEPT_PER_PHONE as u8 {
+        for name in 0..=KEPT_PER_DEVICE as u8 {
             mac.record(&[name]).await;
         }
 

@@ -33,7 +33,7 @@ use super::super::relay::{
 };
 use super::super::server::lan::MAX_LAN_STREAMS;
 
-use push::{OverRecordings, PushRecording, Retained};
+use push::{EndedRecordings, PushRecording, Retained};
 
 const METHOD: &str = "RelayService/Relay";
 const DELIVER_METHOD: &str = "RelayService/Deliver";
@@ -200,8 +200,8 @@ impl wire::relay_service_server::RelayService for RelayRpc {
         &self,
         request: Request<wire::RelayPushRequest>,
     ) -> Result<Response<wire::RelayPushResponse>, Status> {
-        let phone = relay::presented(&request);
-        let events = self.take_push(phone, request.into_inner()).await?;
+        let device = relay::presented(&request);
+        let events = self.take_push(device, request.into_inner()).await?;
         Ok(Response::new(wire::RelayPushResponse { events }))
     }
 
@@ -303,9 +303,9 @@ struct NamedRecordings<S>(Mutex<Recordings<S>>);
 
 struct Recordings<S> {
     held: HashMap<Named, Held<S>>,
-    /// Pushed recordings that are over. Their names stay taken, outside
+    /// Pushed recordings that ended. Their names stay taken, outside
     /// the bound.
-    over: OverRecordings,
+    ended: EndedRecordings,
 }
 
 enum Held<S> {
@@ -323,7 +323,7 @@ impl<S> Recordings<S> {
         match self.held.get(named) {
             Some(Held::Pushed(recording)) => Ok(Some(Arc::clone(recording))),
             Some(Held::Streamed(_)) => Err(RelayError::RecordingIdInUse),
-            None => match self.over.get(named) {
+            None => match self.ended.get(named) {
                 Some(Retained::Finished(recording)) => Ok(Some(Arc::clone(recording))),
                 Some(Retained::Cancelled) => Err(RelayError::RecordingOver),
                 None => Ok(None),
@@ -351,7 +351,7 @@ impl<S> Default for NamedRecordings<S> {
     fn default() -> Self {
         Self(Mutex::new(Recordings {
             held: HashMap::new(),
-            over: OverRecordings::default(),
+            ended: EndedRecordings::default(),
         }))
     }
 }
@@ -374,7 +374,7 @@ impl<S> NamedRecordings<S> {
         // One at a time: the session answers each before it reads the next.
         let (sender, streams) = mpsc::channel(1);
         let mut recordings = self.recordings();
-        if recordings.held.contains_key(&named) || recordings.over.get(&named).is_some() {
+        if recordings.held.contains_key(&named) || recordings.ended.get(&named).is_some() {
             return Err(RelayError::RecordingIdInUse);
         }
         check_room(&recordings.held, &named)?;
@@ -436,7 +436,7 @@ impl<S> NamedRecordings<S> {
         // same lock that admits a recording, without starting a session.
         if recording.is_none() && action == wire::RelayPushAction::Cancel {
             recordings
-                .over
+                .ended
                 .keep(self, named.clone(), Retained::Cancelled);
             return Err(RelayError::RecordingOver);
         }
@@ -466,7 +466,7 @@ impl<S> NamedRecordings<S> {
         let mut recordings = self.recordings();
         if let Some(Held::Pushed(recording)) = recordings.held.remove(&named) {
             recordings
-                .over
+                .ended
                 .keep(self, named, Retained::Finished(recording));
         }
     }
