@@ -45,13 +45,20 @@ CI compares totals for each written metric. Removing a repeated word can improve
 CI skips the accuracy benchmark when the [speech inputs](scripts/accuracy-inputs.sh) match the base commit.
 Include new dependencies that affect accuracy in that list.
 
-**Standard** checks the small sample, short phrases and dictation. It checks prose only for the candidate.
-**Noisy lead-in** checks the same short phrases with noise before speech.
-On `main`, **Full LibriSpeech** checks the full list in parallel.
+CI measures the recordings in groups.
 
-CI reuses a baseline from `main` or the same pull request when the inputs, runner image and corpus match.
-Otherwise, pull requests measure the base before the candidate on one Linux runner.
-On `main`, separate Linux runners measure the base and candidate in parallel.
+| Group | Recordings | Runs on |
+|---|---|---|
+| `sample` | LibriSpeech sample, short phrases, dictation and prose | Pull requests and `main` |
+| `lead3s` | Short phrases with a noisy lead-in | Pull requests and `main` |
+| `librispeech` | LibriSpeech full list | `main` |
+
+A pull request measures its groups one after another on one runner.
+On `main`, each group runs on its own runner, in parallel with the others.
+
+CI reuses a group's baseline from `main` or the same pull request when the inputs, runner image and corpus match.
+Otherwise, one Linux runner measures the base and then the candidate.
+CI skips prose when it measures the base.
 The same scorer evaluates both runs.
 If the base predates the driver, CI warns and skips the comparison.
 

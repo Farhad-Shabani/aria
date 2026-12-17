@@ -203,45 +203,100 @@ for result in build/accuracy/*.jsonl build/accuracy/short/*.jsonl build/accuracy
     grep -qFx "${result##*/} inconclusive" main/verdicts.txt
 done
 
-measure() {
-    local run=$1 role=$2 group count=0
+measure_groups() {
+    local run=$1 group version
     local -a groups
     read -ra groups < "$run/groups"
     mv "$run" "$run-prepared"
     for group in "${groups[@]}"; do
         cp -R "$run-prepared" "$run"
-        bash "$script" --measure "$run" "$role" "$group"
-        count=$((count + $(find "$run/$role" -name '*.jsonl' | wc -l)))
-        mv "$run" "$run-$role-$group"
+        version=${2:-$group}
+        ImageVersion="$version" bash "$script" --measure "$run" "$group"
+        mv "$run" "$run-$group"
     done
     mv "$run-prepared" "$run"
     for group in "${groups[@]}"; do
-        cp -R "$run-$role-$group/$role" "$run/"
+        cp -R "$run-$group/pairs" "$run/"
+        test "$(cat "$run/pairs/$group/image")" = "ubuntu26-${2:-$group}"
     done
-    test "$(find "$run/$role" -name '*.jsonl' | wc -l)" -eq "$count"
 }
 
+export ImageOS=ubuntu26 ImageVersion=prepare
 EXPECTED=measured bash "$script" "" revision both --report "$fixture/serial"
 bash "$script" "" revision both --prepare "$fixture/split"
-[[ $(cat split/baseline) == measured ]] || exit 1
 [[ $(cat split/groups) == "librispeech sample lead3s" ]] || exit 1
-measure "$fixture/split" measured
-measure "$fixture/split" candidate
+measure_groups "$fixture/split"
 EXPECTED=measured bash "$script" --check "$fixture/split"
 diff -r serial/candidate split/candidate
 diff -r serial/measured split/measured
 diff -u serial/verdicts.txt split/verdicts.txt
 
-bash "$script" build/Accuracy revision small --prepare "$fixture/cached"
-[[ $(cat cached/baseline) == cached && -d cached/base && ! -d cached/driver ]] || exit 1
-[[ $(cat cached/groups) == "sample lead3s" ]] || exit 1
-measure "$fixture/cached" candidate
-if EXPECTED=original bash "$script" --check "$fixture/cached-candidate-sample"; then
+stage() {
+    local run=$1 group image="ubuntu26-$ImageVersion"
+    bash "$script" --stage "$fixture/$run" measured > staged
+    for group in sample lead3s; do
+        grep -qFx "$group=$image" staged
+        diff -r "$run-$group/pairs/$group/measured" "build/stored-results/$group/$image"
+    done
+}
+
+export ImageVersion=20261129.15.1
+bash "$script" "" revision small --prepare "$fixture/old"
+measure_groups "$fixture/old" "$ImageVersion"
+EXPECTED=measured bash "$script" --check "$fixture/old"
+stage old
+bash "$script" --restore sample true
+bash "$script" --restore lead3s false
+bash "$script" "" revision small --prepare "$fixture/mixed"
+: > order
+measure_groups "$fixture/mixed" "$ImageVersion"
+diff -u <(grep ' Base ' order) - <<'ORDER'
+measured Base short
+ORDER
+EXPECTED=measured bash "$script" --check "$fixture/mixed"
+
+stage mixed
+bash "$script" --restore sample true
+bash "$script" --restore lead3s true
+bash "$script" "" revision small --prepare "$fixture/cached"
+test ! -d cached/driver
+measure_groups "$fixture/cached" "$ImageVersion"
+if EXPECTED=measured bash "$script" --check "$fixture/cached-sample"; then
     echo "accepted a run without the lead3s group" >&2
     exit 1
 fi
-EXPECTED=original bash "$script" --check "$fixture/cached"
+EXPECTED=measured bash "$script" --check "$fixture/cached"
 diff -r sample/candidate cached/candidate
+
+stage cached
+export ImageVersion=20261214.36.1
+bash "$script" --restore sample true
+mkdir -p "build/stored-results/lead3s/ubuntu26-$ImageVersion"
+bash "$script" --restore lead3s ""
+bash "$script" "" revision small --prepare "$fixture/updated"
+: > order
+measure_groups "$fixture/updated" "$ImageVersion"
+diff -u <(grep ' Base ' order) - <<'ORDER'
+measured Base measured
+measured Base short
+measured Base dictation
+measured Base short
+ORDER
+EXPECTED=measured bash "$script" --check "$fixture/updated"
+diff -u cached/verdicts.txt updated/verdicts.txt
+stage updated
+
+bash "$script" "" "" small --prepare "$fixture/early"
+measure_groups "$fixture/early"
+bash "$script" --check "$fixture/early"
+diff -u sample/verdicts.txt early/verdicts.txt
+bash "$script" --stage "$fixture/early" measured > staged
+test ! -s staged
+if bash "$script" build/Accuracy revision small --prepare "$fixture/saved" 2> errors; then
+    echo "prepared a run from a saved folder" >&2
+    exit 1
+fi
+grep -q 'empty BASE' errors
 
 EXPECTED=original bash "$script" build/Accuracy revision small --report "$fixture/pr"
 diff -r cached/candidate pr/candidate

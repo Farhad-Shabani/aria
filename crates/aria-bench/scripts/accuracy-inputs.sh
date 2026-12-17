@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${1:-}" == --image ]]; then
+    echo "${ImageOS:?}-${ImageVersion:?}"
+    exit
+fi
+
 lists=(crates/aria-bench/corpus/librispeech-{small.txt,short.tsv,test-clean.tsv})
 if [[ "${1:-}" == --lists ]]; then
     shasum -a 256 "${lists[@]}" | shasum -a 256 | cut -d ' ' -f 1

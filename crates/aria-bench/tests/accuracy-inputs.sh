@@ -17,32 +17,9 @@ if ! grep -Fxq '    name: Measure' <<< "$measurement"; then
 fi
 
 inputs="$PWD/crates/aria-bench/scripts/accuracy-inputs.sh"
-matrix="$PWD/crates/aria-bench/scripts/accuracy-matrix.py"
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 cd "$fixture"
-
-measurements() {
-    echo "$1" > groups
-    echo "$2" > baseline
-    python3 "$matrix" . | jq -r 'to_entries[] | [.key, .value.role, .value.group] | join(" ")' | sort
-}
-
-measurements "sample lead3s" cached > actual
-diff -u - actual <<'EXPECTED'
-Candidate / Noisy lead-in candidate lead3s
-Candidate / Standard candidate sample
-EXPECTED
-
-measurements "librispeech sample lead3s" measured > actual
-diff -u - actual <<'EXPECTED'
-Base / Full LibriSpeech measured librispeech
-Base / Noisy lead-in measured lead3s
-Base / Standard measured sample
-Candidate / Full LibriSpeech candidate librispeech
-Candidate / Noisy lead-in candidate lead3s
-Candidate / Standard candidate sample
-EXPECTED
 
 git init -q
 

@@ -10,8 +10,8 @@ short="$root/build/corpora/short"
 record_time() {
     local elapsed=$((SECONDS - $2))
     echo "$1 took ${elapsed}s" >&2
-    if [ -n "$report" ]; then
-        echo "| $1 | ${elapsed} s |" >> "$run/timings.md"
+    if [ -n "${timings:-}" ]; then
+        echo "| $1 | ${elapsed} s |" >> "$timings"
     fi
 }
 
@@ -63,7 +63,7 @@ select_groups() {
 
 measure() {
     local role=$1 label driver start=$SECONDS
-    local out="$run/$role"
+    local out="${2:-$run}/$role"
     case "$role" in
         candidate) label=Candidate; driver=HEAD ;;
         measured) label=Base; driver="$run/driver/HEAD/aria-bench-driver" ;;
@@ -93,8 +93,15 @@ score_base() {
     "$bench" stt score "$1/dictation" --corpus "$run/dictation" --out "$run/base/dictation"
 }
 
+all_groups_restored() {
+    local group
+    for group in "${groups[@]}"; do
+        [ -d "build/restored-results/$group" ] || return 1
+    done
+}
+
 prepare() {
-    local base=${1:-} commit=${2:-} suite=${3:-full} manifest
+    local base=${1:-} commit=${2:-} suite=${3:-full} manifest short_results
     case "$suite" in
         full) groups=(librispeech short lead3s) ;;
         small) groups=(sample lead3s) ;;
@@ -102,7 +109,13 @@ prepare() {
         *) echo "unknown accuracy suite: $suite" >&2; exit 1 ;;
     esac
     baseline=none
-    if [ -d "$base" ]; then
+    if [ "${4:-}" = --prepare ]; then
+        if [ -n "$base" ]; then
+            echo "error: --prepare takes an empty BASE. Hand it saved results with --restore." >&2
+            exit 1
+        fi
+        if all_groups_restored; then baseline=restored; fi
+    elif [ -d "$base" ]; then
         short_results=("$base"/short/*.jsonl)
         if [ "${#short_results[@]}" -lt 2 ]; then
             echo "error: expected short and lead3s results in $base/short" >&2
@@ -110,7 +123,8 @@ prepare() {
             exit 1
         fi
         baseline=cached
-    elif [ -n "$base" ] || [ -n "$commit" ]; then
+    fi
+    if [ "$baseline" = none ] && { [ -n "$base" ] || [ -n "$commit" ]; }; then
         if [ -e "$base" ] || [ -L "$base" ] || [ -z "$commit" ]; then
             echo "error: no run folder at $base" >&2
             exit 1
@@ -129,13 +143,14 @@ prepare() {
     report=
     if [ "$#" -gt 3 ]; then
         if [ "$#" -ne 5 ] || { [ "$4" != --report ] && [ "$4" != --prepare ]; }; then
-            echo "usage: accuracy.sh BASE COMMIT SUITE [--report DIR | --prepare DIR]" >&2
+            echo 'usage: accuracy.sh BASE COMMIT SUITE [--report DIR] | "" COMMIT SUITE --prepare DIR' >&2
             exit 1
         fi
         run=${5:?missing report folder}
         mkdir -m 700 -- "$run"
         run=$(cd "$run" && pwd)
         report="$run/verdicts.txt"
+        timings="$run/timings.md"
     else
         mkdir -p build
         run="$(mktemp -d "$root/build/accuracy.XXXXXXXX")"
@@ -160,12 +175,39 @@ prepare() {
 }
 
 case "${1:-}" in
+    --restore)
+        group=${2:?missing group}
+        cache="build/stored-results/$group"
+        image=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --image)
+        if [ "$3" = true ] && [ -d "$cache/$image" ]; then
+            mkdir -p build/restored-results
+            mv "$cache/$image" "build/restored-results/$group"
+        else
+            # A failed extraction can leave files where the next baseline must be staged.
+            rm -rf "$cache"
+        fi
+        exit 0
+        ;;
     --measure)
         run=${2:?missing run folder}
-        report=
-        select_groups "$4"
+        group=${3:?missing group}
+        select_groups "$group"
+        pair="$run/pairs/$group"
+        mkdir -p "$pair"
+        cache="build/restored-results/$group"
+        bash crates/aria-bench/scripts/accuracy-inputs.sh --image > "$pair/image"
+        timings="$pair/timings.md"
         model=$("$bench" stt model fetch parakeet)
-        measure "$3"
+        baseline=$(cat "$run/baseline")
+        if [ "$baseline" != none ]; then
+            if [ -d "$cache" ]; then
+                mv "$cache" "$pair/measured"
+                echo '| Base benchmark | cached |' >> "$timings"
+            else
+                measure measured "$pair"
+            fi
+        fi
+        measure candidate "$pair"
         exit 0
         ;;
     --check)
@@ -174,12 +216,27 @@ case "${1:-}" in
         read -ra groups < "$run/groups"
         select_groups "${groups[@]}"
         baseline=$(cat "$run/baseline")
-        case "$baseline" in
-            measured) score_base "$run/measured" ;;
-            cached) test -d "$run/base" ;;
-            none) ;;
-            *) echo "unknown baseline: $baseline" >&2; exit 1 ;;
-        esac
+        for group in "${groups[@]}"; do
+            pair="$run/pairs/$group"
+            cp -R "$pair/candidate" "$run/"
+            if [ "$baseline" != none ]; then cp -R "$pair/measured" "$run/"; fi
+            sed "s/^| /| $group: /" "$pair/timings.md" >> "$run/timings.md"
+        done
+        if [ "$baseline" != none ]; then score_base "$run/measured"; fi
+        ;;
+    --stage)
+        run=${2:?missing run folder}
+        role=${3:?missing role}
+        if [ ! -d "$run/$role" ]; then exit 0; fi
+        read -ra groups < "$run/groups"
+        for group in "${groups[@]}"; do
+            pair="$run/pairs/$group"
+            image=$(cat "$pair/image")
+            mkdir -p "build/stored-results/$group"
+            mv "$pair/$role" "build/stored-results/$group/$image"
+            echo "$group=$image"
+        done
+        exit 0
         ;;
     *)
         prepare "$@"
