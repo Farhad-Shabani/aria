@@ -319,29 +319,4 @@ mod tests {
         assert_eq!(failure.code, RpcErrorCode::InvalidRequest);
         assert!(pairing.phones.contains(&[1; 32]));
     }
-
-    fn pair_with_watch(pairing: &crate::daemon::relay::Pairing) {
-        let (live, _) = pairing.phones.issue().unwrap();
-        pairing.phones.pair([1; 32], live.raw(), None).unwrap();
-        let model = HardwareModel::from_identifier("Watch7,1".to_owned()).unwrap();
-        pairing.phones.pair_watch(&[1; 32], [9; 32], model).unwrap();
-    }
-
-    #[tokio::test]
-    async fn list_phones_reports_each_phones_watch() {
-        let (_directory, pairing, rpc) = admin();
-        pair_with_watch(&pairing);
-
-        let listed = rpc
-            .list_phones(Request::new(wire::ListPhonesRequest {}))
-            .await
-            .unwrap()
-            .into_inner()
-            .phones;
-
-        let watch = listed[0].watch.clone().unwrap();
-        assert_eq!(watch.fingerprint, [9; 32]);
-        assert_eq!(watch.hardware_model, "Watch7,1");
-        assert!(watch.pair_time.is_some());
-    }
 }

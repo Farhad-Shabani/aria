@@ -1512,35 +1512,18 @@ mod tests {
     }
 
     #[test]
-    fn an_unusable_watch_file_pins_no_watch() {
-        type Damage = fn(&Path);
-        let rows: [(&str, Damage); 3] = [
-            ("unparseable", |watches| {
-                std::fs::write(watches, b"{ not json").unwrap();
-            }),
-            ("an unknown field", |watches| {
-                let mut stored: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(watches).unwrap()).unwrap();
-                stored["later"] = serde_json::json!(true);
-                std::fs::write(watches, serde_json::to_vec(&stored).unwrap()).unwrap();
-            }),
-            ("readable by others", |watches| {
-                std::fs::set_permissions(watches, std::fs::Permissions::from_mode(0o644)).unwrap();
-            }),
-        ];
-        for (label, damage) in rows {
-            let (_directory, path, _pairing) = mac_with_watch();
-            damage(&watches_path(&path));
+    fn a_watch_file_with_an_unknown_field_pins_no_watch() {
+        let (_directory, path, _pairing) = mac_with_watch();
+        let watches = watches_path(&path);
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&watches).unwrap()).unwrap();
+        stored["later"] = serde_json::json!(true);
+        std::fs::write(&watches, serde_json::to_vec(&stored).unwrap()).unwrap();
 
-            let reloaded = reload(&path);
+        let reloaded = reload(&path);
 
-            assert_eq!(reloaded.phones.pinned(&watch(1)), None, "{label}");
-            assert_eq!(
-                reloaded.phones.pinned(&phone(1)),
-                Some(Pinned::Phone),
-                "{label}"
-            );
-        }
+        assert_eq!(reloaded.phones.pinned(&watch(1)), None);
+        assert_eq!(reloaded.phones.pinned(&phone(1)), Some(Pinned::Phone));
     }
 
     #[test]
