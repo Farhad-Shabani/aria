@@ -93,8 +93,26 @@ score_base() {
     "$bench" stt score "$1/dictation" --corpus "$run/dictation" --out "$run/base/dictation"
 }
 
+has_cached_base() {
+    local base=$1 suite=$2 mode=$3 group
+    if [ "$mode" = --prepare ]; then
+        for group in "${groups[@]}"; do
+            [ -d "build/restored-results/$group" ] || return 1
+        done
+        return 0
+    fi
+
+    [ -d "$base" ] || return 1
+    local short_results=("$base"/short/*.jsonl)
+    if [ "${#short_results[@]}" -lt 2 ]; then
+        echo "error: expected short and lead3s results in $base/short" >&2
+        printf 'Remeasure the base commit with just accuracy-check "" COMMIT %q\n' "$suite" >&2
+        exit 1
+    fi
+}
+
 prepare() {
-    local base=${1:-} commit=${2:-} suite=${3:-full} manifest group
+    local base=${1:-} commit=${2:-} suite=${3:-full} manifest
     case "$suite" in
         full) groups=(librispeech short lead3s) ;;
         small) groups=(sample lead3s) ;;
@@ -102,21 +120,9 @@ prepare() {
         *) echo "unknown accuracy suite: $suite" >&2; exit 1 ;;
     esac
     baseline=none
-    if [ "${4:-}" = --prepare ]; then
+    if has_cached_base "$base" "$suite" "${4:-}"; then
         baseline=cached
-        for group in "${groups[@]}"; do
-            if [ ! -d "build/restored-results/$group" ]; then baseline=none; fi
-        done
-    elif [ -d "$base" ]; then
-        short_results=("$base"/short/*.jsonl)
-        if [ "${#short_results[@]}" -lt 2 ]; then
-            echo "error: expected short and lead3s results in $base/short" >&2
-            printf 'Remeasure the base commit with just accuracy-check "" COMMIT %q\n' "$suite" >&2
-            exit 1
-        fi
-        baseline=cached
-    fi
-    if [ "$baseline" != cached ] && { [ -n "$base" ] || [ -n "$commit" ]; }; then
+    elif [ -n "$base" ] || [ -n "$commit" ]; then
         if [ -e "$base" ] || [ -L "$base" ] || [ -z "$commit" ]; then
             echo "error: no run folder at $base" >&2
             exit 1

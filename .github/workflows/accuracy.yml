@@ -58,7 +58,8 @@ jobs:
     outputs:
       labels: ${{ steps.prepare.outputs.labels }}
       measurements: ${{ steps.prepare.outputs.measurements }}
-      results: ${{ steps.inputs.outputs.results }}
+      base: ${{ steps.inputs.outputs.base }}
+      head: ${{ steps.inputs.outputs.head }}
       seconds: ${{ steps.build.outputs.seconds }}
       bundle: ${{ steps.bundle.outputs.artifact-id }}
     steps:
@@ -81,11 +82,17 @@ jobs:
       - name: Identify corpus inputs
         id: inputs
         env:
+          BASE_INPUTS: ${{ needs.scope.outputs.base }}
+          HEAD_INPUTS: ${{ needs.scope.outputs.head }}
           FIXTURES: ${{ hashFiles('crates/aria-bench/corpus/dictation/**', 'crates/aria-bench/scripts/accuracy.sh', 'crates/aria-bench/src/speech/corpus/builders/noise.rs') }}
         run: |
           LISTS=$(bash crates/aria-bench/scripts/accuracy-inputs.sh --lists)
-          echo "lists=$LISTS" >> "$GITHUB_OUTPUT"
-          echo "results=$LISTS-$FIXTURES" >> "$GITHUB_OUTPUT"
+          corpus="$LISTS-$FIXTURES"
+          {
+            echo "lists=$LISTS"
+            echo "base=$corpus-$BASE_INPUTS"
+            echo "head=$corpus-$HEAD_INPUTS"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: corpus
         with:
@@ -125,13 +132,13 @@ jobs:
         id: sample
         with: &sample
           path: build/stored-results/sample
-          key: stt-results-sample-${{ steps.image.outputs.image }}-${{ steps.inputs.outputs.results }}-${{ needs.scope.outputs.base }}
+          key: stt-results-sample-${{ steps.image.outputs.image }}-${{ steps.inputs.outputs.base }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'pull_request'
         id: lead3s
         with: &lead3s
           path: build/stored-results/lead3s
-          key: stt-results-lead3s-${{ steps.image.outputs.image }}-${{ steps.inputs.outputs.results }}-${{ needs.scope.outputs.base }}
+          key: stt-results-lead3s-${{ steps.image.outputs.image }}-${{ steps.inputs.outputs.base }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'pull_request'
         with: &model-cache
@@ -242,7 +249,7 @@ jobs:
 
   measure:
     name: Measure
-    needs: [scope, prepare]
+    needs: prepare
     if: github.event_name == 'push'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -267,7 +274,7 @@ jobs:
         id: baseline
         with:
           path: build/stored-results/${{ env.GROUP }}
-          key: stt-results-${{ env.GROUP }}-${{ steps.image.outputs.image }}-${{ needs.prepare.outputs.results }}-${{ needs.scope.outputs.base }}
+          key: stt-results-${{ env.GROUP }}-${{ steps.image.outputs.image }}-${{ needs.prepare.outputs.base }}
       - &download-inputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -336,15 +343,15 @@ jobs:
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/stored-results/sample
-          key: stt-results-sample-${{ steps.baselines.outputs.sample }}-${{ needs.prepare.outputs.results }}-${{ needs.scope.outputs.head }}
+          key: stt-results-sample-${{ steps.baselines.outputs.sample }}-${{ needs.prepare.outputs.head }}
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/stored-results/lead3s
-          key: stt-results-lead3s-${{ steps.baselines.outputs.lead3s }}-${{ needs.prepare.outputs.results }}-${{ needs.scope.outputs.head }}
+          key: stt-results-lead3s-${{ steps.baselines.outputs.lead3s }}-${{ needs.prepare.outputs.head }}
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/stored-results/librispeech
-          key: stt-results-librispeech-${{ steps.baselines.outputs.librispeech }}-${{ needs.prepare.outputs.results }}-${{ needs.scope.outputs.head }}
+          key: stt-results-librispeech-${{ steps.baselines.outputs.librispeech }}-${{ needs.prepare.outputs.head }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: *candidate-results
