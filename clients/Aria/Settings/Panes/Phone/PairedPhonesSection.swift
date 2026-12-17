@@ -39,23 +39,31 @@ struct PairedPhonesSection: View {
     // the phone's row.
     private func row(_ phone: PairedPhone) -> some View {
         LabeledContent {
-            HStack(spacing: 12) {
-                if let watch = phone.watch {
-                    Label(watch.name, systemImage: "applewatch")
-                        .foregroundStyle(.secondary)
-                        .help("Paired through this iPhone")
-                }
-                Button("Revoke…", role: .destructive) { confirming = phone }
-                    .disabled(!canRevoke)
-            }
+            Button("Revoke…", role: .destructive) { confirming = phone }
+                .disabled(!canRevoke)
         } label: {
             Label {
                 Text(phone.name)
-                if let pairedAt = phone.pairedAt {
-                    Text("Paired \(pairedAt.formatted(date: .abbreviated, time: .omitted))")
+                let details = [
+                    phone.watch?.name,
+                    phone.pairedAt.map { "Paired \($0.formatted(date: .abbreviated, time: .omitted))" },
+                ].compactMap { $0 }
+                if !details.isEmpty {
+                    Text(details.joined(separator: " · "))
                 }
             } icon: {
-                Image(systemName: "iphone")
+                // One width for every row, so the names line up with or
+                // without a Watch.
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: "iphone")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if phone.watch != nil {
+                        Image(systemName: "applewatch")
+                            .imageScale(.small)
+                            .offset(y: 2)
+                    }
+                }
+                .frame(width: 24)
             }
         }
     }
