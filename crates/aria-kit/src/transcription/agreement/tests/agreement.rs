@@ -1711,6 +1711,100 @@ fn a_genuinely_repeated_number_past_drift_survives() {
     );
 }
 
+#[test]
+fn a_decode_collapsing_spelled_letters_is_not_dropped() {
+    let mut agreement = Agreement::default();
+    let spelled = spoken_at(&[
+        ("use", 0.0, 0.2),
+        ("H", 0.2, 0.35),
+        ("T", 0.35, 0.5),
+        ("T", 0.5, 0.65),
+        ("P", 0.65, 0.8),
+        ("S", 0.8, 0.95),
+    ]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, spelled)).as_deref(),
+        Some("use H T T P S")
+    );
+    let collapsed = spoken_at(&[("use", 0.0, 0.2), ("HTTPS", 0.2, 0.95), ("now", 1.0, 1.3)]);
+
+    assert_eq!(
+        text_of(confirmed(&mut agreement, collapsed)).as_deref(),
+        Some("now")
+    );
+}
+
+#[test]
+fn a_decode_collapsing_a_spoken_phone_number_is_not_dropped() {
+    let mut agreement = Agreement::default();
+    agreement.agree(
+        spoken_at(&[
+            ("Call", 0.0, 0.2),
+            ("me", 0.2, 0.3),
+            ("at", 0.3, 0.4),
+            ("five", 0.5, 0.7),
+            ("five", 0.7, 0.9),
+            ("five", 0.9, 1.1),
+            ("one", 1.1, 1.3),
+            ("two", 1.3, 1.5),
+            ("three", 1.5, 1.7),
+            ("four.", 1.7, 1.9),
+        ]),
+        None,
+    );
+    let (out, standing) = agreement.agree(
+        spoken_at(&[
+            ("Call", 0.0, 0.2),
+            ("me", 0.2, 0.3),
+            ("at", 0.3, 0.4),
+            ("5551234", 0.55, 2.0),
+            ("when", 2.0, 2.2),
+            ("you", 2.2, 2.4),
+            ("land.", 2.4, 2.6),
+        ]),
+        None,
+    );
+
+    assert_ne!(standing, Standing::Ignored);
+    assert_eq!(text_of(out).as_deref(), Some("Call me at"));
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some("5551234 when you land.")
+    );
+}
+
+#[test]
+fn a_tail_after_a_collapsed_number_keeps_the_word_after_it() {
+    let mut agreement = Agreement::default();
+    confirmed(
+        &mut agreement,
+        spoken_at(&[
+            ("Call", 0.0, 0.2),
+            ("me", 0.2, 0.3),
+            ("at", 0.3, 0.4),
+            ("five", 0.56, 0.88),
+            ("five", 0.88, 1.12),
+        ]),
+    );
+    agreement.agree(
+        spoken_at(&[
+            ("Call", 0.0, 0.12),
+            ("me", 0.12, 0.28),
+            ("at", 0.28, 0.44),
+            ("5551234", 0.60, 2.52),
+            ("when", 2.52, 2.68),
+            ("you", 2.68, 2.84),
+            ("land.", 2.84, 3.00),
+        ]),
+        None,
+    );
+
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some("when you land.")
+    );
+}
+
 #[rstest::rstest]
 #[case::dollars("$20", "20", "dollars")]
 #[case::percent("5%", "5", "percent")]

@@ -1222,32 +1222,23 @@ impl Agreement {
     }
 
     fn placement(&self, current: &[Word]) -> Option<Placement> {
-        let again = if self.words_out > 0 {
-            self.delivered_again(current, None)
-        } else {
-            None
-        };
-        let (again_words, retiming) = match again {
-            Some(again) => (Some(again.words), Some(again.retiming)),
-            None => (None, None),
-        };
         // Once words are out, a lone repeated word is too little to place a
         // decode by: a heavily revised decode shows one by chance.
         let least = if self.words_out > 0 { 2 } else { 1 };
-        let repeated = again_words.or_else(|| self.repeated(current, least));
         let nothing_out = self.words_out == 0 || self.delivered.own().is_empty();
-        if let Some(start) = repeated
-            && (start > 0 || (nothing_out && !self.timing_recovery))
+        if let Some(prefix) = self.delivered_prefix(current, least)
+            && (prefix.words > 0 || (nothing_out && !self.timing_recovery))
         {
-            let first_new =
-                if self.timing_recovery && !self.ends_with_last_delivered(&current[..start]) {
-                    start.max(self.in_delivered_audio(current)?)
-                } else {
-                    start
-                };
+            let first_new = if self.timing_recovery
+                && !self.ends_with_last_delivered(&current[..prefix.words])
+            {
+                prefix.words.max(self.in_delivered_audio(current)?)
+            } else {
+                prefix.words
+            };
             return Some(Placement::ByText {
                 first_new,
-                retiming,
+                retiming: prefix.retiming,
             });
         }
         tracing::debug!(
@@ -1262,9 +1253,25 @@ impl Agreement {
     /// without recovery checks and never moves before `words_out`.
     fn tail_placement(&self, words: &[Word]) -> usize {
         const TAIL_MIN_REPEATED_WORDS: usize = 1;
-        self.repeated(words, TAIL_MIN_REPEATED_WORDS)
-            .unwrap_or(words.len())
+        self.delivered_prefix(words, TAIL_MIN_REPEATED_WORDS)
+            .map_or(words.len(), |prefix| prefix.words)
             .max(self.words_out)
+    }
+
+    fn delivered_prefix(&self, words: &[Word], least_repeated: usize) -> Option<DeliveredPrefix> {
+        if self.words_out > 0
+            && let Some(again) = self.delivered_again(words, None)
+        {
+            return Some(DeliveredPrefix {
+                words: again.words,
+                retiming: Some(again.retiming),
+            });
+        }
+        self.repeated(words, least_repeated)
+            .map(|words| DeliveredPrefix {
+                words,
+                retiming: None,
+            })
     }
 
     fn ends_with_last_delivered(&self, words: &[Word]) -> bool {
@@ -1390,14 +1397,20 @@ impl Agreement {
     /// it would cut audio it never heard.
     fn dropped_window(&self, current: &[Word]) -> bool {
         let lost = self.candidate.len().saturating_sub(current.len());
-        if lost > TOLERATED_LOSS {
+        if lost <= TOLERATED_LOSS {
+            return false;
+        }
+        let opening = Opening::of(&self.candidate, false, &[], current, None);
+        let dropped = opening.revised > TOLERATED_LOSS;
+        if dropped {
             tracing::debug!(
                 heard = self.candidate.len(),
                 current = current.len(),
+                revised = opening.revised,
                 "decode dropped part of its window"
             );
         }
-        lost > TOLERATED_LOSS
+        dropped
     }
 
     fn deliver(&mut self, range: std::ops::Range<usize>) -> Option<TranscriptSegment> {
@@ -1458,6 +1471,11 @@ impl Agreement {
 struct Again {
     words: usize,
     retiming: Retiming,
+}
+
+struct DeliveredPrefix {
+    words: usize,
+    retiming: Option<Retiming>,
 }
 
 /// Marks a recognizer writes after a word.
