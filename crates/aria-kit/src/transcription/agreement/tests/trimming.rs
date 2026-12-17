@@ -272,7 +272,7 @@ fn a_joined_filename_across_a_pause_keeps_the_extension_once(
         decode,
         |state| {
             if state.finished {
-                let delivered = &state.buffer.agreement.delivered;
+                let delivered = state.buffer.agreement.delivered.words();
                 assert_eq!(
                     delivered
                         .iter()
