@@ -1,6 +1,8 @@
 //! Receives LAN audio and dictates it through the press pipeline.
 //! [`crate::daemon::relay`] validates the stream and forwards its audio to
-//! the press.
+//! the press. [`push`] feeds the same session one request at a time.
+
+mod push;
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -31,8 +33,11 @@ use super::super::relay::{
 };
 use super::super::server::lan::MAX_LAN_STREAMS;
 
+use push::{EndedRecordings, PushRecording, Retained};
+
 const METHOD: &str = "RelayService/Relay";
 const DELIVER_METHOD: &str = "RelayService/Deliver";
+const PUSH_METHOD: &str = "RelayService/Push";
 
 /// Room for every event one session emits, so the worker never waits on a
 /// client that is slow to read.
@@ -48,7 +53,7 @@ pub(in crate::daemon) struct RelayRpc {
     /// holding the drain open until one of its own clocks runs out.
     shutdown: CancellationToken,
     phones: Arc<Phones>,
-    resumable: Arc<Resumable<Streaming<wire::RelayRequest>>>,
+    named_recordings: Arc<NamedRecordings<Streaming<wire::RelayRequest>>>,
 }
 
 impl RelayRpc {
@@ -65,28 +70,39 @@ impl RelayRpc {
             microphone,
             shutdown,
             phones,
-            resumable: Arc::default(),
+            named_recordings: Arc::default(),
         }
     }
 
     /// The settings a relay reads at admission, and what its Return may do.
-    fn session_settings(&self) -> Result<(DictationSettings, ReturnPolicy), Status> {
+    fn session_settings(
+        &self,
+        method: &'static str,
+    ) -> Result<(DictationSettings, ReturnPolicy), Status> {
         let RelaySettings {
             dictation: mut settings,
             phone_submits,
         } = self
             .dictation
             .relay_settings()
-            .map_err(|error| relay::redacted(super::failed(METHOD, &error)))?;
+            .map_err(|error| relay::redacted(super::failed(method, &error)))?;
         let return_policy = ReturnPolicy::new(phone_submits, settings.output_mode);
         settings.output_mode = return_policy.output_mode(settings.output_mode);
         if settings.application_excluded() {
             return Err(relay::redacted(super::failed(
-                METHOD,
+                method,
                 &DictationError::ApplicationExcluded,
             )));
         }
         Ok((settings, return_policy))
+    }
+
+    /// A phone revoked since the call was admitted records nothing.
+    fn revocation(&self, phone: Option<&[u8; 32]>) -> Result<CancellationToken, Status> {
+        match phone {
+            Some(phone) => self.phones.connection(phone).ok_or_else(relay::unpaired),
+            None => Ok(CancellationToken::new()),
+        }
     }
 
     async fn type_phone_text(&self, phone_text: PhoneText) -> Result<TypedPhoneText, Status> {
@@ -180,6 +196,15 @@ impl wire::relay_service_server::RelayService for RelayRpc {
         ))
     }
 
+    async fn push(
+        &self,
+        request: Request<wire::RelayPushRequest>,
+    ) -> Result<Response<wire::RelayPushResponse>, Status> {
+        let device = relay::presented(&request);
+        let events = self.take_push(device, request.into_inner()).await?;
+        Ok(Response::new(wire::RelayPushResponse { events }))
+    }
+
     async fn relay(
         &self,
         request: Request<Streaming<wire::RelayRequest>>,
@@ -195,23 +220,19 @@ impl wire::relay_service_server::RelayService for RelayRpc {
         let (events, receiver) = mpsc::channel(EVENT_CAPACITY);
         match opened {
             Opened::Continued(recording) => {
-                self.resumable
+                self.named_recordings
                     .resume(&(phone, recording), requests, events)
                     .await
                     .map_err(|error| relay::redacted(super::failed(METHOD, &error)))?;
             }
             Opened::Started(opening, recording) => {
-                let (settings, return_policy) = self.session_settings()?;
-                // A phone revoked since the call was admitted records nothing.
-                let revoked = match &phone {
-                    Some(phone) => self.phones.connection(phone).ok_or_else(relay::unpaired)?,
-                    None => CancellationToken::new(),
-                };
+                let (settings, return_policy) = self.session_settings(METHOD)?;
+                let revoked = self.revocation(phone.as_ref())?;
                 let (client, continuations) = match recording {
                     Some(recording) => {
                         let client = Client::continuable(events, revoked, self.shutdown.clone());
                         let continuations = self
-                            .resumable
+                            .named_recordings
                             .open((phone, recording), client.settled.clone())
                             .map_err(|error| relay::redacted(super::failed(METHOD, &error)))?;
                         (client, Some(continuations))
@@ -240,9 +261,11 @@ impl wire::relay_service_server::RelayService for RelayRpc {
 /// hears it. The daemon stopping cancels the session, and so does revoking
 /// its phone.
 struct Client {
+    method: &'static str,
     listener: Arc<Mutex<Listener>>,
     /// Fires once no stream can take over the recording.
     settled: CancellationToken,
+    push_cancel: CancellationToken,
     revoked: CancellationToken,
     shutdown: CancellationToken,
 }
@@ -273,7 +296,41 @@ enum Listener {
 /// gave the recording. Only that phone continues it.
 type Named = (Option<[u8; 32]>, RecordingId);
 
-struct Resumable<S>(Mutex<HashMap<Named, Offered<S>>>);
+/// A device's named recordings: those a stream can continue, and those
+/// `Push` requests feed. One name, and one bound, covers both while they
+/// are under way.
+struct NamedRecordings<S>(Mutex<Recordings<S>>);
+
+struct Recordings<S> {
+    held: HashMap<Named, Held<S>>,
+    /// Pushed recordings that ended. Their names stay taken, outside
+    /// the bound.
+    ended: EndedRecordings,
+}
+
+enum Held<S> {
+    Streamed(Offered<S>),
+    Pushed(Arc<PushRecording>),
+}
+
+enum PushAdmission {
+    New,
+    Existing(Arc<PushRecording>),
+}
+
+impl<S> Recordings<S> {
+    fn pushed(&mut self, named: &Named) -> Result<Option<Arc<PushRecording>>, RelayError> {
+        match self.held.get(named) {
+            Some(Held::Pushed(recording)) => Ok(Some(Arc::clone(recording))),
+            Some(Held::Streamed(_)) => Err(RelayError::RecordingIdInUse),
+            None => match self.ended.get(named) {
+                Some(Retained::Finished(recording)) => Ok(Some(Arc::clone(recording))),
+                Some(Retained::Cancelled) => Err(RelayError::RecordingOver),
+                None => Ok(None),
+            },
+        }
+    }
+}
 
 struct Offered<S> {
     streams: mpsc::Sender<Continuation<S>>,
@@ -290,9 +347,12 @@ impl<S> Clone for Offered<S> {
     }
 }
 
-impl<S> Default for Resumable<S> {
+impl<S> Default for NamedRecordings<S> {
     fn default() -> Self {
-        Self(Mutex::default())
+        Self(Mutex::new(Recordings {
+            held: HashMap::new(),
+            ended: EndedRecordings::default(),
+        }))
     }
 }
 
@@ -303,7 +363,7 @@ struct Continuation<S> {
     taken: oneshot::Sender<()>,
 }
 
-impl<S> Resumable<S> {
+impl<S> NamedRecordings<S> {
     /// Lets streams ask to continue `named` until `settled` fires. The name
     /// stays taken until the returned value drops.
     fn open(
@@ -313,24 +373,20 @@ impl<S> Resumable<S> {
     ) -> Result<Continuations<S>, RelayError> {
         // One at a time: the session answers each before it reads the next.
         let (sender, streams) = mpsc::channel(1);
-        let mut recordings = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if recordings.contains_key(&named) {
+        let mut recordings = self.recordings();
+        if recordings.held.contains_key(&named) || recordings.ended.get(&named).is_some() {
             return Err(RelayError::RecordingIdInUse);
         }
-        // A stream that failed frees its place on the connection while its
-        // recording still waits here, so the connection's cap doesn't bound
-        // them.
-        let held = recordings.keys().filter(|(phone, _)| *phone == named.0);
-        if held.count() >= MAX_LAN_STREAMS {
-            return Err(RelayError::TooManyRecordings);
-        }
+        check_room(&recordings.held, &named)?;
         let offered = Offered {
             streams: sender,
             settled,
         };
-        recordings.insert(named.clone(), offered);
+        recordings
+            .held
+            .insert(named.clone(), Held::Streamed(offered));
         Ok(Continuations {
-            resumable: Arc::clone(self),
+            named_recordings: Arc::clone(self),
             named,
             streams,
         })
@@ -339,13 +395,10 @@ impl<S> Resumable<S> {
     /// Hands a stream to the recording `named`, and returns once it took it.
     /// A recording that takes no more streams refuses it at once.
     async fn resume(&self, named: &Named, requests: S, events: Events) -> Result<(), RelayError> {
-        let recording = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(named)
-            .cloned()
-            .ok_or(RelayError::RecordingOver)?;
+        let recording = match self.recordings().held.get(named) {
+            Some(Held::Streamed(offered)) => offered.clone(),
+            Some(Held::Pushed(_)) | None => return Err(RelayError::RecordingOver),
+        };
         let (taken, answer) = oneshot::channel();
         let continuation = Continuation {
             requests,
@@ -368,10 +421,78 @@ impl<S> Resumable<S> {
             () = recording.settled.cancelled() => Err(RelayError::RecordingOver),
         }
     }
+
+    fn pushed(
+        self: &Arc<Self>,
+        named: &Named,
+        action: wire::RelayPushAction,
+    ) -> Result<Option<Arc<PushRecording>>, RelayError>
+    where
+        S: Send + 'static,
+    {
+        let mut recordings = self.recordings();
+        let recording = recordings.pushed(named)?;
+        // CANCEL can overtake request zero. Reserve its name under the
+        // same lock that admits a recording, without starting a session.
+        if recording.is_none() && action == wire::RelayPushAction::Cancel {
+            recordings
+                .ended
+                .keep(self, named.clone(), Retained::Cancelled);
+            return Err(RelayError::RecordingOver);
+        }
+        Ok(recording)
+    }
+
+    fn hold_pushed(
+        &self,
+        named: Named,
+        recording: &Arc<PushRecording>,
+    ) -> Result<PushAdmission, RelayError> {
+        let mut recordings = self.recordings();
+        if let Some(first) = recordings.pushed(&named)? {
+            return Ok(PushAdmission::Existing(first));
+        }
+        check_room(&recordings.held, &named)?;
+        recordings
+            .held
+            .insert(named, Held::Pushed(Arc::clone(recording)));
+        Ok(PushAdmission::New)
+    }
+
+    fn keep_over(self: &Arc<Self>, named: Named)
+    where
+        S: Send + 'static,
+    {
+        let mut recordings = self.recordings();
+        if let Some(Held::Pushed(recording)) = recordings.held.remove(&named) {
+            recordings
+                .ended
+                .keep(self, named, Retained::Finished(recording));
+        }
+    }
+
+    fn forget(&self, named: &Named) {
+        self.recordings().held.remove(named);
+    }
+
+    fn recordings(&self) -> std::sync::MutexGuard<'_, Recordings<S>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A stream that failed frees its place on the connection while its
+/// recording still waits here, and a pushed recording holds none between
+/// requests, so the connection's cap doesn't bound them.
+fn check_room<S>(recordings: &HashMap<Named, Held<S>>, named: &Named) -> Result<(), RelayError> {
+    let held = recordings.keys().filter(|(phone, _)| *phone == named.0);
+    if held.count() >= MAX_LAN_STREAMS {
+        return Err(RelayError::TooManyRecordings);
+    }
+    Ok(())
 }
 
 struct Continuations<S> {
-    resumable: Arc<Resumable<S>>,
+    named_recordings: Arc<NamedRecordings<S>>,
     named: Named,
     streams: mpsc::Receiver<Continuation<S>>,
 }
@@ -380,7 +501,7 @@ impl<S> Continuations<S> {
     async fn next(&mut self) -> Continuation<S> {
         match self.streams.recv().await {
             Some(continuation) => continuation,
-            // `resumable` holds a sender until this drops.
+            // `named_recordings` holds a sender until this drops.
             None => std::future::pending().await,
         }
     }
@@ -388,17 +509,13 @@ impl<S> Continuations<S> {
 
 impl<S> Drop for Continuations<S> {
     fn drop(&mut self) {
-        self.resumable
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.named);
+        self.named_recordings.forget(&self.named);
     }
 }
 
 /// One relayed recording: its audio forwarded to a press on the Mac as it
 /// arrives, then the text, then the phone's ask for Return after it.
-struct Session {
+struct Session<S> {
     client: Client,
     /// Taken for any Return pressed after the text, so no recording types
     /// under it.
@@ -408,11 +525,14 @@ struct Session {
     return_policy: ReturnPolicy,
     settings: DictationSettings,
     /// For a recording its client named.
-    continuations: Option<Continuations<Streaming<wire::RelayRequest>>>,
+    continuations: Option<Continuations<S>>,
 }
 
-impl Session {
-    async fn run(self, requests: Streaming<wire::RelayRequest>) {
+impl<S> Session<S>
+where
+    S: Stream<Item = Result<wire::RelayRequest, Status>> + Unpin,
+{
+    async fn run(self, requests: S) {
         let Self {
             client,
             microphone,
@@ -427,13 +547,17 @@ impl Session {
         let first = match relay::first_audio(&mut requests, opening, &client.shutdown).await {
             Ok(Some(first)) => first,
             Ok(None) => {
-                tracing::info!(method = METHOD, status = "no_speech", "request served");
+                tracing::info!(
+                    method = client.method,
+                    status = "no_speech",
+                    "request served"
+                );
                 client.emit(Ok(RelayStage::NoSpeech.into())).await;
                 return;
             }
             Err(error) => {
                 client
-                    .emit(Err(relay::redacted(super::failed(METHOD, &error))))
+                    .emit(Err(relay::redacted(super::failed(client.method, &error))))
                     .await;
                 return;
             }
@@ -498,7 +622,7 @@ impl Session {
             Ok(PushEnd::PressEnded | PushEnd::ClientClosed) => ReplyChannel::Closed,
             Err(error) => {
                 client
-                    .emit(Err(relay::redacted(super::failed(METHOD, &error))))
+                    .emit(Err(relay::redacted(super::failed(client.method, &error))))
                     .await;
                 return;
             }
@@ -506,14 +630,18 @@ impl Session {
         let heard = match joined {
             Ok(Ok(heard)) => heard,
             Ok(Err(error)) if is_silence(&error) => {
-                tracing::info!(method = METHOD, status = "no_speech", "request served");
+                tracing::info!(
+                    method = client.method,
+                    status = "no_speech",
+                    "request served"
+                );
                 client.emit(Ok(RelayStage::NoSpeech.into())).await;
                 return;
             }
             Ok(Err(_error)) if client.shutdown.is_cancelled() => {
                 client
                     .emit(Err(relay::redacted(super::failed(
-                        METHOD,
+                        client.method,
                         &RelayError::ShuttingDown,
                     ))))
                     .await;
@@ -522,7 +650,7 @@ impl Session {
             Ok(Err(error)) => {
                 client
                     .emit(Err(relay::redacted(super::failed(
-                        METHOD,
+                        client.method,
                         RpcFailure::from(&error),
                     ))))
                     .await;
@@ -532,7 +660,7 @@ impl Session {
                 dictation.announce_failure(RpcErrorCode::Internal);
                 client
                     .emit(Err(super::failed(
-                        METHOD,
+                        client.method,
                         RpcFailure::new(
                             RpcErrorCode::Internal,
                             "the relay operation ended unexpectedly",
@@ -656,7 +784,7 @@ where
                         return Some(Err(status));
                     }
                     tracing::info!(
-                        method = METHOD,
+                        method = self.client.method,
                         "the relay client's stream failed; its recording waits for another"
                     );
                     tokio::select! {
@@ -688,7 +816,7 @@ where
             self.current = requests;
             let taken = self.taken;
             tracing::info!(
-                method = METHOD,
+                method = self.client.method,
                 taken_bytes = taken,
                 "the relay client's recording continues on a new stream"
             );
@@ -811,7 +939,7 @@ where
                     Ok(()) => {}
                     Err(error) if error.is_lost_stream() => client.lose(abort),
                     Err(error) => {
-                        tracing::info!(method = METHOD, %error, "the relay client ended its recording as the Mac transcribed it");
+                        tracing::info!(method = client.method, %error, "the relay client ended its recording as the Mac transcribed it");
                         abort.cancel();
                     }
                 }
@@ -856,7 +984,11 @@ fn pushing_ended(
     // `push` sends before it can return, so the sender never drops unsent.
     let ended = end.unwrap_or(Ok(PushEnd::PressEnded));
     if let Ok(end) = &ended {
-        tracing::info!(method = METHOD, ?end, "the relay client's audio ended");
+        tracing::info!(
+            method = client.method,
+            ?end,
+            "the relay client's audio ended"
+        );
     }
     client.settle();
     match &ended {
@@ -949,7 +1081,11 @@ async fn complete<S>(
 {
     let return_offer = match heard.after {
         AfterText::Submitted => {
-            tracing::info!(method = METHOD, status = "submitted", "request served");
+            tracing::info!(
+                method = client.method,
+                status = "submitted",
+                "request served"
+            );
             client
                 .emit(Ok(RelayStage::CompletedAndSubmitted {
                     text: heard.text,
@@ -968,13 +1104,14 @@ async fn complete<S>(
         Ok(early) => early == Some(AfterStop::Submit),
         Err(error) => {
             client
-                .emit(Err(relay::redacted(super::failed(METHOD, &error))))
+                .emit(Err(relay::redacted(super::failed(client.method, &error))))
                 .await;
             return;
         }
     };
     let offered = return_offer.as_ref().map(|return_offer| relay::Offer {
         application_name: return_offer.application().map(|app| app.name.clone()),
+        lifetime: relay::SUBMIT_WAIT,
     });
     client
         .emit(Ok(RelayStage::Completed {
@@ -993,7 +1130,7 @@ async fn complete<S>(
                 client.emit(event).await;
             }
         }
-        None => super::served(METHOD),
+        None => super::served(client.method),
     }
 }
 
@@ -1004,10 +1141,27 @@ impl Client {
         let settled = CancellationToken::new();
         settled.cancel();
         Self {
+            method: METHOD,
             listener: Arc::new(Mutex::new(Listener::Only(events))),
             settled,
+            push_cancel: CancellationToken::new(),
             revoked,
             shutdown,
+        }
+    }
+
+    /// For a recording `Push` requests feed. Their one stream lasts as long
+    /// as the recording, so no stream continues it, and none is ever lost.
+    fn pushed(
+        events: Events,
+        push_cancel: CancellationToken,
+        revoked: CancellationToken,
+        shutdown: CancellationToken,
+    ) -> Self {
+        Self {
+            method: PUSH_METHOD,
+            push_cancel,
+            ..Self::new(events, revoked, shutdown)
         }
     }
 
@@ -1019,8 +1173,10 @@ impl Client {
         shutdown: CancellationToken,
     ) -> Self {
         Self {
+            method: METHOD,
             listener: Arc::new(Mutex::new(Listener::Replaceable(events))),
             settled: CancellationToken::new(),
+            push_cancel: CancellationToken::new(),
             revoked,
             shutdown,
         }
@@ -1126,10 +1282,12 @@ impl Client {
     fn cancel(&self) -> CancelToken {
         let shutdown = self.shutdown.clone();
         let revoked = self.revoked.clone();
+        let push_cancel = self.push_cancel.clone();
         let listener = Arc::clone(&self.listener);
         CancelToken::from_fn(move || {
             shutdown.is_cancelled()
                 || revoked.is_cancelled()
+                || push_cancel.is_cancelled()
                 || matches!(
                     &*listener.lock().unwrap_or_else(PoisonError::into_inner),
                     Listener::Only(events) if events.is_closed()
@@ -1173,15 +1331,20 @@ where
     };
     match reply {
         Ok(Reply::Submit) => {}
-        Ok(reply @ (Reply::Lapsed | Reply::Closed)) => {
-            tracing::info!(method = METHOD, status = "ok", ?reply, "request served");
+        Ok(reply @ (Reply::Declined | Reply::Lapsed | Reply::Closed)) => {
+            tracing::info!(
+                method = client.method,
+                status = "ok",
+                ?reply,
+                "request served"
+            );
             return None;
         }
-        Err(error) => return Some(Err(relay::redacted(super::failed(METHOD, &error)))),
+        Err(error) => return Some(Err(relay::redacted(super::failed(client.method, &error)))),
     }
     let microphone = Arc::clone(microphone);
     let cancel = client.withheld();
-    let pressed = super::blocking(METHOD, move || {
+    let pressed = super::blocking(client.method, move || {
         let _claim = microphone
             .admit_return_press()
             .ok_or(DictationError::Busy)?;
@@ -1190,10 +1353,18 @@ where
     .await;
     Some(match pressed {
         Ok(Ok(())) => {
-            tracing::info!(method = METHOD, status = "submitted", "request served");
+            tracing::info!(
+                method = client.method,
+                status = "submitted",
+                "request served"
+            );
             Ok(RelayStage::OfferTaken.into())
         }
-        Ok(Err(error)) => Err(relay::redacted(super::failed(METHOD, &error))),
+        Ok(Err(DictationError::Cancelled)) if client.push_cancel.is_cancelled() => {
+            super::served(client.method);
+            return None;
+        }
+        Ok(Err(error)) => Err(relay::redacted(super::failed(client.method, &error))),
         Err(status) => Err(relay::redacted(status)),
     })
 }
@@ -1863,7 +2034,7 @@ mod tests {
     struct Walk {
         opening: Opening,
         named: Named,
-        resumable: Arc<Resumable<Requests>>,
+        named_recordings: Arc<NamedRecordings<Requests>>,
         continuations: Option<Continuations<Requests>>,
         client: Client,
         events: mpsc::Receiver<Result<wire::RelayEvent, Status>>,
@@ -1891,17 +2062,17 @@ mod tests {
     async fn walk() -> Walk {
         let (opening, recording) = opened(b"walk").await;
         let named = (PHONE, recording);
-        let resumable = Arc::<Resumable<Requests>>::default();
+        let named_recordings = Arc::<NamedRecordings<Requests>>::default();
         let (events, receiver) = mpsc::channel(EVENT_CAPACITY);
         let client =
             Client::continuable(events, CancellationToken::new(), CancellationToken::new());
-        let continuations = resumable
+        let continuations = named_recordings
             .open(named.clone(), client.settled.clone())
             .expect("the name is free");
         Walk {
             opening,
             named,
-            resumable,
+            named_recordings,
             continuations: Some(continuations),
             client,
             events: receiver,
@@ -1923,7 +2094,8 @@ mod tests {
 
         let (ended, resumed) = tokio::join!(
             forwarded(&mut requests, walk.opening, feed),
-            walk.resumable.resume(&walk.named, continuing, events),
+            walk.named_recordings
+                .resume(&walk.named, continuing, events),
         );
         walk.client.emit(Ok(RelayStage::Transcribing.into())).await;
 
@@ -1958,7 +2130,8 @@ mod tests {
         let (ended, resumed) = tokio::time::timeout(WAIT, async {
             tokio::join!(
                 forwarded(&mut requests, walk.opening, feed),
-                walk.resumable.resume(&walk.named, continuing, events),
+                walk.named_recordings
+                    .resume(&walk.named, continuing, events),
             )
         })
         .await
@@ -1987,7 +2160,9 @@ mod tests {
         // Room for one chunk, so the second waits on the press.
         let (feed, press) = std::sync::mpsc::sync_channel(1);
         let mut requests = requests_of(requests, &mut walk.continuations, &walk.client);
-        let resuming = walk.resumable.resume(&walk.named, continuing, events);
+        let resuming = walk
+            .named_recordings
+            .resume(&walk.named, continuing, events);
         tokio::pin!(resuming);
 
         let (ended, ()) = tokio::join!(forwarded(&mut requests, walk.opening, feed), async {
@@ -2027,7 +2202,8 @@ mod tests {
         let (first_audio, resumed) = tokio::time::timeout(WAIT, async {
             tokio::join!(
                 relay::first_audio(&mut requests, walk.opening, &shutdown),
-                walk.resumable.resume(&walk.named, continuing, events),
+                walk.named_recordings
+                    .resume(&walk.named, continuing, events),
             )
         })
         .await
@@ -2211,9 +2387,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_phone_holds_only_so_many_recordings_open() {
-        let resumable = Arc::<Resumable<Requests>>::default();
+        let named_recordings = Arc::<NamedRecordings<Requests>>::default();
         let open = |phone: u8, recording: RecordingId| {
-            resumable.open((Some([phone; 32]), recording), CancellationToken::new())
+            named_recordings.open((Some([phone; 32]), recording), CancellationToken::new())
         };
         let mut held = Vec::new();
         for name in 0..MAX_LAN_STREAMS as u8 {
@@ -2236,7 +2412,10 @@ mod tests {
             press_after(&mut walk, vec![audio(&[1, 0]), cancel()], Press::Taking).await;
         let (_second, continuing) = stream();
         let (events, _continued) = mpsc::channel(EVENT_CAPACITY);
-        let late = walk.resumable.resume(&walk.named, continuing, events).await;
+        let late = walk
+            .named_recordings
+            .resume(&walk.named, continuing, events)
+            .await;
 
         assert!(matches!(ended, Err(RelayError::ClientCancelled)));
         assert!(aborted, "nothing more types");
@@ -2276,11 +2455,11 @@ mod tests {
         let other_phone = (Some([8; 32]), walk.named.1.clone());
 
         let resumed = walk
-            .resumable
+            .named_recordings
             .resume(&other_phone, continuing, events)
             .await;
         let again = walk
-            .resumable
+            .named_recordings
             .open(walk.named.clone(), CancellationToken::new());
 
         assert!(matches!(resumed, Err(RelayError::RecordingOver)));
@@ -2294,7 +2473,7 @@ mod tests {
         drop(walk.continuations.take());
 
         let again = walk
-            .resumable
+            .named_recordings
             .open(walk.named.clone(), CancellationToken::new());
         assert!(again.is_ok());
     }
@@ -2480,7 +2659,10 @@ mod tests {
         .expect("the press ends");
         let (_second, continuing) = stream();
         let (events, _continued) = mpsc::channel(EVENT_CAPACITY);
-        let late = walk.resumable.resume(&walk.named, continuing, events).await;
+        let late = walk
+            .named_recordings
+            .resume(&walk.named, continuing, events)
+            .await;
 
         assert!(matches!(ended, Err(RelayError::ClientStream(_))));
         assert!(!delivering.is_cancelled(), "the text types");

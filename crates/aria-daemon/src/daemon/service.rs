@@ -38,7 +38,7 @@ pub(super) use inference::{
     InferenceAdminRpc, InferencePairingRpc, InferenceRpc, authenticate as authenticate_inference,
 };
 pub(super) use microphone::MicrophoneRpc;
-pub(super) use pairing::{PairingAdminRpc, PairingRpc};
+pub(super) use pairing::{PairingAdminRpc, PairingRpc, WatchPairingRpc};
 pub(super) use phone::PhoneMicrophoneRpc;
 pub(super) use relay::RelayRpc;
 pub(super) use settings::SettingsRpc;
@@ -159,15 +159,22 @@ mod tests {
     /// logged once and the level rule holds everywhere.
     #[test]
     fn every_service_fails_through_failed() {
-        let services = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/daemon/service");
-        for entry in std::fs::read_dir(services).expect("the service directory") {
-            let path = entry.expect("an entry").path();
-            let source = std::fs::read_to_string(&path).expect("readable");
-            assert!(
-                !source.contains("failure_status("),
-                "{} encodes a failure outside `failed`",
-                path.display()
-            );
+        let mut directories =
+            vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/daemon/service")];
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(directory).expect("the service directory") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).expect("readable");
+                assert!(
+                    !source.contains("failure_status("),
+                    "{} encodes a failure outside `failed`",
+                    path.display()
+                );
+            }
         }
     }
 }

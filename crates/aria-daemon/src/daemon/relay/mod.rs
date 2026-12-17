@@ -31,12 +31,12 @@ pub use advert::SERVICE_TYPE;
 pub(super) use advert::{Advert, instance_name};
 pub(crate) use code::Invite;
 pub(super) use code::{PairingCode, PairingCodes};
-pub(crate) use pairing::PairedPhone;
 pub(crate) use pairing::RELATIVE_PATH as PAIRING_RELATIVE_PATH;
 pub(super) use pairing::{
-    HardwareModel, Pairing, PairingError, Phones, fingerprint, fingerprint_from_hex,
-    load_or_create as load_pairing, mint, presented, require_paired, to_hex, unpaired,
+    HardwareModel, Pairing, PairingError, Phones, Pinned, fingerprint, fingerprint_from_hex,
+    load_or_create as load_pairing, mint, presented, to_hex, unpaired,
 };
+pub(crate) use pairing::{PairedPhone, PairedWatch};
 pub(super) use settings::LanSettings;
 pub(crate) use stage::{Offer, RelayStage};
 
@@ -57,7 +57,7 @@ pub(super) fn quiet_limit(auto_stop: Option<AutoStop>) -> Duration {
     auto_stop.map_or(IDLE_TIMEOUT, AutoStop::get)
 }
 /// How long the phone may take to ask for Return once the text landed.
-const SUBMIT_WAIT: Duration = Duration::from_secs(10);
+pub(super) const SUBMIT_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Opening {
@@ -67,7 +67,7 @@ pub(super) struct Opening {
 }
 
 impl Opening {
-    fn accept(start: wire::RelayStart) -> Result<Self, RelayError> {
+    pub(super) fn accept(start: wire::RelayStart) -> Result<Self, RelayError> {
         let format = match start.format() {
             wire::AudioFormat::Unspecified => return Err(RelayError::UnsupportedFormat),
             format => format,
@@ -113,7 +113,7 @@ pub(super) struct RecordingId(Vec<u8>);
 impl RecordingId {
     const MAX_BYTES: usize = 32;
 
-    fn accept(id: Vec<u8>) -> Result<Self, RelayError> {
+    pub(super) fn accept(id: Vec<u8>) -> Result<Self, RelayError> {
         if id.is_empty() || id.len() > Self::MAX_BYTES {
             return Err(RelayError::UnusableRecordingId);
         }
@@ -147,6 +147,7 @@ pub(super) enum PushEnd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reply {
     Submit,
+    Declined,
     /// [`SUBMIT_WAIT`] passed without a word.
     Lapsed,
     /// The phone half-closed without asking.
@@ -331,9 +332,7 @@ where
         };
         match request.map_err(RelayError::ClientStream)?.body {
             Some(wire::relay_request::Body::Submit(_submit)) => return Ok(Reply::Submit),
-            Some(wire::relay_request::Body::Cancel(_cancel)) => {
-                return Err(RelayError::ClientCancelled);
-            }
+            Some(wire::relay_request::Body::Cancel(_cancel)) => return Ok(Reply::Declined),
             Some(
                 wire::relay_request::Body::Start(_)
                 | wire::relay_request::Body::Continuation(_)
@@ -433,6 +432,15 @@ pub(super) enum RelayError {
     #[error("the recording already ended with RelayStop")]
     RecordingEnded,
 
+    #[error("a Push request's index must be the next one or the last one")]
+    UnexpectedIndex,
+
+    #[error("a Push request repeating the last one must ask the same action")]
+    ChangedRepeat,
+
+    #[error("the Push action is unknown")]
+    UnknownAction,
+
     #[error("the audio format is missing or unsupported; the relay takes PCM_S16LE")]
     UnsupportedFormat,
 
@@ -486,6 +494,9 @@ impl From<&RelayError> for RpcErrorCode {
             | RelayError::RecordingIdInUse
             | RelayError::SubmittedMidRecording
             | RelayError::RecordingEnded
+            | RelayError::UnexpectedIndex
+            | RelayError::ChangedRepeat
+            | RelayError::UnknownAction
             | RelayError::UnsupportedFormat
             | RelayError::Audio(_) => Self::InvalidRequest,
             RelayError::TooManyRecordings => Self::Busy,

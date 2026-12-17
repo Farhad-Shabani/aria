@@ -243,13 +243,27 @@ final class PhonePairingTests: XCTestCase {
         XCTAssertEqual(pairing.actionError, "Your iPhone is revoked only until Aria restarts. Try again.")
     }
 
+    func testAListedPhoneCarriesItsWatchAndLeavesOutWhatTheDaemonDidNotSay() {
+        var watch = Aria_Daemon_V1_PairedWatch()
+        watch.fingerprint = Data(repeating: 9, count: 32)
+        watch.hardwareModel = "Watch7,3"
+        var phone = Aria_Daemon_V1_PairedPhone()
+        phone.fingerprint = Data(repeating: 1, count: 32)
+        phone.watch = watch
+
+        XCTAssertEqual(PairedPhone(phone).watch, PairedWatch(hardwareModel: "Watch7,3"))
+        XCTAssertNil(PairedPhone(Aria_Daemon_V1_PairedPhone()).watch)
+        XCTAssertEqual(PairedWatch(Aria_Daemon_V1_PairedWatch()), PairedWatch(hardwareModel: nil))
+    }
+
     func testAnyOtherRevokeFailureAsksToTryAgain() {
         XCTAssertEqual(
             PhonePairing.revokeFailure(for: DaemonFailure.unavailable), "Aria couldn’t revoke the phones. Try again.")
     }
 
     private static func phone(_ index: UInt8) -> PairedPhone {
-        PairedPhone(fingerprint: Data(repeating: index, count: 32), hardwareModel: "iPhone18,1", pairedAt: nil)
+        PairedPhone(
+            fingerprint: Data(repeating: index, count: 32), hardwareModel: "iPhone18,1", pairedAt: nil, watch: nil)
     }
 
     private static func invite(_ code: String) -> PairingInvite {

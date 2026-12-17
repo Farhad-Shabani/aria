@@ -54,6 +54,7 @@ tonic-health       = "0.14"
 tonic-prost        = "0.14"
 tonic-reflection   = "0.14"
 tonic-types        = "0.14"
+tonic-web          = "0.14"
 tracing            = { workspace = true }
 tracing-subscriber = { workspace = true }
 
@@ -62,10 +63,11 @@ tracing-subscriber = { workspace = true }
 aria-stt = { workspace = true, features = [ "parakeet-mlx" ] }
 
 [dev-dependencies]
-aria-kit      = { workspace = true, features = [ "test-util" ] }
-aria-platform = { workspace = true, features = [ "test-util" ] }
-aria-settings = { workspace = true, features = [ "test-util" ] }
-aria-voice    = { workspace = true, features = [ "test-util" ] }
+aria-kit       = { workspace = true, features = [ "test-util" ] }
+aria-platform  = { workspace = true, features = [ "test-util" ] }
+aria-settings  = { workspace = true, features = [ "test-util" ] }
+aria-voice     = { workspace = true, features = [ "test-util" ] }
+http-body-util = "0.1"
 # The relay's timeouts are minutes long; its tests advance the clock instead.
 tokio = { workspace = true, features = [ "test-util" ] }
 

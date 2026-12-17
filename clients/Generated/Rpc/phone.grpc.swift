@@ -48,10 +48,24 @@ public enum Aria_Daemon_V1_RelayService: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "Push" metadata.
+        public enum Push: Sendable {
+            /// Request type for "Push".
+            public typealias Input = Aria_Daemon_V1_RelayPushRequest
+            /// Response type for "Push".
+            public typealias Output = Aria_Daemon_V1_RelayPushResponse
+            /// Descriptor for "Push".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.RelayService"),
+                method: "Push",
+                type: .unary
+            )
+        }
         /// Descriptors for all methods in the "aria.daemon.v1.RelayService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             Relay.descriptor,
-            Deliver.descriptor
+            Deliver.descriptor,
+            Push.descriptor
         ]
     }
 }
@@ -178,6 +192,63 @@ extension Aria_Daemon_V1_RelayService {
             deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RelayDeliverResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RelayDeliverResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "Push" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Take one recording as `Relay` does, one request at a time, for a client
+        /// > that can't hold a stream open, such as a watch whose screen is off. The
+        /// > LAN port also serves the whole RelayService as gRPC-Web, so a client
+        /// > with only an HTTPS stack reaches it. A recording's requests come one at
+        /// > a time, from `index` 0, each once the one before was answered. The
+        /// > first names the recording and carries its format; the Mac runs it from
+        /// > its first audio, as a `RelayStart` does. Repeating the last request
+        /// > answers it again without taking its audio twice. CANCEL is taken at
+        /// > any index, even while another request waits for its answer.
+        /// > Each request is answered with every event of the recording so far,
+        /// > in order. A request with only audio is answered once the Mac took that
+        /// > audio; the first one, once the Mac says RECORDING. STOP is answered at
+        /// > COMPLETED or NO_SPEECH, SUBMIT at OFFER_TAKEN. CANCEL, and any request
+        /// > still waiting, is answered with CANCELLED, or with the events of a
+        /// > recording that already ended. No audio for 10 seconds from the first
+        /// > request ends the recording with NO_SPEECH. Once audio arrived, a gap in
+        /// > it as long as the quiet limit ends the recording with what the Mac
+        /// > heard, as in a stream; requests without audio don't fill the gap. A
+        /// > STOP after the Mac ended the recording itself is taken, and answered
+        /// > at its result.
+        /// > The Mac answers a recording's requests for 5 minutes after it ends, so
+        /// > a client whose answer went missing can ask again. Over, a recording no
+        /// > longer counts toward its device's four, and the Mac keeps the answers of
+        /// > only the 16 latest per device. A Return offer that lapsed is not offered
+        /// > again: such answers carry COMPLETED without `return_offer`.
+        /// > A paired Watch's own certificate reaches this call and nothing else on
+        /// > the LAN.
+        /// > Failures arrive as a status carrying an RpcError, as for `Relay`, on
+        /// > the request that meets them and every later one. Also:
+        /// >   INVALID_REQUEST - an `index` other than the next one or the last one,
+        /// >     or the last one with another `action`, both leaving the recording
+        /// >     running; a first request without a format; or an `action` the
+        /// >     recording can't take now, as SUBMIT before STOP, which ends it
+        /// >   CANCELLED - the recording is unknown, or over and forgotten; or SUBMIT
+        /// >     once its Return offer lapsed
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_RelayPushRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_RelayPushRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RelayPushResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func push<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RelayPushRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RelayPushRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RelayPushResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RelayPushResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
     }
 
@@ -325,6 +396,74 @@ extension Aria_Daemon_V1_RelayService {
                 onResponse: handleResponse
             )
         }
+
+        /// Call the "Push" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Take one recording as `Relay` does, one request at a time, for a client
+        /// > that can't hold a stream open, such as a watch whose screen is off. The
+        /// > LAN port also serves the whole RelayService as gRPC-Web, so a client
+        /// > with only an HTTPS stack reaches it. A recording's requests come one at
+        /// > a time, from `index` 0, each once the one before was answered. The
+        /// > first names the recording and carries its format; the Mac runs it from
+        /// > its first audio, as a `RelayStart` does. Repeating the last request
+        /// > answers it again without taking its audio twice. CANCEL is taken at
+        /// > any index, even while another request waits for its answer.
+        /// > Each request is answered with every event of the recording so far,
+        /// > in order. A request with only audio is answered once the Mac took that
+        /// > audio; the first one, once the Mac says RECORDING. STOP is answered at
+        /// > COMPLETED or NO_SPEECH, SUBMIT at OFFER_TAKEN. CANCEL, and any request
+        /// > still waiting, is answered with CANCELLED, or with the events of a
+        /// > recording that already ended. No audio for 10 seconds from the first
+        /// > request ends the recording with NO_SPEECH. Once audio arrived, a gap in
+        /// > it as long as the quiet limit ends the recording with what the Mac
+        /// > heard, as in a stream; requests without audio don't fill the gap. A
+        /// > STOP after the Mac ended the recording itself is taken, and answered
+        /// > at its result.
+        /// > The Mac answers a recording's requests for 5 minutes after it ends, so
+        /// > a client whose answer went missing can ask again. Over, a recording no
+        /// > longer counts toward its device's four, and the Mac keeps the answers of
+        /// > only the 16 latest per device. A Return offer that lapsed is not offered
+        /// > again: such answers carry COMPLETED without `return_offer`.
+        /// > A paired Watch's own certificate reaches this call and nothing else on
+        /// > the LAN.
+        /// > Failures arrive as a status carrying an RpcError, as for `Relay`, on
+        /// > the request that meets them and every later one. Also:
+        /// >   INVALID_REQUEST - an `index` other than the next one or the last one,
+        /// >     or the last one with another `action`, both leaving the recording
+        /// >     running; a first request without a format; or an `action` the
+        /// >     recording can't take now, as SUBMIT before STOP, which ends it
+        /// >   CANCELLED - the recording is unknown, or over and forgotten; or SUBMIT
+        /// >     once its Return offer lapsed
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_RelayPushRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_RelayPushRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RelayPushResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func push<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RelayPushRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RelayPushRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RelayPushResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RelayPushResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_RelayService.Method.Push.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
     }
 }
 
@@ -445,6 +584,69 @@ extension Aria_Daemon_V1_RelayService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_RelayDeliverRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_RelayDeliverResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "Push" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Take one recording as `Relay` does, one request at a time, for a client
+    /// > that can't hold a stream open, such as a watch whose screen is off. The
+    /// > LAN port also serves the whole RelayService as gRPC-Web, so a client
+    /// > with only an HTTPS stack reaches it. A recording's requests come one at
+    /// > a time, from `index` 0, each once the one before was answered. The
+    /// > first names the recording and carries its format; the Mac runs it from
+    /// > its first audio, as a `RelayStart` does. Repeating the last request
+    /// > answers it again without taking its audio twice. CANCEL is taken at
+    /// > any index, even while another request waits for its answer.
+    /// > Each request is answered with every event of the recording so far,
+    /// > in order. A request with only audio is answered once the Mac took that
+    /// > audio; the first one, once the Mac says RECORDING. STOP is answered at
+    /// > COMPLETED or NO_SPEECH, SUBMIT at OFFER_TAKEN. CANCEL, and any request
+    /// > still waiting, is answered with CANCELLED, or with the events of a
+    /// > recording that already ended. No audio for 10 seconds from the first
+    /// > request ends the recording with NO_SPEECH. Once audio arrived, a gap in
+    /// > it as long as the quiet limit ends the recording with what the Mac
+    /// > heard, as in a stream; requests without audio don't fill the gap. A
+    /// > STOP after the Mac ended the recording itself is taken, and answered
+    /// > at its result.
+    /// > The Mac answers a recording's requests for 5 minutes after it ends, so
+    /// > a client whose answer went missing can ask again. Over, a recording no
+    /// > longer counts toward its device's four, and the Mac keeps the answers of
+    /// > only the 16 latest per device. A Return offer that lapsed is not offered
+    /// > again: such answers carry COMPLETED without `return_offer`.
+    /// > A paired Watch's own certificate reaches this call and nothing else on
+    /// > the LAN.
+    /// > Failures arrive as a status carrying an RpcError, as for `Relay`, on
+    /// > the request that meets them and every later one. Also:
+    /// >   INVALID_REQUEST - an `index` other than the next one or the last one,
+    /// >     or the last one with another `action`, both leaving the recording
+    /// >     running; a first request without a format; or an `action` the
+    /// >     recording can't take now, as SUBMIT before STOP, which ends it
+    /// >   CANCELLED - the recording is unknown, or over and forgotten; or SUBMIT
+    /// >     once its Return offer lapsed
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_RelayPushRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func push<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_RelayPushRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RelayPushResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.push(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_RelayPushRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_RelayPushResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -576,6 +778,73 @@ extension Aria_Daemon_V1_RelayService.ClientProtocol {
             metadata: metadata
         )
         return try await self.deliver(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "Push" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Take one recording as `Relay` does, one request at a time, for a client
+    /// > that can't hold a stream open, such as a watch whose screen is off. The
+    /// > LAN port also serves the whole RelayService as gRPC-Web, so a client
+    /// > with only an HTTPS stack reaches it. A recording's requests come one at
+    /// > a time, from `index` 0, each once the one before was answered. The
+    /// > first names the recording and carries its format; the Mac runs it from
+    /// > its first audio, as a `RelayStart` does. Repeating the last request
+    /// > answers it again without taking its audio twice. CANCEL is taken at
+    /// > any index, even while another request waits for its answer.
+    /// > Each request is answered with every event of the recording so far,
+    /// > in order. A request with only audio is answered once the Mac took that
+    /// > audio; the first one, once the Mac says RECORDING. STOP is answered at
+    /// > COMPLETED or NO_SPEECH, SUBMIT at OFFER_TAKEN. CANCEL, and any request
+    /// > still waiting, is answered with CANCELLED, or with the events of a
+    /// > recording that already ended. No audio for 10 seconds from the first
+    /// > request ends the recording with NO_SPEECH. Once audio arrived, a gap in
+    /// > it as long as the quiet limit ends the recording with what the Mac
+    /// > heard, as in a stream; requests without audio don't fill the gap. A
+    /// > STOP after the Mac ended the recording itself is taken, and answered
+    /// > at its result.
+    /// > The Mac answers a recording's requests for 5 minutes after it ends, so
+    /// > a client whose answer went missing can ask again. Over, a recording no
+    /// > longer counts toward its device's four, and the Mac keeps the answers of
+    /// > only the 16 latest per device. A Return offer that lapsed is not offered
+    /// > again: such answers carry COMPLETED without `return_offer`.
+    /// > A paired Watch's own certificate reaches this call and nothing else on
+    /// > the LAN.
+    /// > Failures arrive as a status carrying an RpcError, as for `Relay`, on
+    /// > the request that meets them and every later one. Also:
+    /// >   INVALID_REQUEST - an `index` other than the next one or the last one,
+    /// >     or the last one with another `action`, both leaving the recording
+    /// >     running; a first request without a format; or an `action` the
+    /// >     recording can't take now, as SUBMIT before STOP, which ends it
+    /// >   CANCELLED - the recording is unknown, or over and forgotten; or SUBMIT
+    /// >     once its Return offer lapsed
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func push<Result>(
+        _ message: Aria_Daemon_V1_RelayPushRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RelayPushResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_RelayPushRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.push(
             request: request,
             options: options,
             onResponse: handleResponse
@@ -777,6 +1046,234 @@ extension Aria_Daemon_V1_PairingService.ClientProtocol {
     }
 }
 
+// MARK: - aria.daemon.v1.WatchPairingService
+
+/// Namespace containing generated types for the "aria.daemon.v1.WatchPairingService" service.
+@available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
+public enum Aria_Daemon_V1_WatchPairingService: Sendable {
+    /// Service descriptor for the "aria.daemon.v1.WatchPairingService" service.
+    public static let descriptor = GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.WatchPairingService")
+    /// Namespace for method metadata.
+    public enum Method: Sendable {
+        /// Namespace for "PairWatch" metadata.
+        public enum PairWatch: Sendable {
+            /// Request type for "PairWatch".
+            public typealias Input = Aria_Daemon_V1_PairWatchRequest
+            /// Response type for "PairWatch".
+            public typealias Output = Aria_Daemon_V1_PairWatchResponse
+            /// Descriptor for "PairWatch".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.WatchPairingService"),
+                method: "PairWatch",
+                type: .unary
+            )
+        }
+        /// Descriptors for all methods in the "aria.daemon.v1.WatchPairingService" service.
+        public static let descriptors: [GRPCCore.MethodDescriptor] = [
+            PairWatch.descriptor
+        ]
+    }
+}
+
+@available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
+extension GRPCCore.ServiceDescriptor {
+    /// Service descriptor for the "aria.daemon.v1.WatchPairingService" service.
+    public static let aria_daemon_v1_WatchPairingService = GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.WatchPairingService")
+}
+
+// MARK: aria.daemon.v1.WatchPairingService (client)
+
+@available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
+extension Aria_Daemon_V1_WatchPairingService {
+    /// Generated client protocol for the "aria.daemon.v1.WatchPairingService" service.
+    ///
+    /// You don't need to implement this protocol directly, use the generated
+    /// implementation, ``Client``.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > What a paired iPhone does for its Apple Watch. Only a paired iPhone's
+    /// > certificate reaches it.
+    public protocol ClientProtocol: Sendable {
+        /// Call the "PairWatch" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Pins the Watch certificate with `fingerprint` for the calling iPhone. A
+        /// > Watch's certificate reaches only `RelayService.Push`. Each iPhone has at
+        /// > most one Watch: pairing another unpins the one before and closes its
+        /// > connections. Pairing the same Watch again changes nothing. Revoking the
+        /// > iPhone unpins its Watch.
+        /// >   INVALID_REQUEST - `fingerprint` is not 32 bytes, names a certificate
+        /// >     the Mac already pins for another device, or `hardware_model` is
+        /// >     malformed
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_PairWatchRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_PairWatchRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_PairWatchResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func pairWatch<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_PairWatchRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_PairWatchRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_PairWatchResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_PairWatchResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+    }
+
+    /// Generated client for the "aria.daemon.v1.WatchPairingService" service.
+    ///
+    /// The ``Client`` provides an implementation of ``ClientProtocol`` which wraps
+    /// a `GRPCCore.GRPCCClient`. The underlying `GRPCClient` provides the long-lived
+    /// means of communication with the remote peer.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > What a paired iPhone does for its Apple Watch. Only a paired iPhone's
+    /// > certificate reaches it.
+    public struct Client<Transport>: ClientProtocol where Transport: GRPCCore.ClientTransport {
+        private let client: GRPCCore.GRPCClient<Transport>
+
+        /// Creates a new client wrapping the provided `GRPCCore.GRPCClient`.
+        ///
+        /// - Parameters:
+        ///   - client: A `GRPCCore.GRPCClient` providing a communication channel to the service.
+        public init(wrapping client: GRPCCore.GRPCClient<Transport>) {
+            self.client = client
+        }
+
+        /// Call the "PairWatch" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Pins the Watch certificate with `fingerprint` for the calling iPhone. A
+        /// > Watch's certificate reaches only `RelayService.Push`. Each iPhone has at
+        /// > most one Watch: pairing another unpins the one before and closes its
+        /// > connections. Pairing the same Watch again changes nothing. Revoking the
+        /// > iPhone unpins its Watch.
+        /// >   INVALID_REQUEST - `fingerprint` is not 32 bytes, names a certificate
+        /// >     the Mac already pins for another device, or `hardware_model` is
+        /// >     malformed
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_PairWatchRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_PairWatchRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_PairWatchResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func pairWatch<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_PairWatchRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_PairWatchRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_PairWatchResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_PairWatchResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_WatchPairingService.Method.PairWatch.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+    }
+}
+
+// Helpers providing default arguments to 'ClientProtocol' methods.
+@available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
+extension Aria_Daemon_V1_WatchPairingService.ClientProtocol {
+    /// Call the "PairWatch" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Pins the Watch certificate with `fingerprint` for the calling iPhone. A
+    /// > Watch's certificate reaches only `RelayService.Push`. Each iPhone has at
+    /// > most one Watch: pairing another unpins the one before and closes its
+    /// > connections. Pairing the same Watch again changes nothing. Revoking the
+    /// > iPhone unpins its Watch.
+    /// >   INVALID_REQUEST - `fingerprint` is not 32 bytes, names a certificate
+    /// >     the Mac already pins for another device, or `hardware_model` is
+    /// >     malformed
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_PairWatchRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func pairWatch<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_PairWatchRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_PairWatchResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.pairWatch(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_PairWatchRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_PairWatchResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+}
+
+// Helpers providing sugared APIs for 'ClientProtocol' methods.
+@available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
+extension Aria_Daemon_V1_WatchPairingService.ClientProtocol {
+    /// Call the "PairWatch" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Pins the Watch certificate with `fingerprint` for the calling iPhone. A
+    /// > Watch's certificate reaches only `RelayService.Push`. Each iPhone has at
+    /// > most one Watch: pairing another unpins the one before and closes its
+    /// > connections. Pairing the same Watch again changes nothing. Revoking the
+    /// > iPhone unpins its Watch.
+    /// >   INVALID_REQUEST - `fingerprint` is not 32 bytes, names a certificate
+    /// >     the Mac already pins for another device, or `hardware_model` is
+    /// >     malformed
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func pairWatch<Result>(
+        _ message: Aria_Daemon_V1_PairWatchRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_PairWatchResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_PairWatchRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.pairWatch(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+}
+
 // MARK: - aria.daemon.v1.PairingAdminService
 
 /// Namespace containing generated types for the "aria.daemon.v1.PairingAdminService" service.
@@ -895,7 +1392,8 @@ extension Aria_Daemon_V1_PairingAdminService {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > Unpins every phone, closes their connections, and ends the live code.
+        /// > Unpins every phone and its Watch, closes their connections, and ends
+        /// > the live code.
         /// > The Mac keeps its certificate, so a phone pairs again with a new code.
         /// >   DURABILITY_UNCONFIRMED - the phones are revoked, but the pairing
         /// >     file may still pin them, so they can reconnect after a restart
@@ -944,9 +1442,9 @@ extension Aria_Daemon_V1_PairingAdminService {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > Unpins one phone and closes its connections, and those of any phone
-        /// > still pairing. Other paired phones and the live code stay. A phone this
-        /// > Mac does not pin changes nothing.
+        /// > Unpins one phone and its Watch, and closes their connections, and those
+        /// > of any phone still pairing. Other paired phones and the live code stay.
+        /// > A phone this Mac does not pin changes nothing.
         /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
         /// >   DURABILITY_UNCONFIRMED - the phone is revoked, but the pairing file
         /// >     may still pin it, so it can reconnect after a restart
@@ -1028,7 +1526,8 @@ extension Aria_Daemon_V1_PairingAdminService {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > Unpins every phone, closes their connections, and ends the live code.
+        /// > Unpins every phone and its Watch, closes their connections, and ends
+        /// > the live code.
         /// > The Mac keeps its certificate, so a phone pairs again with a new code.
         /// >   DURABILITY_UNCONFIRMED - the phones are revoked, but the pairing
         /// >     file may still pin them, so they can reconnect after a restart
@@ -1099,9 +1598,9 @@ extension Aria_Daemon_V1_PairingAdminService {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > Unpins one phone and closes its connections, and those of any phone
-        /// > still pairing. Other paired phones and the live code stay. A phone this
-        /// > Mac does not pin changes nothing.
+        /// > Unpins one phone and its Watch, and closes their connections, and those
+        /// > of any phone still pairing. Other paired phones and the live code stay.
+        /// > A phone this Mac does not pin changes nothing.
         /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
         /// >   DURABILITY_UNCONFIRMED - the phone is revoked, but the pairing file
         /// >     may still pin it, so it can reconnect after a restart
@@ -1172,7 +1671,8 @@ extension Aria_Daemon_V1_PairingAdminService.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > Unpins every phone, closes their connections, and ends the live code.
+    /// > Unpins every phone and its Watch, closes their connections, and ends
+    /// > the live code.
     /// > The Mac keeps its certificate, so a phone pairs again with a new code.
     /// >   DURABILITY_UNCONFIRMED - the phones are revoked, but the pairing
     /// >     file may still pin them, so they can reconnect after a restart
@@ -1233,9 +1733,9 @@ extension Aria_Daemon_V1_PairingAdminService.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > Unpins one phone and closes its connections, and those of any phone
-    /// > still pairing. Other paired phones and the live code stay. A phone this
-    /// > Mac does not pin changes nothing.
+    /// > Unpins one phone and its Watch, and closes their connections, and those
+    /// > of any phone still pairing. Other paired phones and the live code stay.
+    /// > A phone this Mac does not pin changes nothing.
     /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
     /// >   DURABILITY_UNCONFIRMED - the phone is revoked, but the pairing file
     /// >     may still pin it, so it can reconnect after a restart
@@ -1304,7 +1804,8 @@ extension Aria_Daemon_V1_PairingAdminService.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > Unpins every phone, closes their connections, and ends the live code.
+    /// > Unpins every phone and its Watch, closes their connections, and ends
+    /// > the live code.
     /// > The Mac keeps its certificate, so a phone pairs again with a new code.
     /// >   DURABILITY_UNCONFIRMED - the phones are revoked, but the pairing
     /// >     file may still pin them, so they can reconnect after a restart
@@ -1373,9 +1874,9 @@ extension Aria_Daemon_V1_PairingAdminService.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > Unpins one phone and closes its connections, and those of any phone
-    /// > still pairing. Other paired phones and the live code stay. A phone this
-    /// > Mac does not pin changes nothing.
+    /// > Unpins one phone and its Watch, and closes their connections, and those
+    /// > of any phone still pairing. Other paired phones and the live code stay.
+    /// > A phone this Mac does not pin changes nothing.
     /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
     /// >   DURABILITY_UNCONFIRMED - the phone is revoked, but the pairing file
     /// >     may still pin it, so it can reconnect after a restart

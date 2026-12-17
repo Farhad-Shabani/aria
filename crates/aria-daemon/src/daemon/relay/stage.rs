@@ -39,4 +39,6 @@ pub(crate) enum RelayStage {
 pub(crate) struct Offer {
     /// The app the text went to: personal context, so never logged.
     pub(crate) application_name: Option<String>,
+    /// How long the Mac waits for the phone's word after this COMPLETED.
+    pub(crate) lifetime: std::time::Duration,
 }

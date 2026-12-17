@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// The phones your Mac pins, each with its own Revoke.
 struct PairedPhonesSection: View {
     let phones: PhonePairing.PhoneList
     let canRevoke: Bool
@@ -19,9 +18,7 @@ struct PairedPhonesSection: View {
                 Text("No phones are paired.")
                     .foregroundStyle(.secondary)
             case .listed(let listed):
-                ForEach(listed) { phone in
-                    row(phone)
-                }
+                ForEach(listed, content: row)
             }
         }
         .confirmationDialog(
@@ -30,11 +27,16 @@ struct PairedPhonesSection: View {
             presenting: confirming
         ) { phone in
             Button("Revoke", role: .destructive) { revoke(phone) }
-        } message: { _ in
-            Text("It scans a new code to pair again.")
+        } message: { phone in
+            Text(
+                phone.watch == nil
+                    ? "It scans a new code to pair again."
+                    : "It scans a new code to pair again. Its Apple Watch is unpaired too.")
         }
     }
 
+    // A Watch pairs through its phone and is revoked with it, so it shows in
+    // the phone's row.
     private func row(_ phone: PairedPhone) -> some View {
         LabeledContent {
             Button("Revoke…", role: .destructive) { confirming = phone }
@@ -42,12 +44,50 @@ struct PairedPhonesSection: View {
         } label: {
             Label {
                 Text(phone.name)
-                if let pairedAt = phone.pairedAt {
-                    Text("Paired \(pairedAt.formatted(date: .abbreviated, time: .omitted))")
+                let details = [
+                    phone.watch?.name,
+                    phone.pairedAt.map { "Paired \($0.formatted(date: .abbreviated, time: .omitted))" },
+                ].compactMap { $0 }
+                if !details.isEmpty {
+                    Text(details.joined(separator: " · "))
                 }
             } icon: {
-                Image(systemName: "iphone")
+                DeviceIcon(hasWatch: phone.watch != nil)
             }
         }
+    }
+}
+
+/// The phone, with its Watch over the lower corner, cut out of the phone
+/// so the two outlines don't cross. One width for every row, so the names
+/// line up with or without a Watch.
+private struct DeviceIcon: View {
+    private static let watch = Image(systemName: "applewatch")
+    private static let watchSize: CGFloat = 8
+
+    let hasWatch: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Image(systemName: "iphone")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .mask {
+                    ZStack(alignment: .bottomTrailing) {
+                        Rectangle()
+                        if hasWatch {
+                            Self.watch
+                                .font(.system(size: Self.watchSize))
+                                .hidden()
+                                .background(RoundedRectangle(cornerRadius: 3).padding(-1.5))
+                                .blendMode(.destinationOut)
+                        }
+                    }
+                    .compositingGroup()
+                }
+            if hasWatch {
+                Self.watch.font(.system(size: Self.watchSize))
+            }
+        }
+        .frame(width: 18)
     }
 }

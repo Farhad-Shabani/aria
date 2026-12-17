@@ -16,3 +16,12 @@ extension PairedPhone {
         return type.localizedDescription
     }
 }
+
+extension PairedWatch {
+    /// The phone supplies the model identifier, so a `Watch` prefix keeps it
+    /// from naming another device.
+    var name: String {
+        guard let hardwareModel, hardwareModel.hasPrefix("Watch") else { return "Apple Watch" }
+        return PairedPhone.modelName(hardwareModel) ?? "Apple Watch"
+    }
+}

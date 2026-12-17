@@ -78,6 +78,43 @@ service RelayService {
   //     DELIVERY_TARGET_CHANGED can follow typed text whose Return
   //     didn't go.
   rpc Deliver(RelayDeliverRequest) returns (RelayDeliverResponse);
+
+  // Take one recording as `Relay` does, one request at a time, for a client
+  // that can't hold a stream open, such as a watch whose screen is off. The
+  // LAN port also serves the whole RelayService as gRPC-Web, so a client
+  // with only an HTTPS stack reaches it. A recording's requests come one at
+  // a time, from `index` 0, each once the one before was answered. The
+  // first names the recording and carries its format; the Mac runs it from
+  // its first audio, as a `RelayStart` does. Repeating the last request
+  // answers it again without taking its audio twice. CANCEL is taken at
+  // any index, even while another request waits for its answer.
+  // Each request is answered with every event of the recording so far,
+  // in order. A request with only audio is answered once the Mac took that
+  // audio; the first one, once the Mac says RECORDING. STOP is answered at
+  // COMPLETED or NO_SPEECH, SUBMIT at OFFER_TAKEN. CANCEL, and any request
+  // still waiting, is answered with CANCELLED, or with the events of a
+  // recording that already ended. No audio for 10 seconds from the first
+  // request ends the recording with NO_SPEECH. Once audio arrived, a gap in
+  // it as long as the quiet limit ends the recording with what the Mac
+  // heard, as in a stream; requests without audio don't fill the gap. A
+  // STOP after the Mac ended the recording itself is taken, and answered
+  // at its result.
+  // The Mac answers a recording's requests for 5 minutes after it ends, so
+  // a client whose answer went missing can ask again. Over, a recording no
+  // longer counts toward its device's four, and the Mac keeps the answers of
+  // only the 16 latest per device. A Return offer that lapsed is not offered
+  // again: such answers carry COMPLETED without `return_offer`.
+  // A paired Watch's own certificate reaches this call and nothing else on
+  // the LAN.
+  // Failures arrive as a status carrying an RpcError, as for `Relay`, on
+  // the request that meets them and every later one. Also:
+  //   INVALID_REQUEST - an `index` other than the next one or the last one,
+  //     or the last one with another `action`, both leaving the recording
+  //     running; a first request without a format; or an `action` the
+  //     recording can't take now, as SUBMIT before STOP, which ends it
+  //   CANCELLED - the recording is unknown, or over and forgotten; or SUBMIT
+  //     once its Return offer lapsed
+  rpc Push(RelayPushRequest) returns (RelayPushResponse);
 }
 
 // Pins the certificate the phone presented on this connection, in exchange
@@ -91,21 +128,46 @@ service PairingService {
   rpc Pair(PairRequest) returns (PairResponse);
 }
 
+// What a paired iPhone does for its Apple Watch. Only a paired iPhone's
+// certificate reaches it.
+service WatchPairingService {
+  // Pins the Watch certificate with `fingerprint` for the calling iPhone. A
+  // Watch's certificate reaches only `RelayService.Push`. Each iPhone has at
+  // most one Watch: pairing another unpins the one before and closes its
+  // connections. Pairing the same Watch again changes nothing. Revoking the
+  // iPhone unpins its Watch.
+  //   INVALID_REQUEST - `fingerprint` is not 32 bytes, names a certificate
+  //     the Mac already pins for another device, or `hardware_model` is
+  //     malformed
+  rpc PairWatch(PairWatchRequest) returns (PairWatchResponse);
+}
+
+message PairWatchRequest {
+  // SHA-256 of the Watch certificate's DER bytes, as the Mac pins it.
+  bytes fingerprint = 1;
+  // The Watch's model identifier, as `PairRequest.hardware_model` takes it.
+  // Empty when the iPhone doesn't say.
+  string hardware_model = 2;
+}
+
+message PairWatchResponse {}
+
 // What the Mac app does to phone pairing. Served on the unix socket only,
 // and only while the relay runs.
 service PairingAdminService {
   // Returns the live code while it is unused and unexpired, else a new one.
   rpc IssueInvite(IssueInviteRequest) returns (IssueInviteResponse);
-  // Unpins every phone, closes their connections, and ends the live code.
+  // Unpins every phone and its Watch, closes their connections, and ends
+  // the live code.
   // The Mac keeps its certificate, so a phone pairs again with a new code.
   //   DURABILITY_UNCONFIRMED - the phones are revoked, but the pairing
   //     file may still pin them, so they can reconnect after a restart
   rpc RevokePhones(RevokePhonesRequest) returns (RevokePhonesResponse);
   // The phones this Mac pins, in the order they paired.
   rpc ListPhones(ListPhonesRequest) returns (ListPhonesResponse);
-  // Unpins one phone and closes its connections, and those of any phone
-  // still pairing. Other paired phones and the live code stay. A phone this
-  // Mac does not pin changes nothing.
+  // Unpins one phone and its Watch, and closes their connections, and those
+  // of any phone still pairing. Other paired phones and the live code stay.
+  // A phone this Mac does not pin changes nothing.
   //   INVALID_REQUEST - the fingerprint is not 32 bytes
   //   DURABILITY_UNCONFIRMED - the phone is revoked, but the pairing file
   //     may still pin it, so it can reconnect after a restart
@@ -153,6 +215,16 @@ message PairedPhone {
   // As `PairRequest.hardware_model` gave it. Empty when unknown.
   string hardware_model = 2;
   // Absent for a phone that paired before the Mac recorded it.
+  google.protobuf.Timestamp pair_time = 3;
+  // The Watch this phone paired, if any.
+  PairedWatch watch = 4;
+}
+
+message PairedWatch {
+  // SHA-256 of the Watch's certificate DER bytes, as the Mac pins it.
+  bytes fingerprint = 1;
+  // As `PairWatchRequest.hardware_model` gave it. Empty when unknown.
+  string hardware_model = 2;
   google.protobuf.Timestamp pair_time = 3;
 }
 
@@ -238,6 +310,36 @@ message RelayDeliverResponse {
 // recording can send it right after its `RelayContinuation`.
 message RelayCancel {}
 
+message RelayPushRequest {
+  // Names the recording: 1 to 32 bytes the client picks at random.
+  bytes recording_id = 1;
+  // This request's place in the recording, from 0.
+  uint32 index = 2;
+  // On index 0 only, as in `RelayStart`.
+  AudioFormat format = 3;
+  RecordingDevice device = 4;
+  // PCM in the recording's format, in whole samples. May be empty.
+  bytes audio = 5;
+  // What the request asks. CANCEL ignores `audio`.
+  RelayPushAction action = 6;
+}
+
+enum RelayPushAction {
+  // Nothing: more audio follows.
+  RELAY_PUSH_ACTION_UNSPECIFIED = 0;
+  // Ends the recording, as `RelayStop` does.
+  RELAY_PUSH_ACTION_STOP = 1;
+  // Takes the Return offer, as `RelaySubmit` does.
+  RELAY_PUSH_ACTION_SUBMIT = 2;
+  // Cancels the recording, as `RelayCancel` does.
+  RELAY_PUSH_ACTION_CANCEL = 3;
+}
+
+message RelayPushResponse {
+  // Every event of the recording so far, in order.
+  repeated RelayEvent events = 1;
+}
+
 message RelayEvent {
   RelayStage stage = 1;
   // The text; only on COMPLETED.
@@ -277,6 +379,10 @@ message ReturnOffer {
   // The app the text went to, as macOS names it, for the phone to show.
   // Absent when the Mac can't name it.
   optional string application_name = 1;
+  // How long the Mac keeps this offer open after sending COMPLETED, in
+  // milliseconds. Absent from a Mac before it said, which keeps it 10
+  // seconds.
+  optional uint32 lifetime_ms = 2;
 }
 
 enum RelayStage {

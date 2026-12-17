@@ -24,6 +24,15 @@ it paired.
 **Copy Code** copies the code instead. Universal Clipboard may carry it to your
 other devices.
 
+## Pair your Apple Watch
+
+If you have Aria on your Apple Watch, open Aria on your watch and iPhone.
+Your iPhone pairs your watch with your Mac. You should see your watch under
+your iPhone's name in **Paired Phones**.
+
+If your watch and Mac are on the same network, you can dictate without your
+iPhone nearby.
+
 ## Dictate
 
 Record in Aria for iPhone or on your Apple Watch. Your Mac types the text into
@@ -47,8 +56,11 @@ after 10 minutes without a touch or a recording.
 
 ## Unpair
 
-**Revoke…** beside a phone unpairs it, and **Revoke All…** unpairs every phone.
-A revoked phone scans a new code to pair again. Turning off **Phone pairing**
-keeps paired phones for next time.
+Click **Revoke…** beside an iPhone to unpair it from your Mac. If an Apple
+Watch appears under that iPhone, your Mac unpairs it too. **Revoke All…**
+unpairs all phones and watches.
+
+To pair again, scan a new code with your iPhone. Turning off **Phone pairing**
+keeps your pairings for next time.
 
 Next, see what the [status pill](./status-pill.md) tells you.

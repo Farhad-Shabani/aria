@@ -1,4 +1,5 @@
 pub(in crate::daemon) mod connections;
+mod scope;
 pub(in crate::daemon) mod tls;
 
 use std::io;
@@ -9,13 +10,14 @@ use tokio::net::TcpListener;
 use tokio_rustls::server::TlsStream;
 use tokio_stream::Stream;
 use tokio_util::sync::CancellationToken;
-use tonic::service::interceptor::InterceptedService;
 use tonic_health::pb::health_server::HealthServer;
 use tonic_health::server::{HealthReporter, HealthService};
+use tonic_web::GrpcWebLayer;
+use tower::Layer;
 
-use crate::daemon::relay::{Advert, LanSettings, Pairing, Phones, require_paired};
+use crate::daemon::relay::{Advert, LanSettings, Pairing, Phones};
 use crate::daemon::service::{
-    PairingAdminRpc, PairingRpc, PhoneMicrophoneRpc, RelayRpc, SettingsRpc,
+    PairingAdminRpc, PairingRpc, PhoneMicrophoneRpc, RelayRpc, SettingsRpc, WatchPairingRpc,
 };
 use crate::ipc::wire;
 use aria_primitives::error_chain;
@@ -38,7 +40,8 @@ const MAX_RELAY_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 /// vocabulary path and nothing else.
 const MAX_SETTINGS_MESSAGE_BYTES: usize = 64 * 1024;
 /// A pairing request carries one 32-character code, and any phone on the
-/// LAN can send one while a code is live.
+/// LAN can send one while a code is live. A Watch pairing carries one
+/// fingerprint.
 const MAX_PAIR_MESSAGE_BYTES: usize = 1024;
 /// One audio chunk and its framing. The handler checks the chunk itself.
 const MAX_PHONE_MICROPHONE_MESSAGE_BYTES: usize = crate::ipc::protocol::MAX_PHONE_CHUNK_BYTES + 64;
@@ -70,7 +73,9 @@ pub(super) struct Bound {
     listener: TcpListener,
 }
 
-type RelayRouter = tonic::transport::server::Router;
+type RelayRouter = tonic::transport::server::Router<
+    tower::layer::util::Stack<scope::Scope, tower::layer::util::Identity>,
+>;
 
 /// What opening the LAN produced. Any part may be missing; the unix socket
 /// serves regardless.
@@ -133,9 +138,8 @@ pub(super) async fn open(relay: Relay, health: &HealthReporter) -> Opened {
     .await
 }
 
-/// What a phone reaches over TCP, all behind TLS: relay, settings, its
-/// microphone and health for a paired phone, and Pair, which takes a pairing
-/// code instead. The generic services let tests build it without a model.
+/// The relay also answers gRPC-Web for a Watch with only an HTTPS stack.
+/// Generic services let tests build the router without a model.
 fn router<R, P>(
     relay: R,
     settings: P,
@@ -147,8 +151,8 @@ where
     R: wire::relay_service_server::RelayService,
     P: wire::settings_service_server::SettingsService,
 {
-    let paired = require_paired(Arc::clone(&phones));
-    let pair = PairingRpc::new(phones);
+    let pair = PairingRpc::new(Arc::clone(&phones));
+    let pair_watch = WatchPairingRpc::new(Arc::clone(&phones));
     tonic::transport::Server::builder()
         // Even a paired client gets no more streams than a phone needs.
         .concurrency_limit_per_connection(MAX_LAN_STREAMS)
@@ -157,33 +161,34 @@ where
         // connection sits open until something else times it out.
         .http2_keepalive_interval(Some(LAN_KEEPALIVE_INTERVAL))
         .http2_keepalive_timeout(Some(LAN_KEEPALIVE_TIMEOUT))
-        .add_service(InterceptedService::new(
+        .layer(scope::Scope::new(phones))
+        .add_service(GrpcWebLayer::new().layer(
             wire::relay_service_server::RelayServiceServer::new(relay)
                 // Bound each message before the handler sees it. The upload
                 // collector separately caps the total session payload.
                 .max_decoding_message_size(MAX_RELAY_MESSAGE_BYTES),
-            paired.clone(),
         ))
-        .add_service(InterceptedService::new(
+        .add_service(
             wire::settings_service_server::SettingsServiceServer::new(settings)
                 .max_decoding_message_size(MAX_SETTINGS_MESSAGE_BYTES),
-            paired.clone(),
-        ))
-        .add_service(InterceptedService::new(
+        )
+        .add_service(
             wire::phone_microphone_service_server::PhoneMicrophoneServiceServer::new(microphone)
                 .max_decoding_message_size(MAX_PHONE_MICROPHONE_MESSAGE_BYTES),
-            paired.clone(),
-        ))
+        )
         .add_service(
             wire::pairing_service_server::PairingServiceServer::new(pair)
                 .max_decoding_message_size(MAX_PAIR_MESSAGE_BYTES),
         )
+        .add_service(
+            wire::watch_pairing_service_server::WatchPairingServiceServer::new(pair_watch)
+                .max_decoding_message_size(MAX_PAIR_MESSAGE_BYTES),
+        )
         // The phone checks the Mac is up before it records, and this is the
         // check every gRPC client already has.
-        .add_service(InterceptedService::new(
-            HealthServer::new(HealthService::from_health_reporter(health)),
-            paired,
-        ))
+        .add_service(HealthServer::new(HealthService::from_health_reporter(
+            health,
+        )))
 }
 
 /// Binds the port and, only then, lets the unix socket issue codes.
@@ -296,10 +301,8 @@ mod tests {
     use tonic_health::pb::health_client::HealthClient;
 
     use super::*;
+    use tonic::codegen::http;
 
-    /// Refuses every stream it is handed. What it stands in for is the
-    /// registration, so the relay router can be built without a model behind
-    /// it.
     struct SilentRelay;
 
     #[tonic::async_trait]
@@ -323,6 +326,13 @@ mod tests {
             _request: tonic::Request<wire::RelayDeliverRequest>,
         ) -> std::result::Result<tonic::Response<wire::RelayDeliverResponse>, Status> {
             Err(Status::aborted("the stand-in relay was reached"))
+        }
+
+        async fn push(
+            &self,
+            _request: tonic::Request<wire::RelayPushRequest>,
+        ) -> std::result::Result<tonic::Response<wire::RelayPushResponse>, Status> {
+            Ok(tonic::Response::new(wire::RelayPushResponse::default()))
         }
     }
 
@@ -586,56 +596,69 @@ mod tests {
             .map(drop)
     }
 
-    /// Whether `path` reaches a service, by the one status a router gives a
-    /// path it does not carry. Every call sends an empty message, which each
-    /// method decodes as its default request.
-    async fn served(channel: &Channel, path: &'static str) -> bool {
-        let mut grpc = tonic::client::Grpc::new(channel.clone());
-        grpc.ready().await.expect("the channel is ready");
-        let call = grpc
-            .unary::<(), (), _>(
-                tonic::Request::new(()),
-                tonic::codegen::http::uri::PathAndQuery::from_static(path),
-                tonic_prost::ProstCodec::default(),
-            )
-            .await;
-        !matches!(call, Err(status) if status.code() == tonic::Code::Unimplemented)
+    async fn pair_watch(channel: &Channel, watch: &Phone) -> Result<(), Status> {
+        wire::watch_pairing_service_client::WatchPairingServiceClient::new(channel.clone())
+            .pair_watch(wire::PairWatchRequest {
+                fingerprint: watch.fingerprint.to_vec(),
+                hardware_model: "Watch7,1".to_owned(),
+            })
+            .await
+            .map(drop)
     }
 
-    /// The LAN serves exactly Relay, scoped Settings, the phone's microphone,
-    /// Pairing and Health. Nothing that records on the Mac or speaks, and no
-    /// reflection: one method from every service the daemon has.
+    /// One unary call to `path` with an empty message, which each method
+    /// decodes as its default request.
+    async fn call(channel: &Channel, path: &'static str) -> Result<(), Status> {
+        let mut grpc = tonic::client::Grpc::new(channel.clone());
+        grpc.ready().await.expect("the channel is ready");
+        grpc.unary::<(), (), _>(
+            tonic::Request::new(()),
+            tonic::codegen::http::uri::PathAndQuery::from_static(path),
+            tonic_prost::ProstCodec::default(),
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn served(channel: &Channel, path: &'static str) -> bool {
+        !matches!(call(channel, path).await, Err(status) if status.code() == tonic::Code::Unimplemented)
+    }
+
+    const EVERY_SERVICE: [&str; 23] = [
+        "/aria.daemon.v1.RelayService/Relay",
+        "/aria.daemon.v1.RelayService/Deliver",
+        "/aria.daemon.v1.RelayService/Push",
+        "/aria.daemon.v1.SettingsService/Get",
+        "/aria.daemon.v1.PhoneMicrophoneService/Attach",
+        "/aria.daemon.v1.MicrophoneService/List",
+        "/aria.daemon.v1.PairingService/Pair",
+        "/aria.daemon.v1.WatchPairingService/PairWatch",
+        "/grpc.health.v1.Health/Check",
+        "/aria.daemon.v1.ChatService/Ask",
+        "/aria.daemon.v1.DictationService/Stop",
+        "/aria.daemon.v1.EventsService/Subscribe",
+        "/aria.daemon.v1.HistoryService/List",
+        "/aria.daemon.v1.HotkeyService/GetStatus",
+        "/aria.daemon.v1.InferenceService/GetInfo",
+        "/aria.daemon.v1.InferenceAdminService/Invite",
+        "/aria.daemon.v1.InferencePairingService/Pair",
+        "/aria.daemon.v1.PairingAdminService/IssueInvite",
+        "/aria.daemon.v1.SystemTranscriptionService/GetStatus",
+        "/aria.daemon.v1.SpeakerService/List",
+        "/aria.daemon.v1.SpeechService/Stop",
+        "/aria.daemon.v1.VocabularyService/GetStatus",
+        "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
+    ];
+
     #[tokio::test]
-    async fn the_lan_serves_exactly_five_services() {
+    async fn the_lan_serves_exactly_six_services() {
         let lan = Lan::start().await;
         let phone = Phone::mint();
         pin(&lan.pairing.phones, &phone);
         let channel = lan.connect(&phone).await;
 
         let mut reached = Vec::new();
-        for path in [
-            "/aria.daemon.v1.RelayService/Relay",
-            "/aria.daemon.v1.RelayService/Deliver",
-            "/aria.daemon.v1.SettingsService/Get",
-            "/aria.daemon.v1.PhoneMicrophoneService/Attach",
-            "/aria.daemon.v1.MicrophoneService/List",
-            "/aria.daemon.v1.PairingService/Pair",
-            "/grpc.health.v1.Health/Check",
-            "/aria.daemon.v1.ChatService/Ask",
-            "/aria.daemon.v1.DictationService/Stop",
-            "/aria.daemon.v1.EventsService/Subscribe",
-            "/aria.daemon.v1.HistoryService/List",
-            "/aria.daemon.v1.HotkeyService/GetStatus",
-            "/aria.daemon.v1.InferenceService/GetInfo",
-            "/aria.daemon.v1.InferenceAdminService/Invite",
-            "/aria.daemon.v1.InferencePairingService/Pair",
-            "/aria.daemon.v1.PairingAdminService/IssueInvite",
-            "/aria.daemon.v1.SystemTranscriptionService/GetStatus",
-            "/aria.daemon.v1.SpeakerService/List",
-            "/aria.daemon.v1.SpeechService/Stop",
-            "/aria.daemon.v1.VocabularyService/GetStatus",
-            "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
-        ] {
+        for path in EVERY_SERVICE {
             if served(&channel, path).await {
                 reached.push(path);
             }
@@ -646,12 +669,53 @@ mod tests {
             [
                 "/aria.daemon.v1.RelayService/Relay",
                 "/aria.daemon.v1.RelayService/Deliver",
+                "/aria.daemon.v1.RelayService/Push",
                 "/aria.daemon.v1.SettingsService/Get",
                 "/aria.daemon.v1.PhoneMicrophoneService/Attach",
                 "/aria.daemon.v1.PairingService/Pair",
+                "/aria.daemon.v1.WatchPairingService/PairWatch",
                 "/grpc.health.v1.Health/Check",
             ]
         );
+        lan.stop().await;
+    }
+
+    /// A Watch learns nothing of what the LAN carries: every path but
+    /// `Push` is refused the same way, served or not.
+    #[tokio::test]
+    async fn a_watch_reaches_push_and_nothing_else() {
+        let lan = Lan::start().await;
+        let (phone, watch) = (Phone::mint(), Phone::mint());
+        pin(&lan.pairing.phones, &phone);
+        pair_watch(&lan.connect(&phone).await, &watch)
+            .await
+            .expect("a paired phone pairs its Watch");
+        let channel = lan.connect(&watch).await;
+
+        let mut answered = Vec::new();
+        for path in EVERY_SERVICE {
+            let code = match call(&channel, path).await {
+                Ok(()) => tonic::Code::Ok,
+                Err(status) => status.code(),
+            };
+            if code != tonic::Code::PermissionDenied {
+                answered.push((path, code));
+            }
+        }
+        assert_eq!(
+            answered,
+            [("/aria.daemon.v1.RelayService/Push", tonic::Code::Ok)]
+        );
+        let pushed = push_as_grpc_web(&channel).await;
+        let trailers = String::from_utf8_lossy(&pushed.body()[10..]).into_owned();
+        assert!(trailers.contains("grpc-status:0"), "{trailers}");
+
+        let another = Phone::mint();
+        let refused = pair_watch(&channel, &another)
+            .await
+            .expect_err("a Watch pairs no Watch");
+        assert_eq!(refused.code(), tonic::Code::PermissionDenied);
+        assert!(!lan.pairing.phones.contains(&another.fingerprint));
         lan.stop().await;
     }
 
@@ -694,6 +758,10 @@ mod tests {
         assert_eq!(deliver(&channel).await, tonic::Code::Unauthenticated);
         assert_eq!(settings(&channel).await, tonic::Code::Unauthenticated);
         assert_eq!(microphone(&channel).await, tonic::Code::Unauthenticated);
+        let watch = pair_watch(&channel, &Phone::mint())
+            .await
+            .expect_err("only a paired phone pairs a Watch");
+        assert_eq!(watch.code(), tonic::Code::Unauthenticated);
 
         let wrong = pair(&channel, &"0".repeat(32))
             .await
@@ -721,6 +789,66 @@ mod tests {
             lan.refusal(Some(&Phone::mint())).await,
             Some(AlertDescription::AccessDenied),
             "pairing one phone opens nothing for the next"
+        );
+        lan.stop().await;
+    }
+
+    async fn push_as_grpc_web(channel: &Channel) -> http::Response<Vec<u8>> {
+        use http_body_util::BodyExt;
+        use prost::Message;
+        use tonic::codegen::Service;
+
+        let message = wire::RelayPushRequest {
+            recording_id: b"wrist".to_vec(),
+            audio: vec![1, 0],
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let length = u32::try_from(message.len()).unwrap().to_be_bytes();
+        let frame = [&[0], &length[..], &message].concat();
+        let request = http::Request::post("/aria.daemon.v1.RelayService/Push")
+            .header(http::header::CONTENT_TYPE, "application/grpc-web+proto")
+            .body(tonic::body::Body::new(http_body_util::Full::new(
+                tonic::codegen::Bytes::from(frame),
+            )))
+            .unwrap();
+        let mut channel = channel.clone();
+        std::future::poll_fn(|cx| channel.poll_ready(cx))
+            .await
+            .unwrap();
+        let (parts, body) = channel.call(request).await.unwrap().into_parts();
+        let body = body.collect().await.unwrap().to_bytes().to_vec();
+        http::Response::from_parts(parts, body)
+    }
+
+    /// The answer is the response's data frame, then its trailers in a frame
+    /// of their own. A refusal carries its status in the headers instead.
+    #[tokio::test]
+    async fn a_paired_phone_reaches_push_over_grpc_web() {
+        let lan = Lan::start().await;
+        let phone = Phone::mint();
+        pin(&lan.pairing.phones, &phone);
+
+        let answered = push_as_grpc_web(&lan.connect(&phone).await).await;
+
+        assert_eq!(answered.status(), http::StatusCode::OK);
+        assert_eq!(
+            answered.headers()[http::header::CONTENT_TYPE],
+            "application/grpc-web+proto"
+        );
+        let body = answered.body();
+        assert_eq!(body[..5], [0, 0, 0, 0, 0], "an empty response message");
+        assert_eq!(body[5], 0x80, "then the trailers frame");
+        let trailers = String::from_utf8_lossy(&body[10..]);
+        assert!(trailers.contains("grpc-status:0"), "{trailers}");
+
+        let stranger = Phone::mint();
+        lan.pairing.phones.issue().unwrap();
+        let refused = push_as_grpc_web(&lan.connect(&stranger).await).await;
+        assert_eq!(refused.headers()["grpc-status"], "16", "unpaired");
+        assert_eq!(
+            refused.headers()[http::header::CONTENT_TYPE],
+            "application/grpc-web+proto"
         );
         lan.stop().await;
     }
@@ -879,6 +1007,62 @@ mod tests {
             .expect("revoking ends the connection before its lease")
             .expect_err("revoking ends the connection");
         assert_eq!(revoked.kind(), io::ErrorKind::ConnectionAborted);
+    }
+
+    #[tokio::test]
+    async fn a_watch_connection_ends_when_it_loses_its_pin() {
+        type Unpin = fn(&Phones, &Phone, &Phone);
+        let rows: [(&str, Unpin); 2] = [
+            ("replaced", |phones, phone, _watch| {
+                let next = Phone::mint().fingerprint;
+                phones.pair_watch(&phone.fingerprint, next, None).unwrap();
+            }),
+            ("its phone revoked", |phones, phone, _watch| {
+                phones.revoke(&phone.fingerprint).unwrap();
+            }),
+        ];
+        for (label, unpin) in rows {
+            let (_directory, pairing) = material();
+            let (listener, address) = loopback().await;
+            let (phone, watch) = (Phone::mint(), Phone::mint());
+            pin(&pairing.phones, &phone);
+            pairing
+                .phones
+                .pair_watch(&phone.fingerprint, watch.fingerprint, None)
+                .unwrap();
+            let mut incoming = Box::pin(tls::Handshake::new(&pairing).unwrap().secured(
+                connections::admitted(listener, 1),
+                SHORT,
+                SHORT,
+                1,
+            ));
+            let mut byte = [0u8; 1];
+            let shaking = tokio::spawn(handshake(address, client(&pairing, Some(&watch))));
+            let mut connection = incoming.next().await.unwrap().unwrap();
+            let _client = shaking.await.unwrap().unwrap();
+            let open = tokio::time::timeout(SHORT * 2, connection.read(&mut byte)).await;
+            assert!(
+                open.is_err(),
+                "{label}: a paired Watch's connection has no lease"
+            );
+
+            unpin(&pairing.phones, &phone, &watch);
+
+            let ended = tokio::time::timeout(SHORT, connection.read(&mut byte))
+                .await
+                .expect("losing the pin ends the connection at once")
+                .expect_err("losing the pin ends the connection");
+            assert_eq!(ended.kind(), io::ErrorKind::ConnectionAborted, "{label}");
+            drop(connection);
+            let refused = tokio::select! {
+                shaken = handshake(address, client(&pairing, Some(&watch))) => shaken,
+                _ = incoming.next() => panic!("{label}: an unpinned Watch shook hands"),
+            };
+            assert!(
+                refused.is_err(),
+                "{label}: an unpinned Watch gets no connection"
+            );
+        }
     }
 
     #[tokio::test]

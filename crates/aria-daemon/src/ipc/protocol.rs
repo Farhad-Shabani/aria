@@ -2,7 +2,9 @@
 
 use super::wire;
 use super::wire::get_system_transcription_status_response::Ending as StatusEnding;
-use crate::daemon::relay::{Invite, PairedPhone, PhoneText, RelayStage, TypedPhoneText};
+use crate::daemon::relay::{
+    Invite, PairedPhone, PairedWatch, PhoneText, RelayStage, TypedPhoneText,
+};
 use crate::daemon::{
     CurrentMicrophone, ExecutableState, PhoneCommand, PhoneRecordingId, PhoneRequest,
 };
@@ -459,7 +461,7 @@ impl From<wire::DictationResult> for DictationResult {
 }
 
 /// Saturates: a quiet limit past `u32::MAX` ms (49 days) reads as that.
-fn quiet_limit_ms(duration: std::time::Duration) -> u32 {
+fn millis_u32(duration: std::time::Duration) -> u32 {
     u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
 }
 
@@ -468,12 +470,12 @@ impl From<RelayStage> for wire::RelayEvent {
         let mut event = Self::default();
         let stage = match outcome {
             RelayStage::Recording { quiet_limit } => {
-                event.quiet_limit_ms = quiet_limit_ms(quiet_limit);
+                event.quiet_limit_ms = millis_u32(quiet_limit);
                 wire::RelayStage::Recording
             }
             RelayStage::Continued { taken, quiet_limit } => {
                 event.taken_bytes = taken;
-                event.quiet_limit_ms = quiet_limit_ms(quiet_limit);
+                event.quiet_limit_ms = millis_u32(quiet_limit);
                 wire::RelayStage::Continued
             }
             RelayStage::Transcribing => wire::RelayStage::Transcribing,
@@ -488,6 +490,7 @@ impl From<RelayStage> for wire::RelayEvent {
                 event.history_enabled = Some(history_enabled);
                 event.return_offer = return_offer.map(|offered| wire::ReturnOffer {
                     application_name: offered.application_name,
+                    lifetime_ms: Some(millis_u32(offered.lifetime)),
                 });
                 wire::RelayStage::Completed
             }
@@ -544,6 +547,17 @@ impl From<PairedPhone> for wire::PairedPhone {
             fingerprint: phone.fingerprint.to_vec(),
             hardware_model,
             pair_time,
+            watch: phone.watch.map(Into::into),
+        }
+    }
+}
+
+impl From<PairedWatch> for wire::PairedWatch {
+    fn from(watch: PairedWatch) -> Self {
+        Self {
+            fingerprint: watch.fingerprint.to_vec(),
+            hardware_model: watch.hardware_model.map(String::from).unwrap_or_default(),
+            pair_time: Some(watch.paired_at.into()),
         }
     }
 }
