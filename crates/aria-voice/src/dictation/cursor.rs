@@ -362,19 +362,8 @@ impl<D: TextDelivery> Session<D> {
         }
     }
 
-    fn finish(
-        mut self,
-        result: Result<(), &DictationError>,
-        delivery: &Arc<D>,
-    ) -> Option<ReturnOffer>
-    where
-        D::Prepared: 'static,
-    {
-        match self.stage {
-            Stage::Offer if result.is_ok() => return self.target.into_offer(delivery),
-            Stage::Offer | Stage::Finished => return None,
-            Stage::Typing(_) | Stage::Interrupted => {}
-        }
+    fn finish_incomplete(mut self, result: Result<(), &DictationError>, delivery: &D) -> usize {
+        let queued = self.insertion.queued_segments();
         // Preserve the original error. Never submit a partial transcript.
         if result.is_err_and(|error| !matches!(error, DictationError::Cancelled))
             && !self.control.should_stop()
@@ -384,15 +373,15 @@ impl<D: TextDelivery> Session<D> {
             tracing::warn!(%error, "could not type queued words after dictation failed");
         }
         // Cancelling must not join the last word to the next one.
-        let _ = self.insertion.type_closing_space(&self.target, &**delivery);
+        let _ = self.insertion.type_closing_space(&self.target, delivery);
         if let Some(taken) = self.disarm()
             && matches!(result, Err(DictationError::NoSpeech))
             && self.delivered.is_none()
             && self.plan.waits_for_focus()
         {
-            self.press_return(taken, &**delivery);
+            self.press_return(taken, delivery);
         }
-        None
+        queued - self.insertion.queued_segments()
     }
 }
 
@@ -481,9 +470,19 @@ where
             .destination(&self.session.as_ref()?.target.prepared)
     }
 
-    fn dictation_finished(&mut self, result: Result<(), &DictationError>) {
-        if let Some(session) = self.session.take() {
-            self.return_offer = session.finish(result, &self.delivery);
+    fn dictation_finished(&mut self, result: Result<(), &DictationError>) -> usize {
+        let Some(session) = self.session.take() else {
+            return 0;
+        };
+        match session.stage {
+            Stage::Offer if result.is_ok() => {
+                self.return_offer = session.target.into_offer(&self.delivery);
+                0
+            }
+            Stage::Offer | Stage::Finished => 0,
+            Stage::Typing(_) | Stage::Interrupted => {
+                session.finish_incomplete(result, &self.delivery)
+            }
         }
     }
 

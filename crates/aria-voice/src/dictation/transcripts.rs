@@ -199,8 +199,10 @@ pub trait TranscriptSink {
     /// The press's project root, once its transcription ends.
     fn set_project(&mut self, _project: Option<&std::path::Path>) {}
 
-    /// The dictation ended, as `result` says.
-    fn dictation_finished(&mut self, _result: Result<(), &super::DictationError>) {}
+    /// Return the number of queued segments posted during cleanup, not earlier.
+    fn dictation_finished(&mut self, _result: Result<(), &super::DictationError>) -> usize {
+        0
+    }
 
     /// The Return the dictation that just finished offers after its text.
     /// `None` once taken, once the next dictation starts, or when it offers

@@ -556,7 +556,8 @@ where
         let result = self.execute_stages(settings, audio, control, events, &mut *sinks, names);
         // Before the sinks finish, which lets go of where the text went.
         let delivered = sinks.delivered();
-        sinks.dictation_finished(result.as_ref().map(|_| ()));
+        let flushed = sinks.dictation_finished(result.as_ref().map(|_| ()));
+        report_posted(events, flushed);
         // The person at the keyboard has their own Return key.
         let return_offer = sinks.take_return_offer().filter(|_| remote);
         if captions {
@@ -1253,6 +1254,12 @@ impl<'a, N: PressNames> Published<'a, N> {
     }
 }
 
+fn report_posted(events: &DictationEventEmitter, segments: usize) {
+    for _ in 0..segments {
+        events.emit(DictationStage::SegmentDelivered);
+    }
+}
+
 impl Delivery<'_> {
     /// A streamed delivery that failed stops the press, which still drains
     /// so history keeps every word. Any other delivery fails at once.
@@ -1448,9 +1455,7 @@ impl Delivery<'_> {
             }
             Held::Nothing => {
                 self.waiting = false;
-                for _ in 0..std::mem::take(&mut self.pending_segments) {
-                    self.events.emit(DictationStage::SegmentDelivered);
-                }
+                report_posted(self.events, std::mem::take(&mut self.pending_segments));
             }
         }
     }
@@ -1800,9 +1805,9 @@ where
         self.1.set_project(project);
     }
 
-    fn dictation_finished(&mut self, result: Result<(), &DictationError>) {
-        self.0.dictation_finished(result);
-        self.1.dictation_finished(result);
+    fn dictation_finished(&mut self, result: Result<(), &DictationError>) -> usize {
+        let first = self.0.dictation_finished(result);
+        first.max(self.1.dictation_finished(result))
     }
 
     fn take_return_offer(&mut self) -> Option<ReturnOffer> {
@@ -5691,6 +5696,58 @@ mod tests {
                 DictationStage::SegmentDelivered
             ]
         );
+    }
+
+    #[test]
+    fn a_failed_stream_reports_only_the_segments_flushed_before_failure() {
+        use aria_kit::transcription::{OperationSource, OperationStep, TranscriptUpdate};
+        use std::sync::atomic::Ordering;
+
+        for (away, delivered) in [(&[0][..], 0), (&[][..], 2)] {
+            let model = Operations(|_: &CancelToken| {
+                let mut words = ["green", "blue"].into_iter();
+                OperationSource::new("scripted", move |reader, _| {
+                    let text = words.next().ok_or(TranscriptionError::NoNativeStream)?;
+                    reader.fill().map_err(TranscriptionError::Capture)?;
+                    Ok(OperationStep::Update {
+                        update: TranscriptUpdate::Finalized(TranscriptSegment::new(text, None)?),
+                        retained_from: 0,
+                        read_to: reader.held_to(),
+                        completed: None,
+                    })
+                })
+            });
+            let field = AwayFor {
+                away,
+                ..AwayFor::default()
+            };
+            field.pending.store(true, Ordering::Relaxed);
+            let calls = Arc::clone(&field.calls);
+            let (_directory, capture) = capture();
+            let pipeline = DictationPipeline::new(
+                capture,
+                Transcription::<_, Streaming>::delegated(model),
+                (CallLog::default().history(), Cursor::new(field)),
+            );
+            let (events, stages) = stage_events();
+            let result = pipeline.run_observed(streaming(), &events);
+            assert!(matches!(
+                result,
+                Err(DictationError::Transcription(
+                    TranscriptionError::NoNativeStream
+                ))
+            ));
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            let mut stages: Vec<_> = stages.try_iter().collect();
+            assert_eq!(
+                stages.pop(),
+                Some(DictationStage::Failed(RpcErrorCode::TranscriptionFailed))
+            );
+            assert_eq!(
+                delivery_stages(stages),
+                vec![DictationStage::SegmentDelivered; delivered]
+            );
+        }
     }
 
     #[test]

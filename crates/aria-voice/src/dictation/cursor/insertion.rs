@@ -27,6 +27,10 @@ impl Insertion {
         !self.queue.is_empty()
     }
 
+    pub(super) fn queued_segments(&self) -> usize {
+        self.queue.len()
+    }
+
     pub(super) fn held(&self) -> Held {
         self.held
     }

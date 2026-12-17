@@ -400,8 +400,9 @@ impl TranscriptSink for History {
         self.save_recording(recording, entry);
     }
 
-    fn dictation_finished(&mut self, _result: Result<(), &DictationError>) {
+    fn dictation_finished(&mut self, _result: Result<(), &DictationError>) -> usize {
         self.live = None;
+        0
     }
 }
 
