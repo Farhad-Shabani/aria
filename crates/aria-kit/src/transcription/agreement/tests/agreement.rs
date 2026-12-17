@@ -323,6 +323,23 @@ fn a_merged_run_followed_by_old_audio_does_not_place_the_decode() {
     assert_eq!(agreement.repeated(&later, 2), Some(0));
 }
 
+#[test]
+fn delivered_words_said_again_place_a_decode_by_text_under_timing_recovery() {
+    let mut agreement = Agreement::default();
+    confirmed(
+        &mut agreement,
+        spoken_at(&[("one", 0.0, 0.4), ("two", 0.5, 1.0)]),
+    );
+    agreement.timing_recovery = true;
+    // "two" is timed apart from its delivered audio, so the delivered
+    // audio, not the word, confirms where the new words begin.
+    let later = spoken_at(&[("one", 0.0, 0.4), ("two", 0.1, 0.3), ("three", 1.1, 1.4)]);
+    assert!(matches!(
+        agreement.placement(&later, None),
+        Some(Placement::ByText(2))
+    ));
+}
+
 #[rstest::rstest]
 #[case::untimed_revision(".new", None)]
 #[case::later_revision(".new", Some(16_000..21_000))]
@@ -782,7 +799,7 @@ fn an_omitted_opening_and_new_final_words_both_survive() {
             let (segment, standing) = agreement.agree(current.clone(), None);
             assert!(
                 segment.is_none(),
-                "retained words are not a second observation"
+                "restored words are not a second observation"
             );
             assert_ne!(standing, Standing::Settled);
         }

@@ -299,12 +299,12 @@ impl Noise {
 
 /// Which truth words a transcript holds, in order, and how many junk
 /// words came with them.
-struct Delivered {
+struct DeliveredNames {
     names: Vec<usize>,
     junk: usize,
 }
 
-impl Delivered {
+impl DeliveredNames {
     fn parse(transcript: &str) -> Self {
         let mut names = Vec::new();
         let mut junk = 0;
@@ -468,7 +468,7 @@ fn an_untimed_decoder_keeps_the_invariants_too() {
 }
 
 fn invariants_hold(seed: u64, sim: &Sim) {
-    let delivered = Delivered::parse(sim.run.transcript());
+    let delivered = DeliveredNames::parse(sim.run.transcript());
     let junk_sources = sim
         .injected
         .iter()
