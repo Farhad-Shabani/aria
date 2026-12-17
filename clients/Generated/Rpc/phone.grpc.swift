@@ -1107,8 +1107,6 @@ extension Aria_Daemon_V1_WatchPairingService {
         /// >   INVALID_REQUEST - `fingerprint` is not 32 bytes, names a certificate
         /// >     the Mac already pins for another device, or `hardware_model` is
         /// >     malformed
-        /// >   PERMISSION_DENIED - the Mac still lists this certificate as revoked
-        /// >     (see `PairingAdminService.RevokeWatch`)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_PairWatchRequest` message.
@@ -1161,8 +1159,6 @@ extension Aria_Daemon_V1_WatchPairingService {
         /// >   INVALID_REQUEST - `fingerprint` is not 32 bytes, names a certificate
         /// >     the Mac already pins for another device, or `hardware_model` is
         /// >     malformed
-        /// >   PERMISSION_DENIED - the Mac still lists this certificate as revoked
-        /// >     (see `PairingAdminService.RevokeWatch`)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_PairWatchRequest` message.
@@ -1209,8 +1205,6 @@ extension Aria_Daemon_V1_WatchPairingService.ClientProtocol {
     /// >   INVALID_REQUEST - `fingerprint` is not 32 bytes, names a certificate
     /// >     the Mac already pins for another device, or `hardware_model` is
     /// >     malformed
-    /// >   PERMISSION_DENIED - the Mac still lists this certificate as revoked
-    /// >     (see `PairingAdminService.RevokeWatch`)
     ///
     /// - Parameters:
     ///   - request: A request containing a single `Aria_Daemon_V1_PairWatchRequest` message.
@@ -1251,8 +1245,6 @@ extension Aria_Daemon_V1_WatchPairingService.ClientProtocol {
     /// >   INVALID_REQUEST - `fingerprint` is not 32 bytes, names a certificate
     /// >     the Mac already pins for another device, or `hardware_model` is
     /// >     malformed
-    /// >   PERMISSION_DENIED - the Mac still lists this certificate as revoked
-    /// >     (see `PairingAdminService.RevokeWatch`)
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -1343,26 +1335,12 @@ public enum Aria_Daemon_V1_PairingAdminService: Sendable {
                 type: .unary
             )
         }
-        /// Namespace for "RevokeWatch" metadata.
-        public enum RevokeWatch: Sendable {
-            /// Request type for "RevokeWatch".
-            public typealias Input = Aria_Daemon_V1_RevokeWatchRequest
-            /// Response type for "RevokeWatch".
-            public typealias Output = Aria_Daemon_V1_RevokeWatchResponse
-            /// Descriptor for "RevokeWatch".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.PairingAdminService"),
-                method: "RevokeWatch",
-                type: .unary
-            )
-        }
         /// Descriptors for all methods in the "aria.daemon.v1.PairingAdminService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             IssueInvite.descriptor,
             RevokePhones.descriptor,
             ListPhones.descriptor,
-            RevokePhone.descriptor,
-            RevokeWatch.descriptor
+            RevokePhone.descriptor
         ]
     }
 }
@@ -1415,7 +1393,7 @@ extension Aria_Daemon_V1_PairingAdminService {
         /// > Source IDL Documentation:
         /// >
         /// > Unpins every phone and its Watch, closes their connections, and ends
-        /// > the live code. Each phone's revoked Watches may pair again once it does.
+        /// > the live code.
         /// > The Mac keeps its certificate, so a phone pairs again with a new code.
         /// >   DURABILITY_UNCONFIRMED - the phones are revoked, but the pairing
         /// >     file may still pin them, so they can reconnect after a restart
@@ -1466,8 +1444,7 @@ extension Aria_Daemon_V1_PairingAdminService {
         /// >
         /// > Unpins one phone and its Watch, and closes their connections, and those
         /// > of any phone still pairing. Other paired phones and the live code stay.
-        /// > The phone's revoked Watches may pair again once it does. A phone this
-        /// > Mac does not pin changes nothing.
+        /// > A phone this Mac does not pin changes nothing.
         /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
         /// >   DURABILITY_UNCONFIRMED - the phone is revoked, but the pairing file
         /// >     may still pin it, so it can reconnect after a restart
@@ -1487,35 +1464,6 @@ extension Aria_Daemon_V1_PairingAdminService {
             deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RevokePhoneResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RevokePhoneResponse>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
-
-        /// Call the "RevokeWatch" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > Unpins one Watch and closes its connections. Its iPhone stays paired.
-        /// > The Mac refuses the last 32 revoked Watch certificates across all phones.
-        /// > Revoking an iPhone clears its entries. Repeating this call after a
-        /// > failed save retries the save. Other unpinned Watches change nothing.
-        /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
-        /// >   DURABILITY_UNCONFIRMED - the Watch is revoked, but the Mac may pin it
-        /// >     again after a restart
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `Aria_Daemon_V1_RevokeWatchRequest` message.
-        ///   - serializer: A serializer for `Aria_Daemon_V1_RevokeWatchRequest` messages.
-        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RevokeWatchResponse` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func revokeWatch<Result>(
-            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RevokeWatchRequest>,
-            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RevokeWatchRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RevokeWatchResponse>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RevokeWatchResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
     }
 
@@ -1579,7 +1527,7 @@ extension Aria_Daemon_V1_PairingAdminService {
         /// > Source IDL Documentation:
         /// >
         /// > Unpins every phone and its Watch, closes their connections, and ends
-        /// > the live code. Each phone's revoked Watches may pair again once it does.
+        /// > the live code.
         /// > The Mac keeps its certificate, so a phone pairs again with a new code.
         /// >   DURABILITY_UNCONFIRMED - the phones are revoked, but the pairing
         /// >     file may still pin them, so they can reconnect after a restart
@@ -1652,8 +1600,7 @@ extension Aria_Daemon_V1_PairingAdminService {
         /// >
         /// > Unpins one phone and its Watch, and closes their connections, and those
         /// > of any phone still pairing. Other paired phones and the live code stay.
-        /// > The phone's revoked Watches may pair again once it does. A phone this
-        /// > Mac does not pin changes nothing.
+        /// > A phone this Mac does not pin changes nothing.
         /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
         /// >   DURABILITY_UNCONFIRMED - the phone is revoked, but the pairing file
         /// >     may still pin it, so it can reconnect after a restart
@@ -1679,46 +1626,6 @@ extension Aria_Daemon_V1_PairingAdminService {
             try await self.client.unary(
                 request: request,
                 descriptor: Aria_Daemon_V1_PairingAdminService.Method.RevokePhone.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
-
-        /// Call the "RevokeWatch" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > Unpins one Watch and closes its connections. Its iPhone stays paired.
-        /// > The Mac refuses the last 32 revoked Watch certificates across all phones.
-        /// > Revoking an iPhone clears its entries. Repeating this call after a
-        /// > failed save retries the save. Other unpinned Watches change nothing.
-        /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
-        /// >   DURABILITY_UNCONFIRMED - the Watch is revoked, but the Mac may pin it
-        /// >     again after a restart
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `Aria_Daemon_V1_RevokeWatchRequest` message.
-        ///   - serializer: A serializer for `Aria_Daemon_V1_RevokeWatchRequest` messages.
-        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RevokeWatchResponse` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func revokeWatch<Result>(
-            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RevokeWatchRequest>,
-            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RevokeWatchRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RevokeWatchResponse>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RevokeWatchResponse>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: Aria_Daemon_V1_PairingAdminService.Method.RevokeWatch.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -1765,7 +1672,7 @@ extension Aria_Daemon_V1_PairingAdminService.ClientProtocol {
     /// > Source IDL Documentation:
     /// >
     /// > Unpins every phone and its Watch, closes their connections, and ends
-    /// > the live code. Each phone's revoked Watches may pair again once it does.
+    /// > the live code.
     /// > The Mac keeps its certificate, so a phone pairs again with a new code.
     /// >   DURABILITY_UNCONFIRMED - the phones are revoked, but the pairing
     /// >     file may still pin them, so they can reconnect after a restart
@@ -1828,8 +1735,7 @@ extension Aria_Daemon_V1_PairingAdminService.ClientProtocol {
     /// >
     /// > Unpins one phone and its Watch, and closes their connections, and those
     /// > of any phone still pairing. Other paired phones and the live code stay.
-    /// > The phone's revoked Watches may pair again once it does. A phone this
-    /// > Mac does not pin changes nothing.
+    /// > A phone this Mac does not pin changes nothing.
     /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
     /// >   DURABILITY_UNCONFIRMED - the phone is revoked, but the pairing file
     /// >     may still pin it, so it can reconnect after a restart
@@ -1852,41 +1758,6 @@ extension Aria_Daemon_V1_PairingAdminService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_RevokePhoneRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_RevokePhoneResponse>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "RevokeWatch" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > Unpins one Watch and closes its connections. Its iPhone stays paired.
-    /// > The Mac refuses the last 32 revoked Watch certificates across all phones.
-    /// > Revoking an iPhone clears its entries. Repeating this call after a
-    /// > failed save retries the save. Other unpinned Watches change nothing.
-    /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
-    /// >   DURABILITY_UNCONFIRMED - the Watch is revoked, but the Mac may pin it
-    /// >     again after a restart
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `Aria_Daemon_V1_RevokeWatchRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func revokeWatch<Result>(
-        request: GRPCCore.ClientRequest<Aria_Daemon_V1_RevokeWatchRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RevokeWatchResponse>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.revokeWatch(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_RevokeWatchRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_RevokeWatchResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -1934,7 +1805,7 @@ extension Aria_Daemon_V1_PairingAdminService.ClientProtocol {
     /// > Source IDL Documentation:
     /// >
     /// > Unpins every phone and its Watch, closes their connections, and ends
-    /// > the live code. Each phone's revoked Watches may pair again once it does.
+    /// > the live code.
     /// > The Mac keeps its certificate, so a phone pairs again with a new code.
     /// >   DURABILITY_UNCONFIRMED - the phones are revoked, but the pairing
     /// >     file may still pin them, so they can reconnect after a restart
@@ -2005,8 +1876,7 @@ extension Aria_Daemon_V1_PairingAdminService.ClientProtocol {
     /// >
     /// > Unpins one phone and its Watch, and closes their connections, and those
     /// > of any phone still pairing. Other paired phones and the live code stay.
-    /// > The phone's revoked Watches may pair again once it does. A phone this
-    /// > Mac does not pin changes nothing.
+    /// > A phone this Mac does not pin changes nothing.
     /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
     /// >   DURABILITY_UNCONFIRMED - the phone is revoked, but the pairing file
     /// >     may still pin it, so it can reconnect after a restart
@@ -2032,45 +1902,6 @@ extension Aria_Daemon_V1_PairingAdminService.ClientProtocol {
             metadata: metadata
         )
         return try await self.revokePhone(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "RevokeWatch" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > Unpins one Watch and closes its connections. Its iPhone stays paired.
-    /// > The Mac refuses the last 32 revoked Watch certificates across all phones.
-    /// > Revoking an iPhone clears its entries. Repeating this call after a
-    /// > failed save retries the save. Other unpinned Watches change nothing.
-    /// >   INVALID_REQUEST - the fingerprint is not 32 bytes
-    /// >   DURABILITY_UNCONFIRMED - the Watch is revoked, but the Mac may pin it
-    /// >     again after a restart
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func revokeWatch<Result>(
-        _ message: Aria_Daemon_V1_RevokeWatchRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RevokeWatchResponse>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_RevokeWatchRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.revokeWatch(
             request: request,
             options: options,
             onResponse: handleResponse

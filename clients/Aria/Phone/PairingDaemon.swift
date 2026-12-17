@@ -8,7 +8,6 @@ struct PairingDaemon: Sendable {
     var revokePhones: @Sendable () async throws -> Void
     var listPhones: @Sendable () async throws -> [PairedPhone]
     var revokePhone: @Sendable (_ fingerprint: Data) async throws -> Void
-    var revokeWatch: @Sendable (_ fingerprint: Data) async throws -> Void
 }
 
 extension PairingDaemon {
@@ -19,7 +18,6 @@ extension PairingDaemon {
         },
         revokePhones: { try await PairingAdminClient.revokePhones() },
         listPhones: { try await PairingAdminClient.listPhones() },
-        revokePhone: { try await PairingAdminClient.revokePhone($0) },
-        revokeWatch: { try await PairingAdminClient.revokeWatch($0) }
+        revokePhone: { try await PairingAdminClient.revokePhone($0) }
     )
 }

@@ -68,15 +68,6 @@ enum PairingAdminClient {
                 .revokePhone(request: ClientRequest(message: request), options: options) { _ = try $0.message }
         }
     }
-
-    static func revokeWatch(_ fingerprint: Data) async throws {
-        var request = Aria_Daemon_V1_RevokeWatchRequest()
-        request.fingerprint = fingerprint
-        try await DaemonTransport.call { client, options in
-            try await Aria_Daemon_V1_PairingAdminService.Client(wrapping: client)
-                .revokeWatch(request: ClientRequest(message: request), options: options) { _ = try $0.message }
-        }
-    }
 }
 
 extension PairedPhone {

@@ -139,8 +139,6 @@ service WatchPairingService {
   //   INVALID_REQUEST - `fingerprint` is not 32 bytes, names a certificate
   //     the Mac already pins for another device, or `hardware_model` is
   //     malformed
-  //   PERMISSION_DENIED - the Mac still lists this certificate as revoked
-  //     (see `PairingAdminService.RevokeWatch`)
   rpc PairWatch(PairWatchRequest) returns (PairWatchResponse);
 }
 
@@ -160,7 +158,7 @@ service PairingAdminService {
   // Returns the live code while it is unused and unexpired, else a new one.
   rpc IssueInvite(IssueInviteRequest) returns (IssueInviteResponse);
   // Unpins every phone and its Watch, closes their connections, and ends
-  // the live code. Each phone's revoked Watches may pair again once it does.
+  // the live code.
   // The Mac keeps its certificate, so a phone pairs again with a new code.
   //   DURABILITY_UNCONFIRMED - the phones are revoked, but the pairing
   //     file may still pin them, so they can reconnect after a restart
@@ -169,20 +167,11 @@ service PairingAdminService {
   rpc ListPhones(ListPhonesRequest) returns (ListPhonesResponse);
   // Unpins one phone and its Watch, and closes their connections, and those
   // of any phone still pairing. Other paired phones and the live code stay.
-  // The phone's revoked Watches may pair again once it does. A phone this
-  // Mac does not pin changes nothing.
+  // A phone this Mac does not pin changes nothing.
   //   INVALID_REQUEST - the fingerprint is not 32 bytes
   //   DURABILITY_UNCONFIRMED - the phone is revoked, but the pairing file
   //     may still pin it, so it can reconnect after a restart
   rpc RevokePhone(RevokePhoneRequest) returns (RevokePhoneResponse);
-  // Unpins one Watch and closes its connections. Its iPhone stays paired.
-  // The Mac refuses the last 32 revoked Watch certificates across all phones.
-  // Revoking an iPhone clears its entries. Repeating this call after a
-  // failed save retries the save. Other unpinned Watches change nothing.
-  //   INVALID_REQUEST - the fingerprint is not 32 bytes
-  //   DURABILITY_UNCONFIRMED - the Watch is revoked, but the Mac may pin it
-  //     again after a restart
-  rpc RevokeWatch(RevokeWatchRequest) returns (RevokeWatchResponse);
 }
 
 message PairRequest {
@@ -245,13 +234,6 @@ message RevokePhoneRequest {
 }
 
 message RevokePhoneResponse {}
-
-message RevokeWatchRequest {
-  // As `PairedWatch.fingerprint` gives it.
-  bytes fingerprint = 1;
-}
-
-message RevokeWatchResponse {}
 
 // A stream opens with `start` or `continuation`, and only there. Audio
 // follows until `stop` or `cancel` ends the recording. After a `stop`, only

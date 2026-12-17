@@ -414,29 +414,6 @@ public nonisolated struct Aria_Daemon_V1_RevokePhoneResponse: Sendable {
   public init() {}
 }
 
-public nonisolated struct Aria_Daemon_V1_RevokeWatchRequest: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  /// As `PairedWatch.fingerprint` gives it.
-  public var fingerprint: Data = Data()
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  public init() {}
-}
-
-public nonisolated struct Aria_Daemon_V1_RevokeWatchResponse: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  public init() {}
-}
-
 /// A stream opens with `start` or `continuation`, and only there. Audio
 /// follows until `stop` or `cancel` ends the recording. After a `stop`, only
 /// `submit` and `cancel` are taken.
@@ -1365,55 +1342,6 @@ nonisolated extension Aria_Daemon_V1_RevokePhoneResponse: SwiftProtobuf.Message,
   }
 
   public static func ==(lhs: Aria_Daemon_V1_RevokePhoneResponse, rhs: Aria_Daemon_V1_RevokePhoneResponse) -> Bool {
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
-nonisolated extension Aria_Daemon_V1_RevokeWatchRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".RevokeWatchRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}fingerprint\0")
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularBytesField(value: &self.fingerprint) }()
-      default: break
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    if !self.fingerprint.isEmpty {
-      try visitor.visitSingularBytesField(value: self.fingerprint, fieldNumber: 1)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: Aria_Daemon_V1_RevokeWatchRequest, rhs: Aria_Daemon_V1_RevokeWatchRequest) -> Bool {
-    if lhs.fingerprint != rhs.fingerprint {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
-nonisolated extension Aria_Daemon_V1_RevokeWatchResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".RevokeWatchResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    // Load everything into unknown fields
-    while try decoder.nextFieldNumber() != nil {}
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: Aria_Daemon_V1_RevokeWatchResponse, rhs: Aria_Daemon_V1_RevokeWatchResponse) -> Bool {
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

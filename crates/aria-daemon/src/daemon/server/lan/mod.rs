@@ -626,7 +626,7 @@ mod tests {
         !matches!(call(channel, path).await, Err(status) if status.code() == tonic::Code::Unimplemented)
     }
 
-    const EVERY_SERVICE: [&str; 24] = [
+    const EVERY_SERVICE: [&str; 23] = [
         "/aria.daemon.v1.RelayService/Relay",
         "/aria.daemon.v1.RelayService/Deliver",
         "/aria.daemon.v1.RelayService/Push",
@@ -645,7 +645,6 @@ mod tests {
         "/aria.daemon.v1.InferenceAdminService/Invite",
         "/aria.daemon.v1.InferencePairingService/Pair",
         "/aria.daemon.v1.PairingAdminService/IssueInvite",
-        "/aria.daemon.v1.PairingAdminService/RevokeWatch",
         "/aria.daemon.v1.SystemTranscriptionService/GetStatus",
         "/aria.daemon.v1.SpeakerService/List",
         "/aria.daemon.v1.SpeechService/Stop",
@@ -1015,13 +1014,10 @@ mod tests {
     #[tokio::test]
     async fn a_watch_connection_ends_when_it_loses_its_pin() {
         type Unpin = fn(&Phones, &Phone, &Phone);
-        let rows: [(&str, Unpin); 3] = [
+        let rows: [(&str, Unpin); 2] = [
             ("replaced", |phones, phone, _watch| {
                 let next = Phone::mint().fingerprint;
                 phones.pair_watch(&phone.fingerprint, next, None).unwrap();
-            }),
-            ("revoked", |phones, _phone, watch| {
-                phones.revoke_watch(&watch.fingerprint).unwrap();
             }),
             ("its phone revoked", |phones, phone, _watch| {
                 phones.revoke(&phone.fingerprint).unwrap();

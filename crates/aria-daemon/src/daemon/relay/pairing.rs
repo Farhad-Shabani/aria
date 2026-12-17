@@ -1,8 +1,7 @@
 //! This Mac's certificate, which phones pin, and the phones it pins in turn.
 //! One private file holds both. The certificate's key is a secret apart from
 //! it. A second file keeps a record of each phone, so the Mac can list them.
-//! It decides nothing. A third pins each phone's Watch, and remembers the
-//! Watches this Mac revoked.
+//! It decides nothing. A third pins each phone's Watch.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -42,7 +41,6 @@ const MAX_FILE_BYTES: u64 = 16 * 1024;
 /// Each Watch holds two fingerprints, written one byte to a line.
 const MAX_WATCHES_FILE_BYTES: u64 = 64 * 1024;
 const MAX_PHONES: usize = 16;
-const MAX_REVOKED_WATCHES: usize = 32;
 const MAX_HARDWARE_MODEL_BYTES: usize = 32;
 /// The certificate's subject alternative name. The phone never checks it;
 /// the pin is the check.
@@ -76,9 +74,6 @@ pub(in crate::daemon) struct Phones {
 struct Paired {
     /// In the order they paired.
     phones: Vec<PairedPhone>,
-    /// The last `MAX_REVOKED_WATCHES` revocations, oldest first.
-    revoked: Vec<RevokedWatch>,
-    unsaved_watch_revocation: bool,
     connections: HashMap<[u8; 32], CancellationToken>,
     /// What ends connections that opened before their phone was pinned.
     /// Which phone pairs on one is unknown, so any revoke cancels it.
@@ -139,13 +134,6 @@ pub(crate) struct PhoneRecord {
     /// `None` when the phone didn't say.
     pub(crate) hardware_model: Option<HardwareModel>,
     pub(crate) paired_at: SystemTime,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RevokedWatch {
-    phone: [u8; 32],
-    fingerprint: [u8; 32],
 }
 
 /// A phone's model identifier, as `uname` reports it, such as `iPhone18,1`.
@@ -326,13 +314,6 @@ impl Phones {
             if pinned(&paired.phones, &watch).is_some() {
                 return Err(PairingError::Claimed);
             }
-            if paired
-                .revoked
-                .iter()
-                .any(|revoked| revoked.fingerprint == watch)
-            {
-                return Err(PairingError::WatchRevoked);
-            }
             (paired.phones.clone(), index)
         };
         let replaced = phones[index].watch.replace(PairedWatch {
@@ -369,58 +350,11 @@ impl Phones {
             let revoked = paired.phones.remove(index);
             let watch = revoked.watch.map(|watch| watch.fingerprint);
             paired.disconnect(std::iter::once(revoked.fingerprint).chain(watch));
-            // Pairing the phone again takes a code scanned at the Mac, which
-            // vouches for its Watch anew.
-            paired
-                .revoked
-                .retain(|watch| watch.phone != revoked.fingerprint);
             paired.phones.clone()
         };
         self.store(&phones)
             .map_err(|error| PairingError::RevokeUnconfirmed(Box::new(error)))?;
         tracing::info!(paired_phones = phones.len(), "revoked a phone");
-        Ok(())
-    }
-
-    /// Unpins one Watch and closes its connections and those still pairing,
-    /// in memory before on disk. Its phone stays paired. A repeated request
-    /// can finish a failed save after the Watch has left the list.
-    pub(in crate::daemon) fn revoke_watch(
-        &self,
-        fingerprint: &[u8; 32],
-    ) -> Result<(), PairingError> {
-        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        let phones = {
-            let mut paired = self.paired();
-            if let Some(phone) = paired.phones.iter_mut().find(|phone| {
-                phone
-                    .watch
-                    .as_ref()
-                    .is_some_and(|watch| &watch.fingerprint == fingerprint)
-            }) {
-                phone.watch = None;
-                let phone = phone.fingerprint;
-                paired.disconnect([*fingerprint]);
-                paired.revoked.push(RevokedWatch {
-                    phone,
-                    fingerprint: *fingerprint,
-                });
-                let forgotten = paired.revoked.len().saturating_sub(MAX_REVOKED_WATCHES);
-                paired.revoked.drain(..forgotten);
-                paired.unsaved_watch_revocation = true;
-            } else if !paired.unsaved_watch_revocation
-                || !paired
-                    .revoked
-                    .iter()
-                    .any(|watch| &watch.fingerprint == fingerprint)
-            {
-                return Ok(());
-            }
-            paired.phones.clone()
-        };
-        self.write_watches(&phones)
-            .map_err(|error| PairingError::WatchRevokeUnconfirmed(Box::new(error)))?;
-        tracing::info!("revoked a Watch");
         Ok(())
     }
 
@@ -437,7 +371,6 @@ impl Phones {
                 connection.cancel();
             }
             std::mem::take(&mut paired.unpinned).cancel();
-            paired.revoked.clear();
             std::mem::take(&mut paired.phones).len()
         };
         self.store(&[])
@@ -506,14 +439,11 @@ impl Phones {
                     })
                 })
                 .collect(),
-            revoked: self.paired().revoked.clone(),
         };
         write(
             &PrivateDocument::new(&self.watches, MAX_WATCHES_FILE_BYTES),
             &stored,
-        )?;
-        self.paired().unsaved_watch_revocation = false;
-        Ok(())
+        )
     }
 
     // Each change only pushes or takes, so a poisoned lock still holds a
@@ -555,8 +485,6 @@ struct StoredRecord {
 #[serde(deny_unknown_fields)]
 struct StoredWatches {
     watches: Vec<StoredWatch>,
-    /// Oldest first.
-    revoked: Vec<RevokedWatch>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -604,31 +532,20 @@ fn with_records(pins: Vec<[u8; 32]>, path: &Path) -> Vec<PairedPhone> {
         .collect()
 }
 
-fn with_watches(phones: &mut [PairedPhone], path: &Path) -> Vec<RevokedWatch> {
+fn with_watches(phones: &mut [PairedPhone], path: &Path) {
     let stored = match PrivateDocument::new(path, MAX_WATCHES_FILE_BYTES).read::<StoredWatches>() {
         Ok(Some(stored)) => stored,
-        Ok(None) => return Vec::new(),
+        Ok(None) => return,
         Err(error) => {
             tracing::warn!(
                 error = %error_chain(&error),
                 "the Watch file is unusable; pinning no Watch"
             );
-            return Vec::new();
+            return;
         }
     };
-    let StoredWatches {
-        watches,
-        mut revoked,
-    } = stored;
-    revoked.retain(|watch| phones.iter().any(|phone| phone.fingerprint == watch.phone));
-    let forgotten = revoked.len().saturating_sub(MAX_REVOKED_WATCHES);
-    revoked.drain(..forgotten);
-    for watch in watches {
-        let claimed = revoked
-            .iter()
-            .any(|revoked| revoked.fingerprint == watch.fingerprint)
-            || pinned(phones, &watch.fingerprint).is_some();
-        if claimed {
+    for watch in stored.watches {
+        if pinned(phones, &watch.fingerprint).is_some() {
             continue;
         }
         if let Some(phone) = phones
@@ -642,7 +559,6 @@ fn with_watches(phones: &mut [PairedPhone], path: &Path) -> Vec<RevokedWatch> {
             });
         }
     }
-    revoked
 }
 
 /// Reads the material, minting it on first use. A changed hostname rewrites
@@ -680,7 +596,7 @@ pub(in crate::daemon) fn load_or_create(
     let records = path.with_file_name(RECORDS_FILE_NAME);
     let mut phones = with_records(material.stored.phones, &records);
     let watches = path.with_file_name(WATCHES_FILE_NAME);
-    let revoked = with_watches(&mut phones, &watches);
+    with_watches(&mut phones, &watches);
     Ok(Pairing {
         certificate_pem: material.stored.certificate_pem,
         key_pem: material.key_pem,
@@ -693,8 +609,6 @@ pub(in crate::daemon) fn load_or_create(
             writing: Mutex::new(()),
             paired: Mutex::new(Paired {
                 phones,
-                revoked,
-                unsaved_watch_revocation: false,
                 connections: HashMap::new(),
                 unpinned: CancellationToken::new(),
             }),
@@ -881,9 +795,6 @@ pub enum PairingError {
     #[error("the phones are cut off, but the pairing file still pins them")]
     RevokeUnconfirmed(#[source] Box<Self>),
 
-    #[error("the Watch is cut off, but the Watch file still pins it")]
-    WatchRevokeUnconfirmed(#[source] Box<Self>),
-
     #[error(
         "the hardware model must be up to {MAX_HARDWARE_MODEL_BYTES} ASCII letters, digits, and commas"
     )]
@@ -894,19 +805,14 @@ pub enum PairingError {
 
     #[error("the Mac already pins this certificate for another device")]
     Claimed,
-
-    #[error("the Mac revoked this Watch; only a new Watch certificate pairs")]
-    WatchRevoked,
 }
 
 impl From<&PairingError> for RpcErrorCode {
     fn from(error: &PairingError) -> Self {
         match error {
-            PairingError::Full | PairingError::WatchRevoked => Self::PermissionDenied,
+            PairingError::Full => Self::PermissionDenied,
             PairingError::CodeRefused | PairingError::Unpaired => Self::Unauthenticated,
-            PairingError::RevokeUnconfirmed(_) | PairingError::WatchRevokeUnconfirmed(_) => {
-                Self::DurabilityUnconfirmed
-            }
+            PairingError::RevokeUnconfirmed(_) => Self::DurabilityUnconfirmed,
             PairingError::HardwareModelRefused | PairingError::Claimed => Self::InvalidRequest,
             PairingError::Document(_)
             | PairingError::Key(_)
@@ -1567,101 +1473,12 @@ mod tests {
             assert!(connection.is_cancelled(), "{label}");
             assert_eq!(pairing.phones.pinned(&watch(1)), None, "{label}");
             assert_eq!(reload(&path).phones.pinned(&watch(1)), None, "{label}");
-            // The Watch was unpinned, never revoked on its own.
             pairing.phones.pair_with(phone(1), None, || true).unwrap();
             pairing
                 .phones
                 .pair_watch(&phone(1), watch(1), None)
                 .unwrap();
         }
-    }
-
-    #[test]
-    fn revoking_a_watch_keeps_its_phone_and_refuses_the_watch_across_a_reload() {
-        let (_directory, path, pairing) = mac_with_watch();
-        let connection = pairing.phones.connection(&watch(1)).unwrap();
-
-        pairing.phones.revoke_watch(&watch(1)).unwrap();
-
-        assert!(connection.is_cancelled());
-        assert_eq!(pairing.phones.pinned(&watch(1)), None);
-        assert_eq!(pairing.phones.pinned(&phone(1)), Some(Pinned::Phone));
-        let refused = pairing.phones.pair_watch(&phone(1), watch(1), None);
-        assert!(matches!(refused, Err(PairingError::WatchRevoked)));
-        assert_eq!(
-            RpcErrorCode::from(&refused.unwrap_err()),
-            RpcErrorCode::PermissionDenied
-        );
-        let reloaded = reload(&path);
-        let refused = reloaded.phones.pair_watch(&phone(1), watch(1), None);
-        assert!(matches!(refused, Err(PairingError::WatchRevoked)));
-        reloaded
-            .phones
-            .pair_watch(&phone(1), watch(2), None)
-            .unwrap();
-    }
-
-    #[test]
-    fn the_mac_forgets_the_oldest_revoked_watch_past_the_cap() {
-        let (_directory, path, pairing) = mac();
-        pairing.phones.pair_with(phone(1), None, || true).unwrap();
-        let revoked = |index: usize| {
-            let mut fingerprint = [0xee; 32];
-            fingerprint[..8].copy_from_slice(&index.to_be_bytes());
-            fingerprint
-        };
-        for index in 0..=MAX_REVOKED_WATCHES {
-            pairing
-                .phones
-                .pair_watch(&phone(1), revoked(index), None)
-                .unwrap();
-            pairing.phones.revoke_watch(&revoked(index)).unwrap();
-        }
-
-        let reloaded = reload(&path);
-
-        let newest = reloaded
-            .phones
-            .pair_watch(&phone(1), revoked(MAX_REVOKED_WATCHES), None);
-        assert!(matches!(newest, Err(PairingError::WatchRevoked)));
-        reloaded
-            .phones
-            .pair_watch(&phone(1), revoked(0), None)
-            .unwrap();
-    }
-
-    #[test]
-    fn a_watch_revoke_that_cannot_be_written_still_cuts_the_watch_off() {
-        let (_directory, path, pairing) = mac_with_watch();
-        let connection = pairing.phones.connection(&watch(1)).unwrap();
-        std::fs::set_permissions(watches_path(&path), std::fs::Permissions::from_mode(0o644))
-            .unwrap();
-
-        let refused = pairing.phones.revoke_watch(&watch(1));
-
-        assert!(matches!(
-            refused,
-            Err(PairingError::WatchRevokeUnconfirmed(_))
-        ));
-        assert_eq!(
-            RpcErrorCode::from(&refused.unwrap_err()),
-            RpcErrorCode::DurabilityUnconfirmed
-        );
-        assert!(connection.is_cancelled());
-        assert_eq!(pairing.phones.pinned(&watch(1)), None);
-        assert!(matches!(
-            pairing.phones.revoke_watch(&watch(1)),
-            Err(PairingError::WatchRevokeUnconfirmed(_))
-        ));
-        std::fs::set_permissions(watches_path(&path), std::fs::Permissions::from_mode(0o600))
-            .unwrap();
-        pairing.phones.revoke_watch(&watch(1)).unwrap();
-        let reloaded = reload(&path);
-        assert_eq!(reloaded.phones.pinned(&watch(1)), None);
-        assert!(matches!(
-            reloaded.phones.pair_watch(&phone(1), watch(1), None),
-            Err(PairingError::WatchRevoked)
-        ));
     }
 
     #[test]
@@ -1749,7 +1566,6 @@ mod tests {
             .phones
             .pair_watch(&phone(1), watch(1), model("Watch7,1"))
             .unwrap();
-        pairing.phones.revoke_watch(&watch(1)).unwrap();
 
         assert_eq!(std::fs::read(&path).unwrap(), file);
     }
@@ -1773,58 +1589,5 @@ mod tests {
         reloaded.phones.pair_with(phone(1), None, || true).unwrap();
 
         assert_eq!(reload(&path).phones.pinned(&watch(1)), None);
-    }
-
-    #[test]
-    fn a_phone_removed_by_an_older_daemon_leaves_no_watch_revocation() {
-        let (_directory, path, pairing) = mac_with_watch();
-        pairing.phones.revoke_watch(&watch(1)).unwrap();
-        let mut unpinned = stored(&path);
-        unpinned.phones.clear();
-        std::fs::write(&path, serde_json::to_vec(&unpinned).unwrap()).unwrap();
-
-        let reloaded = reload(&path);
-        reloaded.phones.pair_with(phone(1), None, || true).unwrap();
-        reloaded
-            .phones
-            .pair_watch(&phone(1), watch(1), None)
-            .unwrap();
-    }
-
-    #[test]
-    fn revoking_its_phone_lets_a_revoked_watch_pair_again() {
-        type Revoke = fn(&Phones);
-        let rows: [(&str, Revoke); 2] = [
-            ("one", |phones| phones.revoke(&phone(1)).unwrap()),
-            ("all", |phones| phones.revoke_all().unwrap()),
-        ];
-        for (label, revoke) in rows {
-            let (_directory, path, pairing) = mac_with_watch();
-            pairing.phones.revoke_watch(&watch(1)).unwrap();
-            pairing.phones.pair_with(phone(2), None, || true).unwrap();
-            pairing
-                .phones
-                .pair_watch(&phone(2), watch(2), None)
-                .unwrap();
-            pairing.phones.revoke_watch(&watch(2)).unwrap();
-
-            revoke(&pairing.phones);
-
-            let reloaded = reload(&path);
-            reloaded.phones.pair_with(phone(1), None, || true).unwrap();
-            reloaded
-                .phones
-                .pair_watch(&phone(1), watch(1), None)
-                .unwrap_or_else(|error| panic!("{label}: {error}"));
-            reloaded.phones.pair_with(phone(2), None, || true).unwrap();
-            let other = reloaded.phones.pair_watch(&phone(2), watch(2), None);
-            match label {
-                "one" => assert!(
-                    matches!(other, Err(PairingError::WatchRevoked)),
-                    "another phone's revoked Watch stays refused"
-                ),
-                _ => assert!(other.is_ok(), "{label}: {other:?}"),
-            }
-        }
     }
 }

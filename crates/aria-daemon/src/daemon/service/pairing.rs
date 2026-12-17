@@ -189,20 +189,6 @@ impl wire::pairing_admin_service_server::PairingAdminService for PairingAdminRpc
         super::served(METHOD);
         Ok(Response::new(wire::RevokePhoneResponse {}))
     }
-
-    async fn revoke_watch(
-        &self,
-        request: Request<wire::RevokeWatchRequest>,
-    ) -> Result<Response<wire::RevokeWatchResponse>, Status> {
-        const METHOD: &str = "PairingAdminService/RevokeWatch";
-        let fingerprint = fingerprint_from_bytes(METHOD, request.into_inner().fingerprint)?;
-        let phones = Arc::clone(&self.phones);
-        super::blocking(METHOD, move || phones.revoke_watch(&fingerprint))
-            .await?
-            .map_err(|error| super::failed(METHOD, &error))?;
-        super::served(METHOD);
-        Ok(Response::new(wire::RevokeWatchResponse {}))
-    }
 }
 
 #[cfg(test)]
@@ -357,28 +343,5 @@ mod tests {
         assert_eq!(watch.fingerprint, [9; 32]);
         assert_eq!(watch.hardware_model, "Watch7,1");
         assert!(watch.pair_time.is_some());
-    }
-
-    #[tokio::test]
-    async fn revoke_watch_unpins_only_the_watch() {
-        let (_directory, pairing, rpc) = admin();
-        pair_with_watch(&pairing);
-
-        let refused = rpc
-            .revoke_watch(Request::new(wire::RevokeWatchRequest {
-                fingerprint: vec![9; 31],
-            }))
-            .await
-            .unwrap_err();
-        let failure = crate::ipc::protocol::rpc_failure(&refused).unwrap();
-        assert_eq!(failure.code, RpcErrorCode::InvalidRequest);
-        rpc.revoke_watch(Request::new(wire::RevokeWatchRequest {
-            fingerprint: vec![9; 32],
-        }))
-        .await
-        .unwrap();
-
-        assert!(!pairing.phones.contains(&[9; 32]));
-        assert!(pairing.phones.contains(&[1; 32]));
     }
 }

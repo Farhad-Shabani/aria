@@ -41,8 +41,7 @@ struct PhoneSettings: View {
                 }
                 PairedPhonesSection(
                     phones: pairing.phones, canRevoke: pairing.canRevoke,
-                    revokePhone: { phone in Task { await pairing.revoke(phone) } },
-                    revokeWatch: { watch in Task { await pairing.revoke(watch) } })
+                    revoke: { phone in Task { await pairing.revoke(phone) } })
             }
             if let snapshot = settings.snapshot {
                 let editor = SettingsEditor(snapshot: snapshot, settings: settings)
