@@ -91,13 +91,8 @@ impl SpokenParts {
         }
     }
 
-    pub(in crate::transcription) fn part_count(&self) -> usize {
-        self.parts.len()
-    }
-
-    /// Whether this word is said alone by `word`, as `1` is said by "one" or
-    /// `1.5` by "1point5".
-    pub(in crate::transcription) fn says_word(&self, word: &Self) -> bool {
+    /// Whether `word` alone says this word, as "one" says `1` or "1point5" says `1.5`.
+    pub(in crate::transcription) fn said_by(&self, word: &Self) -> bool {
         if self.parts.is_empty() || word.parts.is_empty() {
             return false;
         }
@@ -379,13 +374,13 @@ mod tests {
     #[case::empty_left("C++17", "C++17", false)]
     #[case::empty_right("hello", "...", false)]
     #[case::different_words("hello", "world", false)]
-    fn says_word_checks_single_word_parts(
+    fn said_by_checks_single_word_parts(
         #[case] left: &str,
         #[case] right: &str,
         #[case] expected: bool,
     ) {
         assert_eq!(
-            SpokenParts::of(left).says_word(&SpokenParts::of(right)),
+            SpokenParts::of(left).said_by(&SpokenParts::of(right)),
             expected
         );
     }

@@ -310,26 +310,21 @@ impl Spellings {
                 .map(|word| SpokenParts::of(&word.text))
                 .collect()
         };
-        let written_of = |words: &[Word]| -> Option<Vec<Option<WrittenNumber>>> {
-            words
-                .iter()
-                .any(|word| word.text.bytes().any(|b| b.is_ascii_digit() || b == b'-'))
-                .then(|| {
-                    words
-                        .iter()
-                        .map(|word| WrittenNumber::parse(&word.text))
-                        .collect::<Vec<_>>()
-                })
-                .filter(|parsed| parsed.iter().any(Option::is_some))
-        };
         let (was_parts, said_parts) = (parts_of(expected), parts_of(decode));
-        let (was_written, said_written) = (written_of(expected), written_of(decode));
-        let said_spoken = was_written
-            .as_ref()
-            .map(|_| SpokenWords::from_words(decode.iter().map(|word| word.text.as_str())));
-        let was_spoken = said_written
-            .as_ref()
-            .map(|_| SpokenWords::from_words(expected.iter().map(|word| word.text.as_str())));
+        let was_written = WrittenNumber::parse_all(expected.iter().map(|word| word.text.as_str()));
+        let said_written = WrittenNumber::parse_all(decode.iter().map(|word| word.text.as_str()));
+        let said_spoken = was_written.as_ref().map(|_| {
+            SpokenWords::from_words_with_written(
+                decode.iter().map(|word| word.text.as_str()),
+                said_written.as_deref(),
+            )
+        });
+        let was_spoken = said_written.as_ref().map(|_| {
+            SpokenWords::from_words_with_written(
+                expected.iter().map(|word| word.text.as_str()),
+                was_written.as_deref(),
+            )
+        });
         let (rows, columns) = (expected.len(), decode.len());
         let mut same = vec![vec![false; columns]; rows];
         let mut ending_at = vec![Vec::new(); rows + 1];
@@ -343,41 +338,33 @@ impl Spellings {
                     .as_ref()
                     .and_then(|written| written[column].as_ref());
                 same[row][column] = match (was_num, said_num) {
-                    (Some(left), Some(right)) => left.same_as(right),
+                    (Some(left), Some(right)) => left == right,
                     _ => {
                         exact
-                            || was_parts[row].says_word(&said_parts[column])
-                            || said_parts[column].says_word(&was_parts[row])
+                            || was_parts[row].said_by(&said_parts[column])
                             || was_num.is_some_and(|number| {
                                 said_spoken
                                     .as_ref()
-                                    .is_some_and(|words| number.says_word(words, column))
+                                    .is_some_and(|words| number.said_by(words, column))
                             })
                             || said_num.is_some_and(|number| {
                                 was_spoken
                                     .as_ref()
-                                    .is_some_and(|words| number.says_word(words, row))
+                                    .is_some_and(|words| number.said_by(words, row))
                             })
                     }
                 };
-                let same_part_count =
-                    was_parts[row].part_count() == said_parts[column].part_count();
                 let found = if !expected[row].lies_apart_from(&decode[column]) {
-                    let lexical = (!(exact && same_part_count))
-                        .then(|| {
-                            was_parts[row]
-                                .said_in(&said_parts[column..])
+                    was_parts[row]
+                        .said_in(&said_parts[column..])
+                        .filter(|&count| count >= 2)
+                        .map(|count| (1, count, false))
+                        .or_else(|| {
+                            said_parts[column]
+                                .said_in(&was_parts[row..])
                                 .filter(|&count| count >= 2)
-                                .map(|count| (1, count, false))
-                                .or_else(|| {
-                                    said_parts[column]
-                                        .said_in(&was_parts[row..])
-                                        .filter(|&count| count >= 2)
-                                        .map(|count| (count, 1, false))
-                                })
+                                .map(|count| (count, 1, false))
                         })
-                        .flatten();
-                    lexical
                         .or_else(|| {
                             was_num
                                 .zip(said_spoken.as_ref())
@@ -396,11 +383,7 @@ impl Spellings {
                     None
                 };
                 let Some((before, now, revised)) = found.or_else(|| {
-                    (!same_part_count)
-                        .then(|| {
-                            SpokenParts::regrouped_name(&was_parts[row..], &said_parts[column..])
-                        })
-                        .flatten()
+                    SpokenParts::regrouped_name(&was_parts[row..], &said_parts[column..])
                 }) else {
                     continue;
                 };

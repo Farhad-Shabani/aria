@@ -1566,7 +1566,7 @@ impl Word {
     /// Whether two word runs occupy compatible audio for an exact spelling match.
     /// Untimed runs stay compatible; timed runs must overlap overall with no
     /// word lying apart beyond [`Self::DRIFT`].
-    pub(super) fn runs_match_audio(left: &[Self], right: &[Self]) -> bool {
+    fn runs_match_audio(left: &[Self], right: &[Self]) -> bool {
         let span_of = |words: &[Self]| -> Option<std::ops::Range<u64>> {
             words.iter().filter_map(|word| word.span.as_ref()).fold(
                 None,
@@ -1616,7 +1616,7 @@ fn before_split_number(current: &[Word], start: usize, split: usize) -> usize {
     {
         return split;
     }
-    split_number_start(current.len(), |i| current[i].text.as_str(), split)
+    split_number_start(current.len(), split, |i| current[i].text.as_str())
         .map_or(split, |phrase| phrase.max(start))
 }
 
@@ -1674,6 +1674,9 @@ fn said_through(delivered: &[Word], words: &[Word]) -> Option<usize> {
     let was_spoken = std::cell::LazyCell::new(|| {
         SpokenWords::from_words(delivered.iter().map(|word| word.text.as_str()))
     });
+    let said_spoken = std::cell::LazyCell::new(|| {
+        SpokenWords::from_words(words.iter().map(|word| word.text.as_str()))
+    });
     let (mut was, mut said) = (0, 0);
     while was < delivered.len() {
         if said >= words.len() {
@@ -1695,11 +1698,8 @@ fn said_through(delivered: &[Word], words: &[Word]) -> Option<usize> {
         {
             was += count;
             said += 1;
-        } else if let Some(number) = WrittenNumber::parse(&delivered[was].text)
-            && let Some(count @ 2..) = number.said_in(
-                &SpokenWords::from_leading(words[said..].iter().map(|word| word.text.as_str())),
-                0,
-            )
+        } else if let Some(count @ 2..) =
+            WrittenNumber::parse(&delivered[was].text).and_then(|n| n.said_in(&said_spoken, said))
             && Word::runs_match_audio(&delivered[was..was + 1], &words[said..said + count])
         {
             was += 1;

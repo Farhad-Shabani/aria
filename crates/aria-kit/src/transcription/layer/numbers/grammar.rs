@@ -52,24 +52,6 @@ impl Number {
         read_all(&tokens, Parser::number).or_else(|| read_all(&tokens, Parser::year))
     }
 
-    pub(super) fn from_integer(whole: u128) -> Self {
-        Self {
-            whole,
-            fraction: None,
-            scale: None,
-            spoken: Spoken::Count,
-        }
-    }
-
-    pub(super) fn from_decimal(whole: u128, fraction: String) -> Self {
-        Self {
-            whole,
-            fraction: Some(fraction),
-            scale: None,
-            spoken: Spoken::Count,
-        }
-    }
-
     pub(super) fn spoken(&self) -> Spoken {
         self.spoken
     }
