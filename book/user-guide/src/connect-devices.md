@@ -30,9 +30,6 @@ If you have Aria on your Apple Watch, open Aria on your watch and iPhone.
 Your iPhone pairs your watch with your Mac. You should see your watch under
 your iPhone's name in **Paired Phones**.
 
-If your watch and Mac are on the same network, you can dictate without your
-iPhone nearby.
-
 ## Dictate
 
 Record in Aria for iPhone or on your Apple Watch. Your Mac types the text into
