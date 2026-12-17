@@ -22,13 +22,6 @@ struct Queued {
     spacing: Spacing,
 }
 
-fn after_owed_mark(text: &str, spacing: Spacing) -> Option<&str> {
-    if spacing.lead != Lead::DeferredEnding {
-        return None;
-    }
-    text.strip_prefix(['.', '?', '!']).map(str::trim_start)
-}
-
 impl Insertion {
     pub(super) fn is_queueing(&self) -> bool {
         !self.queue.is_empty()
@@ -51,9 +44,7 @@ impl Insertion {
     }
 
     pub(super) fn hold_for_person(&mut self) {
-        if self.is_queueing() {
-            self.held = Held::OnPerson;
-        }
+        self.held = Held::OnPerson;
     }
 
     pub(super) fn type_text<D: TextDelivery>(
@@ -148,8 +139,11 @@ impl Insertion {
             .map(|item| (item.text.as_str(), item.spacing))
             .chain(next.map(|item| (item.text, item.spacing)));
         let first = words.next().and_then(|(mut text, mut spacing)| {
-            if drop_owed_mark && let Some(rest) = after_owed_mark(text, spacing) {
-                text = rest;
+            if drop_owed_mark
+                && spacing.lead == Lead::DeferredEnding
+                && let Some(rest) = text.strip_prefix(['.', '?', '!'])
+            {
+                text = rest.trim_start();
                 spacing.lead = Lead::Own;
                 if text.is_empty() {
                     return None;

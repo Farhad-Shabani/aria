@@ -334,15 +334,7 @@ impl CaretTrack {
         if seen == Seen::Caret {
             self.tracking = Tracking::Caret;
         }
-        let settled = match verdict {
-            Ok(Verdict::Continues(caret)) => Settled::After(caret),
-            Ok(Verdict::Behind(caret)) => Settled::Short(caret),
-            Ok(Verdict::Moved(reason)) => Settled::Moved(reason),
-            Ok(Verdict::Selected) => Settled::Selected,
-            Ok(Verdict::Left) => Settled::Left,
-            Err(reason) => Settled::Unknown(reason),
-        };
-        self.settle(settled, insertion)
+        self.settle(Settled::from_observation(verdict), insertion)
     }
 
     fn new(caret: cf::Index) -> Self {
@@ -480,13 +472,9 @@ impl Anchor {
             return;
         };
         if self.watch.is_none() {
-            match Watch::spawn(&self.element, on_loss) {
-                Ok(watch) => self.watch = Some(watch),
-                Err(error) => {
-                    tracing::warn!(%error, "could not start caret observer");
-                    return;
-                }
-            }
+            self.watch = Watch::spawn(&self.element, on_loss)
+                .inspect_err(|error| tracing::warn!(%error, "could not start caret observer"))
+                .ok();
         }
         if let Some(watch) = &mut self.watch {
             watch.start(expected, ending, first_check);
@@ -501,6 +489,16 @@ impl Anchor {
             Post::ClosingSpace => self.closing_post(deadline)?,
             Post::Segment | Post::Return => insertion,
         };
+        let result = self.check_position(insertion, deadline);
+        if let Some(track) = &self.caret
+            && track.tracking == Tracking::Field
+        {
+            self.watch = None;
+        }
+        result
+    }
+
+    fn check_position(&mut self, insertion: Post, deadline: Instant) -> Result<(), DeliveryError> {
         // Before any text, and where no caret shows, only the element can be
         // checked.
         let Some(
@@ -522,9 +520,7 @@ impl Anchor {
             Some((Evidence::Landed(seen), _)) => {
                 let verdict = self.observe(track, ending, insertion, deadline);
                 let track = self.caret.as_mut().expect("watched caret");
-                let result = track.check_landed(seen, verdict, insertion);
-                self.forget_watch_in_field();
-                return result;
+                return track.check_landed(seen, verdict, insertion);
             }
             Some((Evidence::Unconfirmed, deadline)) => Some(deadline),
             None => None,
@@ -549,7 +545,10 @@ impl Anchor {
                 "waited for the last segment to land"
             );
         }
-        self.settle(settled, insertion)
+        self.caret
+            .as_mut()
+            .expect("checked caret")
+            .settle(settled, insertion)
     }
 
     /// One look with no wait, since `check` already waited for the app.
@@ -696,25 +695,6 @@ impl Anchor {
         Ok(Post::ClosingSpace)
     }
 
-    fn settle(&mut self, settled: Settled, insertion: Post) -> Result<(), DeliveryError> {
-        let Some(track) = &mut self.caret else {
-            return Ok(());
-        };
-        let result = track.settle(settled, insertion);
-        self.forget_watch_in_field();
-        result
-    }
-
-    fn forget_watch_in_field(&mut self) {
-        if self
-            .caret
-            .as_ref()
-            .is_some_and(|track| track.tracking == Tracking::Field)
-        {
-            self.watch = None;
-        }
-    }
-
     fn resting_caret(&self, deadline: Instant) -> Option<(arc::R<ax::UiElement>, cf::Index)> {
         let track = self.caret.as_ref()?;
         let focused = element::focused_element(&self.application, deadline).ok()?;
@@ -818,6 +798,10 @@ enum Verdict {
     Left,
 }
 
+fn selection_end(selection: cf::Range) -> Option<i64> {
+    i64::try_from(selection.loc.checked_add(selection.len)?).ok()
+}
+
 fn judge(
     expected_caret: cf::Index,
     ending: &str,
@@ -835,12 +819,7 @@ fn judge(
     }
     // Inline completion selects from the caret to the field's end. The next
     // segment types over it.
-    let reaches_field_end = selection
-        .loc
-        .checked_add(selection.len)
-        .and_then(|end| i64::try_from(end).ok())
-        .is_some_and(|end| field_length == Some(end));
-    if at_expected && reaches_field_end {
+    if at_expected && selection_end(selection).is_some_and(|end| field_length == Some(end)) {
         return Verdict::Continues(expected_caret);
     }
     if selection.len > 0 {
@@ -894,6 +873,19 @@ enum Settled {
     Unknown(&'static str),
 }
 
+impl Settled {
+    fn from_observation(verdict: Result<Verdict, &'static str>) -> Self {
+        match verdict {
+            Ok(Verdict::Continues(caret)) => Self::After(caret),
+            Ok(Verdict::Behind(caret)) => Self::Short(caret),
+            Ok(Verdict::Moved(reason)) => Self::Moved(reason),
+            Ok(Verdict::Selected) => Self::Selected,
+            Ok(Verdict::Left) => Self::Left,
+            Err(reason) => Self::Unknown(reason),
+        }
+    }
+}
+
 fn poll_caret(
     read_until: Instant,
     watch_deadline: Option<Instant>,
@@ -931,16 +923,13 @@ fn wait_for_caret(
 ) -> Settled {
     let mut short = None;
     loop {
-        let settled = match observe() {
-            Ok(Verdict::Continues(caret)) => return Settled::After(caret),
-            Ok(Verdict::Moved(reason)) => return Settled::Moved(reason),
-            Ok(Verdict::Selected) => return Settled::Selected,
-            Ok(Verdict::Left) => return Settled::Left,
-            Ok(Verdict::Behind(caret)) => {
+        let settled = match Settled::from_observation(observe()) {
+            Settled::Short(caret) => {
                 short = Some(caret);
                 Settled::Short(caret)
             }
-            Err(reason) => short.map_or(Settled::Unknown(reason), Settled::Short),
+            unknown @ Settled::Unknown(_) => short.map_or(unknown, Settled::Short),
+            settled => return settled,
         };
         let Some(remaining) = deadline
             .checked_duration_since(Instant::now())

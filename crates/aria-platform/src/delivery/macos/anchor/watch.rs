@@ -8,7 +8,7 @@ use aria_primitives::cancel::CancelToken;
 use cidre::{arc, ax, cf};
 
 use super::super::{front_process_id, secure_input_enabled};
-use super::{CATCH_UP_BUDGET, FocusLoss, POLL_INTERVAL, element, units_of};
+use super::{CATCH_UP_BUDGET, FocusLoss, POLL_INTERVAL, element, selection_end, units_of};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Evidence {
@@ -226,20 +226,18 @@ impl Observer {
                 on_loss,
             })
         });
-        requests.run(|request, landing| match observer.as_ref() {
-            Some(observer) => observer.check(request, landing),
-            None => Some(Evidence::Unconfirmed),
+        requests.run(|request, landing| {
+            let Some(observer) = observer.as_ref() else {
+                return Some(Evidence::Unconfirmed);
+            };
+            observer.check_with(
+                request,
+                landing,
+                front_process_id,
+                secure_input_enabled,
+                |deadline| element::focus_of(&observer.app, deadline),
+            )
         });
-    }
-
-    fn check(&self, request: &Request, landing: &mut Landing<'_>) -> Option<Evidence> {
-        self.check_with(
-            request,
-            landing,
-            front_process_id,
-            secure_input_enabled,
-            |deadline| element::focus_of(&self.app, deadline),
-        )
     }
 
     fn check_with(
@@ -337,7 +335,8 @@ impl<'r> Landing<'r> {
     fn check<F: FieldView>(&mut self, field: &F) -> Option<Evidence> {
         let selection = field.selection()?;
         if selection.loc == self.expected
-            && (selection.len == 0 || completes_inline(field, selection))
+            && (selection.len == 0
+                || selection_end(selection).is_some_and(|end| field.length() == Some(end)))
         {
             return Some(Evidence::Landed(Seen::Caret));
         }
@@ -368,14 +367,6 @@ impl<'r> Landing<'r> {
                 .as_deref()
                 == Some(self.ending)
     }
-}
-
-fn completes_inline<F: FieldView>(field: &F, selection: cf::Range) -> bool {
-    selection
-        .loc
-        .checked_add(selection.len)
-        .and_then(|end| i64::try_from(end).ok())
-        .is_some_and(|end| field.length() == Some(end))
 }
 
 #[cfg(test)]

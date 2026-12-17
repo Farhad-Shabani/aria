@@ -206,14 +206,6 @@ impl<D: TextDelivery> Session<D> {
         })
     }
 
-    fn segment(&mut self, utterance: Utterance<'_>, delivery: &D) -> Result<(), DeliveryError> {
-        if !delivery.insertion_pending(&self.target.prepared) {
-            return self.type_text(Text::Words(utterance), delivery);
-        }
-        self.insertion.enqueue(utterance, Held::OnField);
-        Ok(())
-    }
-
     fn retry(&mut self, now: Instant, delivery: &D) -> Result<(), DeliveryError> {
         // Checking a pending insertion must not start the retry timer.
         if !self.is_queueing() || delivery.insertion_pending(&self.target.prepared) {
@@ -238,14 +230,18 @@ impl<D: TextDelivery> Session<D> {
     }
 
     fn type_text(&mut self, text: Text<'_>, delivery: &D) -> Result<(), DeliveryError> {
+        let streaming = self.is_streaming();
+        let prepared = &self.target.prepared;
         let (next, has_words) = match text {
+            Text::Words(words) if streaming && delivery.insertion_pending(prepared) => {
+                self.insertion.enqueue(words, Held::OnField);
+                return Ok(());
+            }
             Text::Words(words) => (Some(words), true),
             Text::ClosingMark(mark) => (Some(mark), self.insertion.is_queueing()),
             Text::Queued if !self.insertion.is_queueing() => return Ok(()),
             Text::Queued => (None, true),
         };
-        let streaming = self.is_streaming();
-        let prepared = &self.target.prepared;
         let cancel = should_cancel(&self.control);
         let posted = self
             .insertion
@@ -380,8 +376,7 @@ impl<D: TextDelivery> Session<D> {
             Stage::Typing(_) | Stage::Interrupted => {}
         }
         // Preserve the original error. Never submit a partial transcript.
-        if result.is_err()
-            && !matches!(result, Err(DictationError::Cancelled))
+        if result.is_err_and(|error| !matches!(error, DictationError::Cancelled))
             && !self.control.should_stop()
             && self.held() == Held::OnField
             && let Err(error) = self.type_text(Text::Queued, delivery)
@@ -435,7 +430,7 @@ where
         if let Some(session) = &mut self.session
             && session.is_streaming()
         {
-            session.segment(utterance, &*self.delivery)?;
+            session.type_text(Text::Words(utterance), &*self.delivery)?;
         }
         Ok(())
     }

@@ -75,21 +75,6 @@ pub enum MacOsDeliveryTarget {
 }
 
 impl MacOsDeliveryTarget {
-    fn key_anchor(&self) -> Option<&RefCell<Anchoring>> {
-        match self {
-            Self::Application {
-                destination,
-                anchoring,
-            }
-            | Self::ApplicationAndSubmit {
-                destination,
-                anchoring,
-                ..
-            } if matches!(destination.route, Route::Keys { .. }) => Some(anchoring),
-            _ => None,
-        }
-    }
-
     fn destination(&self) -> Option<&Destination> {
         match self {
             Self::Application { destination, .. }
@@ -140,8 +125,8 @@ impl Destination {
             DeliveryError::TargetChanged => focus_lost(anchoring, self.route.lets_text_wait()),
             error => error,
         })?;
-        let observation = match (&self.route, outcome) {
-            (Route::Keys { .. }, DeliveryOutcome::Inserted) => observation,
+        let observation = match self.route {
+            Route::Keys { .. } => observation,
             _ => Observation::OnNextPost,
         };
         anchoring.after_typing(text, observation);
@@ -518,9 +503,13 @@ impl TextDelivery for MacOsTextDelivery {
     }
 
     fn insertion_pending(&self, prepared: &Self::Prepared) -> bool {
-        prepared
-            .key_anchor()
-            .is_some_and(|anchor| anchor.borrow_mut().insertion_pending())
+        match prepared {
+            MacOsDeliveryTarget::Application { anchoring, .. }
+            | MacOsDeliveryTarget::ApplicationAndSubmit { anchoring, .. } => {
+                anchoring.borrow_mut().insertion_pending()
+            }
+            _ => false,
+        }
     }
 
     fn deliver_closing_space(
