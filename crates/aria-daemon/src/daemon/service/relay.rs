@@ -296,7 +296,7 @@ enum Listener {
 /// gave the recording. Only that phone continues it.
 type Named = (Option<[u8; 32]>, RecordingId);
 
-/// A phone's named recordings: those a stream can continue, and those
+/// A device's named recordings: those a stream can continue, and those
 /// `Push` requests feed. One name, and one bound, covers both while they
 /// are under way.
 struct NamedRecordings<S>(Mutex<Recordings<S>>);

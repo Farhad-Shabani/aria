@@ -136,7 +136,7 @@ async fn run(
 }
 
 /// Pushed recordings that are over, oldest first, each kept [`KEPT_FOR`].
-/// A phone keeps at most [`KEPT_PER_PHONE`], so a new one pushes out its
+/// Each device keeps at most [`KEPT_PER_PHONE`], so a new one pushes out its
 /// oldest.
 #[derive(Default)]
 pub(super) struct OverRecordings {
