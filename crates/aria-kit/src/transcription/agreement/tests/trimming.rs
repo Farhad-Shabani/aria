@@ -105,9 +105,9 @@ fn a_pause_no_stride_ends_in_is_cut_and_keeps_the_words_heard_past_it() {
     // At a 500 ms stride, the decode that confirms "one" already hears
     // "two", so no settled decode ends inside the pause between them.
     const SPOKEN: [Spoken; 3] = [
-        ("one", 8_000, 0.2, 0.5),
-        ("two", 7_000, 1.0, 1.2),
-        ("three", 6_000, 1.3, 1.5),
+        ("alpha", 8_000, 0.2, 0.5),
+        ("beta", 7_000, 1.0, 1.2),
+        ("gamma", 6_000, 1.3, 1.5),
     ];
     let cadence = Cadence::from_millis(500, 20_000);
     let audio = spoken_audio(&SPOKEN, 2.5);
@@ -121,11 +121,11 @@ fn a_pause_no_stride_ends_in_is_cut_and_keeps_the_words_heard_past_it() {
         |state| delivered.push((state.decoded_end, state.transcript.len())),
     );
 
-    // The pause runs from frame 16, past the frame "one" ends in, to
-    // frame 31, where "two" begins. The cut lands at its midpoint.
+    // The pause runs from frame 16, past the frame "alpha" ends in, to
+    // frame 31, where "beta" begins. The cut lands at its midpoint.
     let cut = (16 + 15 / 2) * TRIM_FRAME_SAMPLES;
     assert_eq!(run.windows, [8_000, 16_000, 24_000, 32_000, 40_000 - cut]);
-    assert_eq!(run.segments, ["one", "two", "three"]);
+    assert_eq!(run.segments, ["alpha", "beta", "gamma"]);
     assert!(
         delivered.contains(&(32_000, 2)),
         "the decode after the cut confirms the word heard past the pause"

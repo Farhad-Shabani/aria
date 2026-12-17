@@ -61,6 +61,26 @@ impl Number {
         (self.fraction.is_none() && self.scale.is_none()).then_some(self.whole)
     }
 
+    /// Exact whole value, multiplying out any scale word such as "million".
+    pub(super) fn whole_value(&self) -> Option<u128> {
+        if self.fraction.is_some() {
+            return None;
+        }
+        match self.scale {
+            Some(scale) => self.whole.checked_mul(scale.value),
+            None => Some(self.whole),
+        }
+    }
+
+    /// Whole and fraction digits when no scale word follows.
+    pub(super) fn decimal_parts(&self) -> Option<(u128, &str)> {
+        self.scale
+            .is_none()
+            .then_some(self.fraction.as_deref())
+            .flatten()
+            .map(|fraction| (self.whole, fraction))
+    }
+
     /// How many digits follow the point, when the number ends on them.
     pub(super) fn decimal_places(&self) -> Option<usize> {
         match (&self.fraction, self.scale) {
@@ -127,25 +147,20 @@ fn read_all<'t, T>(
 
 impl Token {
     fn parse_all(words: &[&str]) -> Option<Vec<Self>> {
-        Some(
-            words
-                .iter()
-                .map(|word| Self::parse(word))
-                .collect::<Option<Vec<_>>>()?
-                .concat(),
-        )
-    }
-
-    /// The tokens one word in lowercase holds: "twenty-one" holds two.
-    fn parse(word: &str) -> Option<Vec<Self>> {
-        match word {
-            "point" => Some(vec![Self::Point]),
-            "and" => Some(vec![Self::And]),
-            word if is_oh(word) => Some(vec![Self::Oh]),
-            word => number_words_in(word)
-                .map(|word| word.map(Self::Word))
-                .collect(),
+        let mut tokens = Vec::with_capacity(words.len());
+        for &word in words {
+            match word {
+                "point" => tokens.push(Self::Point),
+                "and" => tokens.push(Self::And),
+                word if is_oh(word) => tokens.push(Self::Oh),
+                word => {
+                    for parsed in number_words_in(word) {
+                        tokens.push(Self::Word(parsed?));
+                    }
+                }
+            }
         }
+        Some(tokens)
     }
 
     fn opens_under_100(self) -> bool {

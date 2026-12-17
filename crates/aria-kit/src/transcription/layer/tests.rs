@@ -331,21 +331,24 @@ fn completion_includes_the_processed_tail_without_reapplying_layers() {
         let (mut recording, mut capture) = Recording::open();
         let transcription = Transcription::agreement(
             Cadence::from_millis(100, 20_000),
-            Scripted::new(["one two", "one two three"]),
+            Scripted::new(["alpha beta", "alpha beta gamma"]),
         )
         .with(&calls);
         let mut operation = transcription.start(&Language::Automatic).unwrap();
         assert!(matches!(
             first_stride(&mut operation, &mut recording, &mut capture),
-            Some(TranscriptUpdate::Provisional { text, .. }) if text == "one two"
+            Some(TranscriptUpdate::Provisional { text, .. }) if text == "alpha beta"
         ));
         last_stride(&mut recording, capture);
         let first = operation.next_finalized(&mut recording).unwrap().unwrap();
-        assert_eq!(first.as_str(), "one two!");
-        assert_eq!(operation.completed().unwrap().as_str(), "one two! three!");
+        assert_eq!(first.as_str(), "alpha beta!");
+        assert_eq!(
+            operation.completed().unwrap().as_str(),
+            "alpha beta! gamma!"
+        );
         if drain_tail {
             let tail = operation.next_finalized(&mut recording).unwrap().unwrap();
-            assert_eq!(tail.as_str(), "three!");
+            assert_eq!(tail.as_str(), "gamma!");
             assert_eq!(
                 [first.as_str(), tail.as_str()].join(" "),
                 operation.completed().unwrap().as_str()
@@ -353,7 +356,7 @@ fn completion_includes_the_processed_tail_without_reapplying_layers() {
         }
         assert_eq!(
             operation.finish(&mut recording).unwrap().as_str(),
-            "one two! three!"
+            "alpha beta! gamma!"
         );
         assert_eq!(calls.0.load(Ordering::Relaxed), 2);
     }
@@ -376,8 +379,8 @@ fn processed_segments_keep_their_audio_spans_when_recording_is_released() {
         },
     ];
     let scripted = Scripted(Mutex::new(VecDeque::from([
-        Hypothesis::with_words("um one", timings[..2].to_vec()),
-        Hypothesis::with_words("um one two", timings),
+        Hypothesis::with_words("um alpha", timings[..2].to_vec()),
+        Hypothesis::with_words("um alpha beta", timings),
     ])));
     let (mut recording, mut capture) = Recording::open();
     let transcription = Transcription::agreement(Cadence::from_millis(100, 20_000), scripted)
@@ -386,12 +389,12 @@ fn processed_segments_keep_their_audio_spans_when_recording_is_released() {
     first_stride(&mut operation, &mut recording, &mut capture);
     last_stride(&mut recording, capture);
     let first = operation.next_finalized(&mut recording).unwrap().unwrap();
-    assert_eq!(first.as_str(), "one");
+    assert_eq!(first.as_str(), "alpha");
     assert_eq!(first.span, Some(0..800));
     let retained = operation.retained_from();
     recording.release_before(retained);
     let tail = operation.next_finalized(&mut recording).unwrap().unwrap();
-    assert_eq!(tail.as_str(), "two");
+    assert_eq!(tail.as_str(), "beta");
     assert_eq!(tail.span, Some(800..1200));
     let span = tail.span.unwrap();
     assert!(retained <= span.start);
@@ -402,7 +405,7 @@ struct StopOnTail(bool);
 
 impl Layer for StopOnTail {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
-        if text == "three" {
+        if text == "gamma" {
             if self.0 {
                 cancel.cancel();
             } else {
@@ -421,7 +424,7 @@ fn cancellation_or_failure_in_the_tail_never_exposes_raw_completion() {
         let (mut recording, mut capture) = Recording::open();
         let transcription = Transcription::agreement(
             Cadence::from_millis(100, 20_000),
-            Scripted::new(["one two", "one two three"]),
+            Scripted::new(["alpha beta", "alpha beta gamma"]),
         )
         .with(StopOnTail(cancel_on_tail));
         let cancel = CancelToken::new();
@@ -496,7 +499,7 @@ fn a_session_accumulates_past_the_segment_bound() {
     let (mut recording, mut capture) = Recording::open();
     let transcription = Transcription::agreement(
         Cadence::from_millis(100, 20_000),
-        Scripted::new(["one", "one two"]),
+        Scripted::new(["alpha", "alpha beta"]),
     )
     .with(Expand(MAX_TEXT_BYTES / 2));
     let mut operation = transcription.start(&Language::Automatic).unwrap();

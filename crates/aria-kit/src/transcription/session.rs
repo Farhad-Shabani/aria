@@ -189,7 +189,15 @@ mod tests {
         let cadence = Cadence::from_millis(STRIDE_MS, 20_000);
         let transcription = Transcription::agreement(
             cadence,
-            Scripted::paced(&["one", "one two", "one two three", "one two three"], pace),
+            Scripted::paced(
+                &[
+                    "alpha",
+                    "alpha beta",
+                    "alpha beta gamma",
+                    "alpha beta gamma",
+                ],
+                pace,
+            ),
         );
         let language = Language::Automatic;
         let mut session =
@@ -201,8 +209,8 @@ mod tests {
         }
         let transcript = session.finish().expect("the transcript completes");
 
-        assert_eq!(segments, ["one", "two", "three"]);
-        assert_eq!(transcript.as_str(), "one two three");
+        assert_eq!(segments, ["alpha", "beta", "gamma"]);
+        assert_eq!(transcript.as_str(), "alpha beta gamma");
     }
 
     #[test]

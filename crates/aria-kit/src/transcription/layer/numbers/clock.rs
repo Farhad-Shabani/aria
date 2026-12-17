@@ -1,5 +1,5 @@
 /// The half of the day a time names, said right after it.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Meridiem {
     Am,
     Pm,

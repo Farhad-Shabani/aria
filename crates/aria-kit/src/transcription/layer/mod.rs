@@ -21,6 +21,7 @@ mod correction;
 mod number_words;
 mod numbers;
 pub use correction::{Corrected, JoinSymbols, Writing};
+pub(super) use numbers::{SpokenWords, WrittenNumber, split_number_start, trailing_number_start};
 mod spoken_parts;
 pub(super) use spoken_parts::SpokenParts;
 mod symbol_words;

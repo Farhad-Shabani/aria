@@ -1,4 +1,6 @@
-use super::{SpokenParts, Word, without_closing_mark};
+use std::cell::LazyCell;
+
+use super::{SpokenParts, SpokenWords, Word, WrittenNumber, without_closing_mark};
 
 pub(super) fn split_extension(words: &mut Vec<Word>, delivered: &[Word], cut: u64) {
     let Some(span) = delivered.last().and_then(|word| word.span.as_ref()) else {
@@ -29,11 +31,24 @@ pub(super) fn split_extension(words: &mut Vec<Word>, delivered: &[Word], cut: u6
 pub(super) fn split_merged(current: &mut Vec<Word>, last: &Word, waiting: &[Word]) -> bool {
     let run = || std::iter::once(last).chain(waiting);
     let parts: Vec<_> = run().map(|word| SpokenParts::of(&word.text)).collect();
+    let spoken = LazyCell::new(|| SpokenWords::from_words(run().map(|word| word.text.as_str())));
     for (at, merged) in current.iter_mut().enumerate() {
-        let Some(count @ 2..) = SpokenParts::of(&merged.text).said_in(&parts) else {
+        let count = SpokenParts::of(&merged.text)
+            .said_in(&parts)
+            .filter(|&count| count >= 2)
+            .or_else(|| {
+                WrittenNumber::parse(&merged.text)?
+                    .said_in(&spoken, 0)
+                    .filter(|&count| count >= 2)
+            });
+        let Some(count) = count else {
             continue;
         };
-        if !run().take(count).all(|word| merged.shares_audio(word)) {
+        let spanned: Vec<Word> = run().take(count).cloned().collect();
+        if merged.span.is_none()
+            || spanned.iter().any(|word| word.span.is_none())
+            || !Word::runs_match_audio(&spanned, std::slice::from_ref(merged))
+        {
             continue;
         }
         *merged = waiting[count - 2].clone().with_marks_of(merged);

@@ -153,18 +153,18 @@ fn a_settled_trim_opens_the_next_buffer_at_the_pause() {
         5_000,
         batches,
         &[
-            "one",
-            "one two",
-            "one two three",
-            "one two three four",
-            "one two three four five",
-            "one two three four five",
-            "six seven",
-            "six seven",
+            "alpha",
+            "alpha beta",
+            "alpha beta gamma",
+            "alpha beta gamma delta",
+            "alpha beta gamma delta echo",
+            "alpha beta gamma delta echo",
+            "foxtrot golf",
+            "foxtrot golf",
         ],
     );
 
-    // The pause behind "five" spans fourteen full frames, so the settled
+    // The pause behind "echo" spans fourteen full frames, so the settled
     // trim cuts at its midpoint: (4 + 14 / 2) * 512. The next decode then
     // reads from there instead of the buffer's start, and no word repeats.
     let cut = (4 + 7) * 512;
@@ -183,9 +183,9 @@ fn a_settled_trim_opens_the_next_buffer_at_the_pause() {
     );
     assert_eq!(
         run.segments,
-        ["one", "two", "three", "four", "five", "six seven"]
+        ["alpha", "beta", "gamma", "delta", "echo", "foxtrot golf"]
     );
-    assert_eq!(run.transcript(), "one two three four five six seven");
+    assert_eq!(run.transcript(), "alpha beta gamma delta echo foxtrot golf");
 }
 
 #[test]
