@@ -1,5 +1,7 @@
 mod insertion;
 
+use insertion::Post;
+
 use super::execution::{ArmedReturn, TakenReturn};
 use super::{
     Delivered, DeliveryMode, DeliveryOutcome, DictationError, DictationSettings, ExecutionControl,
@@ -242,16 +244,18 @@ impl<D: TextDelivery> Session<D> {
             Text::Queued if !self.insertion.is_queueing() => return Ok(()),
             Text::Queued => (None, true),
         };
-        let cancel = should_cancel(&self.control);
-        let posted = self
-            .insertion
-            .type_text(next.as_ref(), &self.target, delivery, |text| {
-                if streaming {
-                    delivery.deliver_segment(prepared, text, &cancel)
-                } else {
-                    delivery.deliver(prepared, text, &cancel)
-                }
-            });
+        let post = if streaming {
+            Post::Segment
+        } else {
+            Post::Whole
+        };
+        let posted = self.insertion.type_text(
+            next.as_ref(),
+            &self.target,
+            delivery,
+            post,
+            should_cancel(&self.control),
+        );
         match posted {
             Ok(outcome) => {
                 self.retried = None;

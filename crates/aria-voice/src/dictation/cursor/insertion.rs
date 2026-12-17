@@ -22,6 +22,13 @@ struct Queued {
     spacing: Spacing,
 }
 
+/// Which delivery call posts the text. Only streamed segments start the caret watch.
+#[derive(Clone, Copy)]
+pub(super) enum Post {
+    Segment,
+    Whole,
+}
+
 impl Insertion {
     pub(super) fn is_queueing(&self) -> bool {
         !self.queue.is_empty()
@@ -56,7 +63,8 @@ impl Insertion {
         next: Option<&Utterance<'_>>,
         target: &Target<D>,
         delivery: &D,
-        post: impl Fn(&str) -> Result<aria_platform::delivery::DeliveryOutcome, DeliveryError>,
+        post: Post,
+        should_cancel: impl Fn() -> bool,
     ) -> Result<DeliveryOutcome, DeliveryError> {
         let outcome = self.following(target, delivery, |insertion| {
             let moved = matches!(insertion.position, Position::Followed(_));
@@ -72,7 +80,10 @@ impl Insertion {
             let text: String = words
                 .map(|(text, spacing)| caret.insert_with(text, spacing))
                 .collect();
-            let outcome = post(&text)?;
+            let outcome = match post {
+                Post::Segment => delivery.deliver_segment(&target.prepared, &text, &should_cancel),
+                Post::Whole => delivery.deliver(&target.prepared, &text, &should_cancel),
+            }?;
             insertion.position = Position::AfterText(caret);
             Ok(outcome.into())
         })?;
