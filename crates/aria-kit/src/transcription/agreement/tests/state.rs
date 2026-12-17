@@ -44,7 +44,7 @@ fn decodes_sharing_nothing_publish_nothing_until_the_end() {
 }
 
 #[test]
-fn a_revision_inside_the_emitted_prefix_emits_nothing_and_does_not_panic() {
+fn a_revision_inside_the_delivered_prefix_emits_nothing_and_does_not_panic() {
     let run = drive(
         5_000,
         vec![loud_batch(); 3],

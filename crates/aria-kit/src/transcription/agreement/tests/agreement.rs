@@ -323,6 +323,42 @@ fn a_merged_run_followed_by_old_audio_does_not_place_the_decode() {
     assert_eq!(agreement.repeated(&later, 2), Some(0));
 }
 
+#[test]
+fn delivered_words_said_again_place_a_decode_by_text_under_timing_recovery() {
+    let mut agreement = Agreement::default();
+    confirmed(
+        &mut agreement,
+        spoken_at(&[("one", 0.0, 0.4), ("two", 0.5, 1.0)]),
+    );
+    agreement.timing_recovery = true;
+    // "two" is timed apart from its delivered audio and "still" lies inside
+    // that audio, so recovery advances past "still" while keeping ByText.
+    let later = spoken_at(&[
+        ("one", 0.0, 0.4),
+        ("two", 0.1, 0.3),
+        ("still", 0.5, 0.8),
+        ("three", 1.1, 1.4),
+    ]);
+    assert!(matches!(
+        agreement.placement(&later),
+        Some(Placement::ByText {
+            first_new: 3,
+            retiming: Some(_),
+        })
+    ));
+}
+
+#[test]
+fn pushing_no_words_leaves_the_last_delivered_mark_intact() {
+    let mut delivered = Delivered::default();
+    delivered.push(&spoken_at(&[("done.", 0.0, 0.4)]), &HeardBoundary::Unknown);
+    delivered.push(&[], &HeardBoundary::GoesOn);
+    assert_eq!(
+        delivered.last().map(|word| word.text.as_str()),
+        Some("done.")
+    );
+}
+
 #[rstest::rstest]
 #[case::untimed_revision(".new", None)]
 #[case::later_revision(".new", Some(16_000..21_000))]
@@ -401,7 +437,7 @@ fn a_lookback_decode_is_not_held_to_words_from_before_it() {
     // rewords it. The three words before it are not missing.
     let mut agreement = Agreement::default();
     confirmed(&mut agreement, timed(&["one", "two", "three", "four"]));
-    let four = agreement.delivered[3].span.clone().unwrap();
+    let four = agreement.delivered.words()[3].span.clone().unwrap();
     let agreement = agreement.next_buffer(four.end, four.start);
     let mut decode = timed(&["for", "five"]);
     decode[0].span = Some(four.clone());
@@ -430,7 +466,7 @@ fn the_delivered_end_follows_the_latest_timing_of_the_last_delivered_word() {
     agreement.agree(later.clone(), None);
 
     assert_eq!(
-        agreement.delivered_through,
+        agreement.delivered.through(),
         later[1].span.as_ref().map(|span| span.end)
     );
 }
@@ -463,10 +499,10 @@ fn the_next_buffer_keeps_every_delivered_word_its_lookback_may_hear() {
             "one", "two", "three", "four", "five", "six", "seven", "eight",
         ]),
     );
-    let word = agreement.delivered[1].span.clone().unwrap();
+    let word = agreement.delivered.words()[1].span.clone().unwrap();
 
     let reaching = agreement.next_buffer(8 * word.end, word.start);
-    assert_eq!(reaching.delivered.len(), 7);
+    assert_eq!(reaching.delivered.words().len(), 7);
 
     let mut agreement = Agreement::default();
     confirmed(
@@ -476,7 +512,7 @@ fn the_next_buffer_keeps_every_delivered_word_its_lookback_may_hear() {
         ]),
     );
     let short = agreement.next_buffer(8 * word.end, 8 * word.end);
-    assert_eq!(short.delivered.len(), CARRIED_WORDS);
+    assert_eq!(short.delivered.words().len(), CARRIED_WORDS);
 }
 
 mod opening {
@@ -782,7 +818,7 @@ fn an_omitted_opening_and_new_final_words_both_survive() {
             let (segment, standing) = agreement.agree(current.clone(), None);
             assert!(
                 segment.is_none(),
-                "retained words are not a second observation"
+                "restored words are not a second observation"
             );
             assert_ne!(standing, Standing::Settled);
         }
@@ -931,7 +967,7 @@ fn a_timed_revision_at_eof_drains_only_audio_past_the_delivered_end() {
     let opening = timed(&["one", "two", "three", "four"]);
     confirmed(&mut agreement, opening);
     let mut revised = timed(&["different", "words", "replace", "the", "opening", "later"]);
-    let through = agreement.delivered_through.unwrap();
+    let through = agreement.delivered.through().unwrap();
     let early = (HEARD_MARGIN_FRAMES * TRIM_FRAME_SAMPLES) as u64 + 100;
     revised[4].span = Some(through - early..through + 100);
     agreement.agree(revised, None);
@@ -944,7 +980,7 @@ fn a_recovered_word_that_drifted_early_is_still_new_speech() {
     let opening = timed(&["one", "two", "three", "four"]);
     confirmed(&mut agreement, opening);
     let mut revised = timed(&["different", "words", "replace", "the", "opening", "later"]);
-    let through = agreement.delivered_through.unwrap();
+    let through = agreement.delivered.through().unwrap();
     revised[4].span = Some(through - 100..through + 100);
     agreement.agree(revised, None);
     assert_eq!(
@@ -969,7 +1005,7 @@ fn a_timed_recovery_does_not_reopen_audio_when_the_prefix_returns() {
         "here",
     ]);
     let early = (HEARD_MARGIN_FRAMES * TRIM_FRAME_SAMPLES) as u64 + 100;
-    revised[3].span.as_mut().unwrap().start = agreement.delivered_through.unwrap() - early;
+    revised[3].span.as_mut().unwrap().start = agreement.delivered.through().unwrap() - early;
     assert!(agreement.agree(revised[4..].to_vec(), None).0.is_none());
     let (confirmed, _) = agreement.agree(revised.clone(), None);
     assert_eq!(text_of(confirmed).as_deref(), Some("new speech is here"));
@@ -1079,7 +1115,7 @@ fn a_delivered_anchor_after_recovery_allows_timing_drift() {
         "speech",
         "continues",
     ]);
-    let drifted_end = agreement.delivered_through.unwrap() - 2_048;
+    let drifted_end = agreement.delivered.through().unwrap() - 2_048;
     continued[5].span.as_mut().unwrap().end = drifted_end;
     continued[6].span.as_mut().unwrap().start = drifted_end;
     agreement.agree(continued.clone(), None);
