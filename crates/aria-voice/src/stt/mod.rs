@@ -1,11 +1,14 @@
 //! Runtime engine selection over the speech-to-text contract in `aria-kit`.
 
-use crate::config::SttConfig;
+use std::path::Path;
 
+use crate::config::{SttConfig, SttDevice};
+
+use aria_settings::config::{model_folder, models_dir};
 use aria_stt::EngineConfig;
 use aria_stt::moonshine::MoonshineConfig;
 use aria_stt::nemotron::NemotronConfig;
-use aria_stt::parakeet::ParakeetConfig;
+use aria_stt::parakeet::{Parakeet, ParakeetConfig};
 // MLX runs hand-written Metal kernels, so this backend is wired up only on
 // Apple hardware.
 #[cfg(target_os = "macos")]
@@ -54,6 +57,48 @@ impl TryFrom<SttConfig> for EngineConfig {
 /// Whether the engine decodes while audio arrives, as the engine declares.
 pub(crate) fn streams(config: &SttConfig) -> bool {
     EngineConfig::try_from(config.clone()).is_ok_and(|engine| engine.stream().is_some())
+}
+
+/// Whether the legacy FP32 Parakeet folder on disk passes the engine's check.
+pub fn parakeet_legacy_usable(home: &Path) -> bool {
+    let legacy = models_dir(home).join(model_folder::PARAKEET_LEGACY);
+    Parakeet::check_from(&ParakeetConfig::new(legacy, SttDevice::Cpu)).is_ok()
+}
+
+/// Resolves the default Parakeet folder to a usable legacy FP32 folder until
+/// every file of the 8-bit default is on disk. Explicit overrides and other
+/// engines are returned unchanged.
+pub fn with_legacy_parakeet_fallback(config: SttConfig, home: &Path) -> SttConfig {
+    let SttConfig::Parakeet {
+        model_directory,
+        device,
+    } = config
+    else {
+        return config;
+    };
+    let models = models_dir(home);
+    let primary = models.join(model_folder::PARAKEET);
+    if model_directory != primary
+        || aria_stt::parakeet::MODEL
+            .iter()
+            .all(|file| primary.join(file.file_name).is_file())
+    {
+        return SttConfig::Parakeet {
+            model_directory,
+            device,
+        };
+    }
+    let legacy = models.join(model_folder::PARAKEET_LEGACY);
+    if Parakeet::check_from(&ParakeetConfig::new(legacy.clone(), device)).is_ok() {
+        return SttConfig::Parakeet {
+            model_directory: legacy,
+            device,
+        };
+    }
+    SttConfig::Parakeet {
+        model_directory,
+        device,
+    }
 }
 
 /// Resolves the model a backend would load, without reading it or starting a
@@ -211,5 +256,55 @@ mod tests {
                 source: ModelError::Path(InspectionError::NotRegularFile { .. }),
             }
         ));
+    }
+
+    #[test]
+    fn parakeet_falls_back_to_usable_legacy_folder_until_default_is_complete() {
+        let home = TempDir::new().expect("test home should be created");
+        let models = models_dir(home.path());
+        let primary = models.join(model_folder::PARAKEET);
+        let legacy = models.join(model_folder::PARAKEET_LEGACY);
+        let resolve = |dir: std::path::PathBuf| match with_legacy_parakeet_fallback(
+            SttConfig::Parakeet {
+                model_directory: dir,
+                device: SttDevice::Cpu,
+            },
+            home.path(),
+        ) {
+            SttConfig::Parakeet {
+                model_directory, ..
+            } => model_directory,
+            other => panic!("expected parakeet config, got {other:?}"),
+        };
+
+        assert_eq!(resolve(primary.clone()), primary);
+        assert!(!parakeet_legacy_usable(home.path()));
+
+        // A world-writable legacy vocab fails Parakeet::check_from and is ignored.
+        fs::create_dir_all(&legacy).unwrap();
+        write_model_file(&legacy, "vocab.txt", 0o666);
+        assert!(!parakeet_legacy_usable(home.path()));
+        assert_eq!(resolve(primary.clone()), primary);
+
+        // A valid legacy install takes over while default is absent.
+        write_model_file(&legacy, "vocab.txt", SECURE_MODE);
+        assert!(parakeet_legacy_usable(home.path()));
+        assert_eq!(resolve(primary.clone()), legacy);
+
+        // A partial default download does not shadow the working legacy folder.
+        fs::create_dir_all(&primary).unwrap();
+        write_model_file(&primary, "vocab.txt", SECURE_MODE);
+        assert_eq!(resolve(primary.clone()), legacy);
+
+        // Once every default file is present, switch to the default folder.
+        for file in aria_stt::parakeet::MODEL {
+            write_model_file(&primary, file.file_name, SECURE_MODE);
+        }
+        assert_eq!(resolve(primary.clone()), primary);
+
+        // An explicit override (including the legacy path itself) is never rewritten.
+        let custom = home.path().join("custom-tdt");
+        assert_eq!(resolve(custom.clone()), custom);
+        assert_eq!(resolve(legacy.clone()), legacy);
     }
 }

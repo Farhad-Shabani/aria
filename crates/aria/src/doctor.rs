@@ -182,10 +182,12 @@ fn stt_model(config: Option<&DictationConfig>) -> Check {
 
 fn model(stt: &SttBackend, home: &Path) -> Check {
     let engine = match stt {
-        SttBackend::Local(engine) => engine,
+        SttBackend::Local(engine) => {
+            aria_voice::stt::with_legacy_parakeet_fallback(engine.clone(), home)
+        }
         SttBackend::Server(_) => return server(home),
     };
-    match check_model(engine) {
+    match check_model(&engine) {
         Ok(detail) => Check::ok(SPEECH_MODEL, detail),
         Err(error) => Check::failed(SPEECH_MODEL, error_chain(&error)),
     }
@@ -296,10 +298,9 @@ fn segmentation_model() -> Check {
 fn system_transcription() -> Check {
     let resolved = loaded(|settings, home| {
         let transcripts = home.join(aria_settings::TRANSCRIPTS_DIRECTORY);
-        Ok((
-            SystemTranscriptionConfig::load(settings, home)?,
-            transcripts,
-        ))
+        let mut config = SystemTranscriptionConfig::load(settings, home)?;
+        config.engine = config.engine.with_legacy_parakeet_fallback(home);
+        Ok((config, transcripts))
     });
     match resolved {
         Ok((config, transcripts)) => match config.engine.check_model() {

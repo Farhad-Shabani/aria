@@ -53,8 +53,13 @@ pub(super) fn fetch_engine_models(
     if !wanted.is_empty() {
         observe(SetupEvent::Started(Step::Models))?;
     }
+    let protected: Vec<std::path::PathBuf> = aria_voice::config::loaded_models(file, home)
+        .into_iter()
+        .map(|model| model.path)
+        .collect();
     fetch(
         &aria_settings::config::models_dir(home),
+        &protected,
         wanted.into_iter(),
         |_| true,
         transfer_meter,

@@ -64,7 +64,9 @@ fn run(address: SocketAddr) -> Result<(), HostFailure> {
         auto_device(DaemonLifetime::Persistent),
     );
     let config = match serving.clone() {
-        SttBackend::Local(engine) => EngineConfig::try_from(engine)?,
+        SttBackend::Local(engine) => EngineConfig::try_from(
+            aria_voice::stt::with_legacy_parakeet_fallback(engine, &home),
+        )?,
         SttBackend::Server(_) => {
             return Err(HostFailure::Model(TranscriptionError::UnsupportedBackend {
                 backend: aria_settings::config::backend::SERVER,

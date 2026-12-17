@@ -134,7 +134,9 @@ impl SystemTranscriptionState {
             RpcFailure::new(RpcErrorCode::Internal, error_chain(&error))
         };
         let settings = self.cache.effective();
-        let config = SystemTranscriptionConfig::load(&settings, &self.home).map_err(internal)?;
+        let mut config =
+            SystemTranscriptionConfig::load(&settings, &self.home).map_err(internal)?;
+        config.engine = config.engine.with_legacy_parakeet_fallback(&self.home);
         let speaker = SpeakerConfig::load(&settings.speaker, &self.home);
         // Checked once here, so the reply, status, and Started all agree.
         let speaker_model = SpeakerModel::check(&speaker);

@@ -90,9 +90,14 @@ fn download_at(
     if !model.files.needs_download() {
         return Ok((model.name, Outcome::Present));
     }
+    let protected: Vec<std::path::PathBuf> = aria_voice::config::loaded_models(&file, home)
+        .into_iter()
+        .map(|model| model.path)
+        .collect();
     observe(SetupEvent::Started(Step::Models))?;
     let fetched = fetch(
         &aria_settings::config::models_dir(home),
+        &protected,
         std::iter::once(&model),
         |_| true,
         transfer_meter,
@@ -148,7 +153,11 @@ fn removed(home: &Path, file: &CheckedSettings, name: &str) -> Result<u64, Setup
         });
     }
     let models_dir = aria_settings::config::models_dir(home);
-    let freed = assets::remove(&models_dir, model.asset)?;
+    let protected: Vec<std::path::PathBuf> = aria_voice::config::loaded_models(file, home)
+        .into_iter()
+        .map(|model| model.path)
+        .collect();
+    let freed = assets::remove(&models_dir, model.asset, &protected)?;
     if freed == 0 {
         return Err(SetupError::ModelNotInstalled { name: model.name });
     }
@@ -384,9 +393,48 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_pin_to_the_legacy_parakeet_folder_is_external_and_protected() {
+        let (home, models) = home();
+        let legacy = models.join(aria_settings::config::model_folder::PARAKEET_LEGACY);
+        touch(&legacy.join("vocab.txt"));
+        let file = file(&format!(
+            "[stt]\nbackend = \"parakeet\"\nmodel = \"{}\"\n",
+            legacy.display()
+        ));
+
+        let parakeet = model(home.path(), &file, "parakeet");
+        assert_eq!(parakeet.files, ModelFiles::External);
+        assert!(parakeet.used_by.is_empty());
+        assert!(matches!(
+            removed(home.path(), &file, "parakeet"),
+            Err(SetupError::ModelNotInstalled { name: "parakeet" })
+        ));
+        assert!(legacy.join("vocab.txt").exists());
+    }
+
+    #[test]
+    fn remove_reclaims_legacy_parakeet_files_when_unused() {
+        let (home, models) = home();
+        let legacy = models.join(aria_settings::config::model_folder::PARAKEET_LEGACY);
+        let current = models.join(aria_settings::config::model_folder::PARAKEET);
+        touch(&legacy.join("encoder-model.onnx"));
+        touch(&legacy.join("vocab.txt"));
+        touch(&current.join("vocab.txt"));
+        let file = file("[stt]\nbackend = \"whisper\"\n");
+
+        let freed = removed(home.path(), &file, "parakeet").unwrap();
+
+        assert_eq!(freed, 3 * b"model".len() as u64);
+        assert!(!legacy.exists());
+        assert!(!current.exists());
+    }
+
+    #[test]
     fn remove_refuses_what_it_cannot_take() {
         let (home, models) = home();
-        let parakeet = models.join("parakeet/parakeet-tdt-0.6b-v3/vocab.txt");
+        let parakeet = models
+            .join(aria_settings::config::model_folder::PARAKEET)
+            .join("vocab.txt");
         touch(&parakeet);
         let file = file("[stt]\nbackend = \"parakeet\"\n");
         let refused = |name| removed(home.path(), &file, name).unwrap_err();
