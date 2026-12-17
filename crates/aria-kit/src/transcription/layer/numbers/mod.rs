@@ -4,7 +4,9 @@ mod grammar;
 mod spoken;
 mod unit;
 
-pub(in crate::transcription) use spoken::{SpokenWords, WrittenNumber, split_number_start};
+pub(in crate::transcription) use spoken::{
+    SpokenWords, WrittenNumber, split_number_start, trailing_number_start,
+};
 
 use std::borrow::Cow;
 use std::ops::Range;

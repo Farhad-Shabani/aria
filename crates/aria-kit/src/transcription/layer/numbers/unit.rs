@@ -91,7 +91,7 @@ impl Unit {
     }
 
     /// The unit `word` names, whatever the count before it.
-    fn named(word: &str) -> Option<Self> {
+    pub(super) fn named(word: &str) -> Option<Self> {
         match word {
             "dollar" | "dollars" => Some(Self::Dollar),
             "cent" | "cents" => Some(Self::Cent),

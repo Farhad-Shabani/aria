@@ -7,7 +7,9 @@ use crate::audio::{RecordingReader, canonical_duration, canonical_samples};
 use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
 
-use super::layer::{SpokenParts, SpokenWords, WrittenNumber, split_number_start};
+use super::layer::{
+    SpokenParts, SpokenWords, WrittenNumber, split_number_start, trailing_number_start,
+};
 use super::sentences::{HeardBoundary, ends_sentence, without_closing_mark};
 use super::{
     ChunkStep, Horizon, Hypothesis, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
@@ -1253,6 +1255,9 @@ impl Agreement {
     /// Places the unconfirmed tail on drain. Accepts one repeated word
     /// without recovery checks and never moves before `words_out`.
     fn tail_placement(&self, words: &[Word]) -> usize {
+        if self.words_out > 0 && !self.timing_recovery {
+            return self.words_out;
+        }
         const TAIL_MIN_REPEATED_WORDS: usize = 1;
         self.delivered_prefix(words, TAIL_MIN_REPEATED_WORDS)
             .map_or(words.len(), |prefix| prefix.words)
@@ -1402,12 +1407,28 @@ impl Agreement {
             return false;
         }
         let opening = Opening::of(&self.candidate, false, &[], current, None);
-        let dropped = opening.revised > TOLERATED_LOSS;
+        let mut revised = opening.revised;
+        if revised > TOLERATED_LOSS
+            && let Some(tail_start) =
+                trailing_number_start(self.candidate.len(), |i| self.candidate[i].text.as_str())
+            && tail_start >= self.words_out
+        {
+            let tail = &self.candidate[tail_start..];
+            let collapsed = current.iter().any(|word| {
+                WrittenNumber::parse(&word.text).is_some()
+                    && Word::runs_match_audio(tail, std::slice::from_ref(word))
+            });
+            if collapsed {
+                revised =
+                    Opening::of(&self.candidate[..tail_start], false, &[], current, None).revised;
+            }
+        }
+        let dropped = revised > TOLERATED_LOSS;
         if dropped {
             tracing::debug!(
                 heard = self.candidate.len(),
                 current = current.len(),
-                revised = opening.revised,
+                revised,
                 "decode dropped part of its window"
             );
         }
@@ -1639,6 +1660,9 @@ fn lcp(previous: &[Word], current: &[Word]) -> usize {
 /// either direction, as `API` says "A P I" and `2025` says "twenty twenty
 /// five". `None` when `words` end first.
 fn said_through(delivered: &[Word], words: &[Word]) -> Option<usize> {
+    if delivered.is_empty() {
+        return Some(0);
+    }
     let was_parts: Vec<_> = delivered
         .iter()
         .map(|word| SpokenParts::of(&word.text))
@@ -1655,14 +1679,19 @@ fn said_through(delivered: &[Word], words: &[Word]) -> Option<usize> {
         if said >= words.len() {
             return None;
         }
-        if let Some(count @ 2..) = said_parts[said].said_in(&was_parts[was..]) {
+        if let Some(count @ 2..) = said_parts[said].said_in(&was_parts[was..])
+            && Word::runs_match_audio(&delivered[was..was + count], &words[said..said + 1])
+        {
             was += count;
             said += 1;
-        } else if let Some(count @ 2..) = was_parts[was].said_in(&said_parts[said..]) {
+        } else if let Some(count @ 2..) = was_parts[was].said_in(&said_parts[said..])
+            && Word::runs_match_audio(&delivered[was..was + 1], &words[said..said + count])
+        {
             was += 1;
             said += count;
         } else if let Some(count @ 2..) =
             WrittenNumber::parse(&words[said].text).and_then(|n| n.said_in(&was_spoken, was))
+            && Word::runs_match_audio(&delivered[was..was + count], &words[said..said + 1])
         {
             was += count;
             said += 1;
@@ -1671,6 +1700,7 @@ fn said_through(delivered: &[Word], words: &[Word]) -> Option<usize> {
                 &SpokenWords::from_leading(words[said..].iter().map(|word| word.text.as_str())),
                 0,
             )
+            && Word::runs_match_audio(&delivered[was..was + 1], &words[said..said + count])
         {
             was += 1;
             said += count;

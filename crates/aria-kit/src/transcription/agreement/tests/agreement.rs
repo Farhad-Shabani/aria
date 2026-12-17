@@ -1979,3 +1979,73 @@ fn number_holdback_alone_does_not_report_past_skipped() {
     assert_eq!(text_of(segment).as_deref(), Some("pay"));
     assert_eq!(standing, Standing::Current);
 }
+
+#[test]
+fn a_decode_completing_and_collapsing_a_partial_spoken_number_is_not_dropped() {
+    let mut agreement = Agreement::default();
+    agreement.agree(
+        spoken_at(&[
+            ("Call", 0.0, 0.2),
+            ("me", 0.2, 0.3),
+            ("at", 0.3, 0.4),
+            ("five", 0.5, 0.7),
+            ("five", 0.7, 0.9),
+            ("five", 0.9, 1.1),
+            ("one", 1.1, 1.3),
+            ("two", 1.3, 1.5),
+            ("three", 1.5, 1.7),
+        ]),
+        None,
+    );
+    let (out, standing) = agreement.agree(
+        spoken_at(&[
+            ("Call", 0.0, 0.2),
+            ("me", 0.2, 0.3),
+            ("at", 0.3, 0.4),
+            ("5551234", 0.5, 2.0),
+            ("when", 2.0, 2.2),
+        ]),
+        None,
+    );
+
+    assert_ne!(standing, Standing::Ignored);
+    assert_eq!(text_of(out).as_deref(), Some("Call me at"));
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some("5551234 when")
+    );
+}
+
+#[test]
+fn said_through_does_not_match_a_respelled_number_past_delivered_audio() {
+    let delivered = spoken_at(&[("say", 0.68, 0.75), ("2025", 0.75, 0.90)]);
+    let words = spoken_at(&[
+        ("twenty", 1.20, 1.50),
+        ("twenty", 1.50, 1.80),
+        ("five", 1.80, 2.10),
+        ("next", 2.10, 2.40),
+    ]);
+
+    // "2025" at 0.75..0.90 lies apart from "twenty twenty five" at 1.20..2.10,
+    // so said_through must advance one word rather than consuming all three.
+    assert_eq!(said_through(&delivered[1..], &words), Some(1));
+}
+
+#[test]
+fn before_split_number_holds_across_short_gaps_and_releases_across_trim_pauses() {
+    let short_gap = spoken_at(&[
+        ("pay", 0.0, 0.2),
+        ("four", 0.2, 0.4),
+        ("hundred", 0.4, 0.6),
+        ("fifty", 0.8, 1.0),
+    ]);
+    assert_eq!(before_split_number(&short_gap, 0, 3), 1);
+
+    let pause_gap = spoken_at(&[
+        ("pay", 0.0, 0.2),
+        ("four", 0.2, 0.4),
+        ("hundred", 0.4, 0.6),
+        ("fifty", 1.2, 1.4),
+    ]);
+    assert_eq!(before_split_number(&pause_gap, 0, 3), 3);
+}

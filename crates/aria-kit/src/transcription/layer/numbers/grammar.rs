@@ -79,6 +79,17 @@ impl Number {
         (self.fraction.is_none() && self.scale.is_none()).then_some(self.whole)
     }
 
+    /// Exact whole value, multiplying out any scale word such as "million".
+    pub(super) fn whole_value(&self) -> Option<u128> {
+        if self.fraction.is_some() {
+            return None;
+        }
+        match self.scale {
+            Some(scale) => self.whole.checked_mul(scale.value),
+            None => Some(self.whole),
+        }
+    }
+
     /// Whole and fraction digits when no scale word follows.
     pub(super) fn decimal_parts(&self) -> Option<(u128, &str)> {
         self.scale
