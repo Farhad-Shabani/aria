@@ -226,13 +226,14 @@ enum DictationStage {
   DICTATION_STAGE_FAILED = 6;
   // A streamed segment, a different axis from the press.
   DICTATION_STAGE_SEGMENT_TRANSCRIBED = 7;
+  // Once per streamed segment after posting, even when one post delivers
+  // several segments. The field may still be displaying the text.
   DICTATION_STAGE_SEGMENT_DELIVERED = 8;
   // Another speaker started, announced before any of their words are
   // typed.
   DICTATION_STAGE_SPEAKER_CHANGED = 9;
-  // A streamed segment decoded while its field lacks focus or holds a
-  // selection. It types when the field has focus and a bare caret again, and
-  // SEGMENT_DELIVERED follows, unless the press ends first.
+  // Once per wait for focus or a clear selection. A slow field alone
+  // emits neither this nor SEGMENT_DELIVERED for the waiting segments.
   DICTATION_STAGE_SEGMENT_QUEUED = 10;
   // A Return owed after the text was never pressed. It was the person's, held
   // back to press after the text, or the one insert and press Return sends.

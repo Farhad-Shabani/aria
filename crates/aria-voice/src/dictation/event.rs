@@ -63,14 +63,13 @@ pub enum DictationStage {
         text: Arc<str>,
         speaker: Option<SpeakerName>,
     },
+    /// One per streamed segment after the sink releases it. A single post
+    /// can deliver several segments before the field displays them.
     SegmentDelivered,
-    /// A finalized segment decoded while its field lacks focus or holds a
-    /// selection. It types when the field has focus and a bare caret again,
-    /// and `SegmentDelivered` follows, unless the press ends first.
+    /// Once when typing needs the person to restore focus or clear a selection.
+    /// A slow field alone never prompts the person.
     SegmentQueued,
-    /// The person's Return was held back to press after the text, and never
-    /// pressed: Aria could not confirm the field. Comes after the terminal
-    /// stage.
+    /// Aria skipped a held or automatic Return. Follows the terminal stage.
     ReturnDropped,
 }
 

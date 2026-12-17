@@ -1109,7 +1109,8 @@ struct Delivery<'a> {
     /// lands.
     heard_to: u64,
     failure: Option<DictationError>,
-    /// Clients need `SegmentDelivered` when a retry clears a reported wait.
+    // One post can deliver several previously announced segments.
+    pending_segments: usize,
     waiting: bool,
     caption: Option<CaptionSnapshot>,
     completion: Completion,
@@ -1145,6 +1146,7 @@ impl<'a, N: PressNames> Published<'a, N> {
                 ghost: None,
                 heard_to: 0,
                 failure: None,
+                pending_segments: 0,
                 waiting: false,
                 caption: settings
                     .route
@@ -1374,7 +1376,9 @@ impl Delivery<'_> {
             self.give_up(log_delivery_error(self.started_at.elapsed(), error));
             return;
         }
-        self.report_held(sinks.held(), true);
+        if self.pending_segments != 0 {
+            self.report_delivery(sinks.held());
+        }
     }
 
     /// Types the mark the last segment owes. A failure is only logged,
@@ -1426,26 +1430,29 @@ impl Delivery<'_> {
             speaker,
         });
         if self.streaming {
-            self.report_held(held, false);
+            self.pending_segments += 1;
+            self.report_delivery(held);
             self.events
                 .emit(GhostSnapshot::empty(self.control.recording_id()));
         }
     }
 
-    /// Tells clients whether words wait on the person. A slow field alone
-    /// shouldn't prompt the person to act. A retry types no new segment, so
-    /// it tells them only of a change.
-    fn report_held(&mut self, held: Held, retried: bool) {
-        let waiting = held == Held::OnPerson;
-        if retried && waiting == self.waiting {
-            return;
+    fn report_delivery(&mut self, held: Held) {
+        match held {
+            Held::OnField => {}
+            Held::OnPerson => {
+                if !self.waiting {
+                    self.waiting = true;
+                    self.events.emit(DictationStage::SegmentQueued);
+                }
+            }
+            Held::Nothing => {
+                self.waiting = false;
+                for _ in 0..std::mem::take(&mut self.pending_segments) {
+                    self.events.emit(DictationStage::SegmentDelivered);
+                }
+            }
         }
-        self.waiting = waiting;
-        self.events.emit(if waiting {
-            DictationStage::SegmentQueued
-        } else {
-            DictationStage::SegmentDelivered
-        });
     }
 
     /// `typed` is every segment's text, spaced as the cursor typed it. Text
@@ -1490,6 +1497,13 @@ impl Delivery<'_> {
                 stopped_partway(map_sink_error(error, self.control), sinks),
             )
         })?;
+        if self.pending_segments != 0
+            && sinks
+                .delivered()
+                .is_some_and(|delivery| delivery.outcome == super::DeliveryOutcome::Inserted)
+        {
+            self.report_delivery(sinks.held());
+        }
         tracing::info!(
             stage = "delivery",
             status = "completed",
@@ -5447,13 +5461,24 @@ mod tests {
         }
     }
 
+    fn start_stream<'a, S: TranscriptSink>(
+        output: OutputMode,
+        sinks: &mut S,
+        control: &'a Arc<ExecutionControl>,
+        events: &'a DictationEventEmitter,
+    ) -> Published<'a, FixedNames>
+    where
+        S::Error: std::fmt::Debug,
+    {
+        let settings = settings(DeliveryMode::Streaming, output);
+        sinks.dictation_started(&settings, control).unwrap();
+        Published::new(&settings, no_terms(), control, events, Instant::now())
+    }
+
     #[test]
     fn a_segment_decoded_while_focus_is_away_is_queued_and_recording_goes_on() {
         let control = ExecutionControl::for_test(StopMode::Manual);
         let (events, stages) = stage_events();
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
         let mut sinks = (
             log.history(),
@@ -5463,7 +5488,7 @@ mod tests {
                 delivered: std::sync::atomic::AtomicUsize::new(0),
             }),
         );
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         for text in ["red", "green"] {
             let heard = heard(text);
             publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
@@ -5483,7 +5508,7 @@ mod tests {
         );
     }
 
-    fn delivery_stages(stages: std::sync::mpsc::Receiver<DictationStage>) -> Vec<DictationStage> {
+    fn delivery_stages(stages: impl IntoIterator<Item = DictationStage>) -> Vec<DictationStage> {
         stages
             .into_iter()
             .filter(|stage| {
@@ -5496,6 +5521,7 @@ mod tests {
     }
 
     /// Refuses as if focus moved on the calls in `away`, and types the rest.
+    #[derive(Default)]
     struct AwayFor {
         away: &'static [usize],
         calls: Arc<std::sync::atomic::AtomicUsize>,
@@ -5577,15 +5603,12 @@ mod tests {
     ) {
         let settings = streaming();
         let published = Published::new(&settings, no_terms(), control, events, Instant::now());
-        let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut sinks = (
-            CallLog::default().history(),
-            Cursor::new(AwayFor {
-                away,
-                calls: Arc::default(),
-                pending: Arc::clone(&pending),
-            }),
-        );
+        let field = AwayFor {
+            away,
+            ..AwayFor::default()
+        };
+        let pending = Arc::clone(&field.pending);
+        let mut sinks = (CallLog::default().history(), Cursor::new(field));
         sinks.dictation_started(&settings, control).unwrap();
         (published, sinks, pending)
     }
@@ -5635,19 +5658,66 @@ mod tests {
         let now = Instant::now();
         published.delivery.retry(now, &mut sinks);
         assert_eq!(sinks.held(), Held::OnField);
+        assert_eq!(
+            delivery_stages(stages.try_iter()),
+            [DictationStage::SegmentDelivered]
+        );
         pending.store(false, std::sync::atomic::Ordering::Relaxed);
         published.delivery.retry(now, &mut sinks);
         assert_eq!(sinks.held(), Held::Nothing);
+        published.delivery.retry(now, &mut sinks);
         drop(published);
         drop(events);
-        let typed = delivery_stages(stages);
+        assert_eq!(delivery_stages(stages), [DictationStage::SegmentDelivered]);
+    }
+
+    #[test]
+    fn a_single_wait_ends_with_one_delivery_per_queued_segment() {
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let (events, stages) = stage_events();
+        let (mut published, mut sinks, _) = retry_stream(&control, &events, &[0, 1]);
+        for text in ["red", "green"] {
+            publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
+        }
+        published.delivery.retry(Instant::now(), &mut sinks);
+        assert_eq!(sinks.held(), Held::Nothing);
+        drop(published);
+        drop(events);
         assert_eq!(
-            typed,
+            delivery_stages(stages),
             [
+                DictationStage::SegmentQueued,
                 DictationStage::SegmentDelivered,
                 DictationStage::SegmentDelivered
             ]
         );
+    }
+
+    #[test]
+    fn completion_reports_each_pending_segment_only_if_it_typed() {
+        for (away, expected) in [(&[][..], 3), (&[1][..], 1)] {
+            let control = ExecutionControl::for_test(StopMode::Manual);
+            let (events, stages) = stage_events();
+            let (mut published, mut sinks, pending) = retry_stream(&control, &events, away);
+            publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
+            pending.store(true, std::sync::atomic::Ordering::Relaxed);
+            for text in ["green", "blue"] {
+                publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
+            }
+            assert_eq!(sinks.held(), Held::OnField);
+            published
+                .finish(
+                    finished(Transcript::new("red green blue").unwrap()),
+                    false,
+                    &mut sinks,
+                )
+                .unwrap();
+            drop(events);
+            assert_eq!(
+                delivery_stages(stages),
+                vec![DictationStage::SegmentDelivered; expected]
+            );
+        }
     }
 
     #[test]
@@ -5694,6 +5764,15 @@ mod tests {
         calls: std::sync::atomic::AtomicUsize,
     }
 
+    impl AnswersInTurn {
+        fn new(answers: Vec<Option<fn() -> DeliveryError>>) -> Self {
+            Self {
+                answers,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
     impl TextDelivery for AnswersInTurn {
         type Prepared = ();
         const DEFAULT_MODE: OutputMode = OutputMode::Insert;
@@ -5701,6 +5780,10 @@ mod tests {
 
         fn frontmost(&self) -> Option<aria_platform::delivery::Application> {
             None
+        }
+
+        fn follow_caret(&self, _: &()) -> Result<Option<Caret>, DeliveryError> {
+            Ok(Some(Caret::between("(", "")))
         }
 
         fn prepare(
@@ -5758,16 +5841,14 @@ mod tests {
         for unsent in [false, true] {
             let control = ExecutionControl::for_test(StopMode::Manual);
             let events = DictationEventEmitter::unsubscribed();
-            let settings = settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
-            let mut published =
-                Published::new(&settings, no_terms(), &control, &events, Instant::now());
-            let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let mut sinks = Cursor::new(AwayFor {
+            let field = AwayFor {
                 away: &[1],
-                calls: Arc::default(),
-                pending: Arc::clone(&pending),
-            });
-            sinks.dictation_started(&settings, &control).unwrap();
+                ..AwayFor::default()
+            };
+            let pending = Arc::clone(&field.pending);
+            let mut sinks = Cursor::new(field);
+            let mut published =
+                start_stream(OutputMode::InsertAndSubmit, &mut sinks, &control, &events);
             let first = if unsent { "hello" } else { "hello." };
             publish_corrected(&mut published, heard(first), first, &mut sinks).unwrap();
             pending.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -5791,21 +5872,12 @@ mod tests {
     fn a_closing_mark_behind_a_pending_post_reaches_history_once_and_types_before_completion() {
         let control = ExecutionControl::for_test(StopMode::Manual);
         let events = DictationEventEmitter::unsubscribed();
-        let settings = streaming();
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut sinks = (
-            log.history(),
-            Cursor::new(AwayFor {
-                away: &[],
-                calls: Arc::clone(&calls),
-                pending: Arc::clone(&pending),
-            }),
-        );
-        sinks.dictation_started(&settings, &control).unwrap();
+        let field = AwayFor::default();
+        let calls = Arc::clone(&field.calls);
+        let pending = Arc::clone(&field.pending);
+        let mut sinks = (log.history(), Cursor::new(field));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         let heard = heard("we should.");
         publish_corrected(&mut published, heard, "we should.", &mut sinks).unwrap();
         pending.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -5817,21 +5889,42 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_left_at_the_old_caret_is_not_announced_as_delivered() {
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let (events, stages) = stage_events();
+        let log = CallLog::default();
+        let field = AnswersInTurn::new(vec![None, Some(|| DeliveryError::CaretMoved)]);
+        let mut sinks = (log.history(), Cursor::new(field));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        publish_corrected(&mut published, heard("hello."), "hello.", &mut sinks).unwrap();
+
+        let result = published
+            .finish(
+                finished(Transcript::new("unused").unwrap()),
+                false,
+                &mut sinks,
+            )
+            .unwrap();
+
+        assert_eq!(result.finished.transcript.as_str(), "hello.");
+        assert_eq!(segments(&log), ["segment:hello", "segment:."]);
+        assert_eq!(
+            delivery_stages(stages.try_iter()),
+            [DictationStage::SegmentDelivered]
+        );
+    }
+
+    #[test]
     fn a_refused_period_is_not_retried_as_words_at_completion() {
         let control = ExecutionControl::for_test(StopMode::Manual);
         let events = DictationEventEmitter::unsubscribed();
-        let settings = settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
+        let mut sinks = Cursor::new(AnswersInTurn::new(vec![
+            None,
+            Some(|| DeliveryError::TextSelected),
+            Some(|| DeliveryError::TargetChanged),
+        ]));
         let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let mut sinks = Cursor::new(AnswersInTurn {
-            answers: vec![
-                None,
-                Some(|| DeliveryError::TextSelected),
-                Some(|| DeliveryError::TargetChanged),
-            ],
-            calls: std::sync::atomic::AtomicUsize::new(0),
-        });
-        sinks.dictation_started(&settings, &control).unwrap();
+            start_stream(OutputMode::InsertAndSubmit, &mut sinks, &control, &events);
         publish_corrected(&mut published, heard("hello."), "hello.", &mut sinks).unwrap();
 
         let result = published
@@ -5848,21 +5941,13 @@ mod tests {
     fn queued_words_lost_with_the_closing_mark_fail_the_press() {
         let control = ExecutionControl::for_test(StopMode::Manual);
         let events = DictationEventEmitter::unsubscribed();
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let mut sinks = (
-            CallLog::default().history(),
-            Cursor::new(AnswersInTurn {
-                answers: vec![
-                    None,
-                    Some(|| DeliveryError::TargetChanged),
-                    Some(|| DeliveryError::TargetUnverified),
-                ],
-                calls: std::sync::atomic::AtomicUsize::new(0),
-            }),
-        );
-        sinks.dictation_started(&settings, &control).unwrap();
+        let field = AnswersInTurn::new(vec![
+            None,
+            Some(|| DeliveryError::TargetChanged),
+            Some(|| DeliveryError::TargetUnverified),
+        ]);
+        let mut sinks = (CallLog::default().history(), Cursor::new(field));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         for text in ["red", "green."] {
             let heard = heard(text);
             publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
@@ -5912,17 +5997,9 @@ mod tests {
     fn a_caret_moved_by_hand_keeps_the_press_going() {
         let control = ExecutionControl::for_test(StopMode::Manual);
         let events = DictationEventEmitter::unsubscribed();
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let mut sinks = (
-            CallLog::default().history(),
-            Cursor::new(AnswersInTurn {
-                answers: vec![None, Some(|| DeliveryError::CaretMoved)],
-                calls: std::sync::atomic::AtomicUsize::new(0),
-            }),
-        );
-        sinks.dictation_started(&settings, &control).unwrap();
+        let field = AnswersInTurn::new(vec![None, Some(|| DeliveryError::CaretMoved)]);
+        let mut sinks = (CallLog::default().history(), Cursor::new(field));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         for text in ["red.", "green."] {
             let heard = heard(text);
             publish_corrected(&mut published, heard, text, &mut sinks).unwrap();

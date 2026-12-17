@@ -219,15 +219,17 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
 
   /// A streamed segment, a different axis from the press.
   case segmentTranscribed // = 7
+
+  /// Once per streamed segment after posting, even when one post delivers
+  /// several segments. The field may still be displaying the text.
   case segmentDelivered // = 8
 
   /// Another speaker started, announced before any of their words are
   /// typed.
   case speakerChanged // = 9
 
-  /// A streamed segment decoded while its field lacks focus or holds a
-  /// selection. It types when the field has focus and a bare caret again, and
-  /// SEGMENT_DELIVERED follows, unless the press ends first.
+  /// Once per wait for focus or a clear selection. A slow field alone
+  /// emits neither this nor SEGMENT_DELIVERED for the waiting segments.
   case segmentQueued // = 10
 
   /// A Return owed after the text was never pressed. It was the person's, held
