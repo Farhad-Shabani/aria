@@ -141,6 +141,22 @@ pub trait TextDelivery: Send + Sync + 'static {
         should_cancel: impl Fn() -> bool,
     ) -> Result<DeliveryOutcome, DeliveryError>;
 
+    /// Start any caret watch before returning.
+    /// The caret may move before the next segment.
+    fn deliver_segment(
+        &self,
+        prepared: &Self::Prepared,
+        text: &str,
+        should_cancel: impl Fn() -> bool,
+    ) -> Result<DeliveryOutcome, DeliveryError> {
+        self.deliver(prepared, text, should_cancel)
+    }
+
+    /// A timeout also returns `false`, even if the field hasn't caught up.
+    fn insertion_pending(&self, _prepared: &Self::Prepared) -> bool {
+        false
+    }
+
     /// Types the closing space: "open src" streamed before `notes` →
     /// `open src notes`. Refuses unless the caret sits right after the typed
     /// text with nothing selected. A field that can't set its selection, as
