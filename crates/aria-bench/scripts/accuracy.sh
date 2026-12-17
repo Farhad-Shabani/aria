@@ -93,26 +93,15 @@ score_base() {
     "$bench" stt score "$1/dictation" --corpus "$run/dictation" --out "$run/base/dictation"
 }
 
-has_cached_base() {
-    local base=$1 suite=$2 mode=$3 group
-    if [ "$mode" = --prepare ]; then
-        for group in "${groups[@]}"; do
-            [ -d "build/restored-results/$group" ] || return 1
-        done
-        return 0
-    fi
-
-    [ -d "$base" ] || return 1
-    local short_results=("$base"/short/*.jsonl)
-    if [ "${#short_results[@]}" -lt 2 ]; then
-        echo "error: expected short and lead3s results in $base/short" >&2
-        printf 'Remeasure the base commit with just accuracy-check "" COMMIT %q\n' "$suite" >&2
-        exit 1
-    fi
+all_groups_restored() {
+    local group
+    for group in "${groups[@]}"; do
+        [ -d "build/restored-results/$group" ] || return 1
+    done
 }
 
 prepare() {
-    local base=${1:-} commit=${2:-} suite=${3:-full} manifest
+    local base=${1:-} commit=${2:-} suite=${3:-full} manifest short_results
     case "$suite" in
         full) groups=(librispeech short lead3s) ;;
         small) groups=(sample lead3s) ;;
@@ -120,9 +109,22 @@ prepare() {
         *) echo "unknown accuracy suite: $suite" >&2; exit 1 ;;
     esac
     baseline=none
-    if has_cached_base "$base" "$suite" "${4:-}"; then
+    if [ "${4:-}" = --prepare ]; then
+        if [ -n "$base" ]; then
+            echo "error: --prepare takes an empty BASE. Hand it saved results with --restore." >&2
+            exit 1
+        fi
+        if all_groups_restored; then baseline=restored; fi
+    elif [ -d "$base" ]; then
+        short_results=("$base"/short/*.jsonl)
+        if [ "${#short_results[@]}" -lt 2 ]; then
+            echo "error: expected short and lead3s results in $base/short" >&2
+            printf 'Remeasure the base commit with just accuracy-check "" COMMIT %q\n' "$suite" >&2
+            exit 1
+        fi
         baseline=cached
-    elif [ -n "$base" ] || [ -n "$commit" ]; then
+    fi
+    if [ "$baseline" = none ] && { [ -n "$base" ] || [ -n "$commit" ]; }; then
         if [ -e "$base" ] || [ -L "$base" ] || [ -z "$commit" ]; then
             echo "error: no run folder at $base" >&2
             exit 1
@@ -141,7 +143,7 @@ prepare() {
     report=
     if [ "$#" -gt 3 ]; then
         if [ "$#" -ne 5 ] || { [ "$4" != --report ] && [ "$4" != --prepare ]; }; then
-            echo "usage: accuracy.sh BASE COMMIT SUITE [--report DIR | --prepare DIR]" >&2
+            echo 'usage: accuracy.sh BASE COMMIT SUITE [--report DIR] | "" COMMIT SUITE --prepare DIR' >&2
             exit 1
         fi
         run=${5:?missing report folder}
@@ -165,7 +167,7 @@ prepare() {
     "$bench" stt corpus build dictation --out "$run/dictation"
     "$bench" stt corpus build prose --out "$run/prose"
 
-    if [ "$baseline" = cached ] && [ -n "$base" ]; then
+    if [ "$baseline" = cached ]; then
         echo "Base · reusing saved results from $base" >&2
         score_base "$base"
     fi
@@ -180,10 +182,9 @@ case "${1:-}" in
         if [ "$3" = true ] && [ -d "$cache/$image" ]; then
             mkdir -p build/restored-results
             mv "$cache/$image" "build/restored-results/$group"
-        elif [ -d "$cache" ]; then
+        else
             # A failed extraction can leave files where the next baseline must be staged.
-            rejected=$(mktemp -d "$root/build/rejected.XXXXXXXX")
-            mv "$cache" "$rejected/"
+            rm -rf "$cache"
         fi
         exit 0
         ;;
@@ -222,6 +223,21 @@ case "${1:-}" in
             sed "s/^| /| $group: /" "$pair/timings.md" >> "$run/timings.md"
         done
         if [ "$baseline" != none ]; then score_base "$run/measured"; fi
+        ;;
+    --stage)
+        run=${2:?missing run folder}
+        role=${3:?missing role}
+        # A run without a base commit has no measured results to stage.
+        if [ ! -d "$run/$role" ]; then exit 0; fi
+        read -ra groups < "$run/groups"
+        for group in "${groups[@]}"; do
+            pair="$run/pairs/$group"
+            image=$(cat "$pair/image")
+            mkdir -p "build/stored-results/$group"
+            mv "$pair/$role" "build/stored-results/$group/$image"
+            echo "$group=$image"
+        done
+        exit 0
         ;;
     *)
         prepare "$@"

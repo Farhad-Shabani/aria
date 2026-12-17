@@ -56,8 +56,7 @@ jobs:
       CC: clang
       CXX: clang++
     outputs:
-      labels: ${{ steps.prepare.outputs.labels }}
-      measurements: ${{ steps.prepare.outputs.measurements }}
+      groups: ${{ steps.prepare.outputs.groups }}
       base: ${{ steps.inputs.outputs.base }}
       head: ${{ steps.inputs.outputs.head }}
       seconds: ${{ steps.build.outputs.seconds }}
@@ -198,18 +197,7 @@ jobs:
       - name: Stage pull request baselines
         id: baselines
         if: github.event_name == 'pull_request'
-        env:
-          ROLE: measured
-        run: &stage |
-          if [ ! -d "$RUN_DIR/$ROLE" ]; then exit 0; fi
-          read -ra groups < "$RUN_DIR/groups"
-          for group in "${groups[@]}"; do
-            pair="$RUN_DIR/pairs/$group"
-            image=$(cat "$pair/image")
-            mkdir -p "build/stored-results/$group"
-            mv "$pair/$ROLE" "build/stored-results/$group/$image"
-            echo "$group=$image" >> "$GITHUB_OUTPUT"
-          done
+        run: bash crates/aria-bench/scripts/accuracy.sh --stage "$RUN_DIR" measured >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.baselines.outputs.sample && steps.sample.outputs.cache-hit != 'true'
         with: *sample
@@ -222,16 +210,21 @@ jobs:
           name: accuracy-check
           path: ${{ env.RUN_DIR }}/candidate
           if-no-files-found: ignore
-      # GitHub can assign a different image to each group. Every group needs a driver on a cache miss.
+      # A failed measurement never reaches the merged candidate folder.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && github.event_name == 'pull_request'
+        with:
+          name: accuracy-pairs
+          path: ${{ env.RUN_DIR }}/pairs
+          if-no-files-found: ignore
+      # GitHub can assign each group a different image, so this job cannot know which groups miss the cache.
+      # It builds the base driver without checking the cache.
       - name: Prepare drivers and recordings
         id: prepare
         if: github.event_name == 'push'
         run: |
           bash crates/aria-bench/scripts/accuracy.sh "" "$BASE_SHA" "$SUITE" --prepare "$RUN_DIR"
-          measurements=$(python3 crates/aria-bench/scripts/accuracy-matrix.py "$RUN_DIR")
-          labels=$(jq -c 'keys_unsorted' <<< "$measurements")
-          echo "measurements=$measurements" >> "$GITHUB_OUTPUT"
-          echo "labels=$labels" >> "$GITHUB_OUTPUT"
+          echo "groups=$(jq -Rc 'split(" ")' "$RUN_DIR/groups")" >> "$GITHUB_OUTPUT"
           # Manifests use absolute paths. Tar preserves execute bits and packs the libraries behind symlinks.
           echo "$GITHUB_WORKSPACE" > "$RUN_DIR/workspace"
           shopt -s nullglob
@@ -255,9 +248,9 @@ jobs:
     timeout-minutes: 60
     strategy:
       matrix:
-        label: ${{ fromJSON(needs.prepare.outputs.labels) }}
+        group: ${{ fromJSON(needs.prepare.outputs.groups) }}
     env:
-      GROUP: ${{ fromJSON(needs.prepare.outputs.measurements)[matrix.label] }}
+      GROUP: ${{ matrix.group }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -337,9 +330,7 @@ jobs:
         run: *summary
       - name: Stage main baselines
         id: baselines
-        env:
-          ROLE: candidate
-        run: *stage
+        run: bash crates/aria-bench/scripts/accuracy.sh --stage "$RUN_DIR" candidate >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/stored-results/sample

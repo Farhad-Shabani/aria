@@ -17,27 +17,9 @@ if ! grep -Fxq '    name: Measure' <<< "$measurement"; then
 fi
 
 inputs="$PWD/crates/aria-bench/scripts/accuracy-inputs.sh"
-matrix="$PWD/crates/aria-bench/scripts/accuracy-matrix.py"
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 cd "$fixture"
-
-measurements() {
-    echo "$1" > groups
-    python3 "$matrix" . | jq -r 'to_entries[] | [.key, .value] | join(" ")' | sort
-}
-
-measurements "librispeech sample lead3s" > actual
-diff -u - actual <<'EXPECTED'
-Full LibriSpeech librispeech
-Noisy lead-in lead3s
-Standard sample
-EXPECTED
-
-export ImageOS=ubuntu26
-old=$(ImageVersion=20261129.15.1 bash "$inputs" --image)
-new=$(ImageVersion=20261214.36.1 bash "$inputs" --image)
-test "$old" != "$new"
 
 git init -q
 

@@ -45,9 +45,10 @@ CI compares totals for each written metric. Removing a repeated word can improve
 CI skips the accuracy benchmark when the [speech inputs](scripts/accuracy-inputs.sh) match the base commit.
 Include new dependencies that affect accuracy in that list.
 
-**Standard** checks the small sample, short phrases and dictation. It checks prose only for the candidate.
-**Noisy lead-in** checks the same short phrases with noise before speech.
-On `main`, **Full LibriSpeech** checks the full list in parallel.
+CI checks the recordings in groups.
+The `sample` group checks the small sample, short phrases and dictation. It checks prose only for the candidate.
+The `lead3s` group checks the same short phrases with noise before speech.
+On `main`, the `librispeech` group checks the full list in parallel.
 
 CI reuses a baseline from `main` or the same pull request when the inputs, runner image and corpus match.
 Otherwise, CI measures the base before the candidate on the same Linux runner.
