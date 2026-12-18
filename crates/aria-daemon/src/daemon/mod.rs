@@ -44,6 +44,8 @@ mod vocabulary;
 mod wake;
 
 pub use assembly::DaemonError;
+#[cfg(feature = "latency-bench")]
+pub use capture::{HostedCapture, HostedPress};
 pub use dictation::DictationInitializationError;
 pub use executable::ExecutableState;
 pub use host::{

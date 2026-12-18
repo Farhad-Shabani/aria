@@ -11,7 +11,7 @@ use aria_platform::runtime::{PreparedRuntimePaths, RuntimePaths};
 use aria_voice::dictation::DictationExecutor;
 
 use super::assembly;
-use super::host::{DaemonLifetime, SpawnedRuntime, spawn_server};
+use super::host::{DaemonLifetime, Hosting, SpawnedRuntime, spawn_server};
 use super::server::Server;
 use super::session::DaemonSession;
 use super::shutdown::ShutdownSignal;
@@ -32,12 +32,26 @@ pub(in crate::daemon) fn client_runtime() -> tokio::runtime::Runtime {
 impl HostedDaemon {
     /// The real assembly, reading `config(home)` as its `settings.toml`.
     pub(in crate::daemon) fn configured(config: impl FnOnce(&Path) -> String) -> Self {
+        Self::configured_with(Hosting::default(), config)
+    }
+
+    /// The real assembly lent `hosting`, reading `config(home)` as its
+    /// `settings.toml`.
+    pub(in crate::daemon) fn configured_with(
+        hosting: Hosting,
+        config: impl FnOnce(&Path) -> String,
+    ) -> Self {
         Self::serve(|paths| {
             let home = paths.directory();
             std::fs::create_dir_all(home.join(".aria")).expect("the settings directory is created");
             std::fs::write(aria_settings::default_path(home), config(home))
                 .expect("the settings are written");
-            assembly::build(paths, DaemonLifetime::OnDemand, WakeWordOverride::Inherit)
+            assembly::build(
+                paths,
+                DaemonLifetime::OnDemand,
+                WakeWordOverride::Inherit,
+                hosting,
+            )
         })
     }
 
@@ -70,6 +84,11 @@ impl HostedDaemon {
 
     pub(in crate::daemon) fn session(&self) -> DaemonSession {
         DaemonSession::connect_at(&self.paths).expect("a session connects")
+    }
+
+    #[cfg(feature = "latency-bench")]
+    pub(in crate::daemon) fn home(&self) -> &Path {
+        self.paths.directory()
     }
 
     pub(in crate::daemon) fn settings_path(&self) -> std::path::PathBuf {

@@ -6,9 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
+use aria_platform::delivery::TextDelivery;
 use aria_platform::runtime::{PreparedRuntimePaths, RuntimeError, RuntimePaths};
+use aria_voice::dictation::Cursor;
+#[cfg(feature = "latency-bench")]
+use aria_voice::dictation::DeliveryWatch;
 
 use super::assembly::{self, DaemonError};
+#[cfg(feature = "latency-bench")]
+use super::capture::HostedCapture;
 use super::shutdown::ShutdownSignal;
 use crate::daemon::config::WakeWordOverride;
 
@@ -34,6 +40,7 @@ pub struct Daemon {
     paths: PreparedRuntimePaths,
     lifetime: DaemonLifetime,
     wake_word: WakeWordOverride,
+    hosting: Hosting,
 }
 
 impl Daemon {
@@ -50,6 +57,7 @@ impl Daemon {
             runtime_dir: None,
             lifetime: DaemonLifetime::Persistent,
             wake_word: WakeWordOverride::Inherit,
+            hosting: Hosting::default(),
         }
     }
 
@@ -68,7 +76,7 @@ impl Daemon {
     // a signal during it must queue rather than kill the process.
     pub fn run(self) -> Result<(), DaemonError> {
         let shutdown = ShutdownSignal::install().map_err(DaemonError::Shutdown)?;
-        assembly::build(&self.paths, self.lifetime, self.wake_word)?
+        assembly::build(&self.paths, self.lifetime, self.wake_word, self.hosting)?
             .run(shutdown)
             .map_err(DaemonError::Run)
     }
@@ -78,7 +86,13 @@ impl Daemon {
     // Signals install before the build for the same reason as in `run`.
     pub fn spawn(self) -> Result<RunningDaemon, DaemonError> {
         let shutdown = ShutdownSignal::install().map_err(DaemonError::Shutdown)?;
-        let inner = spawn_runtime(&self.paths, self.lifetime, self.wake_word, shutdown)?;
+        let inner = spawn_runtime(
+            &self.paths,
+            self.lifetime,
+            self.wake_word,
+            self.hosting,
+            shutdown,
+        )?;
         Ok(RunningDaemon {
             paths: self.paths,
             inner,
@@ -90,6 +104,7 @@ pub struct DaemonBuilder {
     runtime_dir: Option<PathBuf>,
     lifetime: DaemonLifetime,
     wake_word: WakeWordOverride,
+    hosting: Hosting,
 }
 
 impl DaemonBuilder {
@@ -110,6 +125,23 @@ impl DaemonBuilder {
         self
     }
 
+    /// Records each dictation on the presses the host pushes into
+    /// `capture`, whatever capture the settings choose. The run is
+    /// unattended.
+    #[cfg(feature = "latency-bench")]
+    pub fn with_hosted_capture(mut self, capture: HostedCapture) -> Self {
+        self.hosting = self.hosting.capturing(capture);
+        self
+    }
+
+    /// Has every effect dictation delivery has on its target pass `watch`
+    /// first. The run is unattended.
+    #[cfg(feature = "latency-bench")]
+    pub fn with_delivery_watch(mut self, watch: Arc<dyn DeliveryWatch>) -> Self {
+        self.hosting = self.hosting.watching(watch);
+        self
+    }
+
     pub fn open(self) -> Result<Daemon, RuntimeError> {
         let paths = match self.runtime_dir {
             Some(directory) => RuntimePaths::in_directory(directory).prepare()?,
@@ -119,7 +151,65 @@ impl DaemonBuilder {
             paths,
             lifetime: self.lifetime,
             wake_word: self.wake_word,
+            hosting: self.hosting,
         })
+    }
+}
+
+/// What a benchmark host lends the daemon in place of its own capture and
+/// of unwatched delivery. A daemon lent either runs unattended. Without
+/// benchmark support a daemon is lent nothing, and this holds nothing.
+#[derive(Clone, Default)]
+pub(in crate::daemon) struct Hosting {
+    #[cfg(feature = "latency-bench")]
+    pub(in crate::daemon) capture: Option<HostedCapture>,
+    #[cfg(feature = "latency-bench")]
+    pub(in crate::daemon) watch: Option<Arc<dyn DeliveryWatch>>,
+}
+
+impl Hosting {
+    #[cfg(feature = "latency-bench")]
+    pub(in crate::daemon) fn capturing(mut self, capture: HostedCapture) -> Self {
+        self.capture = Some(capture);
+        self
+    }
+
+    #[cfg(feature = "latency-bench")]
+    pub(in crate::daemon) fn watching(mut self, watch: Arc<dyn DeliveryWatch>) -> Self {
+        self.watch = Some(watch);
+        self
+    }
+
+    pub(in crate::daemon) fn is_hosted(&self) -> bool {
+        #[cfg(feature = "latency-bench")]
+        {
+            self.lends_capture() || self.watch.is_some()
+        }
+        #[cfg(not(feature = "latency-bench"))]
+        {
+            false
+        }
+    }
+
+    /// Whether presses record what the host pushes, not a microphone.
+    pub(in crate::daemon) fn lends_capture(&self) -> bool {
+        #[cfg(feature = "latency-bench")]
+        {
+            self.capture.is_some()
+        }
+        #[cfg(not(feature = "latency-bench"))]
+        {
+            false
+        }
+    }
+
+    /// `cursor`, with every effect passing the host's watch when it set one.
+    pub(in crate::daemon) fn watched<D: TextDelivery>(&self, cursor: Cursor<D>) -> Cursor<D> {
+        #[cfg(feature = "latency-bench")]
+        if let Some(watch) = &self.watch {
+            return cursor.with_watch(Arc::clone(watch));
+        }
+        cursor
     }
 }
 
@@ -241,9 +331,13 @@ pub(super) fn spawn_runtime(
     paths: &PreparedRuntimePaths,
     lifetime: DaemonLifetime,
     wake_word: WakeWordOverride,
+    hosting: Hosting,
     shutdown: ShutdownSignal,
 ) -> Result<SpawnedRuntime, DaemonError> {
-    spawn_server(assembly::build(paths, lifetime, wake_word)?, shutdown)
+    spawn_server(
+        assembly::build(paths, lifetime, wake_word, hosting)?,
+        shutdown,
+    )
 }
 
 pub(super) fn spawn_server(

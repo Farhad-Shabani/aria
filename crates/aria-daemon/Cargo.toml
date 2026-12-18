@@ -12,7 +12,9 @@ publish              = false
 workspace = true
 
 [features]
-test-util = [ "aria-platform/test-util" ]
+# Lets a benchmark host push capture, watch delivery and keep marks.
+latency-bench = [ "aria-kit/latency-bench", "aria-voice/latency-bench" ]
+test-util     = [ "aria-platform/test-util" ]
 
 [dependencies]
 aria-settings     = { workspace = true }

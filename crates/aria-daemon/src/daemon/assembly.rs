@@ -31,7 +31,7 @@ use super::context::Context;
 use super::dictation;
 use super::dictation::{DictationInitializationError, DictationRuntime, DictationSetup};
 use super::history::HistoryStore;
-use super::host::DaemonLifetime;
+use super::host::{DaemonLifetime, Hosting};
 use super::hotkey::HotkeyTrigger;
 use super::memory::{self, MemoryBacklog};
 use super::phone::{AdmitsPhone, PhoneMicrophone};
@@ -112,8 +112,9 @@ pub(super) fn build(
     paths: &PreparedRuntimePaths,
     lifetime: DaemonLifetime,
     wake_word: WakeWordOverride,
+    hosting: Hosting,
 ) -> Result<Server, DaemonError> {
-    compose(paths, lifetime, wake_word, |_| {})
+    compose(paths, lifetime, wake_word, hosting, |_| {})
 }
 
 #[cfg(test)]
@@ -125,6 +126,7 @@ pub(super) fn build_scripted(
         paths,
         DaemonLifetime::OnDemand,
         WakeWordOverride::Inherit,
+        Hosting::default(),
         |workers| {
             Arc::get_mut(&mut workers.dictation)
                 .expect("nothing shares the dictation runtime before the server")
@@ -142,6 +144,7 @@ pub(super) fn build_chatting(
         paths,
         DaemonLifetime::OnDemand,
         WakeWordOverride::Inherit,
+        Hosting::default(),
         |workers| {
             Arc::get_mut(&mut workers.chat)
                 .expect("nothing shares the chat runtime before the server")
@@ -155,11 +158,14 @@ fn compose(
     paths: &PreparedRuntimePaths,
     lifetime: DaemonLifetime,
     wake_word: WakeWordOverride,
+    hosting: Hosting,
     adjust: impl FnOnce(&mut Workers),
 ) -> Result<Server, DaemonError> {
     let socket = ExclusiveListener::bind(paths.socket_path(), paths.lock_path())
         .map_err(DaemonError::Bind)?;
-    let context = Context::detect(paths, lifetime).map_err(DaemonError::Context)?;
+    let context = Context::detect(paths, lifetime)
+        .map_err(DaemonError::Context)?
+        .with_hosting(hosting);
     let cache = Arc::new(open_settings(&context)?);
     // The startup values: restart keys keep these for the daemon's life.
     let startup = cache.effective();
@@ -518,6 +524,7 @@ fn eager_workers(
             preference: cache.microphone(),
             hold_microphone: cache.hold_microphone(),
             phones: Some(Arc::clone(&phone_microphone)),
+            hosting: context.hosting.clone(),
         },
         Arc::clone(&microphone),
     )
@@ -651,9 +658,14 @@ mod tests {
         let cache = aria_settings::default_path(paths.directory());
         fs::write(&cache, "[tts]\nrate = 9.0\n").expect("written");
 
-        let error = build(&paths, DaemonLifetime::OnDemand, WakeWordOverride::Inherit)
-            .err()
-            .expect("an invalid file is fatal at startup");
+        let error = build(
+            &paths,
+            DaemonLifetime::OnDemand,
+            WakeWordOverride::Inherit,
+            Hosting::default(),
+        )
+        .err()
+        .expect("an invalid file is fatal at startup");
 
         assert!(matches!(error, DaemonError::Settings(_)), "{error}");
         let message = error_chain(&error);

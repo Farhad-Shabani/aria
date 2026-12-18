@@ -11,7 +11,7 @@ use aria_voice::dictation::SoundMuting;
 
 use super::config::HotkeyConfig;
 use super::executable::Executable;
-use super::host::DaemonLifetime;
+use super::host::{DaemonLifetime, Hosting};
 
 const CODEX_HOME_ENV: &str = "CODEX_HOME";
 
@@ -24,6 +24,7 @@ pub(super) struct Context<'runtime> {
     pub(super) lifetime: DaemonLifetime,
     pub(super) attended: bool,
     pub(super) executable: Option<Executable>,
+    pub(super) hosting: Hosting,
 }
 
 impl<'runtime> Context<'runtime> {
@@ -50,7 +51,16 @@ impl<'runtime> Context<'runtime> {
             lifetime,
             attended,
             executable: Executable::detect(),
+            hosting: Hosting::default(),
         })
+    }
+
+    /// A host stands in for the person: the bench, for one, clears the
+    /// environment that would mark its run unattended.
+    pub(super) fn with_hosting(mut self, hosting: Hosting) -> Self {
+        self.attended &= !hosting.is_hosted();
+        self.hosting = hosting;
+        self
     }
 
     pub(super) fn sound_muting(&self) -> SoundMuting {
@@ -120,5 +130,27 @@ mod tests {
         assert_eq!(context.hotkey(), HotkeyConfig::Disabled);
         context.attended = true;
         assert_eq!(context.hotkey(), HotkeyConfig::Enabled);
+    }
+
+    #[cfg(feature = "latency-bench")]
+    #[test]
+    fn a_hosted_run_is_unattended() {
+        let directory = tempfile::TempDir::new().expect("the test directory should be created");
+        let paths =
+            aria_platform::runtime::RuntimePaths::in_directory(directory.path().to_path_buf())
+                .prepare()
+                .expect("the runtime paths should prepare");
+        let mut context =
+            Context::detect(&paths, DaemonLifetime::Persistent).expect("a test context");
+        context.attended = true;
+
+        let context = context.with_hosting(Hosting {
+            capture: Some(crate::daemon::HostedCapture::new()),
+            watch: None,
+        });
+
+        assert!(!context.attended);
+        assert_eq!(context.hotkey(), HotkeyConfig::Disabled);
+        assert_eq!(context.sound_muting(), SoundMuting::Never);
     }
 }
