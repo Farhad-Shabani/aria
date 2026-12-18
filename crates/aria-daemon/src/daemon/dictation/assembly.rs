@@ -706,7 +706,7 @@ pub(super) fn build_dictation(
         phones,
         timeouts.recording(),
     )?;
-    let backend = stt.with_legacy_parakeet_fallback(home);
+    let backend = aria_voice::stt::resolve_backend_fallback(stt, home);
     let engine = select_engine(backend.clone(), files, home)
         .map_err(DictationInitializationError::Transcription)?;
     let (capture, wake) = capture
@@ -816,7 +816,7 @@ fn retry_transcription(
             ))
         }
         RetryTarget::Local(config) => {
-            let config = aria_voice::stt::with_legacy_parakeet_fallback(config, home);
+            let config = aria_voice::stt::resolve_parakeet_fallback(config, home);
             let name = config.backend_name();
             let engine = EngineConfig::try_from(config)?;
             Ok((Transcription::complete(engine.load(cancel)?), name))

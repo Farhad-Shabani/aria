@@ -748,7 +748,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let models = aria_settings::config::models_dir(home.path());
         let primary = models.join(model_folder::PARAKEET);
-        let legacy = models.join(model_folder::PARAKEET_LEGACY);
+        let legacy = models.join(model_folder::PARAKEET_FP32);
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join("vocab.txt"), b"").unwrap();
 

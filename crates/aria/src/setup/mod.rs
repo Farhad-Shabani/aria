@@ -147,6 +147,9 @@ pub struct ModelState {
     /// Whether it is fetched when nobody answers.
     pub default: bool,
     pub files: ModelFiles,
+    /// A usable legacy folder on disk covers this model until the current
+    /// files are downloaded.
+    legacy_usable: bool,
     pub used_by: Vec<config::Section>,
     pub label: &'static str,
     asset: &'static Asset,
@@ -394,8 +397,8 @@ impl Inspection {
                 .iter()
                 .filter(|model| {
                     model.files.needs_download()
+                        && !model.legacy_usable
                         && model.engine.is_some_and(runs)
-                        && !self.has_usable_legacy(model)
                 })
                 .map(|model| Missing::Model(model.name)),
         );
@@ -411,17 +414,24 @@ impl Inspection {
         }
         missing
     }
-
-    fn has_usable_legacy(&self, model: &ModelState) -> bool {
-        model.name == backend::PARAKEET && aria_voice::stt::parakeet_legacy_usable(&self.home)
-    }
 }
 
 /// Every model setup knows, in the order it offers them: what the speech
 /// engines want first, then what every install wants.
 fn model_states(home: &Path, file: &CheckedSettings) -> Result<Vec<ModelState>, SetupError> {
+    Ok(inspect_models(home, file).0)
+}
+
+/// Inspects every model and returns both the model states and the loaded model
+/// paths so callers can protect pinned legacy folders without re-resolving
+/// settings.
+pub(super) fn inspect_models(
+    home: &Path,
+    file: &CheckedSettings,
+) -> (Vec<ModelState>, Vec<PathBuf>) {
     let models_dir = aria_settings::config::models_dir(home);
     let loaded = config::loaded_models(file, home);
+    let parakeet_fp32_usable = aria_voice::stt::parakeet_fp32_usable(home);
     // Only the asset's own section counts. System transcription's custom moonshine
     // path does not change where dictation looks.
     let external = |asset: &Asset, engine: Option<&str>, section: config::Section| {
@@ -447,7 +457,7 @@ fn model_states(home: &Path, file: &CheckedSettings) -> Result<Vec<ModelState>, 
                 .map(move |asset| (asset, Some(backend.key()), backend.label(), section))
         })
     }
-    Ok(by_engine::<Stt>(config::Section::Stt)
+    let states = by_engine::<Stt>(config::Section::Stt)
         .chain(by_engine::<Tts>(config::Section::Tts))
         .chain(
             EXTRAS
@@ -465,11 +475,14 @@ fn model_states(home: &Path, file: &CheckedSettings) -> Result<Vec<ModelState>, 
             } else {
                 ModelFiles::of(&models_dir, asset)
             },
+            legacy_usable: asset.name == backend::PARAKEET && parakeet_fp32_usable,
             used_by: models::users(&loaded, &models_dir, asset),
             label,
             asset,
         })
-        .collect())
+        .collect();
+    let loaded_paths = loaded.into_iter().map(|model| model.path).collect();
+    (states, loaded_paths)
 }
 
 impl Selections {
@@ -533,18 +546,15 @@ pub fn apply(
     observe(SetupEvent::Started(Step::Wakeword))?;
     let wakeword = install_wakeword(&inspection.exe, &models_dir.join(WAKEWORD_DIR))?;
 
-    let protected: Vec<PathBuf> = settings_file::read(&inspection.home)
-        .map(|file| {
-            config::loaded_models(&file, &inspection.home)
-                .into_iter()
-                .map(|model| model.path)
-                .collect()
-        })
-        .unwrap_or_default();
+    let file = settings_file::read(&inspection.home)?;
+    let protected_legacy: Vec<PathBuf> = config::loaded_models(&file, &inspection.home)
+        .into_iter()
+        .map(|model| model.path)
+        .collect();
     observe(SetupEvent::Started(Step::Models))?;
     let models = fetch(
         &models_dir,
-        &protected,
+        &protected_legacy,
         inspection.wanted(selections),
         |model| options.downloads.iter().any(|name| name == model.name),
         options.transfer_meter,
@@ -600,7 +610,7 @@ pub fn apply(
 /// again, since a model may have been removed since inspection.
 fn fetch<'a>(
     models_dir: &Path,
-    protected: &[PathBuf],
+    protected_legacy: &[PathBuf],
     models: impl Iterator<Item = &'a ModelState>,
     downloads: impl Fn(&ModelState) -> bool,
     transfer_meter: bool,
@@ -618,7 +628,13 @@ fn fetch<'a>(
                     total: model.bytes,
                 })
             })?;
-            let _ = assets::remove_legacy(models_dir, model.asset, protected);
+            if let Err(error) = assets::remove_legacy(models_dir, model.asset, protected_legacy) {
+                tracing::warn!(
+                    model = model.name,
+                    error = %error_chain(&error),
+                    "could not remove replaced legacy model files"
+                );
+            }
             Outcome::Downloaded
         } else {
             Outcome::Skipped
@@ -1477,7 +1493,7 @@ mod tests {
 
         let home = tempfile::tempdir().unwrap();
         let legacy = aria_settings::config::models_dir(home.path())
-            .join(aria_settings::config::model_folder::PARAKEET_LEGACY);
+            .join(aria_settings::config::model_folder::PARAKEET_FP32);
         fs::create_dir_all(&legacy).unwrap();
         let vocab = legacy.join("vocab.txt");
         fs::write(&vocab, b"").unwrap();
@@ -1487,9 +1503,8 @@ mod tests {
             stt: Some("parakeet".to_owned()),
             ..configured()
         });
-        inspection.home = home.path().to_path_buf();
         let file = aria_settings::testing::file("[stt]\nbackend = \"parakeet\"\n");
-        inspection.models = model_states(&inspection.home, &file).unwrap();
+        inspection.models = model_states(home.path(), &file).unwrap();
 
         assert!(!inspection.missing().contains(&Missing::Model("parakeet")));
         let selections = Selections::defaults(&inspection);

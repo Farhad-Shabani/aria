@@ -69,7 +69,7 @@ pub(super) const PARAKEET: Asset = Asset {
     default: true,
     folders: &[(model_folder::PARAKEET, aria_stt::parakeet::MODEL)],
     legacy_files: &[(
-        model_folder::PARAKEET_LEGACY,
+        model_folder::PARAKEET_FP32,
         &[
             "encoder-model.onnx",
             "encoder-model.onnx.data",
@@ -205,30 +205,31 @@ pub(super) fn obtain(
 
 /// Deletes the asset's current and unpinned legacy files and their `.part`
 /// files, then any folders left empty, up to the models directory. Returns the
-/// bytes freed.
+/// bytes freed. `protected_legacy` shields matching legacy folders only;
+/// callers already refuse removing an asset whose current files are in use.
 pub(super) fn remove(
     models: &Path,
     asset: &Asset,
-    protected: &[PathBuf],
+    protected_legacy: &[PathBuf],
 ) -> Result<u64, SetupError> {
     let mut freed = 0;
     for (relative, _) in asset.files() {
         freed += remove_relative(models, &relative)?;
     }
-    freed += remove_legacy(models, asset, protected)?;
+    freed += remove_legacy(models, asset, protected_legacy)?;
     Ok(freed)
 }
 
-/// Deletes known legacy files for `asset` unless any path in `protected`
-/// points at or inside that legacy folder.
+/// Deletes known legacy files for `asset` unless any path in `protected_legacy`
+/// points at, inside, or above that legacy folder.
 pub(super) fn remove_legacy(
     models: &Path,
     asset: &Asset,
-    protected: &[PathBuf],
+    protected_legacy: &[PathBuf],
 ) -> Result<u64, SetupError> {
     let mut freed = 0;
     for &(folder, files) in asset.legacy_files {
-        if protected
+        if protected_legacy
             .iter()
             .any(|path| uses_legacy_folder(models, folder, path))
         {
@@ -367,7 +368,7 @@ mod tests {
     #[test]
     fn remove_legacy_deletes_unpinned_files_and_keeps_pinned_or_user_files() {
         let dir = tempfile::tempdir().unwrap();
-        let legacy = dir.path().join(model_folder::PARAKEET_LEGACY);
+        let legacy = dir.path().join(model_folder::PARAKEET_FP32);
         fs::create_dir_all(legacy.join("sub")).unwrap();
         fs::write(legacy.join("vocab.txt"), b"vocab").unwrap();
         fs::write(legacy.join("encoder-model.onnx"), b"enc").unwrap();

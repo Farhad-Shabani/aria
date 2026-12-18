@@ -104,15 +104,6 @@ impl SttBackend {
             Self::Server(_) => backend::SERVER,
         }
     }
-
-    pub fn with_legacy_parakeet_fallback(self, home: &std::path::Path) -> Self {
-        match self {
-            Self::Local(engine) => {
-                Self::Local(crate::stt::with_legacy_parakeet_fallback(engine, home))
-            }
-            Self::Server(pairing) => Self::Server(pairing),
-        }
-    }
 }
 
 /// System transcription: system-audio capture transcribed to a file. Loaded per Start,
@@ -147,8 +138,8 @@ impl SystemTranscriptionEngine {
         crate::stt::check_model(&self.0)
     }
 
-    pub fn with_legacy_parakeet_fallback(self, home: &std::path::Path) -> Self {
-        Self(crate::stt::with_legacy_parakeet_fallback(self.0, home))
+    pub(crate) fn map_config(self, f: impl FnOnce(SttConfig) -> SttConfig) -> Self {
+        Self(f(self.0))
     }
 
     pub(crate) fn config(&self) -> &SttConfig {

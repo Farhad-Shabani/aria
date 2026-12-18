@@ -183,7 +183,7 @@ fn stt_model(config: Option<&DictationConfig>) -> Check {
 fn model(stt: &SttBackend, home: &Path) -> Check {
     let engine = match stt {
         SttBackend::Local(engine) => {
-            aria_voice::stt::with_legacy_parakeet_fallback(engine.clone(), home)
+            aria_voice::stt::resolve_parakeet_fallback(engine.clone(), home)
         }
         SttBackend::Server(_) => return server(home),
     };
@@ -299,7 +299,7 @@ fn system_transcription() -> Check {
     let resolved = loaded(|settings, home| {
         let transcripts = home.join(aria_settings::TRANSCRIPTS_DIRECTORY);
         let mut config = SystemTranscriptionConfig::load(settings, home)?;
-        config.engine = config.engine.with_legacy_parakeet_fallback(home);
+        config.engine = aria_voice::stt::resolve_system_transcription_fallback(config.engine, home);
         Ok((config, transcripts))
     });
     match resolved {

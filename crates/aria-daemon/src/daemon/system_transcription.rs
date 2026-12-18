@@ -136,7 +136,8 @@ impl SystemTranscriptionState {
         let settings = self.cache.effective();
         let mut config =
             SystemTranscriptionConfig::load(&settings, &self.home).map_err(internal)?;
-        config.engine = config.engine.with_legacy_parakeet_fallback(&self.home);
+        config.engine =
+            aria_voice::stt::resolve_system_transcription_fallback(config.engine, &self.home);
         let speaker = SpeakerConfig::load(&settings.speaker, &self.home);
         // Checked once here, so the reply, status, and Started all agree.
         let speaker_model = SpeakerModel::check(&speaker);

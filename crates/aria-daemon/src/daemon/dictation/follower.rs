@@ -10,7 +10,7 @@ use std::time::Duration;
 use aria_kit::cancel::CancelToken;
 use aria_primitives::error_chain;
 use aria_settings::{SettingsCache, SettingsStore};
-use aria_voice::config::{PairingId, SttBackend, SttConfig};
+use aria_voice::config::{PairingId, SttBackend};
 use aria_voice::dictation::DictationError;
 use aria_voice::microphone::Gate;
 use tokio_util::sync::CancellationToken;
@@ -147,11 +147,14 @@ impl EngineFollower {
         }
     }
 
-    fn target_backend(&self, pairing: Option<PairingId>) -> SttBackend {
+    fn configured_backend(&self, pairing: Option<PairingId>) -> SttBackend {
         // Only a persistent daemon follows the settings.
         let auto = auto_device(DaemonLifetime::Persistent);
         SttBackend::load(&self.cache.effective(), &self.home, pairing, auto)
-            .with_legacy_parakeet_fallback(&self.home)
+    }
+
+    fn target_backend(&self, pairing: Option<PairingId>) -> SttBackend {
+        aria_voice::stt::resolve_backend_fallback(self.configured_backend(pairing), &self.home)
     }
 
     fn follow(&self, stop: &CancelToken, loading: &CancelToken) {
@@ -198,14 +201,11 @@ impl EngineFollower {
         let current = self.slot.current();
         match &current.backend {
             SttBackend::Server(pairing) => *pairing != pairing_id(&self.home),
-            SttBackend::Local(SttConfig::Parakeet {
-                model_directory, ..
-            }) => {
-                let legacy = aria_settings::config::models_dir(&self.home)
-                    .join(aria_settings::config::model_folder::PARAKEET_LEGACY);
-                *model_directory == legacy && self.target_backend(None) != current.backend
-            }
-            SttBackend::Local(_) => false,
+            SttBackend::Local(_) => aria_voice::stt::parakeet_upgrade_ready(
+                &current.backend,
+                &self.configured_backend(None),
+                &self.home,
+            ),
         }
     }
 }
@@ -891,11 +891,12 @@ mod tests {
 
     #[test]
     fn a_legacy_parakeet_engine_moves_once_the_default_model_lands() {
+        use aria_voice::config::SttConfig;
         use std::os::unix::fs::PermissionsExt;
 
         let home = tempfile::tempdir().unwrap();
         let models = aria_settings::config::models_dir(home.path());
-        let legacy = models.join(aria_settings::config::model_folder::PARAKEET_LEGACY);
+        let legacy = models.join(aria_settings::config::model_folder::PARAKEET_FP32);
         let primary = models.join(aria_settings::config::model_folder::PARAKEET);
         std::fs::create_dir_all(&legacy).unwrap();
         let legacy_vocab = legacy.join("vocab.txt");
@@ -903,7 +904,8 @@ mod tests {
         std::fs::set_permissions(&legacy_vocab, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         let cache = settings_file(home.path(), "[stt]\nbackend = \"parakeet\"\n");
-        let legacy_backend = target(&cache, home.path()).with_legacy_parakeet_fallback(home.path());
+        let legacy_backend =
+            aria_voice::stt::resolve_backend_fallback(target(&cache, home.path()), home.path());
         assert_eq!(
             legacy_backend,
             SttBackend::Local(SttConfig::Parakeet {
