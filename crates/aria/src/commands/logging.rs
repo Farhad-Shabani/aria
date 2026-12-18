@@ -3,11 +3,8 @@ use std::path::Path;
 use crate::primitives::error_chain;
 use anyhow::Context;
 use aria_daemon::open_log_writer;
-use tracing::span::{Attributes, Id, Record};
-use tracing::subscriber::Interest;
-use tracing::{Event, Metadata};
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::layer::{Context as LayerContext, Filter, SubscriberExt};
+use tracing_subscriber::filter::{FilterExt, LevelFilter, Targets};
+use tracing_subscriber::layer::{Filter, SubscriberExt};
 use tracing_subscriber::{EnvFilter, Layer};
 
 const DEFAULT_LOG_FILTER: &str = concat!(
@@ -27,13 +24,13 @@ pub(super) fn init_daemon_logging(log_path: &Path) -> anyhow::Result<()> {
         .compact()
         .with_ansi(false)
         .with_writer(log)
-        .with_filter(DaemonLogFilter::new(overrides.as_deref()));
+        .with_filter(daemon_log_filter(overrides.as_deref()));
     let terminal_layer = overrides.is_some().then(|| {
         tracing_subscriber::fmt::layer()
             .with_target(true)
             .compact()
             .with_writer(std::io::stderr)
-            .with_filter(DaemonLogFilter::new(overrides.as_deref()))
+            .with_filter(daemon_log_filter(overrides.as_deref()))
     });
     let subscriber = tracing_subscriber::registry()
         .with(file_layer)
@@ -89,61 +86,16 @@ pub(super) fn log_filter(overrides: Option<&str>) -> EnvFilter {
 /// [`log_filter`], except that a build that emits latency marks keeps them
 /// out whatever `RUST_LOG` says: anyone who could set it would get per-word
 /// timings of dictations. A directive can't, since one naming a field or a
-/// span still enables them. Any other build only forwards to the filter.
-struct DaemonLogFilter(EnvFilter);
-
-impl DaemonLogFilter {
-    fn new(overrides: Option<&str>) -> Self {
-        Self(log_filter(overrides))
-    }
-
-    fn is_mark(metadata: &Metadata<'_>) -> bool {
-        aria_kit::marks::EMITTED && metadata.target() == aria_kit::marks::TARGET
-    }
-}
-
-impl<S> Filter<S> for DaemonLogFilter
+/// span still enables them. Any other build gets the plain filter.
+fn daemon_log_filter<S>(overrides: Option<&str>) -> impl Filter<S> + use<S>
 where
     EnvFilter: Filter<S>,
 {
-    fn enabled(&self, metadata: &Metadata<'_>, context: &LayerContext<'_, S>) -> bool {
-        !Self::is_mark(metadata) && Filter::<S>::enabled(&self.0, metadata, context)
+    let mut marks = Targets::new().with_default(LevelFilter::TRACE);
+    if aria_kit::marks::EMITTED {
+        marks = marks.with_target(aria_kit::marks::TARGET, LevelFilter::OFF);
     }
-
-    fn callsite_enabled(&self, metadata: &'static Metadata<'static>) -> Interest {
-        if Self::is_mark(metadata) {
-            return Interest::never();
-        }
-        Filter::<S>::callsite_enabled(&self.0, metadata)
-    }
-
-    fn event_enabled(&self, event: &Event<'_>, context: &LayerContext<'_, S>) -> bool {
-        Filter::<S>::event_enabled(&self.0, event, context)
-    }
-
-    fn max_level_hint(&self) -> Option<LevelFilter> {
-        Filter::<S>::max_level_hint(&self.0)
-    }
-
-    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: LayerContext<'_, S>) {
-        Filter::<S>::on_new_span(&self.0, attributes, id, context);
-    }
-
-    fn on_record(&self, id: &Id, values: &Record<'_>, context: LayerContext<'_, S>) {
-        Filter::<S>::on_record(&self.0, id, values, context);
-    }
-
-    fn on_enter(&self, id: &Id, context: LayerContext<'_, S>) {
-        Filter::<S>::on_enter(&self.0, id, context);
-    }
-
-    fn on_exit(&self, id: &Id, context: LayerContext<'_, S>) {
-        Filter::<S>::on_exit(&self.0, id, context);
-    }
-
-    fn on_close(&self, id: Id, context: LayerContext<'_, S>) {
-        Filter::<S>::on_close(&self.0, id, context);
-    }
+    log_filter(overrides).and(marks)
 }
 
 #[cfg(test)]
@@ -222,7 +174,15 @@ mod tests {
             Some("aria::marks=trace"),
             Some("aria::marks[mark]=debug"),
         ] {
-            let kept = marks_kept(DaemonLogFilter::new(overrides));
+            let kept = marks_kept(daemon_log_filter(overrides));
+            // Without the plain filter's hint, tracing can't skip disabled levels up front.
+            assert_eq!(
+                Filter::<tracing_subscriber::Registry>::max_level_hint(&daemon_log_filter(
+                    overrides
+                )),
+                Filter::<tracing_subscriber::Registry>::max_level_hint(&log_filter(overrides)),
+                "{overrides:?}"
+            );
             if aria_kit::marks::EMITTED {
                 assert!(!kept, "{overrides:?}");
             } else {
