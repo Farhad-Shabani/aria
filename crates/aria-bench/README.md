@@ -142,29 +142,100 @@ The scorer normalizes spoken words. End each written reference with `.`, `?`, `!
 The scorer treats `!` and `…` as periods. Omit commas between words.
 Keep meaningful symbols, such as the slash in `/docs` or the minus sign in `-15`.
 
-## Latency
+## Word latency
 
-| Recipe | Measures |
+On macOS, compare the delay between each spoken word’s end and its delivery.
+The default run times insertions in memory. Use a field run to measure when an app receives each word.
+
+1. Install [Montreal Forced Aligner](https://montreal-forced-aligner.readthedocs.io/) and its `english_us_arpa` dictionary and acoustic model.
+2. Build the HEAD driver with `just driver`. Both drivers need `latency-bench`.
+3. In the baseline checkout, build its driver:
+
+   ```sh
+   bash crates/aria-bench/scripts/build-driver.sh --features aria-bench-driver/latency-bench
+   ```
+
+4. Back in the candidate checkout, align the [LibriSpeech corpus](#build-a-corpus).
+
+   ```sh
+   target/release/aria-bench latency align --corpus librispeech
+   ```
+
+   The aligner skips existing files. After editing a reference, delete its `alignments/ID.json` and rerun this step.
+   If the written reference is missing or doesn't match the speech, the bench matches spoken words without regard to case.
+
+5. Replace `BASE` with the baseline executable path and `RUN_DIR` with a new directory.
+
+   ```sh
+   target/release/aria-bench latency run \
+       --corpus librispeech \
+       --baseline BASE \
+       --candidate HEAD \
+       --backend parakeet \
+       --depth pipeline \
+       --delivery streaming \
+       --out RUN_DIR
+   ```
+
+   Expect `overall: measured` and exit code 3. Memory runs never give a verdict.
+
+### Get a verdict
+
+**Field runs take keyboard focus and type into the focused app.**
+Use an idle desktop. Enable Accessibility for your terminal in System Settings > Privacy & Security.
+Any command in that terminal can then post keystrokes. Turn the permission off after the run.
+
+**`--retain-text` saves trial transcripts in the run directory.**
+Without it, the bench tries to delete timelines and field files after scoring, failure or cancellation.
+You cannot rescore a run that discarded its text.
+
+1. Compare a build against itself to choose how much variation to allow.
+2. Rerun with `--output field`, `--allow-typing` and `--retain-text` in a fresh directory. Keep at least 10 repeats per entry.
+3. Rescore the field run. Replace `RUN_DIR` and the example margins with your own.
+
+   ```sh
+   target/release/aria-bench latency compare \
+       --run RUN_DIR \
+       --margin-word-p50-ms 10 \
+       --margin-word-p90-ms 20 \
+       --margin-finish-p50-ms 20 \
+       --margin-landed-points 1 \
+       --margin-spoken-errors-points 0.5
+   ```
+
+You can also pass the margins directly to `latency run`.
+Complete delivery needs no word latency margins. If any required margin is missing, the bench reports `measured`.
+Rescoring requires the original corpus, alignments and compatible scoring rules.
+
+### Choose a runner and output
+
+**Clipboard runs overwrite the system clipboard.**
+Use `--output clipboard` with `--allow-clipboard` and `--delivery complete`.
+The bench clears the clipboard after checking the copy. Clipboard runs time the copy and never give a verdict.
+
+The default runner uses the dictation pipeline. For `--runner daemon`, use `--depth pipeline`, `--model`, a `--device` other than `auto` and field or clipboard output.
+The benchmark daemon disables history and project vocabulary.
+With `--runner daemon --own-voice-only`, supply `--speaker-model`, `--segmentation-model` and `--profiles-dir` with an enrolled owner.
+Short turns can pass without speaker identification.
+
+### Read the result
+
+Positive `harm` means the candidate did worse. Harm uses milliseconds for latency and percentage points for rates.
+`lost` means only the baseline reached that percentile.
+A pass requires valid trials and matching settings across both builds.
+Check `reasons` and `invalid_reasons` in `report.json` if a comparison is inconclusive.
+
+`--depth cleaned` requires a written reference for every entry.
+With written references, the candidate fails if it makes more word, sentence-ending or case errors.
+With vocabulary files, fewer name matches also fail it.
+
+| Exit code | Meaning |
 |---|---|
-| `just bench-first-text` | Time to the first text |
-| `just bench-latency` | Time from the end of the recording until Aria copies the text or types it with `ARIA_BENCH_STREAMING=1` |
+| 0 | Pass |
+| 1 | Fail or inconclusive |
+| 2 | Usage error or refused input |
+| 3 | Measured only, with no verdict |
+| 130 | Interrupted |
 
-Compare runs back to back on the same idle machine. Choose the run count in advance.
-Fewer than six runs per side make the comparison inconclusive, which fails.
-
-`just bench-latency` checks the daemon's `release->delivered` and the client's `capture->delivered`.
-Streaming also checks when the target app receives the first and last text.
-Client timings include playback, so a percentage margin allows more delay.
-
-Set `ARIA_BENCH_BASELINE` to a saved latency JSON file.
-`ARIA_BENCH_MAX_REGRESSION` sets the allowed slowdown as a fraction of the baseline median.
-The default of zero can fail on timing noise. Compare a build against itself to choose a margin above that noise.
-
-To compare saved runs without the daemon, use `0.1` to allow a 10% slower median.
-
-```sh
-just bench-latency-compare \
-    /absolute/path/baseline.json \
-    /absolute/path/candidate.json \
-    0.1
-```
+Stage timings and diagnostics do not affect the verdict. Words without stage timings still count toward total latency.
+For custom alignments, see the [alignment format](src/latency/alignment.rs).

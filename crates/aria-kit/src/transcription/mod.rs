@@ -5,6 +5,7 @@ mod favored;
 mod heard;
 pub mod layer;
 mod native;
+mod origin;
 mod sentences;
 mod session;
 mod spacing;
@@ -20,7 +21,7 @@ pub use favored::FavoredWords;
 pub use heard::{Heard, HeardUpdate, next_heard, next_heard_update, next_heard_update_within};
 pub use layer::{
     Backtrack, Corrected, JoinSymbols, Layer, Layered, RemoveHesitations, RemoveRepeats,
-    SegmentCorrector, StreamEnd, VocabularyMatcher, Writing,
+    SegmentCorrector, Sourced, SourcedEnd, StreamEnd, VocabularyMatcher, Writing,
 };
 pub use sentences::{
     ClosingMark, HeardBoundary, MarkedWord, Punctuated, SentenceBoundary, SentenceEnds,
@@ -34,6 +35,8 @@ use crate::audio::{CANONICAL_SAMPLE_RATE, CaptureError, RecordingReader};
 use crate::backend::{BackendError, ModelDownload, ModelError};
 use crate::cancel::CancelToken;
 pub use agreement::{Cadence, WindowOpening};
+pub(crate) use origin::Sources;
+use origin::{Ordinals, Origin};
 pub use session::Session;
 
 /// The embedder-facing surface, re-exported by `aria-stt` so a consumer
@@ -403,6 +406,7 @@ pub struct Operation<'a, T, L = ()> {
     language: &'a Language,
     cancel: CancelToken,
     strategy: Strategy,
+    ordinals: Ordinals,
     /// Whether a step has run. Until one has, the operation can still skip
     /// audio at the recording's start.
     stepped: bool,
@@ -501,6 +505,7 @@ impl OperationSource {
     fn next(
         &mut self,
         recording: &mut RecordingReader,
+        ordinals: &mut Ordinals,
         previews: bool,
         cancel: &CancelToken,
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
@@ -510,7 +515,7 @@ impl OperationSource {
             check_cancelled(cancel)?;
             match step {
                 OperationStep::Update {
-                    update,
+                    mut update,
                     retained_from,
                     read_to,
                     completed,
@@ -519,6 +524,9 @@ impl OperationSource {
                     self.read_to = read_to;
                     if let Some(transcript) = completed {
                         self.completed = Some(transcript);
+                    }
+                    if let TranscriptUpdate::Finalized(segment) = &mut update {
+                        ordinals.number(segment);
                     }
                     if previews || matches!(update, TranscriptUpdate::Finalized(_)) {
                         return Ok(Some(ChunkStep {
@@ -732,6 +740,7 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
             language,
             cancel: cancel.clone(),
             strategy,
+            ordinals: Ordinals::default(),
             stepped: false,
             read_to: 0,
             transcript: None,
@@ -978,8 +987,9 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
                 if self.transcript.is_some() {
                     return Ok(None);
                 }
-                let segment =
+                let mut segment =
                     recognize_complete(recording, self.recognizer, self.language, &self.cancel)?;
+                self.ordinals.number(&mut segment);
                 self.transcript = Some(Transcript::new(segment.as_str())?);
                 ChunkStep {
                     update: Some(TranscriptUpdate::Finalized(segment)),
@@ -988,25 +998,38 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
             }
             Strategy::Agreement(state) => {
                 let cancel = self.cancel.clone();
-                match state.next_within(recording, &cancel, pull, |samples| {
-                    self.recognizer
-                        .recognize_with(samples, self.language, &cancel)
-                })? {
+                match state.next_within(
+                    recording,
+                    &mut self.ordinals,
+                    &cancel,
+                    pull,
+                    |samples| {
+                        self.recognizer
+                            .recognize_with(samples, self.language, &cancel)
+                    },
+                )? {
                     Some(Pulled::Update(step)) => step,
                     Some(Pulled::AtHorizon) => return Ok(Some(Pulled::AtHorizon)),
                     None => return Ok(None),
                 }
             }
             Strategy::Native(state) => {
-                match state.next_finalized_with(recording, &self.cancel, previews)? {
+                match state.next_finalized_with(
+                    recording,
+                    &mut self.ordinals,
+                    &self.cancel,
+                    previews,
+                )? {
                     Some(step) => step,
                     None => return Ok(None),
                 }
             }
-            Strategy::Delegated(source) => match source.next(recording, previews, &self.cancel)? {
-                Some(step) => step,
-                None => return Ok(None),
-            },
+            Strategy::Delegated(source) => {
+                match source.next(recording, &mut self.ordinals, previews, &self.cancel)? {
+                    Some(step) => step,
+                    None => return Ok(None),
+                }
+            }
         };
         if let Some(transcript) = step.transcript {
             self.transcript = Some(transcript);
@@ -1078,6 +1101,7 @@ pub struct TranscriptSegment {
     /// Cleared whenever the text is rewritten.
     word_spans: Option<Vec<std::ops::Range<u64>>>,
     boundary_before: HeardBoundary,
+    origin: Origin,
 }
 
 impl TranscriptSegment {
@@ -1095,6 +1119,7 @@ impl TranscriptSegment {
             word_spans: None,
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
+            origin: Origin::default(),
         })
     }
 
@@ -1106,6 +1131,7 @@ impl TranscriptSegment {
             word_spans: None,
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
+            origin: Origin::default(),
         })
     }
 
@@ -1119,6 +1145,7 @@ impl TranscriptSegment {
             word_spans: Some(words.iter().map(|(_, span)| span.clone()).collect()),
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
+            origin: Origin::default(),
         })
     }
 
@@ -1148,6 +1175,10 @@ impl TranscriptSegment {
     /// [`boundary_before`](Self::boundary_before) reads it.
     pub fn sentence_ended_before(&self) -> Option<bool> {
         self.boundary_before.ended()
+    }
+
+    pub(crate) fn sources_of(&self, text: &str) -> Sources {
+        self.origin.sources_of(&self.text, text)
     }
 
     #[must_use]
@@ -1233,6 +1264,7 @@ impl TranscriptSegment {
         if keep[0] {
             segment.boundary_before.clone_from(&self.boundary_before);
         }
+        segment.origin = self.origin.keeping(keep);
         Some(segment)
     }
 
@@ -1244,6 +1276,7 @@ impl TranscriptSegment {
     pub(crate) fn rewrite(&mut self, text: String) {
         if text != self.text {
             self.word_spans = None;
+            self.origin.rewrite(&self.text, &text);
         }
         self.text = text;
     }
@@ -1693,7 +1726,7 @@ mod operation_source_tests {
         let mut recording = RecordingReader::from_samples(&[]);
 
         assert!(matches!(
-            source.next(&mut recording, true, &cancel),
+            source.next(&mut recording, &mut Ordinals::default(), true, &cancel),
             Err(TranscriptionError::Cancelled)
         ));
     }
@@ -1753,6 +1786,30 @@ mod segment_tests {
                 assert!(kept.with_word_spans(words.to_vec()).is_ok());
             }
         }
+    }
+
+    #[cfg(all(
+        feature = "latency-bench",
+        feature = "silero",
+        not(target_family = "wasm")
+    ))]
+    #[test]
+    fn a_segment_keeps_the_ordinals_of_the_words_it_keeps() {
+        let mut ordinals = Ordinals::default();
+        let mut before = TranscriptSegment::new("before", None).unwrap();
+        ordinals.number(&mut before);
+        let words = [
+            ("one".to_owned(), 0..10),
+            ("two".to_owned(), 20..30),
+            ("three".to_owned(), 40..50),
+        ];
+        let mut segment = TranscriptSegment::timed(&words).expect("words to join");
+        ordinals.number(&mut segment);
+
+        let kept = segment.keeping(&[true, false, true]).expect("words kept");
+
+        assert_eq!(kept.ordinal(), 1);
+        assert_eq!(kept.word_ordinals(), [1, 3]);
     }
 
     #[test]

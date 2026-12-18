@@ -8,6 +8,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use aria_kit::audio::RecordingWaker;
 use aria_kit::cancel::CancelToken;
+#[cfg(feature = "latency-bench")]
+use aria_kit::marks;
 use aria_kit::transcription::HeardUpdate;
 
 use super::turns::{Snapshot, TrackingError};
@@ -54,7 +56,24 @@ pub(super) struct Decoded {
     pub(super) retained_from: u64,
 }
 
+#[cfg(feature = "latency-bench")]
+impl Decoded {
+    fn segment(&self) -> Option<u64> {
+        match &self.update {
+            Some(HeardUpdate::Finalized(heard)) => Some(heard.segment.ordinal()),
+            Some(HeardUpdate::Provisional { .. }) | None => None,
+        }
+    }
+}
+
 /// What the caller's thread woke for.
+#[cfg_attr(
+    feature = "latency-bench",
+    expect(
+        clippy::large_enum_variant,
+        reason = "word ordinals grow segments only in benchmark builds"
+    )
+)]
 pub(super) enum Wake {
     Decoded(Decoded),
     /// The walk published a snapshot, or ended.
@@ -139,6 +158,10 @@ impl Board {
         });
         if let Some(decoded) = state.decoded.pop_front() {
             drop(state);
+            #[cfg(feature = "latency-bench")]
+            if let Some(segment) = decoded.segment() {
+                marks::dequeued(segment);
+            }
             // A decoder waiting for room can go on.
             self.changed.notify_all();
             return Wake::Decoded(decoded);

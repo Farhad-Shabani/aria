@@ -307,7 +307,7 @@ fn round_trip(
         reference_words += heard.reference_words;
         let (substitutions, deletions, insertions) = match heard.alignment {
             Some(alignment) => {
-                errors += alignment.substitutions + alignment.deletions + alignment.insertions;
+                errors += alignment.total();
                 (
                     alignment.substitutions,
                     alignment.deletions,

@@ -10,6 +10,7 @@ use aria_kit::primitives::slot::Slot;
 use aria_kit::voice_activity::SileroVad;
 
 use super::super::capture::{CaptureBackend, PreparedCapture};
+use super::super::hosted::Hosting;
 use super::super::inference::client::RemoteRecognizer;
 use super::DictationSetup;
 use aria_indexer::Runtime as VocabularyRuntime;
@@ -307,6 +308,7 @@ fn select_local(
 struct ExecutionParts {
     capture: Arc<CaptureBackend>,
     delivery: PlatformTextDelivery,
+    hosting: Hosting,
     transcripts: Arc<HistoryStore>,
     wake: Option<WakeWordControl>,
     speaker: SpeakerConfig,
@@ -327,15 +329,13 @@ impl ExecutionParts {
         M: Mode,
     {
         let (diarizer_config, segmenter_config) = (self.speaker.clone(), self.speaker.clone());
+        let cursor = self.hosting.watched(Cursor::new(self.delivery));
         Box::new(EngineExecution::<T, M> {
             engine,
             pipeline: DictationPipeline::new(
                 self.capture,
                 transcription,
-                (
-                    History::new(self.transcripts, engine),
-                    Cursor::new(self.delivery),
-                ),
+                (History::new(self.transcripts, engine), cursor),
             )
             .hearing_speech(speaker::speech_gate())
             .tracking_voices_on_first_use(
@@ -624,6 +624,7 @@ impl DictationEngine {
 pub(super) struct EngineParts {
     capture: Arc<CaptureBackend>,
     delivery: DeliveryFactory,
+    hosting: Hosting,
     delivery_timeout: Duration,
     transcripts: Arc<HistoryStore>,
     wake: Option<WakeWordControl>,
@@ -639,6 +640,7 @@ impl EngineParts {
         let parts = ExecutionParts {
             capture: Arc::clone(&self.capture),
             delivery: self.delivery.create(self.delivery_timeout)?,
+            hosting: self.hosting.clone(),
             transcripts: Arc::clone(&self.transcripts),
             wake: self.wake.clone(),
             speaker: self.speaker.clone(),
@@ -688,6 +690,7 @@ pub(super) fn build_dictation(
         preference,
         hold_microphone,
         phones,
+        hosting,
     } = setup;
     let delivery = factory
         .create(timeouts.delivery())
@@ -696,6 +699,7 @@ pub(super) fn build_dictation(
         DictationPolicy::new(timeouts.overall()).map_err(DictationInitializationError::Policy)?;
     let capture = PreparedCapture::load(
         capture,
+        &hosting,
         wake,
         preference,
         hold_microphone,
@@ -713,6 +717,7 @@ pub(super) fn build_dictation(
     let parts = EngineParts {
         capture: Arc::clone(&capture),
         delivery: factory,
+        hosting,
         delivery_timeout: timeouts.delivery(),
         transcripts: Arc::clone(&transcripts),
         wake: wake_control.clone(),
@@ -727,6 +732,7 @@ pub(super) fn build_dictation(
             executor: (engine.build)(ExecutionParts {
                 capture: Arc::clone(&capture),
                 delivery,
+                hosting: parts.hosting.clone(),
                 transcripts,
                 wake: wake_control.clone(),
                 speaker,
@@ -1126,6 +1132,7 @@ pub(in crate::daemon::dictation) mod tests {
                     preference: tokio::sync::watch::channel(aria_settings::Microphone::Automatic).1,
                     hold_microphone: tokio::sync::watch::channel(true).1,
                     phones: None,
+                    hosting: Hosting::default(),
                 },
                 &root,
                 Arc::new(HistoryStore::new()),
@@ -1208,6 +1215,7 @@ pub(in crate::daemon::dictation) mod tests {
             preference: tokio::sync::watch::channel(aria_settings::Microphone::Automatic).1,
             hold_microphone: tokio::sync::watch::channel(true).1,
             phones: None,
+            hosting: Hosting::default(),
         };
 
         let outcome = build_dictation(

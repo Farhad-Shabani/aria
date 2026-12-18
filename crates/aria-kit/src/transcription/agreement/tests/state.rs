@@ -317,8 +317,15 @@ fn an_untimed_cap_tail_keeps_the_decode_window_after_trim() {
     state.untimed = true;
     state.buffer.agreement.start = STRIDE as u64;
     state.decoded_end = 10 * STRIDE as u64;
-    let confirmed = state.commit(TranscriptSegment::spanned(&["owner".into()], None));
-    let tail = state.commit(TranscriptSegment::spanned(&["guest".into()], None));
+    let mut ordinals = Ordinals::default();
+    let confirmed = state.commit(
+        &mut ordinals,
+        TranscriptSegment::spanned(&["owner".into()], None),
+    );
+    let tail = state.commit(
+        &mut ordinals,
+        TranscriptSegment::spanned(&["guest".into()], None),
+    );
     state.buffer.agreement = state
         .buffer
         .agreement

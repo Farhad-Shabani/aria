@@ -12,7 +12,8 @@ publish              = false
 workspace = true
 
 [features]
-test-util = [ "aria-platform/test-util" ]
+latency-bench = [ "aria-kit/latency-bench", "aria-voice/latency-bench" ]
+test-util     = [ "aria-platform/test-util" ]
 
 [dependencies]
 aria-settings     = { workspace = true }

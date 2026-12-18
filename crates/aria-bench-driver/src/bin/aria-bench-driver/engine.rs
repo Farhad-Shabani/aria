@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use aria_bench_driver::{Device, Engine};
 use aria_kit::audio::{CANONICAL_SAMPLE_RATE, canonical_duration};
 use aria_kit::cancel::CancelToken;
@@ -10,13 +11,21 @@ use aria_stt::{EngineConfig, nemotron, whisper};
 use aria_voice::config::{SttConfig, SttDevice};
 use aria_voice::stt::{Language, Recognizer, Stream, TranscriptionError};
 
-use crate::Unsupported;
+use crate::{Failure, Unsupported};
 
 pub(crate) struct Resolved {
     pub(crate) config: SttConfig,
     pub(crate) model: PathBuf,
     pub(crate) device: Device,
     pub(crate) language: Language,
+}
+
+pub(crate) fn prepare_job(engine: &Engine, home: &Path) -> Result<(Resolved, Prepared), Failure> {
+    let resolved = resolve(engine, home)?;
+    let prepared = prepare(&resolved.config)
+        .context("checking the model")
+        .map_err(Failure::Failed)?;
+    Ok((resolved, prepared))
 }
 
 pub(crate) fn resolve(engine: &Engine, home: &Path) -> Result<Resolved, Unsupported> {
@@ -117,6 +126,14 @@ impl StreamPlan {
         let samples = u64::try_from(self.stride).unwrap_or(u64::MAX);
         u32::try_from(canonical_duration(samples).as_millis()).unwrap_or(u32::MAX)
     }
+
+    #[cfg(feature = "latency-bench")]
+    pub(crate) const fn strategy(self) -> &'static str {
+        match self.stream {
+            Stream::Agreement { .. } => "agreement",
+            Stream::Native => "native",
+        }
+    }
 }
 
 pub(crate) struct Prepared {
@@ -124,7 +141,7 @@ pub(crate) struct Prepared {
     plan: Option<StreamPlan>,
 }
 
-pub(crate) fn prepare(config: &SttConfig) -> Result<Prepared, TranscriptionError> {
+fn prepare(config: &SttConfig) -> Result<Prepared, TranscriptionError> {
     if let SttConfig::ParakeetMlx { model, .. } = config {
         // The sidecar treats a missing folder as a remote repository.
         validate_model_directory(

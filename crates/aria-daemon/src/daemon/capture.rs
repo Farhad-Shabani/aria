@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::DictationInitializationError;
+use super::hosted::{Hosted, Hosting};
 use super::microphone::{Target, admits_no_phone, admits_phone, input, target};
 use super::phone::{AdmitsPhone, PhoneMicrophone};
 use super::tasks::Supervised;
@@ -51,6 +52,7 @@ pub(in crate::daemon) enum CaptureBackend {
         phone: Option<PhoneInput>,
     },
     WavReplay(WavReplayCapture),
+    Hosted(Hosted),
 }
 
 pub(in crate::daemon) struct PhoneInput {
@@ -191,7 +193,9 @@ impl CaptureBackend {
     pub(in crate::daemon) fn admits_phone(&self) -> AdmitsPhone {
         match self {
             Self::Microphone { phone: Some(_), .. } => admits_phone,
-            Self::Microphone { phone: None, .. } | Self::WavReplay(_) => admits_no_phone,
+            Self::Microphone { phone: None, .. } | Self::WavReplay(_) | Self::Hosted(_) => {
+                admits_no_phone
+            }
         }
     }
 
@@ -209,14 +213,14 @@ impl CaptureBackend {
                 }
                 microphone.use_input(input(preference))
             }
-            Self::WavReplay(_) => Ok(()),
+            Self::WavReplay(_) | Self::Hosted(_) => Ok(()),
         }
     }
 
     fn hold(&self, hold: bool) -> Result<(), CaptureError> {
         match self {
             Self::Microphone { microphone, .. } => microphone.use_idle(idle(hold)),
-            Self::WavReplay(_) => Ok(()),
+            Self::WavReplay(_) | Self::Hosted(_) => Ok(()),
         }
     }
 }
@@ -324,9 +328,6 @@ impl Supervised for MicrophoneFollower {
     }
 }
 
-/// Every press's microphone is chosen here: the phone or watch that started
-/// it, else the attached phone or the Mac device `dictation.microphone`
-/// picks.
 impl AudioCapture for CaptureBackend {
     fn start(
         &self,
@@ -364,6 +365,7 @@ impl AudioCapture for CaptureBackend {
                 microphone.start(mode, Source::Microphone(inputs), stop)
             }
             Self::WavReplay(capture) => capture.start(mode, source, stop),
+            Self::Hosted(hosted) => hosted.start(mode, source, stop),
         }
     }
 }
@@ -372,6 +374,7 @@ impl AudioCapture for CaptureBackend {
 /// closed.
 pub(in crate::daemon) enum PreparedCapture {
     Replay(WavReplayCapture),
+    Hosted(Hosted),
     Microphone {
         microphone: Box<PreparedMicrophone>,
         wake: Option<WakeDetector>,
@@ -382,15 +385,18 @@ pub(in crate::daemon) enum PreparedCapture {
 }
 
 impl PreparedCapture {
-    /// `phones` is `None` for a daemon that serves no phone.
     pub(in crate::daemon) fn load(
         capture: CaptureConfig,
+        hosting: &Hosting,
         wake: WakeConfig,
         preference: watch::Receiver<aria_settings::Microphone>,
         hold: watch::Receiver<bool>,
         phones: Option<Arc<PhoneMicrophone>>,
         recording_timeout: Duration,
     ) -> Result<Self, DictationInitializationError> {
+        if let Some(hosted) = Hosted::load(hosting, &wake, recording_timeout)? {
+            return Ok(Self::Hosted(hosted));
+        }
         match capture {
             CaptureConfig::WavFile { path, pace } => {
                 if matches!(wake, WakeConfig::Enabled { .. }) {
@@ -442,6 +448,7 @@ impl PreparedCapture {
     ) -> Result<(CaptureBackend, Option<WakeWordMonitor>), CaptureError> {
         let (microphone, wake, preference, hold, phone) = match self {
             Self::Replay(replay) => return Ok((CaptureBackend::WavReplay(replay), None)),
+            Self::Hosted(hosted) => return Ok((CaptureBackend::Hosted(hosted), None)),
             Self::Microphone {
                 microphone,
                 wake,
@@ -758,6 +765,7 @@ mod tests {
 
         let outcome = PreparedCapture::load(
             replay,
+            &crate::daemon::hosted::Hosting::default(),
             wake,
             watch::channel(Preference::Automatic).1,
             watch::channel(true).1,

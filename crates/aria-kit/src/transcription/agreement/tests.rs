@@ -82,6 +82,7 @@ fn run_within(
         windows: Vec::new(),
         steps: 0,
     };
+    let mut ordinals = Ordinals::default();
     loop {
         let mut heard = |window: &[f32]| {
             run.windows.push(window.len());
@@ -95,7 +96,7 @@ fn run_within(
             horizon,
         };
         let step = state
-            .next_within(recording, &cancel, pull, &mut heard)
+            .next_within(recording, &mut ordinals, &cancel, pull, &mut heard)
             .expect("every step succeeds");
         inspect(&state);
         let Some(Pulled::Update(step)) = step else {

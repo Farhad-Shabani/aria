@@ -10,17 +10,8 @@ use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::Spacing;
 use aria_platform::delivery::{Application, DeliveryError, Placement};
 
-/// What the pipeline heard in one stretch of speech.
-///
-/// `speaker` is the voice heard in it, for a sink that writes labels.
-///
-/// `at` and `span` are both the recording's clock and they answer different
-/// questions. `at` is where the words' audio starts, so a sink always has a
-/// stamp. `span` is which audio these words are, and only an engine that
-/// times its words can say — without it a sink has text to write but nothing
-/// to attribute a voice by.
-///
-/// A sink that types `text` spaces it with `spacing`.
+/// `at` gives the audio start even without word timings. Speaker attribution
+/// requires `span`.
 #[derive(Clone)]
 pub struct Utterance<'a> {
     pub text: &'a str,
@@ -28,19 +19,36 @@ pub struct Utterance<'a> {
     pub(crate) at: u64,
     pub(crate) span: Option<Range<u64>>,
     pub spacing: Spacing,
+    #[cfg(feature = "latency-bench")]
+    pub(crate) piece: Option<u64>,
 }
 
 impl<'a> Utterance<'a> {
-    /// An utterance nobody tried to attribute, from a decode with no
-    /// position of its own — a whole-file pass rather than a live stream.
-    pub fn anonymous(text: &'a str) -> Self {
+    pub(crate) fn new(
+        text: &'a str,
+        speaker: Option<&'a Label>,
+        at: u64,
+        span: Option<Range<u64>>,
+    ) -> Self {
         Self {
             text,
-            speaker: None,
-            at: 0,
-            span: None,
+            speaker,
+            at,
+            span,
             spacing: Spacing::default(),
+            #[cfg(feature = "latency-bench")]
+            piece: None,
         }
+    }
+
+    pub fn anonymous(text: &'a str) -> Self {
+        Self::new(text, None, 0, None)
+    }
+
+    #[cfg(feature = "latency-bench")]
+    pub(crate) fn with_piece(mut self, piece: u64) -> Self {
+        self.piece = Some(piece);
+        self
     }
 }
 

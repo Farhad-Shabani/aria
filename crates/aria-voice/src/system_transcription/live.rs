@@ -233,13 +233,12 @@ mod tests {
         let rate = u64::from(CANONICAL_SAMPLE_RATE);
         let heard = Label::Anonymous(speaker);
         live.push(
-            Utterance {
+            Utterance::new(
                 text,
-                speaker: Some(&heard),
-                at: at * rate,
-                span: Some(at * rate..(at + 1) * rate),
-                spacing: Default::default(),
-            },
+                Some(&heard),
+                at * rate,
+                Some(at * rate..(at + 1) * rate),
+            ),
             None,
             None,
         )
@@ -570,13 +569,7 @@ mod tests {
         push(&mut live, 0, "Timed.", 1);
         let heard = Label::Anonymous(1);
         live.push(
-            Utterance {
-                text: "Untimed.",
-                speaker: Some(&heard),
-                at: 0,
-                span: None,
-                spacing: Default::default(),
-            },
+            Utterance::new("Untimed.", Some(&heard), 0, None),
             None,
             None,
         )
@@ -825,13 +818,7 @@ mod tests {
         // An engine that times no words leaves the track nothing to place.
         let heard = Label::Anonymous(1);
         live.push(
-            Utterance {
-                text: "Untimed.",
-                speaker: Some(&heard),
-                at: 0,
-                span: None,
-                spacing: Default::default(),
-            },
+            Utterance::new("Untimed.", Some(&heard), 0, None),
             None,
             None,
         )
@@ -862,13 +849,7 @@ mod tests {
 
         let shown = live
             .push(
-                Utterance {
-                    text: "when it ended",
-                    speaker: Some(&heard),
-                    at: rate,
-                    span: Some(rate..2 * rate),
-                    spacing: Default::default(),
-                },
+                Utterance::new("when it ended", Some(&heard), rate, Some(rate..2 * rate)),
                 Some(false),
                 None,
             )

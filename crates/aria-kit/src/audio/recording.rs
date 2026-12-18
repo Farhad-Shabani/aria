@@ -188,6 +188,8 @@ impl State {
                 queue.pending.extend_from_slice(&first.pending[written..]);
             }
         }
+        #[cfg(feature = "latency-bench")]
+        crate::marks::available(self.appended as u64);
     }
 
     fn enrol(&mut self) -> u64 {

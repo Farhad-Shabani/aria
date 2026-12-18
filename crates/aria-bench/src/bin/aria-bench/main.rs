@@ -1,5 +1,7 @@
+mod cli;
 mod diarize;
 mod flag_path;
+mod latency;
 mod own_voice;
 mod stt;
 mod tts;
@@ -15,6 +17,9 @@ enum Cli {
     /// corpora.
     #[command(subcommand)]
     Stt(stt::Command),
+    /// Compare word delivery times across two builds.
+    #[command(subcommand)]
+    Latency(latency::Command),
     /// Latency and round-trip word error rate per TTS backend.
     Tts(tts::Cli),
     /// Speaker-label accuracy on synthesized conversations.
@@ -35,6 +40,7 @@ fn main() -> ExitCode {
     aria_stt::whisper::install_logging_hooks();
     match Cli::parse() {
         Cli::Stt(command) => stt::run(&command),
+        Cli::Latency(command) => latency::run(&command),
         Cli::Tts(cli) => finish(tts::run(&cli)),
         Cli::Diarize(cli) => finish(diarize::run(&cli)),
         Cli::OwnVoiceCorpus(cli) => finish(own_voice::run(&cli)),

@@ -4,13 +4,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
+#[cfg(feature = "latency-bench")]
+use aria_kit::marks;
 use aria_kit::segmentation::Segmenter;
 use aria_kit::speaker::Embedder;
 use aria_kit::speaker::{Admission, Gate, Released, Speaker, Timeline, TurnFeed};
 use aria_kit::transcription::Heard;
 use aria_kit::transcription::layer::Layer;
 use aria_kit::transcription::{
-    Attachment, FavoredWords, Punctuated, SegmentCorrector, Spacing, StreamEnd, Writing,
+    Attachment, FavoredWords, SegmentCorrector, Sourced, SourcedEnd, Spacing, Writing,
     check_cancelled,
 };
 use aria_kit::voice_activity::{SileroVad, SpeechDetector, VoiceActivityDetector};
@@ -664,6 +666,12 @@ where
                     .map(|ended| ended.elapsed().as_millis()),
                 "dictation stage completed"
             );
+            #[cfg(feature = "latency-bench")]
+            marks::phase_timed(
+                marks::Phase::Transcription,
+                stage_started.elapsed(),
+                recording.ended_at().map(|ended| ended.elapsed()),
+            );
             // Streaming has typed every segment already; nothing is left to
             // deliver, so the stage would only be a word on the pill.
             if settings.delivery_mode == DeliveryMode::Complete {
@@ -778,6 +786,8 @@ where
         } else {
             Admission::Everyone
         };
+        #[cfg(feature = "latency-bench")]
+        marks::admitting(admission);
         let feed = speech.map(|speech| TurnFeed::start(recording, speech, tracker));
         let mut announced = Announced::default();
         // Each correction reads the newest names, so names that get ready
@@ -965,7 +975,7 @@ where
         published: &mut Published<'_, N>,
         cleanup: &Cleanup,
         cancel: &CancelToken,
-    ) -> Result<Option<Punctuated>, TranscriptionError> {
+    ) -> Result<Option<Sourced>, TranscriptionError> {
         let mut text = heard.segment.as_str().to_owned();
         self.rewrites.clean(&mut text, cleanup, cancel)?;
         // Nothing fails after this check: the words `push` takes back would
@@ -1048,21 +1058,20 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
         self.names.current.insert(next)
     }
 
-    /// Types `text`, what is left of `heard` once cleaned.
-    fn push(&mut self, heard: &TranscriptSegment, text: &str) -> Option<Punctuated> {
+    fn push(&mut self, segment: &TranscriptSegment, text: &str) -> Option<Sourced> {
         self.vocabulary();
-        let typed = self.corrector.push(text, heard.boundary_before());
+        let typed = self.corrector.push_sourced(segment, text);
         self.held_since = self.corrector.is_holding().then(Instant::now);
         typed
     }
 
     /// Releases deferred words after a pause. "cd forward slash" keeps
     /// waiting for its next word, and its wait starts over.
-    fn release_paused(&mut self) -> Option<Punctuated> {
+    fn release_paused(&mut self) -> Option<Sourced> {
         if self.corrector.is_holding() {
             self.vocabulary();
         }
-        let released = self.corrector.release_paused();
+        let released = self.corrector.release_paused_sourced();
         self.held_since = self.corrector.is_holding().then(Instant::now);
         released
     }
@@ -1078,9 +1087,9 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
 
     /// What the last segment still owes, corrected with the best names
     /// ready now.
-    fn finish(mut self) -> StreamEnd {
+    fn finish(mut self) -> SourcedEnd {
         self.vocabulary();
-        self.corrector.finish()
+        self.corrector.finish_sourced()
     }
 
     /// Whether the held words have waited [`HELD_WAIT`] by `now`.
@@ -1113,6 +1122,8 @@ struct Delivery<'a> {
     // One post can deliver several previously announced segments.
     pending_segments: usize,
     waiting: bool,
+    #[cfg(feature = "latency-bench")]
+    pieces: u64,
     caption: Option<CaptionSnapshot>,
     completion: Completion,
     control: &'a ExecutionControl,
@@ -1149,6 +1160,8 @@ impl<'a, N: PressNames> Published<'a, N> {
                 failure: None,
                 pending_segments: 0,
                 waiting: false,
+                #[cfg(feature = "latency-bench")]
+                pieces: 0,
                 caption: settings
                     .route
                     .delivers()
@@ -1168,7 +1181,7 @@ impl<'a, N: PressNames> Published<'a, N> {
     fn publish<S>(
         &mut self,
         heard: Heard,
-        typed: Option<Punctuated>,
+        typed: Option<Sourced>,
         speaker: Option<SpeakerName>,
         sinks: &mut S,
     ) -> Result<(), DictationError>
@@ -1275,7 +1288,7 @@ impl Delivery<'_> {
     /// failure fails the press, as it does for any segment.
     fn publish_held<S>(
         &mut self,
-        held: Option<Punctuated>,
+        held: Option<Sourced>,
         sinks: &mut S,
     ) -> Result<(), DictationError>
     where
@@ -1315,7 +1328,7 @@ impl Delivery<'_> {
     /// logged.
     fn type_text<S>(
         &mut self,
-        typed: &Punctuated,
+        typed: &Sourced,
         at: u64,
         span: Option<std::ops::Range<u64>>,
         spoken_to: Option<u64>,
@@ -1329,15 +1342,15 @@ impl Delivery<'_> {
         if self.failure.is_some() {
             return Ok(());
         }
-        let spacing = typed.spacing;
+        let text = &typed.punctuated.text;
+        let spacing = typed.punctuated.spacing;
         // History keeps no names for dictation: the ring shows them.
         let utterance = Utterance {
-            text: &typed.text,
-            speaker: None,
-            at,
-            span,
             spacing,
+            ..Utterance::new(text, None, at, span)
         };
+        #[cfg(feature = "latency-bench")]
+        let utterance = utterance.with_piece(self.next_piece(typed));
         let typing = Instant::now();
         if let Err(error) = sinks.segment(utterance) {
             let error = stopped_partway(map_sink_error(error, self.control), sinks);
@@ -1345,13 +1358,13 @@ impl Delivery<'_> {
         }
         let typed_at = Instant::now();
         let held = sinks.held();
-        self.announce(&typed.text, spacing, speaker, held);
+        self.announce(text, spacing, speaker, held);
         // Queued text lands later, on a retry, so it was not typed here.
         if self.streaming && held == Held::Nothing {
             // After the text and its announcement, so neither waits on the log.
             tracing::info!(
                 stage = "delivery",
-                words = typed.text.split_whitespace().count(),
+                words = text.split_whitespace().count(),
                 elapsed_ms = typed_at.duration_since(self.started_at).as_millis(),
                 typing_ms = typed_at.duration_since(typing).as_millis(),
                 spoken_to_ms = spoken_to.map(|end| canonical_duration(end).as_millis()),
@@ -1391,7 +1404,7 @@ impl Delivery<'_> {
     /// Types the mark the last segment owes. A failure is only logged,
     /// unless queued words were still waiting: they can't land then, so the
     /// press fails.
-    fn close_last_sentence<S>(&mut self, mark: Option<Punctuated>, sinks: &mut S)
+    fn close_last_sentence<S>(&mut self, mark: Option<Sourced>, sinks: &mut S)
     where
         S: TranscriptSink,
         S::Error: Into<DictationError>,
@@ -1403,12 +1416,11 @@ impl Delivery<'_> {
             return;
         }
         let utterance = Utterance {
-            text: &mark.text,
-            speaker: None,
-            at: self.heard_to,
-            span: None,
-            spacing: mark.spacing,
+            spacing: mark.punctuated.spacing,
+            ..Utterance::new(&mark.punctuated.text, None, self.heard_to, None)
         };
+        #[cfg(feature = "latency-bench")]
+        let utterance = utterance.with_piece(self.next_piece(&mark));
         let words_waited = sinks.held() != Held::Nothing;
         if let Err(error) = sinks.close_sentence(utterance) {
             if words_waited {
@@ -1423,7 +1435,20 @@ impl Delivery<'_> {
             );
             return;
         }
-        self.announce(&mark.text, mark.spacing, None, sinks.held());
+        self.announce(
+            &mark.punctuated.text,
+            mark.punctuated.spacing,
+            None,
+            sinks.held(),
+        );
+    }
+
+    #[cfg(feature = "latency-bench")]
+    fn next_piece(&mut self, typed: &Sourced) -> u64 {
+        let piece = self.pieces;
+        self.pieces += 1;
+        marks::sink(piece, typed.sources(), typed.pairs_per_word());
+        piece
     }
 
     fn announce(&mut self, text: &str, spacing: Spacing, speaker: Option<SpeakerName>, held: Held) {
@@ -1618,6 +1643,12 @@ where
             .ended_at()
             .map(|ended| ended.elapsed().as_millis()),
         "dictation stage completed"
+    );
+    #[cfg(feature = "latency-bench")]
+    marks::phase_timed(
+        marks::Phase::Delivery,
+        stage_started.elapsed(),
+        recording.ended_at().map(|ended| ended.elapsed()),
     );
     Ok(())
 }
@@ -1867,6 +1898,12 @@ fn log_capture_stage(recording: &RecordingReader, stage_started: Instant) {
         elapsed_ms = ended_at.duration_since(stage_started).as_millis(),
         audio_ms = recording.duration().as_millis(),
         "dictation stage completed"
+    );
+    #[cfg(feature = "latency-bench")]
+    marks::phase_timed(
+        marks::Phase::Recording,
+        ended_at.duration_since(stage_started),
+        None,
     );
 }
 
@@ -3523,13 +3560,12 @@ mod tests {
         let mut reads = 0;
         let mut read = ReadNames(|| in_turn(&mut reads, &[&first, &twenty]));
         let mut ends = switching(&mut read);
+        let segment = TranscriptSegment::new("it is twenty", None).unwrap();
         assert_eq!(
-            ends.push(
-                &TranscriptSegment::new("it is twenty", None).unwrap(),
-                "it is twenty"
-            )
-            .unwrap()
-            .text,
+            ends.push(&segment, segment.as_str())
+                .unwrap()
+                .punctuated
+                .text,
             "it is"
         );
 
@@ -3537,7 +3573,7 @@ mod tests {
 
         // With personal words alone, "twenty" types "20". The listed word
         // claims it, so it stays.
-        assert_eq!(released.text, "twenty");
+        assert_eq!(released.punctuated.text, "twenty");
     }
 
     #[test]
@@ -3547,13 +3583,12 @@ mod tests {
         let mut reads = 0;
         let mut read = ReadNames(|| in_turn(&mut reads, &[&first, &twenty]));
         let mut ends = switching(&mut read);
+        let segment = TranscriptSegment::new("it is twenty", None).unwrap();
         assert_eq!(
-            ends.push(
-                &TranscriptSegment::new("it is twenty", None).unwrap(),
-                "it is twenty"
-            )
-            .unwrap()
-            .text,
+            ends.push(&segment, segment.as_str())
+                .unwrap()
+                .punctuated
+                .text,
             "it is"
         );
 
@@ -6858,6 +6893,205 @@ mod tests {
     #[test]
     fn a_held_number_waits_while_the_decoder_writes_on() {
         assert_eq!(paused_after_twenty("one"), ["segment:it is", "segment:21"]);
+    }
+
+    #[cfg(feature = "latency-bench")]
+    mod marked {
+        use super::*;
+
+        const MARKED: &str = "latency_marks";
+
+        static SEEN: Mutex<Vec<(tracing::span::Id, aria_kit::marks::Mark)>> =
+            Mutex::new(Vec::new());
+
+        struct MarkRecorder;
+
+        impl<S> tracing_subscriber::Layer<S> for MarkRecorder
+        where
+            S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+        {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                context: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let Some(span) = context
+                    .event_scope(event)
+                    .and_then(|scope| scope.from_root().find(|span| span.name() == MARKED))
+                else {
+                    return;
+                };
+                let mark = aria_kit::marks::Mark::from_event(event)
+                    .expect("an emitter wrote every event on the marks target");
+                SEEN.lock().unwrap().push((span.id(), mark));
+            }
+        }
+
+        /// A thread-local subscriber misses decoder events. The global
+        /// subscriber uses a separate span for each test.
+        fn marks_of(act: impl FnOnce()) -> Vec<aria_kit::marks::Mark> {
+            static INSTALLED: std::sync::Once = std::sync::Once::new();
+            INSTALLED.call_once(|| {
+                use tracing_subscriber::layer::SubscriberExt;
+                let marks = tracing_subscriber::filter::filter_fn(|metadata| {
+                    metadata.target() == aria_kit::marks::TARGET || metadata.name() == MARKED
+                });
+                let subscriber = tracing_subscriber::registry()
+                    .with(tracing_subscriber::Layer::with_filter(MarkRecorder, marks));
+                tracing::subscriber::set_global_default(subscriber)
+                    .expect("no other test installs a global subscriber");
+            });
+            let span = tracing::info_span!(MARKED);
+            let id = span.id().expect("the global subscriber records the span");
+            span.in_scope(act);
+            let mut seen = SEEN.lock().unwrap();
+            let (ours, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *seen)
+                .into_iter()
+                .partition(|(span, _)| *span == id);
+            *seen = others;
+            ours.into_iter().map(|(_, mark)| mark).collect()
+        }
+
+        #[test]
+        fn a_streamed_press_marks_each_word_from_decoder_to_field() {
+            use crate::dictation::Placed;
+            use crate::dictation::testing::WatchLog;
+            use aria_kit::marks::Mark;
+            use aria_kit::transcription::{OperationSource, OperationStep, TranscriptUpdate};
+            use std::collections::BTreeSet;
+
+            let model = Operations(|_: &CancelToken| {
+                let mut step = 0;
+                OperationSource::new("scripted", move |reader, _previews| {
+                    step += 1;
+                    reader.fill().map_err(TranscriptionError::Capture)?;
+                    let read_to = reader.held_to();
+                    let text = match step {
+                        1 => "it is twenty",
+                        2 => "one apple",
+                        _ => {
+                            return Ok(OperationStep::Complete {
+                                transcript: Transcript::new("it is twenty one apple")?,
+                                retained_from: 0,
+                                read_to,
+                            });
+                        }
+                    };
+                    Ok(OperationStep::Update {
+                        update: TranscriptUpdate::Finalized(TranscriptSegment::new(text, None)?),
+                        retained_from: 0,
+                        read_to,
+                        completed: None,
+                    })
+                })
+            });
+            let (_directory, capture) = capture();
+            let log = CallLog::default();
+            let watch = Arc::new(WatchLog::default());
+            let pipeline = DictationPipeline::new(
+                capture,
+                Transcription::<_, Streaming>::delegated(model),
+                (log.history(), log.cursor().with_watch(watch.clone())),
+            );
+
+            let seen = marks_of(|| {
+                pipeline.run(streaming()).unwrap();
+            });
+
+            assert_eq!(segments(&log), ["segment:it is", "segment:21 apple"]);
+            let mut finalized: Vec<u32> = seen
+                .iter()
+                .flat_map(|mark| match mark {
+                    Mark::Finalized { words, .. } => words.as_slice(),
+                    _ => &[],
+                })
+                .copied()
+                .collect();
+            finalized.sort_unstable();
+            assert_eq!(finalized, (0..5).collect::<Vec<_>>());
+            let released: BTreeSet<u32> = seen
+                .iter()
+                .flat_map(|mark| match mark {
+                    Mark::Released { words } => words.as_slice(),
+                    _ => &[],
+                })
+                .copied()
+                .collect();
+            assert!(released.iter().all(|word| finalized.contains(word)));
+            let pieces: Vec<&[u32]> = seen
+                .iter()
+                .filter_map(|mark| match mark {
+                    Mark::Sink { words, .. } => Some(words.as_slice()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(pieces.len(), 2);
+            for piece in &pieces {
+                assert!(piece.iter().all(|word| released.contains(word)));
+            }
+            let layouts: Vec<Vec<Placed>> =
+                watch.seen().into_iter().map(|seen| seen.layout).collect();
+            let placed = |piece, bytes| Placed { piece, bytes };
+            assert_eq!(layouts, [[placed(0, 0..5)], [placed(1, 1..9)]]);
+            let held = seen
+                .iter()
+                .position(|mark| matches!(mark, Mark::Held { .. }))
+                .expect("a word was held");
+            assert_eq!(seen[held], Mark::Held { words: vec![2] });
+            assert!(seen[held..].iter().any(|mark| matches!(
+                mark,
+                Mark::CorrectionStarted { words } if words.starts_with(&[2, 3])
+            )));
+            assert_eq!(pieces[1], [2, 3, 4]);
+            assert!(seen.contains(&Mark::Admitting {
+                admission: aria_kit::speaker::Admission::Everyone,
+            }));
+            let phases: Vec<aria_kit::marks::Phase> = seen
+                .iter()
+                .filter_map(|mark| match mark {
+                    Mark::PhaseTimed { phase, .. } => Some(*phase),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                phases,
+                [
+                    aria_kit::marks::Phase::Recording,
+                    aria_kit::marks::Phase::Transcription
+                ]
+            );
+        }
+
+        #[test]
+        fn a_piece_marks_its_sources_per_word_only_while_cleanup_keeps_each_word() {
+            use aria_kit::marks::Mark;
+
+            for (cleaned, per_word) in [("It is fine", true), ("it was fine", false)] {
+                let control = ExecutionControl::for_test(StopMode::Manual);
+                let events = DictationEventEmitter::unsubscribed();
+                let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+                let mut published =
+                    Published::new(&settings, no_terms(), &control, &events, Instant::now());
+                let log = CallLog::default();
+                let mut sinks = (log.history(), log.cursor());
+                let heard = heard("it is fine");
+
+                let seen = marks_of(|| {
+                    publish_corrected(&mut published, heard, cleaned, &mut sinks).unwrap();
+                });
+
+                let pieces: Vec<&Mark> = seen
+                    .iter()
+                    .filter(|mark| matches!(mark, Mark::Sink { .. }))
+                    .collect();
+                let piece = Mark::Sink {
+                    piece: 0,
+                    words: vec![0, 1, 2],
+                    per_word,
+                };
+                assert_eq!(pieces, [&piece], "{cleaned}");
+            }
+        }
     }
 
     #[test]

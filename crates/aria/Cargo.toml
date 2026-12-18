@@ -48,33 +48,16 @@ aria-stt = { workspace = true, features = [ "parakeet-mlx" ] }
 aria-stt = { workspace = true, features = [ "parakeet-gpu" ] }
 aria-tts = { workspace = true, features = [ "qwen-accelerate" ] }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2            = { workspace = true }
-objc2-app-kit    = { version = "0.3.2", default-features = false, features = [ "NSRunningApplication", "libc", "std" ] }
-objc2-foundation = { workspace = true, features = [ "NSString", "std" ] }
-cidre            = { workspace = true, features = [ "ax", "core_audio", "dispatch", "macos_14_2" ] }
-
 [dev-dependencies]
-tonic         = { version = "0.14", features = [ "tls-ring" ] }
 aria-daemon   = { workspace = true, features = [ "test-util" ] }
 aria-voice    = { workspace = true }
 aria-settings = { workspace = true, features = [ "test-util" ] }
 aria-kit      = { workspace = true, features = [ "test-util" ] }
 aria-testkit  = { workspace = true }
-tokio         = { workspace = true, features = [ "io-util", "macros", "net", "rt-multi-thread", "sync", "time" ] }
-serde         = { workspace = true }
 
 # Each catalog case is its own test, so the catalog brings its own runner.
 [[test]]
 name    = "acceptance"
-harness = false
-
-[[bench]]
-name    = "dictation_latency"
-harness = false
-
-[[bench]]
-name    = "first_text"
 harness = false
 
 [build-dependencies]

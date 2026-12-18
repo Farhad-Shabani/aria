@@ -161,6 +161,8 @@ impl Supervised for DictationActor {
 
 impl DictationActor {
     fn start(&mut self, command: DictationCommand, shutdown: &CancellationToken) {
+        #[cfg(feature = "latency-bench")]
+        aria_kit::marks::dispatched();
         let DictationCommand {
             request,
             auto_stop,

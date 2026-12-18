@@ -10,7 +10,7 @@ pub use backtrack::Backtrack;
 mod built_in_words;
 mod claim;
 mod corrector;
-pub use corrector::{SegmentCorrector, StreamEnd};
+pub use corrector::{SegmentCorrector, Sourced, SourcedEnd, StreamEnd};
 mod deferred;
 mod disfluencies;
 mod known_names;

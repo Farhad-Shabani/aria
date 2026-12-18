@@ -14,12 +14,13 @@ use serde::Serialize;
 use super::score;
 use super::score::{WrittenReferenceError, validate_written};
 
-const MANIFEST: &str = "manifest.tsv";
+pub(crate) const MANIFEST: &str = "manifest.tsv";
 const PROJECT: &str = "project";
 const DICTIONARY: &str = "dictionary.txt";
 
 #[derive(Debug, Clone)]
 pub struct Corpus {
+    folder: PathBuf,
     name: String,
     entries: Vec<CorpusEntry>,
     vocabulary: VocabularyInputs,
@@ -116,11 +117,16 @@ impl Corpus {
             source,
         })?;
         Ok(Self {
+            folder: dir.to_owned(),
             name,
             entries,
             vocabulary,
             sha256,
         })
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 
     pub fn name(&self) -> &str {

@@ -49,6 +49,12 @@ fi
 target=${CARGO_TARGET_DIR:-target}
 mkdir -p "$target/release"
 if [ -f base-checkout ]; then
+    # The base revision may not declare the latency feature.
+    [[ " $* " != *" --features "* ]] || exit 1
+    if [ -n "${FAIL_BASE_BUILD:-}" ]; then
+        echo "error: could not compile the base" >&2
+        exit 101
+    fi
     if [ -f "$TMPDIR/target/CACHEDIR.TAG" ]; then
         [[ -f "$target/release/dependency" && $(cat "$target/release/aria-bench-driver") == cleaned ]] || exit 1
     else
@@ -56,6 +62,7 @@ if [ -f base-checkout ]; then
     fi
     echo measured > "$target/release/aria-bench-driver"
 else
+    [[ " $* " == *" --features aria-bench-driver/latency-bench "* ]] || exit 1
     touch "$target/CACHEDIR.TAG" "$target/release/dependency"
     echo candidate > "$target/release/aria-bench-driver"
 fi
@@ -183,6 +190,12 @@ for failed in candidate measured; do
         exit 1
     fi
 done
+
+if FAIL_BASE_BUILD=1 EXPECTED=measured just accuracy-check "" revision small > failure.log 2>&1; then
+    echo "accepted a base that failed to build" >&2
+    exit 1
+fi
+grep -qF 'could not compile the base' failure.log
 
 script=crates/aria-bench/scripts/accuracy.sh
 mv target/CACHEDIR.TAG target/unmarked

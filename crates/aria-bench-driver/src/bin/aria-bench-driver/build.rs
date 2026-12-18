@@ -8,3 +8,12 @@ pub(crate) fn build() -> Build {
         version: env!("CARGO_PKG_VERSION").to_owned(),
     }
 }
+
+#[cfg(feature = "latency-bench")]
+pub(crate) const fn profile() -> &'static str {
+    if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    }
+}

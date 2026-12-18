@@ -28,17 +28,19 @@ pub struct RunDir {
 impl RunDir {
     /// The run folder must not exist.
     pub fn create(path: &Path) -> Result<Self, RunError> {
-        let io = |source| RunError::Io {
-            path: path.to_owned(),
-            source,
-        };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(io)?;
-        }
-        fs::create_dir(path).map_err(io)?;
-        for folder in [path.to_owned(), path.join(READOUTS), path.join(LOGS)] {
+        super::create_run_directory(path).map_err(|source| match source {
+            PrivateDirectoryError::Create(source) => RunError::Io {
+                path: path.to_owned(),
+                source,
+            },
+            source => RunError::Folder {
+                path: path.to_owned(),
+                source,
+            },
+        })?;
+        for folder in [path.join(READOUTS), path.join(LOGS)] {
             prepare_directory(&folder).map_err(|source| RunError::Folder {
-                path: folder.clone(),
+                path: folder,
                 source,
             })?;
         }

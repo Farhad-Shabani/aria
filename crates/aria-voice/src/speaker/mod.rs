@@ -99,10 +99,13 @@ pub fn tracking_segmenter(config: &SpeakerConfig) -> Option<Pyannote> {
 /// The profiles the shipped embedder can compare against. One enrollment
 /// serves every feature that recognizes a speaker.
 pub fn enrolled(config: &SpeakerConfig) -> Vec<Profile> {
-    usable_profiles(
-        ProfileStore::open(&config.profiles_dir)
-            .read_for(wespeaker::NAME, wespeaker::EMBEDDING_DIM),
-    )
+    usable_profiles(read_enrolled(&config.profiles_dir))
+}
+
+/// Check `unreadable` even on success. Only compatible profiles participate in
+/// speaker matching.
+pub fn read_enrolled(profiles_dir: &std::path::Path) -> Result<StoredProfiles, ProfileError> {
+    ProfileStore::open(profiles_dir).read_for(wespeaker::NAME, wespeaker::EMBEDDING_DIM)
 }
 
 /// The profiles that loaded. A failed read is logged and left out, so one

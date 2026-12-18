@@ -3,28 +3,17 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use aria_bench_driver::{
-    Delivery, Depth, JobError, ModelIdentity, Outcome, ReadoutError, ReadoutFile, ReadoutHeader,
-    ReadoutLine, VocabularyFiles, read_job,
+    Depth, ModelIdentity, Outcome, ReadoutError, ReadoutFile, ReadoutHeader, ReadoutLine,
+    VocabularyFiles, read_job,
 };
 use aria_kit::primitives::error_chain;
-use aria_voice::dictation::Cleanup;
 use aria_voice::stt::{Language, Recognizer, TranscriptionError};
 
 use crate::decode::Decoder;
-use crate::engine::{Prepared, StreamPlan};
-use crate::pipeline::{self, CLEANED, NameSource, Presser};
+use crate::engine::Prepared;
+use crate::pipeline::{self, NameSource, PressPlan, Presser};
 use crate::vocabulary::Vocabulary;
-use crate::{Failure, Unsupported, build, engine};
-
-enum Plan<'j> {
-    Model,
-    Stream(StreamPlan),
-    Pipeline {
-        delivery: Delivery,
-        names: Option<&'j VocabularyFiles>,
-        cleanup: Cleanup,
-    },
-}
+use crate::{Failure, Unsupported, build, engine, job_failure};
 
 enum Runner {
     Decode(Decoder),
@@ -43,22 +32,125 @@ impl Runner {
     }
 }
 
-struct Startup {
+pub(crate) struct Startup {
+    pub(crate) load: Duration,
+    pub(crate) warmup: Duration,
+    pub(crate) fingerprint: Duration,
+    pub(crate) other: Duration,
+}
+
+impl Startup {
+    fn since(started: Instant, warmup: Warmup, fingerprint: Duration) -> Self {
+        let total = started.elapsed();
+        Self {
+            load: warmup.load,
+            warmup: warmup.warmup,
+            fingerprint,
+            other: total.saturating_sub(warmup.load + warmup.warmup + fingerprint),
+        }
+    }
+
+    pub(crate) fn load_ms(&self) -> u64 {
+        let total = self.load + self.warmup + self.fingerprint + self.other;
+        u64::try_from(total.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn report(&self) {
+        eprintln!(
+            "startup: load={}ms warmup={}ms fingerprint={}ms other={}ms",
+            self.load.as_millis(),
+            self.warmup.as_millis(),
+            self.fingerprint.as_millis(),
+            self.other.as_millis(),
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Warmup {
     load: Duration,
     warmup: Duration,
-    fingerprint: Duration,
-    other: Duration,
+}
+
+fn load_recognizer(
+    prepared: Prepared,
+    language: &Language,
+    load: impl FnOnce(Prepared) -> Result<Box<dyn Recognizer>, TranscriptionError>,
+) -> Result<(Box<dyn Recognizer>, Warmup), Failure> {
+    let loading = Instant::now();
+    let recognizer = load(prepared)
+        .context("loading the model")
+        .map_err(Failure::Failed)?;
+    let loaded = Instant::now();
+    engine::warm_up(recognizer.as_ref(), language)
+        .context("warming up the model")
+        .map_err(Failure::Failed)?;
+    let warmup = Warmup {
+        load: loaded - loading,
+        warmup: loaded.elapsed(),
+    };
+    Ok((recognizer, warmup))
+}
+
+pub(crate) fn finish_startup(
+    started: Instant,
+    warmup: Warmup,
+    model: &Path,
+    inspect: impl FnOnce(&Path) -> std::io::Result<ModelIdentity>,
+) -> Result<(ModelIdentity, Startup), Failure> {
+    let hashing = Instant::now();
+    let identity = inspect(model)
+        .context("reading the model's files")
+        .map_err(Failure::Failed)?;
+    Ok((identity, Startup::since(started, warmup, hashing.elapsed())))
+}
+
+pub(crate) fn load_pipeline(
+    press: PressPlan<'_>,
+    output: &Path,
+    home: &Path,
+    prepared: Prepared,
+    language: &Language,
+    load: impl FnOnce(Prepared) -> Result<Box<dyn Recognizer>, TranscriptionError>,
+) -> Result<(Presser, Warmup), Failure> {
+    let names = names(press.names, output, home)?;
+    let stream = prepared.stream_plan().map(|plan| plan.stream);
+    let (recognizer, warmup) = load_recognizer(prepared, language, load)?;
+    let presser = Presser::load(
+        recognizer,
+        stream,
+        language.clone(),
+        press.delivery,
+        press.cleanup,
+        names,
+        press.application,
+    )
+    .context("loading the speech detector")
+    .map_err(Failure::Failed)?;
+    Ok((presser, warmup))
+}
+
+fn names(
+    files: Option<&VocabularyFiles>,
+    output: &Path,
+    home: &Path,
+) -> Result<NameSource, Failure> {
+    let Some(files) = files else {
+        return Ok(NameSource::None);
+    };
+    let folder = output
+        .parent()
+        .context("the output has no folder")
+        .map_err(Failure::Usage)?;
+    Ok(NameSource::indexed(
+        Vocabulary::start(files, folder, home)
+            .context("loading the vocabulary")
+            .map_err(Failure::Failed)?,
+    ))
 }
 
 pub(crate) fn run(job: &Path, home: &Path) -> Result<(), Failure> {
-    let startup = run_with(job, home, Prepared::load, ModelIdentity::inspect)?;
-    eprintln!(
-        "startup: load={}ms warmup={}ms fingerprint={}ms other={}ms",
-        startup.load.as_millis(),
-        startup.warmup.as_millis(),
-        startup.fingerprint.as_millis(),
-        startup.other.as_millis(),
-    );
+    run_with(job, home, Prepared::load, ModelIdentity::inspect)?.report();
     Ok(())
 }
 
@@ -70,112 +162,42 @@ fn run_with(
     inspect: impl FnOnce(&Path) -> std::io::Result<ModelIdentity>,
 ) -> Result<Startup, Failure> {
     let started = Instant::now();
-    let job = read_job(job).map_err(|error| match error {
-        JobError::Unsupported { .. } | JobError::Unreadable { .. } => {
-            Failure::Unsupported(Unsupported(error.to_string()))
-        }
-        JobError::Io { .. } | JobError::Encode { .. } => Failure::Failed(error.into()),
-        JobError::Malformed { .. } | JobError::Invalid(_) => Failure::Usage(error.into()),
-    })?;
-    let resolved = engine::resolve(job.engine(), home)?;
-    let prepared = engine::prepare(&resolved.config)
-        .context("checking the model")
-        .map_err(Failure::Failed)?;
-    let stream = prepared.stream_plan();
-    let plan = match job.depth() {
-        Depth::Model => Plan::Model,
-        Depth::Stream => Plan::Stream(
-            stream.ok_or_else(|| Unsupported("this backend does not stream".to_owned()))?,
-        ),
-        Depth::Pipeline { delivery, .. } => Plan::Pipeline {
-            delivery: *delivery,
-            names: None,
-            cleanup: Cleanup::default(),
-        },
-        Depth::Vocabulary {
-            delivery, names, ..
-        } => Plan::Pipeline {
-            delivery: *delivery,
-            names: Some(names),
-            cleanup: Cleanup::default(),
-        },
-        Depth::Cleaned {
-            delivery, names, ..
-        } => Plan::Pipeline {
-            delivery: *delivery,
-            names: Some(names),
-            cleanup: CLEANED,
-        },
+    let job = read_job(job).map_err(job_failure)?;
+    let (resolved, prepared) = engine::prepare_job(job.engine(), home)?;
+    let stream = if *job.depth() == Depth::Stream {
+        Some(
+            prepared
+                .stream_plan()
+                .ok_or_else(|| Unsupported("this backend does not stream".to_owned()))?,
+        )
+    } else {
+        None
     };
     let failed = |error: ReadoutError| Failure::Failed(error.into());
     let readout = ReadoutFile::create(job.readout()).map_err(failed)?;
-    let names = match &plan {
-        Plan::Pipeline {
-            names: Some(names), ..
-        } => {
-            let folder = job
-                .readout()
-                .parent()
-                .context("the readout has no folder")
-                .map_err(Failure::Usage)?;
-            NameSource::indexed(
-                Vocabulary::start(names, folder, home)
-                    .context("loading the vocabulary")
-                    .map_err(Failure::Failed)?,
-            )
-        }
-        Plan::Model | Plan::Stream(_) | Plan::Pipeline { names: None, .. } => NameSource::None,
+    let (mut runner, warmup) = if let Some(press) = PressPlan::from_depth(job.depth()) {
+        let (presser, warmup) = load_pipeline(
+            press,
+            job.readout(),
+            home,
+            prepared,
+            &resolved.language,
+            load,
+        )?;
+        (Runner::Press(Box::new(presser)), warmup)
+    } else {
+        let (recognizer, warmup) = load_recognizer(prepared, &resolved.language, load)?;
+        let decoder = match stream {
+            Some(plan) => Decoder::stream(recognizer, plan),
+            None => Decoder::model(recognizer),
+        };
+        (Runner::Decode(decoder), warmup)
     };
-    let loading = Instant::now();
-    let recognizer = load(prepared)
-        .context("loading the model")
-        .map_err(Failure::Failed)?;
-    let loaded = Instant::now();
-    engine::warm_up(recognizer.as_ref(), &resolved.language)
-        .context("warming up the model")
-        .map_err(Failure::Failed)?;
-    let warmed = Instant::now();
-    let (mut runner, writing, stride_ms) = match plan {
-        Plan::Model => (Runner::Decode(Decoder::model(recognizer)), None, None),
-        Plan::Stream(plan) => (
-            Runner::Decode(Decoder::stream(recognizer, plan)),
-            None,
-            Some(plan.stride_ms()),
-        ),
-        Plan::Pipeline {
-            delivery, cleanup, ..
-        } => {
-            let presser = Presser::load(
-                recognizer,
-                stream.map(|plan| plan.stream),
-                resolved.language.clone(),
-                delivery,
-                cleanup,
-                names,
-                job.depth().application(),
-            )
-            .context("loading the speech detector")
-            .map_err(Failure::Failed)?;
-            let writing = presser.writing();
-            (
-                Runner::Press(Box::new(presser)),
-                Some(writing),
-                Some(pipeline::stride_ms()),
-            )
-        }
+    let (writing, stride_ms) = match &runner {
+        Runner::Press(presser) => (Some(presser.writing()), Some(pipeline::stride_ms())),
+        Runner::Decode(_) => (None, stream.map(|plan| plan.stride_ms())),
     };
-    let hashing = Instant::now();
-    let model = inspect(&resolved.model)
-        .context("reading the model's files")
-        .map_err(Failure::Failed)?;
-    let ready = Instant::now();
-    let startup = Startup {
-        load: loaded - loading,
-        warmup: warmed - loaded,
-        fingerprint: ready - hashing,
-        other: (loading - started) + (hashing - warmed),
-    };
-    let load_ms = u64::try_from((ready - started).as_millis()).unwrap_or(u64::MAX);
+    let (model, startup) = finish_startup(started, warmup, &resolved.model, inspect)?;
 
     let header = ReadoutHeader {
         build: build::build(),
@@ -184,7 +206,7 @@ fn run_with(
         language: resolved.language.as_str().to_owned(),
         writing,
         stride_ms,
-        load_ms,
+        load_ms: startup.load_ms(),
     };
     let mut readout = readout.start(&header).map_err(failed)?;
     let mut progress = std::io::stdout().lock();
@@ -207,8 +229,9 @@ fn run_with(
 
 #[cfg(test)]
 mod tests {
-    use aria_bench_driver::{Device, Engine, Job, Writing, read_readout_for, write_job};
+    use aria_bench_driver::{Delivery, Device, Engine, Job, Writing, read_readout_for, write_job};
     use aria_kit::audio::canonical_samples;
+    use aria_voice::dictation::Cleanup;
 
     use super::*;
     use crate::scripted::{Scripted, plan};

@@ -41,6 +41,13 @@ pub(crate) enum HearingError {
     Tracking(TrackingError),
 }
 
+#[cfg_attr(
+    feature = "latency-bench",
+    expect(
+        clippy::large_enum_variant,
+        reason = "word ordinals grow segments only in benchmark builds"
+    )
+)]
 pub(crate) enum Event {
     /// The walk judged more of the recording. Only a hearing with a
     /// tracker has one.

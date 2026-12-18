@@ -7,8 +7,13 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use aria_platform::runtime::{PreparedRuntimePaths, RuntimeError, RuntimePaths};
+#[cfg(feature = "latency-bench")]
+use aria_voice::dictation::DeliveryWatch;
 
 use super::assembly::{self, DaemonError};
+#[cfg(feature = "latency-bench")]
+use super::hosted::HostedCapture;
+use super::hosted::Hosting;
 use super::shutdown::ShutdownSignal;
 use crate::daemon::config::WakeWordOverride;
 
@@ -34,6 +39,7 @@ pub struct Daemon {
     paths: PreparedRuntimePaths,
     lifetime: DaemonLifetime,
     wake_word: WakeWordOverride,
+    hosting: Hosting,
 }
 
 impl Daemon {
@@ -50,6 +56,7 @@ impl Daemon {
             runtime_dir: None,
             lifetime: DaemonLifetime::Persistent,
             wake_word: WakeWordOverride::Inherit,
+            hosting: Hosting::default(),
         }
     }
 
@@ -68,7 +75,7 @@ impl Daemon {
     // a signal during it must queue rather than kill the process.
     pub fn run(self) -> Result<(), DaemonError> {
         let shutdown = ShutdownSignal::install().map_err(DaemonError::Shutdown)?;
-        assembly::build(&self.paths, self.lifetime, self.wake_word)?
+        assembly::build(&self.paths, self.lifetime, self.wake_word, self.hosting)?
             .run(shutdown)
             .map_err(DaemonError::Run)
     }
@@ -78,7 +85,13 @@ impl Daemon {
     // Signals install before the build for the same reason as in `run`.
     pub fn spawn(self) -> Result<RunningDaemon, DaemonError> {
         let shutdown = ShutdownSignal::install().map_err(DaemonError::Shutdown)?;
-        let inner = spawn_runtime(&self.paths, self.lifetime, self.wake_word, shutdown)?;
+        let inner = spawn_runtime(
+            &self.paths,
+            self.lifetime,
+            self.wake_word,
+            self.hosting,
+            shutdown,
+        )?;
         Ok(RunningDaemon {
             paths: self.paths,
             inner,
@@ -90,6 +103,7 @@ pub struct DaemonBuilder {
     runtime_dir: Option<PathBuf>,
     lifetime: DaemonLifetime,
     wake_word: WakeWordOverride,
+    hosting: Hosting,
 }
 
 impl DaemonBuilder {
@@ -110,6 +124,22 @@ impl DaemonBuilder {
         self
     }
 
+    /// Hosted capture replaces the configured input and makes the daemon run
+    /// unattended.
+    #[cfg(feature = "latency-bench")]
+    pub fn with_hosted_capture(mut self, capture: HostedCapture) -> Self {
+        self.hosting = self.hosting.capturing(capture);
+        self
+    }
+
+    /// The watch can block delivery before it affects the target. The daemon
+    /// runs unattended.
+    #[cfg(feature = "latency-bench")]
+    pub fn with_delivery_watch(mut self, watch: Arc<dyn DeliveryWatch>) -> Self {
+        self.hosting = self.hosting.watching(watch);
+        self
+    }
+
     pub fn open(self) -> Result<Daemon, RuntimeError> {
         let paths = match self.runtime_dir {
             Some(directory) => RuntimePaths::in_directory(directory).prepare()?,
@@ -119,6 +149,7 @@ impl DaemonBuilder {
             paths,
             lifetime: self.lifetime,
             wake_word: self.wake_word,
+            hosting: self.hosting,
         })
     }
 }
@@ -241,9 +272,13 @@ pub(super) fn spawn_runtime(
     paths: &PreparedRuntimePaths,
     lifetime: DaemonLifetime,
     wake_word: WakeWordOverride,
+    hosting: Hosting,
     shutdown: ShutdownSignal,
 ) -> Result<SpawnedRuntime, DaemonError> {
-    spawn_server(assembly::build(paths, lifetime, wake_word)?, shutdown)
+    spawn_server(
+        assembly::build(paths, lifetime, wake_word, hosting)?,
+        shutdown,
+    )
 }
 
 pub(super) fn spawn_server(

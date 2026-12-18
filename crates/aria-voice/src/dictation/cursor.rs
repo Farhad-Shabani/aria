@@ -1,4 +1,5 @@
 mod insertion;
+mod watch;
 
 use insertion::Post;
 
@@ -14,6 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use insertion::Insertion;
+#[cfg(feature = "latency-bench")]
+pub use watch::{Attempt, DeliveryWatch, Placed};
+use watch::{NO_LAYOUT, Watching};
 
 pub(super) const QUEUE_RETRY: Duration = Duration::from_millis(250);
 
@@ -22,6 +26,7 @@ pub(super) const QUEUE_RETRY: Duration = Duration::from_millis(250);
 pub struct Cursor<D: TextDelivery> {
     /// Shared with the offered Return, which presses after the press ends.
     delivery: Arc<D>,
+    watching: Watching,
     session: Option<Session<D>>,
     /// Offered by the dictation that finished last, until taken or the next
     /// one starts.
@@ -31,6 +36,7 @@ pub struct Cursor<D: TextDelivery> {
 struct Target<D: TextDelivery> {
     policy: TargetPolicy,
     prepared: D::Prepared,
+    watching: Watching,
 }
 
 impl<D: TextDelivery> Target<D> {
@@ -39,6 +45,7 @@ impl<D: TextDelivery> Target<D> {
         output: OutputMode,
         delivery: &D,
         control: &ExecutionControl,
+        watching: &Watching,
     ) -> Result<Self, DeliveryError> {
         policy.confirm_front(delivery)?;
         let prepared = delivery.prepare(output, should_cancel(control))?;
@@ -46,6 +53,7 @@ impl<D: TextDelivery> Target<D> {
         Ok(Self {
             policy: policy.clone(),
             prepared,
+            watching: watching.clone(),
         })
     }
 
@@ -60,8 +68,10 @@ impl<D: TextDelivery> Target<D> {
             return Err(DeliveryError::ApplicationExcluded);
         }
         let clipboard = delivery.prepare(OutputMode::Copy, should_cancel(control))?;
-        delivery
-            .deliver(&clipboard, text, should_cancel(control))
+        self.watching
+            .write(delivery, &clipboard, text, &NO_LAYOUT, || {
+                delivery.deliver(&clipboard, text, should_cancel(control))
+            })
             .map(Into::into)
     }
 
@@ -73,7 +83,9 @@ impl<D: TextDelivery> Target<D> {
         let application = delivery.target_application(&self.prepared).cloned();
         let delivery = Arc::clone(delivery);
         Some(ReturnOffer::new(application, move |cancel| {
-            delivery.press_return(&self.prepared, || cancel.is_cancelled())
+            self.watching.guarded(&*delivery, &self.prepared, || {
+                delivery.press_return(&self.prepared, || cancel.is_cancelled())
+            })
         }))
     }
 }
@@ -185,9 +197,10 @@ impl<D: TextDelivery> Session<D> {
         settings: &DictationSettings,
         delivery: &D,
         control: &Arc<ExecutionControl>,
+        watching: &Watching,
     ) -> Result<Self, DeliveryError> {
         let plan = Plan::from_settings(settings)?;
-        let target = Target::prepare(&settings.target, plan.output(), delivery, control)?;
+        let target = Target::prepare(&settings.target, plan.output(), delivery, control, watching)?;
         if plan.waits_for_focus() {
             // A Return taken during this read could land in a different field of the same app.
             let _ = delivery.caret(&target.prepared);
@@ -322,7 +335,11 @@ impl<D: TextDelivery> Session<D> {
             return Ok(());
         }
         let finished = self.insertion.following(&self.target, delivery, |_| {
-            delivery.finish(&self.target.prepared, should_cancel(&self.control))
+            self.target
+                .watching
+                .guarded(delivery, &self.target.prepared, || {
+                    delivery.finish(&self.target.prepared, should_cancel(&self.control))
+                })
         });
         match finished {
             Err(DeliveryError::Cancelled) => return Err(DeliveryError::Cancelled),
@@ -359,7 +376,11 @@ impl<D: TextDelivery> Session<D> {
             return;
         }
         match self.insertion.following(&self.target, delivery, |_| {
-            delivery.press_return(&self.target.prepared, should_cancel(&self.control))
+            self.target
+                .watching
+                .guarded(delivery, &self.target.prepared, || {
+                    delivery.press_return(&self.target.prepared, should_cancel(&self.control))
+                })
         }) {
             Ok(()) => taken.mark_pressed(),
             Err(error) => tracing::warn!(%error, "the Return the person pressed was not pressed"),
@@ -393,9 +414,17 @@ impl<D: TextDelivery> Cursor<D> {
     pub fn new(delivery: D) -> Self {
         Self {
             delivery: Arc::new(delivery),
+            watching: Watching::default(),
             session: None,
             return_offer: None,
         }
+    }
+
+    #[cfg(feature = "latency-bench")]
+    #[must_use]
+    pub fn with_watch(mut self, watch: Arc<dyn DeliveryWatch>) -> Self {
+        self.watching = Watching::new(watch);
+        self
     }
 }
 
@@ -414,7 +443,12 @@ where
         self.return_offer = None;
         self.session = None;
         if settings.route.delivers() {
-            self.session = Some(Session::start(settings, &*self.delivery, control)?);
+            self.session = Some(Session::start(
+                settings,
+                &*self.delivery,
+                control,
+                &self.watching,
+            )?);
         }
         Ok(())
     }
@@ -2523,5 +2557,308 @@ mod tests {
                 "space: "
             ]
         );
+    }
+
+    #[cfg(feature = "latency-bench")]
+    mod watched {
+        use crate::dictation::testing::{Seen, WatchLog};
+
+        use super::*;
+
+        struct Streamed {
+            delivery: RecordingDelivery,
+            pending: std::sync::atomic::AtomicBool,
+        }
+
+        impl TextDelivery for Streamed {
+            type Prepared = OutputMode;
+            const DEFAULT_MODE: OutputMode = OutputMode::Insert;
+            const OUTLIVES_PROCESS: bool = true;
+
+            fn frontmost(&self) -> Option<Application> {
+                None
+            }
+
+            fn prepare(
+                &self,
+                mode: OutputMode,
+                should_cancel: impl Fn() -> bool,
+            ) -> Result<OutputMode, DeliveryError> {
+                self.delivery.prepare(mode, should_cancel)
+            }
+
+            fn finish(
+                &self,
+                prepared: &OutputMode,
+                should_cancel: impl Fn() -> bool,
+            ) -> Result<Finished, DeliveryError> {
+                self.delivery.finish(prepared, should_cancel)
+            }
+
+            fn press_return(
+                &self,
+                prepared: &OutputMode,
+                should_cancel: impl Fn() -> bool,
+            ) -> Result<(), DeliveryError> {
+                self.delivery.press_return(prepared, should_cancel)
+            }
+
+            fn deliver(
+                &self,
+                prepared: &OutputMode,
+                text: &str,
+                should_cancel: impl Fn() -> bool,
+            ) -> Result<Posted, DeliveryError> {
+                self.delivery.deliver(prepared, text, should_cancel)
+            }
+
+            fn deliver_segment(
+                &self,
+                _prepared: &OutputMode,
+                text: &str,
+                _should_cancel: impl Fn() -> bool,
+            ) -> Result<Posted, DeliveryError> {
+                self.delivery.log.push(format!("segment:{text}"));
+                Ok(Posted::Inserted)
+            }
+
+            fn insertion_pending(&self, _prepared: &OutputMode) -> bool {
+                self.pending.load(std::sync::atomic::Ordering::Relaxed)
+            }
+
+            fn deliver_closing_space(
+                &self,
+                prepared: &OutputMode,
+                space: &str,
+                should_cancel: impl Fn() -> bool,
+            ) -> Result<(), DeliveryError> {
+                self.delivery
+                    .deliver_closing_space(prepared, space, should_cancel)
+            }
+
+            fn target_process(&self, prepared: &OutputMode) -> Option<u32> {
+                self.delivery.target_process(prepared)
+            }
+        }
+
+        fn piece(text: &str, piece: u64) -> Utterance<'_> {
+            Utterance {
+                piece: Some(piece),
+                ..streamed(text)
+            }
+        }
+
+        fn watched<D: TextDelivery>(delivery: D) -> (Cursor<D>, Arc<WatchLog>) {
+            let watch = Arc::new(WatchLog::default());
+            (Cursor::new(delivery).with_watch(watch.clone()), watch)
+        }
+
+        fn stream_through(cursor: &mut Cursor<Streamed>) {
+            let control = ExecutionControl::for_test(StopMode::Manual);
+            cursor
+                .dictation_started(
+                    &settings(DeliveryMode::Streaming, OutputMode::Insert),
+                    &control,
+                )
+                .unwrap();
+            cursor.segment(piece("café", 0)).unwrap();
+            let pending = |cursor: &Cursor<Streamed>, held| {
+                cursor
+                    .delivery
+                    .pending
+                    .store(held, std::sync::atomic::Ordering::Relaxed);
+            };
+            pending(cursor, true);
+            cursor.segment(piece("naïve", 1)).unwrap();
+            cursor.segment(piece("über", 2)).unwrap();
+            cursor.retry(Instant::now()).unwrap();
+            assert_eq!(cursor.held(), Held::OnField);
+            pending(cursor, false);
+            cursor.retry(Instant::now()).unwrap();
+            cursor
+                .completed(Utterance::anonymous("café naïve über"))
+                .unwrap();
+            cursor.dictation_finished(Ok(()));
+        }
+
+        #[test]
+        fn a_watch_leaves_streamed_delivery_as_it_was() {
+            let streamed = |log: &CallLog| Streamed {
+                delivery: RecordingDelivery {
+                    log: log.clone(),
+                    fail: false,
+                },
+                pending: std::sync::atomic::AtomicBool::new(false),
+            };
+            let unwatched = CallLog::default();
+            stream_through(&mut Cursor::new(streamed(&unwatched)));
+            let log = CallLog::default();
+            let (mut cursor, watch) = watched(streamed(&log));
+
+            stream_through(&mut cursor);
+
+            assert_eq!(
+                unwatched.entries(),
+                ["prepare:Insert", "segment:café", "segment: naïve über"]
+            );
+            assert_eq!(log.entries(), unwatched.entries());
+            let seen = watch.seen();
+            let placed = |piece, bytes| Placed { piece, bytes };
+            assert_eq!(
+                seen.iter()
+                    .map(|seen| (seen.text.as_str(), seen.layout.clone()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("café", vec![placed(0, 0..5)]),
+                    (" naïve über", vec![placed(1, 1..7), placed(2, 8..13)]),
+                ]
+            );
+            let pieces: Vec<&str> = seen
+                .iter()
+                .flat_map(|seen| {
+                    seen.layout
+                        .iter()
+                        .map(|placed| &seen.text[placed.bytes.clone()])
+                })
+                .collect();
+            assert_eq!(pieces, ["café", "naïve", "über"]);
+            assert!(seen.iter().all(|seen| seen.outcome == Ok(Posted::Inserted)));
+            assert_eq!(watch.admitted(), [Some(TYPED_PROCESS); 3]);
+        }
+
+        #[test]
+        fn text_the_watch_refuses_reaches_no_field_and_waits() {
+            let log = CallLog::default();
+            let (mut cursor, watch) = watched(wandering(&log));
+            cursor
+                .dictation_started(
+                    &settings(DeliveryMode::Streaming, OutputMode::Insert),
+                    &ExecutionControl::for_test(StopMode::Manual),
+                )
+                .unwrap();
+            watch
+                .refusing
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+
+            cursor.segment(piece("hello", 0)).unwrap();
+
+            assert_eq!(cursor.held(), Held::OnPerson);
+            assert_eq!(log.entries(), ["prepare:Insert"]);
+            assert_eq!(
+                watch.seen(),
+                [Seen {
+                    text: "hello".to_owned(),
+                    layout: vec![Placed {
+                        piece: 0,
+                        bytes: 0..5
+                    }],
+                    outcome: Err(DeliveryError::TargetChanged.to_string()),
+                }]
+            );
+            watch
+                .refusing
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            cursor.retry(Instant::now()).unwrap();
+            assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
+        }
+
+        #[test]
+        fn each_attempt_at_a_moved_caret_carries_its_own_layout() {
+            let log = CallLog::default();
+            let (mut cursor, watch) = watched(wandering(&log));
+            cursor
+                .dictation_started(
+                    &settings(DeliveryMode::Streaming, OutputMode::Insert),
+                    &ExecutionControl::for_test(StopMode::Manual),
+                )
+                .unwrap();
+            cursor.segment(piece("hello", 0)).unwrap();
+            cursor.delivery.move_caret(Caret::between("(", ""));
+
+            cursor.segment(piece("there", 1)).unwrap();
+
+            assert_eq!(
+                log.entries(),
+                ["prepare:Insert", "deliver:hello", "deliver:there"]
+            );
+            let placed = |piece, bytes| Placed { piece, bytes };
+            assert_eq!(
+                watch.seen()[1..],
+                [
+                    Seen {
+                        text: " there".to_owned(),
+                        layout: vec![placed(1, 1..6)],
+                        outcome: Err(DeliveryError::CaretMoved.to_string()),
+                    },
+                    Seen {
+                        text: "there".to_owned(),
+                        layout: vec![placed(1, 0..5)],
+                        outcome: Ok(Posted::Inserted),
+                    },
+                ]
+            );
+        }
+
+        #[test]
+        fn leftover_text_copied_passes_the_watch_naming_no_process() {
+            let log = CallLog::default();
+            let (mut cursor, watch) = watched(wandering(&log));
+            cursor
+                .dictation_started(
+                    &settings(DeliveryMode::Streaming, OutputMode::InsertOrCopy),
+                    &ExecutionControl::for_test(StopMode::Manual),
+                )
+                .unwrap();
+            cursor.delivery.leave(|| DeliveryError::TargetChanged);
+            cursor.segment(piece("hello", 0)).unwrap();
+
+            cursor.completed(Utterance::anonymous("hello")).unwrap();
+
+            assert_eq!(
+                log.entries(),
+                ["prepare:Insert", "prepare:Copy", "deliver:hello"]
+            );
+            assert_eq!(watch.admitted().last(), Some(&None));
+            assert_eq!(
+                watch.seen().last(),
+                Some(&Seen {
+                    text: "hello".to_owned(),
+                    layout: Vec::new(),
+                    outcome: Ok(Posted::Copied),
+                })
+            );
+        }
+
+        #[test]
+        fn the_offered_return_passes_the_watch_and_its_cancel() {
+            for (refusing, cancelled) in [(true, false), (false, true), (false, false)] {
+                let log = CallLog::default();
+                let (mut cursor, watch) = watched(wandering(&log));
+                cursor
+                    .dictation_started(
+                        &settings(DeliveryMode::Streaming, OutputMode::Insert),
+                        &ExecutionControl::for_test(StopMode::Manual),
+                    )
+                    .unwrap();
+                cursor.segment(Utterance::anonymous("hello")).unwrap();
+                cursor.completed(Utterance::anonymous("hello")).unwrap();
+                cursor.dictation_finished(Ok(()));
+                let offer = cursor.take_return_offer().expect("typed text offers one");
+                watch
+                    .refusing
+                    .store(refusing, std::sync::atomic::Ordering::SeqCst);
+                let cancel = aria_kit::cancel::CancelToken::new();
+                if cancelled {
+                    cancel.cancel();
+                }
+
+                let pressed = offer.press(&cancel);
+
+                let returned = log.entries().iter().any(|entry| entry == "return");
+                assert_eq!(pressed.is_ok(), returned, "{refusing} {cancelled}");
+                assert_eq!(returned, !refusing && !cancelled, "{refusing} {cancelled}");
+                assert_eq!(watch.admitted().last(), Some(&Some(TYPED_PROCESS)));
+            }
+        }
     }
 }

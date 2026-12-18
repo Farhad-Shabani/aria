@@ -58,6 +58,8 @@ impl wire::dictation_service_server::DictationService for DictationRpc {
         let escape = EscapeRule::from(&request);
         let request =
             DictationRequest::try_from(request).map_err(|error| invalid_request(METHOD, &error))?;
+        #[cfg(feature = "latency-bench")]
+        aria_kit::marks::requested();
 
         let (stages, receiver) = mpsc::channel(STAGE_CAPACITY);
         let events = self.runtime.emitter_for_call({
@@ -302,5 +304,126 @@ mod tests {
         let escapes: Vec<_> = spy.runs().iter().map(|(_, escape)| *escape).collect();
         assert_eq!(escapes, [EscapeRule::Cancels, EscapeRule::Passes]);
         daemon.stop();
+    }
+
+    #[cfg(feature = "latency-bench")]
+    mod hosted {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use aria_kit::audio::{PushedFeed, RecordingReader, pcm16_from_f32};
+        use aria_platform::delivery::{DeliveryError, OutputMode};
+        use aria_settings::{DeliveryMode, DictationOverrides};
+        use aria_voice::dictation::testing::WatchLog;
+        use aria_voice::dictation::{DictationRoute, ProjectChoice};
+
+        use super::*;
+        use crate::daemon::hosted::Hosting;
+        use crate::daemon::inference::host::tests::Fixture;
+        use crate::daemon::{HostedCapture, HostedPress};
+
+        fn copied(stop_mode: StopMode) -> DictationRequest {
+            DictationRequest {
+                route: DictationRoute::Deliver(DictationOverrides {
+                    output_mode: Some(OutputMode::Copy),
+                    delivery_mode: Some(DeliveryMode::Complete),
+                }),
+                project: ProjectChoice::Off,
+                ..DictationRequest::new(stop_mode)
+            }
+        }
+
+        fn hosted_press(ready: impl FnOnce() + Send + 'static) -> HostedPress {
+            let audio = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../aria-wake/tests/fixtures/negative.wav");
+            let mut speech =
+                RecordingReader::from_wav_file(audio).expect("the speech fixture reads");
+            speech.fill().expect("the speech fixture fills");
+            let samples: Vec<i16> = speech
+                .samples()
+                .iter()
+                .copied()
+                .map(pcm16_from_f32)
+                .collect();
+            let mut chunks = samples.chunks(1_600).map(<[i16]>::to_vec);
+            let first = chunks.next().expect("the speech fixture holds audio");
+            let (feed, rest) = std::sync::mpsc::channel();
+            for chunk in chunks {
+                feed.send(chunk).expect("the feed is open");
+            }
+            HostedPress::new(
+                PushedFeed::new(first, rest, Duration::from_secs(5), |_end| {}),
+                ready,
+            )
+        }
+
+        #[tokio::test]
+        async fn a_hosted_press_records_its_audio_and_delivers_through_the_watch() {
+            let server = Fixture::start().await;
+            let capture = HostedCapture::new();
+            let watch = Arc::new(WatchLog::default());
+            // Allowing delivery would overwrite the system clipboard.
+            watch
+                .refusing
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let hosting = Hosting::default()
+                .capturing(capture.clone())
+                .watching(watch.clone());
+            let daemon = tokio::task::spawn_blocking(|| {
+                HostedDaemon::configured_with(hosting, |_| {
+                    "[stt]\nruns_on = \"server\"\n".to_owned()
+                })
+            })
+            .await
+            .unwrap();
+            server.pair_home(daemon.home().to_owned()).await;
+            let (ready, readied) = std::sync::mpsc::channel();
+            assert!(
+                capture
+                    .push(hosted_press(move || ready.send(()).unwrap()))
+                    .is_ok()
+            );
+
+            let outcome = tokio::task::spawn_blocking(move || {
+                let outcome = daemon
+                    .session()
+                    .request_dictation(copied(StopMode::Manual), |_| {});
+                daemon.stop();
+                outcome
+            })
+            .await
+            .unwrap();
+
+            let error = outcome.expect_err("the watch refused the copy");
+            assert_eq!(rpc_code(&error), RpcErrorCode::DeliveryTargetChanged);
+            assert!(readied.try_recv().is_ok(), "capture said it was ready");
+            server.stop().await;
+            assert_eq!(watch.admitted(), [None]);
+            let seen = watch.seen();
+            assert!(
+                matches!(
+                    seen.as_slice(),
+                    [seen] if seen.text.contains("native words")
+                        && seen.outcome == Err(DeliveryError::TargetChanged.to_string())
+                ),
+                "{seen:?}"
+            );
+        }
+
+        #[test]
+        fn a_start_with_no_hosted_press_fails_whatever_capture_the_settings_choose() {
+            let daemon = HostedDaemon::configured_with(
+                Hosting::default().capturing(HostedCapture::new()),
+                |home| missing_model(home, &canonical_fixture(home)),
+            );
+
+            let error = daemon
+                .session()
+                .request_dictation(transcript_only(StopMode::Manual), |_| {})
+                .expect_err("a Start with no hosted press records nothing");
+
+            assert_eq!(rpc_code(&error), RpcErrorCode::CaptureFailed);
+            daemon.stop();
+        }
     }
 }

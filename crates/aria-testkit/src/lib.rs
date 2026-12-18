@@ -13,7 +13,7 @@ pub mod artifact;
 mod catalog;
 mod daemon;
 pub mod inputs;
-pub mod log;
+mod log;
 pub mod own_voice;
 mod ready;
 mod runner;
@@ -21,7 +21,8 @@ mod sandbox;
 pub mod stats;
 
 pub use catalog::CatalogError;
-pub use daemon::{DaemonProcessError, RunningDaemon, ServiceStart, start_service};
 pub use ready::{ReadyError, wait_until_ready};
 pub use runner::run_catalog;
+#[cfg(target_os = "macos")]
+pub use sandbox::create_login_keychain;
 pub use sandbox::{Sandbox, SandboxError, toml_string};

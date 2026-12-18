@@ -19,6 +19,8 @@ microphone = [ "dep:cidre", "dep:cpal", "dep:rtrb", "silero" ]
 playback   = [ "dep:cpal" ]
 onnx       = [ "dep:ort" ]
 silero     = [ "onnx" ]
+# Emits the latency bench's marks and numbers the words they name.
+latency-bench = [  ]
 # Exposes test fixtures to downstream crates' tests.
 test-util = [  ]
 

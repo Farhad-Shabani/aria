@@ -1,3 +1,4 @@
+use super::super::Sources;
 use super::super::sentences::{SentenceBoundary, goes_on, without_closing_mark};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
 use super::correction::{PhraseEdges, Preceding};
@@ -44,6 +45,7 @@ struct Held {
     phrase_prefix: usize,
     /// How the decode heard the word before the first held word.
     boundary_before: SentenceBoundary,
+    sources: Sources,
 }
 
 /// Text a stream can type now, once [`DeferredWords`] has taken its share.
@@ -54,6 +56,7 @@ pub(super) struct Unheld {
     /// How the decode heard the word before `text`. Words held from an
     /// earlier segment keep that segment's reading.
     pub(super) boundary_before: SentenceBoundary,
+    pub(super) sources: Sources,
 }
 
 impl DeferredWords {
@@ -70,6 +73,7 @@ impl DeferredWords {
     pub(super) fn hold<'t>(
         &mut self,
         text: &str,
+        sources: Sources,
         boundary_before: SentenceBoundary,
         before: impl FnOnce(SentenceBoundary) -> Preceding<'t>,
         vocabulary: &VocabularyMatcher,
@@ -81,9 +85,10 @@ impl DeferredWords {
                 text: String::new(),
                 phrase_edges: PhraseEdges::default(),
                 boundary_before,
+                sources: Sources::default(),
             };
         }
-        let mut unheld = self.release(text, boundary_before, vocabulary);
+        let mut unheld = self.release(text, sources, boundary_before, vocabulary);
         let unmarked = without_closing_mark(&unheld.text);
         let before = before(unheld.boundary_before);
         let from = vocabulary.spoken_deferred_from(
@@ -99,6 +104,15 @@ impl DeferredWords {
         }
         let rest = rest.trim_end();
         let (edges, phrase_prefix) = unheld.phrase_edges.split(&unheld.text, from, vocabulary);
+        #[cfg(feature = "latency-bench")]
+        let held_sources = {
+            let typed_words = rest.split_whitespace().count();
+            unheld
+                .sources
+                .split_off(typed_words, typed_words + held.split_whitespace().count())
+        };
+        #[cfg(not(feature = "latency-bench"))]
+        let held_sources = Sources::default();
         self.held = Some(Held {
             words: held.to_owned(),
             phrase_prefix,
@@ -106,6 +120,7 @@ impl DeferredWords {
                 "" => unheld.boundary_before,
                 rest => SentenceBoundary::after(rest),
             },
+            sources: held_sources,
         });
         unheld.text.truncate(rest.len());
         unheld.phrase_edges = edges;
@@ -114,6 +129,11 @@ impl DeferredWords {
 
     pub(super) fn is_holding(&self) -> bool {
         self.held.is_some()
+    }
+
+    #[cfg(feature = "latency-bench")]
+    pub(super) fn held_sources(&self) -> Option<&[u32]> {
+        self.held.as_ref().map(|held| held.sources.ordinals())
     }
 
     /// Releases the held words after a pause, unless they end on a named
@@ -146,6 +166,7 @@ impl DeferredWords {
             text: held.words,
             phrase_edges: PhraseEdges::prefix(held.phrase_prefix),
             boundary_before: held.boundary_before,
+            sources: held.sources,
         })
     }
 
@@ -155,6 +176,7 @@ impl DeferredWords {
     fn release(
         &mut self,
         text: &str,
+        sources: Sources,
         boundary_before: SentenceBoundary,
         vocabulary: &VocabularyMatcher,
     ) -> Unheld {
@@ -163,6 +185,7 @@ impl DeferredWords {
                 text: text.to_owned(),
                 phrase_edges: PhraseEdges::default(),
                 boundary_before,
+                sources,
             };
         };
         let words = if goes_on(boundary_before) {
@@ -170,10 +193,13 @@ impl DeferredWords {
         } else {
             &held.words
         };
+        let mut joined_sources = held.sources;
+        joined_sources.join(&sources);
         Unheld {
             text: joined(words, text, vocabulary),
             phrase_edges: PhraseEdges::prefix(held.phrase_prefix.min(words.len())),
             boundary_before: held.boundary_before,
+            sources: joined_sources,
         }
     }
 }
@@ -213,6 +239,7 @@ mod tests {
     ) -> Unheld {
         words.hold(
             text,
+            Sources::default(),
             boundary_before,
             |_| Preceding::Start,
             vocabulary,
@@ -229,6 +256,7 @@ mod tests {
             words
                 .hold(
                     "user underscore",
+                    Sources::default(),
                     SentenceBoundary::Unknown,
                     |_| Preceding::Start,
                     &vocabulary,
@@ -241,6 +269,7 @@ mod tests {
         let next = words
             .hold(
                 "id",
+                Sources::default(),
                 SentenceBoundary::Unknown,
                 |_| before,
                 &vocabulary,

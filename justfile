@@ -76,14 +76,14 @@ rust-test-all:
     cargo test --locked --workspace --doc {{ rust_native_features }}
 
 # Check every optional feature on its own
-rust-features: rust-kit-features rust-stt-features rust-tts-features rust-wake-features
+rust-features: rust-kit-features rust-stt-features rust-tts-features rust-wake-features rust-release-features
 
 # Check the toolkit's hardware and model features one at a time
 rust-kit-features:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo check --locked -p aria-kit --no-default-features --all-targets
-    for feature in microphone onnx playback silero; do
+    for feature in microphone onnx playback silero latency-bench silero,latency-bench; do
         cargo check --locked -p aria-kit --no-default-features --all-targets --features "$feature"
     done
 
@@ -121,6 +121,17 @@ rust-wake-features:
     for engine in livekit openwakeword; do
         cargo check --locked -p aria-wake --no-default-features --all-targets --features "$engine"
     done
+
+# Check that the shipped CLI excludes latency instrumentation
+rust-release-features:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Resolve only the CLI package to match the release build.
+    features="$(cargo tree --locked -p aria --target all -e normal --prefix none -f '{p} [{f}]')"
+    if grep -E '[[,]latency-bench[],]' <<<"$features"; then
+        echo "the aria binary turns on latency-bench, so it would ship latency marks" >&2
+        exit 1
+    fi
 
 # Prove the browser pipeline still compiles for wasm
 rust-wasm:
@@ -348,7 +359,7 @@ test-model directory=(cache_directory() / "aria-test-models"):
 
 # Build the speech bench and HEAD's driver into build/drivers/HEAD
 driver:
-    bash crates/aria-bench/scripts/build-driver.sh --bin aria-bench
+    bash crates/aria-bench/scripts/build-driver.sh --bin aria-bench --features aria-bench-driver/latency-bench
 
 # Compare accuracy with a saved run or measure a missing baseline from a commit
 accuracy-check base="" commit="" suite="full": driver
@@ -388,20 +399,6 @@ bench-memory mode="offline" model="sonnet" repeats="3":
         ARIA_MEMORY_EVAL_REPEATS="{{ repeats }}" \
         cargo test --release --locked -p aria-assistant --lib memory::eval::effectiveness -- \
         --ignored --exact --nocapture
-
-# Daemon latency only; ARIA_BENCH_BASELINE selects a saved run to compare
-bench-latency:
-    cargo bench --locked --bench dictation_latency
-
-# Headless time to first finalized text; stops capture after the first segment
-bench-first-text:
-    cargo bench --locked --bench first_text
-
-# Recompare saved latency samples without inference; margin 0.1 allows a 10% slower median
-bench-latency-compare baseline current margin="0":
-    ARIA_BENCH_BASELINE="{{ absolute_path(baseline) }}" \
-        ARIA_BENCH_COMPARE="{{ absolute_path(current) }}" \
-        ARIA_BENCH_MAX_REGRESSION="{{ margin }}" cargo bench --locked --bench dictation_latency
 
 # Documentation
 

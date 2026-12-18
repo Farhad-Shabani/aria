@@ -49,13 +49,11 @@ pub fn bootstrap_where_defined<T: Copy>(
         return None;
     }
     statistic(rows)?;
-    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut state = SEED;
     let mut resample = vec![rows[0]; rows.len()];
     let mut estimates = Vec::with_capacity(RESAMPLES);
     for _ in 0..MAX_DRAWS {
-        for slot in &mut resample {
-            *slot = rows[splitmix64(&mut state) as usize % rows.len()];
-        }
+        redraw(&mut state, rows, &mut resample);
         if let Some(estimate) = statistic(&resample) {
             estimates.push(estimate);
             if estimates.len() == RESAMPLES {
@@ -64,6 +62,46 @@ pub fn bootstrap_where_defined<T: Copy>(
         }
     }
     None
+}
+
+/// Undefined draws count as negative infinity for the lower bound and positive
+/// infinity for the upper bound. Fewer than two rows yield `None`.
+pub fn bootstrap_unbounded<T: Copy>(
+    rows: &[T],
+    statistic: impl Fn(&[T]) -> Option<f64>,
+) -> Option<(f64, f64)> {
+    if rows.len() < 2 {
+        return None;
+    }
+    let mut state = SEED;
+    let mut resample = vec![rows[0]; rows.len()];
+    let estimates: Vec<_> = (0..RESAMPLES)
+        .map(|_| {
+            redraw(&mut state, rows, &mut resample);
+            statistic(&resample)
+        })
+        .collect();
+    let (lower, _) = central_95(
+        estimates
+            .iter()
+            .map(|estimate| estimate.unwrap_or(f64::NEG_INFINITY))
+            .collect(),
+    );
+    let (_, upper) = central_95(
+        estimates
+            .into_iter()
+            .map(|estimate| estimate.unwrap_or(f64::INFINITY))
+            .collect(),
+    );
+    Some((lower, upper))
+}
+
+const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+fn redraw<T: Copy>(state: &mut u64, rows: &[T], resample: &mut [T]) {
+    for slot in resample {
+        *slot = rows[splitmix64(state) as usize % rows.len()];
+    }
 }
 
 /// The middle 95% of `RESAMPLES` bootstrap estimates.
@@ -119,35 +157,6 @@ impl Decision {
     }
 }
 
-/// The fewest samples per side whose median a 95% interval can bound: with
-/// n samples the extremes miss it with probability 2 * 0.5^n, which first
-/// drops below 5% at six.
-const MEDIAN_INTERVAL_SAMPLES: usize = 6;
-
-/// Where the candidate's median minus the baseline's plausibly lies, at 95%.
-/// `None` with fewer than `MEDIAN_INTERVAL_SAMPLES` on either side.
-pub fn difference_interval(baseline: &[u64], candidate: &[u64]) -> Option<(f64, f64)> {
-    if baseline.len() < MEDIAN_INTERVAL_SAMPLES || candidate.len() < MEDIAN_INTERVAL_SAMPLES {
-        return None;
-    }
-    let mut state = 0x9E37_79B9_7F4A_7C15;
-    let mut before = vec![0; baseline.len()];
-    let mut after = vec![0; candidate.len()];
-    let mut estimates = Vec::with_capacity(RESAMPLES);
-    for _ in 0..RESAMPLES {
-        for sample in &mut before {
-            *sample = baseline[splitmix64(&mut state) as usize % baseline.len()];
-        }
-        for sample in &mut after {
-            *sample = candidate[splitmix64(&mut state) as usize % candidate.len()];
-        }
-        before.sort_unstable();
-        after.sort_unstable();
-        estimates.push(after[after.len() / 2] as f64 - before[before.len() / 2] as f64);
-    }
-    Some(central_95(estimates))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,12 +196,20 @@ mod tests {
     }
 
     #[test]
-    fn unequal_counts_compare_the_change_without_pairing_unrelated_samples() {
+    fn undefined_draws_widen_the_bound_they_could_cross() {
+        let mean = |draw: &[f64]| {
+            let mean = draw.iter().sum::<f64>() / draw.len() as f64;
+            (!mean.is_nan()).then_some(mean)
+        };
         assert_eq!(
-            difference_interval(&[100; 10], &[110; 6]),
-            Some((10.0, 10.0))
+            bootstrap_unbounded(&[1.0, 2.0, 3.0, f64::NAN], mean),
+            Some((f64::NEG_INFINITY, f64::INFINITY))
         );
-        assert_eq!(difference_interval(&[100; 10], &[100; 5]), None);
+        let defined = [1.0, 2.0, 3.0];
+        assert_eq!(
+            bootstrap_unbounded(&defined, mean),
+            bootstrap_where_defined(&defined, mean)
+        );
     }
 
     #[test]

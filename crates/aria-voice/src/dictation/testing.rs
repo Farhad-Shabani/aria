@@ -23,7 +23,7 @@ use std::time::Duration;
 pub struct CallLog(Arc<Mutex<Vec<String>>>);
 
 impl CallLog {
-    fn push(&self, entry: String) {
+    pub(crate) fn push(&self, entry: String) {
         self.0.lock().unwrap().push(entry);
     }
 
@@ -256,6 +256,67 @@ impl TextDelivery for RecordingDelivery {
             Err(DeliveryError::TargetUnavailable)
         } else {
             Ok(DeliveryOutcome::Inserted)
+        }
+    }
+}
+
+#[cfg(feature = "latency-bench")]
+pub use watch_log::{Seen, WatchLog};
+
+#[cfg(feature = "latency-bench")]
+mod watch_log {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    use aria_platform::delivery::{DeliveryError, DeliveryOutcome};
+
+    use super::super::{Attempt, DeliveryWatch, Placed};
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Seen {
+        pub text: String,
+        pub layout: Vec<Placed>,
+        pub outcome: Result<DeliveryOutcome, String>,
+    }
+
+    #[derive(Default)]
+    pub struct WatchLog {
+        pub refusing: AtomicBool,
+        clock: AtomicU64,
+        admitted: Mutex<Vec<Option<u32>>>,
+        seen: Mutex<Vec<Seen>>,
+    }
+
+    impl WatchLog {
+        pub fn admitted(&self) -> Vec<Option<u32>> {
+            self.admitted.lock().unwrap().clone()
+        }
+
+        pub fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl DeliveryWatch for WatchLog {
+        fn admit(&self, process: Option<u32>) -> Result<(), DeliveryError> {
+            self.admitted.lock().unwrap().push(process);
+            if self.refusing.load(Ordering::SeqCst) {
+                return Err(DeliveryError::TargetChanged);
+            }
+            Ok(())
+        }
+
+        fn now_ns(&self) -> u64 {
+            self.clock.fetch_add(1, Ordering::SeqCst)
+        }
+
+        fn record(&self, attempt: Attempt<'_>) {
+            assert!(attempt.started_ns < attempt.ended_ns, "{attempt:?}");
+            self.seen.lock().unwrap().push(Seen {
+                text: attempt.text.to_owned(),
+                layout: attempt.layout.to_vec(),
+                outcome: attempt.outcome.map_err(ToString::to_string),
+            });
         }
     }
 }

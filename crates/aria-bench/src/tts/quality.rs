@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::word_errors::{Alignment, word_errors, words};
+use crate::word_errors::{Alignment, align, words};
 use aria_kit::audio::{Clip, ClipError, RecordingReader, ResampleError, pcm16_from_f32};
 use aria_kit::cancel::CancelToken;
 use aria_kit::primitives::error_chain;
@@ -109,7 +109,8 @@ pub(super) fn hear_back(
     voice: Option<&Voice>,
     rate: SpeakingRate,
 ) -> Heard {
-    let reference_words = words(text.as_str()).len();
+    let reference = words(text.as_str());
+    let reference_words = reference.len();
     let synthesized = latency::synthesize(engine, text, voice, rate);
     if synthesized.error.is_none() && synthesized.samples.len() < synthesized.samples_written {
         return Heard::failed(
@@ -136,7 +137,7 @@ pub(super) fn hear_back(
             // as a broken run.
             Heard {
                 reference_words,
-                alignment: Some(word_errors(text.as_str(), &hypothesis)),
+                alignment: Some(align(&reference, &words(&hypothesis))),
                 error: None,
             }
         }

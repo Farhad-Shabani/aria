@@ -12,7 +12,8 @@ publish              = false
 workspace = true
 
 [features]
-test-util = [ "aria-kit/test-util" ]
+latency-bench = [ "aria-kit/latency-bench" ]
+test-util     = [ "aria-kit/test-util" ]
 
 [dependencies]
 aria-kit              = { workspace = true, features = [ "microphone", "playback" ] }

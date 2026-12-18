@@ -58,6 +58,7 @@ pub(in crate::daemon) struct DictationSetup {
     pub(in crate::daemon) hold_microphone: tokio::sync::watch::Receiver<bool>,
     /// `None` for a daemon that serves no phone.
     pub(in crate::daemon) phones: Option<Arc<crate::daemon::phone::PhoneMicrophone>>,
+    pub(in crate::daemon) hosting: crate::daemon::hosted::Hosting,
 }
 
 /// The microphone parts every other recording operation borrows: the one
@@ -133,6 +134,7 @@ impl DictationRuntime {
         vocabulary: Arc<VocabularyRuntime>,
     ) -> Self {
         let delivery = context.delivery.clone();
+        let hosting = context.hosting.clone();
         let home = context.home.clone();
         let sound_muting = context.sound_muting();
         let retry_home = home.clone();
@@ -182,6 +184,7 @@ impl DictationRuntime {
                             hold_microphone: cache.hold_microphone(),
                             // A daemon that defers its build serves one press and no relay.
                             phones: None,
+                            hosting: hosting.clone(),
                         },
                         &home,
                         Arc::clone(&history),
@@ -521,6 +524,8 @@ impl DictationRuntime {
         cancellation: CancelToken,
         events: Option<&DictationEventEmitter>,
     ) -> Result<DictationOutcome, DictationRuntimeError> {
+        #[cfg(feature = "latency-bench")]
+        aria_kit::marks::running();
         if cancellation.is_cancelled() {
             return Err(DictationRuntimeError::Execution(DictationError::Cancelled));
         }
@@ -708,7 +713,12 @@ fn event_emitter(
     subscriptions: Arc<Subscriptions>,
 ) -> EventEmitter<DictationEvent> {
     // `capture.backend` is a restart key, so one read holds for this daemon.
-    let local = plays_local_feedback(context.attended, &cache.effective().choices().capture)
+    let records_microphone = !context.hosting.lends_capture()
+        && matches!(
+            cache.effective().choices().capture,
+            CaptureChoice::Microphone
+        );
+    let local = plays_local_feedback(context.attended, records_microphone)
         .then(|| DictationSubscribers::new(context.paths.status_path()));
     forward_events(subscriptions, move |event| {
         if let (Some(local), DictationEvent::Stage(stage)) = (&local, &event) {
@@ -722,8 +732,8 @@ fn event_emitter(
 /// microphone always does. Any caller running as the user can start a
 /// recording. The start cue is how the person learns of it, so the environment
 /// must not silence it.
-fn plays_local_feedback(attended: bool, capture: &CaptureChoice) -> bool {
-    attended || matches!(capture, CaptureChoice::Microphone)
+fn plays_local_feedback(attended: bool, records_microphone: bool) -> bool {
+    attended || records_microphone
 }
 
 fn forward_events(
@@ -754,13 +764,15 @@ mod event_tests {
     use super::*;
 
     /// Local feedback announces itself by writing the idle status file.
-    fn subscribes_local_feedback(capture: &str) -> bool {
+    fn subscribes_local_feedback(capture: &str, hosting: crate::daemon::hosted::Hosting) -> bool {
         let directory = tempfile::TempDir::new().unwrap();
         let paths =
             aria_platform::runtime::RuntimePaths::in_directory(directory.path().join("runtime"))
                 .prepare()
                 .unwrap();
-        let context = Context::detect(&paths, DaemonLifetime::OnDemand).unwrap();
+        let context = Context::detect(&paths, DaemonLifetime::OnDemand)
+            .unwrap()
+            .with_hosting(hosting);
         assert!(!context.attended, "a test run is unattended");
         let path = directory.path().join("settings.toml");
         std::fs::write(&path, capture).unwrap();
@@ -771,7 +783,17 @@ mod event_tests {
 
     #[test]
     fn an_unattended_microphone_still_plays_its_cue() {
-        assert!(subscribes_local_feedback(""));
+        assert!(subscribes_local_feedback("", Default::default()));
+    }
+
+    #[cfg(feature = "latency-bench")]
+    #[test]
+    fn a_hosted_capture_stays_quiet() {
+        let hosting = crate::daemon::hosted::Hosting {
+            capture: Some(crate::daemon::HostedCapture::new()),
+            watch: None,
+        };
+        assert!(!subscribes_local_feedback("", hosting));
     }
 
     #[test]
@@ -781,7 +803,7 @@ mod event_tests {
             "[capture]\nbackend = \"wav_file\"\npath = \"{}\"\n",
             audio.path().display()
         );
-        assert!(!subscribes_local_feedback(&settings));
+        assert!(!subscribes_local_feedback(&settings, Default::default()));
     }
 
     #[tokio::test]
@@ -1466,6 +1488,7 @@ mod history_tests {
                     preference: tokio::sync::watch::channel(aria_settings::Microphone::Automatic).1,
                     hold_microphone: tokio::sync::watch::channel(true).1,
                     phones: None,
+                    hosting: Default::default(),
                 },
                 &home,
                 Arc::clone(&fixture.runtime.history),

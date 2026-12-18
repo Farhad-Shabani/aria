@@ -41,13 +41,6 @@ fn concatenates(first: &str, second: &str, whole: &str) -> bool {
     first.len() + second.len() == whole.len() && whole.starts_with(first) && whole.ends_with(second)
 }
 
-pub(crate) fn word_errors(reference: &str, hypothesis: &str) -> Alignment {
-    align(
-        &super::normalize::words(reference),
-        &super::normalize::words(hypothesis),
-    )
-}
-
 pub(crate) struct ExactAlignment {
     reference: Vec<Option<usize>>,
     hypothesis: Vec<Option<usize>>,
@@ -117,13 +110,12 @@ pub(crate) fn exact_alignment(reference: &str, hypothesis: &str) -> ExactAlignme
 }
 
 pub(crate) fn partitioned_errors(
-    reference: &str,
-    hypothesis: &str,
+    reference: &[String],
+    hypothesis: &[String],
     targets: &[bool],
 ) -> (Alignment, Alignment) {
-    let reference = super::normalize::words(reference);
     assert_eq!(reference.len(), targets.len());
-    let table = Table::words(&reference, &super::normalize::words(hypothesis), false);
+    let table = Table::words(reference, hypothesis, false);
     let mut counts = [Alignment::default(), Alignment::default()];
     for PathStep { edit, row, .. } in table.path() {
         // Insertions belong to the following reference word, or the last word at EOF.
@@ -139,6 +131,10 @@ pub(crate) fn partitioned_errors(
 }
 
 impl Alignment {
+    pub(crate) fn total(self) -> usize {
+        self.substitutions + self.deletions + self.insertions
+    }
+
     pub(crate) fn count(&mut self, edit: Edit) {
         match edit {
             Edit::Correct => {}
@@ -185,6 +181,49 @@ pub(crate) fn cheapest_path(
     Table::fill_with(reference, hypothesis, pairing, None).path()
 }
 
+/// Pairs use zero-based (reference, hypothesis) indices. `optimal` includes
+/// matches from every minimum-cost alignment.
+pub(crate) struct EqualPairs {
+    pub(crate) preferred: Vec<(usize, usize)>,
+    pub(crate) optimal: Vec<(usize, usize)>,
+}
+
+/// A match lies on an optimal path when its prefix and suffix costs sum to the
+/// minimum. Reversing both sequences gives the suffix costs.
+pub(crate) fn equal_pairs(
+    reference: usize,
+    hypothesis: usize,
+    pairing: impl Fn(usize, usize) -> Pairing,
+) -> EqualPairs {
+    let forward = Table::fill_with(reference, hypothesis, &pairing, None);
+    let backward = Table::fill_with(
+        reference,
+        hypothesis,
+        |row, column| pairing(reference - 1 - row, hypothesis - 1 - column),
+        None,
+    );
+    let total = forward.cost(reference, hypothesis);
+    let mut optimal = Vec::new();
+    for row in 0..reference {
+        for column in 0..hypothesis {
+            if matches!(pairing(row, column), Pairing::Equal)
+                && forward.cost(row, column)
+                    + backward.cost(reference - 1 - row, hypothesis - 1 - column)
+                    == total
+            {
+                optimal.push((row, column));
+            }
+        }
+    }
+    let mut preferred: Vec<_> = forward
+        .path()
+        .filter(|step| step.edit == Edit::Correct)
+        .map(|step| (step.row - 1, step.column - 1))
+        .collect();
+    preferred.reverse();
+    EqualPairs { preferred, optimal }
+}
+
 /// What a path through the table costs: its edit count, then its weight.
 /// Ordering compares the count first, so the weights only break ties.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -198,6 +237,17 @@ impl Cost {
         Self {
             edits: self.edits + 1,
             weight: self.weight + weight,
+        }
+    }
+}
+
+impl std::ops::Add for Cost {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            edits: self.edits + other.edits,
+            weight: self.weight + other.weight,
         }
     }
 }
@@ -344,6 +394,10 @@ impl Table {
         row * (self.hypothesis_words + 1) + column
     }
 
+    fn cost(&self, row: usize, column: usize) -> Cost {
+        self.cells[self.cell(row, column)].0
+    }
+
     fn set(&mut self, row: usize, column: usize, value: (Cost, Step)) {
         let cell = self.cell(row, column);
         self.cells[cell] = value;
@@ -435,8 +489,8 @@ mod tests {
     #[test]
     fn an_insertion_is_charged_to_the_following_reference_word() {
         let (target, background) = partitioned_errors(
-            "open aria now",
-            "open wrong aria now",
+            &words("open aria now"),
+            &words("open wrong aria now"),
             &[false, true, false],
         );
 
