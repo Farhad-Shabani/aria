@@ -4,6 +4,7 @@
 
 pub mod audio;
 pub mod backend;
+pub mod marks;
 pub use aria_primitives as primitives;
 pub use aria_primitives::cancel;
 pub mod segmentation;

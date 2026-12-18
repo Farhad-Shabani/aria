@@ -12,7 +12,7 @@ use super::layer::{
 };
 use super::sentences::{HeardBoundary, ends_sentence, without_closing_mark};
 use super::{
-    ChunkStep, Horizon, Hypothesis, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
+    ChunkStep, Horizon, Hypothesis, Ordinals, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
     TranscriptSegment, TranscriptUpdate, TranscriptionError, check_cancelled,
 };
 
@@ -333,7 +333,7 @@ impl AgreementState {
             horizon: Horizon::Unbounded,
         };
         Ok(self
-            .next_within(recording, cancel, pull, decode)?
+            .next_within(recording, &mut Ordinals::default(), cancel, pull, decode)?
             .map(|pulled| match pulled {
                 Pulled::Update(step) => step,
                 Pulled::AtHorizon => unreachable!("an unbounded pull has no horizon"),
@@ -343,6 +343,7 @@ impl AgreementState {
     pub(super) fn next_within(
         &mut self,
         recording: &mut RecordingReader,
+        ordinals: &mut Ordinals,
         cancel: &CancelToken,
         pull: Pull,
         mut decode: impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
@@ -377,6 +378,7 @@ impl AgreementState {
                     let closing = recording.reached_end() && available == recording.held_to();
                     self.step(
                         recording,
+                        ordinals,
                         available,
                         closing,
                         pull.horizon,
@@ -392,6 +394,7 @@ impl AgreementState {
                 {
                     self.step(
                         recording,
+                        ordinals,
                         self.decoded_end,
                         true,
                         pull.horizon,
@@ -399,9 +402,9 @@ impl AgreementState {
                         &mut decode,
                     )?
                 }
-                Stride::Tail => self.finish_after(None)?,
+                Stride::Tail => self.finish_after(ordinals, None)?,
                 Stride::Bounded => return Ok(Some(Pulled::AtHorizon)),
-                Stride::Ended(at) => self.end(at),
+                Stride::Ended(at) => self.end(ordinals, at),
             };
             // Every stride's provisional text goes out, changed or not. The caller
             // decides what is worth showing.
@@ -471,9 +474,14 @@ impl AgreementState {
 
     /// One decode of the buffer up to `available`. A `closing` decode
     /// releases every word still waiting. `None` when it delivered nothing.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the decode's reach, plus the operation's ordinals, cancel and decoder it runs with"
+    )]
     fn step(
         &mut self,
         recording: &RecordingReader,
+        ordinals: &mut Ordinals,
         available: u64,
         closing: bool,
         horizon: Horizon,
@@ -518,14 +526,15 @@ impl AgreementState {
         let heard_count = heard.len();
         let skipped = self.skipped_speech(&loudness, &heard);
         let (confirmed, standing) = self.buffer.agreement.agree(heard, skipped);
-        let confirmed = self.commit(confirmed);
+        let confirmed = self.commit(ordinals, confirmed);
         // Relative to this decode's window, so it is read before the trim
         // moves the window on.
         let skipped_in_window = skipped.map(|at| at - self.buffer.start());
         let step = if closing {
-            self.finish_after(confirmed)?
+            self.finish_after(ordinals, confirmed)?
         } else {
-            let tail = self.trim_when_due(recording, &loudness, pause, available, standing);
+            let tail =
+                self.trim_when_due(recording, ordinals, &loudness, pause, available, standing);
             self.one_at_a_time(confirmed, tail)
                 .map(|segment| ChunkStep {
                     update: Some(TranscriptUpdate::Finalized(segment)),
@@ -626,13 +635,18 @@ impl AgreementState {
             .ok()
     }
 
-    fn commit(&mut self, segment: Option<TranscriptSegment>) -> Option<TranscriptSegment> {
+    fn commit(
+        &mut self,
+        ordinals: &mut Ordinals,
+        segment: Option<TranscriptSegment>,
+    ) -> Option<TranscriptSegment> {
         let mut segment = segment?;
         // A word kept from a lookback decode may open before the buffer.
         let from = segment.span().map_or(self.buffer.start(), |span| {
             span.start.min(self.buffer.start())
         });
         segment.source_window = Some(from..self.decoded_end);
+        ordinals.number(&mut segment);
         self.transcript.push(segment.as_str().to_owned());
         Some(segment)
     }
@@ -641,6 +655,7 @@ impl AgreementState {
     fn trim_when_due(
         &mut self,
         recording: &RecordingReader,
+        ordinals: &mut Ordinals,
         loudness: &Loudness,
         opened_in: BufferPause,
         available: u64,
@@ -676,7 +691,7 @@ impl AgreementState {
             return None;
         }
         if available - self.buffer.start() >= self.cadence.max_buffer_samples as u64 {
-            return self.cap_cut(recording, loudness, opened_in, available);
+            return self.cap_cut(recording, ordinals, loudness, opened_in, available);
         }
         None
     }
@@ -721,6 +736,7 @@ impl AgreementState {
     fn cap_cut(
         &mut self,
         recording: &RecordingReader,
+        ordinals: &mut Ordinals,
         loudness: &Loudness,
         opened_in: BufferPause,
         available: u64,
@@ -729,7 +745,7 @@ impl AgreementState {
             .skipped_speech(loudness, &self.buffer.agreement.candidate)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer.start());
         let tail = self.buffer.agreement.take_tail(skipped);
-        let tail = self.commit(tail);
+        let tail = self.commit(ordinals, tail);
         let cut = self
             .cut_before(skipped)
             .map_or(available, |through| through.min(available));
@@ -843,9 +859,9 @@ impl AgreementState {
     /// names words in noise. An empty last decode counts here, unlike at
     /// the end of a recording. A decoder that fell behind still heard them
     /// in its last decode, so they go out.
-    fn end(&mut self, at: u64) -> Option<ChunkStep> {
+    fn end(&mut self, ordinals: &mut Ordinals, at: u64) -> Option<ChunkStep> {
         let tail = self.buffer.agreement.take_end(at);
-        let tail = self.commit(tail);
+        let tail = self.commit(ordinals, tail);
         // What the decodes heard past the end, or left out, stays out of
         // the provisional text too.
         self.skip_before(self.decoded_end);
@@ -860,10 +876,11 @@ impl AgreementState {
     /// that returned empty still delivers the tail from the last good one.
     fn finish_after(
         &mut self,
+        ordinals: &mut Ordinals,
         committed: Option<TranscriptSegment>,
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
         let tail = self.buffer.agreement.take_tail(None);
-        let tail = self.commit(tail);
+        let tail = self.commit(ordinals, tail);
         // Nobody spoke, which is an ordinary end to a streaming transcription, not a
         // failure. `Operation::finish` still answers `NoSpeech` for callers
         // that asked for a transcript and got none.

@@ -5,9 +5,12 @@ use std::sync::Arc;
 
 use super::super::sentences::{HeardBoundary, Punctuated, SentenceBoundary, SentenceEnds};
 use super::super::spacing::{Attachment, Caret, Ending, Lead, Spacing};
+use super::super::{Sources, TranscriptSegment};
 use super::correction::Preceding;
 use super::deferred::{DeferredWords, Unheld};
 use super::{Corrected, VocabularyMatcher, Writing};
+#[cfg(feature = "latency-bench")]
+use crate::marks;
 
 /// Corrects each segment of a dictation after the text typed before it,
 /// holding back what the next segment may still change.
@@ -83,6 +86,34 @@ impl<'a> SegmentCorrector<'a> {
     /// is the last one pushed.
     #[must_use = "the corrector counts the text as typed"]
     pub fn push(&mut self, segment: &str, heard_before: &HeardBoundary) -> Option<Punctuated> {
+        self.push_with(segment, heard_before, Sources::default())
+            .map(|typed| typed.punctuated)
+    }
+
+    /// [`Self::push`] for `text`, which cleanup left of `segment`, with the
+    /// finalized words the text typed was written from. The segment's
+    /// [`boundary_before`](TranscriptSegment::boundary_before) is how the
+    /// decode heard the word before it.
+    #[must_use = "the corrector counts the text as typed"]
+    pub fn push_sourced(&mut self, segment: &TranscriptSegment, text: &str) -> Option<Sourced> {
+        self.push_with(text, segment.boundary_before(), segment.sources_of(text))
+    }
+
+    fn push_with(
+        &mut self,
+        segment: &str,
+        heard_before: &HeardBoundary,
+        sources: Sources,
+    ) -> Option<Sourced> {
+        #[cfg(feature = "latency-bench")]
+        let pass = Pass::start(
+            self.words
+                .held_sources()
+                .unwrap_or_default()
+                .iter()
+                .chain(sources.ordinals())
+                .copied(),
+        );
         let boundary_before = match self.mark_timing {
             MarkTiming::Deferred => heard_before.after_word(&self.last_word),
             // Every mark stays as decoded, so no reading drops a held one.
@@ -102,12 +133,15 @@ impl<'a> SegmentCorrector<'a> {
         let (text, sentences, after_symbol) = (&self.text, &self.sentences, self.after_symbol);
         let unheld = self.words.hold(
             segment,
+            sources,
             boundary_before,
             |ended_before| preceding(text, sentences, ended_before, after_symbol),
             &self.vocabulary,
             self.writing,
         );
         let typed = self.correct(unheld);
+        #[cfg(feature = "latency-bench")]
+        pass.end(self.words.held_sources());
         match (ended, typed) {
             (Some(ended), Some(typed)) => Some(joined(ended, typed)),
             (ended, typed) => ended.or(typed),
@@ -118,8 +152,15 @@ impl<'a> SegmentCorrector<'a> {
     /// letters, or a filename whose case the next word may still change.
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused(&mut self) -> Option<Punctuated> {
+        self.release_paused_sourced().map(|typed| typed.punctuated)
+    }
+
+    /// [`Self::release_paused`], with the finalized words the text typed was
+    /// written from.
+    #[must_use = "the corrector counts the text as typed"]
+    pub fn release_paused_sourced(&mut self) -> Option<Sourced> {
         let held = self.words.release_paused(&self.vocabulary, &self.text)?;
-        self.correct(held)
+        self.correct_held(held)
     }
 
     pub fn is_holding(&self) -> bool {
@@ -131,47 +172,80 @@ impl<'a> SegmentCorrector<'a> {
         &self.text
     }
 
-    pub fn finish(mut self) -> StreamEnd {
-        let words = self.words.finish().and_then(|held| self.correct(held));
-        let mark = self.sentences.finish().map(|mark| {
-            self.keep(Punctuated {
+    pub fn finish(self) -> StreamEnd {
+        let SourcedEnd { words, mark, text } = self.finish_sourced();
+        StreamEnd {
+            words: words.map(|words| words.punctuated),
+            mark: mark.map(|mark| mark.punctuated),
+            text,
+        }
+    }
+
+    /// [`Self::finish`], with the finalized words each part was written
+    /// from.
+    pub fn finish_sourced(mut self) -> SourcedEnd {
+        let words = self.words.finish().and_then(|held| self.correct_held(held));
+        let mark = self.sentences.finish().map(|mark| Sourced {
+            punctuated: self.keep(Punctuated {
                 text: mark,
                 spacing: Spacing {
                     lead: Lead::DeferredEnding,
                     ending: Ending::Open,
                     ..Spacing::default()
                 },
-            })
+            }),
+            sources: Sources::default(),
         });
-        StreamEnd {
+        SourcedEnd {
             words,
             mark,
             text: self.text,
         }
     }
 
-    fn correct(&mut self, unheld: Unheld) -> Option<Punctuated> {
+    /// Corrects held words that go out with nothing after them, as a pass
+    /// of their own.
+    fn correct_held(&mut self, held: Unheld) -> Option<Sourced> {
+        #[cfg(feature = "latency-bench")]
+        let pass = Pass::start(held.sources.ordinals().iter().copied());
+        let typed = self.correct(held);
+        #[cfg(feature = "latency-bench")]
+        pass.end(self.words.held_sources());
+        typed
+    }
+
+    fn correct(&mut self, unheld: Unheld) -> Option<Sourced> {
         if unheld.text.is_empty() {
             return None;
         }
+        let Unheld {
+            text,
+            phrase_edges,
+            boundary_before,
+            sources,
+        } = unheld;
         let before = preceding(
             &self.text,
             &self.sentences,
-            unheld.boundary_before,
+            boundary_before,
             self.after_symbol,
         );
         let (corrected, after_symbol) = self.vocabulary.correct_spoken_after_with_phrases(
-            &unheld.text,
+            &text,
             before,
             self.writing,
-            unheld.phrase_edges,
+            phrase_edges,
         );
         self.after_symbol = after_symbol;
         let corrected = corrected.unwrap_or(Corrected {
-            text: unheld.text,
+            text,
             attachment: Attachment::default(),
         });
-        self.punctuate(corrected, unheld.boundary_before)
+        let punctuated = self.punctuate(corrected, boundary_before)?;
+        Some(Sourced {
+            punctuated,
+            sources,
+        })
     }
 
     fn punctuate(
@@ -237,16 +311,87 @@ pub struct StreamEnd {
     pub text: String,
 }
 
-fn joined(first: Punctuated, next: Punctuated) -> Punctuated {
+/// [`StreamEnd`], with the finalized words each part was written from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcedEnd {
+    pub words: Option<Sourced>,
+    pub mark: Option<Sourced>,
+    /// Everything typed, these included.
+    pub text: String,
+}
+
+/// Text to type, with the finalized words it was written from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sourced {
+    pub punctuated: Punctuated,
+    sources: Sources,
+}
+
+#[cfg(feature = "latency-bench")]
+impl Sourced {
+    /// The ordinals of the finalized words the text was written from, in
+    /// order. Empty for a closing mark.
+    pub fn sources(&self) -> &[u32] {
+        self.sources.ordinals()
+    }
+
+    /// Whether [`Self::sources`] pair one for one, in order, with the words
+    /// correction started from. False once a rewrite merged them. Correction
+    /// may still join words, which leaves fewer words than sources.
+    pub fn pairs_per_word(&self) -> bool {
+        self.sources.pairs_per_word()
+    }
+}
+
+fn joined(first: Sourced, next: Sourced) -> Sourced {
+    let Sourced {
+        punctuated: first,
+        mut sources,
+    } = first;
     // Spacing reads only the text just before the caret, which `first` ends.
-    let next_text = Caret::between(&first.text, "").insert_with(&next.text, next.spacing);
-    Punctuated {
-        text: first.text + &next_text,
-        spacing: Spacing {
-            attachment: first.spacing.attachment,
-            lead: first.spacing.lead,
-            ending: next.spacing.ending,
+    let next_text =
+        Caret::between(&first.text, "").insert_with(&next.punctuated.text, next.punctuated.spacing);
+    sources.join(&next.sources);
+    Sourced {
+        punctuated: Punctuated {
+            text: first.text + &next_text,
+            spacing: Spacing {
+                attachment: first.spacing.attachment,
+                lead: first.spacing.lead,
+                ending: next.punctuated.spacing.ending,
+            },
         },
+        sources,
+    }
+}
+
+/// One correction pass, marked when it starts and when it ends. It holds
+/// its words only while marks are kept.
+#[cfg(feature = "latency-bench")]
+struct Pass(Option<Vec<u32>>);
+
+#[cfg(feature = "latency-bench")]
+impl Pass {
+    /// Starts a pass on `words`: every source it takes in, held ones
+    /// included.
+    fn start(words: impl Iterator<Item = u32>) -> Self {
+        if !marks::is_enabled() {
+            return Self(None);
+        }
+        let words: Vec<u32> = words.collect();
+        marks::correction_started(&words);
+        Self(Some(words))
+    }
+
+    /// Ends the pass, which leaves `held` waiting when it holds words.
+    fn end(self, held: Option<&[u32]>) {
+        let Some(words) = self.0 else {
+            return;
+        };
+        marks::correction_ended(&words);
+        if let Some(held) = held {
+            marks::held(held);
+        }
     }
 }
 
@@ -292,6 +437,8 @@ impl Deref for Vocabulary<'_> {
 pub(super) mod tests {
     use rstest::rstest;
 
+    #[cfg(feature = "latency-bench")]
+    use super::super::super::Ordinals;
     use super::super::vocabulary::{PersonalRules, Term};
     use super::*;
 
@@ -1361,5 +1508,44 @@ pub(super) mod tests {
             let words = [0, 1, 2, 3].map(|place| said[phrase / said.len().pow(place) % said.len()]);
             assert_any_split_types_the_whole(&words.join(" "), &vocabulary, Writing::Commands);
         }
+    }
+
+    #[cfg(feature = "latency-bench")]
+    #[rstest]
+    #[case::case_only("Open user underscore", &[0, 1], &[2], true)]
+    #[case::other_words_as_many("close user underscore", &[0, 1, 2], &[0, 1, 2], false)]
+    fn only_words_kept_one_for_one_split_their_sources(
+        #[case] rewritten: &str,
+        #[case] typed: &[u32],
+        #[case] held: &[u32],
+        #[case] per_word: bool,
+    ) {
+        let vocabulary = VocabularyMatcher::default();
+        let mut decoded = TranscriptSegment::new("open user underscore", None).unwrap();
+        Ordinals::default().number(&mut decoded);
+        let mut layered = decoded.clone();
+        layered.rewrite(rewritten.to_owned());
+        for (segment, text) in [(&layered, layered.as_str()), (&decoded, rewritten)] {
+            let mut corrector = SegmentCorrector::new(&vocabulary);
+            let pushed = corrector.push_sourced(segment, text).unwrap();
+            assert_eq!(
+                (pushed.sources(), pushed.pairs_per_word()),
+                (typed, per_word)
+            );
+            let held_words = corrector.finish_sourced().words.unwrap();
+            assert_eq!(
+                (held_words.sources(), held_words.pairs_per_word()),
+                (held, per_word)
+            );
+        }
+    }
+
+    #[cfg(feature = "latency-bench")]
+    #[test]
+    fn a_pass_keeps_its_words_only_while_marks_are_kept() {
+        assert!(Pass::start([1, 2].into_iter()).0.is_none());
+        let keeping = crate::marks::Keeping::new(tracing::Level::DEBUG);
+        let kept = tracing::subscriber::with_default(keeping, || Pass::start([1, 2].into_iter()).0);
+        assert_eq!(kept, Some(vec![1, 2]));
     }
 }

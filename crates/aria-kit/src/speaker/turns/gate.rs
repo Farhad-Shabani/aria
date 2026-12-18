@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use super::{Tally, Timeline};
 use crate::audio::canonical_samples;
+#[cfg(feature = "latency-bench")]
+use crate::marks;
 use crate::speaker::Label;
 use crate::transcription::{Heard, HeardBoundary};
 use crate::voice_activity::SpeechMap;
@@ -149,6 +151,10 @@ impl Gate {
             ),
             Admission::OwnerOnly => self.release_owner(timeline, &mut decision),
             Admission::Spoken => self.release_spoken(timeline, speech, &mut decision),
+        }
+        #[cfg(feature = "latency-bench")]
+        for released in &decision.released {
+            marks::released(released.heard.segment.word_ordinals());
         }
         decision
     }

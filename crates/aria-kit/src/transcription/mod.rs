@@ -20,7 +20,7 @@ pub use favored::FavoredWords;
 pub use heard::{Heard, HeardUpdate, next_heard, next_heard_update, next_heard_update_within};
 pub use layer::{
     Backtrack, Corrected, JoinSymbols, Layer, Layered, RemoveHesitations, RemoveRepeats,
-    SegmentCorrector, StreamEnd, VocabularyMatcher, Writing,
+    SegmentCorrector, Sourced, SourcedEnd, StreamEnd, VocabularyMatcher, Writing,
 };
 pub use sentences::{
     ClosingMark, HeardBoundary, MarkedWord, Punctuated, SentenceBoundary, SentenceEnds,
@@ -33,6 +33,8 @@ use std::path::PathBuf;
 use crate::audio::{CANONICAL_SAMPLE_RATE, CaptureError, RecordingReader};
 use crate::backend::{BackendError, ModelDownload, ModelError};
 use crate::cancel::CancelToken;
+#[cfg(feature = "latency-bench")]
+use crate::marks;
 pub use agreement::{Cadence, WindowOpening};
 pub use session::Session;
 
@@ -403,6 +405,7 @@ pub struct Operation<'a, T, L = ()> {
     language: &'a Language,
     cancel: CancelToken,
     strategy: Strategy,
+    ordinals: Ordinals,
     /// Whether a step has run. Until one has, the operation can still skip
     /// audio at the recording's start.
     stepped: bool,
@@ -501,6 +504,7 @@ impl OperationSource {
     fn next(
         &mut self,
         recording: &mut RecordingReader,
+        ordinals: &mut Ordinals,
         previews: bool,
         cancel: &CancelToken,
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
@@ -510,7 +514,7 @@ impl OperationSource {
             check_cancelled(cancel)?;
             match step {
                 OperationStep::Update {
-                    update,
+                    mut update,
                     retained_from,
                     read_to,
                     completed,
@@ -519,6 +523,9 @@ impl OperationSource {
                     self.read_to = read_to;
                     if let Some(transcript) = completed {
                         self.completed = Some(transcript);
+                    }
+                    if let TranscriptUpdate::Finalized(segment) = &mut update {
+                        ordinals.number(segment);
                     }
                     if previews || matches!(update, TranscriptUpdate::Finalized(_)) {
                         return Ok(Some(ChunkStep {
@@ -732,6 +739,7 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
             language,
             cancel: cancel.clone(),
             strategy,
+            ordinals: Ordinals::default(),
             stepped: false,
             read_to: 0,
             transcript: None,
@@ -978,8 +986,9 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
                 if self.transcript.is_some() {
                     return Ok(None);
                 }
-                let segment =
+                let mut segment =
                     recognize_complete(recording, self.recognizer, self.language, &self.cancel)?;
+                self.ordinals.number(&mut segment);
                 self.transcript = Some(Transcript::new(segment.as_str())?);
                 ChunkStep {
                     update: Some(TranscriptUpdate::Finalized(segment)),
@@ -988,25 +997,38 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
             }
             Strategy::Agreement(state) => {
                 let cancel = self.cancel.clone();
-                match state.next_within(recording, &cancel, pull, |samples| {
-                    self.recognizer
-                        .recognize_with(samples, self.language, &cancel)
-                })? {
+                match state.next_within(
+                    recording,
+                    &mut self.ordinals,
+                    &cancel,
+                    pull,
+                    |samples| {
+                        self.recognizer
+                            .recognize_with(samples, self.language, &cancel)
+                    },
+                )? {
                     Some(Pulled::Update(step)) => step,
                     Some(Pulled::AtHorizon) => return Ok(Some(Pulled::AtHorizon)),
                     None => return Ok(None),
                 }
             }
             Strategy::Native(state) => {
-                match state.next_finalized_with(recording, &self.cancel, previews)? {
+                match state.next_finalized_with(
+                    recording,
+                    &mut self.ordinals,
+                    &self.cancel,
+                    previews,
+                )? {
                     Some(step) => step,
                     None => return Ok(None),
                 }
             }
-            Strategy::Delegated(source) => match source.next(recording, previews, &self.cancel)? {
-                Some(step) => step,
-                None => return Ok(None),
-            },
+            Strategy::Delegated(source) => {
+                match source.next(recording, &mut self.ordinals, previews, &self.cancel)? {
+                    Some(step) => step,
+                    None => return Ok(None),
+                }
+            }
         };
         if let Some(transcript) = step.transcript {
             self.transcript = Some(transcript);
@@ -1078,6 +1100,104 @@ pub struct TranscriptSegment {
     /// Cleared whenever the text is rewritten.
     word_spans: Option<Vec<std::ops::Range<u64>>>,
     boundary_before: HeardBoundary,
+    /// The operation's number for this segment, and for each word as it
+    /// was finalized, which the latency marks name. A rewrite keeps them:
+    /// they say where the text came from.
+    #[cfg(feature = "latency-bench")]
+    ordinal: u64,
+    #[cfg(feature = "latency-bench")]
+    word_ordinals: Vec<u32>,
+    #[cfg(feature = "latency-bench")]
+    pairing: Pairing,
+}
+
+/// How ordinals relate to the words of their text.
+#[cfg(feature = "latency-bench")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Pairing {
+    /// One ordinal per word, in order.
+    #[default]
+    PerWord,
+    /// The whole text came from all of them, in no known pairing.
+    Merged,
+}
+
+/// The ordinals of the finalized words some text was written from. Empty,
+/// and free to carry, in a build that emits no marks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Sources {
+    #[cfg(feature = "latency-bench")]
+    ordinals: Vec<u32>,
+    #[cfg(feature = "latency-bench")]
+    pairing: Pairing,
+}
+
+impl Sources {
+    #[cfg(feature = "latency-bench")]
+    pub(crate) fn ordinals(&self) -> &[u32] {
+        &self.ordinals
+    }
+
+    #[cfg(feature = "latency-bench")]
+    pub(crate) fn pairs_per_word(&self) -> bool {
+        self.pairing == Pairing::PerWord
+    }
+
+    /// These, then `next`'s, for text that goes on with `next`'s words.
+    #[cfg(feature = "latency-bench")]
+    pub(crate) fn join(&mut self, next: &Self) {
+        if next.pairing == Pairing::Merged {
+            self.pairing = Pairing::Merged;
+        }
+        self.ordinals.extend_from_slice(&next.ordinals);
+    }
+
+    #[cfg(not(feature = "latency-bench"))]
+    #[inline]
+    pub(crate) fn join(&mut self, _: &Self) {}
+
+    /// Takes the sources of the words from `at` on, for a text of `words`
+    /// words. Ordinals that don't pair one to one with those words stay
+    /// whole on both sides: either may hold any.
+    #[cfg(feature = "latency-bench")]
+    pub(crate) fn split_off(&mut self, at: usize, words: usize) -> Self {
+        if self.pairing == Pairing::PerWord && self.ordinals.len() == words {
+            return Self {
+                ordinals: self.ordinals.split_off(at),
+                pairing: Pairing::PerWord,
+            };
+        }
+        self.pairing = Pairing::Merged;
+        self.clone()
+    }
+}
+
+/// Numbers the segments and words one operation finalizes.
+#[derive(Default)]
+struct Ordinals {
+    #[cfg(feature = "latency-bench")]
+    segments: u64,
+    #[cfg(feature = "latency-bench")]
+    words: u32,
+}
+
+impl Ordinals {
+    /// Numbers `segment`, which the operation finalizes now, and marks it.
+    #[cfg(feature = "latency-bench")]
+    fn number(&mut self, segment: &mut TranscriptSegment) {
+        let count = u32::try_from(segment.text.split_whitespace().count()).unwrap_or(u32::MAX);
+        let next = self.words.saturating_add(count);
+        segment.ordinal = self.segments;
+        segment.word_ordinals = (self.words..next).collect();
+        segment.pairing = Pairing::PerWord;
+        self.segments += 1;
+        self.words = next;
+        marks::finalized(segment.ordinal, segment.word_ordinals());
+    }
+
+    #[cfg(not(feature = "latency-bench"))]
+    #[inline]
+    fn number(&mut self, _: &mut TranscriptSegment) {}
 }
 
 impl TranscriptSegment {
@@ -1095,6 +1215,12 @@ impl TranscriptSegment {
             word_spans: None,
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
+            #[cfg(feature = "latency-bench")]
+            ordinal: 0,
+            #[cfg(feature = "latency-bench")]
+            word_ordinals: Vec::new(),
+            #[cfg(feature = "latency-bench")]
+            pairing: Pairing::PerWord,
         })
     }
 
@@ -1106,6 +1232,12 @@ impl TranscriptSegment {
             word_spans: None,
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
+            #[cfg(feature = "latency-bench")]
+            ordinal: 0,
+            #[cfg(feature = "latency-bench")]
+            word_ordinals: Vec::new(),
+            #[cfg(feature = "latency-bench")]
+            pairing: Pairing::PerWord,
         })
     }
 
@@ -1119,6 +1251,12 @@ impl TranscriptSegment {
             word_spans: Some(words.iter().map(|(_, span)| span.clone()).collect()),
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
+            #[cfg(feature = "latency-bench")]
+            ordinal: 0,
+            #[cfg(feature = "latency-bench")]
+            word_ordinals: Vec::new(),
+            #[cfg(feature = "latency-bench")]
+            pairing: Pairing::PerWord,
         })
     }
 
@@ -1148,6 +1286,38 @@ impl TranscriptSegment {
     /// [`boundary_before`](Self::boundary_before) reads it.
     pub fn sentence_ended_before(&self) -> Option<bool> {
         self.boundary_before.ended()
+    }
+
+    /// The operation's number for this segment, counting from 0.
+    #[cfg(feature = "latency-bench")]
+    pub fn ordinal(&self) -> u64 {
+        self.ordinal
+    }
+
+    /// The operation's number for each word of this segment as it was
+    /// finalized, in order. Empty for a segment no operation finalized.
+    #[cfg(feature = "latency-bench")]
+    pub fn word_ordinals(&self) -> &[u32] {
+        &self.word_ordinals
+    }
+
+    /// The segment's sources for `text`, a rewrite of its own text.
+    #[cfg(feature = "latency-bench")]
+    pub(crate) fn sources_of(&self, text: &str) -> Sources {
+        let pairing = match self.pairing {
+            Pairing::PerWord if same_words(&self.text, text) => Pairing::PerWord,
+            _ => Pairing::Merged,
+        };
+        Sources {
+            ordinals: self.word_ordinals.clone(),
+            pairing,
+        }
+    }
+
+    #[cfg(not(feature = "latency-bench"))]
+    #[inline]
+    pub(crate) fn sources_of(&self, _: &str) -> Sources {
+        Sources::default()
     }
 
     #[must_use]
@@ -1233,6 +1403,17 @@ impl TranscriptSegment {
         if keep[0] {
             segment.boundary_before.clone_from(&self.boundary_before);
         }
+        #[cfg(feature = "latency-bench")]
+        {
+            segment.ordinal = self.ordinal;
+            segment.word_ordinals = self
+                .word_ordinals
+                .iter()
+                .zip(keep)
+                .filter(|(_, kept)| **kept)
+                .map(|(word, _)| *word)
+                .collect();
+        }
         Some(segment)
     }
 
@@ -1241,12 +1422,37 @@ impl TranscriptSegment {
     }
 
     /// Rewrites the text, which leaves the word timings nothing to match.
+    /// The word ordinals go on pairing with the words only while each word
+    /// stays itself, its case and punctuation aside.
     pub(crate) fn rewrite(&mut self, text: String) {
         if text != self.text {
             self.word_spans = None;
+            #[cfg(feature = "latency-bench")]
+            if !same_words(&self.text, &text) {
+                self.pairing = Pairing::Merged;
+            }
         }
         self.text = text;
     }
+}
+
+/// Whether `after` has the words of `before`, one for one in order, with
+/// only their case or punctuation changed.
+#[cfg(feature = "latency-bench")]
+fn same_words(before: &str, after: &str) -> bool {
+    let mut after = after.split_whitespace();
+    before.split_whitespace().all(|word| {
+        after
+            .next()
+            .is_some_and(|other| letters(word).eq(letters(other)))
+    }) && after.next().is_none()
+}
+
+#[cfg(feature = "latency-bench")]
+fn letters(word: &str) -> impl Iterator<Item = char> + '_ {
+    word.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
 }
 
 fn envelope(spans: impl IntoIterator<Item = std::ops::Range<u64>>) -> Option<std::ops::Range<u64>> {
@@ -1693,7 +1899,7 @@ mod operation_source_tests {
         let mut recording = RecordingReader::from_samples(&[]);
 
         assert!(matches!(
-            source.next(&mut recording, true, &cancel),
+            source.next(&mut recording, &mut Ordinals::default(), true, &cancel),
             Err(TranscriptionError::Cancelled)
         ));
     }
@@ -1753,6 +1959,30 @@ mod segment_tests {
                 assert!(kept.with_word_spans(words.to_vec()).is_ok());
             }
         }
+    }
+
+    #[cfg(all(
+        feature = "latency-bench",
+        feature = "silero",
+        not(target_family = "wasm")
+    ))]
+    #[test]
+    fn a_segment_keeps_the_ordinals_of_the_words_it_keeps() {
+        let mut ordinals = Ordinals::default();
+        let mut before = TranscriptSegment::new("before", None).unwrap();
+        ordinals.number(&mut before);
+        let words = [
+            ("one".to_owned(), 0..10),
+            ("two".to_owned(), 20..30),
+            ("three".to_owned(), 40..50),
+        ];
+        let mut segment = TranscriptSegment::timed(&words).expect("words to join");
+        ordinals.number(&mut segment);
+
+        let kept = segment.keeping(&[true, false, true]).expect("words kept");
+
+        assert_eq!(kept.ordinal(), 1);
+        assert_eq!(kept.word_ordinals(), [1, 3]);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
 
 use super::{
-    ChunkStep, ChunkStream, Emitted, Transcript, TranscriptSegment, TranscriptUpdate,
+    ChunkStep, ChunkStream, Emitted, Ordinals, Transcript, TranscriptSegment, TranscriptUpdate,
     TranscriptionError, check_cancelled,
 };
 
@@ -74,6 +74,7 @@ impl NativeState {
     pub(super) fn next_finalized_with(
         &mut self,
         recording: &mut RecordingReader,
+        ordinals: &mut Ordinals,
         cancel: &CancelToken,
         previews: bool,
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
@@ -88,7 +89,7 @@ impl NativeState {
                 .map_err(TranscriptionError::Capture)?;
             check_cancelled(cancel)?;
             if !whole_chunk {
-                return self.finish(recording, cancel);
+                return self.finish(recording, ordinals, cancel);
             }
             let at = self.fed;
             let emitted = self.stream.feed(recording.span(at..at + chunk))?;
@@ -99,7 +100,8 @@ impl NativeState {
                 "native decode step"
             );
             let words = self.absorb(&emitted, at, chunk);
-            if let Some(segment) = segment(&words, self.read_from..self.fed) {
+            if let Some(mut segment) = segment(&words, self.read_from..self.fed) {
+                ordinals.number(&mut segment);
                 self.transcript.push(segment.as_str().to_owned());
                 return Ok(Some(ChunkStep {
                     update: Some(TranscriptUpdate::Finalized(segment)),
@@ -185,6 +187,7 @@ impl NativeState {
     fn finish(
         &mut self,
         recording: &RecordingReader,
+        ordinals: &mut Ordinals,
         cancel: &CancelToken,
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
         self.finished = true;
@@ -218,8 +221,9 @@ impl NativeState {
                 word.window.end = word.window.end.min(audio_end);
             }
         }
-        let segment = segment(&parts, self.read_from..audio_end);
-        if let Some(segment) = &segment {
+        let mut segment = segment(&parts, self.read_from..audio_end);
+        if let Some(segment) = &mut segment {
+            ordinals.number(segment);
             self.transcript.push(segment.as_str().to_owned());
         }
         let text = std::mem::take(&mut self.transcript).join(" ");
@@ -354,7 +358,7 @@ mod tests {
         let cancel = CancelToken::never();
         let mut texts = Vec::new();
         while let Some(step) = state
-            .next_finalized_with(recording, &cancel, false)
+            .next_finalized_with(recording, &mut Ordinals::default(), &cancel, false)
             .expect("the step succeeds")
         {
             if let Some(TranscriptUpdate::Finalized(segment)) = step.update {
@@ -400,7 +404,12 @@ mod tests {
         let mut state = state(stream);
 
         let first = state
-            .next_finalized_with(&mut recording, &CancelToken::never(), false)
+            .next_finalized_with(
+                &mut recording,
+                &mut Ordinals::default(),
+                &CancelToken::never(),
+                false,
+            )
             .expect("the step succeeds")
             .expect("a segment arrives");
 
@@ -436,7 +445,12 @@ mod tests {
 
         let mut finalized = Vec::new();
         while let Some(step) = state
-            .next_finalized_with(&mut recording, &CancelToken::never(), false)
+            .next_finalized_with(
+                &mut recording,
+                &mut Ordinals::default(),
+                &CancelToken::never(),
+                false,
+            )
             .expect("an impossible timing does not fail the chunk")
         {
             if let Some(TranscriptUpdate::Finalized(segment)) = step.update {
@@ -473,7 +487,12 @@ mod tests {
         ]));
 
         let step = state
-            .next_finalized_with(&mut recording, &CancelToken::never(), false)
+            .next_finalized_with(
+                &mut recording,
+                &mut Ordinals::default(),
+                &CancelToken::never(),
+                false,
+            )
             .expect("the step succeeds")
             .expect("a segment arrives");
 
@@ -489,7 +508,12 @@ mod tests {
         );
 
         let tail = state
-            .next_finalized_with(&mut recording, &CancelToken::never(), false)
+            .next_finalized_with(
+                &mut recording,
+                &mut Ordinals::default(),
+                &CancelToken::never(),
+                false,
+            )
             .unwrap()
             .unwrap();
         let Some(TranscriptUpdate::Finalized(segment)) = tail.update else {
@@ -526,7 +550,12 @@ mod tests {
             ]));
             for index in 0..3 {
                 let step = state
-                    .next_finalized_with(&mut recording, &CancelToken::never(), true)
+                    .next_finalized_with(
+                        &mut recording,
+                        &mut Ordinals::default(),
+                        &CancelToken::never(),
+                        true,
+                    )
                     .unwrap()
                     .unwrap();
                 let Some(TranscriptUpdate::Provisional {
@@ -553,7 +582,12 @@ mod tests {
         let mut state = state(stream);
 
         let step = state
-            .next_finalized_with(&mut recording, &CancelToken::never(), false)
+            .next_finalized_with(
+                &mut recording,
+                &mut Ordinals::default(),
+                &CancelToken::never(),
+                false,
+            )
             .expect("the step succeeds")
             .expect("a segment arrives");
 
@@ -627,7 +661,12 @@ mod tests {
         stream.answers[1].joins_previous = true;
         let mut state = state(stream);
         let tail = state
-            .next_finalized_with(&mut recording, &CancelToken::never(), false)
+            .next_finalized_with(
+                &mut recording,
+                &mut Ordinals::default(),
+                &CancelToken::never(),
+                false,
+            )
             .unwrap()
             .unwrap();
         let Some(TranscriptUpdate::Finalized(segment)) = tail.update else {
@@ -647,7 +686,12 @@ mod tests {
         let mut state = state(stream);
 
         let step = state
-            .next_finalized_with(&mut recording, &CancelToken::never(), false)
+            .next_finalized_with(
+                &mut recording,
+                &mut Ordinals::default(),
+                &CancelToken::never(),
+                false,
+            )
             .expect("the step succeeds")
             .expect("the end delivers");
 
@@ -669,7 +713,7 @@ mod tests {
 
         assert_eq!(state.retained_from(), 0);
         state
-            .next_finalized_with(&mut recording, &cancel, false)
+            .next_finalized_with(&mut recording, &mut Ordinals::default(), &cancel, false)
             .expect("the step succeeds");
         // "one" is delivered by chunk three, which holds "two" from position
         // 2·CHUNK; the chunk before it stays as well.
@@ -686,7 +730,7 @@ mod tests {
 
         while state.fed < 2 * CHUNK as u64 {
             state
-                .next_finalized_with(&mut recording, &cancel, true)
+                .next_finalized_with(&mut recording, &mut Ordinals::default(), &cancel, true)
                 .expect("the step succeeds");
         }
 
@@ -702,7 +746,7 @@ mod tests {
 
         let mut transcript = None;
         while let Some(step) = state
-            .next_finalized_with(&mut recording, &cancel, false)
+            .next_finalized_with(&mut recording, &mut Ordinals::default(), &cancel, false)
             .expect("the step succeeds")
         {
             transcript = transcript.or(step.transcript);
@@ -721,7 +765,12 @@ mod tests {
         let mut state = state(stream);
 
         let step = state
-            .next_finalized_with(&mut recording, &CancelToken::never(), false)
+            .next_finalized_with(
+                &mut recording,
+                &mut Ordinals::default(),
+                &CancelToken::never(),
+                false,
+            )
             .expect("the step succeeds")
             .expect("the end is a step");
 
@@ -729,7 +778,12 @@ mod tests {
         assert!(step.transcript.is_none());
         assert!(
             state
-                .next_finalized_with(&mut recording, &CancelToken::never(), false)
+                .next_finalized_with(
+                    &mut recording,
+                    &mut Ordinals::default(),
+                    &CancelToken::never(),
+                    false
+                )
                 .expect("the step succeeds")
                 .is_none()
         );
@@ -741,7 +795,12 @@ mod tests {
         let (stream, fed) = Scripted::new(&["never"]);
         let mut state = state(stream);
 
-        let outcome = state.next_finalized_with(&mut recording, &CancelToken::never(), false);
+        let outcome = state.next_finalized_with(
+            &mut recording,
+            &mut Ordinals::default(),
+            &CancelToken::never(),
+            false,
+        );
 
         assert!(matches!(outcome, Err(TranscriptionError::Capture(_))));
         assert!(fed.lock().expect("no poison").is_empty());
@@ -755,7 +814,8 @@ mod tests {
         let cancel = CancelToken::new();
         cancel.cancel();
 
-        let outcome = state.next_finalized_with(&mut recording, &cancel, false);
+        let outcome =
+            state.next_finalized_with(&mut recording, &mut Ordinals::default(), &cancel, false);
 
         assert!(matches!(outcome, Err(TranscriptionError::Cancelled)));
         assert!(fed.lock().expect("no poison").is_empty());

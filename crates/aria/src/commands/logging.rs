@@ -3,7 +3,11 @@ use std::path::Path;
 use crate::primitives::error_chain;
 use anyhow::Context;
 use aria_daemon::open_log_writer;
-use tracing_subscriber::layer::SubscriberExt;
+use tracing::span::{Attributes, Id, Record};
+use tracing::subscriber::Interest;
+use tracing::{Event, Metadata};
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::layer::{Context as LayerContext, Filter, SubscriberExt};
 use tracing_subscriber::{EnvFilter, Layer};
 
 const DEFAULT_LOG_FILTER: &str = concat!(
@@ -23,13 +27,13 @@ pub(super) fn init_daemon_logging(log_path: &Path) -> anyhow::Result<()> {
         .compact()
         .with_ansi(false)
         .with_writer(log)
-        .with_filter(log_filter(overrides.as_deref()));
+        .with_filter(DaemonLogFilter::new(overrides.as_deref()));
     let terminal_layer = overrides.is_some().then(|| {
         tracing_subscriber::fmt::layer()
             .with_target(true)
             .compact()
             .with_writer(std::io::stderr)
-            .with_filter(log_filter(overrides.as_deref()))
+            .with_filter(DaemonLogFilter::new(overrides.as_deref()))
     });
     let subscriber = tracing_subscriber::registry()
         .with(file_layer)
@@ -79,6 +83,66 @@ pub(super) fn log_filter(overrides: Option<&str>) -> EnvFilter {
     match overrides {
         Some(overrides) => EnvFilter::new(format!("{DEFAULT_LOG_FILTER},{overrides}")),
         None => EnvFilter::new(DEFAULT_LOG_FILTER),
+    }
+}
+
+/// [`log_filter`], except that a build that emits latency marks keeps them
+/// out whatever `RUST_LOG` says: anyone who could set it would get per-word
+/// timings of dictations. A directive can't, since one naming a field or a
+/// span still enables them. Any other build only forwards to the filter.
+struct DaemonLogFilter(EnvFilter);
+
+impl DaemonLogFilter {
+    fn new(overrides: Option<&str>) -> Self {
+        Self(log_filter(overrides))
+    }
+
+    fn is_mark(metadata: &Metadata<'_>) -> bool {
+        aria_kit::marks::EMITTED && metadata.target() == aria_kit::marks::TARGET
+    }
+}
+
+impl<S> Filter<S> for DaemonLogFilter
+where
+    EnvFilter: Filter<S>,
+{
+    fn enabled(&self, metadata: &Metadata<'_>, context: &LayerContext<'_, S>) -> bool {
+        !Self::is_mark(metadata) && Filter::<S>::enabled(&self.0, metadata, context)
+    }
+
+    fn callsite_enabled(&self, metadata: &'static Metadata<'static>) -> Interest {
+        if Self::is_mark(metadata) {
+            return Interest::never();
+        }
+        Filter::<S>::callsite_enabled(&self.0, metadata)
+    }
+
+    fn event_enabled(&self, event: &Event<'_>, context: &LayerContext<'_, S>) -> bool {
+        Filter::<S>::event_enabled(&self.0, event, context)
+    }
+
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Filter::<S>::max_level_hint(&self.0)
+    }
+
+    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: LayerContext<'_, S>) {
+        Filter::<S>::on_new_span(&self.0, attributes, id, context);
+    }
+
+    fn on_record(&self, id: &Id, values: &Record<'_>, context: LayerContext<'_, S>) {
+        Filter::<S>::on_record(&self.0, id, values, context);
+    }
+
+    fn on_enter(&self, id: &Id, context: LayerContext<'_, S>) {
+        Filter::<S>::on_enter(&self.0, id, context);
+    }
+
+    fn on_exit(&self, id: &Id, context: LayerContext<'_, S>) {
+        Filter::<S>::on_exit(&self.0, id, context);
+    }
+
+    fn on_close(&self, id: Id, context: LayerContext<'_, S>) {
+        Filter::<S>::on_close(&self.0, id, context);
     }
 }
 
@@ -135,6 +199,36 @@ mod tests {
             assert!(output.contains("application-marker"));
             assert!(!output.contains("private-response-marker"));
             assert!(!output.contains("private-header-marker"));
+        }
+    }
+
+    #[test]
+    fn latency_marks_stay_out_of_the_log_whatever_rust_log_says() {
+        fn marks_kept(
+            filter: impl Filter<tracing_subscriber::Registry> + Send + Sync + 'static,
+        ) -> bool {
+            let subscriber = tracing_subscriber::registry()
+                .with(tracing_subscriber::layer::Identity::new().with_filter(filter));
+            tracing::subscriber::with_default(
+                subscriber,
+                || tracing::event_enabled!(target: aria_kit::marks::TARGET, tracing::Level::DEBUG),
+            )
+        }
+        for overrides in [
+            None,
+            Some("debug"),
+            Some("trace"),
+            Some("aria::marks=debug"),
+            Some("aria::marks=trace"),
+            Some("aria::marks[mark]=debug"),
+        ] {
+            let kept = marks_kept(DaemonLogFilter::new(overrides));
+            if aria_kit::marks::EMITTED {
+                assert!(!kept, "{overrides:?}");
+            } else {
+                // With no marks to keep out, the filter is the plain one.
+                assert_eq!(kept, marks_kept(log_filter(overrides)), "{overrides:?}");
+            }
         }
     }
 }
