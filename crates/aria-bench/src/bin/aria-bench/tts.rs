@@ -4,7 +4,7 @@
 //! aria-bench tts \
 //!     --qwen ~/.aria/models/qwen/qwen3-tts-0.6b-customvoice \
 //!     --qwen-tokenizer ~/.aria/models/qwen/qwen3-tts-tokenizer \
-//!     --asr-parakeet ~/.aria/models/parakeet/parakeet-tdt-0.6b-v3
+//!     --asr-parakeet ~/.aria/models/parakeet/parakeet-tdt-0.6b-v3-w8
 //! ```
 
 use std::path::{Path, PathBuf};

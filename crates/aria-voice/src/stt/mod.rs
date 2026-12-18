@@ -1,11 +1,14 @@
 //! Runtime engine selection over the speech-to-text contract in `aria-kit`.
 
-use crate::config::SttConfig;
+use std::path::Path;
 
+use crate::config::{SttBackend, SttConfig, SttDevice, SystemTranscriptionEngine};
+
+use aria_settings::config::{model_folder, models_dir};
 use aria_stt::EngineConfig;
 use aria_stt::moonshine::MoonshineConfig;
 use aria_stt::nemotron::NemotronConfig;
-use aria_stt::parakeet::ParakeetConfig;
+use aria_stt::parakeet::{Parakeet, ParakeetConfig};
 // MLX runs hand-written Metal kernels, so this backend is wired up only on
 // Apple hardware.
 #[cfg(target_os = "macos")]
@@ -54,6 +57,80 @@ impl TryFrom<SttConfig> for EngineConfig {
 /// Whether the engine decodes while audio arrives, as the engine declares.
 pub(crate) fn streams(config: &SttConfig) -> bool {
     EngineConfig::try_from(config.clone()).is_ok_and(|engine| engine.stream().is_some())
+}
+
+fn parakeet_default_files_present(primary: &Path) -> bool {
+    aria_stt::parakeet::MODEL
+        .iter()
+        .all(|file| primary.join(file.file_name).is_file())
+}
+
+pub fn parakeet_fp32_usable(home: &Path) -> bool {
+    let fp32 = models_dir(home).join(model_folder::PARAKEET_FP32);
+    Parakeet::check_from(&ParakeetConfig::new(fp32, SttDevice::Cpu)).is_ok()
+}
+
+pub fn resolve_parakeet_fallback(config: SttConfig, home: &Path) -> SttConfig {
+    let SttConfig::Parakeet {
+        model_directory,
+        device,
+    } = config
+    else {
+        return config;
+    };
+    let models = models_dir(home);
+    let primary = models.join(model_folder::PARAKEET);
+    if model_directory != primary || parakeet_default_files_present(&primary) {
+        return SttConfig::Parakeet {
+            model_directory,
+            device,
+        };
+    }
+    if parakeet_fp32_usable(home) {
+        return SttConfig::Parakeet {
+            model_directory: models.join(model_folder::PARAKEET_FP32),
+            device,
+        };
+    }
+    SttConfig::Parakeet {
+        model_directory,
+        device,
+    }
+}
+
+pub fn resolve_backend_fallback(backend: SttBackend, home: &Path) -> SttBackend {
+    match backend {
+        SttBackend::Local(config) => SttBackend::Local(resolve_parakeet_fallback(config, home)),
+        server @ SttBackend::Server(_) => server,
+    }
+}
+
+pub fn resolve_system_transcription_fallback(
+    engine: SystemTranscriptionEngine,
+    home: &Path,
+) -> SystemTranscriptionEngine {
+    engine.map_config(|config| resolve_parakeet_fallback(config, home))
+}
+
+pub fn parakeet_upgrade_ready(running: &SttBackend, configured: &SttBackend, home: &Path) -> bool {
+    let (
+        SttBackend::Local(SttConfig::Parakeet {
+            model_directory: running_dir,
+            ..
+        }),
+        SttBackend::Local(SttConfig::Parakeet {
+            model_directory: configured_dir,
+            ..
+        }),
+    ) = (running, configured)
+    else {
+        return false;
+    };
+    let models = models_dir(home);
+    let primary = models.join(model_folder::PARAKEET);
+    *running_dir == models.join(model_folder::PARAKEET_FP32)
+        && *configured_dir == primary
+        && parakeet_default_files_present(&primary)
 }
 
 /// Resolves the model a backend would load, without reading it or starting a
@@ -211,5 +288,50 @@ mod tests {
                 source: ModelError::Path(InspectionError::NotRegularFile { .. }),
             }
         ));
+    }
+
+    #[test]
+    fn parakeet_falls_back_to_usable_legacy_folder_until_default_is_complete() {
+        let home = TempDir::new().expect("test home should be created");
+        let models = models_dir(home.path());
+        let primary = models.join(model_folder::PARAKEET);
+        let legacy = models.join(model_folder::PARAKEET_FP32);
+        let resolve = |dir: std::path::PathBuf| match resolve_parakeet_fallback(
+            SttConfig::Parakeet {
+                model_directory: dir,
+                device: SttDevice::Cpu,
+            },
+            home.path(),
+        ) {
+            SttConfig::Parakeet {
+                model_directory, ..
+            } => model_directory,
+            other => panic!("expected parakeet config, got {other:?}"),
+        };
+
+        assert_eq!(resolve(primary.clone()), primary);
+        assert!(!parakeet_fp32_usable(home.path()));
+
+        fs::create_dir_all(&legacy).unwrap();
+        write_model_file(&legacy, "vocab.txt", 0o666);
+        assert!(!parakeet_fp32_usable(home.path()));
+        assert_eq!(resolve(primary.clone()), primary);
+
+        write_model_file(&legacy, "vocab.txt", SECURE_MODE);
+        assert!(parakeet_fp32_usable(home.path()));
+        assert_eq!(resolve(primary.clone()), legacy);
+
+        fs::create_dir_all(&primary).unwrap();
+        write_model_file(&primary, "vocab.txt", SECURE_MODE);
+        assert_eq!(resolve(primary.clone()), legacy);
+
+        for file in aria_stt::parakeet::MODEL {
+            write_model_file(&primary, file.file_name, SECURE_MODE);
+        }
+        assert_eq!(resolve(primary.clone()), primary);
+
+        let custom = home.path().join("custom-tdt");
+        assert_eq!(resolve(custom.clone()), custom);
+        assert_eq!(resolve(legacy.clone()), legacy);
     }
 }

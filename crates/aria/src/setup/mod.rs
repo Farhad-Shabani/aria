@@ -147,6 +147,7 @@ pub struct ModelState {
     /// Whether it is fetched when nobody answers.
     pub default: bool,
     pub files: ModelFiles,
+    legacy_usable: bool,
     pub used_by: Vec<config::Section>,
     pub label: &'static str,
     asset: &'static Asset,
@@ -392,7 +393,11 @@ impl Inspection {
         missing.extend(
             self.models
                 .iter()
-                .filter(|model| model.files.needs_download() && model.engine.is_some_and(runs))
+                .filter(|model| {
+                    model.files.needs_download()
+                        && !model.legacy_usable
+                        && model.engine.is_some_and(runs)
+                })
                 .map(|model| Missing::Model(model.name)),
         );
         if self.service.job == Job::Absent {
@@ -412,8 +417,16 @@ impl Inspection {
 /// Every model setup knows, in the order it offers them: what the speech
 /// engines want first, then what every install wants.
 fn model_states(home: &Path, file: &CheckedSettings) -> Result<Vec<ModelState>, SetupError> {
+    Ok(inspect_models(home, file).0)
+}
+
+pub(super) fn inspect_models(
+    home: &Path,
+    file: &CheckedSettings,
+) -> (Vec<ModelState>, Vec<PathBuf>) {
     let models_dir = aria_settings::config::models_dir(home);
     let loaded = config::loaded_models(file, home);
+    let parakeet_fp32_usable = aria_voice::stt::parakeet_fp32_usable(home);
     // Only the asset's own section counts. System transcription's custom moonshine
     // path does not change where dictation looks.
     let external = |asset: &Asset, engine: Option<&str>, section: config::Section| {
@@ -439,7 +452,7 @@ fn model_states(home: &Path, file: &CheckedSettings) -> Result<Vec<ModelState>, 
                 .map(move |asset| (asset, Some(backend.key()), backend.label(), section))
         })
     }
-    Ok(by_engine::<Stt>(config::Section::Stt)
+    let states = by_engine::<Stt>(config::Section::Stt)
         .chain(by_engine::<Tts>(config::Section::Tts))
         .chain(
             EXTRAS
@@ -457,11 +470,14 @@ fn model_states(home: &Path, file: &CheckedSettings) -> Result<Vec<ModelState>, 
             } else {
                 ModelFiles::of(&models_dir, asset)
             },
+            legacy_usable: asset.name == backend::PARAKEET && parakeet_fp32_usable,
             used_by: models::users(&loaded, &models_dir, asset),
             label,
             asset,
         })
-        .collect())
+        .collect();
+    let loaded_paths = loaded.into_iter().map(|model| model.path).collect();
+    (states, loaded_paths)
 }
 
 impl Selections {
@@ -525,9 +541,15 @@ pub fn apply(
     observe(SetupEvent::Started(Step::Wakeword))?;
     let wakeword = install_wakeword(&inspection.exe, &models_dir.join(WAKEWORD_DIR))?;
 
+    let file = settings_file::read(&inspection.home)?;
+    let protected_legacy: Vec<PathBuf> = config::loaded_models(&file, &inspection.home)
+        .into_iter()
+        .map(|model| model.path)
+        .collect();
     observe(SetupEvent::Started(Step::Models))?;
     let models = fetch(
         &models_dir,
+        &protected_legacy,
         inspection.wanted(selections),
         |model| options.downloads.iter().any(|name| name == model.name),
         options.transfer_meter,
@@ -583,6 +605,7 @@ pub fn apply(
 /// again, since a model may have been removed since inspection.
 fn fetch<'a>(
     models_dir: &Path,
+    protected_legacy: &[PathBuf],
     models: impl Iterator<Item = &'a ModelState>,
     downloads: impl Fn(&ModelState) -> bool,
     transfer_meter: bool,
@@ -600,6 +623,13 @@ fn fetch<'a>(
                     total: model.bytes,
                 })
             })?;
+            if let Err(error) = assets::remove_legacy(models_dir, model.asset, protected_legacy) {
+                tracing::warn!(
+                    model = model.name,
+                    error = %error_chain(&error),
+                    "could not remove replaced legacy model files"
+                );
+            }
             Outcome::Downloaded
         } else {
             Outcome::Skipped
@@ -1450,6 +1480,35 @@ mod tests {
         assert!(!wanted.contains(&"parakeet"), "{wanted:?}");
         assert!(!inspection.missing().contains(&Missing::Model("parakeet")));
         assert!(inspection.missing().contains(&Missing::Model("kokoro")));
+    }
+
+    #[test]
+    fn a_usable_legacy_parakeet_is_not_missing_but_remains_downloadable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let legacy = aria_settings::config::models_dir(home.path())
+            .join(aria_settings::config::model_folder::PARAKEET_FP32);
+        fs::create_dir_all(&legacy).unwrap();
+        let vocab = legacy.join("vocab.txt");
+        fs::write(&vocab, b"").unwrap();
+        fs::set_permissions(&vocab, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let mut inspection = inspection(Existing {
+            stt: Some("parakeet".to_owned()),
+            ..configured()
+        });
+        let file = aria_settings::testing::file("[stt]\nbackend = \"parakeet\"\n");
+        inspection.models = model_states(home.path(), &file).unwrap();
+
+        assert!(!inspection.missing().contains(&Missing::Model("parakeet")));
+        let selections = Selections::defaults(&inspection);
+        let wanted: Vec<_> = inspection
+            .downloads_for(&selections)
+            .iter()
+            .map(|model| model.name)
+            .collect();
+        assert!(wanted.contains(&"parakeet"), "{wanted:?}");
     }
 
     /// System transcription's custom moonshine path does not cover dictation, which

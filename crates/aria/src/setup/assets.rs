@@ -23,6 +23,9 @@ pub struct Asset {
     /// Each engine's `MODEL`, paired with the folder under the models
     /// directory its files land in.
     pub(super) folders: &'static [(&'static str, &'static [ModelDownload])],
+    /// Previous default folders and filenames, listed explicitly so cleanup
+    /// leaves user files alone.
+    pub(super) legacy_files: &'static [(&'static str, &'static [&'static str])],
 }
 
 impl Asset {
@@ -46,6 +49,7 @@ pub(super) const WHISPER: Asset = Asset {
     title: "Whisper large-v3-turbo",
     default: true,
     folders: &[(model_folder::WHISPER, aria_stt::whisper::MODEL)],
+    legacy_files: &[],
 };
 
 pub(super) const WHISPER_CANDLE: Asset = Asset {
@@ -56,6 +60,7 @@ pub(super) const WHISPER_CANDLE: Asset = Asset {
         model_folder::WHISPER_CANDLE,
         aria_stt::whisper_candle::MODEL,
     )],
+    legacy_files: &[],
 };
 
 pub(super) const PARAKEET: Asset = Asset {
@@ -63,6 +68,15 @@ pub(super) const PARAKEET: Asset = Asset {
     title: "Parakeet TDT 0.6B",
     default: true,
     folders: &[(model_folder::PARAKEET, aria_stt::parakeet::MODEL)],
+    legacy_files: &[(
+        model_folder::PARAKEET_FP32,
+        &[
+            "encoder-model.onnx",
+            "encoder-model.onnx.data",
+            "decoder_joint-model.onnx",
+            "vocab.txt",
+        ],
+    )],
 };
 
 pub(super) const MOONSHINE: Asset = Asset {
@@ -70,6 +84,7 @@ pub(super) const MOONSHINE: Asset = Asset {
     title: "Moonshine base",
     default: true,
     folders: &[(model_folder::MOONSHINE, aria_stt::moonshine::MODEL)],
+    legacy_files: &[],
 };
 
 pub(super) const NEMOTRON: Asset = Asset {
@@ -77,6 +92,7 @@ pub(super) const NEMOTRON: Asset = Asset {
     title: "Nemotron streaming 0.6B",
     default: true,
     folders: &[(model_folder::NEMOTRON, aria_stt::nemotron::MODEL)],
+    legacy_files: &[],
 };
 
 pub(super) const KOKORO: Asset = Asset {
@@ -84,6 +100,7 @@ pub(super) const KOKORO: Asset = Asset {
     title: "Kokoro TTS",
     default: true,
     folders: &[(model_folder::KOKORO, aria_tts::kokoro::MODEL)],
+    legacy_files: &[],
 };
 
 pub(super) const QWEN: Asset = Asset {
@@ -97,6 +114,7 @@ pub(super) const QWEN: Asset = Asset {
             aria_tts::qwen::model_files::SPEECH_TOKENIZER,
         ),
     ],
+    legacy_files: &[],
 };
 
 /// The embedding model an enrollment needs. Named because setup only offers
@@ -111,6 +129,7 @@ pub(super) const EXTRAS: [Asset; 2] = [
         title: "Speaker recognition",
         default: true,
         folders: &[(model_folder::SPEAKER, aria_speaker::wespeaker::MODEL)],
+        legacy_files: &[],
     },
     Asset {
         name: "segmentation",
@@ -120,6 +139,7 @@ pub(super) const EXTRAS: [Asset; 2] = [
             model_folder::SEGMENTATION,
             aria_segmentation::pyannote::MODEL,
         )],
+        legacy_files: &[],
     },
 ];
 
@@ -183,35 +203,73 @@ pub(super) fn obtain(
     Ok(())
 }
 
-/// Deletes the asset's files and their `.part` files, then any folders left
-/// empty, up to the models directory. Returns the bytes freed.
-pub(super) fn remove(models: &Path, asset: &Asset) -> Result<u64, SetupError> {
+/// `protected_legacy` shields legacy folders only; current files are always removed.
+pub(super) fn remove(
+    models: &Path,
+    asset: &Asset,
+    protected_legacy: &[PathBuf],
+) -> Result<u64, SetupError> {
     let mut freed = 0;
     for (relative, _) in asset.files() {
-        let file = models.join(relative);
-        freed += remove_file(&file)?;
-        freed += remove_file(&download::partial(&file))?;
-        let parents = file.ancestors().skip(1).take_while(|dir| *dir != models);
-        for dir in parents {
-            match fs::remove_dir(dir) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                // Still holds the user's files, or is a link: leave it.
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    break;
-                }
-                Err(source) => {
-                    return Err(SetupError::Io {
-                        action: "remove",
-                        path: dir.to_path_buf(),
-                        source,
-                    });
-                }
+        freed += remove_relative(models, &relative)?;
+    }
+    freed += remove_legacy(models, asset, protected_legacy)?;
+    Ok(freed)
+}
+
+pub(super) fn remove_legacy(
+    models: &Path,
+    asset: &Asset,
+    protected_legacy: &[PathBuf],
+) -> Result<u64, SetupError> {
+    let mut freed = 0;
+    for &(folder, files) in asset.legacy_files {
+        if protected_legacy
+            .iter()
+            .any(|path| uses_legacy_folder(models, folder, path))
+        {
+            continue;
+        }
+        for file in files {
+            freed += remove_relative(models, &Path::new(folder).join(file))?;
+        }
+    }
+    Ok(freed)
+}
+
+fn uses_legacy_folder(models: &Path, folder: &str, path: &Path) -> bool {
+    let legacy_dir = models.join(folder);
+    match (fs::canonicalize(&legacy_dir), fs::canonicalize(path)) {
+        (Ok(dir), Ok(target)) => target.starts_with(&dir) || dir.starts_with(&target),
+        _ => path.starts_with(&legacy_dir) || legacy_dir.starts_with(path),
+    }
+}
+
+fn remove_relative(models: &Path, relative: &Path) -> Result<u64, SetupError> {
+    let file = models.join(relative);
+    let mut freed = 0;
+    freed += remove_file(&file)?;
+    freed += remove_file(&download::partial(&file))?;
+    let parents = file.ancestors().skip(1).take_while(|dir| *dir != models);
+    for dir in parents {
+        match fs::remove_dir(dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            // Still holds the user's files, or is a link: leave it.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                break;
+            }
+            Err(source) => {
+                return Err(SetupError::Io {
+                    action: "remove",
+                    path: dir.to_path_buf(),
+                    source,
+                });
             }
         }
     }
@@ -300,5 +358,28 @@ mod tests {
 
         fs::write(dir.path().join(voices), b"").unwrap();
         assert!(present(dir.path(), &KOKORO));
+    }
+
+    #[test]
+    fn remove_legacy_deletes_unpinned_files_and_keeps_pinned_or_user_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join(model_folder::PARAKEET_FP32);
+        fs::create_dir_all(legacy.join("sub")).unwrap();
+        fs::write(legacy.join("vocab.txt"), b"vocab").unwrap();
+        fs::write(legacy.join("encoder-model.onnx"), b"enc").unwrap();
+        fs::write(legacy.join("notes.txt"), b"user").unwrap();
+
+        let via_dotdot = legacy.join("sub").join("..");
+        assert_eq!(
+            remove_legacy(dir.path(), &PARAKEET, &[via_dotdot]).unwrap(),
+            0
+        );
+        assert!(legacy.join("vocab.txt").exists());
+
+        let freed = remove_legacy(dir.path(), &PARAKEET, &[]).unwrap();
+        assert_eq!(freed, (b"vocab".len() + b"enc".len()) as u64);
+        assert!(!legacy.join("vocab.txt").exists());
+        assert!(!legacy.join("encoder-model.onnx").exists());
+        assert!(legacy.join("notes.txt").exists());
     }
 }

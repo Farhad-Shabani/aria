@@ -10,7 +10,7 @@ use crate::primitives::user_home;
 
 use super::backends::{Host, Stt, choices};
 use super::settings_file::{self, SettingsWrite};
-use super::{ModelState, Outcome, SetupError, SetupEvent, Step, fetch, lock_setup, model_states};
+use super::{ModelState, Outcome, SetupError, SetupEvent, Step, fetch, inspect_models, lock_setup};
 
 #[derive(Debug)]
 pub struct SetSttEngineSummary {
@@ -48,13 +48,14 @@ pub(super) fn fetch_engine_models(
     transfer_meter: bool,
     observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
 ) -> Result<Vec<(&'static str, Outcome)>, SetupError> {
-    let models = model_states(home, file)?;
+    let (models, protected_legacy) = inspect_models(home, file);
     let wanted: Vec<&ModelState> = downloads(&models, engine).collect();
     if !wanted.is_empty() {
         observe(SetupEvent::Started(Step::Models))?;
     }
     fetch(
         &aria_settings::config::models_dir(home),
+        &protected_legacy,
         wanted.into_iter(),
         |_| true,
         transfer_meter,
@@ -100,6 +101,7 @@ mod tests {
     use aria_settings::{Apply, Key};
 
     use super::super::assets;
+    use super::super::model_states;
     use super::super::testing::home;
     use super::*;
 

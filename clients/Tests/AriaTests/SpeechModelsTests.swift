@@ -61,4 +61,14 @@ final class SpeechModelsTests: XCTestCase {
         XCTAssertNil(mlx.model("parakeet-mlx")?.size)
         XCTAssertEqual(mlx.onMac.map(\.id).last, "parakeet-mlx")
     }
+
+    func testCurrentModelNeedingDownloadExposesItsDownload() {
+        XCTAssertNil(SpeechModels(Self.mac(running: "parakeet")).currentDownload)
+
+        var pending = Self.mac(running: "parakeet")
+        pending.models[0].files = .absent
+        let models = SpeechModels(pending)
+        XCTAssertEqual(models.currentDownload?.id, "parakeet")
+        XCTAssertEqual(models.currentDownload?.size, ModelSize.text(250_000_000))
+    }
 }

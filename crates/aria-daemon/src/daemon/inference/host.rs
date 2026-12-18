@@ -57,14 +57,16 @@ fn run(address: SocketAddr) -> Result<(), HostFailure> {
             .map_err(ConfigError::from)?,
     );
     // The host keeps its model loaded, as a persistent daemon does.
-    let serving = SttBackend::load(
+    let configured = SttBackend::load(
         &cache.effective(),
         &home,
         pairing_id(&home),
         auto_device(DaemonLifetime::Persistent),
     );
-    let config = match serving.clone() {
-        SttBackend::Local(engine) => EngineConfig::try_from(engine)?,
+    let config = match configured.clone() {
+        SttBackend::Local(engine) => {
+            EngineConfig::try_from(aria_voice::stt::resolve_parakeet_fallback(engine, &home))?
+        }
         SttBackend::Server(_) => {
             return Err(HostFailure::Model(TranscriptionError::UnsupportedBackend {
                 backend: aria_settings::config::backend::SERVER,
@@ -80,7 +82,7 @@ fn run(address: SocketAddr) -> Result<(), HostFailure> {
         .map_err(HostFailure::Io)?;
     let _poll = SettingsPoll::spawn(Arc::clone(&cache)).map_err(ConfigError::from)?;
     let result = runtime.block_on(async {
-        tokio::spawn(warn_on_drift(cache, serving, home));
+        tokio::spawn(warn_on_drift(cache, configured, home));
         Host::bind(address, &state, &runtime_paths)?
             .serve(config, shutdown)
             .await

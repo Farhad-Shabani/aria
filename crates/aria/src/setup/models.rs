@@ -9,7 +9,8 @@ use aria_voice::config::{LoadedModel, Section};
 
 use super::assets::{self, Asset};
 use super::{
-    ModelState, Outcome, SetupError, SetupEvent, Step, fetch, model_states, settings_file,
+    ModelState, Outcome, SetupError, SetupEvent, Step, fetch, inspect_models, model_states,
+    settings_file,
 };
 
 /// One model setup can download.
@@ -83,7 +84,7 @@ fn download_at(
 ) -> Result<(&'static str, Outcome), SetupError> {
     let _lock = super::lock_setup(&aria_settings::default_path(home))?;
     let file = settings_file::read(home)?;
-    let model = named(home, &file, name)?;
+    let (model, protected_legacy) = named(home, &file, name)?;
     if model.files == ModelFiles::External {
         return Err(SetupError::ModelLoadedElsewhere { name: model.name });
     }
@@ -93,6 +94,7 @@ fn download_at(
     observe(SetupEvent::Started(Step::Models))?;
     let fetched = fetch(
         &aria_settings::config::models_dir(home),
+        &protected_legacy,
         std::iter::once(&model),
         |_| true,
         transfer_meter,
@@ -130,17 +132,23 @@ fn listed(home: &Path, file: &CheckedSettings) -> Result<Vec<Model>, SetupError>
         .collect())
 }
 
-fn named(home: &Path, file: &CheckedSettings, name: &str) -> Result<ModelState, SetupError> {
-    model_states(home, file)?
+fn named(
+    home: &Path,
+    file: &CheckedSettings,
+    name: &str,
+) -> Result<(ModelState, Vec<std::path::PathBuf>), SetupError> {
+    let (states, loaded_paths) = inspect_models(home, file);
+    let model = states
         .into_iter()
         .find(|model| model.name == name)
         .ok_or_else(|| SetupError::UnknownModel {
             name: name.to_owned(),
-        })
+        })?;
+    Ok((model, loaded_paths))
 }
 
 fn removed(home: &Path, file: &CheckedSettings, name: &str) -> Result<u64, SetupError> {
-    let model = named(home, file, name)?;
+    let (model, protected_legacy) = named(home, file, name)?;
     if !model.used_by.is_empty() {
         return Err(SetupError::ModelInUse {
             name: model.name,
@@ -148,7 +156,7 @@ fn removed(home: &Path, file: &CheckedSettings, name: &str) -> Result<u64, Setup
         });
     }
     let models_dir = aria_settings::config::models_dir(home);
-    let freed = assets::remove(&models_dir, model.asset)?;
+    let freed = assets::remove(&models_dir, model.asset, &protected_legacy)?;
     if freed == 0 {
         return Err(SetupError::ModelNotInstalled { name: model.name });
     }
@@ -370,9 +378,48 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_pin_to_the_legacy_parakeet_folder_is_external_and_protected() {
+        let (home, models) = home();
+        let legacy = models.join(aria_settings::config::model_folder::PARAKEET_FP32);
+        touch(&legacy.join("vocab.txt"));
+        let file = file(&format!(
+            "[stt]\nbackend = \"parakeet\"\nmodel = \"{}\"\n",
+            legacy.display()
+        ));
+
+        let parakeet = model(home.path(), &file, "parakeet");
+        assert_eq!(parakeet.files, ModelFiles::External);
+        assert!(parakeet.used_by.is_empty());
+        assert!(matches!(
+            removed(home.path(), &file, "parakeet"),
+            Err(SetupError::ModelNotInstalled { name: "parakeet" })
+        ));
+        assert!(legacy.join("vocab.txt").exists());
+    }
+
+    #[test]
+    fn remove_reclaims_legacy_parakeet_files_when_unused() {
+        let (home, models) = home();
+        let legacy = models.join(aria_settings::config::model_folder::PARAKEET_FP32);
+        let current = models.join(aria_settings::config::model_folder::PARAKEET);
+        touch(&legacy.join("encoder-model.onnx"));
+        touch(&legacy.join("vocab.txt"));
+        touch(&current.join("vocab.txt"));
+        let file = file("[stt]\nbackend = \"whisper\"\n");
+
+        let freed = removed(home.path(), &file, "parakeet").unwrap();
+
+        assert_eq!(freed, 3 * b"model".len() as u64);
+        assert!(!legacy.exists());
+        assert!(!current.exists());
+    }
+
+    #[test]
     fn remove_refuses_what_it_cannot_take() {
         let (home, models) = home();
-        let parakeet = models.join("parakeet/parakeet-tdt-0.6b-v3/vocab.txt");
+        let parakeet = models
+            .join(aria_settings::config::model_folder::PARAKEET)
+            .join("vocab.txt");
         touch(&parakeet);
         let file = file("[stt]\nbackend = \"parakeet\"\n");
         let refused = |name| removed(home.path(), &file, name).unwrap_err();

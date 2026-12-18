@@ -138,6 +138,10 @@ impl SystemTranscriptionEngine {
         crate::stt::check_model(&self.0)
     }
 
+    pub(crate) fn map_config(self, f: impl FnOnce(SttConfig) -> SttConfig) -> Self {
+        Self(f(self.0))
+    }
+
     pub(crate) fn config(&self) -> &SttConfig {
         &self.0
     }

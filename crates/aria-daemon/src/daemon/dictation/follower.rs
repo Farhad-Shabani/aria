@@ -10,7 +10,7 @@ use std::time::Duration;
 use aria_kit::cancel::CancelToken;
 use aria_primitives::error_chain;
 use aria_settings::{SettingsCache, SettingsStore};
-use aria_voice::config::SttBackend;
+use aria_voice::config::{PairingId, SttBackend};
 use aria_voice::dictation::DictationError;
 use aria_voice::microphone::Gate;
 use tokio_util::sync::CancellationToken;
@@ -147,11 +147,18 @@ impl EngineFollower {
         }
     }
 
-    fn follow(&self, stop: &CancelToken, loading: &CancelToken) {
-        let pairing = pairing_id(&self.home);
+    fn configured_backend(&self, pairing: Option<PairingId>) -> SttBackend {
         // Only a persistent daemon follows the settings.
         let auto = auto_device(DaemonLifetime::Persistent);
-        let target = SttBackend::load(&self.cache.effective(), &self.home, pairing, auto);
+        SttBackend::load(&self.cache.effective(), &self.home, pairing, auto)
+    }
+
+    fn target_backend(&self, pairing: Option<PairingId>) -> SttBackend {
+        aria_voice::stt::resolve_backend_fallback(self.configured_backend(pairing), &self.home)
+    }
+
+    fn follow(&self, stop: &CancelToken, loading: &CancelToken) {
+        let target = self.target_backend(pairing_id(&self.home));
         settle(
             &self.slot,
             &self.microphone,
@@ -173,8 +180,6 @@ impl EngineFollower {
         }
     }
 
-    /// Whether a pass is due without a settings change: the server's pairing
-    /// moved, or the model waits for a load, as after a refused press.
     fn is_due(&self) -> bool {
         self.moved() || self.slot.current().needs_load()
     }
@@ -183,16 +188,18 @@ impl EngineFollower {
     /// Reads no pairing: only a local engine loads a model, and a pairing
     /// only names a server.
     fn names_another_model(&self) -> bool {
-        let auto = auto_device(DaemonLifetime::Persistent);
-        SttBackend::load(&self.cache.effective(), &self.home, None, auto)
-            != self.slot.current().backend
+        self.target_backend(None) != self.slot.current().backend
     }
 
-    /// Whether the server engine runs on a pairing that no longer stands.
     fn moved(&self) -> bool {
-        match &self.slot.current().backend {
+        let current = self.slot.current();
+        match &current.backend {
             SttBackend::Server(pairing) => *pairing != pairing_id(&self.home),
-            SttBackend::Local(_) => false,
+            SttBackend::Local(_) => aria_voice::stt::parakeet_upgrade_ready(
+                &current.backend,
+                &self.configured_backend(None),
+                &self.home,
+            ),
         }
     }
 }
@@ -874,5 +881,84 @@ mod tests {
 
         shutdown.cancel();
         task.await.unwrap();
+    }
+
+    #[test]
+    fn a_legacy_parakeet_engine_moves_once_the_default_model_lands() {
+        use aria_voice::config::SttConfig;
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let models = aria_settings::config::models_dir(home.path());
+        let legacy = models.join(aria_settings::config::model_folder::PARAKEET_FP32);
+        let primary = models.join(aria_settings::config::model_folder::PARAKEET);
+        std::fs::create_dir_all(&legacy).unwrap();
+        let legacy_vocab = legacy.join("vocab.txt");
+        std::fs::write(&legacy_vocab, b"").unwrap();
+        std::fs::set_permissions(&legacy_vocab, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let cache = settings_file(home.path(), "[stt]\nbackend = \"parakeet\"\n");
+        let legacy_backend =
+            aria_voice::stt::resolve_backend_fallback(target(&cache, home.path()), home.path());
+        assert_eq!(
+            legacy_backend,
+            SttBackend::Local(SttConfig::Parakeet {
+                model_directory: legacy.clone(),
+                device: auto_device(DaemonLifetime::Persistent),
+            })
+        );
+        let slot = EngineSlot::new(DictationEngine::built(
+            "parakeet",
+            legacy_backend.clone(),
+            named("parakeet").0,
+        ));
+        let follower = follower(
+            &slot,
+            by_backend(),
+            cache,
+            home.path(),
+            tonic_health::server::health_reporter().0,
+        );
+
+        assert!(!follower.moved());
+
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::write(primary.join("vocab.txt"), b"").unwrap();
+        assert!(!follower.moved());
+
+        for file in aria_stt::parakeet::MODEL {
+            std::fs::write(primary.join(file.file_name), b"").unwrap();
+        }
+        assert!(follower.moved());
+        follower.follow(&CancelToken::never(), &CancelToken::never());
+        assert_eq!(
+            slot.current().backend,
+            SttBackend::Local(SttConfig::Parakeet {
+                model_directory: primary,
+                device: auto_device(DaemonLifetime::Persistent),
+            })
+        );
+        assert!(!follower.moved());
+
+        let pinned_cache = settings_file(
+            home.path(),
+            &format!(
+                "[stt]\nbackend = \"parakeet\"\nmodel = \"{}\"\n",
+                legacy.display()
+            ),
+        );
+        let pinned_slot = EngineSlot::new(DictationEngine::built(
+            "parakeet",
+            legacy_backend,
+            named("parakeet").0,
+        ));
+        let pinned_follower = super::tests::follower(
+            &pinned_slot,
+            by_backend(),
+            pinned_cache,
+            home.path(),
+            tonic_health::server::health_reporter().0,
+        );
+        assert!(!pinned_follower.moved());
     }
 }
