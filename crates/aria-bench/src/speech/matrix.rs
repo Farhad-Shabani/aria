@@ -7,38 +7,29 @@ use aria_settings::config::backend::PARAKEET_MLX;
 use super::corpus::Corpus;
 use super::driver::{Driver, TimedJob};
 
-fn depths(
+pub fn depth(
     kind: DepthKind,
-    deliveries: &[Delivery],
+    delivery: Delivery,
     corpus: &Corpus,
     application: Option<&str>,
-) -> Vec<Depth> {
+) -> Depth {
     match kind {
-        DepthKind::Model => vec![Depth::Model],
-        DepthKind::Stream => vec![Depth::Stream],
-        DepthKind::Pipeline => deliveries
-            .iter()
-            .map(|&delivery| Depth::Pipeline {
-                delivery,
-                application: application.map(str::to_owned),
-            })
-            .collect(),
-        DepthKind::Vocabulary => deliveries
-            .iter()
-            .map(|&delivery| Depth::Vocabulary {
-                delivery,
-                application: application.map(str::to_owned),
-                names: corpus.vocabulary().into(),
-            })
-            .collect(),
-        DepthKind::Cleaned => deliveries
-            .iter()
-            .map(|&delivery| Depth::Cleaned {
-                delivery,
-                application: application.map(str::to_owned),
-                names: corpus.vocabulary().into(),
-            })
-            .collect(),
+        DepthKind::Model => Depth::Model,
+        DepthKind::Stream => Depth::Stream,
+        DepthKind::Pipeline => Depth::Pipeline {
+            delivery,
+            application: application.map(str::to_owned),
+        },
+        DepthKind::Vocabulary => Depth::Vocabulary {
+            delivery,
+            application: application.map(str::to_owned),
+            names: corpus.vocabulary().into(),
+        },
+        DepthKind::Cleaned => Depth::Cleaned {
+            delivery,
+            application: application.map(str::to_owned),
+            names: corpus.vocabulary().into(),
+        },
     }
 }
 
@@ -158,17 +149,19 @@ impl Matrix {
     pub fn cells(&self) -> impl Iterator<Item = Cell<'_>> {
         self.drivers.iter().flat_map(move |driver| {
             self.depths.iter().flat_map(move |&kind| {
+                let deliveries = match kind {
+                    DepthKind::Model | DepthKind::Stream => &self.deliveries[..1],
+                    _ => &self.deliveries[..],
+                };
                 self.corpora.iter().flat_map(move |corpus| {
                     self.engines.iter().flat_map(move |engine| {
-                        depths(kind, &self.deliveries, corpus, self.application.as_deref())
-                            .into_iter()
-                            .map(move |depth| Cell {
-                                driver,
-                                corpus,
-                                depth,
-                                engine,
-                                selection: self.selection,
-                            })
+                        deliveries.iter().map(move |&delivery| Cell {
+                            driver,
+                            corpus,
+                            depth: depth(kind, delivery, corpus, self.application.as_deref()),
+                            engine,
+                            selection: self.selection,
+                        })
                     })
                 })
             })

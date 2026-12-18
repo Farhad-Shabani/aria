@@ -41,13 +41,6 @@ fn concatenates(first: &str, second: &str, whole: &str) -> bool {
     first.len() + second.len() == whole.len() && whole.starts_with(first) && whole.ends_with(second)
 }
 
-pub(crate) fn word_errors(reference: &str, hypothesis: &str) -> Alignment {
-    align(
-        &super::normalize::words(reference),
-        &super::normalize::words(hypothesis),
-    )
-}
-
 pub(crate) struct ExactAlignment {
     reference: Vec<Option<usize>>,
     hypothesis: Vec<Option<usize>>,
@@ -117,13 +110,12 @@ pub(crate) fn exact_alignment(reference: &str, hypothesis: &str) -> ExactAlignme
 }
 
 pub(crate) fn partitioned_errors(
-    reference: &str,
-    hypothesis: &str,
+    reference: &[String],
+    hypothesis: &[String],
     targets: &[bool],
 ) -> (Alignment, Alignment) {
-    let reference = super::normalize::words(reference);
     assert_eq!(reference.len(), targets.len());
-    let table = Table::words(&reference, &super::normalize::words(hypothesis), false);
+    let table = Table::words(reference, hypothesis, false);
     let mut counts = [Alignment::default(), Alignment::default()];
     for PathStep { edit, row, .. } in table.path() {
         // Insertions belong to the following reference word, or the last word at EOF.
@@ -139,6 +131,10 @@ pub(crate) fn partitioned_errors(
 }
 
 impl Alignment {
+    pub(crate) fn total(self) -> usize {
+        self.substitutions + self.deletions + self.insertions
+    }
+
     pub(crate) fn count(&mut self, edit: Edit) {
         match edit {
             Edit::Correct => {}
@@ -493,8 +489,8 @@ mod tests {
     #[test]
     fn an_insertion_is_charged_to_the_following_reference_word() {
         let (target, background) = partitioned_errors(
-            "open aria now",
-            "open wrong aria now",
+            &words("open aria now"),
+            &words("open wrong aria now"),
             &[false, true, false],
         );
 

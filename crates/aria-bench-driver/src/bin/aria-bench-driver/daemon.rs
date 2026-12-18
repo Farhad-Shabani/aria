@@ -1,21 +1,18 @@
-use std::convert::Infallible;
 use std::io::{BufRead, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::thread;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use aria_bench_driver::{
-    Delivery, Depth, Engine, LatencyJob, LatencyTrial, ModelIdentity, Output, OwnVoice,
-    OwnVoiceIdentity, Pacing, REPLAY_STALL, Runner, RunnerKind, TimelineClock, TimelineError,
-    TimelineFile, TimelineHeader, TimelineTrial, TrialOutcome,
+    Delivery, Depth, Engine, LatencyJob, ModelIdentity, OwnVoice, OwnVoiceIdentity, Runner,
+    TimelineTrial, TrialOutcome,
 };
 use aria_daemon::{
     ClientError, Daemon, DaemonLifetime, DaemonSession, DeliveryMode, DictationOutcome,
     DictationRequest, DictationRoute, HostedCapture, HostedPress, StopMode,
 };
-use aria_kit::audio::{Inputs, PushedFeed};
+use aria_kit::audio::Inputs;
 use aria_kit::primitives::error_chain;
 use aria_kit::primitives::private_fs;
 use aria_platform::delivery::DeliveryError;
@@ -26,16 +23,13 @@ use aria_voice::dictation::{Attempt, DeliveryWatch, ProjectChoice};
 use aria_voice::speaker::{Role, read_enrolled};
 use tracing::subscriber::SetGlobalDefaultError;
 
-use crate::delivery::{Attempts, Barrier};
-use crate::engine::{self, Resolved, StreamPlan};
-use crate::latency::{
-    copied_edits, field_delivery, output_mode, platform_delivery, replayed_trial, trial_input,
-    unpressed,
-};
-use crate::marks::{MarkLayer, Marks};
-use crate::replay::{Cue, Replay, Uptime};
+use crate::delivery::Attempts;
+use crate::engine::Resolved;
+use crate::latency::{Recording, Timing, Trial, delivery_factory, output_mode};
+use crate::marks::MarkLayer;
+use crate::replay::{Cue, Uptime};
 use crate::run::Startup;
-use crate::{Failure, Unsupported, build};
+use crate::{Failure, Unsupported};
 
 const HISTORY_ENABLED: bool = false;
 
@@ -70,11 +64,8 @@ pub(crate) fn run_with(
             home.display()
         )));
     }
-    let clock = Uptime::raw()?;
-    let marks = Marks::default();
-    listen(marks.layer(clock))
-        .context("installing the mark layer")
-        .map_err(Failure::Failed)?;
+    let timing = Timing::new(listen)?;
+    let clock = timing.clock;
     let delivery = match job.depth() {
         Depth::Pipeline {
             delivery,
@@ -89,36 +80,15 @@ pub(crate) fn run_with(
             .into());
         }
     };
-    match job.output() {
-        Output::Field => {
-            field_delivery(home)?;
-        }
-        Output::Clipboard => {
-            platform_delivery(home)?;
-        }
-        Output::Memory => {
-            return Err(Failure::Usage(anyhow::anyhow!(
-                "a daemon block delivers through the platform, so it has no memory output"
-            )));
-        }
-    };
+    if delivery_factory(job.output(), home)?.is_none() {
+        return Err(Failure::Usage(anyhow::anyhow!(
+            "a daemon block delivers through the platform, so it has no memory output"
+        )));
+    }
     let output_mode = output_mode(job.output());
     let own_voice_identity = own_voice.map(owner_ready).transpose()?;
-    let resolved = engine::resolve(job.engine(), home)?;
-    let stream = engine::prepare(&resolved.config)
-        .context("checking the model")
-        .map_err(Failure::Failed)?
-        .stream_plan();
-    if delivery == Delivery::Streaming && stream.is_none() {
-        return Err(Unsupported(format!(
-            "{} hears whole recordings, so it can't stream delivery",
-            job.engine().backend
-        ))
-        .into());
-    }
-    let failed = |error: TimelineError| Failure::Failed(error.into());
-    let timeline = TimelineFile::create(job.timeline()).map_err(failed)?;
-    write_settings(sandbox, job.engine(), &resolved, own_voice)?;
+    let (recording, _) = Recording::prepare(job, home, delivery, timing)?;
+    write_settings(sandbox, job.engine(), &recording.resolved, own_voice)?;
     // The daemon loads its storage key at startup even with history off.
     #[cfg(target_os = "macos")]
     aria_testkit::create_login_keychain(sandbox)
@@ -158,7 +128,7 @@ pub(crate) fn run_with(
         .map_err(Failure::Failed)?;
     let load = loading.elapsed();
     let hashing = Instant::now();
-    let model = ModelIdentity::inspect(&resolved.model)
+    let model = ModelIdentity::inspect(&recording.resolved.model)
         .context("reading the model's files")
         .map_err(Failure::Failed)?;
     let fingerprint = hashing.elapsed();
@@ -169,26 +139,8 @@ pub(crate) fn run_with(
         other: started.elapsed().saturating_sub(load + fingerprint),
     };
 
-    let header = TimelineHeader {
-        clock: TimelineClock::UptimeRaw,
-        build: build::build(),
-        runner: RunnerKind::Daemon,
-        profile: build::profile().to_owned(),
-        model,
-        device: resolved.device,
-        language: resolved.language.as_str().to_owned(),
-        // The frontmost app determines the writing style for each press.
-        writing: None,
-        strategy: stream.map_or("none", StreamPlan::strategy).to_owned(),
-        stride_ms: stream.map(StreamPlan::stride_ms),
-        load_ms: startup.load_ms(),
-        own_voice: own_voice_identity,
-    };
-    let mut timeline = timeline.start(&header).map_err(failed)?;
-    let broken = |error| Failure::Failed(anyhow::Error::new(error));
-    let mut barrier = Barrier::open(input, out)
-        .context("barrier")
-        .map_err(Failure::Failed)?;
+    // The frontmost app determines the writing style for each press.
+    let header = recording.header(model, &startup, None, own_voice_identity);
     let hosted = Hosted {
         session,
         capture,
@@ -205,31 +157,13 @@ pub(crate) fn run_with(
             project: ProjectChoice::Off,
             inputs: Inputs::Any,
         },
-        clock,
-        marks,
-        pacing: job.pacing(),
     };
-    for trial in job.trials() {
-        let pid = barrier.ready(out, trial.trial).map_err(broken)?;
-        let attempts = Attempts::new(clock);
-        let attempts = match job.output() {
-            Output::Field => attempts.with_target(pid),
-            Output::Memory | Output::Clipboard => attempts,
-        };
-        let mut line = hosted.run(trial, &attempts);
-        line.attempts = attempts.take();
-        if job.output() == Output::Clipboard {
-            line.edits = copied_edits(&line.attempts);
-        }
-        timeline.push(&line).map_err(failed)?;
-        barrier
-            .posted(out, trial.trial, &job.output().final_text(&line.attempts))
-            .map_err(broken)?;
-        aria_bench_driver::progress::report(out, &trial.trial.to_string())
-            .context("progress")
-            .map_err(Failure::Failed)?;
-    }
-    timeline.finish().map_err(failed)?;
+    recording.record(
+        header,
+        || input,
+        out,
+        |trial, attempts| hosted.run(trial, attempts),
+    )?;
     drop(hosted);
     daemon
         .stop()
@@ -375,69 +309,36 @@ struct Hosted {
     capture: HostedCapture,
     watched: Watched,
     request: DictationRequest,
-    clock: Uptime,
-    marks: Marks,
-    pacing: Pacing,
 }
 
 impl Hosted {
-    fn run(&self, trial: &LatencyTrial, attempts: &Attempts) -> TimelineTrial {
-        let clock = self.clock;
-        let (input, schedule) = match trial_input(trial, self.pacing) {
-            Ok(input) => input,
-            Err(reason) => return unpressed(trial, clock, TrialOutcome::Rejected(reason)),
-        };
-        let (cues, cued) = mpsc::channel();
-        let (capturing, captured) = mpsc::channel::<Infallible>();
-        let (feed, fed) = mpsc::channel();
-        let pushed = PushedFeed::new(Vec::new(), fed, REPLAY_STALL, move |_end| drop(capturing));
+    fn run(&self, trial: Trial<'_>, attempts: &Attempts) -> TimelineTrial {
+        let clock = trial.clock;
+        let (replay, pushed, cues) = trial.connect();
         let ready = cues.clone();
         let press = HostedPress::new(pushed, move || {
             drop(ready.send(Cue::Ready(clock.now_ns())));
         });
         if self.capture.push(press).is_err() {
-            return unpressed(
-                trial,
-                clock,
-                TrialOutcome::Failed("an earlier trial's press still waits".to_owned()),
-            );
+            return trial.failed("an earlier trial's press still waits".to_owned());
         }
-        let replay = Replay {
-            input: &input,
-            schedule,
-            origin: self.pacing.origin,
-            clock,
-            cues: cued,
-            capturing: captured,
-            feed,
-        };
         self.watched.set(Some(attempts.clone()));
-        self.marks.start();
-        let (pressed_ns, started, ended_ns, replayed) = thread::scope(|scope| {
-            let replaying = scope.spawn(move || replay.run());
-            let pressed_ns = clock.now_ns();
-            drop(cues.send(Cue::Pressed(pressed_ns)));
-            drop(cues);
-            let started = self.session.request_dictation(self.request.clone(), |_| {});
-            let ended_ns = clock.now_ns();
-            // If Start failed before capture, drop the pending press to unblock
-            // replay before joining it.
-            drop(self.capture.withdraw());
-            let replayed = replaying
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            (pressed_ns, started, ended_ns, replayed)
-        });
+        let line = trial.measure(
+            replay,
+            || {
+                let pressed_ns = clock.now_ns();
+                drop(cues.send(Cue::Pressed(pressed_ns)));
+                drop(cues);
+                let started = self.session.request_dictation(self.request.clone(), |_| {});
+                let ended_ns = clock.now_ns();
+                // Withdraw an unclaimed press before joining replay or it waits for capture.
+                drop(self.capture.withdraw());
+                (pressed_ns, started, ended_ns)
+            },
+            outcome,
+        );
         self.watched.set(None);
-        let kept = self.marks.take();
-        replayed_trial(
-            trial,
-            pressed_ns,
-            ended_ns,
-            replayed,
-            kept,
-            outcome(started),
-        )
+        line
     }
 }
 
@@ -466,7 +367,7 @@ fn sandbox_settings_preserve_model_and_profile_paths() {
         language: None,
         python: None,
     };
-    let resolved = engine::resolve(&engine, home).unwrap();
+    let resolved = crate::engine::resolve(&engine, home).unwrap();
     let voice = OwnVoice {
         speaker_model: models.join("speaker's model"),
         segmentation_model: models.join("segment\tmodel"),
@@ -491,8 +392,8 @@ mod tests {
     use std::process::Command;
 
     use aria_bench_driver::{
-        AttemptOutcome, Device, LatencyTrial, MarkKind, Origin, Runner, read_latency_job,
-        read_timeline_for, write_latency_job,
+        AttemptOutcome, Device, LatencyTrial, MarkKind, Origin, Output, Pacing, Runner, RunnerKind,
+        read_latency_job, read_timeline_for, write_latency_job,
     };
     use aria_kit::primitives::cancel::CancelToken;
     use aria_kit::primitives::process::{Bounds, Capture, run};

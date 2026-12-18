@@ -16,7 +16,8 @@ use aria_bench::latency::stats::{Harm, Rank, Verdict};
 use aria_bench::latency::target::{Target, TargetError};
 use aria_bench::speech::corpus::Corpus;
 use aria_bench::speech::driver::DriverError;
-use aria_bench_driver::{Depth, Origin, Output, OwnVoice, RunnerKind};
+use aria_bench::speech::matrix;
+use aria_bench_driver::{DepthKind, Origin, Output, OwnVoice, RunnerKind};
 use aria_kit::primitives::user_home;
 use clap::{Args, Subcommand, ValueEnum};
 
@@ -286,22 +287,10 @@ fn run_trials(args: &RunCli) -> Result<Exit, Failure> {
     let corpus = Corpus::load(&folder)
         .with_context(|| format!("corpus {}", args.corpus))
         .map_err(usage)?;
-    let delivery = args.delivery.into();
-    let depth = match args.depth {
-        DepthArg::Pipeline => Depth::Pipeline {
-            delivery,
-            application: None,
-        },
-        DepthArg::Vocabulary => Depth::Vocabulary {
-            delivery,
-            application: None,
-            names: corpus.vocabulary().into(),
-        },
-        DepthArg::Cleaned => Depth::Cleaned {
-            delivery,
-            application: None,
-            names: corpus.vocabulary().into(),
-        },
+    let kind = match args.depth {
+        DepthArg::Pipeline => DepthKind::Pipeline,
+        DepthArg::Vocabulary => DepthKind::Vocabulary,
+        DepthArg::Cleaned => DepthKind::Cleaned,
     };
     let settings = Settings {
         backend: args.backend.clone(),
@@ -313,7 +302,7 @@ fn run_trials(args: &RunCli) -> Result<Exit, Failure> {
             .map_err(usage)?,
         device: args.device.device(),
         language: args.language.clone(),
-        depth,
+        depth: matrix::depth(kind, args.delivery.into(), &corpus, None),
         runner: match args.runner {
             RunnerArg::Pipeline => RunnerKind::Pipeline,
             RunnerArg::Daemon => RunnerKind::Daemon,

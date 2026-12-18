@@ -34,6 +34,7 @@ pub(crate) const CLEANED: Cleanup = Cleanup {
 
 pub(crate) struct PressPlan<'j> {
     pub(crate) delivery: Delivery,
+    pub(crate) application: Option<&'j str>,
     pub(crate) names: Option<&'j VocabularyFiles>,
     pub(crate) cleanup: Cleanup,
 }
@@ -52,6 +53,7 @@ impl<'j> PressPlan<'j> {
         };
         Some(Self {
             delivery: *delivery,
+            application: depth.application(),
             names,
             cleanup,
         })

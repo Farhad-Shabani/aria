@@ -7,7 +7,7 @@ use super::{Receipt, receipts};
 use crate::speech::corpus::VocabularyInputs;
 use crate::speech::results::{NameScore, WrittenScore};
 use crate::speech::score::score_written;
-use crate::word_errors::{word_errors, words as normalized_words};
+use crate::word_errors::{align, words};
 
 /// Trial timings use nanoseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,8 +137,8 @@ pub(super) fn score_trial(
         .filter(|group| group.counts())
         .flat_map(|group| group.spoken())
         .collect();
-    let spoken = spoken.join(" ");
-    let errors = word_errors(&spoken, final_text);
+    let spoken = words(&spoken.join(" "));
+    let errors = align(&spoken, &words(final_text));
     let (written, names) = reference
         .written
         .map(|written| score_written(written, reference.vocabulary, final_text))
@@ -184,8 +184,8 @@ pub(super) fn score_trial(
         ambiguous: 0,
         leaked: 0,
         unclear: 0,
-        errors: errors.substitutions + errors.deletions + errors.insertions,
-        reference_words: normalized_words(&spoken).len(),
+        errors: errors.total(),
+        reference_words: spoken.len(),
         written: written.map(Into::into),
         names: names.flatten().map(Into::into),
     };

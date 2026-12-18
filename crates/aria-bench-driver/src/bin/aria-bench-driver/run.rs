@@ -10,16 +10,10 @@ use aria_kit::primitives::error_chain;
 use aria_voice::stt::{Language, Recognizer, TranscriptionError};
 
 use crate::decode::Decoder;
-use crate::engine::{Prepared, StreamPlan};
+use crate::engine::Prepared;
 use crate::pipeline::{self, NameSource, PressPlan, Presser};
 use crate::vocabulary::Vocabulary;
 use crate::{Failure, Unsupported, build, engine, job_failure};
-
-enum Plan<'j> {
-    Model,
-    Stream(StreamPlan),
-    Pipeline(PressPlan<'j>),
-}
 
 enum Runner {
     Decode(Decoder),
@@ -78,7 +72,7 @@ pub(crate) struct Warmup {
     warmup: Duration,
 }
 
-pub(crate) fn load_recognizer(
+fn load_recognizer(
     prepared: Prepared,
     language: &Language,
     load: impl FnOnce(Prepared) -> Result<Box<dyn Recognizer>, TranscriptionError>,
@@ -111,7 +105,32 @@ pub(crate) fn finish_startup(
     Ok((identity, Startup::since(started, warmup, hashing.elapsed())))
 }
 
-pub(crate) fn names(
+pub(crate) fn load_pipeline(
+    press: PressPlan<'_>,
+    output: &Path,
+    home: &Path,
+    prepared: Prepared,
+    language: &Language,
+    load: impl FnOnce(Prepared) -> Result<Box<dyn Recognizer>, TranscriptionError>,
+) -> Result<(Presser, Warmup), Failure> {
+    let names = names(press.names, output, home)?;
+    let stream = prepared.stream_plan().map(|plan| plan.stream);
+    let (recognizer, warmup) = load_recognizer(prepared, language, load)?;
+    let presser = Presser::load(
+        recognizer,
+        stream,
+        language.clone(),
+        press.delivery,
+        press.cleanup,
+        names,
+        press.application,
+    )
+    .context("loading the speech detector")
+    .map_err(Failure::Failed)?;
+    Ok((presser, warmup))
+}
+
+fn names(
     files: Option<&VocabularyFiles>,
     output: &Path,
     home: &Path,
@@ -144,51 +163,39 @@ fn run_with(
 ) -> Result<Startup, Failure> {
     let started = Instant::now();
     let job = read_job(job).map_err(job_failure)?;
-    let resolved = engine::resolve(job.engine(), home)?;
-    let prepared = engine::prepare(&resolved.config)
-        .context("checking the model")
-        .map_err(Failure::Failed)?;
-    let stream = prepared.stream_plan();
-    let plan = if let Some(press) = PressPlan::from_depth(job.depth()) {
-        Plan::Pipeline(press)
-    } else if *job.depth() == Depth::Stream {
-        Plan::Stream(stream.ok_or_else(|| Unsupported("this backend does not stream".to_owned()))?)
+    let (resolved, prepared) = engine::prepare_job(job.engine(), home)?;
+    let stream = if *job.depth() == Depth::Stream {
+        Some(
+            prepared
+                .stream_plan()
+                .ok_or_else(|| Unsupported("this backend does not stream".to_owned()))?,
+        )
     } else {
-        Plan::Model
+        None
     };
     let failed = |error: ReadoutError| Failure::Failed(error.into());
     let readout = ReadoutFile::create(job.readout()).map_err(failed)?;
-    let names = match &plan {
-        Plan::Pipeline(press) => names(press.names, job.readout(), home)?,
-        Plan::Model | Plan::Stream(_) => NameSource::None,
+    let (mut runner, warmup) = if let Some(press) = PressPlan::from_depth(job.depth()) {
+        let (presser, warmup) = load_pipeline(
+            press,
+            job.readout(),
+            home,
+            prepared,
+            &resolved.language,
+            load,
+        )?;
+        (Runner::Press(Box::new(presser)), warmup)
+    } else {
+        let (recognizer, warmup) = load_recognizer(prepared, &resolved.language, load)?;
+        let decoder = match stream {
+            Some(plan) => Decoder::stream(recognizer, plan),
+            None => Decoder::model(recognizer),
+        };
+        (Runner::Decode(decoder), warmup)
     };
-    let (recognizer, warmup) = load_recognizer(prepared, &resolved.language, load)?;
-    let (mut runner, writing, stride_ms) = match plan {
-        Plan::Model => (Runner::Decode(Decoder::model(recognizer)), None, None),
-        Plan::Stream(plan) => (
-            Runner::Decode(Decoder::stream(recognizer, plan)),
-            None,
-            Some(plan.stride_ms()),
-        ),
-        Plan::Pipeline(press) => {
-            let presser = Presser::load(
-                recognizer,
-                stream.map(|plan| plan.stream),
-                resolved.language.clone(),
-                press.delivery,
-                press.cleanup,
-                names,
-                job.depth().application(),
-            )
-            .context("loading the speech detector")
-            .map_err(Failure::Failed)?;
-            let writing = presser.writing();
-            (
-                Runner::Press(Box::new(presser)),
-                Some(writing),
-                Some(pipeline::stride_ms()),
-            )
-        }
+    let (writing, stride_ms) = match &runner {
+        Runner::Press(presser) => (Some(presser.writing()), Some(pipeline::stride_ms())),
+        Runner::Decode(_) => (None, stream.map(|plan| plan.stride_ms())),
     };
     let (model, startup) = finish_startup(started, warmup, &resolved.model, inspect)?;
 

@@ -723,17 +723,15 @@ fn read_field(path: &Path) -> Result<BTreeMap<u64, FieldRecord>, LatencyRunError
 }
 
 fn create_folder(path: &Path) -> Result<(), LatencyRunError> {
-    let io = |source| LatencyRunError::Io {
-        path: path.to_owned(),
-        source,
-    };
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(io)?;
-    }
-    fs::create_dir(path).map_err(io)?;
-    private_fs::prepare_directory(path).map_err(|source| LatencyRunError::Folder {
-        path: path.to_owned(),
-        source,
+    crate::speech::create_run_directory(path).map_err(|source| match source {
+        PrivateDirectoryError::Create(source) => LatencyRunError::Io {
+            path: path.to_owned(),
+            source,
+        },
+        source => LatencyRunError::Folder {
+            path: path.to_owned(),
+            source,
+        },
     })
 }
 

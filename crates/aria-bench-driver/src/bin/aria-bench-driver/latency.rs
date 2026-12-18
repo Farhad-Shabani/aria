@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
@@ -6,9 +7,9 @@ use std::time::Instant;
 
 use anyhow::Context;
 use aria_bench_driver::{
-    AttemptOutcome, Delivery, LatencyJob, LatencyTrial, ModelIdentity, Output, OutputEdit, Pacing,
-    REPLAY_STALL, Runner, RunnerKind, TimelineAttempt, TimelineClock, TimelineError, TimelineFile,
-    TimelineHeader, TimelineTrial, TrialOutcome, read_latency_job,
+    AttemptOutcome, Delivery, LatencyJob, LatencyTrial, ModelIdentity, Output, OutputEdit,
+    OwnVoiceIdentity, Pacing, REPLAY_STALL, Runner, TimelineAttempt, TimelineClock, TimelineError,
+    TimelineFile, TimelineHeader, TimelineTrial, TrialOutcome, Writing, read_latency_job,
 };
 use aria_kit::audio::{PushedCapture, PushedFeed, pcm16_from_f32, read_wav};
 use aria_kit::primitives::error_chain;
@@ -21,11 +22,11 @@ use tracing::subscriber::SetGlobalDefaultError;
 use tracing_subscriber::layer::SubscriberExt;
 
 use crate::delivery::{Attempts, Barrier};
-use crate::engine::{Prepared, StreamPlan};
+use crate::engine::{Prepared, Resolved, StreamPlan};
 use crate::marks::{Kept, MarkLayer, Marks};
 use crate::pipeline::{PressPlan, Presser, Typing, outcome};
 use crate::replay::{Cue, Input, PacedCapture, Replay, Replayed, Schedule, Uptime};
-use crate::run::{Startup, finish_startup, load_recognizer, names};
+use crate::run::{Startup, finish_startup, load_pipeline};
 use crate::{Failure, Unsupported, build, daemon, engine, job_failure};
 use aria_bench_driver::LONGEST_ENTRY as LONGEST;
 
@@ -57,116 +58,181 @@ fn run_with(
     inspect: impl FnOnce(&Path) -> std::io::Result<ModelIdentity>,
 ) -> Result<Startup, Failure> {
     let started = Instant::now();
-    let clock = Uptime::raw()?;
-    let marks = Marks::default();
-    listen(marks.layer(clock))
-        .context("installing the mark layer")
-        .map_err(Failure::Failed)?;
+    let timing = Timing::new(listen)?;
     let press = PressPlan::from_depth(job.depth()).ok_or_else(|| {
         Unsupported(format!(
             "this driver times no {} depth yet",
             job.depth().name()
         ))
     })?;
-    let platform = match job.output() {
-        Output::Memory => None,
-        Output::Field => Some(field_delivery(home)?),
-        Output::Clipboard => Some(platform_delivery(home)?),
-    };
-    let resolved = engine::resolve(job.engine(), home)?;
-    let prepared = engine::prepare(&resolved.config)
-        .context("checking the model")
-        .map_err(Failure::Failed)?;
-    let stream = prepared.stream_plan();
-    if press.delivery == Delivery::Streaming && stream.is_none() {
-        return Err(Unsupported(format!(
-            "{} hears whole recordings, so it can't stream delivery",
-            job.engine().backend
-        ))
-        .into());
-    }
-    let failed = |error: TimelineError| Failure::Failed(error.into());
-    let timeline = TimelineFile::create(job.timeline()).map_err(failed)?;
-    let names = names(press.names, job.timeline(), home)?;
-    let (recognizer, warmup) = load_recognizer(prepared, &resolved.language, load)?;
-    let presser = Presser::load(
-        recognizer,
-        stream.map(|plan| plan.stream),
-        resolved.language.clone(),
-        press.delivery,
-        press.cleanup,
-        names,
-        job.depth().application(),
-    )
-    .context("loading the speech detector")
-    .map_err(Failure::Failed)?
-    .with_output(output_mode(job.output()));
+    let platform = delivery_factory(job.output(), home)?;
+    let (recording, prepared) = Recording::prepare(job, home, press.delivery, timing)?;
+    let (presser, warmup) = load_pipeline(
+        press,
+        job.timeline(),
+        home,
+        prepared,
+        &recording.resolved.language,
+        load,
+    )?;
+    let presser = presser.with_output(output_mode(job.output()));
     let vad = SileroVad::load()
         .context("loading the capture's speech detector")
         .map_err(Failure::Failed)?;
-    let (model, startup) = finish_startup(started, warmup, &resolved.model, inspect)?;
-
-    let header = TimelineHeader {
-        clock: TimelineClock::UptimeRaw,
-        build: build::build(),
-        runner: RunnerKind::Pipeline,
-        profile: build::profile().to_owned(),
-        model,
-        device: resolved.device,
-        language: resolved.language.as_str().to_owned(),
-        writing: Some(presser.writing()),
-        strategy: stream.map_or("none", StreamPlan::strategy).to_owned(),
-        stride_ms: stream.map(StreamPlan::stride_ms),
-        load_ms: startup.load_ms(),
-        own_voice: None,
-    };
-    let mut timeline = timeline.start(&header).map_err(failed)?;
-    let mut progress = std::io::stdout().lock();
-    let mut platform = match platform {
-        Some(factory) => Some((
-            factory,
-            Barrier::open(std::io::stdin().lock(), &mut progress)
-                .context("barrier")
-                .map_err(Failure::Failed)?,
-        )),
-        None => None,
-    };
+    let (model, startup) = finish_startup(started, warmup, &recording.resolved.model, inspect)?;
+    let header = recording.header(model, &startup, Some(presser.writing()), None);
     let mut trials = Trials {
         presser,
         capture: Arc::new(PushedCapture::new(LONGEST, vad)),
-        clock,
-        marks,
-        pacing: job.pacing(),
+        platform,
     };
-    let broken = |error| Failure::Failed(anyhow::Error::new(error));
-    for trial in job.trials() {
-        let mut line = match &mut platform {
-            None => trials.run(trial, TrialOutput::Memory),
-            Some((factory, barrier)) => {
-                let pid = barrier.ready(&mut progress, trial.trial).map_err(broken)?;
-                let target = (job.output() == Output::Field).then_some(pid);
-                trials.run(trial, TrialOutput::Platform { factory, target })
-            }
-        };
-        if job.output() == Output::Clipboard {
-            line.edits = copied_edits(&line.attempts);
-        }
-        timeline.push(&line).map_err(failed)?;
-        if let Some((_, barrier)) = &mut platform {
-            barrier
-                .posted(
-                    &mut progress,
-                    trial.trial,
-                    &job.output().final_text(&line.attempts),
-                )
-                .map_err(broken)?;
-        }
-        aria_bench_driver::progress::report(&mut progress, &trial.trial.to_string())
-            .context("progress")
-            .map_err(Failure::Failed)?;
-    }
-    timeline.finish().map_err(failed)?;
+    recording.record(
+        header,
+        || std::io::stdin().lock(),
+        &mut std::io::stdout().lock(),
+        |trial, attempts| trials.run(trial, attempts),
+    )?;
     Ok(startup)
+}
+
+pub(crate) struct Timing {
+    pub(crate) clock: Uptime,
+    marks: Marks,
+}
+
+impl Timing {
+    pub(crate) fn new(
+        listen: impl FnOnce(MarkLayer) -> Result<(), SetGlobalDefaultError>,
+    ) -> Result<Self, Failure> {
+        let clock = Uptime::raw()?;
+        let marks = Marks::default();
+        listen(marks.layer(clock))
+            .context("installing the mark layer")
+            .map_err(Failure::Failed)?;
+        Ok(Self { clock, marks })
+    }
+}
+
+pub(crate) struct Recording<'a> {
+    job: &'a LatencyJob,
+    timing: Timing,
+    pub(crate) resolved: Resolved,
+    stream: Option<StreamPlan>,
+    timeline: TimelineFile,
+}
+
+impl<'a> Recording<'a> {
+    pub(crate) fn prepare(
+        job: &'a LatencyJob,
+        home: &Path,
+        delivery: Delivery,
+        timing: Timing,
+    ) -> Result<(Self, Prepared), Failure> {
+        let (resolved, prepared) = engine::prepare_job(job.engine(), home)?;
+        let stream = prepared.stream_plan();
+        if delivery == Delivery::Streaming && stream.is_none() {
+            return Err(Unsupported(format!(
+                "{} hears whole recordings, so it can't stream delivery",
+                job.engine().backend
+            ))
+            .into());
+        }
+        let timeline = TimelineFile::create(job.timeline()).map_err(timeline_failure)?;
+        let recording = Self {
+            job,
+            timing,
+            resolved,
+            stream,
+            timeline,
+        };
+        Ok((recording, prepared))
+    }
+
+    pub(crate) fn header(
+        &self,
+        model: ModelIdentity,
+        startup: &Startup,
+        writing: Option<Writing>,
+        own_voice: Option<OwnVoiceIdentity>,
+    ) -> TimelineHeader {
+        TimelineHeader {
+            clock: TimelineClock::UptimeRaw,
+            build: build::build(),
+            runner: self.job.runner().kind(),
+            profile: build::profile().to_owned(),
+            model,
+            device: self.resolved.device,
+            language: self.resolved.language.as_str().to_owned(),
+            writing,
+            strategy: self.stream.map_or("none", StreamPlan::strategy).to_owned(),
+            stride_ms: self.stream.map(StreamPlan::stride_ms),
+            load_ms: startup.load_ms(),
+            own_voice,
+        }
+    }
+
+    pub(crate) fn record<R: BufRead>(
+        self,
+        header: TimelineHeader,
+        input: impl FnOnce() -> R,
+        out: &mut impl Write,
+        mut run: impl FnMut(Trial<'_>, &Attempts) -> TimelineTrial,
+    ) -> Result<(), Failure> {
+        let mut timeline = self.timeline.start(&header).map_err(timeline_failure)?;
+        let output = self.job.output();
+        let mut barrier = match output {
+            Output::Memory => None,
+            Output::Field | Output::Clipboard => Some(
+                Barrier::open(input(), out)
+                    .context("barrier")
+                    .map_err(Failure::Failed)?,
+            ),
+        };
+        let broken = |error| Failure::Failed(anyhow::Error::new(error));
+        let pacing = self.job.pacing();
+        let clock = self.timing.clock;
+        for trial in self.job.trials() {
+            let mut attempts = Attempts::new(clock);
+            if let Some(barrier) = &mut barrier {
+                let pid = barrier.ready(out, trial.trial).map_err(broken)?;
+                if output == Output::Field {
+                    attempts = attempts.with_target(pid);
+                }
+            }
+            let mut line = match trial_input(trial, pacing) {
+                Ok((input, schedule)) => run(
+                    Trial {
+                        trial,
+                        input: &input,
+                        schedule,
+                        pacing,
+                        clock,
+                        marks: &self.timing.marks,
+                    },
+                    &attempts,
+                ),
+                Err(reason) => unpressed(trial, clock, TrialOutcome::Rejected(reason)),
+            };
+            line.attempts = attempts.take();
+            if output == Output::Clipboard {
+                line.edits = copied_edits(&line.attempts);
+            }
+            timeline.push(&line).map_err(timeline_failure)?;
+            if let Some(barrier) = &mut barrier {
+                barrier
+                    .posted(out, trial.trial, &output.final_text(&line.attempts))
+                    .map_err(broken)?;
+            }
+            aria_bench_driver::progress::report(out, &trial.trial.to_string())
+                .context("progress")
+                .map_err(Failure::Failed)?;
+        }
+        timeline.finish().map_err(timeline_failure)
+    }
+}
+
+fn timeline_failure(error: TimelineError) -> Failure {
+    Failure::Failed(error.into())
 }
 
 pub(crate) fn output_mode(output: Output) -> OutputMode {
@@ -176,7 +242,7 @@ pub(crate) fn output_mode(output: Output) -> OutputMode {
     }
 }
 
-pub(crate) fn copied_edits(attempts: &[TimelineAttempt]) -> Vec<OutputEdit> {
+fn copied_edits(attempts: &[TimelineAttempt]) -> Vec<OutputEdit> {
     let mut held = 0;
     attempts
         .iter()
@@ -193,9 +259,15 @@ pub(crate) fn copied_edits(attempts: &[TimelineAttempt]) -> Vec<OutputEdit> {
         .collect()
 }
 
-pub(crate) fn field_delivery(home: &Path) -> Result<DeliveryFactory, Unsupported> {
+pub(crate) fn delivery_factory(
+    output: Output,
+    home: &Path,
+) -> Result<Option<DeliveryFactory>, Unsupported> {
+    if output == Output::Memory {
+        return Ok(None);
+    }
     #[cfg(target_os = "macos")]
-    if !aria_platform::accessibility::Trust::in_process().is_trusted() {
+    if output == Output::Field && !aria_platform::accessibility::Trust::in_process().is_trusted() {
         return Err(Unsupported(
             "field delivery needs Accessibility permission, which macOS grants to the terminal \
              app that runs aria-bench, letting every command in it post keystrokes to other \
@@ -204,43 +276,24 @@ pub(crate) fn field_delivery(home: &Path) -> Result<DeliveryFactory, Unsupported
                 .to_owned(),
         ));
     }
-    platform_delivery(home)
-}
-
-pub(crate) fn platform_delivery(home: &Path) -> Result<DeliveryFactory, Unsupported> {
     let factory = DeliveryFactory::detect(home);
     factory
         .create(DEFAULT_DELIVERY_TIMEOUT)
         .map_err(|error| Unsupported(format!("platform delivery is unavailable: {error}")))?;
-    Ok(factory)
-}
-
-enum TrialOutput<'f> {
-    Memory,
-    Platform {
-        factory: &'f DeliveryFactory,
-        target: Option<u32>,
-    },
+    Ok(Some(factory))
 }
 
 struct Trials {
     presser: Presser,
     capture: Arc<PushedCapture<SileroVad>>,
-    clock: Uptime,
-    marks: Marks,
-    pacing: Pacing,
+    platform: Option<DeliveryFactory>,
 }
 
 impl Trials {
-    fn run(&mut self, trial: &LatencyTrial, output: TrialOutput<'_>) -> TimelineTrial {
-        let (input, schedule) = match trial_input(trial, self.pacing) {
-            Ok(input) => input,
-            Err(reason) => return unpressed(trial, self.clock, TrialOutcome::Rejected(reason)),
-        };
-        let clock = self.clock;
-        let attempts = Attempts::new(clock);
-        let mut line = match output {
-            TrialOutput::Memory => {
+    fn run(&mut self, trial: Trial<'_>, attempts: &Attempts) -> TimelineTrial {
+        let clock = trial.clock;
+        match &self.platform {
+            None => {
                 let typed = Arc::new(Mutex::new(Typed::default()));
                 let typing = {
                     let typed = Arc::clone(&typed);
@@ -253,63 +306,86 @@ impl Trials {
                     })
                 };
                 let cursor = Cursor::new(typing).with_watch(Arc::new(attempts.clone()));
-                let mut line = self.replay(trial, &input, schedule, cursor);
+                let mut line = self.replay(trial, cursor);
                 line.edits =
                     std::mem::take(&mut typed.lock().unwrap_or_else(PoisonError::into_inner).edits);
                 line
             }
-            TrialOutput::Platform { factory, target } => {
+            Some(factory) => {
                 let platform = match factory.create(DEFAULT_DELIVERY_TIMEOUT) {
                     Ok(platform) => platform,
                     Err(error) => {
-                        return unpressed(trial, clock, TrialOutcome::Failed(error_chain(&error)));
+                        return trial.failed(error_chain(&error));
                     }
                 };
-                let attempts = match target {
-                    Some(pid) => attempts.clone().with_target(pid),
-                    None => attempts.clone(),
-                };
-                let cursor = Cursor::new(platform).with_watch(Arc::new(attempts));
-                self.replay(trial, &input, schedule, cursor)
+                let cursor = Cursor::new(platform).with_watch(Arc::new(attempts.clone()));
+                self.replay(trial, cursor)
             }
-        };
-        line.attempts = attempts.take();
-        line
+        }
     }
 
-    fn replay<D: TextDelivery>(
-        &mut self,
-        trial: &LatencyTrial,
-        input: &Input,
-        schedule: Schedule,
-        cursor: Cursor<D>,
-    ) -> TimelineTrial {
-        let clock = self.clock;
+    fn replay<D: TextDelivery>(&mut self, trial: Trial<'_>, cursor: Cursor<D>) -> TimelineTrial {
+        let clock = trial.clock;
+        let (replay, pushed, cues) = trial.connect();
+        let capture = PacedCapture::new(Arc::clone(&self.capture), clock, cues.clone());
+        trial.measure(
+            replay,
+            || {
+                let (pressed_ns, executed) =
+                    self.presser
+                        .execute(capture, cursor, PressAudio::Pushed(pushed), move || {
+                            let pressed_ns = clock.now_ns();
+                            drop(cues.send(Cue::Pressed(pressed_ns)));
+                            pressed_ns
+                        });
+                (pressed_ns, executed, clock.now_ns())
+            },
+            |executed| outcome(executed).into(),
+        )
+    }
+}
+
+pub(crate) struct Trial<'a> {
+    trial: &'a LatencyTrial,
+    input: &'a Input,
+    schedule: Schedule,
+    pacing: Pacing,
+    pub(crate) clock: Uptime,
+    marks: &'a Marks,
+}
+
+impl<'a> Trial<'a> {
+    pub(crate) fn failed(&self, reason: String) -> TimelineTrial {
+        unpressed(self.trial, self.clock, TrialOutcome::Failed(reason))
+    }
+
+    pub(crate) fn connect(&self) -> (Replay<'a>, PushedFeed, mpsc::Sender<Cue>) {
         let (cues, cued) = mpsc::channel();
         let (capturing, captured) = mpsc::channel::<Infallible>();
         let (feed, fed) = mpsc::channel();
         let pushed = PushedFeed::new(Vec::new(), fed, REPLAY_STALL, move |_end| drop(capturing));
-        let capture = PacedCapture::new(Arc::clone(&self.capture), clock, cues.clone());
         let replay = Replay {
-            input,
-            schedule,
+            input: self.input,
+            schedule: self.schedule,
             origin: self.pacing.origin,
-            clock,
+            clock: self.clock,
             cues: cued,
             capturing: captured,
             feed,
         };
-        let presser = &mut self.presser;
+        (replay, pushed, cues)
+    }
+
+    pub(crate) fn measure<T>(
+        self,
+        replay: Replay<'_>,
+        execute: impl FnOnce() -> (u64, T, u64),
+        outcome: impl FnOnce(T) -> TrialOutcome,
+    ) -> TimelineTrial {
         self.marks.start();
         let (pressed_ns, executed, ended_ns, replayed) = thread::scope(|scope| {
             let replaying = scope.spawn(move || replay.run());
-            let (pressed_ns, executed) =
-                presser.execute(capture, cursor, PressAudio::Pushed(pushed), move || {
-                    let pressed_ns = clock.now_ns();
-                    drop(cues.send(Cue::Pressed(pressed_ns)));
-                    pressed_ns
-                });
-            let ended_ns = clock.now_ns();
+            let (pressed_ns, executed, ended_ns) = execute();
             let replayed = replaying
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -317,21 +393,17 @@ impl Trials {
         });
         let kept = self.marks.take();
         replayed_trial(
-            trial,
+            self.trial,
             pressed_ns,
             ended_ns,
             replayed,
             kept,
-            outcome(executed).into(),
+            outcome(executed),
         )
     }
 }
 
-pub(crate) fn unpressed(
-    trial: &LatencyTrial,
-    clock: Uptime,
-    outcome: TrialOutcome,
-) -> TimelineTrial {
+fn unpressed(trial: &LatencyTrial, clock: Uptime, outcome: TrialOutcome) -> TimelineTrial {
     let now_ns = clock.now_ns();
     TimelineTrial {
         trial: trial.trial,
@@ -351,10 +423,7 @@ pub(crate) fn unpressed(
     }
 }
 
-pub(crate) fn trial_input(
-    trial: &LatencyTrial,
-    pacing: Pacing,
-) -> Result<(Input, Schedule), String> {
+fn trial_input(trial: &LatencyTrial, pacing: Pacing) -> Result<(Input, Schedule), String> {
     aria_bench_driver::check_entry(&trial.audio).map_err(|error| error_chain(&error))?;
     let clip = read_wav(&trial.audio).map_err(|error| error_chain(&error))?;
     let samples = clip.samples();
@@ -370,7 +439,7 @@ pub(crate) fn trial_input(
     Ok((input, schedule))
 }
 
-pub(crate) fn replayed_trial(
+fn replayed_trial(
     trial: &LatencyTrial,
     pressed_ns: u64,
     ended_ns: u64,

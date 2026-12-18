@@ -13,6 +13,8 @@ use aria_testkit::stats::bootstrap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::word_errors::{align, partitioned_errors, words};
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -220,10 +222,6 @@ fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
     (denominator > 0).then(|| numerator as f64 / denominator as f64)
 }
 
-fn errors(alignment: crate::word_errors::Alignment) -> usize {
-    alignment.substitutions + alignment.deletions + alignment.insertions
-}
-
 fn score(case: &Case, baseline: &str, output: &str, streaming: bool) -> Counts {
     let before = crate::word_errors::exact_alignment(&case.written_reference, baseline);
     let after = crate::word_errors::exact_alignment(&case.written_reference, output);
@@ -234,12 +232,12 @@ fn score(case: &Case, baseline: &str, output: &str, streaming: bool) -> Counts {
         .iter()
         .map(|(span, count)| count.saturating_sub(*baseline_vocabulary.get(span).unwrap_or(&0)))
         .sum();
-    let mut mask = vec![false; crate::word_errors::words(&case.spoken_reference).len()];
+    let reference = words(&case.spoken_reference);
+    let mut mask = vec![false; reference.len()];
     for target in &case.targets {
         mask[target.spoken_words.clone()].fill(true);
     }
-    let (target, background) =
-        crate::word_errors::partitioned_errors(&case.spoken_reference, output, &mask);
+    let (target, background) = partitioned_errors(&reference, &words(output), &mask);
     let mut counts = Counts {
         cases: 1,
         exact_cases: usize::from(output == case.written_reference),
@@ -251,13 +249,10 @@ fn score(case: &Case, baseline: &str, output: &str, streaming: bool) -> Counts {
         introduced_incorrect_vocabulary_spans,
         targets: case.targets.len(),
         target_words: mask.iter().filter(|value| **value).count(),
-        target_errors: errors(target),
+        target_errors: target.total(),
         background_words: mask.iter().filter(|value| !**value).count(),
-        background_errors: errors(background),
-        baseline_errors: errors(crate::word_errors::word_errors(
-            &case.spoken_reference,
-            baseline,
-        )),
+        background_errors: background.total(),
+        baseline_errors: align(&reference, &words(baseline)).total(),
         ..Counts::default()
     };
     for target in &case.targets {
