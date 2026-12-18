@@ -44,6 +44,7 @@ fn main() -> ExitCode {
     };
     // The hosted daemon launches this executable to check macOS Accessibility
     // permission.
+    #[cfg(target_os = "macos")]
     if job == aria_platform::accessibility::CHECK_SUBCOMMAND {
         std::process::exit(aria_platform::accessibility::Trust::in_process().exit_code());
     }
