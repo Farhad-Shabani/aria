@@ -1,7 +1,8 @@
 //! Acquisition and ownership of a usable daemon session.
 
 use super::assembly::DaemonError;
-use super::host::{DaemonFailure, DaemonLifetime, Hosting, SpawnedRuntime, spawn_runtime};
+use super::host::{DaemonFailure, DaemonLifetime, SpawnedRuntime, spawn_runtime};
+use super::hosted::Hosting;
 use super::shutdown::ShutdownSignal;
 use crate::daemon::config::WakeWordOverride;
 use crate::ipc::{

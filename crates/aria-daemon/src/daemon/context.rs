@@ -11,7 +11,8 @@ use aria_voice::dictation::SoundMuting;
 
 use super::config::HotkeyConfig;
 use super::executable::Executable;
-use super::host::{DaemonLifetime, Hosting};
+use super::host::DaemonLifetime;
+use super::hosted::Hosting;
 
 const CODEX_HOME_ENV: &str = "CODEX_HOME";
 

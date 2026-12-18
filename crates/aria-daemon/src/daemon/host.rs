@@ -6,15 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use aria_platform::delivery::TextDelivery;
 use aria_platform::runtime::{PreparedRuntimePaths, RuntimeError, RuntimePaths};
-use aria_voice::dictation::Cursor;
 #[cfg(feature = "latency-bench")]
 use aria_voice::dictation::DeliveryWatch;
 
 use super::assembly::{self, DaemonError};
 #[cfg(feature = "latency-bench")]
-use super::capture::HostedCapture;
+use super::hosted::HostedCapture;
+use super::hosted::Hosting;
 use super::shutdown::ShutdownSignal;
 use crate::daemon::config::WakeWordOverride;
 
@@ -153,63 +152,6 @@ impl DaemonBuilder {
             wake_word: self.wake_word,
             hosting: self.hosting,
         })
-    }
-}
-
-/// What a benchmark host lends the daemon in place of its own capture and
-/// of unwatched delivery. A daemon lent either runs unattended. Without
-/// benchmark support a daemon is lent nothing, and this holds nothing.
-#[derive(Clone, Default)]
-pub(in crate::daemon) struct Hosting {
-    #[cfg(feature = "latency-bench")]
-    pub(in crate::daemon) capture: Option<HostedCapture>,
-    #[cfg(feature = "latency-bench")]
-    pub(in crate::daemon) watch: Option<Arc<dyn DeliveryWatch>>,
-}
-
-impl Hosting {
-    #[cfg(feature = "latency-bench")]
-    pub(in crate::daemon) fn capturing(mut self, capture: HostedCapture) -> Self {
-        self.capture = Some(capture);
-        self
-    }
-
-    #[cfg(feature = "latency-bench")]
-    pub(in crate::daemon) fn watching(mut self, watch: Arc<dyn DeliveryWatch>) -> Self {
-        self.watch = Some(watch);
-        self
-    }
-
-    pub(in crate::daemon) fn is_hosted(&self) -> bool {
-        #[cfg(feature = "latency-bench")]
-        {
-            self.lends_capture() || self.watch.is_some()
-        }
-        #[cfg(not(feature = "latency-bench"))]
-        {
-            false
-        }
-    }
-
-    /// Whether presses record what the host pushes, not a microphone.
-    pub(in crate::daemon) fn lends_capture(&self) -> bool {
-        #[cfg(feature = "latency-bench")]
-        {
-            self.capture.is_some()
-        }
-        #[cfg(not(feature = "latency-bench"))]
-        {
-            false
-        }
-    }
-
-    /// `cursor`, with every effect passing the host's watch when it set one.
-    pub(in crate::daemon) fn watched<D: TextDelivery>(&self, cursor: Cursor<D>) -> Cursor<D> {
-        #[cfg(feature = "latency-bench")]
-        if let Some(watch) = &self.watch {
-            return cursor.with_watch(Arc::clone(watch));
-        }
-        cursor
     }
 }
 

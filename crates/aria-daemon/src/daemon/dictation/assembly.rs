@@ -10,7 +10,7 @@ use aria_kit::primitives::slot::Slot;
 use aria_kit::voice_activity::SileroVad;
 
 use super::super::capture::{CaptureBackend, PreparedCapture};
-use super::super::host::Hosting;
+use super::super::hosted::Hosting;
 use super::super::inference::client::RemoteRecognizer;
 use super::DictationSetup;
 use aria_indexer::Runtime as VocabularyRuntime;

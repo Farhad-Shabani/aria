@@ -11,7 +11,8 @@ use aria_platform::runtime::{PreparedRuntimePaths, RuntimePaths};
 use aria_voice::dictation::DictationExecutor;
 
 use super::assembly;
-use super::host::{DaemonLifetime, Hosting, SpawnedRuntime, spawn_server};
+use super::host::{DaemonLifetime, SpawnedRuntime, spawn_server};
+use super::hosted::Hosting;
 use super::server::Server;
 use super::session::DaemonSession;
 use super::shutdown::ShutdownSignal;

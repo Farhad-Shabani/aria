@@ -14,6 +14,7 @@ mod executable;
 pub mod guided;
 mod history;
 mod host;
+mod hosted;
 mod hotkey;
 mod inference;
 #[cfg(test)]
@@ -44,13 +45,13 @@ mod vocabulary;
 mod wake;
 
 pub use assembly::DaemonError;
-#[cfg(feature = "latency-bench")]
-pub use capture::{HostedCapture, HostedPress};
 pub use dictation::DictationInitializationError;
 pub use executable::ExecutableState;
 pub use host::{
     Daemon, DaemonBuilder, DaemonFailure, DaemonLifetime, DaemonStopper, RunningDaemon,
 };
+#[cfg(feature = "latency-bench")]
+pub use hosted::{HostedCapture, HostedPress};
 pub use inference::admin::{remote_invite, remote_revoke};
 pub use inference::client::RemoteClientError;
 pub use inference::host::{InferenceHostError, serve_inference};

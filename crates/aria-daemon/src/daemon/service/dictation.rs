@@ -318,7 +318,7 @@ mod tests {
         use aria_voice::dictation::{DictationRoute, ProjectChoice};
 
         use super::*;
-        use crate::daemon::host::Hosting;
+        use crate::daemon::hosted::Hosting;
         use crate::daemon::inference::host::tests::Fixture;
         use crate::daemon::{HostedCapture, HostedPress};
 

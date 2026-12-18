@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-#[cfg(feature = "latency-bench")]
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::daemon::config::WakeConfig;
@@ -21,7 +19,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::DictationInitializationError;
-use super::host::Hosting;
+use super::hosted::{Hosted, Hosting};
 use super::microphone::{Target, admits_no_phone, admits_phone, input, target};
 use super::phone::{AdmitsPhone, PhoneMicrophone};
 use super::tasks::Supervised;
@@ -54,11 +52,7 @@ pub(in crate::daemon) enum CaptureBackend {
         phone: Option<PhoneInput>,
     },
     WavReplay(WavReplayCapture),
-    #[cfg(feature = "latency-bench")]
-    Hosted {
-        capture: PushedCapture<SileroVad>,
-        presses: HostedCapture,
-    },
+    Hosted(Hosted),
 }
 
 pub(in crate::daemon) struct PhoneInput {
@@ -68,72 +62,6 @@ pub(in crate::daemon) struct PhoneInput {
     /// Also records what a relay pushes in. The gate runs one recording at a
     /// time.
     capture: PushedCapture<SileroVad>,
-}
-
-/// The presses a host lends a daemon's capture, one waiting at a time. Each
-/// Start records the waiting press, and with none waiting it fails, so no
-/// Start reaches a microphone. Clones share the waiting press.
-#[cfg(feature = "latency-bench")]
-#[derive(Clone, Default)]
-pub struct HostedCapture {
-    waiting: Arc<Mutex<Option<HostedPress>>>,
-}
-
-#[cfg(feature = "latency-bench")]
-impl HostedCapture {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Keeps `press` for the next Start. Hands it back while another waits.
-    pub fn push(&self, press: HostedPress) -> Result<(), HostedPress> {
-        let mut waiting = self.waiting();
-        if waiting.is_some() {
-            return Err(press);
-        }
-        *waiting = Some(press);
-        Ok(())
-    }
-
-    /// Takes back the press no Start took, as a host does once its Start
-    /// failed before capture. Its ready signal never runs.
-    pub fn withdraw(&self) -> Option<HostedPress> {
-        self.waiting().take()
-    }
-
-    fn waiting(&self) -> MutexGuard<'_, Option<HostedPress>> {
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn start(
-        &self,
-        capture: &PushedCapture<SileroVad>,
-        mode: RecordingMode,
-        stop: StopSignal,
-    ) -> Result<RecordingReader, CaptureError> {
-        let HostedPress { feed, ready } = self.withdraw().ok_or(MicrophoneError::NoInputDevice)?;
-        let recording = capture.start(mode, feed, stop)?;
-        ready();
-        Ok(recording)
-    }
-}
-
-/// One press's audio as the host pushes it in, and what to call once
-/// capture is ready for it.
-#[cfg(feature = "latency-bench")]
-pub struct HostedPress {
-    feed: PushedFeed,
-    ready: Box<dyn FnOnce() + Send>,
-}
-
-#[cfg(feature = "latency-bench")]
-impl HostedPress {
-    pub fn new(feed: PushedFeed, ready: impl FnOnce() + Send + 'static) -> Self {
-        Self {
-            feed,
-            ready: Box::new(ready),
-        }
-    }
 }
 
 /// How a phone recording started, or the stop it hands back for the Mac.
@@ -265,9 +193,9 @@ impl CaptureBackend {
     pub(in crate::daemon) fn admits_phone(&self) -> AdmitsPhone {
         match self {
             Self::Microphone { phone: Some(_), .. } => admits_phone,
-            Self::Microphone { phone: None, .. } | Self::WavReplay(_) => admits_no_phone,
-            #[cfg(feature = "latency-bench")]
-            Self::Hosted { .. } => admits_no_phone,
+            Self::Microphone { phone: None, .. } | Self::WavReplay(_) | Self::Hosted(_) => {
+                admits_no_phone
+            }
         }
     }
 
@@ -285,18 +213,14 @@ impl CaptureBackend {
                 }
                 microphone.use_input(input(preference))
             }
-            Self::WavReplay(_) => Ok(()),
-            #[cfg(feature = "latency-bench")]
-            Self::Hosted { .. } => Ok(()),
+            Self::WavReplay(_) | Self::Hosted(_) => Ok(()),
         }
     }
 
     fn hold(&self, hold: bool) -> Result<(), CaptureError> {
         match self {
             Self::Microphone { microphone, .. } => microphone.use_idle(idle(hold)),
-            Self::WavReplay(_) => Ok(()),
-            #[cfg(feature = "latency-bench")]
-            Self::Hosted { .. } => Ok(()),
+            Self::WavReplay(_) | Self::Hosted(_) => Ok(()),
         }
     }
 }
@@ -444,11 +368,7 @@ impl AudioCapture for CaptureBackend {
                 microphone.start(mode, Source::Microphone(inputs), stop)
             }
             Self::WavReplay(capture) => capture.start(mode, source, stop),
-            #[cfg(feature = "latency-bench")]
-            Self::Hosted { capture, presses } => match source {
-                Source::Microphone(_) => presses.start(capture, mode, stop),
-                Source::Pushed(_) => Err(CaptureError::PushedUnsupported),
-            },
+            Self::Hosted(hosted) => hosted.start(mode, source, stop),
         }
     }
 }
@@ -457,11 +377,7 @@ impl AudioCapture for CaptureBackend {
 /// closed.
 pub(in crate::daemon) enum PreparedCapture {
     Replay(WavReplayCapture),
-    #[cfg(feature = "latency-bench")]
-    Hosted {
-        capture: PushedCapture<SileroVad>,
-        presses: HostedCapture,
-    },
+    Hosted(Hosted),
     Microphone {
         microphone: Box<PreparedMicrophone>,
         wake: Option<WakeDetector>,
@@ -483,23 +399,9 @@ impl PreparedCapture {
         phones: Option<Arc<PhoneMicrophone>>,
         recording_timeout: Duration,
     ) -> Result<Self, DictationInitializationError> {
-        #[cfg(feature = "latency-bench")]
-        if let Some(presses) = hosting.capture.clone() {
-            if matches!(wake, WakeConfig::Enabled { .. }) {
-                return Err(DictationInitializationError::Config(
-                    ConfigError::WakeRequiresMicrophone,
-                ));
-            }
-            let vad = SileroVad::load().map_err(|error| {
-                DictationInitializationError::Capture(MicrophoneError::VoiceActivity(error).into())
-            })?;
-            return Ok(Self::Hosted {
-                capture: PushedCapture::new(recording_timeout, vad),
-                presses,
-            });
+        if let Some(hosted) = Hosted::load(hosting, &wake, recording_timeout)? {
+            return Ok(Self::Hosted(hosted));
         }
-        #[cfg(not(feature = "latency-bench"))]
-        let _ = hosting;
         match capture {
             CaptureConfig::WavFile { path, pace } => {
                 if matches!(wake, WakeConfig::Enabled { .. }) {
@@ -551,10 +453,7 @@ impl PreparedCapture {
     ) -> Result<(CaptureBackend, Option<WakeWordMonitor>), CaptureError> {
         let (microphone, wake, preference, hold, phone) = match self {
             Self::Replay(replay) => return Ok((CaptureBackend::WavReplay(replay), None)),
-            #[cfg(feature = "latency-bench")]
-            Self::Hosted { capture, presses } => {
-                return Ok((CaptureBackend::Hosted { capture, presses }, None));
-            }
+            Self::Hosted(hosted) => return Ok((CaptureBackend::Hosted(hosted), None)),
             Self::Microphone {
                 microphone,
                 wake,
@@ -853,30 +752,6 @@ mod tests {
         assert!(fake.commands.try_recv().is_err(), "no Start went out");
     }
 
-    #[cfg(feature = "latency-bench")]
-    #[test]
-    fn a_press_no_start_took_is_withdrawn_without_its_ready_signal() {
-        let capture = HostedCapture::new();
-        let readied = Arc::new(Mutex::new(false));
-        let press = || {
-            let (_, rest) = std::sync::mpsc::channel();
-            let readied = Arc::clone(&readied);
-            HostedPress::new(
-                PushedFeed::new(Vec::new(), rest, Duration::from_secs(1), |_end| {}),
-                move || *readied.lock().unwrap() = true,
-            )
-        };
-        assert!(capture.push(press()).is_ok());
-
-        let withdrawn = capture.withdraw();
-
-        assert!(withdrawn.is_some());
-        assert!(capture.withdraw().is_none());
-        assert!(capture.push(press()).is_ok(), "the slot is free again");
-        drop(withdrawn);
-        assert!(!*readied.lock().unwrap());
-    }
-
     use aria_kit::audio::ReplayPace;
     use aria_settings::WakeEngine;
 
@@ -895,7 +770,7 @@ mod tests {
 
         let outcome = PreparedCapture::load(
             replay,
-            &crate::daemon::host::Hosting::default(),
+            &crate::daemon::hosted::Hosting::default(),
             wake,
             watch::channel(Preference::Automatic).1,
             watch::channel(true).1,

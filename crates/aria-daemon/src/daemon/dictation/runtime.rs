@@ -58,7 +58,7 @@ pub(in crate::daemon) struct DictationSetup {
     pub(in crate::daemon) hold_microphone: tokio::sync::watch::Receiver<bool>,
     /// `None` for a daemon that serves no phone.
     pub(in crate::daemon) phones: Option<Arc<crate::daemon::phone::PhoneMicrophone>>,
-    pub(in crate::daemon) hosting: crate::daemon::host::Hosting,
+    pub(in crate::daemon) hosting: crate::daemon::hosted::Hosting,
 }
 
 /// The microphone parts every other recording operation borrows: the one
@@ -764,7 +764,7 @@ mod event_tests {
     use super::*;
 
     /// Local feedback announces itself by writing the idle status file.
-    fn subscribes_local_feedback(capture: &str, hosting: crate::daemon::host::Hosting) -> bool {
+    fn subscribes_local_feedback(capture: &str, hosting: crate::daemon::hosted::Hosting) -> bool {
         let directory = tempfile::TempDir::new().unwrap();
         let paths =
             aria_platform::runtime::RuntimePaths::in_directory(directory.path().join("runtime"))
@@ -789,7 +789,7 @@ mod event_tests {
     #[cfg(feature = "latency-bench")]
     #[test]
     fn a_hosted_capture_stays_quiet() {
-        let hosting = crate::daemon::host::Hosting {
+        let hosting = crate::daemon::hosted::Hosting {
             capture: Some(crate::daemon::HostedCapture::new()),
             watch: None,
         };
