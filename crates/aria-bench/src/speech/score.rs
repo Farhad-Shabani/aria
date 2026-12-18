@@ -56,8 +56,7 @@ pub(super) fn score(
     }
 }
 
-/// The written checks alone, for a scorer that counts spoken words its own
-/// way. Names are scored only with vocabulary files.
+/// Name scoring requires vocabulary files.
 pub(crate) fn score_written(
     written: &str,
     vocabulary: &VocabularyInputs,

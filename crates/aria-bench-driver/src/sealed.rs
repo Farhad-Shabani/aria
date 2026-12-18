@@ -20,7 +20,6 @@ pub(crate) enum SealError {
     },
 }
 
-/// An owner-only part file beside an output that must not exist yet.
 pub(crate) struct Reserved {
     path: PathBuf,
     part: PathBuf,
@@ -84,7 +83,7 @@ impl Drop for Reserved {
     }
 }
 
-/// Flush each line so a crash preserves completed work.
+/// Flush each line so a crash leaves completed rows readable.
 pub(crate) struct Lines {
     path: PathBuf,
     part: PathBuf,
@@ -120,7 +119,6 @@ impl Lines {
     }
 }
 
-/// Where a driver writes the output at `path` until it finishes it.
 pub fn part_path(path: &Path) -> PathBuf {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
@@ -147,11 +145,9 @@ fn read_header<H: DeserializeOwned>(path: &Path, line: &[u8], schema: u32) -> Re
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Coverage {
     Complete,
-    /// The whole lines a stopped writer left in its part file.
     Prefix,
 }
 
-/// Why lines could not be read, before any row's own checks.
 pub(crate) enum LineError {
     Io {
         path: PathBuf,
@@ -171,9 +167,6 @@ pub(crate) enum LineError {
     },
 }
 
-/// Reads the header stamped with `schema`, then each row, which `check` sees
-/// with its line number before it is kept. `None` when there is no header,
-/// or no file to a `Prefix` read.
 pub(crate) fn read_lines<H, R, E>(
     path: &Path,
     schema: u32,

@@ -1,17 +1,9 @@
-//! Word times from a Montreal Forced Aligner TextGrid.
-//!
-//! MFA writes one long-format TextGrid per recording. Its `words` tier holds
-//! one interval per transcript word, with empty intervals for silence. This
-//! reads that tier and checks it against the transcript the aligner was given,
-//! so a word the aligner dropped or split never shifts later words' times.
-
 use std::ops::Range;
 
 use aria_kit::audio::CANONICAL_SAMPLE_RATE;
 
 use super::edits::words;
 
-/// Labels MFA writes for a transcript word it aligned without knowing it.
 const UNKNOWN: &[&str] = &["<unk>", "spn"];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -26,8 +18,7 @@ pub enum TextGridError {
     WordDiffers { expected: String, aligned: String },
 }
 
-/// Each transcript word of `spoken` with its sample range on the canonical
-/// 16 kHz timeline.
+/// Returns word ranges in samples at 16 kHz.
 pub fn word_samples(
     textgrid: &str,
     spoken: &str,
@@ -59,7 +50,6 @@ fn sample(seconds: f64) -> u64 {
     (seconds * f64::from(CANONICAL_SAMPLE_RATE)).round() as u64
 }
 
-/// The labelled intervals of the `words` tier, in order.
 fn words_tier(textgrid: &str) -> Result<Vec<(String, Range<f64>)>, TextGridError> {
     let mut lines = textgrid.lines().map(str::trim);
     lines

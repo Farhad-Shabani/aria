@@ -36,8 +36,6 @@ impl HostedDaemon {
         Self::configured_with(Hosting::default(), config)
     }
 
-    /// The real assembly lent `hosting`, reading `config(home)` as its
-    /// `settings.toml`.
     pub(in crate::daemon) fn configured_with(
         hosting: Hosting,
         config: impl FnOnce(&Path) -> String,

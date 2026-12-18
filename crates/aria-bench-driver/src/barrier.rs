@@ -1,8 +1,5 @@
-//! The lines a field job's driver and bench trade to keep the bench's field
-//! in step with each trial. They share the driver's stdout with its progress
-//! lines, so each opens with the `barrier` frame. A latency job's progress
-//! lines are trial numbers, which never do. `BARRIER_VERSION` versions the
-//! frame and every line.
+//! The driver sends progress and protocol messages on stdout. Reject malformed
+//! `barrier` lines instead of treating them as progress.
 
 use std::fmt;
 use std::str::FromStr;
@@ -13,20 +10,26 @@ const FRAME: &str = "barrier ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarrierLine {
-    /// Driver: the barrier version it speaks, before any other line.
-    Version { version: u32 },
-    /// Driver: the trial is next, so the bench resets its field.
-    Ready { trial: u64 },
-    /// Bench: run the trial, delivering only into process `pid`, the bench's
-    /// target.
-    Go { trial: u64, pid: u32 },
-    /// Driver: the trial posted text with this digest.
-    Posted { trial: u64, digest: PostedDigest },
-    /// Bench: the field held the posted text, and its edits are kept.
-    Sealed { trial: u64 },
+    Version {
+        version: u32,
+    },
+    Ready {
+        trial: u64,
+    },
+    /// For field trials, the driver may type only into process `pid`.
+    Go {
+        trial: u64,
+        pid: u32,
+    },
+    Posted {
+        trial: u64,
+        digest: PostedDigest,
+    },
+    Sealed {
+        trial: u64,
+    },
 }
 
-/// Identifies posted text without the text crossing the barrier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PostedDigest {
     sha256: [u8; 32],
@@ -47,8 +50,6 @@ impl PostedDigest {
 pub struct UnknownBarrierLine(pub String);
 
 impl BarrierLine {
-    /// Whether `line` carries the barrier frame, well formed or not. Every
-    /// other line on a field job's stdout is progress.
     pub fn is_framed(line: &str) -> bool {
         line.starts_with(FRAME)
     }
@@ -106,8 +107,7 @@ impl FromStr for BarrierLine {
             },
             _ => return Err(unknown()),
         };
-        // Numbers parse from forms such as `+3`, `03` and `0A` that the
-        // other end never writes.
+        // Parsing alone accepts alternate spellings such as `+3` and `03`.
         if parsed.to_string() != line {
             return Err(unknown());
         }

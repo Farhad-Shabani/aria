@@ -42,8 +42,8 @@ fn main() -> ExitCode {
         eprintln!("usage: aria-bench-driver JOB");
         return DriverExit::Usage.into();
     };
-    // A hosted daemon asks a fresh copy of its own executable whether macOS
-    // trusts it to type, as the `aria` binary answers.
+    // The hosted daemon launches this executable to check macOS Accessibility
+    // permission.
     if job == aria_platform::accessibility::CHECK_SUBCOMMAND {
         std::process::exit(aria_platform::accessibility::Trust::in_process().exit_code());
     }

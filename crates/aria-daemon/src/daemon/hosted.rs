@@ -1,6 +1,3 @@
-//! What a benchmark host lends a daemon in place of its own capture and of
-//! unwatched delivery. Without benchmark support a daemon is lent nothing.
-
 #[cfg(feature = "latency-bench")]
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -20,8 +17,6 @@ use aria_voice::dictation::DeliveryWatch;
 use super::DictationInitializationError;
 use crate::daemon::config::WakeConfig;
 
-/// What a host lends the daemon. A daemon lent either runs unattended.
-/// Without benchmark support this holds nothing.
 #[derive(Clone, Default)]
 pub(in crate::daemon) struct Hosting {
     #[cfg(feature = "latency-bench")]
@@ -54,7 +49,6 @@ impl Hosting {
         }
     }
 
-    /// Whether presses record what the host pushes, not a microphone.
     pub(in crate::daemon) fn lends_capture(&self) -> bool {
         #[cfg(feature = "latency-bench")]
         {
@@ -66,7 +60,6 @@ impl Hosting {
         }
     }
 
-    /// `cursor`, with every effect passing the host's watch when it set one.
     pub(in crate::daemon) fn watched<D: TextDelivery>(&self, cursor: Cursor<D>) -> Cursor<D> {
         #[cfg(feature = "latency-bench")]
         if let Some(watch) = &self.watch {
@@ -76,8 +69,6 @@ impl Hosting {
     }
 }
 
-/// The capture a host lent, loaded: each press records only what the host
-/// pushes for its Start. Without benchmark support none can exist.
 #[cfg(feature = "latency-bench")]
 pub(in crate::daemon) struct Hosted {
     capture: PushedCapture<SileroVad>,
@@ -91,7 +82,6 @@ pub(in crate::daemon) struct Hosted(Never);
 enum Never {}
 
 impl Hosted {
-    /// The capture `hosting` lends, loaded, or `None` when it lends none.
     #[cfg(feature = "latency-bench")]
     pub(in crate::daemon) fn load(
         hosting: &Hosting,
@@ -149,9 +139,8 @@ impl Hosted {
     }
 }
 
-/// The presses a host lends a daemon's capture, one waiting at a time. Each
-/// Start records the waiting press, and with none waiting it fails, so no
-/// Start reaches a microphone. Clones share the waiting press.
+/// Clones share one pending press. Without a pending press, Start fails instead
+/// of recording the microphone.
 #[cfg(feature = "latency-bench")]
 #[derive(Clone, Default)]
 pub struct HostedCapture {
@@ -164,7 +153,7 @@ impl HostedCapture {
         Self::default()
     }
 
-    /// Keeps `press` for the next Start. Hands it back while another waits.
+    /// Returns the new press if another is already waiting.
     pub fn push(&self, press: HostedPress) -> Result<(), HostedPress> {
         let mut waiting = self.waiting();
         if waiting.is_some() {
@@ -174,8 +163,8 @@ impl HostedCapture {
         Ok(())
     }
 
-    /// Takes back the press no Start took, as a host does once its Start
-    /// failed before capture. Its ready signal never runs.
+    /// Withdraw a pending press if Start fails before capture. The readiness
+    /// callback will not run.
     pub fn withdraw(&self) -> Option<HostedPress> {
         self.waiting().take()
     }
@@ -197,8 +186,6 @@ impl HostedCapture {
     }
 }
 
-/// One press's audio as the host pushes it in, and what to call once
-/// capture is ready for it.
 #[cfg(feature = "latency-bench")]
 pub struct HostedPress {
     feed: PushedFeed,

@@ -28,157 +28,143 @@ const NANOS_PER_MS: f64 = 1e6;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Time each spoken word of a corpus with Montreal Forced Aligner, for
-    /// entries that have no alignment yet.
+    /// Time spoken words with Montreal Forced Aligner. Skip existing
+    /// alignments.
     Align(AlignCli),
-    /// Replay a corpus through a baseline and a candidate driver in A, B, B,
-    /// A blocks, then compare them. Without `--retain-text` the run deletes
-    /// what each trial typed once its report is written.
+    /// Compare two drivers on the same recordings. Use `--retain-text` to
+    /// rescore the run later.
     Run(Box<RunCli>),
-    /// Compare a run folder's builds again. Without a margin for every
-    /// required check, a comparison only measures. Needs a run that retained
-    /// its trial text.
+    /// Rescore a run saved with `--retain-text`. A verdict requires all
+    /// applicable margins.
     Compare(CompareCli),
 }
 
 #[derive(Args)]
 pub(crate) struct AlignCli {
-    /// A name means build/corpora/NAME. A value holding `/` is the corpus
-    /// folder.
+    /// Corpus name under `build/corpora` or a directory path containing `/`.
     #[arg(long)]
     corpus: String,
 
-    /// The `mfa` command from your Montreal Forced Aligner install.
+    /// Path to the Montreal Forced Aligner executable.
     #[arg(long, default_value = "mfa")]
     mfa: PathBuf,
 
-    /// An MFA pronunciation dictionary name or path.
+    /// Pronunciation dictionary name or path.
     #[arg(long, default_value = "english_us_arpa")]
     dictionary: String,
 
-    /// An MFA acoustic model name or path.
+    /// Acoustic model name or path.
     #[arg(long, default_value = "english_us_arpa")]
     acoustic_model: String,
 }
 
 #[derive(Args)]
 pub(crate) struct RunCli {
-    /// A name means build/corpora/NAME. A value holding `/` is the corpus
-    /// folder. Every entry needs an alignment.
+    /// Aligned corpus under `build/corpora` or a directory path containing `/`.
     #[arg(long)]
     corpus: String,
 
-    /// A name means build/drivers/NAME/aria-bench-driver. A value holding
-    /// `/` is the driver binary itself.
+    /// Driver name under `build/drivers` or an executable path containing `/`.
     #[arg(long)]
     baseline: String,
 
-    /// As `--baseline`.
+    /// Driver name or executable path, as for `--baseline`.
     #[arg(long)]
     candidate: String,
 
-    /// The speech engine, as `stt.backend` names it.
+    /// Speech engine name from `stt.backend`.
     #[arg(long)]
     backend: String,
 
-    /// Each driver's own default otherwise.
+    /// Each driver uses its own default model unless you specify one.
     #[arg(long)]
     model: Option<String>,
 
     #[arg(long, value_enum, default_value_t = DeviceArg::Auto)]
     device: DeviceArg,
 
-    /// The settings default otherwise.
+    /// Defaults to the language in settings.
     #[arg(long)]
     language: Option<String>,
 
     #[arg(long, value_enum)]
     depth: DepthArg,
 
-    /// How each block reaches the product: through the pipeline the driver
-    /// builds, or through a daemon the driver hosts in a sandbox home inside
-    /// the run folder. A daemon block needs `--model` and a `--device`, runs
-    /// only at the pipeline depth, and types into a field.
+    /// The daemon requires pipeline depth, a model, an explicit device and
+    /// field or clipboard output.
     #[arg(long, value_enum, default_value_t = RunnerArg::Pipeline)]
     runner: RunnerArg,
 
-    /// With `--runner daemon`: the daemon passes only the owner's voice, as
-    /// "Only type my voice" does. Needs `--speaker-model`,
-    /// `--segmentation-model` and `--profiles-dir`.
+    /// Use the daemon owner filter. Short turns can pass without
+    /// identification. Supply `--speaker-model`, `--segmentation-model` and
+    /// `--profiles-dir`.
     #[arg(long)]
     own_voice_only: bool,
 
-    /// As `speaker.model` names it.
+    /// Path to the model from `speaker.model`.
     #[arg(long, requires = "own_voice_only")]
     speaker_model: Option<String>,
 
-    /// As `speaker.segmentation_model` names it.
+    /// Path to the model from `speaker.segmentation_model`.
     #[arg(long, requires = "own_voice_only")]
     segmentation_model: Option<String>,
 
-    /// The enrolled voices, the owner's among them, as
-    /// `speaker.profiles_dir` names them.
+    /// Enrolled profiles directory, including the owner.
     #[arg(long, requires = "own_voice_only")]
     profiles_dir: Option<String>,
 
     #[arg(long, value_enum)]
     delivery: DeliveryArg,
 
-    /// Where each trial's timeline starts: when the press starts, or when
-    /// capture is ready.
+    /// Start the timeline at the press or when capture is ready.
     #[arg(long, value_enum, default_value_t = OriginArg::Press)]
     origin: OriginArg,
 
-    /// Repeats of each entry per build, an even count. A verdict needs 10 or
-    /// more.
+    /// Use an even number of repeats per entry per build. A verdict requires at
+    /// least 10.
     #[arg(long, default_value_t = 10)]
     repeats: u32,
 
-    /// Draws each repeat's leading silence.
+    /// Seed for the leading silence in each repeat.
     #[arg(long, default_value_t = 0)]
     seed: u64,
 
-    /// Leading silence stays below this many samples.
+    /// Exclusive upper bound on leading silence, in samples.
     #[arg(long, default_value_t = 1_280)]
     stride_samples: u64,
 
     #[arg(long, default_value_t = 320)]
     chunk_samples: u32,
 
-    /// How long after the audio the press is released.
+    /// Delay from the end of the audio to release.
     #[arg(long, default_value_t = 300)]
     release_delay_ms: u32,
 
-    /// A trial whose replay sent a chunk later than this is invalid.
+    /// Invalidate trials that exceed this replay delay.
     #[arg(long, default_value_t = 10)]
     max_late_ms: u64,
 
-    /// Where each driver delivers: into memory, into a text field the bench
-    /// opens and watches, or onto the clipboard, which needs complete
-    /// delivery.
+    /// Clipboard output requires complete delivery.
     #[arg(long, value_enum, default_value_t = OutputArg::Memory)]
     output: OutputArg,
 
-    /// Required with `--output field`: it types into the focused app
-    /// and takes keyboard focus.
+    /// Allow field trials to take focus and type into the focused app.
     #[arg(long)]
     allow_typing: bool,
 
-    /// Required with `--output clipboard`: each trial replaces the
-    /// system clipboard, which the bench clears after reading it back.
+    /// Allow clipboard trials to replace and clear the system clipboard.
     #[arg(long)]
     allow_clipboard: bool,
 
-    /// How long the field has to show what a driver posted.
+    /// How long to wait for the field to show the posted text.
     #[arg(long, default_value_t = 5_000)]
     receipt_ms: u64,
 
-    /// The run folder, which must not exist.
+    /// The run directory must not already exist.
     #[arg(long)]
     out: PathBuf,
 
-    /// Keep the timelines and field files, which hold what each trial typed,
-    /// so `latency compare` can score the run again.
+    /// Keep trial text in timelines and field files for `latency compare`.
     #[arg(long)]
     retain_text: bool,
 
@@ -188,7 +174,7 @@ pub(crate) struct RunCli {
 
 #[derive(Args)]
 pub(crate) struct CompareCli {
-    /// The folder `latency run --retain-text` wrote.
+    /// Run directory from `latency run --retain-text`.
     #[arg(long)]
     run: PathBuf,
 
@@ -196,7 +182,6 @@ pub(crate) struct CompareCli {
     margins: MarginArgs,
 }
 
-/// Without a margin for every required check, a comparison only measures.
 #[derive(Args)]
 struct MarginArgs {
     #[arg(long)]
@@ -208,11 +193,11 @@ struct MarginArgs {
     #[arg(long)]
     margin_finish_p50_ms: Option<f64>,
 
-    /// Percentage points of landed words the candidate may lose.
+    /// Maximum drop in the share of delivered words, in percentage points.
     #[arg(long)]
     margin_landed_points: Option<f64>,
 
-    /// Percentage points of spoken word errors the candidate may add.
+    /// Maximum increase in spoken word error rate, in percentage points.
     #[arg(long)]
     margin_spoken_errors_points: Option<f64>,
 }
@@ -479,9 +464,6 @@ fn compare_folder(dir: &Path, margins: Margins) -> Result<Exit, Failure> {
     Ok(exit(compared.report.overall))
 }
 
-/// As `stt check`: only a pass is clean, since an inconclusive comparison
-/// proves nothing. Measurements alone prove nothing either, but are no
-/// failure.
 const fn exit(overall: Overall) -> Exit {
     match overall {
         Overall::Judged(Verdict::Pass) => Exit::Clean,
@@ -568,7 +550,6 @@ fn table(compared: &Compared) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
-/// An invalid count, with how many trials each reason accounts for.
 fn invalid(count: usize, reasons: &BTreeMap<Invalidity, usize>) -> String {
     if reasons.is_empty() {
         return count.to_string();
@@ -580,7 +561,6 @@ fn invalid(count: usize, reasons: &BTreeMap<Invalidity, usize>) -> String {
     format!("{count} ({})", reasons.join(", "))
 }
 
-/// How much worse the candidate is, with its 95% range when it has one.
 fn harm(harm: Harm, measure: Measure) -> String {
     let (scale, unit) = if measure.is_latency() {
         (NANOS_PER_MS, "ms")
@@ -602,9 +582,6 @@ fn harm(harm: Harm, measure: Measure) -> String {
     }
 }
 
-/// Where each trial spent its time before capture was ready, p50 over the
-/// trials both builds scored: the verdict never reads them. A pipeline run
-/// has no daemon in front of its press.
 fn startup_rows(diagnostics: &Diagnostics) -> Vec<String> {
     let latency = |rank: Option<Rank>| reading(rank.map_or(Reading::Empty, Reading::Latency));
     let mut lines = vec![
@@ -634,8 +611,6 @@ fn startup_rows(diagnostics: &Diagnostics) -> Vec<String> {
     lines
 }
 
-/// Times across each trial's whole recording, p50 over the trials both
-/// builds scored: the verdict never reads them.
 fn whole_recording_rows(diagnostics: &Diagnostics) -> Vec<String> {
     let latency = |rank: Option<Rank>| reading(rank.map_or(Reading::Empty, Reading::Latency));
     let mut lines = vec![
@@ -665,8 +640,6 @@ fn whole_recording_rows(diagnostics: &Diagnostics) -> Vec<String> {
     lines
 }
 
-/// What the pipeline timed of each press itself, as it logs them, p50 over
-/// the trials both builds scored: the verdict never reads them.
 fn phase_rows(diagnostics: &Diagnostics) -> Vec<String> {
     let latency = |rank: Option<Rank>| reading(rank.map_or(Reading::Empty, Reading::Latency));
     let phases = &diagnostics.phases;
@@ -693,7 +666,6 @@ fn phase_rows(diagnostics: &Diagnostics) -> Vec<String> {
     lines
 }
 
-/// Diagnostics beside the checks: the verdict never reads them.
 fn stage_rows(stages: &StageSplit) -> Vec<String> {
     let Sides {
         baseline,

@@ -1,6 +1,3 @@
-//! The bench and driver must agree on the job, readout and timeline schemas,
-//! and on a field job's barrier lines.
-
 mod barrier;
 mod entry;
 mod job;
@@ -38,7 +35,7 @@ pub const JOB_SCHEMA: u32 = 1;
 /// Bump this when a latency job field changes meaning.
 pub const LATENCY_JOB_SCHEMA: u32 = 3;
 
-/// Bump this when the barrier's frame or one of its lines changes meaning.
+/// Bump this when the barrier frame or message semantics change.
 pub const BARRIER_VERSION: u32 = 1;
 
 /// Bump this whenever the readout format changes.

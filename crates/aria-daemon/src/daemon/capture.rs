@@ -328,9 +328,6 @@ impl Supervised for MicrophoneFollower {
     }
 }
 
-/// Every press's microphone is chosen here: the phone or watch that started
-/// it, else the attached phone or the Mac device `dictation.microphone`
-/// picks. A hosted capture records only what its host pushes for a Start.
 impl AudioCapture for CaptureBackend {
     fn start(
         &self,
@@ -388,8 +385,6 @@ pub(in crate::daemon) enum PreparedCapture {
 }
 
 impl PreparedCapture {
-    /// `phones` is `None` for a daemon that serves no phone. A capture the
-    /// host lends replaces the one the settings choose.
     pub(in crate::daemon) fn load(
         capture: CaptureConfig,
         hosting: &Hosting,

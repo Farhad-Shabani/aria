@@ -1,6 +1,3 @@
-//! One trial of an entry, scored against the entry's alignment and written
-//! reference.
-
 use aria_bench_driver::{MarkKind, OutputEdit, Phase, TimelineMark};
 
 use super::alignment::{Alignment, SAMPLE_NANOS, signed};
@@ -12,81 +9,48 @@ use crate::speech::results::{NameScore, WrittenScore};
 use crate::speech::score::score_written;
 use crate::word_errors::{word_errors, words as normalized_words};
 
-/// One trial of an entry, scored against what the entry should write.
+/// Trial timings use nanoseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrialScore {
-    /// Every counted word in reference order: nanoseconds from its spoken end
-    /// to its receipt, or `None` when it was missed or ambiguous.
+    /// One latency per counted word in reference order. `None` means a miss or
+    /// an ambiguous match.
     pub words: Vec<Option<i64>>,
-    /// Nanoseconds from the end of the entry's intended speech, words cleanup
-    /// removes included, to the receipt of the last counted word. `None` when
-    /// that word was missed or ambiguous: an earlier word never stands in.
+    /// From the end of intended speech to the last counted word. A missing or
+    /// ambiguous last word has no finish time.
     pub finish: Option<i64>,
-    /// Nanoseconds from that same end of speech to the last edit the
-    /// output showed. `None` without edits.
+    /// From the end of intended speech to the last edit, if any.
     pub final_edit: Option<i64>,
-    /// Nanoseconds from the press to the daemon decoding its Start, for a
-    /// press-origin trial of a daemon block.
     pub request: Option<i64>,
-    /// Nanoseconds from the daemon decoding the Start to the press's job
-    /// running, in a daemon block.
     pub queue: Option<i64>,
-    /// Nanoseconds from the press's job running to its microphone claim, in
-    /// a daemon block.
     pub claim: Option<i64>,
-    /// Nanoseconds to capture ready: from the microphone claim in a daemon
-    /// block, and from the press for a press-origin trial of a pipeline
-    /// block.
     pub startup: Option<i64>,
-    /// Nanoseconds from the press to the first edit and to the last edit,
-    /// for a press-origin trial. `None` without edits.
     pub press_to_first_text: Option<i64>,
     pub press_to_last_text: Option<i64>,
-    /// Nanoseconds from the release to the last edit. `None` without edits,
-    /// or when capture ended before release.
     pub release_to_last_text: Option<i64>,
-    /// Nanoseconds from capture ready to the first finalized mark. `None`
-    /// without one.
     pub ready_to_first_finalized: Option<i64>,
-    /// Nanoseconds from the press to the driver's call returning, for a
-    /// press-origin trial: the daemon's reply to its Start, or the
-    /// pipeline's return.
     pub press_to_return: Option<i64>,
-    /// What the pipeline timed of the press itself.
     pub phases: Phases,
-    /// How each word of `words` splits into stages, `None` where it has no
-    /// latency.
     pub stages: Vec<Option<Attribution>>,
-    /// Counted groups whose receipt is ambiguous.
     pub ambiguous: usize,
-    /// Groups that do not count, such as another speaker's, that the field
-    /// wrote.
+    /// Unscored groups that appeared in the output.
     pub leaked: usize,
-    /// Groups that do not count whose output might belong to a counted group.
+    /// Unscored groups with ambiguous matches.
     pub unclear: usize,
-    /// Word errors of the final text against the counted words, as spoken,
-    /// and how many words that reference holds. Both are normalized, so `25`
-    /// matches `twenty five`.
+    /// Normalize both the spoken reference and final text before counting
+    /// errors.
     pub errors: usize,
     pub reference_words: usize,
-    /// The written checks of the final text, when the entry has a written
-    /// reference.
     pub written: Option<WrittenScore>,
-    /// Expected names the final text holds, when the entry has a written
-    /// reference and the corpus has vocabulary files.
     pub names: Option<NameScore>,
 }
 
-/// What the pipeline timed of a press itself, in nanoseconds, as it logs
-/// them. `None` where it timed nothing: streaming times no delivery phase,
-/// and only a daemon times the whole execution.
+/// Phase durations use nanoseconds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Phases {
     pub recording: Option<i64>,
     pub transcription: Option<i64>,
     pub delivery: Option<i64>,
     pub execution: Option<i64>,
-    /// The recording's end to the end of the last phase that timed it.
     pub after_recording: Option<i64>,
 }
 
@@ -121,7 +85,6 @@ impl Phases {
     }
 }
 
-/// What one entry's trials are scored against.
 #[derive(Clone, Copy)]
 pub(super) struct Reference<'a> {
     pub(super) alignment: &'a Alignment,
@@ -129,26 +92,20 @@ pub(super) struct Reference<'a> {
     pub(super) vocabulary: &'a VocabularyInputs,
 }
 
-/// What one trial delivered, and when.
 pub(super) struct Delivered<'a> {
-    /// The edits the trial's output reported, and the text they left.
     pub(super) edits: &'a [OutputEdit],
     pub(super) final_text: &'a str,
-    /// Where the replay placed sample zero.
+    /// Time of sample zero, including leading silence.
     pub(super) origin_ns: u64,
-    /// Samples of silence the replay added before the entry.
     pub(super) padding: u64,
-    /// The press, for a press-origin trial.
+    /// Only available for press-origin trials.
     pub(super) press_ns: Option<u64>,
     pub(super) ready_ns: u64,
-    /// `None` when capture ended before release.
     pub(super) release_ns: Option<u64>,
-    /// When the driver's call returned.
     pub(super) returned_ns: u64,
     pub(super) trace: &'a Trace<'a>,
 }
 
-/// Scores one trial, splitting each landed word's latency along its trace.
 pub(super) fn score_trial(
     reference: Reference<'_>,
     delivered: Delivered<'_>,
@@ -315,7 +272,6 @@ mod tests {
         assert_eq!(score.words, [Some(345_000_000), Some(145_000_000)]);
         assert_eq!(score.stages, [Some(Attribution::Unsplit); 2]);
 
-        // Added silence and a later origin move the spoken end with them.
         let later = score_against(
             &alignment,
             Delivered {
@@ -403,7 +359,6 @@ mod tests {
                 transcription: ms(9_300),
                 delivery: ms(40),
                 execution: ms(9_350),
-                // Complete delivery ends on its delivery phase.
                 after_recording: ms(340),
             }
         );

@@ -1,18 +1,3 @@
-//! Runs one latency schedule through a baseline and a candidate driver, and
-//! compares what they recorded.
-//!
-//! A run folder holds each block's job, timeline and driver stderr,
-//! `report.json`, and `run.json`, which pins the corpus, every alignment, the
-//! settings, both drivers and the schedule. A field block also keeps what the
-//! field saw of each trial, and a daemon block the sandbox home its hosted
-//! daemon ran in. A run builds every block's job before it creates the
-//! folder, and scores itself once its blocks end. Unless it retains trial
-//! text, it records in `run.json` that it can't be compared again, then
-//! deletes the timelines and field files, the only files holding what was
-//! typed, and the sandboxes with them. It deletes them on every exit, failed
-//! or cancelled too. Comparing a retained run reads only the folder and the
-//! corpus, so it can be repeated with other margins.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -48,11 +33,8 @@ use super::{Alignment, AlignmentError, Comparison};
 use crate::speech::corpus::{Corpus, CorpusEntry, CorpusError};
 use crate::speech::driver::{Driver, DriverError};
 
-/// Each block opens with this trial, replaying the first entry without
-/// padding, so no scheduled trial pays for a cold process.
 pub(super) const WARM_UP: u64 = 0;
 
-/// Everything both builds run alike.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -61,11 +43,8 @@ pub struct Settings {
     pub device: Option<Device>,
     pub language: Option<String>,
     pub depth: Depth,
-    /// Runs before runners were recorded ran the pipeline.
     #[serde(default)]
     pub runner: RunnerKind,
-    /// A daemon run with these passes only the owner's voice. Runs before
-    /// this was recorded passed every voice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_voice: Option<OwnVoice>,
     pub output: Output,
@@ -75,9 +54,7 @@ pub struct Settings {
     pub stride_samples: u64,
     pub chunk_samples: u32,
     pub release_delay_ms: u32,
-    /// A trial whose scheduler sent a chunk later than this is invalid.
     pub max_late_ms: u64,
-    /// How long a field has to show what the driver posted.
     pub receipt_ms: u64,
 }
 
@@ -89,7 +66,6 @@ impl Settings {
             .ok_or(LatencyRunError::Depth(self.depth.name()))
     }
 
-    /// Which words each press must let out.
     pub(super) const fn admission(&self) -> Admission {
         match self.own_voice {
             Some(_) => Admission::OwnerOnly,
@@ -116,8 +92,6 @@ impl Settings {
     }
 }
 
-/// One run: a corpus, the settings, the two builds, the margins its
-/// report judges by, and what becomes of the text each trial typed.
 pub struct Plan<'p> {
     pub corpus: &'p Corpus,
     pub settings: Settings,
@@ -127,17 +101,13 @@ pub struct Plan<'p> {
     pub text: TrialText,
 }
 
-/// What a run does with the text its trials typed once its report is
-/// written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrialText {
-    /// Keep it, so `compare_run` can score the run again.
     Retain,
-    /// Delete it, so only the report and the run's record remain.
     Delete,
 }
 
-/// Progress names blocks and trial numbers only, never text.
+/// Keep trial text out of progress messages.
 #[derive(Debug)]
 pub enum Progress<'a> {
     Started {
@@ -146,8 +116,7 @@ pub enum Progress<'a> {
         side: Side,
         label: &'a str,
     },
-    /// The block's driver finished `trial`. The warm-up is trial 0, and
-    /// `trials` counts the scheduled trials after it.
+    /// Trial zero warms up the driver and does not count toward `trials`.
     Trial {
         block: usize,
         trial: u64,
@@ -158,26 +127,22 @@ pub enum Progress<'a> {
         end: &'a BlockEnd,
         stderr: &'a Path,
     },
-    /// An earlier field block stopped, so this one never ran.
-    Unrun { block: usize },
+    Unrun {
+        block: usize,
+    },
 }
 
-/// The field a field run types into, shared by its blocks.
 enum SharedField<F> {
     Unopened,
     Open(F),
-    /// A block stopped and may have left edits in flight, so no later block
-    /// types into it.
+    /// A stopped block can leave edits in flight. Do not reuse its field.
     Stopped,
 }
 
-/// One block of the schedule, with the job its driver runs.
 struct BlockJob {
     side: Side,
     name: String,
-    /// The scheduled trials, after the warm-up.
     trials: Vec<TrialRecord>,
-    /// How long each trial's replay lasts, by trial ID, warm-up first.
     replays: Vec<(u64, Duration)>,
     job: LatencyJob,
 }
@@ -254,11 +219,8 @@ impl BlockJob {
     }
 }
 
-/// Runs every block of the schedule into `out`, which must not exist yet,
-/// then scores the run and writes its report. A field run types into the
-/// field `launch` opens, until a field block stops; every field block after
-/// it is left unrun. Unless the plan retains trial text, the text is deleted
-/// even when scoring or a block fails, or the run is cancelled.
+/// `out` must not exist. Field trials take keyboard focus and type into the
+/// target. If a field block stops early, later blocks do not run.
 pub fn run<F: Field>(
     plan: &Plan<'_>,
     out: &Path,
@@ -411,8 +373,6 @@ pub fn run<F: Field>(
                     cancel,
                 )?;
                 pasteboard.into_field().map_err(LatencyRunError::Field)?;
-                // The seal only checked the copy: the driver timed it, and the
-                // timeline holds what it copied.
                 (checked.end, checked.stderr_tail, None)
             }
         };
@@ -479,19 +439,13 @@ pub fn run<F: Field>(
     compared
 }
 
-/// The files in a run folder that hold what its trials typed: each block's
-/// timeline, finished or left as the part file of a stopped driver, what the
-/// field saw, and a daemon block's sandbox. Unless the run retains them, they
-/// go on every exit from it.
 struct TypedFiles<'o> {
     out: &'o Path,
-    /// The name of each block that started.
     blocks: Vec<String>,
     text: TrialText,
 }
 
 impl TypedFiles<'_> {
-    /// Removes every typed file it can, and fails with the first it can't.
     fn delete(&mut self) -> Result<(), LatencyRunError> {
         let mut failed = None;
         for name in &self.blocks {
@@ -550,7 +504,6 @@ fn sandbox(block: &str) -> String {
     format!("{block}.home")
 }
 
-/// The comparison of a run folder's two builds under `margins`.
 #[derive(Debug)]
 pub struct Compared {
     pub report: Report,
@@ -558,15 +511,12 @@ pub struct Compared {
     pub output: Output,
     pub baseline: String,
     pub candidate: String,
-    /// Why the comparison only measures, whatever its margins.
     pub measure_only: Option<String>,
-    /// How the alignments match receipts, each once.
     pub comparisons: Vec<Comparison>,
 }
 
-/// Rebuilds every row from the run folder and the corpus it pins, compares
-/// the builds, and writes `report.json` beside `run.json`. A run that
-/// deleted its trial text is refused.
+/// Rescoring requires retained trial text and the original corpus and
+/// alignments.
 pub fn compare_run(dir: &Path, margins: Margins) -> Result<Compared, LatencyRunError> {
     let path = dir.join(RUN_FILE);
     let text = fs::read(&path).map_err(|source| LatencyRunError::Io {
@@ -607,8 +557,6 @@ pub fn compare_run(dir: &Path, margins: Margins) -> Result<Compared, LatencyRunE
     score(dir, &record, &corpus, &alignments, margins)
 }
 
-/// Refuses blocks that name an entry other than the corpus's at their
-/// index, or a file outside the run folder.
 fn validate_blocks(blocks: &[BlockRecord], corpus: &Corpus) -> Result<(), String> {
     for (index, block) in blocks.iter().enumerate() {
         if let Some(name) = std::iter::once(&block.timeline)
@@ -635,8 +583,6 @@ fn validate_blocks(blocks: &[BlockRecord], corpus: &Corpus) -> Result<(), String
     Ok(())
 }
 
-/// Compares the builds of the run `record` describes, from the files in
-/// `dir`, and writes the report there.
 fn score(
     dir: &Path,
     record: &RunFile,
@@ -887,7 +833,6 @@ mod tests {
     use crate::latency::target::SealError;
     use crate::speech::corpus;
 
-    /// When the scripted field shows each trial's text, on its own clock.
     const LANDED_NS: u64 = 2_000_000_000;
 
     const NO_MARGINS: Margins = Margins {
@@ -905,8 +850,6 @@ mod tests {
         corpus: Corpus,
     }
 
-    /// Two half-second entries, `a` and `b`, whose words `words of ID` end
-    /// at 1,000, 3,000 and 5,000 samples.
     fn fixture() -> Fixture {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().to_owned();
@@ -988,8 +931,6 @@ mod tests {
         }
     }
 
-    /// Runs the schedule with fake drivers that behave as named, into `run`
-    /// under the fixture.
     fn run_with(
         fixture: &Fixture,
         baseline: &str,
@@ -1053,8 +994,6 @@ mod tests {
         Ok(out)
     }
 
-    /// A driver that runs a `steady` fake's job, then fails in teardown,
-    /// before finishing the timeline that holds every trial.
     fn fails_in_teardown(fixture: &Fixture) -> Driver {
         const SCRIPT: &str = r#"#!/bin/sh
 PATH=/usr/bin:/bin
@@ -1082,7 +1021,6 @@ exit 1
         }
     }
 
-    /// How the scripted field fails a trial.
     #[derive(Debug, Clone, Copy)]
     enum Failing {
         Unreceived,
@@ -1090,9 +1028,6 @@ exit 1
         Unfocused,
     }
 
-    /// A field that shows whichever fixture text the seal waits for, landed
-    /// at `LANDED_NS`, except on the reset numbered `fails_at` across the
-    /// whole run.
     struct ScriptedField {
         resets: Rc<Cell<u32>>,
         fails_at: Option<(u32, Failing)>,
@@ -1159,13 +1094,10 @@ exit 1
         run_field_with(fixture, candidate, fails_at, TrialText::Retain, 2)
     }
 
-    /// A field run with as many repeats as a verdict needs.
     fn run_gated_field(fixture: &Fixture) -> FieldRun {
         run_field_with(fixture, "steady", None, TrialText::Retain, GATED_REPEATS)
     }
 
-    /// Runs a field schedule with no leading silence, so every trial's
-    /// words end at the same time after its origin.
     fn run_field_with(
         fixture: &Fixture,
         candidate: &str,
@@ -1213,7 +1145,6 @@ exit 1
         record.text
     }
 
-    /// The files in `out` that hold what a trial typed.
     fn text_files(out: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(out)
             .unwrap()
@@ -1227,8 +1158,6 @@ exit 1
     #[test]
     fn a_run_that_retains_text_can_be_compared_again() {
         let fixture = fixture();
-        // The candidate's first block stops on trial 1, leaving its timeline
-        // as a part file.
         let run = run_field_with(
             &fixture,
             "steady",
@@ -1298,7 +1227,6 @@ exit 1
     fn a_run_whose_scoring_failed_records_that_it_has_no_report() {
         let fixture = fixture();
         let out = fixture.root.join("run");
-        // The report can't replace a folder in its place.
         let mut progress = |progress: Progress<'_>| {
             if matches!(progress, Progress::Ended { block: 3, .. }) {
                 fs::create_dir(out.join(REPORT_FILE)).unwrap();
@@ -1331,8 +1259,6 @@ exit 1
     fn a_run_that_fails_to_delete_its_text_has_recorded_it_deleted() {
         let fixture = fixture();
         let out = fixture.root.join("run");
-        // A memory block keeps no field file, and a folder in its place
-        // can't be removed as one.
         let stuck = out.join("block-00-baseline.field.jsonl");
         let mut progress = |progress: Progress<'_>| {
             if matches!(progress, Progress::Ended { block: 3, .. }) {
@@ -1448,8 +1374,6 @@ exit 1
             })
         };
         let cancel = CancelToken::new();
-        // The baseline's block has left its timeline and field file, and the
-        // candidate's its part file, when the candidate's warm-up ends.
         let mut progress = |progress: Progress<'_>| {
             if matches!(progress, Progress::Trial { block: 1, .. }) {
                 cancel.cancel();
@@ -1511,8 +1435,6 @@ exit 1
         assert_eq!(written["margins"]["word_p50_ms"], json!(null));
         assert_eq!(written["output"], "memory");
         assert_eq!(written["comparisons"], json!(["exact"]));
-        // The fake drivers record no marks, so each landed word, three in
-        // each of two entries, repeated twice, is unsplit.
         let stages = &written["stages"]["split"]["candidate"];
         assert_eq!(
             [&stages["split"], &stages["merged"], &stages["unsplit"]],
@@ -1558,9 +1480,6 @@ exit 1
             stride_samples: 1,
             ..settings(Output::Memory)
         };
-        // Words end 62.5, 187.5 and 312.5 ms after the origin at one second.
-        // The baseline lands at 1.1 s, the candidate at 3 s, and the
-        // candidate's trial 1 never gets ready, in each of its two blocks.
         let out = run_memory(&fixture, unpadded, "early", "unready-at-1").unwrap();
 
         let diagnostics = diagnostics_of(&out);
@@ -1616,10 +1535,6 @@ exit 1
             stride_samples: 1,
             ..settings(Output::Memory)
         };
-        // From the press at one second and the release at two, the baseline
-        // types at 2.8 and 3 s after finalizing at 2.5 s, 1,450 ms after
-        // capture got ready at 1.05 s. The candidate types once at 3 s and
-        // records no finalized text.
         let out = run_memory(&fixture, unpadded, "in-two", "steady").unwrap();
 
         let diagnostics = diagnostics_of(&out);
@@ -1965,8 +1880,6 @@ exit 1
             .collect();
         fs::write(fixture.corpus_folder.join(corpus::MANIFEST), manifest).unwrap();
         fixture.corpus = Corpus::load(&fixture.corpus_folder).unwrap();
-        // These spoken forms don't write the new references, so they can no
-        // longer claim `exact`.
         for entry in fixture.corpus.entries() {
             align(
                 &fixture.corpus_folder,
@@ -1979,8 +1892,6 @@ exit 1
 
         let run = run_gated_field(&fixture);
 
-        // The field types `words of ID`: one case error in three words, and
-        // the closing mark missing.
         assert_eq!(
             reading_of(&run.report, Measure::WrittenCase),
             [Reading::Percent(100.0 / 3.0); 2]
@@ -2052,8 +1963,6 @@ exit 1
     #[test]
     fn a_seal_that_times_out_fails_its_trial_and_stops_the_block() {
         let fixture = fixture();
-        // The candidate's first block resets the field for its warm-up,
-        // then for trial 1, after the baseline's three resets.
         let run = run_field(&fixture, "steady", Some((5, Failing::Unreceived)));
 
         let report = compare_run(&run.out, NO_MARGINS).unwrap().report;
@@ -2141,7 +2050,6 @@ exit 1
         assert_eq!(report.identity.verdict, Verdict::Inconclusive);
     }
 
-    /// A field run whose every block hosts a daemon.
     fn run_daemon(fixture: &Fixture, text: TrialText) -> Compared {
         let baseline = fake_field(&fixture.root.join("baseline"), "steady");
         let candidate = fake_field(&fixture.root.join("candidate"), "steady");
@@ -2241,9 +2149,8 @@ exit 1
         assert_eq!(run.launches, 1);
     }
 
-    /// Types into a real field: needs an idle desktop, Accessibility
-    /// permission for the terminal running the test, a driver built at
-    /// `ARIA_BENCH_DRIVER`, and that driver's default parakeet model.
+    /// Set `ARIA_BENCH_DRIVER` to a driver with access to its default Parakeet
+    /// model.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "types into a real field; requires an idle desktop, a trusted terminal and a built driver"]

@@ -25,7 +25,6 @@ struct Queued {
     piece: Option<u64>,
 }
 
-/// A queued or arriving text, as typing reads it.
 pub(super) struct Word<'a> {
     pub(super) text: &'a str,
     pub(super) spacing: Spacing,

@@ -185,17 +185,15 @@ pub(crate) fn cheapest_path(
     Table::fill_with(reference, hypothesis, pairing, None).path()
 }
 
-/// The equal pairs the preferred cheapest path takes, and every equal pair on
-/// any cheapest path, as zero-based (reference, hypothesis) indices.
+/// Pairs use zero-based (reference, hypothesis) indices. `optimal` includes
+/// matches from every minimum-cost alignment.
 pub(crate) struct EqualPairs {
     pub(crate) preferred: Vec<(usize, usize)>,
     pub(crate) optimal: Vec<(usize, usize)>,
 }
 
-/// A pair lies on some cheapest path when the cheapest alignment of the words
-/// before it plus the cheapest alignment of the words after it costs the total.
-/// Edits cost the same in either direction, so the table over the reversed
-/// words gives the costs after each pair.
+/// A match lies on an optimal path when its prefix and suffix costs sum to the
+/// minimum. Reversing both sequences gives the suffix costs.
 pub(crate) fn equal_pairs(
     reference: usize,
     hypothesis: usize,

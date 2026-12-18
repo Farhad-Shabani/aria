@@ -58,7 +58,6 @@ pub(super) struct Decoded {
 
 #[cfg(feature = "latency-bench")]
 impl Decoded {
-    /// The ordinal of the segment it carries, if any.
     fn segment(&self) -> Option<u64> {
         match &self.update {
             Some(HeardUpdate::Finalized(heard)) => Some(heard.segment.ordinal()),

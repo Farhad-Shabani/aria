@@ -1,8 +1,3 @@
-//! One latency block: a driver process running one job. A memory block only
-//! reports progress; a field block trades barrier lines on the driver's
-//! stdout and stdin, with the field reset and sealed between. Only framed
-//! lines on stdout reach the barrier; the rest are progress.
-
 use std::fmt;
 #[cfg(test)]
 use std::fs;
@@ -22,39 +17,19 @@ use aria_kit::primitives::process::{ChildProcess, RunError};
 use super::target::{Field, SealError, Sealed, TargetError};
 use crate::speech::driver::{Driver, DriverError, Ending, Exit, STDERR_TAIL};
 
-/// Longer than any barrier line: the frame, `posted`, a trial, a hash and a
-/// length.
 const MAX_LINE: u64 = 256;
-/// How long a driver that closed its stdout has to exit.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
-/// How often a wait for the driver checks for cancellation.
 const POLL: Duration = Duration::from_millis(50);
 
-/// How one latency block's driver process ended. What each ending means for
-/// the block's trials is `compare::judge`'s to say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockEnd {
     Complete,
-    /// The driver reported a failure of its own.
     Failed(ExitStatus),
-    /// It crashed or stalled.
     Crashed(Ending),
-    /// It refused the job as a usage error.
     Refused(ExitStatus),
-    /// The field stayed healthy, but never received what the driver posted
-    /// for `trial`.
-    Unreceived {
-        trial: u64,
-    },
-    /// The field lost focus or failed during `trial`.
-    Untrusted {
-        trial: u64,
-        reason: String,
-    },
-    /// The driver broke the barrier.
-    Broken {
-        reason: String,
-    },
+    Unreceived { trial: u64 },
+    Untrusted { trial: u64, reason: String },
+    Broken { reason: String },
 }
 
 impl fmt::Display for BlockEnd {
@@ -78,9 +53,7 @@ pub(super) struct Timed {
     pub(super) stderr_tail: String,
 }
 
-/// Runs one memory job in one process, with no restart: a restarted driver
-/// would start its trials cold. Each trial gets a window from the audio it
-/// replays, as an entry does.
+/// Restarting the driver would charge a cold start to a measured trial.
 pub(super) fn time(
     driver: &Driver,
     job_file: &Path,
@@ -91,8 +64,6 @@ pub(super) fn time(
     let names: Vec<String> = trials.iter().map(|(trial, _)| trial.to_string()).collect();
     let ids: Vec<&str> = names.iter().map(String::as_str).collect();
     let replays: Vec<Duration> = trials.iter().map(|(_, replay)| *replay).collect();
-    // The driver reports trials in job order, so the n-th report is the
-    // n-th trial.
     let mut reported = trials.iter().map(|(trial, _)| *trial);
     let mut heard = |_: &str| {
         if let Some(trial) = reported.next() {
@@ -111,25 +82,21 @@ pub(super) fn time(
     }
 }
 
-/// What a field block's driver and field did.
 #[derive(Debug)]
 pub(super) struct Fielded {
     pub(super) end: BlockEnd,
     pub(super) stderr_tail: String,
-    /// Each trial the field sealed, warm-up included, in order.
     pub(super) sealed: Vec<(u64, Sealed)>,
 }
 
-/// The field a block types into. It opens only once the block's driver
-/// named its barrier and is ready for its first trial, so a driver that
-/// refuses the job never opens one.
+/// Wait for the first `ready` before opening a field. A rejected job must not
+/// take focus.
 pub(super) struct Opening<'o, F> {
     field: Option<Result<F, TargetError>>,
     open: &'o mut dyn FnMut() -> Result<F, TargetError>,
 }
 
 impl<'o, F> Opening<'o, F> {
-    /// `field` when an earlier block left one open, else one `open` makes.
     pub(super) fn new(
         field: Option<F>,
         open: &'o mut dyn FnMut() -> Result<F, TargetError>,
@@ -147,14 +114,11 @@ impl<'o, F> Opening<'o, F> {
             .map_err(|error| &*error)
     }
 
-    /// The field once it opened, `None` when no trial needed it, or why it
-    /// could not open.
     pub(super) fn into_field(self) -> Result<Option<F>, TargetError> {
         self.field.transpose()
     }
 }
 
-/// The line the barrier waits for next.
 #[derive(Debug, Clone, Copy)]
 enum Due {
     Version,
@@ -181,10 +145,6 @@ impl From<Exit> for Stop {
     }
 }
 
-/// Runs one field job in one process. Before each trial the field is reset;
-/// after it, the field must hold what the driver posted within `receipt`. A
-/// field that never received it, lost focus or failed, or a driver that broke
-/// the barrier, stops the block.
 pub(super) fn time_field<F: Field>(
     driver: &Driver,
     job_file: &Path,
@@ -250,12 +210,11 @@ pub(super) fn time_field<F: Field>(
     }
 }
 
-/// A field block's driver. Dropping it, as a panic unwinding the block's
-/// scope does, ends the driver, so the threads reading its pipes end and the
-/// scope can join them.
+/// Drop the driver before joining the threads that read its pipes, including
+/// during unwinding.
 struct Running {
-    /// Declared first so it drops first: the driver sees the barrier close
-    /// before it is terminated.
+    /// Drop stdin first so the driver sees the barrier close before
+    /// termination.
     stdin: ChildStdin,
     child: ChildProcess,
 }
@@ -310,9 +269,6 @@ impl<F: Field> Barrier<'_, '_, F> {
         }
     }
 
-    /// Acts on one line from the driver, and says what is due next: `None`
-    /// when the line is progress that moves nothing on. Until the driver
-    /// names its barrier version, no line is progress.
     fn answer(
         &mut self,
         due: Due,
@@ -423,8 +379,6 @@ impl<F: Field> Barrier<'_, '_, F> {
             })
     }
 
-    /// The driver closed its stdout: only a clean exit after its last trial
-    /// completes the block.
     fn exited(
         &self,
         child: &mut ChildProcess,
@@ -446,15 +400,13 @@ impl<F: Field> Barrier<'_, '_, F> {
     }
 }
 
-/// Names what was due, never what the driver sent instead.
+/// Report the expected message without echoing driver output.
 fn broken(expected: &str) -> BlockEnd {
     BlockEnd::Broken {
         reason: format!("the driver broke the barrier while `{expected}` was due"),
     }
 }
 
-/// Every line, without its newline, until the pipe closes. An overlong
-/// line arrives cut and the rest of it never arrives, so it matches nothing.
 fn forward_lines(pipe: impl Read, sender: &mpsc::Sender<Vec<u8>>) {
     let mut reader = BufReader::new(pipe);
     loop {
@@ -474,7 +426,6 @@ fn forward_lines(pipe: impl Read, sender: &mpsc::Sender<Vec<u8>>) {
     }
 }
 
-/// The last `limit` bytes of `pipe`, read until it closes.
 fn read_tail(mut pipe: impl Read, limit: usize) -> io::Result<Vec<u8>> {
     let mut kept = Vec::new();
     let mut chunk = [0; 8 * 1024];
@@ -483,7 +434,6 @@ fn read_tail(mut pipe: impl Read, limit: usize) -> io::Result<Vec<u8>> {
             Ok(0) => break,
             Ok(read) => {
                 kept.extend_from_slice(&chunk[..read]);
-                // Trimming only past twice the limit keeps the copying linear.
                 if kept.len() > limit.saturating_mul(2) {
                     kept.drain(..kept.len() - limit);
                 }
@@ -496,19 +446,6 @@ fn read_tail(mut pipe: impl Read, limit: usize) -> io::Result<Vec<u8>> {
     Ok(kept)
 }
 
-/// A latency driver that answers every trial in its job the same way: from
-/// an origin at one second, capture is ready 50 ms later and `words of ID`
-/// lands at three seconds. `behavior` changes
-/// that: `slow` lands 100 ms later, `early` lands 1.9 s sooner, before most
-/// words end, `fails-at-0` and `fails-at-1` exit as failed on the warm-up
-/// or trial 1, `warm-up-fails` records its warm-up as failed and goes on,
-/// `crashes-at-1` panics on trial 1, `refuses-at-1` exits as unsupported on
-/// trial 1, `late-at-1` reports trial 1 sent 50 ms late, `unready-at-1`
-/// reports that capture never got ready for trial 1, `padded-at-1` reports
-/// other leading silence for trial 1, `rejected-at-1` reports that it
-/// refused trial 1's audio, `owner-only-at-1` marks trial 1's press as
-/// letting out only the owner's words, and `in-two` finalizes the words at
-/// 2.5 s, then types `words` at 2.8 s and ` of ID` at three seconds.
 #[cfg(test)]
 pub(super) fn fake_latency(folder: &Path, behavior: &str) -> Driver {
     const SCRIPT: &str = r#"#!/bin/sh
@@ -576,19 +513,9 @@ ln "$part" "$timeline" && rm "$part"
     Driver::open(&path, folder).unwrap()
 }
 
-/// The target process a fake field driver must be told to type into.
 #[cfg(test)]
 pub(super) const FAKE_FIELD_PID: u32 = 4242;
 
-/// A field driver that speaks the barrier, as the real one does, and posts
-/// `words of ID` for each trial with its insertion call at nine seconds.
-/// `wrong-posted` reports trial 1's post as trial 2's, `other-barrier`
-/// speaks the next barrier version, `mimics-barrier` writes each of its
-/// barrier lines once unframed, as progress, before it, `on-gpu` reports
-/// another device, `debug-build` another build profile, `daemon-runner`
-/// another runner, and `writes-pid` writes its process ID to `JOB.pid`. A
-/// daemon job's driver checks that `HOME` is its sandbox, and writes a
-/// settings file there.
 #[cfg(test)]
 pub(super) fn fake_field(folder: &Path, behavior: &str) -> Driver {
     const SCRIPT: &str = r#"#!/bin/sh
@@ -667,7 +594,6 @@ mod tests {
 
     use super::*;
 
-    /// A field that holds whatever the driver posts.
     struct Receiving;
 
     impl Field for Receiving {
@@ -760,9 +686,6 @@ mod tests {
         assert!(!is_running(pid.trim().parse().unwrap()));
     }
 
-    /// Times `trials` through a fake field driver doing `behavior`, into a
-    /// field opened only when a trial needs it. Returns what the block did,
-    /// the trials it heard, and how many fields it opened.
     fn time_fake_field(behavior: &str, trials: &[u64]) -> (Fielded, Vec<u64>, usize) {
         let folder = tempfile::tempdir().unwrap();
         let driver = fake_field(&folder.path().join("driver"), behavior);

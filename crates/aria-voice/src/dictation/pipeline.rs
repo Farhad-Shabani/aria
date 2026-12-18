@@ -1058,7 +1058,6 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
         self.names.current.insert(next)
     }
 
-    /// The text to type for `text`, which cleanup left of `segment`.
     fn push(&mut self, segment: &TranscriptSegment, text: &str) -> Option<Sourced> {
         self.vocabulary();
         let typed = self.corrector.push_sourced(segment, text);
@@ -1123,7 +1122,6 @@ struct Delivery<'a> {
     // One post can deliver several previously announced segments.
     pending_segments: usize,
     waiting: bool,
-    /// Text handed to the sinks so far, which numbers the next piece.
     #[cfg(feature = "latency-bench")]
     pieces: u64,
     caption: Option<CaptionSnapshot>,
@@ -1445,8 +1443,6 @@ impl Delivery<'_> {
         );
     }
 
-    /// Numbers `typed`, about to enter the sinks, and marks it as written
-    /// from its sources.
     #[cfg(feature = "latency-bench")]
     fn next_piece(&mut self, typed: &Sourced) -> u64 {
         let piece = self.pieces;
@@ -6903,11 +6899,8 @@ mod tests {
     mod marked {
         use super::*;
 
-        /// The span a test records latency marks under. The decoder thread
-        /// enters the span it was spawned in, so its marks land there too.
         const MARKED: &str = "latency_marks";
 
-        /// Every mark emitted inside a [`MARKED`] span, with that span.
         static SEEN: Mutex<Vec<(tracing::span::Id, aria_kit::marks::Mark)>> =
             Mutex::new(Vec::new());
 
@@ -6934,10 +6927,8 @@ mod tests {
             }
         }
 
-        /// Runs `act` in a span of its own and returns the marks it emitted,
-        /// on whichever threads, in the order they were emitted. A process-wide
-        /// subscriber sees the decoder thread, which a test's own default
-        /// would miss; the span keeps out other tests' marks.
+        /// A thread-local subscriber misses decoder events. The global
+        /// subscriber uses a separate span for each test.
         fn marks_of(act: impl FnOnce()) -> Vec<aria_kit::marks::Mark> {
             static INSTALLED: std::sync::Once = std::sync::Once::new();
             INSTALLED.call_once(|| {
@@ -6969,7 +6960,6 @@ mod tests {
             use aria_kit::transcription::{OperationSource, OperationStep, TranscriptUpdate};
             use std::collections::BTreeSet;
 
-            // "twenty" waits for the next segment, which makes it 21.
             let model = Operations(|_: &CancelToken| {
                 let mut step = 0;
                 OperationSource::new("scripted", move |reader, _previews| {
@@ -7039,13 +7029,10 @@ mod tests {
             for piece in &pieces {
                 assert!(piece.iter().all(|word| released.contains(word)));
             }
-            // " 21 apple" places its piece after the space the cursor added.
             let layouts: Vec<Vec<Placed>> =
                 watch.seen().into_iter().map(|seen| seen.layout).collect();
             let placed = |piece, bytes| Placed { piece, bytes };
             assert_eq!(layouts, [[placed(0, 0..5)], [placed(1, 1..9)]]);
-            // The held word waits, then a later pass takes it in with the next
-            // segment's words, and both land in one piece.
             let held = seen
                 .iter()
                 .position(|mark| matches!(mark, Mark::Held { .. }))
@@ -7056,9 +7043,6 @@ mod tests {
                 Mark::CorrectionStarted { words } if words.starts_with(&[2, 3])
             )));
             assert_eq!(pieces[1], [2, 3, 4]);
-            // The press marks which words it admits, then times its phases as it
-            // logs them. Streaming has typed every word by the end of
-            // transcription, so it times no delivery phase.
             assert!(seen.contains(&Mark::Admitting {
                 admission: aria_kit::speaker::Admission::Everyone,
             }));

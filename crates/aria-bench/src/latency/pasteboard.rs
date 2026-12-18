@@ -1,7 +1,3 @@
-//! The general pasteboard a clipboard run copies into. The bench reads each
-//! trial's copy back by digest and clears it, so a transcript stays on the
-//! pasteboard no longer than its trial.
-
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -9,10 +5,8 @@ use aria_kit::primitives::cancel::CancelToken;
 
 use super::target::{Field, SealError, Sealed, TargetError};
 
-/// How often a seal reads the pasteboard, which tells no one it changed.
 const POLL: Duration = Duration::from_millis(10);
 
-/// The general pasteboard, standing in for the field of a clipboard run.
 pub(super) struct Pasteboard(());
 
 impl Pasteboard {
@@ -28,7 +22,6 @@ impl Pasteboard {
 }
 
 impl Field for Pasteboard {
-    /// The bench's own: a copy names no process, so the driver checks none.
     fn pid(&self) -> u32 {
         std::process::id()
     }
@@ -38,8 +31,7 @@ impl Field for Pasteboard {
         Ok(())
     }
 
-    /// The pasteboard keeps only the latest copy, so it has no edits to
-    /// report; the driver times the copy itself.
+    /// Use the driver's write time. The clipboard exposes only the latest copy.
     fn seal(
         &mut self,
         deadline: Instant,
@@ -73,8 +65,6 @@ impl Field for Pasteboard {
     }
 }
 
-/// The pasteboard's plain text, as Aria's copy writes it. Empty when it
-/// holds none.
 #[cfg(target_os = "macos")]
 fn read() -> String {
     use objc2::rc::autoreleasepool;

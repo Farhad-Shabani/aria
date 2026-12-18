@@ -38,7 +38,6 @@ impl Runner {
     }
 }
 
-/// Where the time went before the first entry or trial.
 pub(crate) struct Startup {
     pub(crate) load: Duration,
     pub(crate) warmup: Duration,
@@ -47,8 +46,6 @@ pub(crate) struct Startup {
 }
 
 impl Startup {
-    /// Everything since `started` that loading, warming up and hashing
-    /// did not take counts as other.
     fn since(started: Instant, warmup: Warmup, fingerprint: Duration) -> Self {
         let total = started.elapsed();
         Self {
@@ -75,7 +72,6 @@ impl Startup {
     }
 }
 
-/// How long loading and warming up the recognizer took.
 #[derive(Clone, Copy)]
 pub(crate) struct Warmup {
     load: Duration,
@@ -102,7 +98,6 @@ pub(crate) fn load_recognizer(
     Ok((recognizer, warmup))
 }
 
-/// Hashing counts toward startup, so it ends it.
 pub(crate) fn finish_startup(
     started: Instant,
     warmup: Warmup,
@@ -116,7 +111,6 @@ pub(crate) fn finish_startup(
     Ok((identity, Startup::since(started, warmup, hashing.elapsed())))
 }
 
-/// Indexes the job's names beside its output, so nothing lands elsewhere.
 pub(crate) fn names(
     files: Option<&VocabularyFiles>,
     output: &Path,

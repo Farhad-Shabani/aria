@@ -1,5 +1,3 @@
-//! `report.json`: what a comparison of a run's builds concluded.
-
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -24,35 +22,26 @@ struct ReportFile<'r> {
     condition: &'static str,
     margins: MarginsFile,
     invalid: Sides<usize>,
-    /// How many of each build's invalid trials each reason accounts for.
     invalid_reasons: Sides<BTreeMap<&'static str, usize>>,
     product_failures: Sides<usize>,
     schedule: &'static str,
     identity: &'static str,
     product: &'static str,
     leakage: &'static str,
-    /// Why each gate that didn't pass didn't, by gate.
     reasons: BTreeMap<&'static str, &'r str>,
     checks: Vec<CheckFile>,
     overall: &'static str,
-    /// Why the comparison only measures, whatever its margins.
     measure_only: Option<&'r str>,
-    /// How receipts were matched against the alignments.
     comparisons: Vec<&'static str>,
-    /// Diagnostics only: no check reads them.
     stages: StagesFile,
     diagnostics: DiagnosticsFile,
 }
 
-/// Readings no check reads.
 #[derive(Serialize)]
 struct DiagnosticsFile {
-    /// How each block's warm-up ended, in schedule order.
     warm_ups: Vec<WarmUpFile>,
     first_word_p50: Sides<ReadingFile>,
     final_edit_p50: Sides<ReadingFile>,
-    /// From the microphone claim in a daemon run, from the press in a
-    /// pipeline run.
     startup_p50: Sides<ReadingFile>,
     daemon: DaemonFile,
     press_to_first_text_p50: Sides<ReadingFile>,
@@ -60,13 +49,10 @@ struct DiagnosticsFile {
     press_to_return_p50: Sides<ReadingFile>,
     release_to_last_text_p50: Sides<ReadingFile>,
     ready_to_first_finalized_p50: Sides<ReadingFile>,
-    /// What the pipeline timed of each press itself, as it logs them.
     phases: PhasesFile,
-    /// The trials both builds scored, which the p50s cover.
     pairs: usize,
     negative_latencies: Sides<usize>,
     ambiguous: Sides<usize>,
-    /// Trials of blocks left unrun, which `invalid` counts too.
     unrun: Sides<usize>,
     invalid_percent: Sides<Option<f64>>,
     invalid_difference_points: Option<f64>,
@@ -92,7 +78,6 @@ pub(super) fn warm_up_outcome(recorded: &[TimelineTrial]) -> &'static str {
     }
 }
 
-/// What a hosted daemon added before the microphone claim.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum DaemonFile {
@@ -143,7 +128,6 @@ impl From<&StageSplit> for StagesFile {
     }
 }
 
-/// Percentiles cover split and merged words.
 #[derive(Serialize)]
 struct BuildStagesFile {
     split: usize,
@@ -219,8 +203,6 @@ impl From<Reading> for ReadingFile {
     }
 }
 
-/// How much worse the candidate is: milliseconds for a latency check,
-/// percentage points otherwise.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum HarmFile {

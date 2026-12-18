@@ -1,6 +1,3 @@
-//! Paced replay of one trial's audio through the product's pushed-audio
-//! capture, on the clock the field observer reads.
-
 use std::convert::Infallible;
 use std::ops::Range;
 use std::sync::Arc;
@@ -18,7 +15,6 @@ use crate::Unsupported;
 
 const SAMPLE_NANOS: u64 = 1_000_000_000 / CANONICAL_SAMPLE_RATE as u64;
 
-/// Reads `CLOCK_UPTIME_RAW`, which only macOS has.
 #[derive(Clone, Copy)]
 pub(crate) struct Uptime(Raw);
 
@@ -53,7 +49,6 @@ impl Uptime {
     }
 }
 
-/// One trial's input: silence, then its audio, then silence until release.
 pub(crate) struct Input {
     padding: u64,
     audio: Vec<i16>,
@@ -64,7 +59,6 @@ impl Input {
         Self { padding, audio }
     }
 
-    /// Where the padded audio ends.
     pub(crate) fn end(&self) -> u64 {
         self.padding.saturating_add(self.audio.len() as u64)
     }
@@ -82,16 +76,14 @@ impl Input {
     }
 }
 
-/// Fixed chunks of the original timeline, up to release. Each chunk is due
-/// when its last sample would have been spoken, so changing the chunk size
-/// never moves a spoken end.
+/// Schedule each chunk at its last sample so chunk size cannot shift word
+/// boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Schedule {
     chunk: u64,
     release: u64,
 }
 
-/// Chunks that go out together, no earlier than `at_ns`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Batch {
     pub(crate) samples: Range<u64>,
@@ -107,8 +99,6 @@ impl Schedule {
         }
     }
 
-    /// The chunks due by readiness go out as one batch when capture is
-    /// ready; each later chunk goes out alone when due.
     pub(crate) fn batches(self, origin_ns: u64, ready_ns: u64) -> impl Iterator<Item = Batch> {
         let chunks = (0..self.release.div_ceil(self.chunk))
             .map(move |index| index * self.chunk..((index + 1) * self.chunk).min(self.release));
@@ -136,16 +126,12 @@ const fn due_ns(origin_ns: u64, sample: u64) -> u64 {
     origin_ns.saturating_add(sample.saturating_mul(SAMPLE_NANOS))
 }
 
-/// Cues the replay thread waits for, in this order.
+/// Replay requires `Pressed` before `Ready`.
 pub(crate) enum Cue {
-    /// The driver is about to start the press.
     Pressed(u64),
-    /// Capture is ready for audio.
     Ready(u64),
 }
 
-/// Takes pushed audio as the product does, and tells the replay thread when
-/// capture is ready.
 pub(crate) struct PacedCapture {
     capture: Arc<PushedCapture<SileroVad>>,
     clock: Uptime,
@@ -177,17 +163,13 @@ impl AudioCapture for PacedCapture {
             return Err(CaptureError::PushedUnsupported);
         };
         let recording = self.capture.start(mode, feed, stop)?;
-        // The replay thread outlives every press, so this fails only if it
-        // panicked, which joining it reports.
         drop(self.cues.send(Cue::Ready(self.clock.now_ns())));
         Ok(recording)
     }
 }
 
-/// What a replay did, on the uptime clock.
 #[derive(Debug, Default)]
 pub(crate) struct Replayed {
-    /// `None` when capture never got ready.
     pub(crate) start: Option<Start>,
     pub(crate) release_ns: Option<u64>,
     pub(crate) late_ns: u64,
@@ -197,26 +179,21 @@ pub(crate) struct Replayed {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Start {
-    /// Sample 0 of the padded audio was due here.
     pub(crate) origin_ns: u64,
     pub(crate) ready_ns: u64,
 }
 
-/// The replay thread's end of one trial.
 pub(crate) struct Replay<'t> {
     pub(crate) input: &'t Input,
     pub(crate) schedule: Schedule,
     pub(crate) origin: Origin,
     pub(crate) clock: Uptime,
     pub(crate) cues: Receiver<Cue>,
-    /// Disconnects once capture ends.
     pub(crate) capturing: Receiver<Infallible>,
     pub(crate) feed: Sender<Vec<i16>>,
 }
 
 impl Replay<'_> {
-    /// Sends each batch when due, never waiting on readers, then closes
-    /// the feed at release, which ends capture.
     pub(crate) fn run(self) -> Replayed {
         let Ok(Cue::Pressed(pressed_ns)) = self.cues.recv() else {
             return Replayed::default();
@@ -254,7 +231,6 @@ impl Replay<'_> {
         replayed
     }
 
-    /// Whether capture still runs at `at_ns`.
     fn wait_until(&self, at_ns: u64) -> bool {
         loop {
             let now_ns = self.clock.now_ns();

@@ -8,12 +8,10 @@ use crate::speaker::Admission;
 
 use super::TARGET;
 
-/// Whether a subscriber keeps marks here.
 pub fn is_enabled() -> bool {
     tracing::event_enabled!(target: TARGET, tracing::Level::DEBUG)
 }
 
-/// Which mark an event is, as its `mark` field spells it.
 #[derive(Clone, Copy)]
 enum Name {
     Requested,
@@ -76,8 +74,6 @@ impl Name {
     }
 }
 
-/// A part of a press the pipeline times itself and logs as a completed
-/// dictation stage. Not a bench stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Recording,
@@ -109,58 +105,62 @@ const fn admission_name(admission: Admission) -> &'static str {
     }
 }
 
-/// One mark, as its emitter wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mark {
-    /// The daemon decoded a request to dictate.
+    /// The daemon finished decoding the dictation request.
     Requested,
-    /// The daemon's dictation actor took a press to run.
+    /// The dictation actor accepted the press.
     Dispatched,
-    /// A press's blocking job started.
+    /// The blocking job started.
     Running,
-    /// A press claimed the microphone and its executor accepted it.
+    /// The press claimed the microphone and its executor accepted it.
     Claimed,
-    /// The press's words pass under `admission`. Under
-    /// [`Admission::OwnerOnly`], the owner's tracker is ready by then.
     #[cfg(all(feature = "silero", not(target_family = "wasm")))]
-    Admitting { admission: Admission },
-    /// Readers can read the recording through `end`, in samples.
-    Available { end: u64 },
-    /// The decoder finalized `segment`, holding `words`.
-    Finalized { segment: u64, words: Vec<u32> },
-    /// `segment` left the hearing queue.
-    Dequeued { segment: u64 },
-    /// The gate released `words`.
-    Released { words: Vec<u32> },
-    /// A correction pass started on `words`.
-    CorrectionStarted { words: Vec<u32> },
-    /// The correction pass on `words` ended.
-    CorrectionEnded { words: Vec<u32> },
-    /// `words` wait for more context before correction can finish them.
-    Held { words: Vec<u32> },
-    /// Text written from `words` reached the first sink as `piece`.
-    /// `per_word` says whether `words` pair one for one, in order, with the
-    /// words correction started from; false once a rewrite merged them, so
-    /// no word of `piece` can be told from another by its source.
+    Admitting {
+        admission: Admission,
+    },
+    /// `end` counts available samples.
+    Available {
+        end: u64,
+    },
+    Finalized {
+        segment: u64,
+        words: Vec<u32>,
+    },
+    Dequeued {
+        segment: u64,
+    },
+    Released {
+        words: Vec<u32>,
+    },
+    CorrectionStarted {
+        words: Vec<u32>,
+    },
+    CorrectionEnded {
+        words: Vec<u32>,
+    },
+    /// Correction needs more context before releasing these words.
+    Held {
+        words: Vec<u32>,
+    },
+    /// `per_word` pairs sources with the input to correction, not necessarily
+    /// its output.
     Sink {
         piece: u64,
         words: Vec<u32>,
         per_word: bool,
     },
-    /// The pipeline timed `phase` as it logs it: how long the phase took,
-    /// and how long after the recording ended it finished.
     PhaseTimed {
         phase: Phase,
         elapsed_ms: u64,
         after_recording_ms: Option<u64>,
     },
-    /// The press's execution ended `elapsed_ms` after it began, as the
-    /// pipeline logs it.
-    ExecutionTimed { elapsed_ms: u64 },
+    ExecutionTimed {
+        elapsed_ms: u64,
+    },
 }
 
 impl Mark {
-    /// The mark `event` carries. `None` for an event no emitter here wrote.
     pub fn from_event(event: &tracing::Event<'_>) -> Option<Self> {
         if event.metadata().target() != TARGET {
             return None;
@@ -213,27 +213,22 @@ impl Mark {
     }
 }
 
-/// Emits [`Mark::Requested`].
 pub fn requested() {
     tracing::debug!(target: TARGET, mark = Name::Requested.as_str());
 }
 
-/// Emits [`Mark::Dispatched`].
 pub fn dispatched() {
     tracing::debug!(target: TARGET, mark = Name::Dispatched.as_str());
 }
 
-/// Emits [`Mark::Running`].
 pub fn running() {
     tracing::debug!(target: TARGET, mark = Name::Running.as_str());
 }
 
-/// Emits [`Mark::Claimed`].
 pub fn claimed() {
     tracing::debug!(target: TARGET, mark = Name::Claimed.as_str());
 }
 
-/// Emits [`Mark::Admitting`].
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 pub fn admitting(admission: Admission) {
     tracing::debug!(
@@ -243,12 +238,10 @@ pub fn admitting(admission: Admission) {
     );
 }
 
-/// Emits [`Mark::Available`].
 pub(crate) fn available(end: u64) {
     tracing::debug!(target: TARGET, mark = Name::Available.as_str(), end);
 }
 
-/// Emits [`Mark::Finalized`].
 pub(crate) fn finalized(segment: u64, words: &[u32]) {
     tracing::debug!(
         target: TARGET,
@@ -258,18 +251,15 @@ pub(crate) fn finalized(segment: u64, words: &[u32]) {
     );
 }
 
-/// Emits [`Mark::Dequeued`].
 pub fn dequeued(segment: u64) {
     tracing::debug!(target: TARGET, mark = Name::Dequeued.as_str(), segment);
 }
 
-/// Emits [`Mark::Released`].
 #[cfg(any(test, all(feature = "silero", not(target_family = "wasm"))))]
 pub(crate) fn released(words: &[u32]) {
     tracing::debug!(target: TARGET, mark = Name::Released.as_str(), words = %Words(words));
 }
 
-/// Emits [`Mark::CorrectionStarted`].
 pub(crate) fn correction_started(words: &[u32]) {
     tracing::debug!(
         target: TARGET,
@@ -278,7 +268,6 @@ pub(crate) fn correction_started(words: &[u32]) {
     );
 }
 
-/// Emits [`Mark::CorrectionEnded`].
 pub(crate) fn correction_ended(words: &[u32]) {
     tracing::debug!(
         target: TARGET,
@@ -287,12 +276,10 @@ pub(crate) fn correction_ended(words: &[u32]) {
     );
 }
 
-/// Emits [`Mark::Held`].
 pub(crate) fn held(words: &[u32]) {
     tracing::debug!(target: TARGET, mark = Name::Held.as_str(), words = %Words(words));
 }
 
-/// Emits [`Mark::Sink`].
 pub fn sink(piece: u64, words: &[u32], per_word: bool) {
     tracing::debug!(
         target: TARGET,
@@ -303,7 +290,6 @@ pub fn sink(piece: u64, words: &[u32], per_word: bool) {
     );
 }
 
-/// Emits [`Mark::PhaseTimed`].
 pub fn phase_timed(phase: Phase, elapsed: Duration, after_recording: Option<Duration>) {
     tracing::debug!(
         target: TARGET,
@@ -314,7 +300,6 @@ pub fn phase_timed(phase: Phase, elapsed: Duration, after_recording: Option<Dura
     );
 }
 
-/// Emits [`Mark::ExecutionTimed`].
 pub fn execution_timed(elapsed: Duration) {
     tracing::debug!(
         target: TARGET,
@@ -323,12 +308,10 @@ pub fn execution_timed(elapsed: Duration) {
     );
 }
 
-/// Whole milliseconds, as the pipeline logs them.
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// What one event's fields hold, each read as its emitter wrote it.
 #[derive(Default)]
 struct Fields {
     mark: Option<Name>,
@@ -388,8 +371,6 @@ impl Visit for Fields {
     }
 }
 
-/// Word ordinals as a field value: runs of consecutive ordinals as `a-b`,
-/// separated by commas, so a segment's words take a few bytes.
 struct Words<'a>(&'a [u32]);
 
 impl fmt::Display for Words<'_> {
@@ -420,13 +401,9 @@ impl fmt::Display for Words<'_> {
     }
 }
 
-/// The most ordinals [`parse_words`] expands one field into: hours of
-/// speech, far past any segment or pass, so a corrupt field can't make its
-/// reader allocate gigabytes.
+/// A short range can expand to billions of word indices.
 const MAX_WORDS: usize = 1 << 16;
 
-/// Reads a [`Words`] field back. `None` for anything it could not have
-/// written, and for a field naming more than `MAX_WORDS` ordinals.
 fn parse_words(field: &str) -> Option<Vec<u32>> {
     let mut words = Vec::new();
     if field.is_empty() {
@@ -452,7 +429,6 @@ fn parse_words(field: &str) -> Option<Vec<u32>> {
     Some(words)
 }
 
-/// A subscriber that keeps marks as the bench does, for tests to scope.
 #[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct Keeping {
@@ -469,7 +445,6 @@ impl Keeping {
         }
     }
 
-    /// What [`Mark::from_event`] made of each event kept so far.
     fn read(&self) -> Vec<Option<Mark>> {
         self.read.lock().unwrap().clone()
     }
@@ -477,8 +452,8 @@ impl Keeping {
 
 #[cfg(test)]
 impl tracing::Subscriber for Keeping {
-    // Asked at every callsite, a subscriber scoped to one test's thread
-    // never turns marks on for another's.
+    // Recheck interest on each thread so parallel tests do not share a filter
+    // decision.
     fn register_callsite(
         &self,
         _: &'static tracing::Metadata<'static>,

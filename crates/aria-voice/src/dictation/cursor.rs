@@ -420,7 +420,6 @@ impl<D: TextDelivery> Cursor<D> {
         }
     }
 
-    /// Has every effect on the target pass `watch` first.
     #[cfg(feature = "latency-bench")]
     #[must_use]
     pub fn with_watch(mut self, watch: Arc<dyn DeliveryWatch>) -> Self {
@@ -2566,8 +2565,6 @@ mod tests {
 
         use super::*;
 
-        /// A field that streams: logs `segment:` for streamed text apart from
-        /// `deliver:`, and reports an insertion pending while told to.
         struct Streamed {
             delivery: RecordingDelivery,
             pending: std::sync::atomic::AtomicBool,
@@ -2656,8 +2653,6 @@ mod tests {
             (Cursor::new(delivery).with_watch(watch.clone()), watch)
         }
 
-        /// Streams `café`, then `naïve` and `über` while the field still takes
-        /// it in, then completes.
         fn stream_through(cursor: &mut Cursor<Streamed>) {
             let control = ExecutionControl::for_test(StopMode::Manual);
             cursor
@@ -2728,7 +2723,6 @@ mod tests {
                 .collect();
             assert_eq!(pieces, ["café", "naïve", "über"]);
             assert!(seen.iter().all(|seen| seen.outcome == Ok(Posted::Inserted)));
-            // Both segments and the finish.
             assert_eq!(watch.admitted(), [Some(TYPED_PROCESS); 3]);
         }
 

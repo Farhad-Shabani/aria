@@ -102,8 +102,8 @@ pub fn enrolled(config: &SpeakerConfig) -> Vec<Profile> {
     usable_profiles(read_enrolled(&config.profiles_dir))
 }
 
-/// Every profile in `profiles_dir` the shipped embedder can compare
-/// against, and each one it could not read.
+/// Check `unreadable` even on success. Only compatible profiles participate in
+/// speaker matching.
 pub fn read_enrolled(profiles_dir: &std::path::Path) -> Result<StoredProfiles, ProfileError> {
     ProfileStore::open(profiles_dir).read_for(wespeaker::NAME, wespeaker::EMBEDDING_DIM)
 }

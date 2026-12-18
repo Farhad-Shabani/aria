@@ -75,17 +75,8 @@ assigns insertions to the following reference word, or the last word at the end.
 
 ## Measure delivery latency
 
-To time delivery with your dictionary and project vocabulary, add them to a
-latency corpus. Put the dictionary in `dictionary.txt`, one word per line, and
-the project in `project/`, both beside the corpus's `manifest.tsv`. Then run
-`aria-bench latency run` with `--depth vocabulary`. Both builds read the same
-files.
-
-Use the default `pipeline` runner. `latency run` refuses the vocabulary depth
-with `--runner daemon`.
-
-See [Word latency](README.md#word-latency) for aligning the corpus, the run
-command and how the bench judges the candidate.
+Place `dictionary.txt` (one word per line) and `project/` beside `manifest.tsv`.
+Follow [Word latency](README.md#word-latency) with `--depth vocabulary` and the default pipeline runner.
 
 ## Run focused diagnostics
 
@@ -112,9 +103,8 @@ with `vocabulary_collection_benchmark` as the test name. Set
 `0700`. Set `ARIA_VOCABULARY_SCAN_DIR` to include a local folder. The report
 contains counts and timings and omits filenames and extracted names.
 
-On a Mac, test that the latency bench's field target receives Unicode
-insertion and selection replacement, and sees focus loss, on an idle desktop.
-Give the test executable Accessibility permission.
+**On macOS, the field test takes focus and types into a real window.**
+Use an idle desktop and give the test executable Accessibility permission.
 
 ```sh
 just rust-test aria-bench \
@@ -124,5 +114,3 @@ just rust-test aria-bench \
   --ignored \
   --test-threads=1
 ```
-
-See [Word latency](README.md#word-latency) for paired latency comparisons.

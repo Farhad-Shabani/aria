@@ -49,7 +49,6 @@ pub(crate) fn run(job: &Path, home: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-/// `listen` installs the layer that keeps the product's marks.
 fn run_with(
     job: &LatencyJob,
     home: &Path,
@@ -170,8 +169,6 @@ fn run_with(
     Ok(startup)
 }
 
-/// How the product delivers to `output`, which it reaches through the
-/// platform unless it is memory.
 pub(crate) fn output_mode(output: Output) -> OutputMode {
     match output {
         Output::Memory | Output::Field => OutputMode::Insert,
@@ -179,8 +176,6 @@ pub(crate) fn output_mode(output: Output) -> OutputMode {
     }
 }
 
-/// Each copy as the edit it made to the pasteboard, which it replaced
-/// whole, at the moment the write returned.
 pub(crate) fn copied_edits(attempts: &[TimelineAttempt]) -> Vec<OutputEdit> {
     let mut held = 0;
     attempts
@@ -198,8 +193,6 @@ pub(crate) fn copied_edits(attempts: &[TimelineAttempt]) -> Vec<OutputEdit> {
         .collect()
 }
 
-/// Field delivery needs the platform's permission to post keys, so a driver
-/// without it refuses the job before claiming its timeline.
 pub(crate) fn field_delivery(home: &Path) -> Result<DeliveryFactory, Unsupported> {
     #[cfg(target_os = "macos")]
     if !aria_platform::accessibility::Trust::in_process().is_trusted() {
@@ -214,8 +207,6 @@ pub(crate) fn field_delivery(home: &Path) -> Result<DeliveryFactory, Unsupported
     platform_delivery(home)
 }
 
-/// The platform's delivery, refused before the timeline is claimed when this
-/// machine has none.
 pub(crate) fn platform_delivery(home: &Path) -> Result<DeliveryFactory, Unsupported> {
     let factory = DeliveryFactory::detect(home);
     factory
@@ -224,11 +215,8 @@ pub(crate) fn platform_delivery(home: &Path) -> Result<DeliveryFactory, Unsuppor
     Ok(factory)
 }
 
-/// Where one trial's text goes.
 enum TrialOutput<'f> {
     Memory,
-    /// The platform's delivery, typing only into process `target` when it
-    /// names one, as a field trial does.
     Platform {
         factory: &'f DeliveryFactory,
         target: Option<u32>,
@@ -289,7 +277,6 @@ impl Trials {
         line
     }
 
-    /// Runs the press into `cursor`. The caller fills in what it delivered.
     fn replay<D: TextDelivery>(
         &mut self,
         trial: &LatencyTrial,
@@ -319,7 +306,6 @@ impl Trials {
             let (pressed_ns, executed) =
                 presser.execute(capture, cursor, PressAudio::Pushed(pushed), move || {
                     let pressed_ns = clock.now_ns();
-                    // Joining the replay thread reports why it stopped listening.
                     drop(cues.send(Cue::Pressed(pressed_ns)));
                     pressed_ns
                 });
@@ -341,7 +327,6 @@ impl Trials {
     }
 }
 
-/// A trial the driver never pressed, ending as `outcome`.
 pub(crate) fn unpressed(
     trial: &LatencyTrial,
     clock: Uptime,
@@ -366,7 +351,6 @@ pub(crate) fn unpressed(
     }
 }
 
-/// The trial's input and schedule, or why the driver rejects them.
 pub(crate) fn trial_input(
     trial: &LatencyTrial,
     pacing: Pacing,
@@ -386,8 +370,6 @@ pub(crate) fn trial_input(
     Ok((input, schedule))
 }
 
-/// A pressed trial, from what its replay did and the marks it kept. The
-/// caller fills in what it delivered.
 pub(crate) fn replayed_trial(
     trial: &LatencyTrial,
     pressed_ns: u64,
@@ -414,11 +396,9 @@ pub(crate) fn replayed_trial(
     }
 }
 
-/// Memory delivery appends each insertion at the end of what it typed.
 #[derive(Default)]
 struct Typed {
     edits: Vec<OutputEdit>,
-    /// UTF-16 units typed so far.
     units: usize,
 }
 
@@ -447,8 +427,6 @@ mod tests {
     const SPEECH: &[u8] = include_bytes!("../../../../aria-kit/tests/fixtures/speech.wav");
     const SPEECH_SAMPLES: u64 = 32_000;
 
-    /// Runs a memory latency job of `trials` against a recognizer that hears
-    /// `SAID`, keeping no marks, and reads back its timeline.
     fn timeline_of(directory: &Path, trials: Vec<LatencyTrial>) -> Timeline {
         timeline_with(directory, trials, |_| Ok(()))
     }
@@ -554,10 +532,8 @@ mod tests {
 
     const LAYOUT_TRIAL: &str = "ARIA_BENCH_LAYOUT_TRIAL";
 
-    // With one dispatcher registered, tracing asks the thread that first
-    // reaches a callsite whether to keep it. A concurrent test without a
-    // subscriber would turn the marks off for a subscriber scoped to this
-    // thread, so a child installs the layer globally, as the driver does.
+    // A parallel test can register a callsite before the thread-local
+    // subscriber sees it. Use a global subscriber in a child process.
     #[test]
     fn an_inserted_attempt_carries_the_layout_the_product_marked_for_it() {
         use std::time::Duration;

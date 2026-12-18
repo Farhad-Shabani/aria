@@ -17,8 +17,7 @@ enum Cli {
     /// corpora.
     #[command(subcommand)]
     Stt(stt::Command),
-    /// Speech to text latency: replay a corpus through two builds and
-    /// compare when their words land.
+    /// Compare word delivery times across two builds.
     #[command(subcommand)]
     Latency(latency::Command),
     /// Latency and round-trip word error rate per TTS backend.

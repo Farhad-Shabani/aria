@@ -49,7 +49,7 @@ fi
 target=${CARGO_TARGET_DIR:-target}
 mkdir -p "$target/release"
 if [ -f base-checkout ]; then
-    # A base revision may predate latency-bench, so its build names no feature.
+    # The base revision may not declare the latency feature.
     [[ " $* " != *" --features "* ]] || exit 1
     if [ -n "${FAIL_BASE_BUILD:-}" ]; then
         echo "error: could not compile the base" >&2

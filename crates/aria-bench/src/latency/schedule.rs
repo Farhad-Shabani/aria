@@ -1,10 +1,5 @@
-//! The order two builds run their trials in, fixed before either runs.
-//!
-//! Blocks alternate A, B, B, A, so drift on the machine, such as heat or a
-//! background job starting, lands on both builds alike. Each block is one
-//! driver process that runs a fixed warm-up press, then every entry once.
-//! Both builds replay an entry's repeat with the same leading silence, so a
-//! pair differs only in the build.
+//! Use the same leading silence for both builds in each pair. The baseline runs
+//! first in one pair and last in the next.
 
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{RngCore, SeedableRng};
@@ -24,17 +19,14 @@ impl Side {
     }
 }
 
-/// One entry's repeat in a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Trial {
     pub entry: usize,
     pub repeat: u32,
-    /// Samples of silence before the entry, which move where the decoder's
-    /// windows fall relative to its words.
+    /// Leading silence shifts words relative to the decoder's windows.
     pub padding: u64,
 }
 
-/// One driver process: a warm-up press, then its trials in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub side: Side,
@@ -53,8 +45,6 @@ pub enum ScheduleError {
     Stride,
 }
 
-/// The blocks for `entries` entries, each run `repeats` times per build. A
-/// repeat's leading silence is drawn below `stride` samples from `seed`.
 pub fn schedule(
     entries: usize,
     repeats: u32,

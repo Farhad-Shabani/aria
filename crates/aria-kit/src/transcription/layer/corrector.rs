@@ -90,10 +90,8 @@ impl<'a> SegmentCorrector<'a> {
             .map(|typed| typed.punctuated)
     }
 
-    /// [`Self::push`] for `text`, which cleanup left of `segment`, with the
-    /// finalized words the text typed was written from. The segment's
-    /// [`boundary_before`](TranscriptSegment::boundary_before) is how the
-    /// decode heard the word before it.
+    /// Pass the cleaned text of `segment`. The original segment supplies the
+    /// word positions and preceding boundary.
     #[must_use = "the corrector counts the text as typed"]
     pub fn push_sourced(&mut self, segment: &TranscriptSegment, text: &str) -> Option<Sourced> {
         self.push_with(text, segment.boundary_before(), segment.sources_of(text))
@@ -155,8 +153,6 @@ impl<'a> SegmentCorrector<'a> {
         self.release_paused_sourced().map(|typed| typed.punctuated)
     }
 
-    /// [`Self::release_paused`], with the finalized words the text typed was
-    /// written from.
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused_sourced(&mut self) -> Option<Sourced> {
         let held = self.words.release_paused(&self.vocabulary, &self.text)?;
@@ -181,8 +177,6 @@ impl<'a> SegmentCorrector<'a> {
         }
     }
 
-    /// [`Self::finish`], with the finalized words each part was written
-    /// from.
     pub fn finish_sourced(mut self) -> SourcedEnd {
         let words = self.words.finish().and_then(|held| self.correct_held(held));
         let mark = self.sentences.finish().map(|mark| Sourced {
@@ -203,8 +197,6 @@ impl<'a> SegmentCorrector<'a> {
         }
     }
 
-    /// Corrects held words that go out with nothing after them, as a pass
-    /// of their own.
     fn correct_held(&mut self, held: Unheld) -> Option<Sourced> {
         #[cfg(feature = "latency-bench")]
         let pass = Pass::start(held.sources.ordinals().iter().copied());
@@ -311,16 +303,14 @@ pub struct StreamEnd {
     pub text: String,
 }
 
-/// [`StreamEnd`], with the finalized words each part was written from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourcedEnd {
     pub words: Option<Sourced>,
     pub mark: Option<Sourced>,
-    /// Everything typed, these included.
+    /// The full text already includes `words` and `mark`.
     pub text: String,
 }
 
-/// Text to type, with the finalized words it was written from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sourced {
     pub punctuated: Punctuated,
@@ -329,15 +319,13 @@ pub struct Sourced {
 
 #[cfg(feature = "latency-bench")]
 impl Sourced {
-    /// The ordinals of the finalized words the text was written from, in
-    /// order. Empty for a closing mark.
+    /// Finalized word indices in order. A closing mark has no sources.
     pub fn sources(&self) -> &[u32] {
         self.sources.ordinals()
     }
 
-    /// Whether [`Self::sources`] pair one for one, in order, with the words
-    /// correction started from. False once a rewrite merged them. Correction
-    /// may still join words, which leaves fewer words than sources.
+    /// True when each input word has one source in order. Correction can still
+    /// join words.
     pub fn pairs_per_word(&self) -> bool {
         self.sources.pairs_per_word()
     }
@@ -365,15 +353,11 @@ fn joined(first: Sourced, next: Sourced) -> Sourced {
     }
 }
 
-/// One correction pass, marked when it starts and when it ends. It holds
-/// its words only while marks are kept.
 #[cfg(feature = "latency-bench")]
 struct Pass(Option<Vec<u32>>);
 
 #[cfg(feature = "latency-bench")]
 impl Pass {
-    /// Starts a pass on `words`: every source it takes in, held ones
-    /// included.
     fn start(words: impl Iterator<Item = u32>) -> Self {
         if !marks::is_enabled() {
             return Self(None);
@@ -383,7 +367,6 @@ impl Pass {
         Self(Some(words))
     }
 
-    /// Ends the pass, which leaves `held` waiting when it holds words.
     fn end(self, held: Option<&[u32]>) {
         let Some(words) = self.0 else {
             return;

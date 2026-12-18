@@ -64,11 +64,8 @@ pub fn bootstrap_where_defined<T: Copy>(
     None
 }
 
-/// Like [`bootstrap_where_defined`], but an undefined draw counts against any
-/// conclusion instead of being redrawn: as negative infinity for the lower
-/// bound and positive infinity for the upper. Redrawing would hide exactly the
-/// draws a regression gate must see, such as a percentile the candidate never
-/// reached. `None` below two rows.
+/// Undefined draws count as negative infinity for the lower bound and positive
+/// infinity for the upper bound. Fewer than two rows yield `None`.
 pub fn bootstrap_unbounded<T: Copy>(
     rows: &[T],
     statistic: impl Fn(&[T]) -> Option<f64>,
@@ -204,8 +201,6 @@ mod tests {
             let mean = draw.iter().sum::<f64>() / draw.len() as f64;
             (!mean.is_nan()).then_some(mean)
         };
-        // About two draws in three hold the undefined row, far beyond the
-        // 2.5% each bound tolerates.
         assert_eq!(
             bootstrap_unbounded(&[1.0, 2.0, 3.0, f64::NAN], mean),
             Some((f64::NEG_INFINITY, f64::INFINITY))

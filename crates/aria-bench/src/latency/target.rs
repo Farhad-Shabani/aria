@@ -1,9 +1,3 @@
-//! The macOS text field a latency trial types into, and the edits it saw.
-//!
-//! The target is a one-window app the bench compiles and launches. It stamps
-//! every text change on `CLOCK_UPTIME_RAW` and answers over a socket pair, so
-//! no other process can reset it or read its text.
-
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -31,24 +25,18 @@ pub struct Target {
     pid: u32,
 }
 
-/// What the field held when a trial closed, and every edit that built it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sealed {
     pub edits: Vec<OutputEdit>,
     pub final_text: String,
 }
 
-/// The text field a field run types into: the target app, or a stand-in in
-/// tests. One trial at a time: reset, then seal, before the next reset.
+/// Call `reset` before each trial and `seal` before the next reset.
 pub trait Field {
-    /// The process the driver may type into.
     fn pid(&self) -> u32;
 
-    /// Empties the field and takes keyboard focus for the next trial.
     fn reset(&mut self) -> Result<(), TargetError>;
 
-    /// Waits until the field's text satisfies `received`, then returns every
-    /// edit since the reset.
     fn seal(
         &mut self,
         deadline: Instant,
@@ -59,7 +47,6 @@ pub trait Field {
     fn finish(self) -> Result<(), TargetError>;
 }
 
-/// Why the field target failed.
 #[derive(Debug, thiserror::Error)]
 pub enum TargetError {
     #[error("failed to compile the field target")]
@@ -78,13 +65,11 @@ pub enum TargetError {
     Cancelled,
 }
 
-/// Why a trial's field could not be sealed.
 #[derive(Debug, thiserror::Error)]
 pub enum SealError {
-    /// The field stayed healthy, but the posted text never arrived.
     #[error("the field did not receive the posted text in time")]
     Unreceived,
-    /// A key posted then may have gone to another app.
+    /// A keystroke may have reached another app.
     #[error("the field lost keyboard focus; keep the desktop idle")]
     FocusLost,
     #[error(transparent)]
@@ -151,8 +136,6 @@ impl Target {
         Ok(target)
     }
 
-    /// Waits as long as one reply may take for the next to start arriving,
-    /// checking `cancel` every poll.
     fn await_reply(&mut self, cancel: &CancelToken) -> Result<(), TargetError> {
         let deadline = Instant::now() + RESPONSE_TIMEOUT;
         let set_timeout = |connection: &BufReader<UnixStream>, timeout| {
@@ -229,8 +212,6 @@ impl Field for Target {
         self.receive()?.check_reset(self.pid, self.trial)
     }
 
-    /// Fails as soon as the field loses focus, and with `Unreceived` once
-    /// `deadline` passes without the text.
     fn seal(
         &mut self,
         deadline: Instant,
@@ -314,8 +295,6 @@ impl Snapshot {
         Ok(())
     }
 
-    /// A reset is ready for typing only once its field is empty and holds
-    /// keyboard focus.
     fn check_reset(&self, pid: u32, trial: u64) -> Result<(), TargetError> {
         self.check(pid, trial)?;
         if !self.text.is_empty() || !self.edits.is_empty() {
@@ -442,8 +421,6 @@ mod tests {
         );
     }
 
-    /// A target on one end of a socket pair, whose process idles. The other
-    /// end plays the target app.
     fn connected() -> (Target, UnixStream) {
         let (connection, app) = UnixStream::pair().unwrap();
         connection.set_read_timeout(Some(RESPONSE_TIMEOUT)).unwrap();
@@ -500,8 +477,6 @@ mod tests {
         );
     }
 
-    /// Resets the field to `text` with `selection` chosen, where a trial's
-    /// reset leaves it empty.
     #[cfg(target_os = "macos")]
     fn reset_to(target: &mut Target, text: &str, selection: std::ops::Range<usize>) {
         target.trial += 1;

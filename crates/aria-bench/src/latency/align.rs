@@ -1,12 +1,3 @@
-//! Aligns a corpus's spoken words with Montreal Forced Aligner and writes an
-//! alignment file for every entry that has none.
-//!
-//! MFA runs outside the bench, from the user's own install. It reads a folder
-//! of WAV files and `.lab` transcripts named alike, and writes a TextGrid per
-//! file. Entries that already have an alignment are left alone, so a corpus
-//! can be aligned in parts or by hand. Each file takes its written forms from
-//! the entry's written reference when the reference fits the spoken words.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,12 +13,9 @@ use super::textgrid::word_samples;
 use crate::speech::corpus::{Corpus, CorpusEntry};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(60);
-/// MFA aligns a few hundred recordings a minute, so this covers corpora far
-/// beyond the bench's while still ending a hung aligner.
 const ALIGN_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 const OUTPUT_LIMIT: usize = 64 * 1024;
 
-/// How to run MFA.
 #[derive(Debug, Clone)]
 pub struct Aligner {
     pub program: PathBuf,
@@ -35,15 +23,13 @@ pub struct Aligner {
     pub acoustic_model: String,
 }
 
-/// What an alignment pass did.
 #[derive(Debug, Default)]
 pub struct Aligned {
     pub files: Vec<PathBuf>,
     pub already_aligned: usize,
-    /// Entry IDs whose written reference didn't fit their spoken words, so
-    /// their alignment keeps spoken forms, with where it didn't fit.
+    /// Entries that use spoken forms because the written reference did not
+    /// match, with the mismatch location.
     pub spoken_forms: Vec<(String, Unplaced)>,
-    /// Entry IDs the aligner could not place, with the reason.
     pub failed: Vec<(String, String)>,
 }
 
@@ -65,7 +51,7 @@ pub enum AlignError {
     Failed { command: String, status: String },
 }
 
-/// Aligns every entry of `corpus` that lacks an alignment file.
+/// Skips entries that already have an alignment file.
 pub fn align(
     corpus: &Corpus,
     aligner: &Aligner,
@@ -117,8 +103,7 @@ pub fn align(
     Ok(aligned)
 }
 
-/// Keeps MFA's working copy inside `staging`, whose drop removes it, rather
-/// than under its default `~/Documents/MFA`.
+/// Keep the aligner's working files in the temporary directory for cleanup.
 fn align_command(aligner: &Aligner, staging: &Path, input: &Path, textgrids: &Path) -> Command {
     let mut command = Command::new(&aligner.program);
     command
@@ -136,7 +121,6 @@ fn align_command(aligner: &Aligner, staging: &Path, input: &Path, textgrids: &Pa
     command
 }
 
-/// Links each entry's audio under its ID, beside its spoken transcript.
 fn link_input(input: &Path, entries: &[&CorpusEntry]) -> io::Result<()> {
     fs::create_dir(input)?;
     for entry in entries {
@@ -235,8 +219,6 @@ mod tests {
     use crate::latency::score::{Delivered, Reference, score_trial};
     use crate::speech::corpus::fixture;
 
-    /// Writes a TextGrid that places each `.lab` word in its own tenth of a
-    /// second, except for entries named `drop`, which it skips.
     const FAKE_MFA: &str = r#"#!/bin/sh
 PATH=/usr/bin:/bin
 case "$1" in
@@ -334,7 +316,6 @@ done
             replaced: 0..0,
             inserted: "words of one".to_owned(),
         };
-        // "words of one" ends 0.3 s in.
         let score = score_trial(
             Reference {
                 alignment: &one,

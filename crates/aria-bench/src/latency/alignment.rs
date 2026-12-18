@@ -1,33 +1,11 @@
-//! Where each spoken word of an entry ends, and how the entry writes it.
+//! In `alignments/ID.json`, `start` and `end` count samples in the 16 kHz
+//! recording. Groups consume words in order.
 //!
-//! An aligner run outside the bench writes one file per entry, at
-//! `alignments/<entry id>.json` in the corpus folder. Word times are sample
-//! positions on the entry's canonical 16 kHz audio, so they never depend on
-//! the recognizer being measured.
+//! Set `counts` to false for other speakers. Their words still affect matching.
+//! Only uncounted groups can omit `written`.
 //!
-//! ```json
-//! {
-//!   "version": 1,
-//!   "audio_sha256": "…",
-//!   "aligner": "montreal-forced-aligner 3.2 english_us_arpa",
-//!   "comparison": "exact",
-//!   "words": [
-//!     { "spoken": "twenty", "speaker": "owner", "start": 1200, "end": 1680 },
-//!     { "spoken": "five", "speaker": "owner", "start": 4200, "end": 4880 }
-//!   ],
-//!   "groups": [{ "words": 2, "written": "25", "counts": true }]
-//! }
-//! ```
-//!
-//! Groups take the words in order. A group the bench times `counts`; one that
-//! does not, such as another speaker's turn, still takes part in matching. A
-//! group without a written form, such as a removed filler, is never expected
-//! in the field.
-//!
-//! An `exact` alignment of an entry with a written reference must write it:
-//! its counted groups' written forms, in order, are the reference, whatever
-//! the spacing between groups. So an edited reference refuses the alignment
-//! made from the old one.
+//! For `exact` matching, counted groups must reproduce any written reference
+//! apart from spacing between groups.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -47,10 +25,8 @@ use crate::word_errors::words as normalized_words;
 
 const FOLDER: &str = "alignments";
 const VERSION: u32 = 1;
-/// The speaker of every word an aligner times without speaker labels.
 const SPEAKER: &str = "speaker";
-/// The words a speaker says a symbol inside a written word with, as the `-`
-/// of `aria-kit`. The longer name of a symbol comes first.
+/// Match longer symbol names first.
 const SYMBOL_NAMES: &[(&[&str], char)] = &[
     (&["forward", "slash"], '/'),
     (&["slash"], '/'),
@@ -59,17 +35,11 @@ const SYMBOL_NAMES: &[(&[&str], char)] = &[
     (&["dot"], '.'),
     (&["underscore"], '_'),
 ];
-/// The most spoken words one written form takes: a number said in full, as
-/// "nineteen hundred and ninety nine".
 const MOST_SPOKEN: usize = 8;
-/// The most written words one written form takes: a word said as several,
-/// as `going to` for "gonna", or a bare mark beside a word.
 const MOST_WRITTEN: usize = 3;
 
-/// How long one canonical sample lasts.
 pub const SAMPLE_NANOS: u64 = 1_000_000_000 / CANONICAL_SAMPLE_RATE as u64;
 
-/// A validated alignment of one entry.
 #[derive(Debug, Clone)]
 pub(super) struct Alignment {
     file: File,
@@ -104,7 +74,6 @@ struct Group {
     counts: bool,
 }
 
-/// One group of an alignment, with the words it takes.
 #[derive(Clone, Copy)]
 pub(super) struct Grouped<'a> {
     group: &'a Group,
@@ -112,30 +81,24 @@ pub(super) struct Grouped<'a> {
 }
 
 impl<'a> Grouped<'a> {
-    /// How the entry writes these words. `None` when it writes nothing for
-    /// them.
     pub(super) fn written(self) -> Option<&'a str> {
         self.group.written.as_deref()
     }
 
-    /// Whether the bench times these words.
     pub(super) const fn counts(self) -> bool {
         self.group.counts
     }
 
-    /// Each word as it was said.
     pub(super) fn spoken(self) -> impl Iterator<Item = &'a str> {
         self.words.iter().map(|word| word.spoken.as_str())
     }
 
-    /// The sample each word ends at.
     pub(super) fn ends(self) -> impl Iterator<Item = u64> + 'a {
         self.words.iter().map(|word| word.end)
     }
 }
 
 impl Alignment {
-    /// Where the alignment of `entry` lives in `corpus`.
     pub(super) fn path(corpus: &Corpus, entry: &CorpusEntry) -> PathBuf {
         corpus
             .folder()
@@ -143,8 +106,6 @@ impl Alignment {
             .join(format!("{}.json", entry.id))
     }
 
-    /// The alignment of `entry` in `corpus`, or `None` when the entry has
-    /// none.
     pub(super) fn load(
         corpus: &Corpus,
         entry: &CorpusEntry,
@@ -177,13 +138,6 @@ impl Alignment {
         Ok(Self { file, sha256 })
     }
 
-    /// Writes the alignment of an entry whose words are timed one by one.
-    /// Each group takes its written form from the entry's written reference
-    /// and is compared exactly. Without a written reference, or with one
-    /// that can't be laid over the spoken words, each word is written as
-    /// spoken and compared case-folded, a weaker check the score carries;
-    /// the second case also returns where the reference didn't fit. Refuses
-    /// to replace an existing alignment.
     pub(super) fn write(
         corpus: &Corpus,
         entry: &CorpusEntry,
@@ -252,18 +206,14 @@ impl Alignment {
         Ok((path, unplaced))
     }
 
-    /// Identifies the alignment's content, whatever its formatting.
     pub(super) fn sha256(&self) -> &str {
         &self.sha256
     }
 
-    /// How receipts are matched against the written forms.
     pub(super) const fn comparison(&self) -> Comparison {
         self.file.comparison
     }
 
-    /// Where the last word of any speaker whose words count ends, in
-    /// samples.
     pub(super) fn speech_end(&self) -> Option<u64> {
         let counted: HashSet<&str> = self
             .groups()
@@ -279,7 +229,6 @@ impl Alignment {
             .max()
     }
 
-    /// Each group in order, with the words it takes.
     pub(super) fn groups(&self) -> impl Iterator<Item = Grouped<'_>> {
         let mut start = 0;
         self.file.groups.iter().map(move |group| {
@@ -370,9 +319,6 @@ impl File {
         Ok(())
     }
 
-    /// Whether the counted groups' written forms, in order, are `reference`,
-    /// whatever the spacing between groups. Groups that don't count, such as
-    /// another speaker's turn, are not the entry's to write.
     fn writes(&self, reference: &str) -> bool {
         let mut rest = reference;
         for group in self.groups.iter().filter(|group| group.counts) {
@@ -388,8 +334,6 @@ impl File {
     }
 }
 
-/// Where an entry's written reference didn't fit its spoken words: the first
-/// place, from the start, that no written form covers.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unplaced {
     #[error("spoken {spoken:?} does not say written {written:?}")]
@@ -400,18 +344,13 @@ pub enum Unplaced {
     Written(String),
 }
 
-/// Groups `spoken` under the words of `written` that say them, each group as
-/// few words as possible: "twenty five" takes `25`, "aria dash kit" takes
-/// `aria-kit`, and "do not" takes `don't`. Every spoken and written word must
-/// find a group, so a reference that drops a filler or a repeat gives none.
 fn written_groups(spoken: &[&str], written: &str) -> Result<Vec<Group>, Unplaced> {
     let tokens = token_ranges(written);
-    // The normalizer drops fillers, so a group could otherwise hide one and
-    // time it as a written word.
+    // Normalization drops fillers. Reject them before grouping so they cannot
+    // acquire a written word's timestamp.
     let sayable: Vec<bool> = spoken.iter().map(|word| !key(word).is_empty()).collect();
-    // A state is (spoken words placed, written words placed). Every group
-    // places at least one of each, so all of a state's predecessors pop
-    // before it does.
+    // Every transition advances both indices, so ordered traversal visits all
+    // predecessors first.
     let mut reached = BTreeMap::from([((0, 0), (0_usize, (0, 0)))]);
     let mut previous = HashMap::new();
     let mut furthest = (0, 0);
@@ -469,7 +408,6 @@ fn written_groups(spoken: &[&str], written: &str) -> Result<Vec<Group>, Unplaced
     }
 }
 
-/// The byte range of each whitespace-separated word of `text`.
 fn token_ranges(text: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut start = None;
@@ -486,9 +424,6 @@ fn token_ranges(text: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-/// What words say in letters and digits alone, after the word error
-/// normalizer: `25` and "twenty five" both say `25`, and `ZephyrKit` and
-/// "zephyr kit" both say `zephyrkit`.
 fn key(text: &str) -> String {
     normalized_words(text)
         .concat()
@@ -497,8 +432,6 @@ fn key(text: &str) -> String {
         .collect()
 }
 
-/// What a run of spoken words says, read as words and read with symbol names
-/// as their symbols.
 struct Said {
     plain: String,
     named: String,
@@ -539,14 +472,11 @@ impl From<&[&str]> for Said {
 }
 
 impl Said {
-    /// A symbol said by name only counts where the written words hold it, so
-    /// "a dash of salt" never matches `a of salt`.
     fn says(&self, written: &Written) -> bool {
         self.plain == written.key || (self.named == written.key && self.symbols == written.symbols)
     }
 }
 
-/// What a run of written words says, and the named symbols inside them.
 struct Written {
     key: String,
     symbols: Vec<char>,
@@ -698,7 +628,6 @@ mod tests {
                 grouped: 1
             }
         ));
-        // Unchecked, these wrap to the one word left and pass.
         assert!(matches!(
             invalid(|value| {
                 value["words"] = json!([value["words"][0]]);
@@ -736,7 +665,6 @@ mod written {
     use crate::latency::stages::Trace;
     use crate::speech::corpus::fixture;
 
-    /// The corpus's one entry, saying `spoken` and written as `written`.
     fn entry(corpus: &Corpus, spoken: &str, written: Option<&str>) -> CorpusEntry {
         CorpusEntry {
             spoken: spoken.to_owned(),
@@ -745,7 +673,6 @@ mod written {
         }
     }
 
-    /// Each word of `spoken`, a twentieth of a second apiece.
     fn timed(spoken: &str) -> Vec<(String, Range<u64>)> {
         (0..)
             .step_by(800)

@@ -1,10 +1,3 @@
-//! When each spoken word landed in its output, and how two builds compare.
-//!
-//! A trial's output reports every edit on the shared clock, and the text it
-//! ends with. Each reference group, the written form of one or more spoken
-//! words, gets a receipt: the time its words last became intact, or why it
-//! has none.
-
 pub mod align;
 mod alignment;
 mod block;
@@ -35,28 +28,21 @@ use matching::Outcome;
 pub use score::{Phases, TrialScore};
 pub use stages::{Attribution, Spread, Stage, StageReport, Stages, Trace};
 
-/// What became of one reference group in a trial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Receipt {
-    /// When the last of its written words landed, on the output's clock.
+    /// Time when the last written word in the group landed.
     Landed(u64),
     Missed,
-    /// The output wrote it, but cannot say which spoken word it wrote.
     Ambiguous,
 }
 
-/// A group's receipt, and where the words that wrote it sit in the final
-/// text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Received {
     receipt: Receipt,
-    /// Byte ranges of its written words in the final text. Empty unless it
-    /// landed.
+    /// Byte ranges in the final text. Empty unless the group landed.
     words: Vec<Range<usize>>,
 }
 
-/// What became of each group, given its written form, from the edits an
-/// output reported and its final text.
 fn receipts(
     edits: &[OutputEdit],
     final_text: &str,

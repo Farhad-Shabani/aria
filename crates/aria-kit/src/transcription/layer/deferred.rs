@@ -56,7 +56,6 @@ pub(super) struct Unheld {
     /// How the decode heard the word before `text`. Words held from an
     /// earlier segment keep that segment's reading.
     pub(super) boundary_before: SentenceBoundary,
-    /// The finalized words `text` was written from.
     pub(super) sources: Sources,
 }
 
@@ -132,7 +131,6 @@ impl DeferredWords {
         self.held.is_some()
     }
 
-    /// The ordinals of the words held, while any are.
     #[cfg(feature = "latency-bench")]
     pub(super) fn held_sources(&self) -> Option<&[u32]> {
         self.held.as_ref().map(|held| held.sources.ordinals())

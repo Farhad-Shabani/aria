@@ -333,8 +333,6 @@ mod tests {
             }
         }
 
-        /// Speech pushed in all at once, its feed closing behind it as a
-        /// release closes it.
         fn hosted_press(ready: impl FnOnce() + Send + 'static) -> HostedPress {
             let audio = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../aria-wake/tests/fixtures/negative.wav");
@@ -364,7 +362,7 @@ mod tests {
             let server = Fixture::start().await;
             let capture = HostedCapture::new();
             let watch = Arc::new(WatchLog::default());
-            // Making the call would replace this machine's clipboard.
+            // Allowing delivery would overwrite the system clipboard.
             watch
                 .refusing
                 .store(true, std::sync::atomic::Ordering::SeqCst);

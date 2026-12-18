@@ -272,7 +272,6 @@ mod watch_log {
 
     use super::super::{Attempt, DeliveryWatch, Placed};
 
-    /// One write as a cursor's watch saw it.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Seen {
         pub text: String,
@@ -280,8 +279,6 @@ mod watch_log {
         pub outcome: Result<DeliveryOutcome, String>,
     }
 
-    /// Logs what a cursor's watch is shown: each process it admits and each
-    /// write. While `refusing`, it refuses every effect.
     #[derive(Default)]
     pub struct WatchLog {
         pub refusing: AtomicBool,

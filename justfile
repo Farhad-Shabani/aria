@@ -122,11 +122,11 @@ rust-wake-features:
         cargo check --locked -p aria-wake --no-default-features --all-targets --features "$engine"
     done
 
-# Check that the shipped aria binary turns on no latency-bench feature
+# Check that the shipped CLI excludes latency instrumentation
 rust-release-features:
     #!/usr/bin/env bash
     set -euo pipefail
-    # Release builds the aria binary alone, so its features resolve from `-p aria`.
+    # Resolve only the CLI package to match the release build.
     features="$(cargo tree --locked -p aria --target all -e normal --prefix none -f '{p} [{f}]')"
     if grep -E '[[,]latency-bench[],]' <<<"$features"; then
         echo "the aria binary turns on latency-bench, so it would ship latency marks" >&2

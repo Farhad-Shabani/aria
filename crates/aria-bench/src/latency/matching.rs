@@ -1,24 +1,15 @@
-//! Which reference groups the field's final words wrote, and which output
-//! words wrote them.
-//!
-//! A group is the written form of one or more spoken words: `twenty five`
-//! written as `25`, or `New York` as two words. Every group takes part in the
-//! alignment, including words that do not count, such as another speaker's.
-//! So a guest's `go` can make the owner's `go` ambiguous instead of lending it
-//! a receipt.
+//! Include unscored groups in the alignment. Otherwise a guest's word can count
+//! as the owner's.
 
 use std::ops::Range;
 
 use super::edits::words;
 use crate::word_errors::{Pairing, equal_pairs};
 
-/// How strictly an output word must equal its reference word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Comparison {
-    /// Spelling, case and symbols match the written reference.
     Exact,
-    /// Case is ignored: the weaker check for references without a written form.
     CaseFolded,
 }
 
@@ -33,15 +24,11 @@ impl Comparison {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Outcome {
-    /// Every word of the group matched, on these adjacent output words.
     Landed(Range<usize>),
     Missed,
-    /// Another equally cheap alignment pairs these words differently, so the
-    /// output cannot say which spoken word it wrote.
     Ambiguous,
 }
 
-/// The outcome of each group in `groups`, given each group's written form.
 pub(super) fn match_groups(
     groups: &[&str],
     output: &[&str],

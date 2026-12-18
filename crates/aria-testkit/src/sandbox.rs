@@ -121,11 +121,8 @@ impl Sandbox {
     }
 }
 
-/// The daemon loads its storage key from the default Keychain, which macOS
-/// finds through `HOME`. A fake home has none, so macOS would ask the user in
-/// a dialog and the daemon would wait on it. `security` runs with `home` as
-/// `HOME`, so the new Keychain joins that home's search list, never the
-/// developer's.
+/// A sandbox without a login Keychain can block the daemon on a macOS prompt.
+/// Run `security` with the sandbox as `HOME`.
 #[cfg(target_os = "macos")]
 pub fn create_login_keychain(home: &Path) -> Result<(), SandboxError> {
     let directory = home.join(KEYCHAIN_DIRECTORY);

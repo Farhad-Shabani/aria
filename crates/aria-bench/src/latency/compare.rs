@@ -1,10 +1,5 @@
-//! What each scheduled trial produced, and whether a candidate build delivers
-//! words more slowly than a baseline, from both builds' trials over one
-//! schedule.
-//!
-//! Every scheduled trial keeps a row, including those that never produced an
-//! observation, so a build cannot look faster by losing its slowest trials.
-//! A pass needs a complete, valid schedule on both sides.
+//! Keep a row for every scheduled trial. Dropping missing trials could reward a
+//! build for losing its slowest results.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -27,44 +22,26 @@ use super::stats::{
 use super::{Trace, TrialScore};
 use crate::speech::corpus::Corpus;
 
-/// What one scheduled trial produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observed {
     Scored(Box<TrialScore>),
-    /// The product crashed, missed its deadline, resolved another mode, or
-    /// failed to deliver. This counts against the build.
     ProductFailure,
-    /// The bench could not trust the trial, for the reason it holds.
     Invalid(Invalidity),
 }
 
-/// Why the bench could not trust a trial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Invalidity {
-    /// An earlier field block stopped, so the trial's block never ran.
     Unrun,
-    /// The field lost focus or failed, so its block stopped on this trial or
-    /// before it.
     FieldUntrusted,
-    /// The driver refused the job before it recorded the trial.
     DriverRefused,
-    /// The driver broke the barrier before it recorded the trial.
     BarrierBroken,
-    /// The driver never recorded the trial.
     Unrecorded,
-    /// The field sealed nothing of the trial.
     FieldSealedNothing,
-    /// The driver rejected the trial's audio.
     AudioRejected,
-    /// A run that passes only the owner's voice has no record of which words
-    /// the press let out.
     AdmissionUnrecorded,
     CaptureNeverReady,
-    /// A chunk went out later than the settings allow.
     ReplayLate,
-    /// The trial's leading silence is not the schedule's.
     PaddingMismatch,
-    /// The trial's edits don't replay into its final text.
     EditsUnreplayable,
 }
 
@@ -87,7 +64,6 @@ impl Invalidity {
     }
 }
 
-/// One scheduled trial and what it produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub entry: usize,
@@ -96,47 +72,19 @@ pub struct Row {
     pub observed: Observed,
 }
 
-/// Everything the bench has of one scheduled trial.
 pub(super) struct Evidence<'a> {
     pub(super) trial: &'a TrialRecord,
-    /// The trial's block, with how its driver ended.
     pub(super) block: &'a BlockRecord,
-    /// Every trial the block's driver recorded, warm-up first.
     pub(super) recorded: &'a [TimelineTrial],
     pub(super) text: TextSource<'a>,
     pub(super) reference: Reference<'a>,
 }
 
-/// Which record of a trial's text the bench scores.
 pub(super) enum TextSource<'a> {
-    /// The driver's own: each insertion call, or each copy to the clipboard.
     Timeline,
-    /// What the field saw, on its own clock. `None` when the field sealed
-    /// nothing of the trial.
     Field(Option<&'a FieldRecord>),
 }
 
-/// What one scheduled trial produced. Every rule that counts a trial
-/// against its build, or makes the bench distrust it, lives here or in what
-/// this calls.
-///
-/// A trial of a block left unrun is unrun. A block whose driver stopped
-/// keeps the trials it recorded. The trial it was on is a product failure
-/// when the driver exited as failed, crashed or stalled, or the field never
-/// received what it posted, and invalid when the field lost focus or failed,
-/// or the driver refused the job or broke the barrier. A driver that exits as
-/// failed or crashed after recording every trial fails its last. A warm-up
-/// that failed is the build's failure, not the bench's, so it counts against
-/// the block's first trial. Every other trial the driver never recorded is
-/// invalid, and so is a field trial the field sealed nothing of.
-///
-/// A recorded trial is a product failure when the product failed it, when
-/// its press let out other words than the run asked for, or when a field
-/// trial's delivery gave up on some text. It is invalid when the driver
-/// rejected its audio, a run that passes only the owner's voice has no
-/// record of which words the press let out, capture never got ready, a
-/// chunk went out later than the settings allow, its leading silence is not
-/// the schedule's, or its edits don't replay into its final text.
 pub(super) fn judge(evidence: Evidence<'_>, settings: &Settings) -> Observed {
     let Evidence {
         trial,
@@ -211,7 +159,6 @@ pub(super) fn judge(evidence: Evidence<'_>, settings: &Settings) -> Observed {
     }
 }
 
-/// Why the driver never recorded a trial, from how its block ended.
 fn unrecorded(ended: &Ended) -> Invalidity {
     match ended {
         Ended::Untrusted { .. } => Invalidity::FieldUntrusted,
@@ -225,7 +172,6 @@ fn unrecorded(ended: &Ended) -> Invalidity {
     }
 }
 
-/// Which words the trial's press let out, as its admission mark says.
 fn admitted(line: &TimelineTrial) -> Option<Admission> {
     line.marks.iter().find_map(|mark| match mark.kind {
         MarkKind::Admitting { admission } => Some(admission),
@@ -233,7 +179,6 @@ fn admitted(line: &TimelineTrial) -> Option<Admission> {
     })
 }
 
-/// Whether the build failed `trial` as its block ended or warmed up.
 fn block_fails(block: &BlockRecord, recorded: &[TimelineTrial], trial: u64) -> bool {
     let first = block.trials.first().map(|trial| trial.trial);
     let stopped_on = match &block.ended {
@@ -257,12 +202,8 @@ fn block_fails(block: &BlockRecord, recorded: &[TimelineTrial], trial: u64) -> b
     stopped_on == Some(trial) || (warm_up_failed && first == Some(trial))
 }
 
-/// Whether delivery gave up on some text: an attempt that did not insert,
-/// and no later insertion carries what it held. The cursor retries refused
-/// pieces joined with the text after them, so a refusal is recovered once a
-/// later insertion lays out every piece it laid out. A refusal that lays out
-/// no piece, as when the product named no layout or it held one unnamed
-/// utterance, is recovered only by a later insertion of the same text.
+/// Retries can combine pieces or deliver them separately. Without piece IDs,
+/// only an exact text match proves recovery.
 fn has_unrecovered_refusal(trace: &Trace<'_>) -> bool {
     let attempts = trace.attempts;
     let inserted_after = |index: usize| {
@@ -288,13 +229,9 @@ fn has_unrecovered_refusal(trace: &Trace<'_>) -> bool {
     })
 }
 
-/// Which checks a condition gates on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Condition {
-    /// Every word's latency counts, as each lands while the user speaks.
     Streaming,
-    /// Words land together at the end, so only the finish counts. Word
-    /// percentiles are still reported.
     Complete,
 }
 
@@ -316,10 +253,8 @@ impl From<Delivery> for Condition {
     }
 }
 
-/// The most harm each check accepts: latencies in nanoseconds, landed rate
-/// and spoken word errors in percentage points. A check without a margin is
-/// only measured, and so is every check while a required one lacks its
-/// margin: margins come from calibration, never from a default.
+/// Use nanoseconds for latency and percentage points for rates. A missing
+/// required margin disables verdicts for all checks.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Margins {
     pub word_p50: Option<f64>,
@@ -329,12 +264,8 @@ pub struct Margins {
     pub spoken_errors: Option<f64>,
 }
 
-/// The fewest repeats of each entry a verdict rests on.
 pub(super) const GATED_REPEATS: u32 = 10;
 
-/// What a run's verdict may rest on, decided once from its settings and
-/// corpus: the condition it gates on, why it only measures if it does, and
-/// so the margins it judges by.
 pub(super) struct Policy {
     condition: Condition,
     runner: RunnerKind,
@@ -367,18 +298,14 @@ impl Policy {
         self.condition
     }
 
-    /// Why the run only measures, whatever margins it was given.
     pub(super) fn measure_only(&self) -> Option<&str> {
         self.measure_only.as_deref()
     }
 
-    /// The margins the verdict judges by: none while the run only measures.
     pub(super) const fn margins(&self) -> Margins {
         self.margins
     }
 
-    /// Compares the builds' rows. `identities` holds each block's, `None`
-    /// where its driver wrote no timeline header.
     pub(super) fn compare(
         &self,
         rows: &Sides<Vec<Row>>,
@@ -395,8 +322,6 @@ impl Policy {
     }
 }
 
-/// Whether the builds ran alike: every block holds its driver's settings,
-/// and all the same ones.
 fn identity_gate(identities: &[Option<Identity>]) -> Gate {
     let mut present = identities.iter().flatten();
     let Some(first) = present.next() else {
@@ -431,7 +356,6 @@ fn identity_gate(identities: &[Option<Identity>]) -> Gate {
     }
 }
 
-/// Why a run only measures whatever margins it is given.
 fn measure_only(settings: &Settings, corpus: &Corpus) -> Option<String> {
     if settings.output == Output::Memory {
         return Some("a memory run times insertion calls, not field receipt".to_owned());
@@ -452,8 +376,6 @@ fn measure_only(settings: &Settings, corpus: &Corpus) -> Option<String> {
     })
 }
 
-/// The IDs of the entries a run at `depth` can't judge: gated cleanup needs a
-/// written reference for every entry.
 pub(super) fn unwritten<'c>(depth: &Depth, corpus: &'c Corpus) -> impl Iterator<Item = &'c str> {
     let cleaned = matches!(depth, Depth::Cleaned { .. });
     corpus
@@ -463,10 +385,6 @@ pub(super) fn unwritten<'c>(depth: &Depth, corpus: &'c Corpus) -> impl Iterator<
         .map(|entry| entry.id.as_str())
 }
 
-/// What both builds must share for their timings to compare: how the driver
-/// was built and reached the product, the model's content, the device it ran
-/// on, how it heard, streamed and wrote, and what told the owner's voice
-/// apart.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Identity {
     profile: String,
@@ -504,7 +422,6 @@ impl From<&TimelineHeader> for Identity {
 }
 
 impl Identity {
-    /// What `other` ran differently, by name.
     fn differences(&self, other: &Self) -> impl Iterator<Item = &'static str> {
         let Self {
             profile,
@@ -540,13 +457,10 @@ pub enum Measure {
     FinishP50,
     Landed,
     SpokenErrors,
-    /// Written word errors per reference word. Like the marks, case and
-    /// name checks, it takes no margin: any loss fails, and it applies only
-    /// where entries have a written reference.
+    /// Written checks allow no regression and require a written reference.
     WrittenWords,
     WrittenMarks,
     WrittenCase,
-    /// Expected names the final text holds.
     NameHits,
 }
 
@@ -565,19 +479,15 @@ impl Measure {
         }
     }
 
-    /// Whether the check reads a latency, in nanoseconds, rather than a
-    /// share in percent.
     pub const fn is_latency(self) -> bool {
         matches!(self, Self::WordP50 | Self::WordP90 | Self::FinishP50)
     }
 }
 
-/// What one build measured on a check, over the pairs both builds scored.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Reading {
     Latency(Rank),
     Percent(f64),
-    /// Nothing to measure.
     Empty,
 }
 
@@ -587,17 +497,13 @@ pub struct Check {
     pub required: bool,
     pub baseline: Reading,
     pub candidate: Reading,
-    /// How much worse the candidate is, whether or not a margin judges it.
     pub harm: Harm,
-    /// `None` when the check is only measured.
     pub verdict: Option<Verdict>,
 }
 
-/// A gate's verdict, and why it didn't pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gate {
     pub verdict: Verdict,
-    /// Says why whenever the verdict is not a pass.
     pub reason: Option<String>,
 }
 
@@ -622,11 +528,9 @@ impl Gate {
     }
 }
 
-/// What a comparison concludes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overall {
     Judged(Verdict),
-    /// Some required check has no margin, so nothing passes or fails.
     Measured,
 }
 
@@ -677,7 +581,6 @@ impl Check {
     }
 }
 
-/// One value for each build.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Sides<T> {
     pub baseline: T,
@@ -716,40 +619,26 @@ impl<T> Sides<T> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
-    /// Rows that are invalid, for each build.
     pub invalid: Sides<usize>,
-    /// How many of each build's invalid rows each reason accounts for.
     pub invalid_reasons: Sides<BTreeMap<Invalidity, usize>>,
-    /// Rows where the product failed, for each build.
     pub product_failures: Sides<usize>,
-    /// Whether both builds ran the same schedule, every trial of it validly.
     pub schedule: Gate,
-    /// Whether every block of both builds ran with the same build profile,
-    /// runner, model, device, language, writing, streaming strategy and
-    /// stride.
     pub identity: Gate,
     pub product: Gate,
-    /// Whether the candidate wrote words it must not, such as a guest's.
     pub leakage: Gate,
     pub checks: Vec<Check>,
     pub overall: Overall,
-    /// Where each build's words spent their time. No check reads them.
     pub stages: StageSplit,
     pub diagnostics: Diagnostics,
 }
 
-/// Whether the comparison can say where each build's words spent their
-/// time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StageSplit {
     Split(Sides<StageReport>),
-    /// Complete delivery writes each utterance as one piece that names no
-    /// source word, and its words pass no gate, so none splits.
+    /// Complete delivery does not identify individual source words.
     NotApplicable,
 }
 
-/// Compares two builds' rows from one schedule, which `runner` timed.
-/// `identity` says whether they ran alike.
 pub fn compare(
     baseline: &[Row],
     candidate: &[Row],
@@ -972,79 +861,55 @@ pub fn compare(
     }
 }
 
-/// Readings beside the checks. The p50s cover the trials both builds scored,
-/// as the checks do; the counts cover each build's own scored trials. No
-/// verdict reads them.
+/// Percentiles use trials both builds scored. Counts use each build's own
+/// results. Neither affects the verdict.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Diagnostics {
-    /// The first counted word of each trial.
     pub first_word_p50: Sides<Option<Rank>>,
-    /// The end of intended speech to each trial's last edit.
     pub final_edit_p50: Sides<Option<Rank>>,
-    /// To capture ready: from the microphone claim in a daemon run, and
-    /// from the press for press-origin trials of a pipeline run.
+    /// Time until capture is ready, measured from the microphone claim or,
+    /// without a claim, the press when available.
     pub startup_p50: Sides<Option<Rank>>,
-    /// Where a daemon run's presses spent their time before the microphone
-    /// claim.
     pub daemon: DaemonSplit,
-    /// The press to each trial's first edit, for press-origin trials.
     pub press_to_first_text_p50: Sides<Option<Rank>>,
-    /// The press to each trial's last edit, for press-origin trials.
     pub press_to_last_text_p50: Sides<Option<Rank>>,
-    /// The press to the driver's call returning, for press-origin trials:
-    /// the daemon's reply to its Start, or the pipeline's return.
     pub press_to_return_p50: Sides<Option<Rank>>,
-    /// The release to each trial's last edit.
     pub release_to_last_text_p50: Sides<Option<Rank>>,
-    /// Capture ready to each trial's first finalized text.
     pub ready_to_first_finalized_p50: Sides<Option<Rank>>,
-    /// What the pipeline timed of each press itself.
     pub phases: PhaseReadings,
-    /// The trials both builds scored, which the p50s cover.
     pub pairs: usize,
-    /// Words received before their spoken end.
     pub negative_latencies: Sides<usize>,
-    /// Counted groups whose receipt was ambiguous.
     pub ambiguous: Sides<usize>,
-    /// Rows no block ran, because an earlier field block stopped. `invalid`
-    /// counts them too.
+    /// Invalid trials already include these unrun trials.
     pub unrun: Sides<usize>,
-    /// Invalid rows per hundred scheduled.
     pub invalid_percent: Sides<Option<f64>>,
-    /// The candidate's invalid percentage less the baseline's, over the
-    /// full schedule.
+    /// Candidate minus baseline in percentage points, across all scheduled
+    /// trials.
     pub invalid_difference: Option<f64>,
 }
 
-/// The p50s of the spans a hosted daemon adds before the microphone claim,
-/// over the trials both builds scored.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DaemonSplit {
     Split {
-        /// The press to the daemon decoding its Start, for press-origin
-        /// trials.
+        /// From the press to decoding Start. Requires a press origin.
         request: Sides<Option<Rank>>,
-        /// Decoding the Start to the press's job running.
+        /// From decoding Start until the press job starts.
         queue: Sides<Option<Rank>>,
-        /// The job running to the microphone claim.
+        /// From job start to the microphone claim.
         claim: Sides<Option<Rank>>,
     },
-    /// A pipeline run presses with no daemon in front of the pipeline.
     NotApplicable,
 }
 
-/// The p50s of what the pipeline timed of each press itself, as it logs
-/// them, over the trials both builds scored.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhaseReadings {
     pub recording: Sides<Option<Rank>>,
     pub transcription: Sides<Option<Rank>>,
-    /// Complete delivery only: streaming types every word by the end of
-    /// transcription.
+    /// Streaming includes delivery in transcription.
     pub delivery: Sides<Option<Rank>>,
-    /// The whole execution, which only a daemon run times.
+    /// Only the daemon times the whole press.
     pub execution: Sides<Option<Rank>>,
-    /// The recording's end to the end of the last phase that timed it.
+    /// From the end of recording to the end of the last timed phase.
     pub after_recording: Sides<Option<Rank>>,
 }
 
@@ -1139,8 +1004,6 @@ impl Diagnostics {
     }
 }
 
-/// A written check applies once its reference holds anything. Paired trials
-/// share their references, so the builds' error counts compare directly.
 fn written_check(measure: Measure, counts: Sides<Counts>, gated: bool) -> Check {
     let applies = counts.baseline.words > 0;
     let read = |counts: Counts| counts.percent().map_or(Reading::Empty, Reading::Percent);
@@ -1167,7 +1030,6 @@ fn written_check(measure: Measure, counts: Sides<Counts>, gated: bool) -> Check 
     }
 }
 
-/// Reads the share of expected names found, from counts of names missed.
 fn name_check(missed: Sides<Counts>, gated: bool) -> Check {
     let hits = |missed: Reading| match missed {
         Reading::Percent(percent) => Reading::Percent(100.0 - percent),
@@ -1181,8 +1043,6 @@ fn name_check(missed: Sides<Counts>, gated: bool) -> Check {
     }
 }
 
-/// One entry's outcomes across its repeats, for each build. Only repeats
-/// scored on both sides enter, so each pair compares the same speech.
 #[derive(Default)]
 struct Pooled {
     words: Sides<Vec<Option<i64>>>,
@@ -1191,8 +1051,6 @@ struct Pooled {
     written: Sides<WrittenCounts>,
 }
 
-/// Written errors against their references, pooled before dividing. A
-/// missed name counts as a name error.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct WrittenCounts {
     words: Counts,
@@ -1267,8 +1125,6 @@ fn scored(rows: &[Row]) -> BTreeMap<(usize, u32, u64), &TrialScore> {
         .collect()
 }
 
-/// Each trial both builds scored, by the entry it replayed. A pair shares its
-/// entry, repeat and leading silence, so it compares the same speech.
 fn pairs<'r>(baseline: &'r [Row], candidate: &'r [Row]) -> Vec<(usize, Sides<&'r TrialScore>)> {
     let candidate = scored(candidate);
     scored(baseline)
@@ -1370,9 +1226,6 @@ mod tests {
         assert_eq!(report.overall, FAIL);
     }
 
-    /// Gives every scored trial of `rows` a written score: entry 0 holds
-    /// three written words and one mark, entry 1 one word and one mark, and
-    /// each expects two names.
     fn written(mut rows: Vec<Row>) -> Vec<Row> {
         for row in &mut rows {
             if let Observed::Scored(score) = &mut row.observed {
@@ -1430,7 +1283,6 @@ mod tests {
     #[test]
     fn unchanged_written_text_passes_on_errors_pooled_before_dividing() {
         let mut baseline = written(rows(&[Some(100)]));
-        // One word error in one repeat of entry 0, so 1 of 3 + 3 + 1 + 1.
         if let Observed::Scored(score) = &mut baseline[0].observed {
             score.written.as_mut().unwrap().words.substitutions = 1;
         }
@@ -1580,7 +1432,6 @@ mod tests {
 
     #[test]
     fn complete_delivery_gates_on_its_finish_not_its_first_words() {
-        // The first word lands later, the last one at the same time.
         let baseline = rows(&[Some(100), Some(50)]);
         let candidate = rows(&[Some(300), Some(50)]);
         let complete = compare(
@@ -1655,7 +1506,6 @@ mod tests {
 
     #[test]
     fn each_check_judges_by_its_own_margin() {
-        // Every candidate word, the last included, lands 50 ns later.
         let baseline = rows(&[Some(100), Some(200)]);
         let candidate = rows(&[Some(150), Some(250)]);
         let margins = Margins {
@@ -1697,7 +1547,6 @@ mod tests {
                 .map(|(row, word): (u32, i64)| scored(row as usize / 2, row % 2, &[Some(word)]))
                 .collect()
         };
-        // Each build scores three trials, and they share the middle two.
         let mut baseline = first_words([0, 100, 200, 300]);
         baseline[0].observed = Observed::Invalid(Invalidity::ReplayLate);
         let mut candidate = first_words([50, 100, 200, 0]);
@@ -1810,7 +1659,6 @@ mod tests {
             attempt("on", refused()),
         ];
         let copied = [attempt("go", AttemptOutcome::Copied)];
-        // The cursor retries a refused piece joined with the next one.
         let joined = [
             attempt("go", refused()),
             attempt("go on", AttemptOutcome::Inserted),

@@ -12,7 +12,6 @@ publish              = false
 workspace = true
 
 [features]
-# Lets a benchmark host watch delivery and time each word through marks.
 latency-bench = [ "aria-kit/latency-bench" ]
 test-util     = [ "aria-kit/test-util" ]
 

@@ -12,7 +12,6 @@ publish              = false
 workspace = true
 
 [features]
-# Runs latency jobs. A driver without it refuses them.
 latency-bench = [ "aria-daemon/latency-bench", "aria-kit/latency-bench", "aria-voice/latency-bench" ]
 
 [dependencies]

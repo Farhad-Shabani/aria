@@ -1,23 +1,14 @@
-//! Pooled percentiles over word occurrences, and the verdicts that compare two
-//! builds.
-//!
-//! An occurrence is one eligible word in one trial: its latency when it
-//! landed, `None` when it was missed or ambiguous. Percentiles pool every
-//! occurrence across repeats, so a word that stalls in two of ten repeats moves
-//! p90 instead of disappearing into a per-word median.
-
 use aria_testkit::stats::bootstrap_unbounded;
 
-/// A nearest-rank percentile. Misses rank after every receipt, so a rank that
-/// falls on one is not reached, never a made-up deadline.
+/// Misses rank after all receipts. A percentile that falls on a miss is
+/// unreachable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rank {
     Reached(i64),
     NotReached,
 }
 
-/// The `percent`th percentile of `occurrences`, at rank `ceil(percent × N /
-/// 100)`. `None` when there are no occurrences.
+/// Use a percentile from 1 through 100. Empty input returns `None`.
 pub fn percentile(occurrences: &[Option<i64>], percent: u32) -> Option<Rank> {
     assert!(
         (1..=100).contains(&percent),
@@ -34,25 +25,19 @@ pub fn percentile(occurrences: &[Option<i64>], percent: u32) -> Option<Rank> {
     Some(Rank::Reached(*landed.select_nth_unstable(rank - 1).1))
 }
 
-/// The share of occurrences that landed, in percent. `None` when there are no
-/// occurrences.
+/// Percentage of occurrences that landed. Empty input returns `None`.
 pub fn landed_percent(occurrences: &[Option<i64>]) -> Option<f64> {
     let landed = occurrences.iter().flatten().count();
     (!occurrences.is_empty()).then(|| 100.0 * landed as f64 / occurrences.len() as f64)
 }
 
-/// What a gate compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Metric {
-    /// A latency percentile, in the occurrences' unit.
     Percentile(u32),
-    /// The share of occurrences that landed, in percentage points.
     Landed,
 }
 
 impl Metric {
-    /// Higher is worse. Undefined for no occurrences or an unreached
-    /// percentile.
     fn cost(self, occurrences: &[Option<i64>]) -> Option<f64> {
         match self {
             Self::Percentile(percent) => match percentile(occurrences, percent)? {
@@ -64,9 +49,7 @@ impl Metric {
     }
 }
 
-/// Every occurrence of one entry, across all its repeats, in both builds.
-/// Resampling keeps them together, so repeats of one recording never count as
-/// independent evidence.
+/// Resample each recording with all its repeats and both builds together.
 #[derive(Debug, Clone, Copy)]
 pub struct PairedEntry<'a> {
     pub baseline: &'a [Option<i64>],
@@ -90,31 +73,22 @@ impl Verdict {
     }
 }
 
-/// How much worse the candidate is than the baseline on a check, in the
-/// check's unit: positive is worse.
+/// Positive harm means the candidate did worse, in the check's units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Harm {
-    /// The observed harm, and where it plausibly lies at 95%, resampling
-    /// entries. The range is `None` for fewer than two entries, or a check
-    /// that has no resampling.
+    /// The 95% interval requires at least two entries and a check that supports
+    /// resampling.
     Measured {
         observed: f64,
         interval: Option<(f64, f64)>,
     },
-    /// The candidate lost a percentile the baseline reached.
     LostPercentile,
-    /// A build has nothing to measure, or neither reached the percentile.
     Unmeasured,
 }
 
 impl Harm {
-    /// Judges the harm against `margin`, the most harm accepted.
-    ///
-    /// A pass needs both the observed harm and the upper 95% bound within the
-    /// margin. The bootstrap alone can miss a jump in a percentile that one
-    /// extra slow word causes, because most resamples never cross it. A
-    /// lower bound above the margin fails, and so does a candidate that loses
-    /// a percentile the baseline reached.
+    /// A percentile can jump when one more word stalls. Both the observed harm
+    /// and the upper confidence bound must fit the margin.
     pub fn verdict(self, margin: f64) -> Verdict {
         match self {
             Self::Measured { observed, interval } => decide(observed, interval, margin),
@@ -124,7 +98,6 @@ impl Harm {
     }
 }
 
-/// The candidate's harm on `metric`, in the metric's unit.
 pub fn harm(entries: &[PairedEntry<'_>], metric: Metric) -> Harm {
     let baseline: Vec<_> = entries
         .iter()
@@ -154,7 +127,6 @@ pub fn harm(entries: &[PairedEntry<'_>], metric: Metric) -> Harm {
     }
 }
 
-/// Errors against reference words.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
     pub errors: usize,
@@ -162,7 +134,7 @@ pub struct Counts {
 }
 
 impl Counts {
-    /// Errors per hundred reference words; `None` without reference words.
+    /// Errors per hundred reference words. No value without reference words.
     pub fn percent(self) -> Option<f64> {
         (self.words > 0).then(|| 100.0 * self.errors as f64 / self.words as f64)
     }
@@ -185,16 +157,14 @@ impl std::iter::Sum for Counts {
     }
 }
 
-/// One entry's counts across its repeats, in both builds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PairedCounts {
     pub baseline: Counts,
     pub candidate: Counts,
 }
 
-/// The candidate's extra errors, in percentage points of the pooled error
-/// rate. Pooling counts before dividing keeps a short entry from weighing as
-/// much as a long one.
+/// Pool word counts before dividing so short recordings do not carry extra
+/// weight.
 pub fn error_rate_harm(entries: &[PairedCounts]) -> Harm {
     let harm = |draw: &[usize]| {
         let pooled = |side: fn(&PairedCounts) -> Counts| {
@@ -225,7 +195,6 @@ fn decide(observed: f64, interval: Option<(f64, f64)>, margin: f64) -> Verdict {
     }
 }
 
-/// Where the candidate's harm plausibly lies, at 95%, resampling entries.
 fn harm_interval<'a>(entries: &[PairedEntry<'a>], metric: Metric) -> Option<(f64, f64)> {
     let harm = |draw: &[usize]| {
         let pooled = |side: fn(PairedEntry<'a>) -> &'a [Option<i64>]| -> Vec<Option<i64>> {
@@ -247,7 +216,6 @@ fn harm_interval<'a>(entries: &[PairedEntry<'a>], metric: Metric) -> Option<(f64
 mod tests {
     use super::*;
 
-    /// One entry's occurrences: baseline, then candidate.
     type Sides = (Vec<Option<i64>>, Vec<Option<i64>>);
 
     fn latencies(fast: usize, slow: usize) -> Vec<Option<i64>> {

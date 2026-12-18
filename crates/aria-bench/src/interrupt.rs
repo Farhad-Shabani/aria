@@ -6,8 +6,7 @@ use std::sync::{Arc, OnceLock};
 use aria_kit::primitives::cancel::CancelToken;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-/// Ctrl-C, a closed terminal, and a plain `kill`: each must unwind a run so
-/// its cleanup happens.
+/// These signals must allow the run to clean up trial text.
 const ENDING: [c_int; 3] = [SIGINT, SIGTERM, SIGHUP];
 
 /// The terminal sends no SIGINT to the child's process group. The parent must forward

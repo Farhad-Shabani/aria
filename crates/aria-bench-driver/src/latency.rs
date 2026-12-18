@@ -14,11 +14,9 @@ use crate::{
     ModelIdentity, Outcome, TIMELINE_SCHEMA, Writing,
 };
 
-/// Capture ends when replay sends nothing for this long, so every chunk must
-/// be shorter.
+/// Each chunk must be shorter than the capture timeout.
 pub const REPLAY_STALL: Duration = Duration::from_secs(10);
 
-/// Replays each trial's audio on a schedule and records when its text arrived.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "LatencyJobFile")]
 pub struct LatencyJob {
@@ -32,7 +30,7 @@ pub struct LatencyJob {
     #[serde(flatten)]
     pacing: Pacing,
     trials: Vec<LatencyTrial>,
-    /// Where the driver writes its timeline. It must not exist yet.
+    /// The timeline path must not exist.
     timeline: PathBuf,
 }
 
@@ -81,16 +79,12 @@ impl TryFrom<LatencyJobFile> for LatencyJob {
     }
 }
 
-/// How a latency block reaches the product.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Runner {
-    /// Through the pipeline the driver builds.
     #[default]
     Pipeline,
-    /// Through a daemon the driver hosts in the sandbox `home`. The daemon
-    /// reads its home from `HOME`, so the driver must run with `HOME` there.
-    /// With `own_voice`, the daemon passes only the owner's voice.
+    /// Set `HOME` to the sandbox directory before starting the driver.
     Daemon {
         home: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,14 +92,12 @@ pub enum Runner {
     },
 }
 
-/// What a daemon needs to pass only the owner's voice, as its speaker
-/// settings name them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnVoice {
     pub speaker_model: PathBuf,
     pub segmentation_model: PathBuf,
-    /// The enrolled voices, the owner's among them.
+    /// The profiles must include the owner.
     pub profiles_dir: PathBuf,
 }
 
@@ -132,8 +124,7 @@ impl Runner {
     }
 }
 
-/// Which runner timed a block. Absent from what older drivers wrote, which
-/// only ran the pipeline.
+/// Timelines without a runner use the pipeline.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunnerKind {
@@ -151,18 +142,16 @@ impl RunnerKind {
     }
 }
 
-/// Where the driver delivers a trial's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Output {
-    /// Records each successful insertion call, without an app.
+    /// Times insertions without an app.
     Memory,
-    /// Types into the focused text field through the platform's delivery,
-    /// in step with the bench over stdin and stdout.
+    /// Types into the focused field. The bench controls each trial over stdin
+    /// and stdout.
     Field,
-    /// Copies each trial's whole text to the general pasteboard through the
-    /// platform's delivery, in step with the bench, which reads it back and
-    /// clears it.
+    /// Replaces the system clipboard with the entire trial text. Requires
+    /// complete delivery.
     Clipboard,
 }
 
@@ -175,8 +164,8 @@ impl Output {
         }
     }
 
-    /// What the output holds once a trial made `attempts`: every
-    /// insertion in order, or the text the clipboard took last.
+    /// Expected output combines successful insertions or keeps only the last
+    /// successful copy.
     pub fn final_text(self, attempts: &[TimelineAttempt]) -> String {
         match self {
             Self::Memory | Self::Field => attempts
@@ -193,34 +182,28 @@ impl Output {
     }
 }
 
-/// When a trial's replay timeline starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
-    /// Just before the driver starts the press.
     Press,
-    /// When capture is ready for audio.
     Capture,
 }
 
-/// How a trial's audio reaches capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pacing {
     pub origin: Origin,
-    /// Release comes this long after the end of the padded audio.
+    /// Release delay starts after the padded audio ends.
     pub release_delay_ms: u32,
     pub chunk_samples: u32,
 }
 
 impl Pacing {
-    /// The sample at which capture closes, for padded audio ending at `end`.
     pub fn release(self, end: u64) -> u64 {
         let delay = Duration::from_millis(u64::from(self.release_delay_ms));
         end.saturating_add(canonical_samples(delay))
     }
 
-    /// Whether `samples` of audio after `padding_samples` of silence, then
-    /// the release delay, fit in the longest recording a driver replays.
+    /// The recording limit includes leading silence and the release delay.
     pub fn fits(self, padding_samples: u64, samples: u64) -> bool {
         self.release(padding_samples.saturating_add(samples)) <= canonical_samples(LONGEST_ENTRY)
     }
@@ -232,7 +215,6 @@ pub struct LatencyTrial {
     pub trial: u64,
     /// A canonical 16 kHz mono WAV.
     pub audio: PathBuf,
-    /// Silence replayed before the audio.
     pub padding_samples: u64,
 }
 
@@ -337,8 +319,6 @@ impl LatencyJob {
     }
 }
 
-/// A daemon reads its engine from its sandbox's settings, which hold only
-/// what the job names, and it delivers only through the platform.
 fn validate_daemon(engine: &Engine, output: Output) -> Result<(), JobError> {
     if output == Output::Memory {
         return Err(JobError::Invalid(
@@ -380,26 +360,21 @@ pub struct TimelineHeader {
     pub build: Build,
     #[serde(default)]
     pub runner: RunnerKind,
-    /// The Cargo profile the driver was built with: `debug` or `release`.
+    /// The driver reports `debug` when debug assertions are enabled and
+    /// `release` otherwise.
     pub profile: String,
     pub model: ModelIdentity,
     pub device: Device,
     pub language: String,
     pub writing: Option<Writing>,
-    /// How the press streamed: `agreement` or `native`, or `none` when it
-    /// decoded the whole recording at release.
     pub strategy: String,
-    /// The decoder's stride. An engine that hears whole recordings has none.
     pub stride_ms: Option<u32>,
-    /// Includes all work before the first trial.
+    /// Includes model hashing and any warm-up before the trials.
     pub load_ms: u64,
-    /// What a daemon block that passed only the owner's voice heard voices
-    /// with. `None` for every other block, and from older drivers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_voice: Option<OwnVoiceIdentity>,
 }
 
-/// The content of what [`OwnVoice`] names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnVoiceIdentity {
@@ -408,7 +383,6 @@ pub struct OwnVoiceIdentity {
     pub profiles: ModelIdentity,
 }
 
-/// The clock every nanosecond time in a timeline reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TimelineClock {
     #[serde(rename = "CLOCK_UPTIME_RAW")]
@@ -419,8 +393,8 @@ pub enum TimelineClock {
 #[serde(deny_unknown_fields)]
 pub struct TimelineTrial {
     pub trial: u64,
-    /// Sample 0 of the padded audio is due here. A capture-origin trial
-    /// whose capture never got ready records when the press started.
+    /// Scheduled time of sample zero, including padding. Without capture
+    /// readiness, this timestamp cannot anchor word timings.
     pub origin_ns: u64,
     pub padding_samples: u64,
     /// `None` when capture never started.
@@ -428,37 +402,29 @@ pub struct TimelineTrial {
     /// `None` when capture ended before release.
     pub release_ns: Option<u64>,
     pub ended_ns: u64,
-    /// The most any chunk went out after it was due, or after readiness for
-    /// a chunk due before it.
+    /// Maximum delay past the chunk deadline or capture readiness, whichever
+    /// comes later.
     pub late_ns: u64,
     pub chunks: u64,
-    /// Each send of chunks to capture, in order.
     pub chunk_sends: Vec<ChunkSend>,
     pub outcome: TrialOutcome,
-    /// What memory delivery inserted, each at the time its sink took the
-    /// text, inside that insertion's attempt, or each copy to the clipboard
-    /// as it replaced the last. Empty for a field.
+    /// Memory records insertions and the clipboard records replacements. Field
+    /// edits live outside the timeline.
     pub edits: Vec<OutputEdit>,
-    /// Every insertion call delivery made, refused ones included.
+    /// Includes refused writes.
     pub attempts: Vec<TimelineAttempt>,
-    /// The marks the product emitted from just before the press to its end,
-    /// in time order. An attempt mark is none of them: its layout is on the
-    /// attempt it started.
     pub marks: Vec<TimelineMark>,
-    /// Marks the driver did not keep: those past the trial's cap, and those
-    /// it could not read.
+    /// Counts both unreadable marks and marks beyond the buffer limit.
     pub marks_dropped: u64,
 }
 
-/// How a trial ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrialOutcome {
     Heard,
     NoSpeech,
-    /// The product failed, while starting the trial's delivery too.
     Failed(String),
-    /// The driver refused the trial's input, so the product never heard it.
+    /// The driver rejected the input before replay.
     Rejected(String),
 }
 
@@ -472,86 +438,80 @@ impl From<Outcome> for TrialOutcome {
     }
 }
 
-/// One send of replayed audio to capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChunkSend {
-    /// The feed position after the send, in samples, padding included.
+    /// Sample offset after the send, including padding.
     pub end: u64,
     pub sent_ns: u64,
 }
 
-/// One mark the product emitted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimelineMark {
-    /// When the emitting thread recorded it.
     pub at_ns: u64,
     pub kind: MarkKind,
 }
 
-/// The boundary a mark says was crossed, and what crossed it. Words are
-/// ordinals in the press's finalized words.
+/// Word indices refer to the entire press, in finalization order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MarkKind {
-    /// The daemon's handler decoded the Start.
     Requested,
-    /// The daemon's dictation actor took the Start.
     Dispatched,
-    /// The press's blocking job began.
     Running,
-    /// The press claimed the microphone and its executor accepted it.
     Claimed,
-    /// The press's words pass under `admission`.
-    Admitting { admission: Admission },
-    /// Readers can read the recording through `end`, in samples.
-    Available { end: u64 },
-    /// The decoder finalized `segment`, holding `words`.
-    Finalized { segment: u64, words: Vec<u32> },
-    /// `segment` left the hearing queue.
-    Dequeued { segment: u64 },
-    /// The gate released `words`.
-    Released { words: Vec<u32> },
-    /// A correction pass started on `words`.
-    CorrectionStarted { words: Vec<u32> },
-    /// The correction pass on `words` ended.
-    CorrectionEnded { words: Vec<u32> },
-    /// `words` wait for more context before correction can finish them.
-    Held { words: Vec<u32> },
-    /// Text written from `words` reached the first sink as `piece`.
-    /// `per_word` says whether `words` pair one for one, in order, with the
-    /// words correction started from.
+    Admitting {
+        admission: Admission,
+    },
+    Available {
+        end: u64,
+    },
+    Finalized {
+        segment: u64,
+        words: Vec<u32>,
+    },
+    Dequeued {
+        segment: u64,
+    },
+    Released {
+        words: Vec<u32>,
+    },
+    CorrectionStarted {
+        words: Vec<u32>,
+    },
+    CorrectionEnded {
+        words: Vec<u32>,
+    },
+    Held {
+        words: Vec<u32>,
+    },
+    /// `per_word` describes the input to correction. Correction can still join
+    /// words.
     Sink {
         piece: u64,
         words: Vec<u32>,
         per_word: bool,
     },
-    /// The pipeline timed `phase` as it logs it: how long the phase took,
-    /// and how long after the recording ended it finished.
     PhaseTimed {
         phase: Phase,
         elapsed_ms: u64,
         after_recording_ms: Option<u64>,
     },
-    /// The press's execution ended `elapsed_ms` after it began, as the
-    /// pipeline logs it.
-    ExecutionTimed { elapsed_ms: u64 },
+    ExecutionTimed {
+        elapsed_ms: u64,
+    },
 }
 
-/// Which words a press let out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Admission {
-    /// Only words in turns judged the owner's, or too short to judge.
+    /// Includes turns too short to identify the speaker.
     OwnerOnly,
     Everyone,
-    /// Every word spoken over audio that held speech.
     Spoken,
 }
 
-/// A part of a press the pipeline times itself and logs as a completed
-/// dictation stage. Not a bench stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -566,14 +526,12 @@ pub struct TimelineAttempt {
     pub start_ns: u64,
     pub end_ns: u64,
     pub text: String,
-    /// Where the product placed each piece in `text`. `None` when it named
-    /// no layout for this call.
+    /// `None` means the driver supplied no layout.
     pub layout: Option<Vec<PlacedPiece>>,
     pub outcome: AttemptOutcome,
 }
 
-/// Where one piece's text sits in its attempt's text, in bytes. The spaces
-/// the cursor adds between pieces belong to none.
+/// Byte range within the insertion, excluding spaces between pieces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlacedPiece {
@@ -587,23 +545,20 @@ pub struct PlacedPiece {
 pub enum AttemptOutcome {
     Inserted,
     Copied,
-    /// Why delivery refused the text.
     Refused(String),
 }
 
-/// One change to the text a trial's output holds, as the driver recorded it
-/// for memory and the clipboard, or as the field target saw it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputEdit {
     pub at_ns: u64,
-    /// UTF-16 units of the text before the edit.
+    /// UTF-16 range in the text before the edit.
     #[serde(with = "pair")]
     pub replaced: Range<usize>,
     pub inserted: String,
 }
 
-/// Ranges read `[start, end]`, as field edits are written elsewhere.
+/// The file format stores ranges as `[start, end]`.
 mod pair {
     use std::ops::Range;
 
@@ -706,8 +661,8 @@ impl TimelineWriter {
     }
 }
 
-/// Reads a finished timeline that records `trials` in order, each with its
-/// edits and attempts in time order.
+/// Supply trial IDs in replay order. The reader rejects out-of-order edits or
+/// attempts.
 pub fn read_timeline_for(
     path: &Path,
     trials: impl IntoIterator<Item = u64>,
@@ -718,9 +673,8 @@ pub fn read_timeline_for(
     })
 }
 
-/// The trials a driver that stopped had recorded in the part file beside
-/// `timeline`, in order. A line the stop cut off is left out. `None` when the
-/// driver wrote no header.
+/// Reads complete lines from the part file in trial order. Returns `None`
+/// without a header.
 pub fn read_partial_timeline_for(
     timeline: &Path,
     trials: impl IntoIterator<Item = u64>,

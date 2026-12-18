@@ -1,6 +1,3 @@
-//! Keeps the product's marks for the trial in progress, stamped on the clock
-//! the timeline reads.
-
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aria_bench_driver::{Admission, MarkKind, Phase, TimelineMark};
@@ -13,12 +10,8 @@ use tracing_subscriber::layer::{Context, Layer};
 
 use crate::replay::Uptime;
 
-/// Far more marks than a long trial emits, so a runaway emitter cannot
-/// exhaust memory.
 const MOST_MARKS: usize = 200_000;
 
-/// The marks one trial kept, in time order, and how many it lost: those past
-/// the cap, and those no mark could be read from.
 pub(crate) struct Kept {
     pub(crate) marks: Vec<TimelineMark>,
     pub(crate) dropped: u64,
@@ -31,13 +24,10 @@ struct Buffer {
     dropped: u64,
 }
 
-/// The trial's mark buffer, shared with the layer that fills it.
 #[derive(Clone, Default)]
 pub(crate) struct Marks(Arc<Mutex<Buffer>>);
 
 impl Marks {
-    /// A layer that stamps each mark on `clock` and keeps it here while a
-    /// trial is open.
     pub(crate) fn layer(&self, clock: Uptime) -> MarkLayer {
         MarkLayer {
             clock,
@@ -45,7 +35,6 @@ impl Marks {
         }
     }
 
-    /// Starts keeping marks, forgetting any kept before.
     pub(crate) fn start(&self) {
         *self.buffer() = Buffer {
             open: true,
@@ -53,19 +42,16 @@ impl Marks {
         };
     }
 
-    /// Stops keeping marks and hands over those kept since `start`.
     pub(crate) fn take(&self) -> Kept {
         let Buffer {
             mut marks, dropped, ..
         } = std::mem::take(&mut *self.buffer());
-        // Threads stamp before they take the lock, so they can push out of
-        // stamp order.
+        // Threads timestamp marks before locking the buffer, so insertion order
+        // can differ.
         marks.sort_by_key(|mark| mark.at_ns);
         Kept { marks, dropped }
     }
 
-    /// Keeps what an event stamped `at_ns` carried: its mark, or `None` when
-    /// none could be read from it.
     fn keep(&self, at_ns: u64, mark: Option<Mark>) {
         let mut buffer = self.buffer();
         if !buffer.open {
@@ -122,7 +108,6 @@ impl Marks {
     }
 }
 
-/// Records debug events on the marks target, and nothing else.
 pub(crate) struct MarkLayer {
     clock: Uptime,
     marks: Marks,

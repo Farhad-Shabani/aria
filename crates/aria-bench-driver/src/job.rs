@@ -290,7 +290,6 @@ pub fn entry_id(path: &Path) -> Option<&str> {
         .filter(|stem| !stem.is_empty())
 }
 
-/// The audio and output paths come first, then what the engine and depth read.
 pub(crate) fn check_absolute<'a>(
     paths: impl IntoIterator<Item = &'a Path>,
     engine: &'a Engine,
@@ -325,7 +324,7 @@ pub(crate) const fn check_schema(found: u32, expected: u32) -> Result<(), JobErr
 
 const LATENCY_KIND: &str = "latency";
 
-/// Which driver path runs a job file. Accuracy jobs name no kind.
+/// An omitted job kind means accuracy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
     Accuracy,
@@ -373,8 +372,6 @@ pub(crate) fn write_job_file(path: &Path, job: &impl Serialize) -> Result<(), Jo
     })
 }
 
-/// A file of another schema is unsupported, and one asking for fields this
-/// build lacks is unreadable, so neither reads as malformed.
 pub(crate) fn read_job_file<F: DeserializeOwned>(path: &Path, schema: u32) -> Result<F, JobError> {
     let bytes = read_bytes(path)?;
     let malformed = |source| JobError::Malformed {

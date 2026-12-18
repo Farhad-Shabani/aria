@@ -32,7 +32,6 @@ pub(crate) const CLEANED: Cleanup = Cleanup {
     target: None,
 };
 
-/// What a depth that presses asks of the press.
 pub(crate) struct PressPlan<'j> {
     pub(crate) delivery: Delivery,
     pub(crate) names: Option<&'j VocabularyFiles>,
@@ -40,7 +39,6 @@ pub(crate) struct PressPlan<'j> {
 }
 
 impl<'j> PressPlan<'j> {
-    /// `None` for the depths that decode without a press.
     pub(crate) fn from_depth(depth: &'j Depth) -> Option<Self> {
         let (delivery, names, cleanup) = match depth {
             Depth::Model | Depth::Stream => return None,
@@ -98,7 +96,6 @@ impl Presser {
         })
     }
 
-    /// Delivers each press in `mode`, as a person's setting would.
     #[cfg(feature = "latency-bench")]
     pub(crate) fn with_output(mut self, mode: OutputMode) -> Self {
         self.settings.output_mode = mode;
@@ -133,8 +130,6 @@ impl Presser {
         (typed, outcome(executed))
     }
 
-    /// Runs one press from `capture` into `cursor`, calling `starting` just
-    /// before the pipeline starts and handing back what it returned.
     pub(crate) fn execute<C, D, R>(
         &mut self,
         capture: C,
@@ -265,7 +260,6 @@ fn settings(
     }
 }
 
-/// Delivers into memory: `typed` hears each successful insertion.
 pub(crate) struct Typing<F>(pub(crate) F);
 
 impl<F: Fn(&str) + Send + Sync + 'static> TextDelivery for Typing<F> {

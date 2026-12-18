@@ -1177,7 +1177,6 @@ impl TranscriptSegment {
         self.boundary_before.ended()
     }
 
-    /// The segment's sources for `text`, a rewrite of its own text.
     pub(crate) fn sources_of(&self, text: &str) -> Sources {
         self.origin.sources_of(&self.text, text)
     }

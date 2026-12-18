@@ -1,20 +1,5 @@
-//! Delivery for latency jobs: every insertion call a press makes, and the
-//! barrier that keeps the bench's field in step with each trial.
-//!
-//! Over stdin and stdout, in the grammar of [`BarrierLine`], once and then
-//! for each trial:
-//!
-//! ```text
-//! driver: barrier version V       the barrier version it speaks
-//!
-//! driver: barrier ready N         bench resets the field
-//! bench:  barrier go N P          driver runs the press, typing only into process P
-//! driver: barrier posted N H L    H is the SHA-256 of the text it posted, L its UTF-16 length
-//! bench:  barrier sealed N        the field held that text, and its edits are kept
-//! driver: N                       progress, as for every job
-//! ```
-//!
-//! Text never crosses stdout.
+//! The driver sends the version once. For each trial it sends `ready`, waits
+//! for `go`, sends `posted`, then waits for `sealed`.
 
 use std::io::{self, BufRead, Read, Write};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,17 +12,12 @@ use aria_voice::dictation::{Attempt, DeliveryWatch};
 
 use crate::replay::Uptime;
 
-/// The longest line the bench sends: the frame, `go`, a trial number and a
-/// process ID, with spaces between.
 const MAX_LINE: u64 = 64;
 
-/// One trial's insertion calls, each with when it ran, what the product laid
-/// out in it and how it ended. Clones share the record.
 #[derive(Clone)]
 pub(crate) struct Attempts {
     clock: Uptime,
     made: Arc<Mutex<Vec<TimelineAttempt>>>,
-    /// The process a field trial may type into: the bench's target.
     target: Option<u32>,
 }
 
@@ -50,7 +30,6 @@ impl Attempts {
         }
     }
 
-    /// Refuses every effect on a target other than process `pid`.
     pub(crate) fn with_target(self, pid: u32) -> Self {
         Self {
             target: Some(pid),
@@ -58,7 +37,6 @@ impl Attempts {
         }
     }
 
-    /// Every call recorded so far, in order.
     pub(crate) fn take(&self) -> Vec<TimelineAttempt> {
         std::mem::take(&mut *self.made.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -113,14 +91,11 @@ pub(crate) enum BarrierError {
     Unexpected { expected: String, found: String },
 }
 
-/// The driver's end of the barrier. Writes go to the progress stream, so a
-/// field job's stdout holds barrier lines between its progress lines.
 pub(crate) struct Barrier<R> {
     input: R,
 }
 
 impl<R: BufRead> Barrier<R> {
-    /// Announces the barrier version on `out`, before any trial.
     pub(crate) fn open(input: R, out: &mut impl Write) -> io::Result<Self> {
         say(
             out,
@@ -131,8 +106,6 @@ impl<R: BufRead> Barrier<R> {
         Ok(Self { input })
     }
 
-    /// Waits until the bench has reset its field for `trial`, and returns
-    /// the process the trial may type into.
     pub(crate) fn ready(&mut self, out: &mut impl Write, trial: u64) -> Result<u32, BarrierError> {
         say(out, BarrierLine::Ready { trial })?;
         self.expect(&format!("barrier go {trial} PID"), |line| match line {
@@ -141,7 +114,6 @@ impl<R: BufRead> Barrier<R> {
         })
     }
 
-    /// Waits until the bench's field holds `text`.
     pub(crate) fn posted(
         &mut self,
         out: &mut impl Write,
@@ -155,7 +127,6 @@ impl<R: BufRead> Barrier<R> {
         })
     }
 
-    /// Reads the next line, which `due` takes when it is the one expected.
     fn expect<T>(
         &mut self,
         expected: &str,

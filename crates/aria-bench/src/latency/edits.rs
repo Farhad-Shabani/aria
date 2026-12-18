@@ -1,19 +1,12 @@
-//! When each word of an output's final text landed, replayed from the edits
-//! the output reported.
-//!
-//! A word lands when it last became intact: the same characters, in order,
-//! with a word boundary on each side. Characters keep their identity across
-//! edits elsewhere, so typing the next word never moves an earlier word's
-//! time, while replacing one of its letters does.
+//! A word lands when its final characters and word boundaries become intact for
+//! the last time. Edits elsewhere do not reset its time.
 
 use std::collections::HashMap;
 use std::ops::Range;
 
 use aria_bench_driver::OutputEdit;
 
-/// Punctuation that can sit at either edge of a word without being part of
-/// it, so a closing period never delays the word before it. Symbols a word
-/// can be written as, like `@` or `%`, are not here.
+/// Keep symbols such as `@` and `%` that can stand for spoken words.
 const EDGE_PUNCTUATION: &[char] = &[
     '.', ',', ';', ':', '!', '?', '…', '"', '\'', '“', '”', '‘', '’', '(', ')', '[', ']', '{', '}',
     '«', '»', '¿', '¡',
@@ -35,16 +28,12 @@ pub enum EditError {
     FinalTextDiffers,
 }
 
-/// A word of the final text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Token {
-    /// Byte range in the final text.
     pub(super) range: Range<usize>,
     pub(super) landed_ns: u64,
 }
 
-/// Every word of `final_text` with the time it landed. The output starts
-/// empty, as the field target leaves it after a reset.
 pub(super) fn landed_tokens(
     edits: &[OutputEdit],
     final_text: &str,
@@ -71,8 +60,6 @@ pub(super) fn landed_tokens(
         .map(|(word, ids)| (ids[0], word))
         .collect();
 
-    // The final words are only known once every edit has run, so a second
-    // replay finds when each became intact for the last time.
     let mut replay = TrackedText::default();
     let mut intact_since: Vec<Option<u64>> = vec![None; words.len()];
     let mut intact = vec![false; words.len()];
@@ -108,7 +95,6 @@ pub(super) fn landed_tokens(
         .collect())
 }
 
-/// The words of `text` as owned strings, split the way output text is.
 pub(super) fn words(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     word_ranges(&chars)
@@ -117,7 +103,6 @@ pub(super) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Runs of non-space characters, without their edge punctuation.
 fn word_ranges(text: &[char]) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut start = 0;
@@ -146,7 +131,6 @@ fn word_ranges(text: &[char]) -> Vec<Range<usize>> {
     ranges
 }
 
-/// An output's text, with an identity for every character it ever held.
 #[derive(Default)]
 struct TrackedText {
     text: Vec<char>,
@@ -155,10 +139,8 @@ struct TrackedText {
 }
 
 impl TrackedText {
-    /// A replacement keeps the characters it leaves unchanged at either end, so
-    /// rewriting a whole sentence to add its period moves none of its words.
-    /// Anything between the first and last change counts as retyped, which
-    /// can only make a word land later, never earlier.
+    /// Preserve matching ends of a replacement so adding punctuation does not
+    /// retime unchanged words.
     fn apply(&mut self, index: usize, edit: &OutputEdit) -> Result<(), EditError> {
         let replaced = self.char_range(index, &edit.replaced)?;
         let inserted: Vec<char> = edit.inserted.chars().collect();

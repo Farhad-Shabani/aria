@@ -1,13 +1,3 @@
-//! Where each landed word's latency went, from the marks the product emitted
-//! as the word crossed its pipeline.
-//!
-//! A word's output token sits in one successful insertion call's text, whose
-//! layout names the sink piece that wrote it, and the piece's sink mark names
-//! its source word ordinals and whether they pair with its words one for
-//! one. Each ordinal's marks then bound the stages. A word whose path has a
-//! missing boundary, a negative interval or a boundary out of order is
-//! unsplit: its latency stands without stages.
-
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -18,7 +8,6 @@ use aria_bench_driver::{
 use super::alignment::{SAMPLE_NANOS, signed};
 use super::stats::{Rank, percentile};
 
-/// What the driver recorded of one trial's path through the product.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Trace<'t> {
     pub marks: &'t [TimelineMark],
@@ -85,12 +74,10 @@ impl Stage {
     }
 }
 
-/// One word's latency by stage, in nanoseconds.
+/// Stage durations use nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stages {
-    /// In `Stage::ALL` order.
     spans: [i64; 11],
-    /// The word's latency less every stage.
     unattributed: i64,
 }
 
@@ -104,77 +91,54 @@ impl Stages {
     }
 }
 
-/// How one landed word's latency splits into stages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attribution {
-    /// Along its own source word's path.
     Split(Stages),
-    /// Its group's source words could not be told apart, so each boundary is
-    /// the latest of theirs.
+    /// Each boundary uses the latest time across the group's source words.
     Merged(Stages),
-    /// No trustworthy path. Its latency still counts.
+    /// The word still counts toward latency.
     Unsplit,
 }
 
-/// One trial's marks, indexed by what each boundary looks up.
 pub(super) struct Paths<'t> {
     text: &'t str,
     sends: &'t [ChunkSend],
-    /// `(end, at_ns)` in time order.
     available: Vec<(u64, u64)>,
-    /// Each ordinal's first finalization: `(segment, at_ns)`.
     finalized: HashMap<u32, (u64, u64)>,
-    /// Each segment's first removal from the hearing queue.
     dequeued: HashMap<u64, u64>,
     released: HashMap<u32, u64>,
     passes: Vec<Pass<'t>>,
-    /// `(words, at_ns)` in time order.
     deferred: Vec<(&'t [u32], u64)>,
     sinks: HashMap<u64, Piece<'t>>,
-    /// The successful insertion calls, in the order they built the text.
     payloads: Vec<Payload<'t>>,
 }
 
-/// One correction pass.
 struct Pass<'t> {
     start_ns: u64,
     end_ns: u64,
     words: &'t [u32],
 }
 
-/// One piece of text as it entered the sink.
 struct Piece<'t> {
     sources: &'t [u32],
-    /// Whether `sources` pair one for one, in order, with the words
-    /// correction started from.
     per_word: bool,
     at_ns: u64,
 }
 
-/// One successful insertion call.
 struct Payload<'t> {
-    /// Where its text sits in the final text.
     bytes: Range<usize>,
-    /// Empty when the product named none for the call, so no word in it
-    /// splits.
     layout: &'t [PlacedPiece],
     start_ns: u64,
 }
 
-/// What one output token reached through its piece.
 struct Reached {
     ordinals: Vec<u32>,
-    /// Whether its piece's sources pair one for one with words.
     per_word: bool,
     sink_ns: u64,
     attempt_ns: u64,
 }
 
 impl<'t> Paths<'t> {
-    /// `None` when the trace cannot be joined to `text`, the text the
-    /// successful insertion calls built: a lost mark, calls that built
-    /// another text, a layout reaching past its call's text, or correction
-    /// passes that don't pair.
     pub(super) fn from_trace(trace: &Trace<'t>, text: &'t str) -> Option<Self> {
         if trace.marks_dropped > 0 {
             return None;
@@ -275,9 +239,6 @@ impl<'t> Paths<'t> {
         (built == text.len()).then_some(paths)
     }
 
-    /// The attribution of each spoken word of one landed group. `tokens` are
-    /// the byte ranges of the output words that wrote it, `ends` where each
-    /// of its spoken words ends in the padded replay, in samples.
     pub(super) fn group(
         &self,
         origin_ns: u64,
@@ -329,7 +290,6 @@ impl<'t> Paths<'t> {
         )
     }
 
-    /// The piece that wrote `token`, and the ordinals it pins on it.
     fn reached(&self, token: &Range<usize>) -> Option<Reached> {
         let payload = self
             .payloads
@@ -361,8 +321,6 @@ impl<'t> Paths<'t> {
         })
     }
 
-    /// The stages of a spoken word ending at sample `end` and written from
-    /// `sources`, through the tokens that hold them.
     fn stages(
         &self,
         origin_ns: u64,
@@ -458,14 +416,12 @@ impl<'t> Paths<'t> {
     }
 }
 
-/// The latest of `boundary` over `sources`, or `None` when one has none.
 fn latest(sources: &[u32], boundary: impl Fn(u32) -> Option<u64>) -> Option<u64> {
     sources
         .iter()
         .try_fold(0, |latest, &word| Some(latest.max(boundary(word)?)))
 }
 
-/// Byte offsets where each whitespace-separated word of `text` starts.
 fn word_starts(text: &str) -> Vec<usize> {
     let mut starts = Vec::new();
     let mut in_word = false;
@@ -479,21 +435,19 @@ fn word_starts(text: &str) -> Vec<usize> {
     starts
 }
 
-/// The middle and tail of one quantity over a build's split words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spread {
-    /// Nanoseconds; `None` without split words.
+    /// Nanoseconds. No value without split or merged words.
     pub p50: Option<i64>,
     pub p90: Option<i64>,
 }
 
-/// One build's stages, for diagnosis: no check reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageReport {
     pub split: usize,
     pub merged: usize,
     pub unsplit: usize,
-    /// Each stage in `Stage::ALL` order, over split and merged words.
+    /// Stage percentiles include split and merged words only.
     pub stages: Vec<(Stage, Spread)>,
     pub unattributed: Spread,
 }
@@ -542,9 +496,6 @@ fn spread(nanos: impl Iterator<Item = i64>) -> Spread {
 
 #[cfg(test)]
 pub(super) mod worked {
-    //! The design's worked trial: `twenty five` written `25.`, where a
-    //! refused call precedes the one that inserts `25`.
-
     use super::*;
 
     pub(in crate::latency) const MS: u64 = 1_000_000;
@@ -574,7 +525,6 @@ pub(super) mod worked {
         }
     }
 
-    /// An insertion call whose text is `piece`, with no space added.
     fn attempt(
         start_ms: u64,
         end_ms: u64,
@@ -594,9 +544,6 @@ pub(super) mod worked {
         }
     }
 
-    /// `twenty` ends at sample 1680 and `five` at 4880, each its own
-    /// segment and ordinal. `twenty` is deferred after its first pass
-    /// until `five` joins it as `25`.
     pub(in crate::latency) fn recorded() -> Recorded {
         Recorded {
             marks: vec![
@@ -671,7 +618,6 @@ pub(super) mod worked {
         }
     }
 
-    /// Stages in milliseconds, in `Stage::ALL` order.
     pub(in crate::latency) fn split(spans_ms: [i64; 11]) -> Attribution {
         Attribution::Split(stages(spans_ms))
     }
@@ -753,7 +699,6 @@ mod tests {
 
     #[test]
     fn a_source_word_spoken_as_two_merges_them_at_the_latest_boundaries() {
-        // The decoder finalizes `25` as one word, ordinal 0, once `five` ends.
         let mut merged = recorded();
         merged.marks = vec![
             mark(125, MarkKind::Available { end: 1_920 }),

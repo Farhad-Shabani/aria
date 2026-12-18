@@ -56,8 +56,6 @@ impl<'runtime> Context<'runtime> {
         })
     }
 
-    /// A host stands in for the person: the bench, for one, clears the
-    /// environment that would mark its run unattended.
     pub(super) fn with_hosting(mut self, hosting: Hosting) -> Self {
         self.attended &= !hosting.is_hosted();
         self.hosting = hosting;

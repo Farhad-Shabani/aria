@@ -1,7 +1,3 @@
-//! `run.json`: what a latency run ran and how its blocks ended, so
-//! `latency compare` can score it again. A field block's field file beside
-//! it holds what the field saw of each trial.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -15,13 +11,9 @@ use crate::speech::driver::Driver;
 
 pub(super) const RUN_FILE: &str = "run.json";
 pub(super) const VERSION: u32 = 4;
-/// Bump this whenever the rules for matching receipts, scoring trials or
-/// gating change, so a run is never scored again under rules it wasn't
-/// scored by.
+/// Bump this when matching, scoring or verdict rules change.
 pub(super) const SCORING: u32 = 2;
 
-/// The one field every version of `run.json` holds, read before the rest so
-/// an old record is refused by its version.
 #[derive(Deserialize)]
 pub(super) struct Versioned {
     pub(super) version: u32,
@@ -33,7 +25,6 @@ pub(super) struct RunFile {
     pub(super) version: u32,
     pub(super) scoring: u32,
     pub(super) corpus: CorpusRecord,
-    /// Each entry's alignment hash, by entry ID.
     pub(super) alignments: BTreeMap<String, String>,
     pub(super) settings: Settings,
     pub(super) baseline: DriverRecord,
@@ -42,14 +33,13 @@ pub(super) struct RunFile {
     pub(super) text: TextRecord,
 }
 
-/// What became of the text the run's trials typed, which comparing needs.
+/// The run records its deletion policy before cleanup. The record does not
+/// confirm deletion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum TextRecord {
     Retained,
-    /// Deleted once `report.json` was written.
     DeletedAfterReport,
-    /// Deleted after scoring failed, so no report holds the run.
     DeletedUnscored,
 }
 
@@ -108,11 +98,8 @@ impl From<SideRecord> for Side {
 #[serde(deny_unknown_fields)]
 pub(super) struct BlockRecord {
     pub(super) side: SideRecord,
-    /// The timeline's file name in the run folder.
     pub(super) timeline: String,
-    /// What the field saw of each trial, for a field block.
     pub(super) field: Option<String>,
-    /// The scheduled trials, after the warm-up.
     pub(super) trials: Vec<TrialRecord>,
     pub(super) ended: Ended,
 }
@@ -127,12 +114,10 @@ pub(super) struct TrialRecord {
     pub(super) padding: u64,
 }
 
-/// The IDs a block's driver runs, warm-up first.
 pub(super) fn block_ids(trials: &[TrialRecord]) -> impl Iterator<Item = u64> + '_ {
     std::iter::once(WARM_UP).chain(trials.iter().map(|trial| trial.trial))
 }
 
-/// What the field saw of one trial, kept privately beside its timeline.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FieldRecord {
@@ -145,26 +130,12 @@ pub(super) struct FieldRecord {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Ended {
     Complete,
-    Failed {
-        reason: String,
-    },
-    Crashed {
-        reason: String,
-    },
-    Refused {
-        reason: String,
-    },
-    Unreceived {
-        trial: u64,
-    },
-    Untrusted {
-        trial: u64,
-        reason: String,
-    },
-    Broken {
-        reason: String,
-    },
-    /// An earlier field block stopped, so this one never ran.
+    Failed { reason: String },
+    Crashed { reason: String },
+    Refused { reason: String },
+    Unreceived { trial: u64 },
+    Untrusted { trial: u64, reason: String },
+    Broken { reason: String },
     Unrun,
 }
 

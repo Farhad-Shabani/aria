@@ -83,10 +83,8 @@ pub(super) fn log_filter(overrides: Option<&str>) -> EnvFilter {
     }
 }
 
-/// [`log_filter`], except that a build that emits latency marks keeps them
-/// out whatever `RUST_LOG` says: anyone who could set it would get per-word
-/// timings of dictations. A directive can't, since one naming a field or a
-/// span still enables them. Any other build gets the plain filter.
+/// A span or field directive in `RUST_LOG` can enable per-word timings. Block
+/// the marks target independently.
 fn daemon_log_filter<S>(overrides: Option<&str>) -> impl Filter<S> + use<S>
 where
     EnvFilter: Filter<S>,
@@ -175,7 +173,6 @@ mod tests {
             Some("aria::marks[mark]=debug"),
         ] {
             let kept = marks_kept(daemon_log_filter(overrides));
-            // Without the plain filter's hint, tracing can't skip disabled levels up front.
             assert_eq!(
                 Filter::<tracing_subscriber::Registry>::max_level_hint(&daemon_log_filter(
                     overrides
@@ -186,7 +183,6 @@ mod tests {
             if aria_kit::marks::EMITTED {
                 assert!(!kept, "{overrides:?}");
             } else {
-                // With no marks to keep out, the filter is the plain one.
                 assert_eq!(kept, marks_kept(log_filter(overrides)), "{overrides:?}");
             }
         }

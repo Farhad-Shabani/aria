@@ -124,8 +124,7 @@ impl DaemonBuilder {
         self
     }
 
-    /// Records each dictation on the presses the host pushes into
-    /// `capture`, whatever capture the settings choose. The run is
+    /// Hosted capture replaces the configured input and makes the daemon run
     /// unattended.
     #[cfg(feature = "latency-bench")]
     pub fn with_hosted_capture(mut self, capture: HostedCapture) -> Self {
@@ -133,8 +132,8 @@ impl DaemonBuilder {
         self
     }
 
-    /// Has every effect dictation delivery has on its target pass `watch`
-    /// first. The run is unattended.
+    /// The watch can block delivery before it affects the target. The daemon
+    /// runs unattended.
     #[cfg(feature = "latency-bench")]
     pub fn with_delivery_watch(mut self, watch: Arc<dyn DeliveryWatch>) -> Self {
         self.hosting = self.hosting.watching(watch);

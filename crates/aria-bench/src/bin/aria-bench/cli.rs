@@ -1,6 +1,3 @@
-//! What the `stt` and `latency` commands share: where the workspace keeps
-//! corpora and drivers, the engine flags, and how a command exits.
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -54,7 +51,6 @@ pub(crate) enum Exit {
     Clean,
     Failed,
     Usage,
-    /// The command measured but judged nothing.
     Measured,
     Interrupted,
 }
@@ -108,7 +104,6 @@ pub(crate) fn named_corpus_folder(root: &Path, name: &str) -> Result<PathBuf, Co
     Ok(root.join(CORPORA).join(name))
 }
 
-/// A name means build/corpora/NAME. A value holding `/` is the corpus folder.
 pub(crate) fn corpus_folder(value: &str, root: &Path) -> anyhow::Result<PathBuf> {
     Ok(match locate(value)? {
         Location::Given(path) => path,

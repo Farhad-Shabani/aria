@@ -124,7 +124,6 @@ impl Driver {
         })
     }
 
-    /// The same driver, run with `HOME` at `home`.
     pub fn in_home(&self, home: &Path) -> Self {
         Self {
             path: self.path.clone(),
@@ -294,8 +293,6 @@ impl Driver {
         Ok(command)
     }
 
-    /// Runs the driver once on `job_file`, forwarding each of `ids` it
-    /// reports, and stops it once it reports none within its window.
     pub(crate) fn attempt(
         &self,
         job_file: &Path,
@@ -382,17 +379,12 @@ pub(crate) struct Attempt {
     pub(crate) stderr: String,
 }
 
-/// How a driver process ended.
 pub(crate) enum Exit {
-    /// With a code the driver contract names.
     Coded(DriverExit, ExitStatus),
-    /// Without one: another code, a signal, or no progress within its
-    /// window.
     Stopped(Ending),
 }
 
 impl Exit {
-    /// How a wait for a driver that had `window` to make progress ended.
     pub(crate) fn from_wait(
         waited: WaitOutcome,
         window: Duration,

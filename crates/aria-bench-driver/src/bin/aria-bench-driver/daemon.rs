@@ -1,7 +1,3 @@
-//! Latency trials through a daemon the driver hosts in the job's sandbox:
-//! the replay, marks, attempts and barrier of a pipeline block, with each
-//! press a Start sent over the daemon's own socket.
-
 use std::convert::Infallible;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -41,22 +37,14 @@ use crate::replay::{Cue, Replay, Uptime};
 use crate::run::Startup;
 use crate::{Failure, Unsupported, build};
 
-/// History stays off, so the sandbox keeps no dictated text. Daemon runs
-/// don't time the history sink.
 const HISTORY_ENABLED: bool = false;
 
-/// Checks each effect a trial may have, beyond its target.
 pub(crate) type Guard = fn(Option<u32>) -> Result<(), DeliveryError>;
 
-/// Lets every effect on the trial's target through.
 pub(crate) fn admit(_process: Option<u32>) -> Result<(), DeliveryError> {
     Ok(())
 }
 
-/// Hosts the daemon with `HOME` at the job's sandbox, then runs each trial
-/// in step with the bench over `input` and `out`. A job naming the owner's
-/// voice has the daemon pass only that voice. `guard` checks each delivery
-/// effect the trial may have.
 pub(crate) fn run_with(
     job: &LatencyJob,
     home: &Path,
@@ -136,7 +124,7 @@ pub(crate) fn run_with(
     aria_testkit::create_login_keychain(sandbox)
         .context("creating the sandbox's Keychain")
         .map_err(Failure::Failed)?;
-    // Beside the sandbox a socket path can outgrow the system's limit.
+    // Putting the socket under the sandbox can exceed the socket path limit.
     let runtime = tempfile::Builder::new()
         .prefix("aria-bench-daemon")
         .tempdir()
@@ -189,7 +177,7 @@ pub(crate) fn run_with(
         model,
         device: resolved.device,
         language: resolved.language.as_str().to_owned(),
-        // The daemon writes for whichever app is in front at each press.
+        // The frontmost app determines the writing style for each press.
         writing: None,
         strategy: stream.map_or("none", StreamPlan::strategy).to_owned(),
         stride_ms: stream.map(StreamPlan::stride_ms),
@@ -250,8 +238,6 @@ pub(crate) fn run_with(
     Ok(startup)
 }
 
-/// The sandbox's settings: the job's engine, with history and project
-/// vocabulary off, and with `own_voice` only the owner's voice passing.
 fn write_settings(
     sandbox: &Path,
     engine: &Engine,
@@ -269,7 +255,6 @@ fn write_settings(
     private_fs::prepare_directory(folder)
         .with_context(|| format!("preparing {}", folder.display()))
         .map_err(Failure::Failed)?;
-    // A JSON string is a TOML basic string.
     let quoted = |value: &str| serde_json::Value::from(value).to_string();
     let named = |path: &Path| {
         path.to_str().map(quoted).ok_or_else(|| {
@@ -285,7 +270,6 @@ fn write_settings(
         named(&resolved.model)?,
         quoted(resolved.language.as_str()),
     );
-    // Only parakeet takes a device setting; every other engine picks its own.
     if LocalStt::named(&engine.backend) == Some(LocalStt::Parakeet) {
         settings.push_str(&format!("device = {}\n", quoted(resolved.device.name())));
     }
@@ -309,9 +293,7 @@ fn write_settings(
         .map_err(Failure::Failed)
 }
 
-/// What `own_voice` names, once its enrolled voices hold a readable owner
-/// the shipped speaker model can compare against. Every profile must read:
-/// a voice the daemon skips would change whose words pass.
+/// Skipping an unreadable profile can change which speakers pass.
 fn owner_ready(own_voice: &OwnVoice) -> Result<OwnVoiceIdentity, Failure> {
     let profiles = &own_voice.profiles_dir;
     let stored = read_enrolled(profiles).map_err(|error| {
@@ -350,8 +332,6 @@ fn owner_ready(own_voice: &OwnVoice) -> Result<OwnVoiceIdentity, Failure> {
     })
 }
 
-/// The trial whose attempts the daemon's delivery records. Between trials
-/// there is none, and the watch refuses every effect.
 #[derive(Clone)]
 struct Watched {
     clock: Uptime,
@@ -390,7 +370,6 @@ impl DeliveryWatch for Watched {
     }
 }
 
-/// The hosted daemon, as the trials reach it.
 struct Hosted {
     session: DaemonSession,
     capture: HostedCapture,
@@ -402,9 +381,6 @@ struct Hosted {
 }
 
 impl Hosted {
-    /// Sends one Start for `trial`, replaying its audio into the hosted
-    /// press, with delivery recorded in `attempts`. The caller fills in
-    /// what it delivered.
     fn run(&self, trial: &LatencyTrial, attempts: &Attempts) -> TimelineTrial {
         let clock = self.clock;
         let (input, schedule) = match trial_input(trial, self.pacing) {
@@ -416,8 +392,6 @@ impl Hosted {
         let (feed, fed) = mpsc::channel();
         let pushed = PushedFeed::new(Vec::new(), fed, REPLAY_STALL, move |_end| drop(capturing));
         let ready = cues.clone();
-        // The replay thread outlives every press, so this fails only if it
-        // panicked, which joining it reports.
         let press = HostedPress::new(pushed, move || {
             drop(ready.send(Cue::Ready(clock.now_ns())));
         });
@@ -446,8 +420,8 @@ impl Hosted {
             drop(cues);
             let started = self.session.request_dictation(self.request.clone(), |_| {});
             let ended_ns = clock.now_ns();
-            // A Start that failed before capture leaves its press waiting,
-            // and with it the only sender of the replay's ready cue.
+            // If Start failed before capture, drop the pending press to unblock
+            // replay before joining it.
             drop(self.capture.withdraw());
             let replayed = replaying
                 .join()
@@ -499,14 +473,11 @@ mod tests {
     const JOB: &str = "ARIA_BENCH_DAEMON_JOB";
     const SPEECH: &[u8] = include_bytes!("../../../../aria-kit/tests/fixtures/speech.wav");
 
-    /// Refuses each effect before it happens, so the press types nothing
-    /// and leaves the clipboard alone.
     fn refuse(_: Option<u32>) -> Result<(), DeliveryError> {
         Err(DeliveryError::ClipboardRejected)
     }
 
-    // The hosted daemon reads its home from HOME, which only a child process
-    // can be given.
+    // Run in a child process so the sandbox HOME cannot affect other tests.
     #[test]
     #[ignore = "requires ARIA_TEST_WHISPER_MODEL and real native inference"]
     fn a_daemon_block_marks_each_press_from_request_to_claim() {

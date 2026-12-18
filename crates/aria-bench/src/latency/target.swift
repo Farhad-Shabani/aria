@@ -14,8 +14,7 @@ private struct Event: Encodable {
   let utf8Bytes: Int
 }
 
-/// One change to the field's text: `length` UTF-16 units at `location` of the
-/// text before it, replaced by `inserted`.
+/// Measure location and length in UTF-16 units before the edit.
 private struct Edit: Encodable {
   let uptimeNs: UInt64
   let location: Int
@@ -131,8 +130,6 @@ private final class Target: NSObject, NSApplicationDelegate, NSWindowDelegate, N
       edits.removeAll(keepingCapacity: true)
       insertedBytes = 0
       focusLost = false
-      // A reset that never got focus still answers, unarmed, so the bench
-      // stops the block before the driver types anything.
       armed = active
       sendSnapshot()
     case "snapshot":
@@ -155,8 +152,6 @@ private final class Target: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     events.append(Event(uptimeNs: received, utf8Bytes: byteCount))
   }
 
-  // Text storage reports every change with its range, including several in
-  // one text change, so a replay of these edits rebuilds the field exactly.
   func textStorage(
     _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
     range editedRange: NSRange, changeInLength delta: Int
