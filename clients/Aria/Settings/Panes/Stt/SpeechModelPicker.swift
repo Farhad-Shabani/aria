@@ -57,6 +57,12 @@ struct SpeechModelPicker: View {
             case .idle, .failed:
                 EmptyView()
             }
+        } else if !usesServer, let download = models.currentDownload {
+            Button("Download") {
+                engineChange.start(download.id) { await setup.refresh() }
+            }
+            .accessibilityLabel("Download \(download.label)")
+            .disabled(runner.isRunning)
         }
     }
 

@@ -32,6 +32,12 @@ struct SpeechModels: Equatable {
     var onMac: [Model] { models.filter { $0.size == nil } }
     var toDownload: [Model] { models.filter { $0.size != nil } }
 
+    /// The active model when its current files are not yet on this Mac.
+    var currentDownload: Model? {
+        guard let current, let model = model(current), model.size != nil else { return nil }
+        return model
+    }
+
     func model(_ id: String) -> Model? {
         models.first { $0.id == id }
     }
