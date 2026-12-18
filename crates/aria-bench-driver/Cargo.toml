@@ -12,7 +12,7 @@ publish              = false
 workspace = true
 
 [features]
-latency-bench = [ "aria-daemon/latency-bench", "aria-kit/latency-bench", "aria-voice/latency-bench" ]
+latency-bench = [ "aria-daemon/latency-bench", "aria-kit/latency-bench", "aria-voice/latency-bench", "dep:toml_edit" ]
 
 [dependencies]
 aria-daemon   = { workspace = true }
@@ -29,6 +29,7 @@ serde_json         = { workspace = true }
 sha2               = { workspace = true }
 tempfile           = { workspace = true }
 thiserror          = { workspace = true }
+toml_edit          = { workspace = true, features = [ "display" ], optional = true }
 tracing            = { workspace = true }
 tracing-subscriber = { workspace = true }
 

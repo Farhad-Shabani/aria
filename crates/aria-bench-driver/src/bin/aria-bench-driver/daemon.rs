@@ -255,7 +255,7 @@ fn write_settings(
     private_fs::prepare_directory(folder)
         .with_context(|| format!("preparing {}", folder.display()))
         .map_err(Failure::Failed)?;
-    let quoted = |value: &str| serde_json::Value::from(value).to_string();
+    let quoted = |value: &str| toml_edit::Value::from(value);
     let named = |path: &Path| {
         path.to_str().map(quoted).ok_or_else(|| {
             unusable(&format!(
@@ -452,6 +452,37 @@ fn outcome(started: Result<DictationOutcome, ClientError>) -> TrialOutcome {
         }
         Err(error) => TrialOutcome::Failed(error_chain(&error)),
     }
+}
+
+#[test]
+fn sandbox_settings_preserve_model_and_profile_paths() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+    let models = home.join("Mödel\x7f \"one\"\\two");
+    let engine = Engine {
+        backend: "parakeet".to_owned(),
+        model: Some(models.join("speech")),
+        device: Some(aria_bench_driver::Device::Cpu),
+        language: None,
+        python: None,
+    };
+    let resolved = engine::resolve(&engine, home).unwrap();
+    let voice = OwnVoice {
+        speaker_model: models.join("speaker's model"),
+        segmentation_model: models.join("segment\tmodel"),
+        profiles_dir: home.join("profiles\n[history]\nenabled = true"),
+    };
+
+    write_settings(home, &engine, &resolved, Some(&voice)).unwrap();
+
+    let settings = aria_settings::load(home).unwrap();
+    assert_eq!(settings.stt.model.as_deref(), resolved.model.to_str());
+    assert_eq!(settings.speaker.model, Some(voice.speaker_model));
+    assert_eq!(
+        settings.speaker.segmentation_model,
+        Some(voice.segmentation_model)
+    );
+    assert_eq!(settings.speaker.profiles_dir, Some(voice.profiles_dir));
 }
 
 #[cfg(all(test, target_os = "macos"))]
