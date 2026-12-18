@@ -76,7 +76,7 @@ rust-test-all:
     cargo test --locked --workspace --doc {{ rust_native_features }}
 
 # Check every optional feature on its own
-rust-features: rust-kit-features rust-stt-features rust-tts-features rust-wake-features
+rust-features: rust-kit-features rust-stt-features rust-tts-features rust-wake-features rust-release-features
 
 # Check the toolkit's hardware and model features one at a time
 rust-kit-features:
@@ -121,6 +121,17 @@ rust-wake-features:
     for engine in livekit openwakeword; do
         cargo check --locked -p aria-wake --no-default-features --all-targets --features "$engine"
     done
+
+# Check that the shipped aria binary turns on no latency-bench feature
+rust-release-features:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Release builds the aria binary alone, so its features resolve from `-p aria`.
+    features="$(cargo tree --locked -p aria --target all -e normal --prefix none -f '{p} [{f}]')"
+    if grep -E '[[,]latency-bench[],]' <<<"$features"; then
+        echo "the aria binary turns on latency-bench, so it would ship latency marks" >&2
+        exit 1
+    fi
 
 # Prove the browser pipeline still compiles for wasm
 rust-wasm:
