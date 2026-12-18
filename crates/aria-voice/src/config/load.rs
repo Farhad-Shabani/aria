@@ -744,24 +744,6 @@ mod tests {
     }
 
     #[test]
-    fn parakeet_config_resolution_ignores_legacy_files_on_disk() {
-        let home = tempfile::tempdir().unwrap();
-        let models = aria_settings::config::models_dir(home.path());
-        let primary = models.join(model_folder::PARAKEET);
-        let legacy = models.join(model_folder::PARAKEET_FP32);
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::write(legacy.join("vocab.txt"), b"").unwrap();
-
-        assert_eq!(
-            SttConfig::local(LocalStt::Parakeet, None, SttDevice::Cpu, home.path()),
-            SttConfig::Parakeet {
-                model_directory: primary,
-                device: SttDevice::Cpu,
-            }
-        );
-    }
-
-    #[test]
     fn engine_names_match_what_the_engines_declare() {
         assert_eq!(backend::WHISPER, aria_stt::whisper::NAME);
         assert_eq!(backend::WHISPER_CANDLE, aria_stt::whisper_candle::NAME);

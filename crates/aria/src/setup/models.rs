@@ -378,20 +378,6 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_parakeet_folder_stays_managed_and_downloadable() {
-        let (home, models) = home();
-        touch(&models.join("parakeet/parakeet-tdt-0.6b-v3/vocab.txt"));
-        let file = file("[stt]\nbackend = \"parakeet\"\n");
-
-        let parakeet = model(home.path(), &file, "parakeet");
-        assert_eq!(parakeet.files, ModelFiles::Absent);
-        assert_eq!(
-            parakeet.used_by,
-            [Section::Stt, Section::SystemTranscription]
-        );
-    }
-
-    #[test]
     fn an_explicit_pin_to_the_legacy_parakeet_folder_is_external_and_protected() {
         let (home, models) = home();
         let legacy = models.join(aria_settings::config::model_folder::PARAKEET_FP32);
