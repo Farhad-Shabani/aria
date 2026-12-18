@@ -288,6 +288,26 @@ fn a_joined_filename_across_a_pause_keeps_the_extension_once(
 }
 
 #[rstest::rstest]
+#[case::covers_tail("tree.", 1.95, "tree")]
+#[case::partial_overlap("tree.", 1.6, "tree with")]
+#[case::different_word("three.", 1.95, "tree with")]
+fn only_a_closing_repeat_covering_the_waiting_audio_retracts_the_tail(
+    #[case] last: &str,
+    #[case] end: f32,
+    #[case] expected: &str,
+) {
+    const SPOKEN: [Spoken; 2] = [("tree", 8_000, 0.0, 0.4), ("with", 7_000, 1.5, 1.9)];
+    let run = replay(cadence(20_000), &SPOKEN, 2.05, |window| {
+        if window.len() == sample_at(2.05) {
+            Hypothesis::with_words(last, vec![TimedWord { start: 0.0, end }])
+        } else {
+            whole_hypothesis(&SPOKEN, window)
+        }
+    });
+    assert_eq!(run.transcript(), expected);
+}
+
+#[rstest::rstest]
 #[case::continues("one", Some(false))]
 #[case::ends("one.", Some(true))]
 #[case::unknown("", None)]

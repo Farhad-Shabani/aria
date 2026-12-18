@@ -140,6 +140,7 @@ fn words_share_audio_and_lie_apart_only_beyond_drift() {
 #[case::a_new_mark("C", "I,", "CI?", "I?")]
 #[case::a_comma_kept("C", "I", "CI,", "I,")]
 #[case::no_symbol_said_twice("src", "slash", "src/", "slash")]
+#[case::compound("Main", "Hall", "Mainhall,", "Hall,")]
 fn a_waiting_word_merged_into_a_delivered_one_goes_out_as_the_decode_marks_it(
     #[case] delivered: &str,
     #[case] waiting: &str,
@@ -157,6 +158,35 @@ fn a_waiting_word_merged_into_a_delivered_one_goes_out_as_the_decode_marks_it(
     );
 
     assert_eq!(text_of(out).as_deref(), Some(typed));
+}
+
+#[test]
+fn a_compound_before_the_delivery_boundary_stays_whole() {
+    let joined = [("today", 0.0, 0.4), ("to", 0.4, 0.6)];
+    let split = [("to", 0.0, 0.2), ("day", 0.2, 0.4), ("to", 0.4, 0.6)];
+    let closing = [joined[0], joined[1], ("Americans.", 0.6, 1.2)];
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&joined));
+    agreement.agree(spoken_at(&split), None);
+    let (out, _) = agreement.agree(spoken_at(&closing), None);
+    assert!(out.is_none());
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some("Americans.")
+    );
+}
+
+#[test]
+fn a_compound_does_not_take_its_suffix_from_later_speech() {
+    let mut agreement = Agreement::default();
+    let main = ("Main", 0.0, 0.4);
+    agreement.agree(spoken_at(&[main]), None);
+    agreement.agree(spoken_at(&[main, ("hall", 0.8, 1.1)]), None);
+    let later = spoken_at(&[("Mainhall", 0.0, 0.4), ("liked", 0.8, 1.1)]);
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some("liked")
+    );
 }
 
 #[test]

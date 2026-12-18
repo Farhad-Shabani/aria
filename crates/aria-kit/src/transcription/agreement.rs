@@ -522,7 +522,7 @@ impl AgreementState {
         if hypothesis.words().is_empty() && !hypothesis.as_str().trim().is_empty() {
             self.untimed = true;
         }
-        let heard = self.read_decode(&hypothesis, decode_from, pause);
+        let heard = self.read_decode(&hypothesis, decode_from, pause, closing);
         let heard_count = heard.len();
         let skipped = self.skipped_speech(&loudness, &heard);
         let (confirmed, standing) = self.buffer.agreement.agree(heard, skipped);
@@ -567,6 +567,7 @@ impl AgreementState {
         hypothesis: &Hypothesis,
         decoded_from: u64,
         pause: BufferPause,
+        closing: bool,
     ) -> Vec<Word> {
         let pause_end = match pause {
             BufferPause::None => None,
@@ -582,7 +583,7 @@ impl AgreementState {
                 from: decoded_from,
                 pause_end,
             };
-            match self.buffer.agreement.split_lookback(words, window) {
+            match self.buffer.agreement.split_lookback(words, window, closing) {
                 Ok(words) => words,
                 Err(UntimedLookback) => {
                     tracing::debug!("lookback decode has an untimed word; buffers decode alone");
@@ -990,6 +991,7 @@ impl Agreement {
         &mut self,
         mut words: Vec<Word>,
         window: LookbackWindow,
+        closing: bool,
     ) -> Result<Vec<Word>, UntimedLookback> {
         if words.iter().any(|word| word.span.is_none()) {
             self.lookback = None;
@@ -999,6 +1001,22 @@ impl Agreement {
         decode::split_extension(&mut words, self.delivered.words(), self.start);
         let again = self.delivered_again(&words, Some(window));
         if let Some(again) = &again {
+            self.split_compound(&mut words, again.words);
+            // A repeat can absorb the tail's audio. After stripping it, that
+            // correction would look like a decode that heard nothing.
+            if closing
+                && again.words == words.len()
+                && !self.waiting().is_empty()
+                && self.ends_with_last_delivered(&words)
+                && let Some(span) = words.last().and_then(|word| word.span.as_ref())
+                && self.waiting().iter().all(|word| {
+                    word.span
+                        .as_ref()
+                        .is_some_and(|tail| span.start <= tail.start && tail.end <= span.end)
+                })
+            {
+                self.candidate.truncate(self.words_out);
+            }
             self.delivered.retime(&again.retiming, &words);
         }
         let by_text = again.map(|again| again.words);
@@ -1119,7 +1137,7 @@ impl Agreement {
         skipped: Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
         let Some(Prepared {
-            words: current,
+            words: mut current,
             restored,
         }) = self.prepare(current)
         else {
@@ -1133,6 +1151,7 @@ impl Agreement {
                 first_new,
                 retiming,
             } => {
+                self.split_compound(&mut current, first_new);
                 if let Some(retiming) = &retiming {
                     self.delivered.retime(retiming, &current);
                 }
