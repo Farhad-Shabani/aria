@@ -1,23 +1,39 @@
-use std::io;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use aria_kit::primitives::cancel::CancelToken;
+use objc2::rc::{Retained, autoreleasepool};
+use objc2_app_kit::NSPasteboard;
+use objc2_foundation::NSString;
 
-use super::target::{Field, SealError, Sealed, TargetError};
+use super::target::{Field, SealError, Sealed, TargetError, wait_for_receipt};
 
-const POLL: Duration = Duration::from_millis(10);
+const PLAIN_TEXT: &str = "public.utf8-plain-text";
 
-pub(super) struct Pasteboard(());
+pub(super) struct Pasteboard {
+    board: Retained<NSPasteboard>,
+    pending: bool,
+}
 
 impl Pasteboard {
-    pub(super) fn open() -> Result<Self, TargetError> {
-        if !cfg!(target_os = "macos") {
-            return Err(TargetError::Spawn(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "a clipboard run requires macOS",
-            )));
+    pub(super) fn open() -> Self {
+        Self {
+            board: NSPasteboard::generalPasteboard(),
+            pending: false,
         }
-        Ok(Self(()))
+    }
+
+    fn clear(&mut self) {
+        self.board.clearContents();
+        self.pending = false;
+    }
+}
+
+impl Drop for Pasteboard {
+    fn drop(&mut self) {
+        // A driver can stop after copying but before it reports the copy.
+        if self.pending {
+            self.clear();
+        }
     }
 }
 
@@ -27,7 +43,8 @@ impl Field for Pasteboard {
     }
 
     fn reset(&mut self) -> Result<(), TargetError> {
-        clear();
+        self.board.clearContents();
+        self.pending = true;
         Ok(())
     }
 
@@ -38,56 +55,88 @@ impl Field for Pasteboard {
         cancel: &CancelToken,
         received: impl Fn(&str) -> bool,
     ) -> Result<Sealed, SealError> {
-        loop {
-            let text = read();
-            if received(&text) {
-                clear();
-                return Ok(Sealed {
-                    edits: Vec::new(),
-                    final_text: text,
-                });
-            }
-            if cancel.is_cancelled() {
-                clear();
-                return Err(SealError::Target(TargetError::Cancelled));
-            }
-            if Instant::now() >= deadline {
-                clear();
-                return Err(SealError::Unreceived);
-            }
-            std::thread::sleep(POLL);
-        }
+        let sealed = wait_for_receipt(deadline, cancel, received, || {
+            let final_text = autoreleasepool(|_| {
+                self.board
+                    .stringForType(&NSString::from_str(PLAIN_TEXT))
+                    .map(|text| text.to_string())
+                    .unwrap_or_default()
+            });
+            Ok(Sealed {
+                edits: Vec::new(),
+                final_text,
+            })
+        });
+        self.clear();
+        sealed
     }
 
     fn finish(self) -> Result<(), TargetError> {
-        clear();
         Ok(())
     }
 }
 
-#[cfg(target_os = "macos")]
-fn read() -> String {
-    use objc2::rc::autoreleasepool;
-    use objc2_app_kit::NSPasteboard;
-    use objc2_foundation::NSString;
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
 
-    autoreleasepool(|_| {
-        NSPasteboard::generalPasteboard()
-            .stringForType(&NSString::from_str("public.utf8-plain-text"))
-            .map(|text| text.to_string())
-            .unwrap_or_default()
-    })
+    use super::*;
+
+    fn copied() -> Pasteboard {
+        let mut field = Pasteboard {
+            board: NSPasteboard::pasteboardWithUniqueName(),
+            pending: false,
+        };
+        field.reset().unwrap();
+        assert!(field.board.setString_forType(
+            &NSString::from_str("trial"),
+            &NSString::from_str(PLAIN_TEXT)
+        ));
+        field
+    }
+
+    #[test]
+    fn stopping_before_the_driver_reports_its_copy_clears_the_trial() {
+        let field = copied();
+        let board = field.board.clone();
+        drop(field);
+        assert!(
+            board
+                .stringForType(&NSString::from_str(PLAIN_TEXT))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_expired_copy_is_rejected_and_cleared() {
+        let mut field = copied();
+        let result = field.seal(Instant::now(), &CancelToken::never(), |text| {
+            text == "trial"
+        });
+        assert!(matches!(result, Err(SealError::Unreceived)), "{result:?}");
+        assert!(
+            field
+                .board
+                .stringForType(&NSString::from_str(PLAIN_TEXT))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn finishing_a_sealed_trial_leaves_later_copies_alone() {
+        let mut field = copied();
+        let board = field.board.clone();
+        let kind = NSString::from_str(PLAIN_TEXT);
+        field
+            .seal(
+                Instant::now() + Duration::from_secs(5),
+                &CancelToken::never(),
+                |text| text == "trial",
+            )
+            .unwrap();
+        assert!(board.stringForType(&kind).is_none());
+        assert!(board.setString_forType(&NSString::from_str("next"), &kind));
+        field.finish().unwrap();
+        assert_eq!(board.stringForType(&kind).unwrap().to_string(), "next");
+    }
 }
-
-#[cfg(target_os = "macos")]
-fn clear() {
-    objc2_app_kit::NSPasteboard::generalPasteboard().clearContents();
-}
-
-#[cfg(not(target_os = "macos"))]
-fn read() -> String {
-    String::new()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn clear() {}

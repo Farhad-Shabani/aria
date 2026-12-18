@@ -76,6 +76,32 @@ pub enum SealError {
     Target(#[from] TargetError),
 }
 
+pub(super) fn wait_for_receipt(
+    deadline: Instant,
+    cancel: &CancelToken,
+    received: impl Fn(&str) -> bool,
+    mut snapshot: impl FnMut() -> Result<Sealed, SealError>,
+) -> Result<Sealed, SealError> {
+    let check = || {
+        if cancel.is_cancelled() {
+            return Err(TargetError::Cancelled.into());
+        }
+        if Instant::now() >= deadline {
+            return Err(SealError::Unreceived);
+        }
+        Ok(())
+    };
+    loop {
+        check()?;
+        let sealed = snapshot()?;
+        check()?;
+        if received(&sealed.final_text) {
+            return Ok(sealed);
+        }
+        std::thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
+    }
+}
+
 impl Target {
     pub fn launch(cancel: &CancelToken) -> Result<Self, TargetError> {
         if !cfg!(target_os = "macos") {
@@ -218,19 +244,7 @@ impl Field for Target {
         cancel: &CancelToken,
         received: impl Fn(&str) -> bool,
     ) -> Result<Sealed, SealError> {
-        loop {
-            if cancel.is_cancelled() {
-                return Err(TargetError::Cancelled.into());
-            }
-            let sealed = self.snapshot()?.seal()?;
-            if received(&sealed.final_text) {
-                return Ok(sealed);
-            }
-            if Instant::now() >= deadline {
-                return Err(SealError::Unreceived);
-            }
-            std::thread::sleep(POLL);
-        }
+        wait_for_receipt(deadline, cancel, received, || self.snapshot()?.seal())
     }
 
     fn finish(mut self) -> Result<(), TargetError> {
@@ -445,6 +459,38 @@ mod tests {
 
         assert!(matches!(waited, Err(TargetError::Cancelled)), "{waited:?}");
         assert!(started.elapsed() < RESPONSE_TIMEOUT);
+    }
+
+    #[test]
+    fn an_expired_field_trial_cannot_accept_matching_text() {
+        let (mut target, mut app) = connected();
+        let reply = json!({
+            "pid": 7, "trial": 1, "uptime_ns": 100, "text": "late",
+            "active": true, "focus_lost": false, "edits": [],
+        });
+        writeln!(app, "{reply}").unwrap();
+
+        let result = target.seal(Instant::now(), &CancelToken::never(), |text| text == "late");
+
+        assert!(matches!(result, Err(SealError::Unreceived)), "{result:?}");
+    }
+
+    #[test]
+    fn cancellation_during_a_snapshot_disqualifies_the_match() {
+        let cancel = CancelToken::new();
+        let result = wait_for_receipt(
+            Instant::now() + RESPONSE_TIMEOUT,
+            &cancel,
+            |_| true,
+            || {
+                cancel.cancel();
+                snapshot(true, false, 90).seal()
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(SealError::Target(TargetError::Cancelled))
+        ));
     }
 
     #[test]

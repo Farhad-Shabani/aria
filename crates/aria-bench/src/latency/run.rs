@@ -20,6 +20,7 @@ use super::compare::{
     Condition, Evidence, Identity, Margins, Policy, Report, Row, Sides, TextSource, judge,
     unwritten,
 };
+#[cfg(target_os = "macos")]
 use super::pasteboard::Pasteboard;
 use super::record::{
     BlockRecord, CorpusRecord, DriverRecord, Ended, FieldRecord, RUN_FILE, RunFile, SCORING,
@@ -360,8 +361,9 @@ pub fn run<F: Field>(
                 write_field(&out.join(&file), fielded.sealed)?;
                 (fielded.end, fielded.stderr_tail, Some(file))
             }
+            #[cfg(target_os = "macos")]
             Output::Clipboard => {
-                let mut open = Pasteboard::open;
+                let mut open = || Ok(Pasteboard::open());
                 let mut pasteboard = Opening::new(None, &mut open);
                 let checked = block::time_field(
                     driver,
@@ -374,6 +376,13 @@ pub fn run<F: Field>(
                 )?;
                 pasteboard.into_field().map_err(LatencyRunError::Field)?;
                 (checked.end, checked.stderr_tail, None)
+            }
+            #[cfg(not(target_os = "macos"))]
+            Output::Clipboard => {
+                return Err(LatencyRunError::Field(TargetError::Spawn(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "a clipboard run requires macOS",
+                ))));
             }
         };
         let stderr = out.join(format!("{name}.stderr"));

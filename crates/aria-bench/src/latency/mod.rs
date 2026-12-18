@@ -4,6 +4,7 @@ mod block;
 pub mod compare;
 mod edits;
 mod matching;
+#[cfg(target_os = "macos")]
 mod pasteboard;
 mod record;
 mod report;
