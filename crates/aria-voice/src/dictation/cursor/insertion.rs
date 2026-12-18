@@ -1,3 +1,6 @@
+#[cfg(feature = "latency-bench")]
+use super::Placed;
+use super::watch::{Layout, NO_LAYOUT};
 use super::{DeliveryError, DeliveryOutcome, Held, Target, TextDelivery, Utterance};
 use aria_kit::transcription::{Caret, Lead, Spacing};
 
@@ -20,6 +23,16 @@ enum Position {
 struct Queued {
     text: String,
     spacing: Spacing,
+    #[cfg(feature = "latency-bench")]
+    piece: Option<u64>,
+}
+
+/// A queued or arriving text, as typing reads it.
+struct Word<'a> {
+    text: &'a str,
+    spacing: Spacing,
+    #[cfg(feature = "latency-bench")]
+    piece: Option<u64>,
 }
 
 /// Which delivery call posts the text. Only streamed segments start the caret watch.
@@ -50,6 +63,8 @@ impl Insertion {
         self.queue.push(Queued {
             text: utterance.text.to_owned(),
             spacing: utterance.spacing,
+            #[cfg(feature = "latency-bench")]
+            piece: utterance.piece,
         });
         self.held = self.held.max(held);
     }
@@ -77,13 +92,45 @@ impl Insertion {
                 Position::Unread => delivery.caret(&target.prepared),
                 Position::Followed(caret) | Position::AfterText(caret) => caret,
             };
-            let text: String = words
-                .map(|(text, spacing)| caret.insert_with(text, spacing))
-                .collect();
-            let outcome = match post {
-                Post::Segment => delivery.deliver_segment(&target.prepared, &text, &should_cancel),
-                Post::Whole => delivery.deliver(&target.prepared, &text, &should_cancel),
-            }?;
+            #[cfg(not(feature = "latency-bench"))]
+            let (text, layout): (String, _) = (
+                words
+                    .map(|word| caret.insert_with(word.text, word.spacing))
+                    .collect(),
+                Layout,
+            );
+            #[cfg(feature = "latency-bench")]
+            let (text, layout) = {
+                let mut text = String::new();
+                let mut layout = Layout::default();
+                for word in words {
+                    let spaced = caret.insert_with(word.text, word.spacing);
+                    if target.watching.records()
+                        && let Some(piece) = word.piece
+                    {
+                        // Spacing adds at most one space before the text.
+                        let start = text.len() + usize::from(!spaced.starts_with(word.text));
+                        layout.push(Placed {
+                            piece,
+                            bytes: start..start + word.text.len(),
+                        });
+                    }
+                    text.push_str(&spaced);
+                }
+                (text, layout)
+            };
+            let outcome = target.watching.write(
+                delivery,
+                &target.prepared,
+                &text,
+                &layout,
+                || match post {
+                    Post::Segment => {
+                        delivery.deliver_segment(&target.prepared, &text, &should_cancel)
+                    }
+                    Post::Whole => delivery.deliver(&target.prepared, &text, &should_cancel),
+                },
+            )?;
             insertion.position = Position::AfterText(caret);
             Ok(outcome.into())
         })?;
@@ -121,7 +168,13 @@ impl Insertion {
             let space = caret.close();
             if !space.is_empty() {
                 target.policy.confirm_front(delivery)?;
-                delivery.deliver_closing_space(&target.prepared, &space, || false)?;
+                target
+                    .watching
+                    .write(delivery, &target.prepared, &space, &NO_LAYOUT, || {
+                        delivery
+                            .deliver_closing_space(&target.prepared, &space, || false)
+                            .map(|()| aria_platform::delivery::DeliveryOutcome::Inserted)
+                    })?;
             }
             Ok(())
         })
@@ -132,7 +185,7 @@ impl Insertion {
         let mut caret = Caret::default();
         let text = self
             .words(None, true)
-            .map(|(text, spacing)| caret.insert_with(text, spacing))
+            .map(|word| caret.insert_with(word.text, word.spacing))
             .collect();
         self.clear();
         text
@@ -147,24 +200,34 @@ impl Insertion {
         &'a self,
         next: Option<&Utterance<'a>>,
         drop_owed_mark: bool,
-    ) -> impl Iterator<Item = (&'a str, Spacing)> {
+    ) -> impl Iterator<Item = Word<'a>> {
         let mut words = self
             .queue
             .iter()
-            .map(|item| (item.text.as_str(), item.spacing))
-            .chain(next.map(|item| (item.text, item.spacing)));
-        let first = words.next().and_then(|(mut text, mut spacing)| {
+            .map(|item| Word {
+                text: &item.text,
+                spacing: item.spacing,
+                #[cfg(feature = "latency-bench")]
+                piece: item.piece,
+            })
+            .chain(next.map(|item| Word {
+                text: item.text,
+                spacing: item.spacing,
+                #[cfg(feature = "latency-bench")]
+                piece: item.piece,
+            }));
+        let first = words.next().and_then(|mut word| {
             if drop_owed_mark
-                && spacing.lead == Lead::DeferredEnding
-                && let Some(rest) = text.strip_prefix(['.', '?', '!'])
+                && word.spacing.lead == Lead::DeferredEnding
+                && let Some(rest) = word.text.strip_prefix(['.', '?', '!'])
             {
-                text = rest.trim_start();
-                spacing.lead = Lead::Own;
-                if text.is_empty() {
+                word.text = rest.trim_start();
+                word.spacing.lead = Lead::Own;
+                if word.text.is_empty() {
                     return None;
                 }
             }
-            Some((text, spacing))
+            Some(word)
         });
         first.into_iter().chain(words)
     }

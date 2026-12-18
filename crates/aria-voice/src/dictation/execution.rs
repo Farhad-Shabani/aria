@@ -975,6 +975,8 @@ where
             );
             return Err(error);
         }
+        #[cfg(feature = "latency-bench")]
+        aria_kit::marks::claimed();
         tracing::info!(
             status = "admitted",
             recording = %control.recording_id(),
@@ -1040,6 +1042,8 @@ where
                     events.emit(DictationStage::Failed((&error).into()));
                     return Err(error);
                 }
+                #[cfg(feature = "latency-bench")]
+                aria_kit::marks::claimed();
                 tracing::info!(
                     status = "admitted",
                     recording = %control.recording_id(),
@@ -1118,7 +1122,10 @@ fn take_recording_id(next: &mut u64) -> RecordingId {
 }
 
 fn log_execution_result<T>(result: &Result<T, DictationError>, started: Instant) {
-    let elapsed_ms = started.elapsed().as_millis();
+    let elapsed = started.elapsed();
+    #[cfg(feature = "latency-bench")]
+    aria_kit::marks::execution_timed(elapsed);
+    let elapsed_ms = elapsed.as_millis();
     match result {
         Ok(_) => tracing::info!(
             status = "completed",

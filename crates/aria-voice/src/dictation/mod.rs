@@ -27,6 +27,8 @@ mod transcripts;
 
 pub use aria_platform::delivery::OutputMode;
 pub use cursor::Cursor;
+#[cfg(feature = "latency-bench")]
+pub use cursor::{Attempt, DeliveryWatch, Placed};
 pub use event::{
     CaptionSnapshot, DictationEvent, DictationEventEmitter, EVENT_THREAD, GhostSnapshot,
 };

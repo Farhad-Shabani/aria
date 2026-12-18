@@ -21,6 +21,10 @@ use aria_platform::delivery::{Application, DeliveryError, Placement};
 /// to attribute a voice by.
 ///
 /// A sink that types `text` spaces it with `spacing`.
+///
+/// In benchmark builds, `piece` is the order `text` entered its press's
+/// sinks: the first text a press hands them is piece 0. `None` for text no
+/// dictation numbered.
 #[derive(Clone)]
 pub struct Utterance<'a> {
     pub text: &'a str,
@@ -28,19 +32,39 @@ pub struct Utterance<'a> {
     pub(crate) at: u64,
     pub(crate) span: Option<Range<u64>>,
     pub spacing: Spacing,
+    #[cfg(feature = "latency-bench")]
+    pub(crate) piece: Option<u64>,
 }
 
 impl<'a> Utterance<'a> {
+    /// Text no dictation numbered, spaced as plain words.
+    pub(crate) fn new(
+        text: &'a str,
+        speaker: Option<&'a Label>,
+        at: u64,
+        span: Option<Range<u64>>,
+    ) -> Self {
+        Self {
+            text,
+            speaker,
+            at,
+            span,
+            spacing: Spacing::default(),
+            #[cfg(feature = "latency-bench")]
+            piece: None,
+        }
+    }
+
     /// An utterance nobody tried to attribute, from a decode with no
     /// position of its own — a whole-file pass rather than a live stream.
     pub fn anonymous(text: &'a str) -> Self {
-        Self {
-            text,
-            speaker: None,
-            at: 0,
-            span: None,
-            spacing: Spacing::default(),
-        }
+        Self::new(text, None, 0, None)
+    }
+
+    #[cfg(feature = "latency-bench")]
+    pub(crate) fn with_piece(mut self, piece: u64) -> Self {
+        self.piece = Some(piece);
+        self
     }
 }
 

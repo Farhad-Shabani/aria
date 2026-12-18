@@ -9,7 +9,6 @@ use std::time::Duration;
 use aria_kit::audio::canonical_duration;
 use aria_kit::cancel::CancelToken;
 use aria_kit::speaker::{Admission, Released, TurnFeed};
-use aria_kit::transcription::Spacing;
 use aria_kit::voice_activity::{SpeechDetector, VoiceActivityDetector};
 use aria_stt::EngineConfig;
 
@@ -387,13 +386,12 @@ impl Session<'_> {
         }
         let shown = live
             .push(
-                Utterance {
-                    text: &text,
-                    speaker: released.speaker.as_ref(),
-                    at: heard.window.start,
-                    span: heard.span,
-                    spacing: Spacing::default(),
-                },
+                Utterance::new(
+                    &text,
+                    released.speaker.as_ref(),
+                    heard.window.start,
+                    heard.span,
+                ),
                 heard.segment.sentence_ended_before(),
                 released.embedding.as_deref(),
             )

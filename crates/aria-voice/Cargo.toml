@@ -12,7 +12,9 @@ publish              = false
 workspace = true
 
 [features]
-test-util = [ "aria-kit/test-util" ]
+# Lets a benchmark host watch delivery and time each word through marks.
+latency-bench = [ "aria-kit/latency-bench" ]
+test-util     = [ "aria-kit/test-util" ]
 
 [dependencies]
 aria-kit              = { workspace = true, features = [ "microphone", "playback" ] }

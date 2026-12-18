@@ -227,13 +227,7 @@ pub(super) mod testing {
     use crate::speaker::Label;
 
     pub(in super::super) fn heard<'a>(speaker: Option<&'a Label>, text: &'a str) -> Utterance<'a> {
-        Utterance {
-            text,
-            speaker,
-            at: 0,
-            span: None,
-            spacing: Default::default(),
-        }
+        Utterance::new(text, speaker, 0, None)
     }
 
     /// An utterance running from `at` for `seconds`.
