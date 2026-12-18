@@ -1,6 +1,4 @@
-#[cfg(feature = "latency-bench")]
-use super::Placed;
-use super::watch::{Layout, NO_LAYOUT};
+use super::watch::NO_LAYOUT;
 use super::{DeliveryError, DeliveryOutcome, Held, Target, TextDelivery, Utterance};
 use aria_kit::transcription::{Caret, Lead, Spacing};
 
@@ -28,11 +26,11 @@ struct Queued {
 }
 
 /// A queued or arriving text, as typing reads it.
-struct Word<'a> {
-    text: &'a str,
-    spacing: Spacing,
+pub(super) struct Word<'a> {
+    pub(super) text: &'a str,
+    pub(super) spacing: Spacing,
     #[cfg(feature = "latency-bench")]
-    piece: Option<u64>,
+    pub(super) piece: Option<u64>,
 }
 
 /// Which delivery call posts the text. Only streamed segments start the caret watch.
@@ -92,33 +90,7 @@ impl Insertion {
                 Position::Unread => delivery.caret(&target.prepared),
                 Position::Followed(caret) | Position::AfterText(caret) => caret,
             };
-            #[cfg(not(feature = "latency-bench"))]
-            let (text, layout): (String, _) = (
-                words
-                    .map(|word| caret.insert_with(word.text, word.spacing))
-                    .collect(),
-                Layout,
-            );
-            #[cfg(feature = "latency-bench")]
-            let (text, layout) = {
-                let mut text = String::new();
-                let mut layout = Layout::default();
-                for word in words {
-                    let spaced = caret.insert_with(word.text, word.spacing);
-                    if target.watching.records()
-                        && let Some(piece) = word.piece
-                    {
-                        // Spacing adds at most one space before the text.
-                        let start = text.len() + usize::from(!spaced.starts_with(word.text));
-                        layout.push(Placed {
-                            piece,
-                            bytes: start..start + word.text.len(),
-                        });
-                    }
-                    text.push_str(&spaced);
-                }
-                (text, layout)
-            };
+            let (text, layout) = target.watching.type_words(words, &mut caret);
             let outcome = target.watching.write(
                 delivery,
                 &target.prepared,

@@ -3,7 +3,10 @@ use std::ops::Range;
 #[cfg(feature = "latency-bench")]
 use std::sync::Arc;
 
+use aria_kit::transcription::Caret;
 use aria_platform::delivery::{DeliveryError, DeliveryOutcome, TextDelivery};
+
+use super::insertion::Word;
 
 /// Where one piece of dictated text sits in the text an insertion writes,
 /// in bytes. The spaces the cursor adds between pieces belong to none.
@@ -70,6 +73,45 @@ impl Watching {
     #[cfg(feature = "latency-bench")]
     pub(super) fn records(&self) -> bool {
         self.0.is_some()
+    }
+
+    /// Types `words` at `caret`, laid out for a watch that records the write.
+    #[cfg(feature = "latency-bench")]
+    pub(super) fn type_words<'w>(
+        &self,
+        words: impl Iterator<Item = Word<'w>>,
+        caret: &mut Caret,
+    ) -> (String, Layout) {
+        let mut text = String::new();
+        let mut layout = Layout::default();
+        for word in words {
+            let spaced = caret.insert_with(word.text, word.spacing);
+            if self.records()
+                && let Some(piece) = word.piece
+            {
+                // Spacing adds at most one space before the text.
+                let start = text.len() + usize::from(!spaced.starts_with(word.text));
+                layout.push(Placed {
+                    piece,
+                    bytes: start..start + word.text.len(),
+                });
+            }
+            text.push_str(&spaced);
+        }
+        (text, layout)
+    }
+
+    #[cfg(not(feature = "latency-bench"))]
+    #[inline]
+    pub(super) fn type_words<'w>(
+        &self,
+        words: impl Iterator<Item = Word<'w>>,
+        caret: &mut Caret,
+    ) -> (String, Layout) {
+        let text = words
+            .map(|word| caret.insert_with(word.text, word.spacing))
+            .collect();
+        (text, Layout)
     }
 
     /// Has `effect` on `prepared` unless the watch refuses it.
