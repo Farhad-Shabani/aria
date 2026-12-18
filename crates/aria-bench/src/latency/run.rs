@@ -2096,7 +2096,7 @@ exit 1
     }
 
     #[test]
-    fn a_daemon_run_hosts_each_block_in_its_own_sandbox_and_splits_its_startup() {
+    fn a_daemon_run_isolates_each_block_and_omits_startup_without_a_claim() {
         let fixture = fixture();
 
         let compared = run_daemon(&fixture, TrialText::Retain);
@@ -2120,7 +2120,12 @@ exit 1
             report.diagnostics.daemon,
             DaemonSplit::Split { .. }
         ));
-        assert!(diagnostics_of(&out)["daemon"]["split"]["request_p50"].is_object());
+        let diagnostics = diagnostics_of(&out);
+        assert!(diagnostics["daemon"]["split"]["request_p50"].is_object());
+        assert_eq!(
+            diagnostics["startup_p50"],
+            json!({ "baseline": "empty", "candidate": "empty" })
+        );
     }
 
     #[test]

@@ -327,6 +327,7 @@ done
                 final_text: "words of one",
                 origin_ns: 0,
                 padding: 0,
+                runner: aria_bench_driver::RunnerKind::Pipeline,
                 press_ns: None,
                 ready_ns: 0,
                 release_ns: None,

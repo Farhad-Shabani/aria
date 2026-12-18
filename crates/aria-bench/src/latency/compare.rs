@@ -147,6 +147,7 @@ pub(super) fn judge(evidence: Evidence<'_>, settings: &Settings) -> Observed {
         final_text: &final_text,
         origin_ns: line.origin_ns,
         padding: trial.padding,
+        runner: settings.runner,
         press_ns: (settings.origin == Origin::Press).then_some(line.origin_ns),
         ready_ns,
         release_ns: line.release_ns,
@@ -708,7 +709,7 @@ pub fn compare(
         ))
     } else if unclear > 0 {
         Gate::inconclusive(format!(
-            "{unclear} word groups the candidate wrote might belong to counted words"
+            "unscored word groups with ambiguous matches in the candidate's output: {unclear}"
         ))
     } else {
         Gate::PASS
@@ -867,8 +868,8 @@ pub fn compare(
 pub struct Diagnostics {
     pub first_word_p50: Sides<Option<Rank>>,
     pub final_edit_p50: Sides<Option<Rank>>,
-    /// Time until capture is ready, measured from the microphone claim or,
-    /// without a claim, the press when available.
+    /// The daemon measures startup from the microphone claim until capture is ready.
+    /// The pipeline measures it from the press on press-origin trials.
     pub startup_p50: Sides<Option<Rank>>,
     pub daemon: DaemonSplit,
     pub press_to_first_text_p50: Sides<Option<Rank>>,

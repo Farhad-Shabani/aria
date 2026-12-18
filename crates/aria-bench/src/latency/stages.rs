@@ -213,6 +213,9 @@ impl<'t> Paths<'t> {
                 }
             }
         }
+        if open.is_some() {
+            return None;
+        }
         let mut built = 0;
         for attempt in trace.attempts {
             if attempt.outcome != AttemptOutcome::Inserted {

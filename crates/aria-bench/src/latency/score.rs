@@ -1,4 +1,4 @@
-use aria_bench_driver::{MarkKind, OutputEdit, Phase, TimelineMark};
+use aria_bench_driver::{MarkKind, OutputEdit, Phase, RunnerKind, TimelineMark};
 
 use super::alignment::{Alignment, SAMPLE_NANOS, signed};
 use super::edits::EditError;
@@ -98,6 +98,7 @@ pub(super) struct Delivered<'a> {
     /// Time of sample zero, including leading silence.
     pub(super) origin_ns: u64,
     pub(super) padding: u64,
+    pub(super) runner: RunnerKind,
     /// Only available for press-origin trials.
     pub(super) press_ns: Option<u64>,
     pub(super) ready_ns: u64,
@@ -116,6 +117,7 @@ pub(super) fn score_trial(
         final_text,
         origin_ns,
         padding,
+        runner,
         press_ns,
         ready_ns,
         release_ns,
@@ -160,6 +162,10 @@ pub(super) fn score_trial(
     let requested = marked(|kind| *kind == MarkKind::Requested);
     let running = marked(|kind| *kind == MarkKind::Running);
     let claimed = marked(|kind| *kind == MarkKind::Claimed);
+    let startup_ns = match runner {
+        RunnerKind::Daemon => claimed,
+        RunnerKind::Pipeline => press_ns,
+    };
     let mut score = TrialScore {
         words: Vec::new(),
         finish: None,
@@ -167,7 +173,7 @@ pub(super) fn score_trial(
         request: between(press_ns, requested),
         queue: between(requested, running),
         claim: between(running, claimed),
-        startup: between(claimed.or(press_ns), Some(ready_ns)),
+        startup: between(startup_ns, Some(ready_ns)),
         press_to_first_text: between(press_ns, first_text),
         press_to_last_text: between(press_ns, last_text),
         release_to_last_text: between(release_ns, last_text),
@@ -246,6 +252,7 @@ mod tests {
             final_text,
             origin_ns: 0,
             padding: 0,
+            runner: RunnerKind::Pipeline,
             press_ns: None,
             ready_ns: 0,
             release_ns: None,
@@ -294,31 +301,35 @@ mod tests {
             mark(3_000, MarkKind::Running),
             mark(7_000, MarkKind::Claimed),
         ];
-        let daemon = Trace {
-            marks: &marks,
-            ..Trace::default()
-        };
-        let pipeline = Trace::default();
-        let pressed = |delivered: Delivered<'_>| {
+        let pressed = |runner, marks: &[TimelineMark]| {
+            let trace = Trace {
+                marks,
+                ..Trace::default()
+            };
             score_against(
                 &alignment,
                 Delivered {
+                    runner,
                     press_ns: Some(400),
                     ready_ns: 10_000,
-                    ..delivered
+                    ..typed(&edits, "25.", &trace)
                 },
             )
         };
 
-        let hosted = pressed(typed(&edits, "25.", &daemon));
-        let built = pressed(typed(&edits, "25.", &pipeline));
-
         let splits = |score: &TrialScore| [score.request, score.queue, score.claim, score.startup];
         assert_eq!(
-            splits(&hosted),
+            splits(&pressed(RunnerKind::Daemon, &marks)),
             [Some(600), Some(2_000), Some(4_000), Some(3_000)]
         );
-        assert_eq!(splits(&built), [None, None, None, Some(9_600)]);
+        assert_eq!(
+            splits(&pressed(RunnerKind::Daemon, &marks[..3])),
+            [Some(600), Some(2_000), None, None]
+        );
+        assert_eq!(
+            splits(&pressed(RunnerKind::Pipeline, &[])),
+            [None, None, None, Some(9_600)]
+        );
     }
 
     #[test]
@@ -415,6 +426,67 @@ mod tests {
 
         assert_eq!(score.words, [Some(345_000_000), Some(145_000_000)]);
         assert_eq!(score.stages, [Some(split(TWENTY)), Some(split(FIVE))]);
+    }
+
+    #[test]
+    fn an_unfinished_correction_loses_only_the_stage_split() {
+        use crate::latency::stages::worked::{MS, recorded};
+
+        let alignment = parse(&twenty_five()).unwrap();
+        let edits = [edit(450, 0..0, "25"), edit(640, 2..2, ".")];
+        let mut recorded = recorded();
+        recorded.marks.push(TimelineMark {
+            at_ns: 650 * MS,
+            kind: MarkKind::CorrectionStarted { words: vec![1] },
+        });
+
+        let score = score_against(&alignment, typed(&edits, "25.", &recorded.trace()));
+
+        assert_eq!(score.words, [Some(345_000_000), Some(145_000_000)]);
+        assert_eq!(score.finish, Some(145_000_000));
+        assert_eq!(score.stages, [Some(Attribution::Unsplit); 2]);
+    }
+
+    #[test]
+    fn two_guest_groups_can_match_one_word_without_competing_with_the_owner() {
+        use crate::latency::compare::{Condition, Gate, Margins, Observed, Row, compare};
+        use crate::latency::stats::Verdict;
+
+        let mut value = twenty_five();
+        value["words"] = json!([
+            { "spoken": "go", "speaker": "owner", "start": 0, "end": 800 },
+            { "spoken": "hey", "speaker": "guest", "start": 800, "end": 1600 },
+            { "spoken": "hey", "speaker": "guest", "start": 1600, "end": 2400 }
+        ]);
+        value["groups"] = json!([
+            { "words": 1, "written": "go", "counts": true },
+            { "words": 1, "written": "hey", "counts": false },
+            { "words": 1, "written": "hey", "counts": false }
+        ]);
+        let score = score_against(
+            &parse(&value).unwrap(),
+            typed(&[edit(500, 0..0, "go hey")], "go hey", &Trace::default()),
+        );
+        assert_eq!((score.ambiguous, score.leaked, score.unclear), (0, 0, 2));
+        let rows = [Row {
+            entry: 0,
+            repeat: 0,
+            padding: 0,
+            observed: Observed::Scored(Box::new(score)),
+        }];
+        let report = compare(
+            &rows,
+            &rows,
+            Gate::PASS,
+            Condition::Streaming,
+            RunnerKind::Pipeline,
+            Margins::default(),
+        );
+        assert_eq!(report.leakage.verdict, Verdict::Inconclusive);
+        assert_eq!(
+            report.leakage.reason.as_deref(),
+            Some("unscored word groups with ambiguous matches in the candidate's output: 2")
+        );
     }
 
     #[test]
