@@ -23,8 +23,8 @@ pub struct Asset {
     /// Each engine's `MODEL`, paired with the folder under the models
     /// directory its files land in.
     pub(super) folders: &'static [(&'static str, &'static [ModelDownload])],
-    /// Previous default folders and filenames Aria used to download, so
-    /// removal and upgrades can reclaim them without touching user files.
+    /// Previous default folders and filenames, listed explicitly so cleanup
+    /// leaves user files alone.
     pub(super) legacy_files: &'static [(&'static str, &'static [&'static str])],
 }
 
@@ -203,10 +203,7 @@ pub(super) fn obtain(
     Ok(())
 }
 
-/// Deletes the asset's current and unpinned legacy files and their `.part`
-/// files, then any folders left empty, up to the models directory. Returns the
-/// bytes freed. `protected_legacy` shields matching legacy folders only;
-/// callers already refuse removing an asset whose current files are in use.
+/// `protected_legacy` shields legacy folders only; current files are always removed.
 pub(super) fn remove(
     models: &Path,
     asset: &Asset,
@@ -220,8 +217,6 @@ pub(super) fn remove(
     Ok(freed)
 }
 
-/// Deletes known legacy files for `asset` unless any path in `protected_legacy`
-/// points at, inside, or above that legacy folder.
 pub(super) fn remove_legacy(
     models: &Path,
     asset: &Asset,
@@ -374,7 +369,6 @@ mod tests {
         fs::write(legacy.join("encoder-model.onnx"), b"enc").unwrap();
         fs::write(legacy.join("notes.txt"), b"user").unwrap();
 
-        // A pinned path inside the legacy folder (even via `..`) protects it.
         let via_dotdot = legacy.join("sub").join("..");
         assert_eq!(
             remove_legacy(dir.path(), &PARAKEET, &[via_dotdot]).unwrap(),
@@ -382,7 +376,6 @@ mod tests {
         );
         assert!(legacy.join("vocab.txt").exists());
 
-        // When unpinned, known legacy files are deleted while user files stay.
         let freed = remove_legacy(dir.path(), &PARAKEET, &[]).unwrap();
         assert_eq!(freed, (b"vocab".len() + b"enc".len()) as u64);
         assert!(!legacy.join("vocab.txt").exists());

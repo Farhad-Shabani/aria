@@ -180,9 +180,6 @@ impl EngineFollower {
         }
     }
 
-    /// Whether a pass is due without a settings change: the server's pairing
-    /// moved, a legacy Parakeet install now has the default model on disk, or
-    /// the model waits for a load, as after a refused press.
     fn is_due(&self) -> bool {
         self.moved() || self.slot.current().needs_load()
     }
@@ -194,9 +191,6 @@ impl EngineFollower {
         self.target_backend(None) != self.slot.current().backend
     }
 
-    /// Whether the running engine no longer matches what would load now without
-    /// a settings change: a moved server pairing, or a legacy Parakeet fallback
-    /// whose default 8-bit model has finished downloading.
     fn moved(&self) -> bool {
         let current = self.slot.current();
         match &current.backend {
@@ -928,12 +922,10 @@ mod tests {
 
         assert!(!follower.moved());
 
-        // Partial download must not trigger a swap away from the working legacy copy.
         std::fs::create_dir_all(&primary).unwrap();
         std::fs::write(primary.join("vocab.txt"), b"").unwrap();
         assert!(!follower.moved());
 
-        // Once every file of the default model is present, the follower swaps to it.
         for file in aria_stt::parakeet::MODEL {
             std::fs::write(primary.join(file.file_name), b"").unwrap();
         }
@@ -948,7 +940,6 @@ mod tests {
         );
         assert!(!follower.moved());
 
-        // An explicit pin to the legacy folder never moves even when the default is on disk.
         let pinned_cache = settings_file(
             home.path(),
             &format!(

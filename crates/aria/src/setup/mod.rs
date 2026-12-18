@@ -147,8 +147,6 @@ pub struct ModelState {
     /// Whether it is fetched when nobody answers.
     pub default: bool,
     pub files: ModelFiles,
-    /// A usable legacy folder on disk covers this model until the current
-    /// files are downloaded.
     legacy_usable: bool,
     pub used_by: Vec<config::Section>,
     pub label: &'static str,
@@ -422,9 +420,6 @@ fn model_states(home: &Path, file: &CheckedSettings) -> Result<Vec<ModelState>, 
     Ok(inspect_models(home, file).0)
 }
 
-/// Inspects every model and returns both the model states and the loaded model
-/// paths so callers can protect pinned legacy folders without re-resolving
-/// settings.
 pub(super) fn inspect_models(
     home: &Path,
     file: &CheckedSettings,
