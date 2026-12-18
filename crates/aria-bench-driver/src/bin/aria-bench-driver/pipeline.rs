@@ -1,8 +1,10 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use aria_bench_driver::{Delivery, Outcome, Writing};
-use aria_kit::audio::{Inputs, PACED_CHUNK, ReplayPace, SilenceDuration, WavReplayCapture};
+use aria_bench_driver::{Delivery, Depth, Outcome, VocabularyFiles, Writing};
+use aria_kit::audio::{
+    AudioCapture, Inputs, PACED_CHUNK, ReplayPace, SilenceDuration, WavReplayCapture,
+};
 use aria_kit::primitives::error_chain;
 use aria_kit::transcription::Writing as ProductWriting;
 use aria_kit::voice_activity::{SileroVad, VoiceActivityError};
@@ -29,6 +31,34 @@ pub(crate) const CLEANED: Cleanup = Cleanup {
     llm: false,
     target: None,
 };
+
+/// What a depth that presses asks of the press.
+pub(crate) struct PressPlan<'j> {
+    pub(crate) delivery: Delivery,
+    pub(crate) names: Option<&'j VocabularyFiles>,
+    pub(crate) cleanup: Cleanup,
+}
+
+impl<'j> PressPlan<'j> {
+    /// `None` for the depths that decode without a press.
+    pub(crate) fn from_depth(depth: &'j Depth) -> Option<Self> {
+        let (delivery, names, cleanup) = match depth {
+            Depth::Model | Depth::Stream => return None,
+            Depth::Pipeline { delivery, .. } => (delivery, None, Cleanup::default()),
+            Depth::Vocabulary {
+                delivery, names, ..
+            } => (delivery, Some(names), Cleanup::default()),
+            Depth::Cleaned {
+                delivery, names, ..
+            } => (delivery, Some(names), CLEANED),
+        };
+        Some(Self {
+            delivery: *delivery,
+            names,
+            cleanup,
+        })
+    }
+}
 
 pub(crate) enum NameSource {
     None,
@@ -68,6 +98,13 @@ impl Presser {
         })
     }
 
+    /// Delivers each press in `mode`, as a person's setting would.
+    #[cfg(feature = "latency-bench")]
+    pub(crate) fn with_output(mut self, mode: OutputMode) -> Self {
+        self.settings.output_mode = mode;
+        self
+    }
+
     pub(crate) fn writing(&self) -> Writing {
         match self.settings.writing() {
             ProductWriting::Commands => Writing::Commands,
@@ -81,68 +118,110 @@ impl Presser {
             Err(error) => return (String::new(), Outcome::Failed(error_chain(&error))),
         };
         let typed = Arc::new(Mutex::new(String::new()));
+        let typing = {
+            let typed = Arc::clone(&typed);
+            Typing(move |text: &str| {
+                typed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push_str(text);
+            })
+        };
+        let ((), executed) =
+            self.execute(capture, Cursor::new(typing), PressAudio::Captured, || ());
+        let typed = std::mem::take(&mut *typed.lock().unwrap_or_else(PoisonError::into_inner));
+        (typed, outcome(executed))
+    }
+
+    /// Runs one press from `capture` into `cursor`, calling `starting` just
+    /// before the pipeline starts and handing back what it returned.
+    pub(crate) fn execute<C, D, R>(
+        &mut self,
+        capture: C,
+        cursor: Cursor<D>,
+        audio: PressAudio,
+        starting: impl FnOnce() -> R,
+    ) -> (R, Result<(), DictationError>)
+    where
+        C: AudioCapture,
+        D: TextDelivery,
+    {
         let press = Press {
             capture,
-            cursor: Cursor::new(Typing {
-                typed: Arc::clone(&typed),
-            }),
+            cursor,
+            audio,
             settings: &self.settings,
             vad: &mut self.vad,
         };
         let recognizer = Arc::clone(&self.recognizer);
-        let executed = match &mut self.names {
-            NameSource::None => press.run(recognizer, self.stream, &mut FixedNames(Arc::default())),
+        match &mut self.names {
+            NameSource::None => press.run(
+                recognizer,
+                self.stream,
+                &mut FixedNames(Arc::default()),
+                starting,
+            ),
             NameSource::Indexed(vocabulary) => {
-                press.run(recognizer, self.stream, vocabulary.as_mut())
+                press.run(recognizer, self.stream, vocabulary.as_mut(), starting)
             }
-        };
-        let typed = std::mem::take(&mut *typed.lock().unwrap_or_else(PoisonError::into_inner));
-        match executed {
-            Ok(()) => (typed, Outcome::Heard),
-            Err(DictationError::NoSpeech) => (typed, Outcome::NoSpeech),
-            Err(error) => (typed, Outcome::Failed(error_chain(&error))),
         }
     }
 }
 
-struct Press<'p> {
-    capture: WavReplayCapture,
-    cursor: Cursor<Typing>,
+pub(crate) fn outcome(executed: Result<(), DictationError>) -> Outcome {
+    match executed {
+        Ok(()) => Outcome::Heard,
+        Err(DictationError::NoSpeech) => Outcome::NoSpeech,
+        Err(error) => Outcome::Failed(error_chain(&error)),
+    }
+}
+
+struct Press<'p, C, D: TextDelivery> {
+    capture: C,
+    cursor: Cursor<D>,
+    audio: PressAudio,
     settings: &'p DictationSettings,
     vad: &'p mut SileroVad,
 }
 
-impl Press<'_> {
-    fn run<N: PressNames>(
+impl<C, D> Press<'_, C, D>
+where
+    C: AudioCapture,
+    D: TextDelivery,
+{
+    fn run<N: PressNames, R>(
         self,
         recognizer: Arc<dyn Recognizer>,
         stream: Option<Stream>,
         names: &mut N,
-    ) -> Result<(), DictationError> {
+        starting: impl FnOnce() -> R,
+    ) -> (R, Result<(), DictationError>) {
         match stream {
-            Some(stream) => self.run_with(Transcription::stream(stream, recognizer), names),
-            None => self.run_with(Transcription::complete(recognizer), names),
+            Some(stream) => {
+                self.run_with(Transcription::stream(stream, recognizer), names, starting)
+            }
+            None => self.run_with(Transcription::complete(recognizer), names, starting),
         }
     }
 
-    fn run_with<M: Mode, N: PressNames>(
+    fn run_with<M: Mode, N: PressNames, R>(
         self,
         transcription: Transcription<Arc<dyn Recognizer>, M>,
         names: &mut N,
-    ) -> Result<(), DictationError> {
+        starting: impl FnOnce() -> R,
+    ) -> (R, Result<(), DictationError>) {
         let pipeline = DictationPipeline::new(self.capture, transcription, self.cursor)
             .hearing_speech(Some(self.vad));
         let policy = DictationPolicy::new(DEFAULT_OVERALL_TIMEOUT)
             .expect("the product's default timeout is a valid limit");
-        pipeline
-            .execute(
-                self.settings.clone(),
-                PressAudio::Captured,
-                &ExecutionControl::unattended(StopMode::Manual, policy),
-                &DictationEventEmitter::unsubscribed(),
-                names,
-            )
-            .map(drop)
+        let control = ExecutionControl::unattended(StopMode::Manual, policy);
+        let events = DictationEventEmitter::unsubscribed();
+        let settings = self.settings.clone();
+        let started = starting();
+        let executed = pipeline
+            .execute(settings, self.audio, &control, &events, names)
+            .map(drop);
+        (started, executed)
     }
 }
 
@@ -186,11 +265,10 @@ fn settings(
     }
 }
 
-struct Typing {
-    typed: Arc<Mutex<String>>,
-}
+/// Delivers into memory: `typed` hears each successful insertion.
+pub(crate) struct Typing<F>(pub(crate) F);
 
-impl TextDelivery for Typing {
+impl<F: Fn(&str) + Send + Sync + 'static> TextDelivery for Typing<F> {
     type Prepared = ();
     const DEFAULT_MODE: OutputMode = OutputMode::Insert;
     const OUTLIVES_PROCESS: bool = true;
@@ -238,10 +316,7 @@ impl TextDelivery for Typing {
         text: &str,
         _should_cancel: impl Fn() -> bool,
     ) -> Result<DeliveryOutcome, DeliveryError> {
-        self.typed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_str(text);
+        (self.0)(text);
         Ok(DeliveryOutcome::Inserted)
     }
 }

@@ -24,7 +24,7 @@ const LOAD_ALLOWANCE: Duration = Duration::from_secs(120);
 const ENTRY_OVERHEAD: Duration = Duration::from_secs(5);
 const AUDIO_ALLOWANCE: u32 = 10;
 const MAX_RESTARTS: usize = 3;
-const STDERR_TAIL: usize = 1024 * 1024;
+pub(crate) const STDERR_TAIL: usize = 1024 * 1024;
 /// Cap the deadline so it fits in an Instant.
 const MAX_ATTEMPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
@@ -124,8 +124,24 @@ impl Driver {
         })
     }
 
+    /// The same driver, run with `HOME` at `home`.
+    pub fn in_home(&self, home: &Path) -> Self {
+        Self {
+            path: self.path.clone(),
+            label: self.label.clone(),
+            home: home.to_owned(),
+            identity: self.identity.clone(),
+            load_allowance: self.load_allowance,
+            entry_overhead: self.entry_overhead,
+        }
+    }
+
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn sha256(&self) -> &str {
@@ -169,7 +185,6 @@ impl Driver {
         let mut restarts = 0;
         let mut stalls = 0;
         let merged = loop {
-            self.check_unchanged()?;
             let attempt = job.with_entries(
                 job.entries()[done..].to_vec(),
                 scratch.path().join(format!("readout-{restarts}.jsonl")),
@@ -184,25 +199,25 @@ impl Driver {
                 &mut progress,
                 cancel,
             )?;
-            let ending = match ended.verdict {
-                Verdict::Unsupported => {
+            let ending = match ended.exit {
+                Exit::Coded(DriverExit::Unsupported, _) => {
                     return Err(DriverError::Unsupported {
                         stderr_tail: ended.stderr,
                     });
                 }
-                Verdict::Complete => {
+                Exit::Coded(DriverExit::Complete, _) => {
                     stderr_tails.push(ended.stderr);
                     let readout = read_readout_for(attempt.readout(), attempt.ids())?;
                     break Merged::join(merged, readout.header, readout.lines)?;
                 }
-                Verdict::Failed(status) => {
+                Exit::Coded(DriverExit::Failed | DriverExit::Usage, status) => {
                     stderr_tails.push(ended.stderr);
                     return Err(DriverError::Failed {
                         ending: Ending::Exited(status),
                         stderr_tails,
                     });
                 }
-                Verdict::Stopped(ending) => {
+                Exit::Stopped(ending) => {
                     stderr_tails.push(ended.stderr);
                     ending
                 }
@@ -252,7 +267,7 @@ impl Driver {
         })
     }
 
-    fn window(&self, audio: &[Duration], completed: usize) -> Duration {
+    pub(crate) fn window(&self, audio: &[Duration], completed: usize) -> Duration {
         let overhead = if completed == 0 {
             self.load_allowance
         } else {
@@ -272,7 +287,16 @@ impl Driver {
         Ok(())
     }
 
-    fn attempt(
+    pub(crate) fn command(&self, job_file: &Path) -> Result<Command, DriverError> {
+        self.check_unchanged()?;
+        let mut command = Command::new(&self.path);
+        command.arg(job_file).env_clear().env("HOME", &self.home);
+        Ok(command)
+    }
+
+    /// Runs the driver once on `job_file`, forwarding each of `ids` it
+    /// reports, and stops it once it reports none within its window.
+    pub(crate) fn attempt(
         &self,
         job_file: &Path,
         ids: &[&str],
@@ -280,8 +304,7 @@ impl Driver {
         progress: &mut (impl FnMut(&str) + Send),
         cancel: &CancelToken,
     ) -> Result<Attempt, DriverError> {
-        let mut command = Command::new(&self.path);
-        command.arg(job_file).env_clear().env("HOME", &self.home);
+        let mut command = self.command(job_file)?;
         let timeout = (0..=audio.len())
             .map(|completed| self.window(audio, completed))
             .fold(Duration::ZERO, Duration::saturating_add);
@@ -315,19 +338,8 @@ impl Driver {
             },
         })?;
         let stderr = String::from_utf8_lossy(&ended.stderr).into_owned();
-        let verdict = match ended.outcome {
-            WaitOutcome::Cancelled if cancel.is_cancelled() => return Err(DriverError::Cancelled),
-            WaitOutcome::Cancelled | WaitOutcome::TimedOut => {
-                Verdict::Stopped(Ending::Stalled(window))
-            }
-            WaitOutcome::Exited(status) => match status.code().map(DriverExit::try_from) {
-                Some(Ok(DriverExit::Complete)) => Verdict::Complete,
-                Some(Ok(DriverExit::Failed | DriverExit::Usage)) => Verdict::Failed(status),
-                Some(Ok(DriverExit::Unsupported)) => Verdict::Unsupported,
-                Some(Err(_)) | None => Verdict::Stopped(Ending::Exited(status)),
-            },
-        };
-        Ok(Attempt { verdict, stderr })
+        let exit = Exit::from_wait(ended.outcome, window, cancel)?;
+        Ok(Attempt { exit, stderr })
     }
 }
 
@@ -365,16 +377,38 @@ impl Identity {
     }
 }
 
-struct Attempt {
-    verdict: Verdict,
-    stderr: String,
+pub(crate) struct Attempt {
+    pub(crate) exit: Exit,
+    pub(crate) stderr: String,
 }
 
-enum Verdict {
-    Complete,
-    Failed(ExitStatus),
-    Unsupported,
+/// How a driver process ended.
+pub(crate) enum Exit {
+    /// With a code the driver contract names.
+    Coded(DriverExit, ExitStatus),
+    /// Without one: another code, a signal, or no progress within its
+    /// window.
     Stopped(Ending),
+}
+
+impl Exit {
+    /// How a wait for a driver that had `window` to make progress ended.
+    pub(crate) fn from_wait(
+        waited: WaitOutcome,
+        window: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Self, DriverError> {
+        Ok(match waited {
+            WaitOutcome::Cancelled if cancel.is_cancelled() => return Err(DriverError::Cancelled),
+            WaitOutcome::Cancelled | WaitOutcome::TimedOut => {
+                Self::Stopped(Ending::Stalled(window))
+            }
+            WaitOutcome::Exited(status) => match status.code().map(DriverExit::try_from) {
+                Some(Ok(exit)) => Self::Coded(exit, status),
+                Some(Err(_)) | None => Self::Stopped(Ending::Exited(status)),
+            },
+        })
+    }
 }
 
 struct Merged {

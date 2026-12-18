@@ -1,6 +1,7 @@
 pub mod diarize;
 mod fetch;
 pub mod interrupt;
+pub mod latency;
 pub mod librispeech;
 pub mod own_voice;
 pub mod speech;

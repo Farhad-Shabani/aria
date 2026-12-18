@@ -75,40 +75,17 @@ assigns insertions to the following reference word, or the last word at the end.
 
 ## Measure delivery latency
 
-Use the same benchmark executable, model, WAV and personal dictionary for both
-daemon builds. For Moonshine, set `ARIA_TEST_MOONSHINE_MODEL`,
-`ARIA_TEST_DICTATION_WAV` and `ARIA_BENCH_BACKENDS=moonshine`. Set the number
-of trials before measuring, for example `ARIA_BENCH_RUNS=30` and
-`ARIA_BENCH_WARMUPS=2`. Replace the uppercase paths below with absolute paths.
+To time delivery with your dictionary and project vocabulary, add them to a
+latency corpus. Put the dictionary in `dictionary.txt`, one word per line, and
+the project in `project/`, both beside the corpus's `manifest.tsv`. Then run
+`aria-bench latency run` with `--depth vocabulary`. Both builds read the same
+files.
 
-```sh
-ARIA_BENCH_DAEMON=BASELINE_BINARY \
-ARIA_BENCH_RESULTS=BASELINE_DIR \
-just bench-latency
+Use the default `pipeline` runner. `latency run` refuses the vocabulary depth
+with `--runner daemon`.
 
-ARIA_BENCH_DAEMON=CANDIDATE_BINARY \
-ARIA_BENCH_RESULTS=CANDIDATE_DIR \
-ARIA_BENCH_BASELINE=BASELINE_DIR/dictation-latency.json \
-ARIA_BENCH_MAX_REGRESSION=0.05 \
-ARIA_BENCH_REQUIRE_SAME_TEXT=1 \
-just bench-latency
-```
-
-Alternate which build runs first across pairs. The example allows a 5% median
-slowdown. Use the same-text check for speech you expect to stay unchanged.
-For intended corrections, compare against the written reference instead.
-
-Set `ARIA_BENCH_PERSONAL_TERMS` to use the same dictionary file in both runs.
-Set `ARIA_BENCH_VOCABULARY_DIR` on the candidate run to measure project
-vocabulary. The benchmark waits for the daemon to load project terms.
-
-By default, `release->delivered` and `capture->delivered` measure time to
-clipboard delivery. On a Mac, set `ARIA_BENCH_STREAMING=1` to measure
-insertion in a test app. Give the daemon
-Accessibility permission and keep the desktop idle during the run.
-Unset `ARIA_BENCH_TARGET_PID` and `ARIA_BENCH_TARGET_TEXT_FILE` so the benchmark
-can manage its own app. `request->first-receipt` and `request->final-receipt`
-measure when the app observes its first and last text changes.
+See [Word latency](README.md#word-latency) for aligning the corpus, the run
+command and how the bench judges the candidate.
 
 ## Run focused diagnostics
 
@@ -135,16 +112,17 @@ with `vocabulary_collection_benchmark` as the test name. Set
 `0700`. Set `ARIA_VOCABULARY_SCAN_DIR` to include a local folder. The report
 contains counts and timings and omits filenames and extracted names.
 
-On a Mac, test Unicode insertion, selection replacement and focus loss on an
-idle desktop. Give the test executable Accessibility permission.
+On a Mac, test that the latency bench's field target receives Unicode
+insertion and selection replacement, and sees focus loss, on an idle desktop.
+Give the test executable Accessibility permission.
 
 ```sh
-just rust-test aria \
-  --test macos_delivery \
-  native_streaming_target_receives_unicode_selection_and_rejects_focus_loss \
+just rust-test aria-bench \
+  --lib \
+  the_target_receives_unicode_and_replaced_selections_and_sees_focus_loss \
   -- \
   --ignored \
   --test-threads=1
 ```
 
-See [Speech benchmarks](README.md#latency) for paired latency comparisons.
+See [Word latency](README.md#word-latency) for paired latency comparisons.

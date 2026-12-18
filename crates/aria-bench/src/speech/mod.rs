@@ -6,7 +6,7 @@ pub mod matrix;
 pub mod model;
 pub mod results;
 pub mod run;
-mod score;
+pub(crate) mod score;
 
 fn valid_label(value: &str) -> bool {
     !value.is_empty()

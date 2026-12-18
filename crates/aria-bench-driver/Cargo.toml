@@ -11,20 +11,31 @@ publish              = false
 [lints]
 workspace = true
 
+[features]
+# Runs latency jobs. A driver without it refuses them.
+latency-bench = [ "aria-daemon/latency-bench", "aria-kit/latency-bench", "aria-voice/latency-bench" ]
+
 [dependencies]
+aria-daemon   = { workspace = true }
 aria-indexer  = { workspace = true }
-aria-kit      = { workspace = true, features = [ "silero" ] }
+aria-kit      = { workspace = true, features = [ "microphone", "silero" ] }
 aria-platform = { workspace = true }
 aria-settings = { workspace = true }
 aria-stt      = { workspace = true, features = [ "moonshine", "nemotron", "parakeet", "parakeet-mlx", "whisper", "whisper-candle" ] }
 aria-voice    = { workspace = true }
 
-anyhow     = { workspace = true }
-serde      = { workspace = true }
-serde_json = { workspace = true }
-sha2       = { workspace = true }
-tempfile   = { workspace = true }
-thiserror  = { workspace = true }
+anyhow             = { workspace = true }
+serde              = { workspace = true }
+serde_json         = { workspace = true }
+sha2               = { workspace = true }
+tempfile           = { workspace = true }
+thiserror          = { workspace = true }
+tracing            = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+aria-testkit = { workspace = true }
+cidre        = { workspace = true }
 
 [dev-dependencies]
 aria-kit = { workspace = true, features = [ "test-util" ] }

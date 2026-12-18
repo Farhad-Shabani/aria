@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::{JOB_SCHEMA, Schema};
@@ -33,9 +34,7 @@ impl TryFrom<JobFile> for Job {
     type Error = JobError;
 
     fn try_from(file: JobFile) -> Result<Self, JobError> {
-        if file.schema != JOB_SCHEMA {
-            return Err(JobError::Unsupported { found: file.schema });
-        }
+        check_schema(file.schema, JOB_SCHEMA)?;
         Self::new(file.depth, file.engine, file.entries, file.readout)
     }
 }
@@ -194,8 +193,8 @@ pub enum JobError {
         #[source]
         source: io::Error,
     },
-    #[error("job schema {found} is not the schema {JOB_SCHEMA} this build reads")]
-    Unsupported { found: u32 },
+    #[error("job schema {found} is not the schema {expected} this build reads")]
+    Unsupported { found: u32, expected: u32 },
     #[error("job file {path} is malformed: {source}")]
     Malformed {
         path: PathBuf,
@@ -266,20 +265,12 @@ impl Job {
         if self.entries.is_empty() {
             return Err(JobError::Invalid("it lists no entries".to_owned()));
         }
-        let mut paths: Vec<&Path> = self.entries.iter().map(PathBuf::as_path).collect();
-        paths.push(&self.readout);
-        paths.extend(self.engine.model.as_deref());
-        paths.extend(self.engine.python.as_deref());
-        if let Depth::Vocabulary { names, .. } | Depth::Cleaned { names, .. } = &self.depth {
-            paths.extend(names.project.as_deref());
-            paths.extend(names.dictionary.as_deref());
-        }
-        if let Some(path) = paths.iter().find(|path| !path.is_absolute()) {
-            return Err(JobError::Invalid(format!(
-                "{} is not absolute",
-                path.display()
-            )));
-        }
+        let audio = self.entries.iter().map(PathBuf::as_path);
+        check_absolute(
+            audio.chain([self.readout.as_path()]),
+            &self.engine,
+            &self.depth,
+        )?;
         let mut seen = HashSet::new();
         for path in &self.entries {
             let id = entry_id(path).ok_or_else(|| {
@@ -299,7 +290,79 @@ pub fn entry_id(path: &Path) -> Option<&str> {
         .filter(|stem| !stem.is_empty())
 }
 
+/// The audio and output paths come first, then what the engine and depth read.
+pub(crate) fn check_absolute<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+    engine: &'a Engine,
+    depth: &'a Depth,
+) -> Result<(), JobError> {
+    let names = match depth {
+        Depth::Vocabulary { names, .. } | Depth::Cleaned { names, .. } => Some(names),
+        Depth::Model | Depth::Stream | Depth::Pipeline { .. } => None,
+    };
+    let mut paths = paths
+        .into_iter()
+        .chain(engine.model.as_deref())
+        .chain(engine.python.as_deref())
+        .chain(names.and_then(|names| names.project.as_deref()))
+        .chain(names.and_then(|names| names.dictionary.as_deref()));
+    match paths.find(|path| !path.is_absolute()) {
+        Some(path) => Err(JobError::Invalid(format!(
+            "{} is not absolute",
+            path.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
+pub(crate) const fn check_schema(found: u32, expected: u32) -> Result<(), JobError> {
+    if found == expected {
+        Ok(())
+    } else {
+        Err(JobError::Unsupported { found, expected })
+    }
+}
+
+const LATENCY_KIND: &str = "latency";
+
+/// Which driver path runs a job file. Accuracy jobs name no kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobKind {
+    Accuracy,
+    Latency,
+}
+
+pub fn read_job_kind(path: &Path) -> Result<JobKind, JobError> {
+    #[derive(Deserialize)]
+    struct Kinded {
+        #[serde(default)]
+        kind: Option<String>,
+    }
+
+    let bytes = read_bytes(path)?;
+    let Kinded { kind } = serde_json::from_slice(&bytes).map_err(|source| JobError::Malformed {
+        path: path.to_owned(),
+        source,
+    })?;
+    match kind.as_deref() {
+        None => Ok(JobKind::Accuracy),
+        Some(LATENCY_KIND) => Ok(JobKind::Latency),
+        Some(other) => Err(JobError::Unreadable {
+            path: path.to_owned(),
+            source: serde::de::Error::unknown_variant(other, &[LATENCY_KIND]),
+        }),
+    }
+}
+
 pub fn write_job(path: &Path, job: &Job) -> Result<(), JobError> {
+    write_job_file(path, job)
+}
+
+pub fn read_job(path: &Path) -> Result<Job, JobError> {
+    Job::try_from(read_job_file::<JobFile>(path, JOB_SCHEMA)?)
+}
+
+pub(crate) fn write_job_file(path: &Path, job: &impl Serialize) -> Result<(), JobError> {
     let bytes = serde_json::to_vec_pretty(job).map_err(|source| JobError::Encode {
         path: path.to_owned(),
         source,
@@ -310,20 +373,17 @@ pub fn write_job(path: &Path, job: &Job) -> Result<(), JobError> {
     })
 }
 
-pub fn read_job(path: &Path) -> Result<Job, JobError> {
-    let bytes = std::fs::read(path).map_err(|source| JobError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
+/// A file of another schema is unsupported, and one asking for fields this
+/// build lacks is unreadable, so neither reads as malformed.
+pub(crate) fn read_job_file<F: DeserializeOwned>(path: &Path, schema: u32) -> Result<F, JobError> {
+    let bytes = read_bytes(path)?;
     let malformed = |source| JobError::Malformed {
         path: path.to_owned(),
         source,
     };
-    let Schema { schema } = serde_json::from_slice(&bytes).map_err(malformed)?;
-    if schema != JOB_SCHEMA {
-        return Err(JobError::Unsupported { found: schema });
-    }
-    let file: JobFile = serde_json::from_slice(&bytes).map_err(|source| {
+    let Schema { schema: found } = serde_json::from_slice(&bytes).map_err(malformed)?;
+    check_schema(found, schema)?;
+    serde_json::from_slice(&bytes).map_err(|source| {
         if source.classify() == serde_json::error::Category::Data {
             JobError::Unreadable {
                 path: path.to_owned(),
@@ -332,8 +392,14 @@ pub fn read_job(path: &Path) -> Result<Job, JobError> {
         } else {
             malformed(source)
         }
-    })?;
-    Job::try_from(file)
+    })
+}
+
+fn read_bytes(path: &Path) -> Result<Vec<u8>, JobError> {
+    std::fs::read(path).map_err(|source| JobError::Io {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 #[cfg(test)]
@@ -386,7 +452,7 @@ mod tests {
 
         assert!(matches!(
             read_job(&path),
-            Err(JobError::Unsupported { found: 2 })
+            Err(JobError::Unsupported { found: 2, .. })
         ));
     }
 

@@ -2,28 +2,27 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
-use aria_bench::interrupt::Interrupt;
 use aria_bench::speech::cache::{Cache, CachePolicy, CachePreview};
 use aria_bench::speech::compare::{self, CompareError, Comparison, Gate};
+use aria_bench::speech::corpus::Corpus;
 use aria_bench::speech::corpus::builders::{self, BuildError, Kind};
-use aria_bench::speech::corpus::{self, Corpus, CorpusError};
-use aria_bench::speech::driver::Driver;
 use aria_bench::speech::matrix::{Depths, Matrix, Shared};
 use aria_bench::speech::model::{self, ModelError};
 use aria_bench::speech::results::Results;
 use aria_bench::speech::run::{self, Event, JobOutcome, Rescored, RunDir, RunError, Summary};
-use aria_bench_driver::{Delivery, DepthKind, Device};
+use aria_bench_driver::{Delivery, DepthKind};
 use aria_kit::primitives::user_home;
 use aria_settings::config::{backend, model_folder};
 use aria_testkit::artifact::Provenance;
 use aria_testkit::stats::Decision;
 use clap::{Args, Subcommand, ValueEnum};
 
-use crate::flag_path::{LIBRISPEECH, expand};
+use crate::cli::{
+    CORPORA, DRIVERS, DeliveryArg, DeviceArg, Exit, Failure, absolute, arm_interrupt,
+    corpus_folder, failed, named_corpus_folder, open_driver, usage, workspace_root,
+};
+use crate::flag_path::LIBRISPEECH;
 
-const DRIVER: &str = "aria-bench-driver";
-const DRIVERS: &str = "build/drivers";
-const CORPORA: &str = "build/corpora";
 const CACHE: &str = "build/bench/cache";
 const RUNS: &str = "build/bench/runs";
 const NOISE: &str = "build/noise";
@@ -263,50 +262,6 @@ enum DepthArg {
     All,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum DeviceArg {
-    Auto,
-    Cpu,
-    Gpu,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum DeliveryArg {
-    Streaming,
-    Complete,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Exit {
-    Clean,
-    Failed,
-    Usage,
-    Interrupted,
-}
-
-impl Exit {
-    const fn code(self) -> u8 {
-        match self {
-            Self::Clean => 0,
-            Self::Failed => 1,
-            Self::Usage => 2,
-            Self::Interrupted => 130,
-        }
-    }
-}
-
-impl From<Exit> for ExitCode {
-    fn from(exit: Exit) -> Self {
-        Self::from(exit.code())
-    }
-}
-
-#[derive(Debug)]
-struct Failure {
-    exit: Exit,
-    error: anyhow::Error,
-}
-
 #[derive(Debug)]
 struct Ended {
     result: Result<Exit, Failure>,
@@ -319,20 +274,6 @@ impl From<Result<Exit, Failure>> for Ended {
             result,
             folder: None,
         }
-    }
-}
-
-fn usage(error: impl Into<anyhow::Error>) -> Failure {
-    Failure {
-        exit: Exit::Usage,
-        error: error.into(),
-    }
-}
-
-fn failed(error: impl Into<anyhow::Error>) -> Failure {
-    Failure {
-        exit: Exit::Failed,
-        error: error.into(),
     }
 }
 
@@ -354,12 +295,6 @@ pub(crate) fn run(command: &Command) -> ExitCode {
         eprintln!("{}", folder.display());
     }
     exit.into()
-}
-
-fn arm_interrupt() -> Result<Interrupt, Failure> {
-    Interrupt::arm()
-        .context("failed to catch Ctrl-C")
-        .map_err(failed)
 }
 
 fn build_corpus(cli: &BuildCli) -> Result<Exit, Failure> {
@@ -460,11 +395,7 @@ fn prepare_run(cli: &RunCli) -> Result<Ended, Failure> {
             .map(absolute)
             .transpose()
             .map_err(usage)?,
-        device: match cli.device {
-            DeviceArg::Auto => None,
-            DeviceArg::Cpu => Some(Device::Cpu),
-            DeviceArg::Gpu => Some(Device::Gpu),
-        },
+        device: cli.device.device(),
         python: cli
             .python
             .as_deref()
@@ -472,14 +403,7 @@ fn prepare_run(cli: &RunCli) -> Result<Ended, Failure> {
             .transpose()
             .map_err(usage)?,
     };
-    let deliveries = cli
-        .delivery
-        .iter()
-        .map(|delivery| match delivery {
-            DeliveryArg::Streaming => Delivery::Streaming,
-            DeliveryArg::Complete => Delivery::Complete,
-        })
-        .collect();
+    let deliveries = cli.delivery.iter().copied().map(Delivery::from).collect();
     let matrix = Matrix::new(
         drivers,
         depths,
@@ -804,17 +728,8 @@ fn depths(values: &[DepthArg]) -> anyhow::Result<Depths> {
     }
 }
 
-fn named_corpus_folder(root: &Path, name: &str) -> Result<PathBuf, CorpusError> {
-    corpus::validate_name(name)?;
-    Ok(root.join(CORPORA).join(name))
-}
-
 fn load_corpus(value: &str, root: &Path) -> anyhow::Result<Corpus> {
-    let folder = match locate(value)? {
-        Location::Given(path) => path,
-        Location::Named(name) => named_corpus_folder(root, name)?,
-    };
-    Corpus::load(&folder).with_context(|| format!("corpus {value}"))
+    Corpus::load(&corpus_folder(value, root)?).with_context(|| format!("corpus {value}"))
 }
 
 fn load_corpora(values: &[String], root: &Path) -> anyhow::Result<Vec<Corpus>> {
@@ -822,37 +737,6 @@ fn load_corpora(values: &[String], root: &Path) -> anyhow::Result<Vec<Corpus>> {
         .iter()
         .map(|value| load_corpus(value, root))
         .collect()
-}
-
-fn open_driver(value: &str, drivers: &Path, home: &Path) -> anyhow::Result<Driver> {
-    match locate(value)? {
-        Location::Given(path) => {
-            Driver::open(&path, home).with_context(|| format!("driver {}", path.display()))
-        }
-        Location::Named(name) => {
-            Driver::open(&drivers.join(name).join(DRIVER), home).with_context(|| {
-                format!("driver {value} is missing or unusable; `just driver` builds HEAD's")
-            })
-        }
-    }
-}
-
-enum Location<'a> {
-    Given(PathBuf),
-    Named(&'a str),
-}
-
-fn locate(value: &str) -> anyhow::Result<Location<'_>> {
-    if value.contains('/') {
-        absolute(value).map(Location::Given)
-    } else {
-        Ok(Location::Named(value))
-    }
-}
-
-fn absolute(value: &str) -> anyhow::Result<PathBuf> {
-    let path = expand(value)?;
-    std::path::absolute(&path).with_context(|| format!("{} has no absolute form", path.display()))
 }
 
 fn capture_provenance() -> Result<Provenance, Failure> {
@@ -863,25 +747,6 @@ fn capture_provenance() -> Result<Provenance, Failure> {
 
 fn run_folder(out: Option<&Path>, root: &Path, id: &str) -> PathBuf {
     out.map_or_else(|| root.join(RUNS).join(id), Path::to_owned)
-}
-
-fn workspace_root() -> anyhow::Result<PathBuf> {
-    let start = std::env::current_dir().context("no working directory")?;
-    for folder in start.ancestors() {
-        let manifest = folder.join("Cargo.toml");
-        let text = match std::fs::read_to_string(&manifest) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error).context(manifest.display().to_string()),
-        };
-        if text.lines().any(|line| line.trim() == "[workspace]") {
-            return Ok(folder.to_owned());
-        }
-    }
-    anyhow::bail!(
-        "no Cargo workspace at or above {}; build/ is found from the workspace root",
-        start.display()
-    )
 }
 
 #[cfg(test)]

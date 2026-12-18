@@ -46,13 +46,29 @@ pub(super) fn score(
         Outcome::Failed(_) => "",
         Outcome::Heard | Outcome::NoSpeech => text,
     };
+    let (written, names) = written
+        .map(|written| score_written(written, vocabulary, text))
+        .unzip();
     Scores {
         spoken: spoken_errors(spoken, text),
-        written: written.map(|written| written_errors(written, text)),
-        names: written
-            .filter(|_| vocabulary.has_files())
-            .map(|written| name_hits(vocabulary.names(), written, text)),
+        written,
+        names: names.flatten(),
     }
+}
+
+/// The written checks alone, for a scorer that counts spoken words its own
+/// way. Names are scored only with vocabulary files.
+pub(crate) fn score_written(
+    written: &str,
+    vocabulary: &VocabularyInputs,
+    text: &str,
+) -> (WrittenErrors, Option<NameHits>) {
+    (
+        written_errors(written, text),
+        vocabulary
+            .has_files()
+            .then(|| name_hits(vocabulary.names(), written, text)),
+    )
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -70,7 +86,7 @@ fn spoken_errors(reference: &str, text: &str) -> SpokenErrors {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct WrittenErrors {
+pub(crate) struct WrittenErrors {
     pub words: Alignment,
     pub reference_words: usize,
     pub punctuation: Alignment,
@@ -226,7 +242,7 @@ fn is_initialism(word: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct NameHits {
+pub(crate) struct NameHits {
     pub expected: usize,
     pub found: usize,
 }

@@ -185,6 +185,51 @@ pub(crate) fn cheapest_path(
     Table::fill_with(reference, hypothesis, pairing, None).path()
 }
 
+/// The equal pairs the preferred cheapest path takes, and every equal pair on
+/// any cheapest path, as zero-based (reference, hypothesis) indices.
+pub(crate) struct EqualPairs {
+    pub(crate) preferred: Vec<(usize, usize)>,
+    pub(crate) optimal: Vec<(usize, usize)>,
+}
+
+/// A pair lies on some cheapest path when the cheapest alignment of the words
+/// before it plus the cheapest alignment of the words after it costs the total.
+/// Edits cost the same in either direction, so the table over the reversed
+/// words gives the costs after each pair.
+pub(crate) fn equal_pairs(
+    reference: usize,
+    hypothesis: usize,
+    pairing: impl Fn(usize, usize) -> Pairing,
+) -> EqualPairs {
+    let forward = Table::fill_with(reference, hypothesis, &pairing, None);
+    let backward = Table::fill_with(
+        reference,
+        hypothesis,
+        |row, column| pairing(reference - 1 - row, hypothesis - 1 - column),
+        None,
+    );
+    let total = forward.cost(reference, hypothesis);
+    let mut optimal = Vec::new();
+    for row in 0..reference {
+        for column in 0..hypothesis {
+            if matches!(pairing(row, column), Pairing::Equal)
+                && forward.cost(row, column)
+                    + backward.cost(reference - 1 - row, hypothesis - 1 - column)
+                    == total
+            {
+                optimal.push((row, column));
+            }
+        }
+    }
+    let mut preferred: Vec<_> = forward
+        .path()
+        .filter(|step| step.edit == Edit::Correct)
+        .map(|step| (step.row - 1, step.column - 1))
+        .collect();
+    preferred.reverse();
+    EqualPairs { preferred, optimal }
+}
+
 /// What a path through the table costs: its edit count, then its weight.
 /// Ordering compares the count first, so the weights only break ties.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -198,6 +243,17 @@ impl Cost {
         Self {
             edits: self.edits + 1,
             weight: self.weight + weight,
+        }
+    }
+}
+
+impl std::ops::Add for Cost {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            edits: self.edits + other.edits,
+            weight: self.weight + other.weight,
         }
     }
 }
@@ -342,6 +398,10 @@ impl Table {
 
     fn cell(&self, row: usize, column: usize) -> usize {
         row * (self.hypothesis_words + 1) + column
+    }
+
+    fn cost(&self, row: usize, column: usize) -> Cost {
+        self.cells[self.cell(row, column)].0
     }
 
     fn set(&mut self, row: usize, column: usize, value: (Cost, Step)) {

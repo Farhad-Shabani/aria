@@ -47,6 +47,10 @@ unicode-properties    = { version = "0.1", features = [ "general-category" ] }
 # Match the app's acceleration on macOS.
 [target.'cfg(target_os = "macos")'.dependencies]
 aria-tts = { workspace = true, features = [ "qwen-accelerate" ] }
+# The bench reads back and clears what a clipboard run copied.
+objc2            = { workspace = true }
+objc2-app-kit    = { version = "0.3.2", default-features = false, features = [ "NSPasteboard", "std" ] }
+objc2-foundation = { workspace = true, features = [ "NSString", "std" ] }
 
 [build-dependencies]
 proc-macro2 = { version = "1", default-features = false }
@@ -60,3 +64,6 @@ proc-macro2 = { version = "1", default-features = false }
 quote       = { version = "1", default-features = false }
 syn         = { version = "2", default-features = false, features = [ "full", "parsing", "printing" ] }
 toml_edit   = { version = "=0.25.13", default-features = false, features = [ "parse" ] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+aria-platform = { workspace = true }

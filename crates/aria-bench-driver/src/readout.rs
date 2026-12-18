@@ -1,11 +1,10 @@
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Device, Job, ModelIdentity, READOUT_SCHEMA, Schema};
-use aria_kit::primitives::private_fs;
+use crate::sealed::{self, Coverage, LineError, Lines, Reserved, SealError, part_path};
+use crate::{Device, Job, ModelIdentity, READOUT_SCHEMA};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Readout {
@@ -99,113 +98,49 @@ pub enum ReadoutError {
     },
 }
 
-/// Reserve the output before loading the model so path errors fail early.
-pub struct ReadoutFile {
-    path: PathBuf,
-    part: PathBuf,
-    file: Option<File>,
+impl From<LineError> for ReadoutError {
+    fn from(error: LineError) -> Self {
+        match error {
+            LineError::Io { path, source } => Self::Io { path, source },
+            LineError::Unsupported { found } => Self::Unsupported { found },
+            LineError::Malformed { path, line, source } => Self::Malformed { path, line, source },
+            LineError::Torn { path, line } => Self::Torn { path, line },
+        }
+    }
 }
+
+impl From<SealError> for ReadoutError {
+    fn from(error: SealError) -> Self {
+        match error {
+            SealError::Io { path, source } => Self::Io { path, source },
+            SealError::Encode { path, source } => Self::Encode { path, source },
+        }
+    }
+}
+
+/// Reserve the output before loading the model so path errors fail early.
+pub struct ReadoutFile(Reserved);
 
 impl ReadoutFile {
     pub fn create(path: &Path) -> Result<Self, ReadoutError> {
-        let part = part_path(path);
-        let exists = path.try_exists().map_err(|source| ReadoutError::Io {
-            path: path.to_owned(),
-            source,
-        })?;
-        if exists {
-            return Err(ReadoutError::Io {
-                path: path.to_owned(),
-                source: io::Error::from(io::ErrorKind::AlreadyExists),
-            });
-        }
-        let file = private_fs::create_file(&part).map_err(|source| ReadoutError::Io {
-            path: part.clone(),
-            source,
-        })?;
-        Ok(Self {
-            path: path.to_owned(),
-            part,
-            file: Some(file),
-        })
+        Ok(Self(Reserved::create(path)?))
     }
 
-    pub fn start(mut self, header: &ReadoutHeader) -> Result<ReadoutWriter, ReadoutError> {
-        #[derive(Serialize)]
-        struct Stamped<'a> {
-            schema: u32,
-            #[serde(flatten)]
-            header: &'a ReadoutHeader,
-        }
-
-        let Some(file) = self.file.take() else {
-            unreachable!("only `start` takes the file, and it consumes the value");
-        };
-        let mut writer = ReadoutWriter {
-            path: std::mem::take(&mut self.path),
-            part: std::mem::take(&mut self.part),
-            file: BufWriter::new(file),
-        };
-        writer.push_value(&Stamped {
-            schema: READOUT_SCHEMA,
-            header,
-        })?;
-        Ok(writer)
+    pub fn start(self, header: &ReadoutHeader) -> Result<ReadoutWriter, ReadoutError> {
+        Ok(ReadoutWriter(self.0.start(READOUT_SCHEMA, header)?))
     }
 }
 
-impl Drop for ReadoutFile {
-    fn drop(&mut self) {
-        if self.file.take().is_some() {
-            let _ = std::fs::remove_file(&self.part);
-        }
-    }
-}
-
-/// Flush each entry so a crash preserves completed work.
-pub struct ReadoutWriter {
-    path: PathBuf,
-    part: PathBuf,
-    file: BufWriter<File>,
-}
+pub struct ReadoutWriter(Lines);
 
 impl ReadoutWriter {
     pub fn push(&mut self, line: &ReadoutLine) -> Result<(), ReadoutError> {
-        self.push_value(line)
+        Ok(self.0.push(line)?)
     }
 
-    /// A hard link prevents overwriting a competing readout.
-    pub fn finish(mut self) -> Result<(), ReadoutError> {
-        let io = |source| ReadoutError::Io {
-            path: self.path.clone(),
-            source,
-        };
-        self.file.flush().map_err(io)?;
-        self.file.get_ref().sync_all().map_err(io)?;
-        std::fs::hard_link(&self.part, &self.path).map_err(io)?;
-        std::fs::remove_file(&self.part).map_err(io)
+    pub fn finish(self) -> Result<(), ReadoutError> {
+        Ok(self.0.finish()?)
     }
-
-    fn push_value(&mut self, value: &impl Serialize) -> Result<(), ReadoutError> {
-        let mut bytes = serde_json::to_vec(value).map_err(|source| ReadoutError::Encode {
-            path: self.path.clone(),
-            source,
-        })?;
-        bytes.push(b'\n');
-        self.file
-            .write_all(&bytes)
-            .and_then(|()| self.file.flush())
-            .map_err(|source| ReadoutError::Io {
-                path: self.part.clone(),
-                source,
-            })
-    }
-}
-
-fn part_path(path: &Path) -> PathBuf {
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    PathBuf::from(part)
 }
 
 pub fn read_readout_for<'a>(
@@ -222,71 +157,26 @@ pub fn read_partial_for(job: &Job) -> Result<Option<Readout>, ReadoutError> {
     read_lines(&part_path(job.readout()), job.ids(), Coverage::Prefix)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Coverage {
-    Complete,
-    Prefix,
-}
-
 fn read_lines<'a>(
     path: &Path,
     ids: impl IntoIterator<Item = &'a str>,
     coverage: Coverage,
 ) -> Result<Option<Readout>, ReadoutError> {
-    let io = |source| ReadoutError::Io {
-        path: path.to_owned(),
-        source,
-    };
     let mismatch = |reason| ReadoutError::Mismatch {
         path: path.to_owned(),
         reason,
     };
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if coverage == Coverage::Prefix && error.kind() == io::ErrorKind::NotFound => {
-            return Ok(None);
-        }
-        Err(error) => return Err(io(error)),
-    };
-    let mut reader = BufReader::new(file);
     let mut ids = ids.into_iter();
-    let mut header = None;
-    let mut lines = Vec::new();
-    // A crash can split a UTF-8 character.
-    let mut buffer = Vec::new();
-    for number in 1.. {
-        buffer.clear();
-        if reader.read_until(b'\n', &mut buffer).map_err(io)? == 0 {
-            break;
+    let read = sealed::read_lines(path, READOUT_SCHEMA, coverage, |_, row: &ReadoutLine| {
+        let id = ids
+            .next()
+            .ok_or_else(|| mismatch(format!("unexpected entry {}", row.id)))?;
+        if row.id != id {
+            return Err(mismatch(format!("{} where {id} was due", row.id)));
         }
-        let Some(line) = buffer.strip_suffix(b"\n") else {
-            if coverage == Coverage::Prefix {
-                break;
-            }
-            return Err(ReadoutError::Torn {
-                path: path.to_owned(),
-                line: number,
-            });
-        };
-        let malformed = |source| ReadoutError::Malformed {
-            path: path.to_owned(),
-            line: number,
-            source,
-        };
-        if number == 1 {
-            header = Some(read_header(line, malformed)?);
-        } else {
-            let row: ReadoutLine = serde_json::from_slice(line).map_err(malformed)?;
-            let id = ids
-                .next()
-                .ok_or_else(|| mismatch(format!("unexpected entry {}", row.id)))?;
-            if row.id != id {
-                return Err(mismatch(format!("{} where {id} was due", row.id)));
-            }
-            lines.push(row);
-        }
-    }
-    let Some(header) = header else {
+        Ok(())
+    })?;
+    let Some((header, lines)) = read else {
         return Ok(None);
     };
     if coverage == Coverage::Complete
@@ -295,21 +185,6 @@ fn read_lines<'a>(
         return Err(mismatch(format!("missing entry {id}")));
     }
     Ok(Some(Readout { header, lines }))
-}
-
-fn read_header(
-    line: &[u8],
-    malformed: impl Fn(serde_json::Error) -> ReadoutError,
-) -> Result<ReadoutHeader, ReadoutError> {
-    let mut value: serde_json::Value = serde_json::from_slice(line).map_err(&malformed)?;
-    let Schema { schema } = Schema::deserialize(&value).map_err(&malformed)?;
-    if schema != READOUT_SCHEMA {
-        return Err(ReadoutError::Unsupported { found: schema });
-    }
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("schema");
-    }
-    ReadoutHeader::deserialize(value).map_err(malformed)
 }
 
 #[cfg(test)]

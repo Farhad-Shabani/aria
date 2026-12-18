@@ -14,6 +14,15 @@ private struct Event: Encodable {
   let utf8Bytes: Int
 }
 
+/// One change to the field's text: `length` UTF-16 units at `location` of the
+/// text before it, replaced by `inserted`.
+private struct Edit: Encodable {
+  let uptimeNs: UInt64
+  let location: Int
+  let length: Int
+  let inserted: String
+}
+
 private struct Snapshot: Encodable {
   let pid: Int32
   let trial: UInt64
@@ -22,10 +31,13 @@ private struct Snapshot: Encodable {
   let active: Bool
   let focusLost: Bool
   let events: [Event]
+  let edits: [Edit]
 }
 
 @MainActor
-private final class Target: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate {
+private final class Target: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate,
+  @preconcurrency NSTextStorageDelegate
+{
   private let window = NSWindow(
     contentRect: NSRect(x: 180, y: 180, width: 760, height: 260),
     styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -34,6 +46,8 @@ private final class Target: NSObject, NSApplicationDelegate, NSWindowDelegate, N
   private var armed = false
   private var focusLost = false
   private var events: [Event] = []
+  private var edits: [Edit] = []
+  private var insertedBytes = 0
 
   private var active: Bool {
     NSApp.isActive && window.isKeyWindow && window.firstResponder === text
@@ -48,6 +62,7 @@ private final class Target: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     text.isAutomaticDashSubstitutionEnabled = false
     text.isAutomaticSpellingCorrectionEnabled = false
     text.delegate = self
+    text.textStorage?.delegate = self
     window.contentView = text
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(text)
@@ -104,8 +119,7 @@ private final class Target: NSObject, NSApplicationDelegate, NSWindowDelegate, N
       window.makeFirstResponder(text)
       NSApp.activate(ignoringOtherApps: true)
       let deadline = ContinuousClock.now + .seconds(5)
-      while !active {
-        guard ContinuousClock.now < deadline else { fail("target focus timed out") }
+      while !active, ContinuousClock.now < deadline {
         do {
           try await Task.sleep(for: .milliseconds(10))
         } catch {
@@ -114,8 +128,12 @@ private final class Target: NSObject, NSApplicationDelegate, NSWindowDelegate, N
       }
       trial = nextTrial
       events.removeAll(keepingCapacity: true)
+      edits.removeAll(keepingCapacity: true)
+      insertedBytes = 0
       focusLost = false
-      armed = true
+      // A reset that never got focus still answers, unarmed, so the bench
+      // stops the block before the driver types anything.
+      armed = active
       sendSnapshot()
     case "snapshot":
       guard command.trial == trial else { fail("trial mismatch") }
@@ -137,6 +155,23 @@ private final class Target: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     events.append(Event(uptimeNs: received, utf8Bytes: byteCount))
   }
 
+  // Text storage reports every change with its range, including several in
+  // one text change, so a replay of these edits rebuilds the field exactly.
+  func textStorage(
+    _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+    range editedRange: NSRange, changeInLength delta: Int
+  ) {
+    let received = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+    guard armed, editedMask.contains(.editedCharacters) else { return }
+    let inserted = (textStorage.string as NSString).substring(with: editedRange)
+    insertedBytes += inserted.utf8.count
+    guard edits.count < 4096, insertedBytes <= 256 * 1024 else { fail("too many target edits") }
+    edits.append(
+      Edit(
+        uptimeNs: received, location: editedRange.location,
+        length: editedRange.length - delta, inserted: inserted))
+  }
+
   func applicationWillResignActive(_ notification: Notification) {
     if armed { focusLost = true }
   }
@@ -150,7 +185,7 @@ private final class Target: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     reply(
       Snapshot(
         pid: getpid(), trial: trial, uptimeNs: clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
-        text: text.string, active: active, focusLost: focusLost, events: events))
+        text: text.string, active: active, focusLost: focusLost, events: events, edits: edits))
   }
 
   private func reply(_ value: some Encodable) {

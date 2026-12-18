@@ -80,35 +80,8 @@ impl Sandbox {
         write_settings(home.path(), settings)?;
         let sandbox = Self { home };
         #[cfg(target_os = "macos")]
-        sandbox.create_login_keychain()?;
+        create_login_keychain(sandbox.home_path())?;
         Ok(sandbox)
-    }
-
-    /// The daemon keeps its storage key in the default Keychain, which macOS
-    /// finds through `HOME`; a fake home has none. `security` runs with the
-    /// fake home, so the new Keychain joins that home's search list, never
-    /// the developer's.
-    #[cfg(target_os = "macos")]
-    fn create_login_keychain(&self) -> Result<(), SandboxError> {
-        let directory = self.home.path().join(KEYCHAIN_DIRECTORY);
-        std::fs::create_dir_all(&directory).map_err(SandboxError::CreateKeychain)?;
-        let mut command = Command::new("/usr/bin/security");
-        self.apply(&mut command);
-        command
-            .args(["create-keychain", "-p", ""])
-            .arg(directory.join(LOGIN_KEYCHAIN))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut process =
-            ChildProcess::spawn(&mut command).map_err(SandboxError::CreateKeychain)?;
-        let outcome = match process.wait_until(Instant::now() + KEYCHAIN_DEADLINE, || false) {
-            Ok(WaitOutcome::Exited(status)) if status.success() => return Ok(()),
-            Ok(WaitOutcome::Exited(status)) => status.to_string(),
-            Ok(WaitOutcome::TimedOut | WaitOutcome::Cancelled) => "timed out".to_owned(),
-            Err(error) => aria_primitives::error_chain(&error),
-        };
-        Err(SandboxError::KeychainCommand { outcome })
     }
 
     /// Where the daemon binds, which it does before loading its model.
@@ -146,6 +119,33 @@ impl Sandbox {
             .env(UNATTENDED_ENV, UNATTENDED)
             .env_remove(LOG_FILTER_ENV);
     }
+}
+
+/// The daemon loads its storage key from the default Keychain, which macOS
+/// finds through `HOME`. A fake home has none, so macOS would ask the user in
+/// a dialog and the daemon would wait on it. `security` runs with `home` as
+/// `HOME`, so the new Keychain joins that home's search list, never the
+/// developer's.
+#[cfg(target_os = "macos")]
+pub fn create_login_keychain(home: &Path) -> Result<(), SandboxError> {
+    let directory = home.join(KEYCHAIN_DIRECTORY);
+    std::fs::create_dir_all(&directory).map_err(SandboxError::CreateKeychain)?;
+    let mut command = Command::new("/usr/bin/security");
+    command
+        .env(HOME_ENV, home)
+        .args(["create-keychain", "-p", ""])
+        .arg(directory.join(LOGIN_KEYCHAIN))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut process = ChildProcess::spawn(&mut command).map_err(SandboxError::CreateKeychain)?;
+    let outcome = match process.wait_until(Instant::now() + KEYCHAIN_DEADLINE, || false) {
+        Ok(WaitOutcome::Exited(status)) if status.success() => return Ok(()),
+        Ok(WaitOutcome::Exited(status)) => status.to_string(),
+        Ok(WaitOutcome::TimedOut | WaitOutcome::Cancelled) => "timed out".to_owned(),
+        Err(error) => aria_primitives::error_chain(&error),
+    };
+    Err(SandboxError::KeychainCommand { outcome })
 }
 
 fn write_settings(home: &Path, settings: &str) -> Result<(), SandboxError> {

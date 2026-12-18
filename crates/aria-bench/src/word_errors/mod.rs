@@ -8,5 +8,5 @@ pub(crate) use fingerprint::fingerprint;
 pub(crate) use normalize::words;
 pub(crate) use score::{
     Alignment, Edit, ExactAlignment, Pairing, PathStep, align_compounds, cheapest_path,
-    exact_alignment, partitioned_errors, word_errors,
+    equal_pairs, exact_alignment, partitioned_errors, word_errors,
 };

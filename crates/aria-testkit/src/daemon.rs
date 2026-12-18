@@ -25,7 +25,10 @@ pub(crate) fn run_to_exit(binary: &Path, sandbox: &Sandbox) -> Result<Output, Da
 
 /// Starts the daemon and waits until it can serve. A daemon that exits before
 /// becoming ready surfaces as `Exited` with its output for the caller to judge.
-pub fn start_service(binary: &Path, sandbox: &Sandbox) -> Result<ServiceStart, DaemonProcessError> {
+pub(crate) fn start_service(
+    binary: &Path,
+    sandbox: &Sandbox,
+) -> Result<ServiceStart, DaemonProcessError> {
     let mut daemon = spawn(binary, &[DAEMON_SUBCOMMAND], sandbox)?;
     let log = sandbox.log_path();
     let ready = || daemon_log(&log).is_some_and(|written| crate::log::is_ready(&written));
@@ -44,34 +47,20 @@ pub fn start_service(binary: &Path, sandbox: &Sandbox) -> Result<ServiceStart, D
     }
 }
 
-pub enum ServiceStart {
+pub(crate) enum ServiceStart {
     Running(RunningDaemon),
     Exited(Output),
 }
 
-impl ServiceStart {
-    /// The running daemon, or a typed error when it exited during startup.
-    /// For callers that need a live daemon rather than an outcome to judge.
-    pub fn into_running(self) -> Result<RunningDaemon, DaemonProcessError> {
-        match self {
-            Self::Running(daemon) => Ok(daemon),
-            Self::Exited(output) => Err(DaemonProcessError::ExitedDuringStartup {
-                status: output.status,
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            }),
-        }
-    }
-}
-
 /// A ready daemon serving its socket. `stop` is the graceful path that
 /// collects output; dropping without it kills and reaps as a last resort.
-pub struct RunningDaemon {
+pub(crate) struct RunningDaemon {
     daemon: Spawned,
 }
 
 impl RunningDaemon {
     /// Asks the daemon to shut down with SIGTERM and collects its output.
-    pub fn stop(self) -> Result<Output, DaemonProcessError> {
+    pub(crate) fn stop(self) -> Result<Output, DaemonProcessError> {
         self.daemon
             .process
             .request_termination()
@@ -183,7 +172,7 @@ fn drain(mut pipe: impl Read) -> std::io::Result<Vec<u8>> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum DaemonProcessError {
+pub(crate) enum DaemonProcessError {
     #[error("failed to spawn the daemon")]
     Spawn(#[source] std::io::Error),
 
@@ -198,7 +187,4 @@ pub enum DaemonProcessError {
 
     #[error("daemon did not report readiness within {deadline:?}; stderr:\n{stderr}")]
     NotReady { deadline: Duration, stderr: String },
-
-    #[error("daemon exited during startup with {status}; stderr:\n{stderr}")]
-    ExitedDuringStartup { status: ExitStatus, stderr: String },
 }

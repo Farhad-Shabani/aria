@@ -117,6 +117,14 @@ impl StreamPlan {
         let samples = u64::try_from(self.stride).unwrap_or(u64::MAX);
         u32::try_from(canonical_duration(samples).as_millis()).unwrap_or(u32::MAX)
     }
+
+    #[cfg(feature = "latency-bench")]
+    pub(crate) const fn strategy(self) -> &'static str {
+        match self.stream {
+            Stream::Agreement { .. } => "agreement",
+            Stream::Native => "native",
+        }
+    }
 }
 
 pub(crate) struct Prepared {
