@@ -3354,44 +3354,60 @@ mod tests {
         assert!(posts(&log).is_empty());
     }
 
+    fn next_post_after_first_letter(
+        cursor: &mut Cursor<Wandering>,
+        words: Utterance<'_>,
+    ) -> Instant {
+        let start = Instant::now();
+        cursor.set_post_time(start);
+        cursor.segment(words).unwrap();
+        let first = cursor.next_due(start).unwrap();
+        cursor.advance(first).unwrap();
+        let next = cursor.next_due(first).unwrap();
+        cursor.set_post_time(next);
+        next
+    }
+
     #[test]
     fn focus_lost_mid_backlog_waits_on_the_person_then_types_the_rest() {
         let (log, mut cursor, _) = pacing(Input::Field, true);
-        let start = Instant::now();
-        cursor.segment(streamed("hello world")).unwrap();
-        cursor.advance(start + Duration::from_millis(100)).unwrap();
-        assert_eq!(posts(&log).len(), 1);
+        let next = next_post_after_first_letter(&mut cursor, streamed("hello world"));
+        assert_eq!(posts(&log), ["h"]);
 
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
-        cursor.advance(start + Duration::from_millis(150)).unwrap();
+        let blocked = cursor.advance(next).unwrap();
+        assert!(blocked.text.is_empty());
+        assert_eq!(blocked.segments, 0);
+        assert_eq!(posts(&log), ["h"]);
+        assert_eq!(cursor.backlog().unwrap().text, "ello world");
         assert_eq!(cursor.held(), Held::OnPerson);
-        assert_eq!(cursor.next_due(start), None);
+        assert_eq!(cursor.next_due(next), None);
 
         cursor.delivery.come_back();
-        let remaining = cursor.backlog().unwrap().text;
-        let retried = cursor.advance(start + Duration::from_secs(1)).unwrap();
-        assert_eq!(retried.text, remaining);
+        let retried = cursor.advance(next + QUEUE_RETRY).unwrap();
+        assert_eq!(retried.text, "ello world");
         assert_eq!(retried.segments, 1);
         assert_eq!(cursor.held(), Held::Nothing);
-        assert_eq!(posts(&log).concat(), "hello world");
-        assert_eq!(posts(&log).len(), 2);
+        assert_eq!(posts(&log), ["h", "ello world"]);
     }
 
     #[test]
     fn a_moved_caret_ends_pacing_and_types_the_rest_there() {
         let (log, mut cursor, _) = pacing(Input::Field, true);
-        let start = Instant::now();
-        cursor.segment(streamed("hello world")).unwrap();
-        cursor.advance(start + Duration::from_millis(100)).unwrap();
+        let next = next_post_after_first_letter(&mut cursor, streamed("I agree"));
+        assert_eq!(posts(&log), ["I"]);
 
-        cursor.delivery.move_caret(Caret::between("note", ""));
-        cursor.advance(start + Duration::from_millis(150)).unwrap();
+        cursor.delivery.move_caret(Caret::between("we", ""));
+        let posted = cursor.advance(next).unwrap();
+        assert!(posted.moved);
+        assert_eq!(posted.text, " agree");
+        assert_eq!(posted.segments, 1);
+        assert_eq!(posts(&log), ["I", " agree"]);
+        assert_eq!(cursor.held(), Held::Nothing);
+
         cursor.segment(streamed("again")).unwrap();
-
-        let posts = posts(&log);
-        assert_eq!(posts.len(), 3, "{posts:?}");
-        assert_eq!(posts[2], " again");
-        assert_eq!(cursor.next_due(start), None);
+        assert_eq!(posts(&log), ["I", " agree", " again"]);
+        assert_eq!(cursor.next_due(next), None);
     }
 
     #[test]
@@ -3445,23 +3461,28 @@ mod tests {
     }
 
     #[test]
-    fn a_split_spaced_segment_leaves_no_trailing_space_after_caret_move() {
-        let (log, mut cursor, _) = pacing(Input::Field, true);
-        *cursor.delivery.caret.lock().unwrap() = Caret::between("", "next");
-        let start = Instant::now();
-        let mut spaced = streamed("hello world");
-        spaced.spacing.ending = Ending::Spaced;
-        cursor.segment(spaced).unwrap();
-        cursor.advance(start + Duration::from_millis(60)).unwrap();
+    fn a_split_segment_takes_its_trailing_space_from_the_new_caret() {
+        for (old_right, new_right, queued, rest) in [
+            ("next", "", "ello world ", "ello world"),
+            ("", "next", "ello world", "ello world "),
+        ] {
+            let (log, mut cursor, _) = pacing(Input::Field, true);
+            *cursor.delivery.caret.lock().unwrap() = Caret::between("", old_right);
+            let mut spaced = streamed("hello world");
+            spaced.spacing.ending = Ending::Spaced;
+            let next = next_post_after_first_letter(&mut cursor, spaced);
+            assert_eq!(posts(&log), ["h"]);
+            assert_eq!(cursor.backlog().unwrap().text, queued);
 
-        cursor.delivery.move_caret(Caret::between("end", ""));
-        cursor.advance(start + Duration::from_secs(1)).unwrap();
-
-        let typed = posts(&log).concat();
-        assert!(
-            !typed.ends_with(' '),
-            "stray trailing space after moving to end of field: {typed:?}"
-        );
+            cursor.delivery.move_caret(Caret::between("H", new_right));
+            let posted = cursor.advance(next).unwrap();
+            assert_eq!(posted.text, rest);
+            assert_eq!(posts(&log), ["h", rest]);
+            cursor
+                .completed(Utterance::anonymous("hello world"))
+                .unwrap();
+            assert_eq!(posts(&log), ["h", rest]);
+        }
     }
 
     #[test]
