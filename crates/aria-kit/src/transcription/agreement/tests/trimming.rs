@@ -1546,6 +1546,43 @@ fn sound_no_decode_names_is_heard_again_once_however_it_falls() {
 }
 
 #[test]
+fn rehearing_skipped_speech_keeps_the_word_waiting_for_a_third_match_before_it() {
+    // All three words fit in one stride, so "before" has no head start.
+    // The opening silence outlasts the lookback: only a cut lets the
+    // decoder hear "missing" in a window shorter than the recording so far.
+    const SPOKEN: [Spoken; 3] = [
+        ("before", 8_000, 4.5, 4.8),
+        ("missing", 7_000, 4.96, 5.6),
+        ("after", 6_000, 5.75, 5.95),
+    ];
+    let cadence = cadence(20_000).with_agreement(1_500, 3).unwrap();
+    let audio = spoken_audio(&SPOKEN, 9.0);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut heard_to = 0;
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            heard_to += cadence.stride_samples();
+            if window.len() == heard_to {
+                whole_hypothesis(&[SPOKEN[0], SPOKEN[2]], window)
+            } else {
+                whole_hypothesis(&SPOKEN, window)
+            }
+        },
+        |state| {
+            if state.decoded_end <= sample_at(7.5) as u64 {
+                assert!(state.transcript.is_empty(), "only two predictions agree");
+            }
+        },
+    );
+
+    assert_eq!(run.segments.join(" "), "before missing after");
+    assert_eq!(run.transcript(), "before missing after");
+}
+
+#[test]
 fn speech_a_long_window_skipped_is_heard_by_the_buffer_cut_before_it() {
     // In a long window the model skips "missing" and hears "after". The
     // cut before "missing" opens shorter windows, which hear it, so

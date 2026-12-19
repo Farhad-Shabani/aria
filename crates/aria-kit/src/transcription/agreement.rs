@@ -698,8 +698,9 @@ impl AgreementState {
             };
             return None;
         }
-        if let Standing::PastSkipped(skipped) = standing {
-            self.rehear_skipped(skipped, recording, loudness);
+        if let Standing::PastSkipped(skipped) = standing
+            && self.rehear_skipped(skipped, recording, loudness)
+        {
             return None;
         }
         if available - self.buffer.start() >= self.cadence.max_buffer_samples as u64 {
@@ -802,11 +803,30 @@ impl AgreementState {
     ///
     /// The words past it stay waiting: a decode that names nothing before
     /// them confirms them, and speech that ends first still delivers them.
-    fn rehear_skipped(&mut self, skipped: u64, recording: &RecordingReader, loudness: &Loudness) {
-        let Some(cut) = self.cut_before(Some(skipped)) else {
+    fn rehear_skipped(
+        &mut self,
+        skipped: u64,
+        recording: &RecordingReader,
+        loudness: &Loudness,
+    ) -> bool {
+        let Some(mut cut) = self.cut_before(Some(skipped)) else {
             self.buffer.reheard_skipped = Some(skipped);
-            return;
+            return true;
         };
+        // A word before the gap can still need another match. The lookback
+        // discards words starting before the cut when it has no anchor.
+        if let Some(span) = self
+            .buffer
+            .agreement
+            .waiting()
+            .first()
+            .and_then(|word| word.span.as_ref())
+        {
+            cut = cut.min(span.start);
+            if cut <= self.buffer.start() {
+                return false;
+            }
+        }
         let lookback = self.lookback_before(cut, recording, loudness);
         let agreement = self
             .buffer
@@ -817,6 +837,7 @@ impl AgreementState {
             reheard_skipped: Some(skipped),
             agreement,
         };
+        true
     }
 
     /// Where speech the model skipped begins, past what was delivered: the
