@@ -2,7 +2,7 @@
 //! load, and the coordinator the runtime executes.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
@@ -34,7 +34,7 @@ use aria_voice::stt::{
 };
 
 use super::super::history::{History, HistoryStore};
-use super::model_load::{LoadState, ModelLoad, ModelLoader};
+use super::model_load::{LoadOutcome, LoadState, ModelLoad, ModelLoader};
 
 use aria_segmentation::pyannote::Pyannote;
 use aria_speaker::wespeaker::WeSpeaker;
@@ -294,14 +294,25 @@ fn select_local(
     files: ModelFiles,
 ) -> Result<SelectedEngine, TranscriptionError> {
     let engine = EngineConfig::try_from(config)?;
+    let model = files.defer(engine.clone())?;
+    Ok(finish_local(engine, model))
+}
+
+fn select_standby(config: SttConfig) -> Result<SelectedEngine, TranscriptionError> {
+    let engine = EngineConfig::try_from(config)?;
+    let for_load = engine.clone();
+    let model = ModelLoad::standby(move |cancel| load_engine(for_load.clone(), cancel));
+    Ok(finish_local(engine, model))
+}
+
+fn finish_local(engine: EngineConfig, model: ModelLoad<Box<dyn Recognizer>>) -> SelectedEngine {
     let name = engine.name();
     let stream = engine.stream();
-    let model = files.defer(engine)?;
     let loader = Some(model.loader());
-    Ok(match stream {
+    match stream {
         Some(stream) => SelectedEngine::new(name, Transcription::stream(stream, model), loader),
         None => SelectedEngine::new(name, Transcription::complete(model), loader),
-    })
+    }
 }
 
 /// Everything a dictation pipeline needs except the engine.
@@ -355,6 +366,7 @@ impl ExecutionParts {
 pub(super) struct DictationEngine {
     pub(super) backend: SttBackend,
     state: EngineState,
+    activity: Activity,
 }
 
 enum EngineState {
@@ -379,12 +391,81 @@ struct Unbuilt {
     built: Slot<Built>,
 }
 
+struct Activity {
+    state: Mutex<ActivityState>,
+}
+
+struct ActivityState {
+    active: usize,
+    last_finished: Instant,
+}
+
+struct ActivityGuard<'a> {
+    activity: &'a Activity,
+    reset: bool,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ActivityState {
+                active: 0,
+                last_finished: Instant::now(),
+            }),
+        }
+    }
+
+    fn begin(&self) -> ActivityGuard<'_> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.active += 1;
+        ActivityGuard {
+            activity: self,
+            reset: true,
+        }
+    }
+
+    fn touch(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.last_finished = Instant::now();
+    }
+
+    fn idle_duration(&self, now: Instant) -> Option<Duration> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.active > 0 {
+            return None;
+        }
+        Some(now.saturating_duration_since(state.last_finished))
+    }
+}
+
+impl ActivityGuard<'_> {
+    fn keep_idle_since(&mut self) {
+        self.reset = false;
+    }
+}
+
+impl Drop for ActivityGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .activity
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.active = state.active.saturating_sub(1);
+        if self.reset {
+            state.last_finished = Instant::now();
+        }
+    }
+}
+
 /// Where the current engine's model stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModelState {
     /// Not loaded yet: the follower or the next press loads it.
     Loading,
     Ready,
+    /// Unloaded after idle; reloads on the next press or retry.
+    Standby,
     /// The engine couldn't be built. A press builds it again.
     Unbuilt,
     /// Its last load failed. The next press is refused, which lets it load
@@ -477,10 +558,7 @@ impl DictationExecutor for EngineSlot {
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
     ) -> Result<Executed, DictationError> {
-        self.current()
-            .built_now()?
-            .executor
-            .execute(settings, audio, control, events)
+        self.current().execute(settings, audio, control, events)
     }
 
     fn transcribe(
@@ -492,7 +570,7 @@ impl DictationExecutor for EngineSlot {
         cleanup: &Cleanup,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
-        self.current().built_now()?.executor.transcribe(
+        self.current().transcribe(
             recording,
             language,
             own_voice_only,
@@ -520,6 +598,7 @@ impl DictationEngine {
         Self {
             backend,
             state: EngineState::Built(built),
+            activity: Activity::new(),
         }
     }
 
@@ -532,12 +611,129 @@ impl DictationEngine {
                 build,
                 built: Slot::empty(),
             }),
+            activity: Activity::new(),
         }
     }
 
     pub(super) fn name(&self) -> &'static str {
         self.built_yet()
             .map_or_else(|| self.backend.backend_name(), |built| built.name)
+    }
+
+    pub(super) fn model_state(&self) -> ModelState {
+        let Some(built) = self.built_yet() else {
+            return ModelState::Unbuilt;
+        };
+        match built.model.as_ref().map(ModelLoader::state) {
+            None | Some(LoadState::Loaded) => ModelState::Ready,
+            Some(LoadState::Standby) => ModelState::Standby,
+            Some(LoadState::Unloaded | LoadState::Loading) => ModelState::Loading,
+            Some(LoadState::Failed) => ModelState::Failed,
+        }
+    }
+
+    /// Whether the model waits for a load nobody has started.
+    pub(super) fn needs_load(&self) -> bool {
+        self.loader().is_some_and(ModelLoader::needs_load)
+    }
+
+    pub(super) fn idle_duration(&self, now: Instant) -> Option<Duration> {
+        if self.loader().map(ModelLoader::state) != Some(LoadState::Loaded) {
+            return None;
+        }
+        self.activity.idle_duration(now)
+    }
+
+    fn execute(
+        &self,
+        settings: DictationSettings,
+        audio: PressAudio,
+        control: &Arc<ExecutionControl>,
+        events: &DictationEventEmitter,
+    ) -> Result<Executed, DictationError> {
+        let _active = self.activity.begin();
+        self.built_now()?
+            .executor
+            .execute(settings, audio, control, events)
+    }
+
+    fn transcribe(
+        &self,
+        recording: &mut RecordingReader,
+        language: &Language,
+        own_voice_only: bool,
+        project: Option<&Directory>,
+        cleanup: &Cleanup,
+        cancel: &CancelToken,
+    ) -> Result<Transcribed, DictationError> {
+        let _active = self.activity.begin();
+        self.built_now()?.executor.transcribe(
+            recording,
+            language,
+            own_voice_only,
+            project,
+            cleanup,
+            cancel,
+        )
+    }
+
+    /// Transcribes kept audio on this engine, the snapshot the caller holds,
+    /// so a swap meanwhile can't run it on an engine the caller didn't check.
+    pub(super) fn transcribe_kept(
+        &self,
+        recording: &mut RecordingReader,
+        settings: &DictationSettings,
+        cancel: &CancelToken,
+    ) -> Result<Transcribed, DictationError> {
+        self.transcribe(
+            recording,
+            &settings.stt_language,
+            settings.own_voice_only,
+            settings.project.folder(),
+            &settings.cleanup,
+            cancel,
+        )
+    }
+
+    /// Builds the engine if it isn't, then loads its model ahead of use. A
+    /// failed model stays failed until a press is refused. A stop leaves
+    /// nothing half loaded.
+    pub(super) fn load_model(&self, stop: &CancelToken) -> Result<(), DictationError> {
+        let built = self.built_now()?;
+        let Some(loader) = built.model.as_ref() else {
+            return Ok(());
+        };
+        let mut active = self.activity.begin();
+        match loader.load(stop) {
+            Ok(LoadOutcome::Loaded) => Ok(()),
+            Ok(LoadOutcome::Unchanged) => {
+                active.keep_idle_since();
+                Ok(())
+            }
+            Err(error) => {
+                active.keep_idle_since();
+                Err(DictationError::from(error))
+            }
+        }
+    }
+
+    /// Refuses a press once the model's last load failed, which leaves it
+    /// unloaded, so the next press can work. An engine not built yet accepts
+    /// the press, which builds it.
+    pub(super) fn accept_press(&self) -> Result<(), DictationError> {
+        self.loader()
+            .map_or(Ok(()), ModelLoader::check_usable)
+            .map_err(DictationError::from)
+    }
+
+    pub(super) fn preload_voices(&self) {
+        if let Some(built) = self.built_yet() {
+            built.executor.preload_voices();
+        }
+    }
+
+    pub(super) fn touch_activity(&self) {
+        self.activity.touch();
     }
 
     /// The built engine, building it first when the last build failed.
@@ -560,64 +756,6 @@ impl DictationEngine {
     fn loader(&self) -> Option<&ModelLoader> {
         self.built_yet().and_then(|built| built.model.as_ref())
     }
-
-    pub(super) fn model_state(&self) -> ModelState {
-        let Some(built) = self.built_yet() else {
-            return ModelState::Unbuilt;
-        };
-        match built.model.as_ref().map(ModelLoader::state) {
-            None | Some(LoadState::Loaded) => ModelState::Ready,
-            Some(LoadState::Unloaded | LoadState::Loading) => ModelState::Loading,
-            Some(LoadState::Failed) => ModelState::Failed,
-        }
-    }
-
-    /// Transcribes kept audio on this engine, the snapshot the caller holds,
-    /// so a swap meanwhile can't run it on an engine the caller didn't check.
-    pub(super) fn transcribe_kept(
-        &self,
-        recording: &mut RecordingReader,
-        settings: &DictationSettings,
-        cancel: &CancelToken,
-    ) -> Result<Transcribed, DictationError> {
-        self.built_now()?.executor.transcribe(
-            recording,
-            &settings.stt_language,
-            settings.own_voice_only,
-            settings.project.folder(),
-            &settings.cleanup,
-            cancel,
-        )
-    }
-
-    /// Builds the engine if it isn't, then loads its model ahead of use. A
-    /// failed model stays failed until a press is refused. A stop leaves
-    /// nothing half loaded.
-    pub(super) fn load_model(&self, stop: &CancelToken) -> Result<(), DictationError> {
-        self.built_now()?.model.as_ref().map_or(Ok(()), |loader| {
-            loader.load(stop).map_err(DictationError::from)
-        })
-    }
-
-    /// Refuses a press once the model's last load failed, which leaves it
-    /// unloaded, so the next press can work. An engine not built yet accepts
-    /// the press, which builds it.
-    pub(super) fn accept_press(&self) -> Result<(), DictationError> {
-        self.loader()
-            .map_or(Ok(()), ModelLoader::check_usable)
-            .map_err(DictationError::from)
-    }
-
-    /// Whether the model waits for a load nobody has started.
-    pub(super) fn needs_load(&self) -> bool {
-        self.loader().is_some_and(ModelLoader::needs_load)
-    }
-
-    pub(super) fn preload_voices(&self) {
-        if let Some(built) = self.built_yet() {
-            built.executor.preload_voices();
-        }
-    }
 }
 
 /// Each new engine reuses these, including the open capture.
@@ -637,6 +775,15 @@ impl EngineParts {
     pub(super) fn engine(&self, backend: &SttBackend) -> Result<Built, DictationError> {
         let selected = select_engine(backend.clone(), ModelFiles::Unchecked, &self.home)
             .map_err(DictationError::Transcription)?;
+        self.finish(selected)
+    }
+
+    pub(super) fn standby_engine(&self, config: &SttConfig) -> Result<Built, DictationError> {
+        let selected = select_standby(config.clone()).map_err(DictationError::Transcription)?;
+        self.finish(selected)
+    }
+
+    fn finish(&self, selected: SelectedEngine) -> Result<Built, DictationError> {
         let parts = ExecutionParts {
             capture: Arc::clone(&self.capture),
             delivery: self.delivery.create(self.delivery_timeout)?,
@@ -1009,6 +1156,13 @@ pub(in crate::daemon::dictation) mod tests {
             Err(TranscriptionError::Model { .. })
         ));
         assert!(select(ModelFiles::Unchecked).is_ok());
+        let standby = select_standby(SttConfig::Moonshine {
+            model_directory: missing,
+        })
+        .unwrap();
+        let loader = standby.model.expect("a local engine has a model to load");
+        assert_eq!(loader.state(), LoadState::Standby);
+        assert!(!loader.needs_load());
     }
 
     #[test]

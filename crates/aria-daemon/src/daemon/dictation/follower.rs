@@ -1,16 +1,18 @@
 //! Swaps dictation's speech model when the settings name another, or the
-//! server pairing changes, without a restart. The swap waits for any
-//! recording to finish. The old model drops before the new one loads, so
-//! memory never holds both. Health mirrors where the current model stands.
+//! server pairing changes, without a restart, and unloads an idle local model
+//! into standby while the microphone is free. A swap waits for any recording
+//! to finish, and the old model drops before the new one loads, so memory
+//! never holds both. Health mirrors where the current model stands, staying
+//! serving while in standby.
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
 use aria_primitives::error_chain;
 use aria_settings::{SettingsCache, SettingsStore};
-use aria_voice::config::{PairingId, SttBackend};
+use aria_voice::config::{PairingId, SttBackend, SttConfig};
 use aria_voice::dictation::DictationError;
 use aria_voice::microphone::Gate;
 use tokio_util::sync::CancellationToken;
@@ -21,16 +23,21 @@ use super::super::DaemonLifetime;
 use super::super::config::auto_device;
 use super::super::inference::pairing_id;
 use super::super::tasks::Supervised;
-use super::assembly::{BuildEngine, DictationEngine, EngineParts, EngineSlot, ModelState};
+use super::assembly::{BuildEngine, Built, DictationEngine, EngineParts, EngineSlot, ModelState};
 use crate::ipc::DICTATION_HEALTH_SERVICE;
 
 /// Pairing writes client.json without touching the settings, and a press
 /// changes where the model stands, so neither says it changed.
 const POLL: Duration = Duration::from_secs(1);
 
+const IDLE_UNLOAD_AFTER: Duration = Duration::from_secs(10 * 60);
+
+type BuildStandby = Arc<dyn Fn(&SttConfig) -> Result<Built, DictationError> + Send + Sync>;
+
 pub(in crate::daemon) struct EngineFollower {
     slot: EngineSlot,
     build: BuildEngine,
+    build_standby: BuildStandby,
     microphone: Arc<Gate>,
     cache: Arc<SettingsCache>,
     home: PathBuf,
@@ -90,7 +97,10 @@ impl Supervised for EngineFollower {
                     _ = poll.tick() => {
                         follower.publish(&mut published).await;
                         let following = Arc::clone(&follower);
-                        let due = tokio::task::spawn_blocking(move || following.is_due());
+                        let due = tokio::task::spawn_blocking(move || {
+                            following.unload_if_idle(Instant::now());
+                            following.is_due()
+                        });
                         if due.await.unwrap_or(false) { break }
                     }
                 }
@@ -108,10 +118,14 @@ impl EngineFollower {
         home: PathBuf,
         health: HealthReporter,
     ) -> Self {
-        let build: BuildEngine = Arc::new(move |backend| parts.engine(backend));
+        let parts = Arc::new(parts);
+        let build_parts = Arc::clone(&parts);
+        let build: BuildEngine = Arc::new(move |backend| build_parts.engine(backend));
+        let build_standby: BuildStandby = Arc::new(move |config| parts.standby_engine(config));
         Self {
             slot,
             build,
+            build_standby,
             microphone,
             cache,
             home,
@@ -142,7 +156,7 @@ impl EngineFollower {
     fn serving_status(&self) -> ServingStatus {
         match self.slot.current().model_state() {
             ModelState::Loading => ServingStatus::Unknown,
-            ModelState::Ready => ServingStatus::Serving,
+            ModelState::Ready | ModelState::Standby => ServingStatus::Serving,
             ModelState::Unbuilt | ModelState::Failed => ServingStatus::NotServing,
         }
     }
@@ -167,7 +181,7 @@ impl EngineFollower {
             stop,
             loading,
         );
-        if stop.is_cancelled() {
+        if stop.is_cancelled() || self.slot.current().model_state() != ModelState::Ready {
             return;
         }
         // Owner-only is a live setting, so its first press after turning it
@@ -201,6 +215,56 @@ impl EngineFollower {
                 &self.home,
             ),
         }
+    }
+
+    fn unload_if_idle(&self, now: Instant) {
+        let current = self.slot.current();
+        if current
+            .idle_duration(now)
+            .is_none_or(|elapsed| elapsed < IDLE_UNLOAD_AFTER)
+        {
+            return;
+        }
+        let SttBackend::Local(config) = &current.backend else {
+            return;
+        };
+        let config = config.clone();
+        let backend = current.backend.clone();
+        let name = current.name();
+        // Holding it past the swap would keep the old model in memory.
+        drop(current);
+        let standby = match (self.build_standby)(&config) {
+            Ok(built) => DictationEngine::new(backend.clone(), built),
+            Err(error) => {
+                // Back off for another idle window instead of retrying on every poll tick.
+                self.slot.current().touch_activity();
+                tracing::warn!(
+                    engine = name,
+                    error = %error_chain(&error),
+                    "couldn't prepare standby speech model; keeping the loaded one"
+                );
+                return;
+            }
+        };
+        let Some(claim) = self.microphone.try_admit_engine_swap() else {
+            return;
+        };
+        let current = self.slot.current();
+        let Some(elapsed) = current.idle_duration(now) else {
+            return;
+        };
+        if current.backend != backend || elapsed < IDLE_UNLOAD_AFTER {
+            return;
+        }
+        // Holding it past the swap would keep the old model in memory.
+        drop(current);
+        self.slot.replace(standby, &claim);
+        drop(claim);
+        tracing::info!(
+            engine = name,
+            idle_secs = elapsed.as_secs(),
+            "speech model unloaded after idle"
+        );
     }
 }
 
@@ -266,12 +330,16 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    use aria_kit::audio::RecordingReader;
+    use aria_kit::transcription::{Hypothesis, Language, Recognizer};
     use aria_voice::config::PairingId;
-    use aria_voice::dictation::DictationExecutor;
+    use aria_voice::dictation::{
+        Cleanup, DictationEventEmitter, DictationExecutor, DictationResult, DictationSettings,
+        Executed, ExecutionControl, PressAudio, Transcribed,
+    };
     use aria_voice::stt::TranscriptionError;
     use tonic_health::pb::health_check_response::ServingStatus as Status;
 
-    use super::super::assembly::Built;
     use super::super::assembly::tests::{fails_once, local, named, press, voice_preloads};
     use super::super::model_load::{ModelLoad, ModelLoader};
     use super::*;
@@ -342,9 +410,11 @@ mod tests {
         home: &std::path::Path,
         health: HealthReporter,
     ) -> EngineFollower {
+        let (build_standby, _) = standby_builder();
         EngineFollower {
             slot: slot.clone(),
             build,
+            build_standby,
             microphone: Gate::new(),
             cache,
             home: home.to_path_buf(),
@@ -885,7 +955,6 @@ mod tests {
 
     #[test]
     fn a_legacy_parakeet_engine_moves_once_the_default_model_lands() {
-        use aria_voice::config::SttConfig;
         use std::os::unix::fs::PermissionsExt;
 
         let home = tempfile::tempdir().unwrap();
@@ -960,5 +1029,358 @@ mod tests {
             tonic_health::server::health_reporter().0,
         );
         assert!(!pinned_follower.moved());
+    }
+
+    struct SilentModel;
+
+    impl Recognizer for SilentModel {
+        fn validate_language(
+            &self,
+            _: &Language,
+            _: &CancelToken,
+        ) -> Result<(), TranscriptionError> {
+            Ok(())
+        }
+
+        fn recognize_with(
+            &self,
+            _: &[f32],
+            _: &Language,
+            _: &CancelToken,
+        ) -> Result<Hypothesis, TranscriptionError> {
+            unreachable!("not used")
+        }
+    }
+
+    fn standby_builder() -> (BuildStandby, Arc<AtomicUsize>) {
+        let loads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&loads);
+        let build: BuildStandby = Arc::new(move |config: &SttConfig| {
+            let loads = Arc::clone(&counted);
+            let model = Arc::new(ModelLoad::standby(move |_cancel| {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok(SilentModel)
+            }));
+            let loader = model.loader();
+            let executor = Box::new(WakeOnPress {
+                name: config.backend_name(),
+                model,
+            });
+            Ok(Built::of(config.backend_name(), executor).with_loader(loader))
+        });
+        (build, loads)
+    }
+
+    struct WakeOnPress {
+        name: &'static str,
+        model: Arc<ModelLoad<SilentModel>>,
+    }
+
+    impl DictationExecutor for WakeOnPress {
+        fn execute(
+            &self,
+            _: DictationSettings,
+            _: PressAudio,
+            _: &Arc<ExecutionControl>,
+            _: &DictationEventEmitter,
+        ) -> Result<Executed, DictationError> {
+            self.model
+                .validate_language(&Language::Automatic, &CancelToken::never())
+                .map_err(DictationError::Transcription)?;
+            Ok(Executed {
+                result: DictationResult {
+                    text: self.name.to_owned(),
+                    own_voice: false,
+                },
+                return_offer: None,
+                delivered: None,
+            })
+        }
+
+        fn transcribe(
+            &self,
+            _: &mut RecordingReader,
+            _: &Language,
+            _: bool,
+            _: Option<&aria_settings::Directory>,
+            _: &Cleanup,
+            _: &CancelToken,
+        ) -> Result<Transcribed, DictationError> {
+            panic!("these tests only press");
+        }
+    }
+
+    struct BlockingPress {
+        started: std::sync::mpsc::SyncSender<()>,
+        finish: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl DictationExecutor for BlockingPress {
+        fn execute(
+            &self,
+            _: DictationSettings,
+            _: PressAudio,
+            _: &Arc<ExecutionControl>,
+            _: &DictationEventEmitter,
+        ) -> Result<Executed, DictationError> {
+            self.started.send(()).ok();
+            self.finish.lock().unwrap().recv().ok();
+            Ok(Executed {
+                result: DictationResult {
+                    text: "done".to_owned(),
+                    own_voice: false,
+                },
+                return_offer: None,
+                delivered: None,
+            })
+        }
+
+        fn transcribe(
+            &self,
+            _: &mut RecordingReader,
+            _: &Language,
+            _: bool,
+            _: Option<&aria_settings::Directory>,
+            _: &Cleanup,
+            _: &CancelToken,
+        ) -> Result<Transcribed, DictationError> {
+            panic!("these tests only press");
+        }
+    }
+
+    fn loaded_local_slot(
+        home: &std::path::Path,
+        cache: &SettingsCache,
+        executor: super::super::assembly::RuntimeExecutor,
+    ) -> EngineSlot {
+        let model = ModelLoad::new(|_| Ok(1_u32));
+        let slot = EngineSlot::new(
+            DictationEngine::built("whisper-candle", target(cache, home), executor)
+                .with_loader(model.loader()),
+        );
+        slot.current().load_model(&CancelToken::never()).unwrap();
+        slot
+    }
+
+    #[tokio::test]
+    async fn an_idle_local_model_unloads_into_standby_while_health_stays_serving() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = settings_file(home.path(), "[stt]\nbackend = \"whisper-candle\"\n");
+        let (old, old_dropped) = named("whisper-candle");
+        let slot = loaded_local_slot(home.path(), &cache, old);
+
+        let (build_standby, loads) = standby_builder();
+        let (health, service) = health_service();
+        let mut follower = follower(&slot, by_backend(), cache, home.path(), health);
+        follower.build_standby = build_standby;
+        follower.announce().await;
+        assert_eq!(dictation_health(&service).await, Status::Serving);
+
+        let now = Instant::now();
+        follower.unload_if_idle(now);
+        assert!(!old_dropped.load(Ordering::SeqCst), "not idle long enough");
+
+        follower.unload_if_idle(now + IDLE_UNLOAD_AFTER);
+
+        let mut published = Some(ServingStatus::Serving);
+        follower.publish(&mut published).await;
+        assert!(old_dropped.load(Ordering::SeqCst));
+        assert_eq!(slot.current().model_state(), ModelState::Standby);
+        assert!(!follower.is_due());
+        assert_eq!(dictation_health(&service).await, Status::Serving);
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+
+        assert_eq!(press(&slot).unwrap(), "whisper-candle");
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert_eq!(slot.current().model_state(), ModelState::Ready);
+    }
+
+    #[test]
+    fn an_active_operation_prevents_idle_unload_and_resets_the_idle_clock() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = settings_file(home.path(), "[stt]\nbackend = \"whisper-candle\"\n");
+        let (started, running) = std::sync::mpsc::sync_channel(1);
+        let (finish, finishing) = std::sync::mpsc::sync_channel(1);
+        let slot = loaded_local_slot(
+            home.path(),
+            &cache,
+            Box::new(BlockingPress {
+                started,
+                finish: std::sync::Mutex::new(finishing),
+            }),
+        );
+
+        let follower = follower(
+            &slot,
+            by_backend(),
+            cache,
+            home.path(),
+            tonic_health::server::health_reporter().0,
+        );
+
+        let past_idle = Instant::now() + IDLE_UNLOAD_AFTER;
+        let gate_claim = follower.microphone.admit_enrollment().unwrap();
+        follower.unload_if_idle(past_idle);
+        assert_eq!(slot.current().model_state(), ModelState::Ready);
+        drop(gate_claim);
+
+        thread::scope(|scope| {
+            let pressing = scope.spawn(|| press(&slot));
+            running.recv().unwrap();
+            follower.unload_if_idle(past_idle);
+            assert_eq!(slot.current().model_state(), ModelState::Ready);
+            thread::sleep(Duration::from_millis(2));
+            finish.send(()).unwrap();
+            assert_eq!(pressing.join().unwrap().unwrap(), "done");
+        });
+
+        follower.unload_if_idle(past_idle);
+        assert_eq!(
+            slot.current().model_state(),
+            ModelState::Ready,
+            "completion reset the idle timer"
+        );
+        follower.unload_if_idle(Instant::now() + IDLE_UNLOAD_AFTER);
+        assert_eq!(slot.current().model_state(), ModelState::Standby);
+    }
+
+    #[test]
+    fn idle_unload_builds_standby_before_claiming_the_microphone() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = settings_file(home.path(), "[stt]\nbackend = \"whisper-candle\"\n");
+        let (old, _) = named("whisper-candle");
+        let slot = loaded_local_slot(home.path(), &cache, old);
+
+        let gate_free_during_build = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&gate_free_during_build);
+        let mut follower = follower(
+            &slot,
+            by_backend(),
+            cache,
+            home.path(),
+            tonic_health::server::health_reporter().0,
+        );
+        let microphone = Arc::clone(&follower.microphone);
+        let (inner_standby, _) = standby_builder();
+        follower.build_standby = Arc::new(move |config| {
+            observed.store(microphone.admit_enrollment().is_some(), Ordering::SeqCst);
+            inner_standby(config)
+        });
+
+        follower.unload_if_idle(Instant::now() + IDLE_UNLOAD_AFTER);
+
+        assert!(gate_free_during_build.load(Ordering::SeqCst));
+        assert_eq!(slot.current().model_state(), ModelState::Standby);
+    }
+
+    #[test]
+    fn a_failed_standby_build_backs_off_instead_of_retrying_immediately() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = settings_file(home.path(), "[stt]\nbackend = \"whisper-candle\"\n");
+        let (old, _) = named("whisper-candle");
+        let slot = loaded_local_slot(home.path(), &cache, old);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&attempts);
+        let mut follower = follower(
+            &slot,
+            by_backend(),
+            cache,
+            home.path(),
+            tonic_health::server::health_reporter().0,
+        );
+        follower.build_standby = Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Err(DictationError::Transcription(
+                TranscriptionError::NoNativeStream,
+            ))
+        });
+
+        let past_idle = Instant::now() + IDLE_UNLOAD_AFTER;
+        thread::sleep(Duration::from_millis(2));
+        follower.unload_if_idle(past_idle);
+        follower.unload_if_idle(past_idle);
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(slot.current().model_state(), ModelState::Ready);
+    }
+
+    #[test]
+    fn unrelated_settings_change_in_standby_does_not_wake_model_or_preload_voices() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = settings_file(
+            home.path(),
+            "[stt]\nbackend = \"whisper-candle\"\n[dictation]\nown_voice_only = true\n",
+        );
+        let loads = Arc::new(AtomicUsize::new(0));
+        let load_count = Arc::clone(&loads);
+        let model = ModelLoad::standby(move |_| {
+            load_count.fetch_add(1, Ordering::SeqCst);
+            Ok(1_u32)
+        });
+        let (executor, preloads) = voice_preloads();
+        let slot = EngineSlot::new(
+            DictationEngine::built("whisper-candle", target(&cache, home.path()), executor)
+                .with_loader(model.loader()),
+        );
+        let follower = follower(
+            &slot,
+            by_backend(),
+            cache,
+            home.path(),
+            tonic_health::server::health_reporter().0,
+        );
+
+        follower.follow(&CancelToken::never(), &CancelToken::never());
+
+        assert_eq!(slot.current().model_state(), ModelState::Standby);
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+        assert_eq!(preloads.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn switching_engines_in_standby_loads_the_new_engine_eagerly() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = settings_file(home.path(), "[stt]\nbackend = \"parakeet\"\n");
+        let (old, old_dropped) = named("whisper-candle");
+        let old_model = ModelLoad::standby(|_| Ok(1_u32));
+        let slot = EngineSlot::new(
+            DictationEngine::built("whisper-candle", local("/whisper"), old)
+                .with_loader(old_model.loader()),
+        );
+        let (build, loaded_after_drop) = building("parakeet", Arc::clone(&old_dropped));
+        let follower = follower(
+            &slot,
+            build,
+            cache,
+            home.path(),
+            tonic_health::server::health_reporter().0,
+        );
+
+        follower.follow(&CancelToken::never(), &CancelToken::never());
+
+        assert!(old_dropped.load(Ordering::SeqCst));
+        assert!(loaded_after_drop.load(Ordering::SeqCst));
+        assert_eq!(slot.current().model_state(), ModelState::Ready);
+        assert_eq!(press(&slot).unwrap(), "parakeet");
+    }
+
+    #[test]
+    fn a_server_engine_never_unloads_into_standby() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = settings_file(home.path(), "[stt]\nruns_on = \"server\"\n");
+        let (remote, remote_dropped) = named("server");
+        let slot = EngineSlot::new(DictationEngine::built("server", server(1), remote));
+        let follower = follower(
+            &slot,
+            by_backend(),
+            cache,
+            home.path(),
+            tonic_health::server::health_reporter().0,
+        );
+
+        follower.unload_if_idle(Instant::now() + IDLE_UNLOAD_AFTER);
+
+        assert!(!remote_dropped.load(Ordering::SeqCst));
+        assert_eq!(slot.current().model_state(), ModelState::Ready);
     }
 }
