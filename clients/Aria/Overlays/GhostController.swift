@@ -11,7 +11,6 @@ final class GhostController {
     private static let clearingStages: [Aria_Daemon_V1_DictationStage] = [
         .segmentQueued, .delivered, .failed, .cancelled,
     ]
-    /// How often a fading ghost redraws.
     private static let redrawInterval: Duration = .milliseconds(16)
 
     private let events: DaemonEvents

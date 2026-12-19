@@ -261,7 +261,6 @@ impl<D: TextDelivery> Session<D> {
         }
     }
 
-    /// When [`Self::advance`] next has letters to type.
     fn next_due(&self, now: Instant, delivery: &D) -> Option<Instant> {
         if !self.is_typing() {
             return None;
@@ -269,7 +268,6 @@ impl<D: TextDelivery> Session<D> {
         self.insertion.next_due(now, &self.target, delivery)
     }
 
-    /// Types the paced backlog within the pacer's finish drain.
     fn drain(
         &mut self,
         delivery: &D,
@@ -661,8 +659,6 @@ fn should_cancel(control: &ExecutionControl) -> impl Fn() -> bool + '_ {
     || control.should_stop()
 }
 
-/// Shells and prose apps take part of a word. Elsewhere a paced post ends
-/// at a word.
 fn paced_unit(input: Input, settings: &DictationSettings) -> Unit {
     match input {
         Input::Shell => Unit::Letters,
@@ -3050,8 +3046,6 @@ mod tests {
         }
     }
 
-    /// A streaming press into `input` that paces, in a prose app or a
-    /// command one.
     fn pacing(input: Input, prose: bool) -> (CallLog, Cursor<Wandering>, Arc<ExecutionControl>) {
         let log = CallLog::default();
         let mut delivery = wandering(&log);
@@ -3073,8 +3067,6 @@ mod tests {
             .collect()
     }
 
-    /// Advances as the pipeline does, waking whenever the cursor says,
-    /// until nothing more falls due.
     fn run_pacer(cursor: &mut Cursor<Wandering>, from: Instant) -> Instant {
         let mut now = from;
         for _ in 0..1_000 {

@@ -211,9 +211,9 @@ impl std::fmt::Debug for CaptionSnapshot {
     }
 }
 
-/// Words streaming has heard but not typed yet, and where to draw them.
-/// Sent whenever they change, and empty once a segment is typed with
-/// nothing left deferred, or fails to type.
+/// Words streaming is drawing at the caret, starting from `placement`.
+/// The first `typed_scalars` are in the field already. Empty once nothing
+/// remains to show or typing fails.
 #[derive(Clone, PartialEq)]
 pub struct GhostSnapshot {
     pub recording: RecordingId,

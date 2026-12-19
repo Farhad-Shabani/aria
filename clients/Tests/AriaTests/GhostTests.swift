@@ -143,7 +143,6 @@ final class GhostStateTests: XCTestCase {
         var state = enabled()
         state.apply(snapshot(text: "hello world"), now: 0)
         state.apply(snapshot(text: "hello world", typed: 5), now: 1)
-        // Re-anchored at the same caret rect with typed reset to 0.
         state.apply(snapshot(text: " world more", typed: 0), now: 1.02)
         assertRuns(state, now: 1.02, [(" world", 1), (" more", 0)])
         assertRuns(state, now: 1.2, [(" world more", 1)])
@@ -152,7 +151,6 @@ final class GhostStateTests: XCTestCase {
     func testPrefixMismatchAtSamePlacementDoesNotShowTypedWords() {
         var state = enabled()
         state.apply(snapshot(text: "hi"), now: 0)
-        // A dropped update jumped straight to different text with typed > 0.
         state.apply(snapshot(text: "hello world", typed: 5), now: 0.02)
         assertRuns(state, now: 0.02, [("hello world", 0)])
         assertRuns(state, now: 0.02 + GhostState.appearDuration / 2, [("hello", 0), (" world", 0.5)])

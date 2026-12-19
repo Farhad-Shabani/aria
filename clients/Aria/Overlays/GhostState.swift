@@ -4,9 +4,8 @@ import Foundation
 /// empties once they land, the caret is lost, the press ends, or five seconds
 /// pass without an update.
 ///
-/// The text starts where the field types next. Its first `typedScalars` are
-/// in the field already, so they draw clear: each letter solidifies as the
-/// field takes it.
+/// `text` starts at `placement`. Its first `typedScalars` are in the field
+/// already and draw clear as each letter solidifies.
 struct GhostState {
     static let expiry: TimeInterval = 5
     /// How long a typed letter takes to clear, while the field draws it.
@@ -23,7 +22,6 @@ struct GhostState {
     private(set) var text = ""
     private(set) var typedScalars = 0
     private(set) var placement: Aria_Daemon_V1_Placement?
-    /// With Reduce Motion, letters change ink at once.
     var reducesMotion = false
     private var isEnabled = false
     private var updatedAt: TimeInterval?
@@ -139,7 +137,6 @@ struct GhostState {
         }
     }
 
-    /// Whether a letter's ink still changes after `now`.
     func isFading(now: TimeInterval) -> Bool {
         fades.contains { now - $0.start < $0.duration }
     }

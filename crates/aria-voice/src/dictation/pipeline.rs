@@ -857,7 +857,6 @@ where
             };
             let mut hearing = Hearing::start(scope, decoding, feed, admission, &board, &cancel)
                 .map_err(|error| failed(error, &mut published))?;
-            // The sinks' clock wakes the loop too, for paced typing.
             while let Some(event) = hearing
                 .next_until(published.delivery.next_due(Instant::now(), sinks))
                 .map_err(|error| failed(error, &mut published))?
@@ -1434,7 +1433,6 @@ impl Delivery<'_> {
         }
     }
 
-    /// Lets the sinks act on the time, then shows what they typed.
     fn advance<S>(&mut self, now: Instant, sinks: &mut S)
     where
         S: TranscriptSink,
@@ -1539,7 +1537,6 @@ impl Delivery<'_> {
         }
     }
 
-    /// `paced` counts the segments the pacer finished typing just now.
     fn report_delivery(&mut self, held: Held, paced: usize) {
         match held {
             Held::OnField => {}
@@ -1629,14 +1626,11 @@ impl Delivery<'_> {
         })
     }
 
-    /// Hearing decides the gate's preview again whenever it wakes.
     fn provisional<S: TranscriptSink>(&mut self, text: &str, sinks: &S) {
         text.clone_into(&mut self.preview.gate);
         self.show_preview(sinks);
     }
 
-    /// Clients hear of a changed preview once. The ghost reads the caret
-    /// again, unless the field is still applying a paced post.
     fn show_preview<S: TranscriptSink>(&mut self, sinks: &S) {
         let preview = self.preview.text();
         let shown = caption_suffix(&preview);
@@ -4706,8 +4700,6 @@ mod tests {
         assert_eq!(last.provisional.as_ref(), "underscore");
     }
 
-    /// Advances `published` as the hearing loop does, waking when the
-    /// sinks say, until nothing more falls due.
     fn run_paced<N: PressNames, S>(published: &mut Published<'_, N>, sinks: &mut S)
     where
         S: TranscriptSink,
@@ -4803,7 +4795,6 @@ mod tests {
         sinks.dictation_started(&settings, &control).unwrap();
 
         publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
-        // Finish segment 1; deliver() marks insertion_pending = true.
         let mut now = Instant::now() + Duration::from_secs(1);
         published.delivery.advance(now, &mut sinks);
         assert!(sinks.1.backlog().unwrap().lagging);
@@ -4816,7 +4807,6 @@ mod tests {
             &mut sinks,
         )
         .unwrap();
-        // Field catches up before the next paced tick.
         pending.store(false, std::sync::atomic::Ordering::Relaxed);
         now += Duration::from_millis(60);
         published.delivery.advance(now, &mut sinks);

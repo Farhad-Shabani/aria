@@ -14,7 +14,6 @@ pub(super) struct Insertion {
     queue: Vec<Queued>,
     /// `Held::Nothing` whenever `queue` is empty.
     held: Held,
-    /// `None` where each segment types whole.
     pace: Option<Pace>,
 }
 
@@ -49,7 +48,6 @@ pub(super) enum Post {
     Whole,
 }
 
-/// Where a paced post may end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unit {
     Letters,
@@ -65,7 +63,6 @@ struct Pace {
     initial: Caret,
 }
 
-/// The letters of `text`: what a person sees as one character each.
 fn letters(text: &str) -> usize {
     text.graphemes(true).count()
 }
@@ -90,7 +87,6 @@ impl Insertion {
         !self.queue.is_empty()
     }
 
-    /// Whether anything queued is more than a closing mark.
     pub(super) fn has_words(&self) -> bool {
         self.queue.iter().any(|queued| !queued.is_mark)
     }
@@ -143,7 +139,6 @@ impl Insertion {
         }
     }
 
-    /// The paced text not typed yet, spaced as it will type.
     pub(super) fn backlog(&self) -> Option<String> {
         let mut caret = self.caret().unwrap_or(self.pace.as_ref()?.initial);
         Some(
@@ -153,7 +148,6 @@ impl Insertion {
         )
     }
 
-    /// When [`Self::type_due`] next has letters to type.
     pub(super) fn next_due<D: TextDelivery>(
         &self,
         now: Instant,
@@ -176,8 +170,6 @@ impl Insertion {
         )
     }
 
-    /// Types the letters due by `now`, once the field has applied the last
-    /// post. `None` when nothing could go.
     pub(super) fn type_due<D: TextDelivery>(
         &mut self,
         now: Instant,
@@ -298,7 +290,6 @@ impl Insertion {
         }
     }
 
-    /// Types the rest of the backlog within the pacer's finish drain.
     pub(super) fn hurry(&mut self, now: Instant) {
         if let Some(pace) = &mut self.pace {
             pace.pacer.hurry(now);
@@ -416,7 +407,6 @@ impl Insertion {
         self.held = self.held.max(held);
     }
 
-    /// Nothing is left to type, so the pacer owes no letters either.
     fn clear(&mut self) {
         self.queue.clear();
         self.held = Held::Nothing;
@@ -429,7 +419,6 @@ impl Insertion {
         matches!(self.position, Position::Followed(_))
     }
 
-    /// The caret typing continues from, unless nothing read it yet.
     fn caret(&self) -> Option<Caret> {
         match self.position {
             Position::Unread => None,
@@ -437,7 +426,6 @@ impl Insertion {
         }
     }
 
-    /// The caret once everything queued has typed.
     fn projected(&self) -> Caret {
         let mut caret = self
             .caret()
@@ -559,7 +547,6 @@ impl Insertion {
     }
 }
 
-/// A paced post, planned before it checks the field.
 struct PacedPost {
     text: String,
     layout: Layout,

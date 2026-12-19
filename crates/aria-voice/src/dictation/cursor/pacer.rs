@@ -4,7 +4,6 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// The shortest wait between two paced posts.
 pub(super) const POST_INTERVAL: Duration = Duration::from_millis(25);
 /// The longest any letter waits after its segment arrives.
 const MAX_LAG: Duration = Duration::from_millis(300);
@@ -20,28 +19,22 @@ const SPREAD_SHARE: f64 = 0.25;
 /// [`LONGEST_GAP`] are pauses in speech, not its rhythm, and are not counted.
 const SHORTEST_GAP: Duration = Duration::from_millis(250);
 const LONGEST_GAP: Duration = Duration::from_millis(1000);
-/// How much the newest gap moves the average.
 const NEWEST_GAP_WEIGHT: f64 = 0.3;
 
-/// What a paced post may type now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Due {
     Nothing,
-    /// This many letters, with more still to come.
     Letters(usize),
-    /// Every letter left, however many the post finds.
     All,
 }
 
 /// Counts letters, never text. A letter is one grapheme cluster.
 ///
-/// Each push spreads the whole untyped backlog over the spread, a share of
-/// the average gap between segments, so letters flow at one rate until the
-/// next segment arrives. [`MAX_LAG`] bounds every letter's wait, and posts
+/// Each push spreads the not-yet-due letters over a share of the average
+/// gap between segments. [`MAX_LAG`] bounds every letter's wait, and posts
 /// stay [`POST_INTERVAL`] apart.
 #[derive(Debug)]
 pub(super) struct Pacer {
-    /// The average gap between segments.
     gap: Duration,
     last_push: Option<Instant>,
     last_post: Option<Instant>,
@@ -71,7 +64,6 @@ impl Pacer {
         }
     }
 
-    /// `letters` more arrived.
     pub(super) fn push(&mut self, letters: usize, now: Instant) {
         if letters == 0 {
             return;
@@ -92,8 +84,7 @@ impl Pacer {
         self.set_ramp(due, now, rate);
     }
 
-    /// `letters` of a closing mark arrived. Keeps the current typing rate
-    /// instead of treating the mark as a new speech segment.
+    /// Keeps the current rate as a floor and leaves the segment gap untouched.
     pub(super) fn push_mark(&mut self, letters: usize, now: Instant) {
         if letters == 0 {
             return;
@@ -148,7 +139,6 @@ impl Pacer {
         Some(next.max(self.next_post(now)))
     }
 
-    /// A post at `now` typed `letters`.
     pub(super) fn mark_typed(&mut self, letters: usize, now: Instant) {
         self.last_post = Some(now);
         self.typed = (self.typed + letters).min(self.pushed);
@@ -161,13 +151,12 @@ impl Pacer {
         }
     }
 
-    /// Everything pushed went out some other way.
     pub(super) fn mark_all_typed(&mut self) {
         self.typed = self.pushed;
         self.deadlines.clear();
     }
 
-    /// Types the rest within [`FINISH_DRAIN`], or sooner at the current rate.
+    /// Raises the rate so remaining letters fall due within [`FINISH_DRAIN`].
     pub(super) fn hurry(&mut self, now: Instant) {
         let due = self.due_total(now);
         let rate = self
@@ -176,7 +165,6 @@ impl Pacer {
         self.set_ramp(due, now, rate);
     }
 
-    /// How long the backlog takes to type from a push.
     fn spread(&self) -> Duration {
         self.gap.mul_f64(SPREAD_SHARE)
     }

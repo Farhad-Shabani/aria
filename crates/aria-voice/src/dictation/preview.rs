@@ -28,7 +28,6 @@ impl Preview {
     }
 }
 
-/// The end of `text` a caption keeps.
 pub(super) fn caption_suffix(text: &str) -> Arc<str> {
     let start = text
         .char_indices()
@@ -38,10 +37,6 @@ pub(super) fn caption_suffix(text: &str) -> Arc<str> {
     Arc::from(&text[start..])
 }
 
-/// The ghost a client draws: text from where it was placed, the start of
-/// it typed already. Paced letters solidify in place, so the ghost keeps
-/// its placement while they type and reads the caret again only when its
-/// words change.
 enum Anchor {
     Unplaced,
     /// Placement was skipped while the field lagged or after a move/retry, so
@@ -50,14 +45,14 @@ enum Anchor {
     Placed(Placement),
 }
 
+/// The ghost a client draws: text starting at its placement, with paced
+/// letters solidifying in place until the next `show` re-reads the caret.
 pub(super) struct Ghost {
     recording: RecordingId,
-    /// The ghost last sent. `None` until one is.
     shown: Option<GhostSnapshot>,
     anchor: Anchor,
     /// Text typed since `placement` was read.
     typed: String,
-    /// The paced text still to type.
     backlog: String,
 }
 
@@ -103,8 +98,6 @@ impl Ghost {
         self.snapshot(preview)
     }
 
-    /// Paced posts typed `paced`, the start of the backlog, so those
-    /// letters solidify where the ghost stands.
     pub(super) fn follow(&mut self, paced: &Paced, preview: &str) -> Option<GhostSnapshot> {
         if !paced.moved && self.backlog.starts_with(&paced.text) {
             if matches!(self.anchor, Anchor::Placed(_)) {
@@ -120,8 +113,6 @@ impl Ghost {
         self.snapshot(preview)
     }
 
-    /// Nothing is left to show, as once a segment types whole or typing
-    /// fails.
     pub(super) fn clear(&mut self) -> Option<GhostSnapshot> {
         self.forget();
         self.shown.as_ref()?;
@@ -140,7 +131,6 @@ impl Ghost {
         self.backlog.clear();
     }
 
-    /// The ghost to send, unless the client shows it already.
     fn snapshot(&mut self, preview: &str) -> Option<GhostSnapshot> {
         if self.backlog.is_empty() && preview.is_empty() {
             self.anchor = Anchor::Unplaced;
@@ -294,7 +284,6 @@ mod tests {
         let mut ghost = Ghost::new(RecordingId(1));
         let _ = ghost.show(backlog("hello", false), || placed(10.0), "");
 
-        // The field left: the caret can't be read, and the old place is stale.
         let shown = ghost.show(backlog("hello", false), || None, "").unwrap();
         assert_eq!(shown.placement, None);
     }

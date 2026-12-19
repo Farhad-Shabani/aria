@@ -91,7 +91,7 @@ pub struct Paced {
     pub text: String,
     /// Segments whose last letter went out.
     pub segments: usize,
-    /// The text went to a caret the person moved, so pacing ended.
+    /// The caret moved, so pacing ended.
     pub moved: bool,
     pub dropped_mark: bool,
 }
@@ -245,8 +245,8 @@ pub trait TranscriptSink {
         Ok(Paced::default())
     }
 
-    /// When [`Self::advance`] next has work, or `None` while only new text
-    /// can give it some.
+    /// When [`Self::advance`] next has paced work due, or `None` when nothing
+    /// is paced.
     fn next_due(&self, _now: std::time::Instant) -> Option<std::time::Instant> {
         None
     }
