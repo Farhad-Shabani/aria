@@ -1425,6 +1425,15 @@ impl Delivery<'_> {
         None
     }
 
+    fn place_ghost_if_ready<S: TranscriptSink>(&mut self, sinks: &S) {
+        if self.ghost.needs_placement()
+            && !self.waiting
+            && !sinks.backlog().is_some_and(|backlog| backlog.lagging)
+        {
+            self.show_preview(sinks);
+        }
+    }
+
     /// Lets the sinks act on the time, then shows what they typed.
     fn advance<S>(&mut self, now: Instant, sinks: &mut S)
     where
@@ -1434,12 +1443,7 @@ impl Delivery<'_> {
         if !self.streaming || self.failure.is_some() {
             return;
         }
-        if self.ghost.needs_placement()
-            && !self.waiting
-            && !sinks.backlog().is_some_and(|backlog| backlog.lagging)
-        {
-            self.show_preview(sinks);
-        }
+        self.place_ghost_if_ready(sinks);
         let paced = match sinks.advance(now) {
             Ok(paced) => paced,
             Err(error) => {
@@ -1449,12 +1453,7 @@ impl Delivery<'_> {
             }
         };
         self.progress(paced, sinks.held());
-        if self.ghost.needs_placement()
-            && !self.waiting
-            && !sinks.backlog().is_some_and(|backlog| backlog.lagging)
-        {
-            self.show_preview(sinks);
-        }
+        self.place_ghost_if_ready(sinks);
     }
 
     fn progress(&mut self, paced: Paced, held: Held) {

@@ -30,7 +30,6 @@ use crate::marks;
 /// assert_eq!(end.mark.unwrap().text, ".");
 /// assert_eq!(end.text, "open user_id.");
 /// ```
-#[derive(Clone)]
 pub struct SegmentCorrector<'a> {
     vocabulary: Vocabulary<'a>,
     writing: Writing,
@@ -450,7 +449,6 @@ fn preceding<'a>(
     }
 }
 
-#[derive(Clone)]
 enum Vocabulary<'a> {
     Borrowed(&'a VocabularyMatcher),
     Shared(Arc<VocabularyMatcher>),

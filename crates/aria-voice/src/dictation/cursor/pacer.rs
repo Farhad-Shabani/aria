@@ -88,7 +88,8 @@ impl Pacer {
         self.last_push = Some(now);
         self.pushed += letters;
         self.deadlines.push_back((self.pushed, now + MAX_LAG));
-        self.restart(due, now, self.spread());
+        let rate = self.rate_over(due, self.spread());
+        self.set_ramp(due, now, rate);
     }
 
     /// `letters` of a closing mark arrived. Keeps the current typing rate
@@ -100,10 +101,8 @@ impl Pacer {
         let due = self.due_total(now);
         self.pushed += letters;
         self.deadlines.push_back((self.pushed, now + MAX_LAG));
-        let min_rate = (self.pushed - due) as f64 / self.spread().as_secs_f64();
-        self.from = due;
-        self.since = now;
-        self.rate = self.rate.max(min_rate);
+        let rate = self.rate.max(self.rate_over(due, self.spread()));
+        self.set_ramp(due, now, rate);
     }
 
     pub(super) fn is_caught_up(&self) -> bool {
@@ -171,11 +170,10 @@ impl Pacer {
     /// Types the rest within [`FINISH_DRAIN`], or sooner at the current rate.
     pub(super) fn hurry(&mut self, now: Instant) {
         let due = self.due_total(now);
-        let over = self.spread().min(FINISH_DRAIN);
-        let min_rate = (self.pushed - due) as f64 / over.as_secs_f64();
-        self.from = due;
-        self.since = now;
-        self.rate = self.rate.max(min_rate);
+        let rate = self
+            .rate
+            .max(self.rate_over(due, self.spread().min(FINISH_DRAIN)));
+        self.set_ramp(due, now, rate);
     }
 
     /// How long the backlog takes to type from a push.
@@ -187,10 +185,14 @@ impl Pacer {
         self.last_post.map_or(now, |posted| posted + POST_INTERVAL)
     }
 
-    fn restart(&mut self, due: usize, now: Instant, over: Duration) {
+    fn rate_over(&self, due: usize, over: Duration) -> f64 {
+        (self.pushed - due) as f64 / over.as_secs_f64()
+    }
+
+    fn set_ramp(&mut self, due: usize, now: Instant, rate: f64) {
         self.from = due;
         self.since = now;
-        self.rate = (self.pushed - due) as f64 / over.as_secs_f64();
+        self.rate = rate;
     }
 
     /// Letters due by `now`, typed ones included.

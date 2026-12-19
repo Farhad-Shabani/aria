@@ -42,14 +42,19 @@ pub(super) fn caption_suffix(text: &str) -> Arc<str> {
 /// it typed already. Paced letters solidify in place, so the ghost keeps
 /// its placement while they type and reads the caret again only when its
 /// words change.
+enum Anchor {
+    Unplaced,
+    /// Placement was skipped while the field lagged or after a move/retry, so
+    /// it should be read once the field settles.
+    Deferred,
+    Placed(Placement),
+}
+
 pub(super) struct Ghost {
     recording: RecordingId,
     /// The ghost last sent. `None` until one is.
     shown: Option<GhostSnapshot>,
-    placement: Option<Placement>,
-    /// Placement was skipped while the field lagged or after a move/retry, so
-    /// it should be read once the field settles.
-    deferred_placement: bool,
+    anchor: Anchor,
     /// Text typed since `placement` was read.
     typed: String,
     /// The paced text still to type.
@@ -61,15 +66,14 @@ impl Ghost {
         Self {
             recording,
             shown: None,
-            placement: None,
-            deferred_placement: false,
+            anchor: Anchor::Unplaced,
             typed: String::new(),
             backlog: String::new(),
         }
     }
 
     pub(super) fn needs_placement(&self) -> bool {
-        self.deferred_placement
+        matches!(self.anchor, Anchor::Deferred)
     }
 
     /// The preview or the backlog changed. The ghost starts again at the
@@ -85,15 +89,16 @@ impl Ghost {
         self.backlog = backlog.map(|backlog| backlog.text).unwrap_or_default();
         if !lagging {
             self.typed.clear();
-            self.deferred_placement = false;
             // Nothing to draw skips the Accessibility read.
-            self.placement = if self.backlog.is_empty() && preview.is_empty() {
-                None
+            self.anchor = if self.backlog.is_empty() && preview.is_empty() {
+                Anchor::Unplaced
             } else {
-                place()
+                place().map_or(Anchor::Unplaced, Anchor::Placed)
             };
-        } else if self.placement.is_none() && (!self.backlog.is_empty() || !preview.is_empty()) {
-            self.deferred_placement = true;
+        } else if !matches!(self.anchor, Anchor::Placed(_))
+            && (!self.backlog.is_empty() || !preview.is_empty())
+        {
+            self.anchor = Anchor::Deferred;
         }
         self.snapshot(preview)
     }
@@ -102,13 +107,15 @@ impl Ghost {
     /// letters solidify where the ghost stands.
     pub(super) fn follow(&mut self, paced: &Paced, preview: &str) -> Option<GhostSnapshot> {
         if !paced.moved && self.backlog.starts_with(&paced.text) {
-            if self.placement.is_some() {
+            if matches!(self.anchor, Anchor::Placed(_)) {
                 self.typed.push_str(&paced.text);
             }
             self.backlog.drain(..paced.text.len());
         } else {
             self.forget();
-            self.deferred_placement = !preview.is_empty();
+            if !preview.is_empty() {
+                self.anchor = Anchor::Deferred;
+            }
         }
         self.snapshot(preview)
     }
@@ -128,8 +135,7 @@ impl Ghost {
     }
 
     fn forget(&mut self) {
-        self.placement = None;
-        self.deferred_placement = false;
+        self.anchor = Anchor::Unplaced;
         self.typed.clear();
         self.backlog.clear();
     }
@@ -137,8 +143,7 @@ impl Ghost {
     /// The ghost to send, unless the client shows it already.
     fn snapshot(&mut self, preview: &str) -> Option<GhostSnapshot> {
         if self.backlog.is_empty() && preview.is_empty() {
-            self.placement = None;
-            self.deferred_placement = false;
+            self.anchor = Anchor::Unplaced;
             self.typed.clear();
         }
         let mut text = format!("{}{}", self.typed, self.backlog);
@@ -161,9 +166,13 @@ impl Ghost {
     }
 
     fn drawn(&self, text: Arc<str>, typed_scalars: u32) -> GhostSnapshot {
+        let placement = match &self.anchor {
+            Anchor::Placed(placement) => Some(placement.clone()),
+            Anchor::Unplaced | Anchor::Deferred => None,
+        };
         GhostSnapshot {
             recording: self.recording,
-            placement: self.placement.clone(),
+            placement,
             text,
             typed_scalars,
         }

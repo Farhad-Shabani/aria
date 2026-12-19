@@ -81,14 +81,13 @@ struct GhostState {
             let seen: Int
             if sameAnchor {
                 let oldAfterTyped = Self.characters(fromScalarOffset: typed, in: text)
-                seen = Self.seenScalars(old: oldAfterTyped, new: newUntyped, shift: 0)
+                seen = Self.seenScalars(old: oldAfterTyped, new: newUntyped, anchored: true)
                 let kept = typed + seen
                 fades = fades.compactMap { fade in
-                    let lower = min(fade.scalars.lowerBound, kept)
-                    let upper = min(fade.scalars.upperBound, kept)
-                    guard lower < upper else { return nil }
+                    let clamped = fade.scalars.clamped(to: 0..<kept)
+                    guard !clamped.isEmpty else { return nil }
                     return Fade(
-                        scalars: lower..<upper,
+                        scalars: clamped,
                         from: fade.from,
                         to: fade.to,
                         start: fade.start,
@@ -96,7 +95,7 @@ struct GhostState {
                     )
                 }
                 if typed > typedScalars {
-                    for (subrange, currentInk) in constantInkSubranges(in: typedScalars..<typed, now: now)
+                    for (subrange, currentInk) in inkSpans(in: typedScalars..<typed, now: now)
                     where currentInk > 0 {
                         fades.append(
                             Fade(
@@ -111,7 +110,7 @@ struct GhostState {
             } else {
                 let oldUntyped = Self.characters(
                     fromScalarOffset: min(typedScalars, oldScalars.count), in: text)
-                seen = Self.seenScalars(old: oldUntyped, new: newUntyped, shift: nil)
+                seen = Self.seenScalars(old: oldUntyped, new: newUntyped, anchored: false)
             }
             if typed + seen < scalars.count {
                 fades.append(
@@ -135,24 +134,9 @@ struct GhostState {
     /// own text.
     func inkRuns(now: TimeInterval) -> [InkRun] {
         let scalars = Array(text.unicodeScalars)
-        let activeFades = fades.filter { now - $0.start < $0.duration }
-        // Ink is constant between these bounds: each fade covers whole spans.
-        let bounds = Set(
-            [0, typedScalars, scalars.count]
-                + activeFades.flatMap { [$0.scalars.lowerBound, $0.scalars.upperBound] }
-        )
-        .filter { $0 <= scalars.count }
-        .sorted()
-        var runs: [(scalars: Range<Int>, ink: Double)] = []
-        for (lower, upper) in zip(bounds, bounds.dropFirst()) {
-            let ink = ink(at: lower, now: now)
-            if let last = runs.last, last.ink == ink {
-                runs[runs.count - 1].scalars = last.scalars.lowerBound..<upper
-            } else {
-                runs.append((lower..<upper, ink))
-            }
+        return inkSpans(in: 0..<scalars.count, now: now).map { range, ink in
+            InkRun(text: String(String.UnicodeScalarView(scalars[range])), ink: ink)
         }
-        return runs.map { InkRun(text: String(String.UnicodeScalarView(scalars[$0.scalars])), ink: $0.ink) }
     }
 
     /// Whether a letter's ink still changes after `now`.
@@ -181,17 +165,24 @@ struct GhostState {
         return fade.from + (fade.to - fade.from) * progress
     }
 
-    private func constantInkSubranges(in range: Range<Int>, now: TimeInterval) -> [(Range<Int>, Double)] {
+    private func inkSpans(in range: Range<Int>, now: TimeInterval) -> [(Range<Int>, Double)] {
         let activeFades = fades.filter { now - $0.start < $0.duration }
         let bounds = Set(
-            [range.lowerBound, range.upperBound]
+            [range.lowerBound, typedScalars, range.upperBound]
                 + activeFades.flatMap { [$0.scalars.lowerBound, $0.scalars.upperBound] }
         )
         .filter { $0 >= range.lowerBound && $0 <= range.upperBound }
         .sorted()
-        return zip(bounds, bounds.dropFirst()).map { lower, upper in
-            (lower..<upper, ink(at: lower, now: now))
+        var spans: [(Range<Int>, Double)] = []
+        for (lower, upper) in zip(bounds, bounds.dropFirst()) {
+            let value = ink(at: lower, now: now)
+            if let last = spans.last, last.1 == value {
+                spans[spans.count - 1].0 = last.0.lowerBound..<upper
+            } else {
+                spans.append((lower..<upper, value))
+            }
         }
+        return spans
     }
 
     private static func prefixWithinScalarLimit(_ text: String) -> String {
@@ -239,10 +230,10 @@ struct GhostState {
     private static func seenScalars(
         old: [Character],
         new: [Character],
-        shift: Int?
+        anchored: Bool
     ) -> Int {
-        let shifts = shift.map { [$0] } ?? Array(0...min(old.count, maxShift))
-        return shifts.map { shift in
+        let maxShift = anchored ? 0 : min(old.count, Self.maxShift)
+        return (0...maxShift).map { shift in
             zip(old.dropFirst(shift), new)
                 .prefix { $0 == $1 }
                 .reduce(0) { $0 + $1.1.unicodeScalars.count }
