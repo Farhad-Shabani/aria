@@ -1100,23 +1100,23 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
     fn push(&mut self, segment: &TranscriptSegment, text: &str) -> Option<Sourced> {
         self.vocabulary();
         let typed = self.corrector.push_sourced(segment, text);
-        self.deferred_since = self.corrector.is_deferring().then(Instant::now);
+        self.deferred_since = self.corrector.is_holding().then(Instant::now);
         typed
     }
 
     /// Releases deferred words after a pause. "cd forward slash" keeps
     /// waiting for its next word, and its wait starts over.
     fn release_paused(&mut self) -> Option<Sourced> {
-        if self.corrector.is_deferring() {
+        if self.corrector.is_holding() {
             self.vocabulary();
         }
         let released = self.corrector.release_paused_sourced();
-        self.deferred_since = self.corrector.is_deferring().then(Instant::now);
+        self.deferred_since = self.corrector.is_holding().then(Instant::now);
         released
     }
 
     fn is_deferring(&self) -> bool {
-        self.corrector.is_deferring()
+        self.corrector.is_holding()
     }
 
     fn deferred_words(&self) -> Option<String> {

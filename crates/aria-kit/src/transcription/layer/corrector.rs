@@ -24,6 +24,7 @@ use crate::marks;
 /// let mut corrector = SegmentCorrector::new(&vocabulary);
 /// let typed = corrector.push("open user underscore", &HeardBoundary::Unknown).unwrap();
 /// assert_eq!(typed.text, "open user");
+/// assert!(corrector.is_holding());
 /// let typed = corrector.push("id.", &HeardBoundary::GoesOn).unwrap();
 /// assert_eq!(typed.text, "_id");
 /// let end = corrector.finish();
@@ -163,7 +164,7 @@ impl<'a> SegmentCorrector<'a> {
         self.correct_deferred(deferred)
     }
 
-    pub fn is_deferring(&self) -> bool {
+    pub fn is_holding(&self) -> bool {
         self.words.is_deferring()
     }
 
@@ -552,13 +553,13 @@ pub(super) mod tests {
         let vocabulary = VocabularyMatcher::default();
         let mut corrector = SegmentCorrector::new(&vocabulary);
         assert_eq!(typed(&mut corrector, "it is twenty", None), "it is");
-        assert!(corrector.is_deferring());
+        assert!(corrector.is_holding());
         assert_eq!(corrector.text(), "it is");
 
         let twenty = corrector.release_paused().unwrap();
 
         assert_eq!(twenty.text, "20");
-        assert!(!corrector.is_deferring());
+        assert!(!corrector.is_holding());
         assert_eq!(corrector.finish().text, "it is 20");
     }
 
