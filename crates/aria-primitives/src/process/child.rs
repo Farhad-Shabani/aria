@@ -49,10 +49,25 @@ impl ChildProcess {
     pub fn wait_until(
         &mut self,
         deadline: Instant,
-        mut should_cancel: impl FnMut() -> bool,
+        should_cancel: impl FnMut() -> bool,
     ) -> Result<WaitOutcome, ChildProcessError> {
         #[cfg(target_os = "macos")]
-        let mut queue = None;
+        let notify = {
+            let pid = self.process_group;
+            let mut queue = None;
+            Some(move || wait_for_exit(&mut queue, pid, deadline))
+        };
+        #[cfg(not(target_os = "macos"))]
+        let notify = None::<fn() -> io::Result<()>>;
+        self.wait_with(deadline, should_cancel, notify)
+    }
+
+    fn wait_with(
+        &mut self,
+        deadline: Instant,
+        mut should_cancel: impl FnMut() -> bool,
+        mut notify: Option<impl FnMut() -> io::Result<()>>,
+    ) -> Result<WaitOutcome, ChildProcessError> {
         loop {
             if let Some(status) = self.try_wait()? {
                 self.terminate_group()?;
@@ -64,11 +79,19 @@ impl ChildProcess {
             if Instant::now() >= deadline {
                 return Ok(WaitOutcome::TimedOut);
             }
+            if let Some(wait) = &mut notify {
+                match wait() {
+                    Ok(()) => continue,
+                    Err(error) => {
+                        tracing::debug!(%error, "child exit notifications unavailable, polling instead");
+                        notify = None;
+                    }
+                }
+            }
+            let interval = POLL_INTERVAL;
             #[cfg(target_os = "macos")]
-            wait_for_exit(&mut queue, self.process_group, deadline)
-                .map_err(ChildProcessError::Inspect)?;
-            #[cfg(not(target_os = "macos"))]
-            std::thread::sleep(POLL_INTERVAL);
+            let interval = interval.min(deadline.saturating_duration_since(Instant::now()));
+            std::thread::sleep(interval);
         }
     }
 
@@ -457,6 +480,66 @@ mod tests {
             panic!("the shell should have exited");
         };
         assert_eq!(status.code(), Some(3));
+    }
+
+    #[test]
+    fn losing_exit_notifications_preserves_the_child_status() {
+        let mut command = shell("read line; exit 7");
+        command.stdin(Stdio::piped());
+        let mut process = ChildProcess::spawn(&mut command).unwrap();
+        let mut input = process.take_stdin();
+        let outcome = process
+            .wait_with(
+                Instant::now() + PATIENCE,
+                || false,
+                Some(|| {
+                    drop(input.take());
+                    Err(io::Error::other("exit notification unavailable"))
+                }),
+            )
+            .unwrap();
+        assert!(matches!(outcome, WaitOutcome::Exited(status) if status.code() == Some(7)));
+        assert_eq!(process.try_wait().unwrap().unwrap().code(), Some(7));
+    }
+
+    #[test]
+    fn polling_after_notification_failure_still_checks_cancellation() {
+        let mut process = spawn("sleep 300");
+        let mut checks = 0;
+        let mut notifications = 0;
+        let outcome = process
+            .wait_with(
+                Instant::now() + PATIENCE,
+                || {
+                    checks += 1;
+                    checks == 3
+                },
+                Some(|| {
+                    notifications += 1;
+                    Err(io::Error::other("exit notification unavailable"))
+                }),
+            )
+            .unwrap();
+        assert!(matches!(outcome, WaitOutcome::Cancelled));
+        assert_eq!(notifications, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_kevent_still_respects_the_deadline() {
+        let mut process = spawn("sleep 300");
+        let pid = process.process_group;
+        let mut queue = Some(std::fs::File::open("/dev/null").unwrap().into());
+        let deadline = Instant::now() + POLL_INTERVAL * 2;
+        let outcome = process
+            .wait_with(
+                deadline,
+                || false,
+                Some(|| wait_for_exit(&mut queue, pid, deadline)),
+            )
+            .unwrap();
+        assert!(matches!(outcome, WaitOutcome::TimedOut));
+        assert!(process.try_wait().unwrap().is_none());
     }
 
     #[cfg(target_os = "macos")]
