@@ -7,6 +7,7 @@ use aria_kit::audio::{AutoStop, Inputs, SilenceDuration};
 use aria_settings::DeliveryMode;
 
 mod application;
+mod caret;
 mod cursor;
 mod event;
 mod execution;
@@ -19,7 +20,6 @@ mod output;
 mod own_voice_eval;
 mod pipeline;
 mod preview;
-mod recording_caret;
 mod resolve;
 mod rewrites;
 pub mod subscribers;

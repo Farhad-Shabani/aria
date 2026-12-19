@@ -57,7 +57,7 @@ pub struct DictationPipeline<C, V, E, G, T, M: Mode, L, S> {
     transcription: Transcription<T, M>,
     rewrites: Rewrites<L>,
     sinks: Mutex<S>,
-    caret: super::recording_caret::Feedback,
+    caret: super::caret::Feedback,
 }
 
 struct Listening<V, E, G> {
@@ -1165,7 +1165,7 @@ struct Published<'a, N> {
 /// Where a dictation's text goes, with the events and logs each step owes.
 struct Delivery<'a> {
     streaming: bool,
-    caret: Option<super::recording_caret::Tracking>,
+    caret: Option<super::caret::Tracking>,
     ghost: Ghost,
     preview: Preview,
     /// Where the last segment was decoded through: where its deferred mark
