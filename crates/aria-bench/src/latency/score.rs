@@ -414,33 +414,49 @@ mod tests {
         assert_eq!(score.finish, None);
     }
 
+    fn score_twenty_five(receipt_ms: u64, period_ms: u64, trace: &Trace<'_>) -> TrialScore {
+        let alignment = parse(&twenty_five()).unwrap();
+        let edits = [edit(receipt_ms, 0..0, "25"), edit(period_ms, 2..2, ".")];
+        score_against(&alignment, typed(&edits, "25.", trace))
+    }
+
     #[test]
     fn the_worked_trial_splits_each_word_of_25_along_its_own_path() {
         use crate::latency::stages::worked::{FIVE, TWENTY, recorded, split};
 
-        let alignment = parse(&twenty_five()).unwrap();
-        let edits = [edit(450, 0..0, "25"), edit(640, 2..2, ".")];
-        let recorded = recorded();
-
-        let score = score_against(&alignment, typed(&edits, "25.", &recorded.trace()));
+        let score = score_twenty_five(450, 640, &recorded().trace());
 
         assert_eq!(score.words, [Some(345_000_000), Some(145_000_000)]);
         assert_eq!(score.stages, [Some(split(TWENTY)), Some(split(FIVE))]);
     }
 
     #[test]
+    fn a_memory_receipt_ends_word_latency_inside_the_write() {
+        use crate::latency::stages::worked::{recorded, split};
+
+        let score = score_twenty_five(412, 625, &recorded().trace());
+
+        assert_eq!(score.words, [Some(307_000_000), Some(107_000_000)]);
+        assert_eq!(
+            score.stages,
+            [
+                Some(split([15, 5, 55, 10, 5, 5, 20, 170, 5, 15, 2, 0])),
+                Some(split([15, 5, 40, 5, 5, 5, 10, 0, 5, 15, 2, 0])),
+            ]
+        );
+    }
+
+    #[test]
     fn an_unfinished_correction_loses_only_the_stage_split() {
         use crate::latency::stages::worked::{MS, recorded};
 
-        let alignment = parse(&twenty_five()).unwrap();
-        let edits = [edit(450, 0..0, "25"), edit(640, 2..2, ".")];
         let mut recorded = recorded();
         recorded.marks.push(TimelineMark {
             at_ns: 650 * MS,
             kind: MarkKind::CorrectionStarted { words: vec![1] },
         });
 
-        let score = score_against(&alignment, typed(&edits, "25.", &recorded.trace()));
+        let score = score_twenty_five(450, 640, &recorded.trace());
 
         assert_eq!(score.words, [Some(345_000_000), Some(145_000_000)]);
         assert_eq!(score.finish, Some(145_000_000));

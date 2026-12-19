@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn a_revision_restarts_only_the_changed_suffix_and_stop_flushes_the_tail() {
+    let answers = [
+        "turn right",
+        "turn right",
+        "turn left",
+        "turn left now",
+        "turn left soon",
+    ];
+    let (mut recording, pace) = paced(vec![loud_batch(); answers.len()]);
+    let cadence = cadence(5_000).with_agreement(100, 3).unwrap();
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        scripted(&answers),
+        |_| {},
+    );
+    assert_eq!(run.segments, ["turn", "left", "soon"]);
+    assert_eq!(run.transcript(), "turn left soon");
+}
+
+#[test]
 fn an_untimed_phrase_repeated_in_the_tail_is_kept() {
     let run = drive(
         20_000,

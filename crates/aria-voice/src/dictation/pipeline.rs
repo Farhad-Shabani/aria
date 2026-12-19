@@ -1100,23 +1100,23 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
     fn push(&mut self, segment: &TranscriptSegment, text: &str) -> Option<Sourced> {
         self.vocabulary();
         let typed = self.corrector.push_sourced(segment, text);
-        self.deferred_since = self.corrector.is_deferring().then(Instant::now);
+        self.deferred_since = self.corrector.is_holding().then(Instant::now);
         typed
     }
 
     /// Releases deferred words after a pause. "cd forward slash" keeps
     /// waiting for its next word, and its wait starts over.
     fn release_paused(&mut self) -> Option<Sourced> {
-        if self.corrector.is_deferring() {
+        if self.corrector.is_holding() {
             self.vocabulary();
         }
         let released = self.corrector.release_paused_sourced();
-        self.deferred_since = self.corrector.is_deferring().then(Instant::now);
+        self.deferred_since = self.corrector.is_holding().then(Instant::now);
         released
     }
 
     fn is_deferring(&self) -> bool {
-        self.corrector.is_deferring()
+        self.corrector.is_holding()
     }
 
     fn deferred_words(&self) -> Option<String> {
@@ -1452,7 +1452,9 @@ impl Delivery<'_> {
             && self.failure.is_none()
             && !self.waiting
             && self.ghost.needs_placement()
-            && sinks.backlog().is_some_and(|backlog| backlog.lagging)
+            && sinks
+                .backlog()
+                .is_some_and(|backlog| backlog.keep_placement)
         {
             return Some(now + super::cursor::PACER_POLL);
         }
@@ -1462,7 +1464,9 @@ impl Delivery<'_> {
     fn place_ghost_if_ready<S: TranscriptSink>(&mut self, sinks: &S) {
         if self.ghost.needs_placement()
             && !self.waiting
-            && !sinks.backlog().is_some_and(|backlog| backlog.lagging)
+            && !sinks
+                .backlog()
+                .is_some_and(|backlog| backlog.keep_placement)
         {
             self.show_preview(sinks);
         }
@@ -1485,6 +1489,13 @@ impl Delivery<'_> {
                 return;
             }
         };
+        if paced.text.is_empty()
+            && self.ghost.is_placed()
+            && sinks.placement_revoked()
+            && let Some(cleared) = self.ghost.clear()
+        {
+            self.events.emit(cleared);
+        }
         self.progress(paced, sinks.held());
         self.place_ghost_if_ready(sinks);
     }
@@ -1922,6 +1933,10 @@ where
 
     fn backlog(&self) -> Option<Backlog> {
         self.0.backlog().or_else(|| self.1.backlog())
+    }
+
+    fn placement_revoked(&self) -> bool {
+        self.0.placement_revoked() || self.1.placement_revoked()
     }
 
     fn placement(&self) -> Option<Placement> {
@@ -4735,6 +4750,13 @@ mod tests {
         assert_eq!(last.provisional.as_ref(), "underscore");
     }
 
+    fn paced_sinks(
+        delivery: impl FnOnce(CallLog) -> PacedDelivery,
+    ) -> (RecordingSink, Cursor<PacedDelivery>) {
+        let log = CallLog::default();
+        (log.history(), Cursor::new(delivery(log)))
+    }
+
     fn run_paced<N: PressNames, S>(published: &mut Published<'_, N>, sinks: &mut S)
     where
         S: TranscriptSink,
@@ -4764,8 +4786,7 @@ mod tests {
         };
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let log = CallLog::default();
-        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
+        let mut sinks = paced_sinks(PacedDelivery::new);
         sinks.dictation_started(&settings, &control).unwrap();
 
         let heard = heard("hello world");
@@ -4791,21 +4812,59 @@ mod tests {
         }
     }
 
-    #[test]
-    fn finishing_a_press_advances_the_ghost_until_the_last_post() {
-        let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+    fn finish_with_ghosts(elapsed: Duration) -> Vec<String> {
         let log = CallLog::default();
-        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
+        let shown = log.clone();
+        let events = DictationEventEmitter::forwarded_by(move |event| {
+            if let super::super::DictationEvent::Ghost(ghost) = event {
+                shown.push(format!("ghost:{}:{}", ghost.typed_scalars, ghost.text));
+            }
+        });
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log.clone())));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let start = Instant::now();
+        sinks.1.set_post_time(start);
         let text = "red green blue yellow";
         publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
+        sinks.1.set_post_time(start + elapsed);
         published
             .finish(finished(Transcript::new(text).unwrap()), false, &mut sinks)
             .unwrap();
-        let snapshots: Vec<_> = ghosts.try_iter().collect();
-        assert!(snapshots.iter().any(|ghost| ghost.typed_scalars > 0));
-        assert!(snapshots.last().unwrap().text.is_empty());
+        log.entries()
+            .into_iter()
+            .filter(|entry| entry.starts_with("ghost:") || entry.starts_with("deliver:"))
+            .collect()
+    }
+
+    #[test]
+    fn finishing_a_press_advances_the_ghost_until_the_last_post() {
+        assert_eq!(
+            finish_with_ghosts(Duration::ZERO),
+            [
+                "ghost:0:red green blue yellow",
+                "deliver:red",
+                "ghost:3:red green blue yellow",
+                "deliver: green",
+                "ghost:9:red green blue yellow",
+                "deliver: blue",
+                "ghost:14:red green blue yellow",
+                "deliver: yellow",
+                "ghost:0:",
+            ]
+        );
+    }
+
+    #[test]
+    fn finishing_with_all_words_due_clears_the_ghost_after_one_post() {
+        assert_eq!(
+            finish_with_ghosts(Duration::from_secs(1)),
+            [
+                "ghost:0:red green blue yellow",
+                "deliver:red green blue yellow",
+                "ghost:0:",
+            ]
+        );
     }
 
     #[test]
@@ -4821,18 +4880,14 @@ mod tests {
         };
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let log = CallLog::default();
         let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut sinks = (
-            log.history(),
-            Cursor::new(PacedDelivery::lagging(log, Arc::clone(&pending))),
-        );
+        let mut sinks = paced_sinks(|log| PacedDelivery::lagging(log, Arc::clone(&pending)));
         sinks.dictation_started(&settings, &control).unwrap();
 
         publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
         let mut now = Instant::now() + Duration::from_secs(1);
         published.delivery.advance(now, &mut sinks);
-        assert!(sinks.1.backlog().unwrap().lagging);
+        assert!(sinks.1.backlog().unwrap().keep_placement);
 
         // Segment 2 arrives while segment 1's final keystroke still lags.
         publish_corrected(
@@ -4852,6 +4907,43 @@ mod tests {
             .iter()
             .any(|ghost| ghost.text.contains("blue") && ghost.placement.is_some());
         assert!(placed_blue, "segment 2 never recovered ghost placement");
+    }
+
+    #[test]
+    fn the_next_pacing_wake_clears_a_placed_ghost_when_the_app_loses_focus() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (events, ghosts) = ghost_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let pending = Arc::new(AtomicBool::new(false));
+        let focused = Arc::new(AtomicBool::new(true));
+        let mut sinks = paced_sinks(|log| {
+            PacedDelivery::lagging(log, Arc::clone(&pending)).with_focus(Arc::clone(&focused))
+        });
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+
+        let start = Instant::now();
+        publish_corrected(&mut published, heard("red green"), "red green", &mut sinks).unwrap();
+        published.delivery.provisional("blue", &sinks);
+        let first = published.delivery.next_due(start, &sinks).unwrap();
+        published.delivery.advance(first, &mut sinks);
+        let visible = ghosts.try_iter().last().unwrap();
+        assert_eq!(visible.text.as_ref(), "red green blue");
+        assert!(visible.typed_scalars > 0);
+        assert!(visible.placement.is_some());
+        assert!(pending.load(Ordering::Relaxed));
+
+        let next = published.delivery.next_due(first, &sinks).unwrap();
+        published.delivery.advance(next, &mut sinks);
+        assert!(ghosts.try_recv().is_err(), "the same app still has focus");
+
+        let due = published.delivery.next_due(next, &sinks).unwrap();
+        focused.store(false, Ordering::Relaxed);
+        published.delivery.advance(due, &mut sinks);
+
+        let cleared = ghosts.try_iter().last().expect("ghost stayed visible");
+        assert_eq!(cleared.recording, visible.recording);
+        assert!(cleared.placement.is_none());
     }
 
     #[test]
@@ -4881,8 +4973,7 @@ mod tests {
     fn a_paced_segment_counts_as_delivered_once_its_last_letter_types() {
         let (events, stages) = stage_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let log = CallLog::default();
-        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
+        let mut sinks = paced_sinks(PacedDelivery::new);
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();

@@ -452,6 +452,7 @@ pub(super) fn fake_latency(folder: &Path, behavior: &str) -> Driver {
 PATH=/usr/bin:/bin
 job="$1"
 grep -q '^  "kind": "latency",$' "$job" || { echo "not a latency job" >&2; exit 3; }
+if [ "BEHAVIOR" = invalid-job ]; then echo "bad stride" >&2; exit 2; fi
 timeline=$(sed -n 's/^  "timeline": "\(.*\)"$/\1/p' "$job")
 part="$timeline.part"
 printf '{"schema":TIMELINE_SCHEMA,"clock":"CLOCK_UPTIME_RAW","build":{"label":"fake","commit":"0000000","dirty":false,"version":"0.0.0"},"profile":"release","model":{"path":"/models/fake","files":[]},"device":"cpu","language":"en","writing":"commands","strategy":"agreement","stride_ms":80,"load_ms":5}\n' > "$part"

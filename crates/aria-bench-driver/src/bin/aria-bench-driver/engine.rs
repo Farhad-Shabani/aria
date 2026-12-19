@@ -22,10 +22,28 @@ pub(crate) struct Resolved {
 
 pub(crate) fn prepare_job(engine: &Engine, home: &Path) -> Result<(Resolved, Prepared), Failure> {
     let resolved = resolve(engine, home)?;
-    let prepared = prepare(&resolved.config)
+    let config = checked_config(&resolved.config)
         .context("checking the model")
         .map_err(Failure::Failed)?;
-    Ok((resolved, prepared))
+    let mut stream = config.stream();
+    if let Some(profile) = engine.agreement {
+        let Some(Stream::Agreement { cadence, .. }) = &mut stream else {
+            return Err(
+                Unsupported(format!("{} does not stream by agreement", engine.backend)).into(),
+            );
+        };
+        *cadence = profile.apply(*cadence).ok_or_else(|| {
+            Failure::Usage(anyhow::anyhow!("invalid agreement {profile}: use 2 or more predictions and a positive stride shorter than the model's buffer"))
+        })?;
+    }
+    let plan = stream.map(|stream| StreamPlan {
+        stream,
+        stride: match stream {
+            Stream::Agreement { cadence, .. } => cadence.stride_samples(),
+            Stream::Native => nemotron::CHUNK_SAMPLES,
+        },
+    });
+    Ok((resolved, Prepared { config, plan }))
 }
 
 pub(crate) fn resolve(engine: &Engine, home: &Path) -> Result<Resolved, Unsupported> {
@@ -141,7 +159,7 @@ pub(crate) struct Prepared {
     plan: Option<StreamPlan>,
 }
 
-fn prepare(config: &SttConfig) -> Result<Prepared, TranscriptionError> {
+fn checked_config(config: &SttConfig) -> Result<EngineConfig, TranscriptionError> {
     if let SttConfig::ParakeetMlx { model, .. } = config {
         // The sidecar treats a missing folder as a remote repository.
         validate_model_directory(
@@ -152,14 +170,7 @@ fn prepare(config: &SttConfig) -> Result<Prepared, TranscriptionError> {
     }
     let config = EngineConfig::try_from(config.clone())?;
     config.check()?;
-    let plan = config.stream().map(|stream| StreamPlan {
-        stream,
-        stride: match stream {
-            Stream::Agreement { cadence, .. } => cadence.stride_samples(),
-            Stream::Native => nemotron::CHUNK_SAMPLES,
-        },
-    });
-    Ok(Prepared { config, plan })
+    Ok(config)
 }
 
 impl Prepared {
@@ -222,19 +233,20 @@ while read -r request; do echo '{"ok":true,"text":"hello"}'; done
                 backend: PARAKEET_MLX.to_owned(),
                 model,
                 python: Some(interpreter.clone()),
+                agreement: None,
                 device: None,
                 language: None,
             };
             let resolved = resolve(&engine, root).unwrap();
             assert_eq!(resolved.model, path);
             assert_eq!(resolved.device, Device::Gpu);
-            assert!(prepare(&resolved.config).is_err());
+            assert!(prepare_job(&engine, root).is_err());
 
             fs::create_dir_all(&path).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
             crate::write_entry(&path.join("config.json"), "{}");
             crate::write_entry(&path.join("model.safetensors"), "weights");
-            let prepared = prepare(&resolved.config).unwrap();
+            let (_, prepared) = prepare_job(&engine, root).unwrap();
             assert!(prepared.stream_plan().is_none());
             let recognizer = prepared.load().unwrap();
             warm_up(recognizer.as_ref(), &resolved.language).unwrap();

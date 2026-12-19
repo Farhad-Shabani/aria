@@ -145,6 +145,10 @@ pub(crate) struct RunCli {
     #[arg(long)]
     model: Option<String>,
 
+    /// Set the prediction interval and required matches for models that stream by agreement.
+    #[arg(long, value_name = "MSxCOUNT")]
+    agreement: Option<aria_bench_driver::AgreementProfile>,
+
     /// Where the engine runs. `auto` picks what a persistent daemon picks.
     #[arg(long, value_enum, default_value_t = DeviceArg::Auto)]
     device: DeviceArg,
@@ -389,6 +393,7 @@ fn prepare_run(cli: &RunCli) -> Result<Ended, Failure> {
     let corpora = load_corpora(&cli.corpus, &root).map_err(usage)?;
     let shared = Shared {
         application: cli.application.clone(),
+        agreement: cli.agreement,
         model: cli
             .model
             .as_deref()
@@ -547,6 +552,11 @@ fn progress(event: &Event<'_>, prefix: Option<&str>) -> String {
     if let Some(delivery) = cell.depth().delivery() {
         label.push(delivery.name());
     }
+    let agreement = cell
+        .engine()
+        .agreement
+        .map(|profile| format!("agreement {profile}"));
+    label.extend(agreement.as_deref());
     label.push(cell.corpus().name());
     if cell.driver().label() != "HEAD" {
         label.push(cell.driver().label());
@@ -884,6 +894,7 @@ mod tests {
             device: None,
             language: None,
             python: None,
+            agreement: None,
         };
         ("HEAD".to_owned(), engine)
     }

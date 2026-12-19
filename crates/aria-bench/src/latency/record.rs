@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use aria_bench_driver::OutputEdit;
+use aria_bench_driver::{AgreementProfile, OutputEdit};
 use serde::{Deserialize, Serialize};
 
 use super::block::BlockEnd;
@@ -60,10 +60,13 @@ pub(super) struct DriverRecord {
     pub(super) system: String,
 }
 
-impl From<&Driver> for DriverRecord {
-    fn from(driver: &Driver) -> Self {
+impl DriverRecord {
+    pub(super) fn new(driver: &Driver, agreement: Option<AgreementProfile>) -> Self {
         Self {
-            label: driver.label().to_owned(),
+            label: match agreement {
+                Some(profile) => format!("{} {profile}", driver.label()),
+                None => driver.label().to_owned(),
+            },
             sha256: driver.sha256().to_owned(),
             system: driver.system().to_owned(),
         }

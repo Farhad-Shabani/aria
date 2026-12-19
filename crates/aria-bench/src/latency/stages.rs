@@ -753,6 +753,17 @@ mod tests {
     }
 
     #[test]
+    fn neither_receipt_nor_return_can_precede_the_attempt() {
+        for (start, end) in [(451, 455), (410, 409)] {
+            let mut reordered = recorded();
+            reordered.attempts[1].start_ns = start * MS;
+            reordered.attempts[1].end_ns = end * MS;
+
+            assert_eq!(attributed(&reordered), [Attribution::Unsplit; 2]);
+        }
+    }
+
+    #[test]
     fn a_source_word_spoken_as_two_merges_them_at_the_latest_boundaries() {
         let mut merged = recorded();
         merged.marks = vec![
@@ -926,24 +937,6 @@ mod tests {
 
         assert_eq!(new, [split([3, 5, 10, 1, 1, 1, 1, 0, 1, 1, 2, 2])]);
         assert_eq!(york, [split([2, 5, 10, 1, 1, 1, 1, 0, 1, 15, 2, 8])]);
-    }
-
-    #[test]
-    fn a_word_received_before_dispatch_returns_still_splits() {
-        let mut in_memory = recorded();
-        // Memory delivery records receipt inside write(), before attempt.end_ns.
-        in_memory.attempts[1].start_ns = 410 * MS;
-        in_memory.attempts[1].end_ns = 420 * MS;
-        let paths = Paths::from_trace(&in_memory.trace(), TEXT).unwrap();
-
-        let words = paths.group(0, std::slice::from_ref(&(0..2)), &ENDS, 412 * MS);
-        assert_eq!(
-            words,
-            [
-                split([15, 5, 55, 10, 5, 5, 20, 170, 5, 15, 2, 0]),
-                split([15, 5, 40, 5, 5, 5, 10, 0, 5, 15, 2, 0]),
-            ]
-        );
     }
 
     #[test]

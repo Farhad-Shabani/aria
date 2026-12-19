@@ -639,6 +639,12 @@ impl TextDelivery for MacOsTextDelivery {
         })
     }
 
+    fn can_reuse_placement(&self, prepared: &Self::Prepared) -> bool {
+        prepared
+            .destination()
+            .is_some_and(|destination| autoreleasepool(|_| judge(destination, observe()).is_ok()))
+    }
+
     fn placement(&self, prepared: &Self::Prepared) -> Option<Placement> {
         let (MacOsDeliveryTarget::Application {
             destination,
@@ -654,9 +660,7 @@ impl TextDelivery for MacOsTextDelivery {
         };
         let process = destination.process;
         autoreleasepool(|_| {
-            if insertable(observe()).ok()? != process {
-                return None;
-            }
+            judge(destination, observe()).ok()?;
             let deadline = Instant::now() + placement::READ_BUDGET;
             let (field, caret) = anchoring.borrow().resting_caret(process, deadline)?;
             placement::read(&field, caret, deadline)

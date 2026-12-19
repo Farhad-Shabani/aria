@@ -61,9 +61,9 @@ Choose the call by where the audio comes from, and who ends the recording:
 
 ## Text while speaking
 
-An engine streams in one of two ways. Most decode a growing window of audio
-again and again, and keep the words two decodes agree on. Nemotron decodes in
-fixed chunks, natively. Either way, a session hands you finalized segments: text
+Some engines decode a growing window of audio until successive predictions
+agree on the opening words. Others decode audio in fixed-size chunks.
+Either way, a session hands you finalized segments: text
 that won't change. `next_finalized` returns the next one, and `None` once the
 recording has ended.
 [Show text as you speak](./recording.md#show-text-as-you-speak) puts this to

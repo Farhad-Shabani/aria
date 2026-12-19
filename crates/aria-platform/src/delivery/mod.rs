@@ -219,6 +219,10 @@ pub trait TextDelivery: Send + Sync + 'static {
         Ok(None)
     }
 
+    fn can_reuse_placement(&self, _prepared: &Self::Prepared) -> bool {
+        false
+    }
+
     /// Where `deliver` would type, on screen, or `None` without a visible
     /// caret.
     fn placement(&self, _prepared: &Self::Prepared) -> Option<Placement> {

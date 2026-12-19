@@ -1,6 +1,3 @@
-//! Committing a transcript prefix only when two successive decodes of a
-//! growing buffer agree on it (LocalAgreement-2).
-
 use std::time::Duration;
 
 use crate::audio::{RecordingReader, canonical_duration, canonical_samples};
@@ -30,12 +27,12 @@ use loudness::{FrameGrid, Loudness, Pause};
 use opening::Opening;
 pub use window::WindowOpening;
 
-/// How much new audio each decode waits for, and how far the buffer may grow
-/// before it is cut whether or not the speaker paused.
+/// Sets the decode interval, the required matches and the buffer limit.
 #[derive(Clone, Copy)]
 pub struct Cadence {
     stride_samples: usize,
     max_buffer_samples: usize,
+    predictions: u8,
 }
 
 impl Cadence {
@@ -49,7 +46,20 @@ impl Cadence {
             stride_samples: canonical_samples(Duration::from_millis(stride_millis as u64)) as usize,
             max_buffer_samples: canonical_samples(Duration::from_millis(max_buffer_millis as u64))
                 as usize,
+            predictions: 2,
         }
+    }
+
+    pub const fn with_agreement(self, stride_ms: u16, predictions: u8) -> Option<Self> {
+        let stride_samples = canonical_samples(Duration::from_millis(stride_ms as u64)) as usize;
+        if stride_samples == 0 || stride_samples >= self.max_buffer_samples || predictions < 2 {
+            return None;
+        }
+        Some(Self {
+            stride_samples,
+            predictions,
+            ..self
+        })
     }
 
     /// How many samples of new audio each decode waits for.
@@ -140,12 +150,13 @@ struct Buffer {
 }
 
 impl Buffer {
-    fn new(start: u64) -> Self {
+    fn new(start: u64, cadence: Cadence) -> Self {
         Self {
             pause_level: None,
             reheard_skipped: None,
             agreement: Agreement {
                 start,
+                confirmation: Confirmation::new(cadence.predictions),
                 ..Agreement::default()
             },
         }
@@ -236,7 +247,7 @@ impl AgreementState {
             cadence,
             opening,
             read_from: 0,
-            buffer: Buffer::new(0),
+            buffer: Buffer::new(0, cadence),
             decoded_end: 0,
             transcript: Vec::new(),
             pending_segment: None,
@@ -256,7 +267,7 @@ impl AgreementState {
     /// that opens there. Only asked when [`Self::skips`] allows it.
     pub(super) fn skip_before(&mut self, at: u64) {
         self.read_from = at;
-        self.buffer = Buffer::new(at);
+        self.buffer = Buffer::new(at, self.cadence);
         self.decoded_end = at;
         self.pending_preview = None;
     }
@@ -522,7 +533,7 @@ impl AgreementState {
         if hypothesis.words().is_empty() && !hypothesis.as_str().trim().is_empty() {
             self.untimed = true;
         }
-        let heard = self.read_decode(&hypothesis, decode_from, pause);
+        let heard = self.read_decode(&hypothesis, decode_from, pause, closing);
         let heard_count = heard.len();
         let skipped = self.skipped_speech(&loudness, &heard);
         let (confirmed, standing) = self.buffer.agreement.agree(heard, skipped);
@@ -567,6 +578,7 @@ impl AgreementState {
         hypothesis: &Hypothesis,
         decoded_from: u64,
         pause: BufferPause,
+        closing: bool,
     ) -> Vec<Word> {
         let pause_end = match pause {
             BufferPause::None => None,
@@ -582,7 +594,7 @@ impl AgreementState {
                 from: decoded_from,
                 pause_end,
             };
-            match self.buffer.agreement.split_lookback(words, window) {
+            match self.buffer.agreement.split_lookback(words, window, closing) {
                 Ok(words) => words,
                 Err(UntimedLookback) => {
                     tracing::debug!("lookback decode has an untimed word; buffers decode alone");
@@ -686,8 +698,9 @@ impl AgreementState {
             };
             return None;
         }
-        if let Standing::PastSkipped(skipped) = standing {
-            self.rehear_skipped(skipped, recording, loudness);
+        if let Standing::PastSkipped(skipped) = standing
+            && self.rehear_skipped(skipped, recording, loudness)
+        {
             return None;
         }
         if available - self.buffer.start() >= self.cadence.max_buffer_samples as u64 {
@@ -790,11 +803,30 @@ impl AgreementState {
     ///
     /// The words past it stay waiting: a decode that names nothing before
     /// them confirms them, and speech that ends first still delivers them.
-    fn rehear_skipped(&mut self, skipped: u64, recording: &RecordingReader, loudness: &Loudness) {
-        let Some(cut) = self.cut_before(Some(skipped)) else {
+    fn rehear_skipped(
+        &mut self,
+        skipped: u64,
+        recording: &RecordingReader,
+        loudness: &Loudness,
+    ) -> bool {
+        let Some(mut cut) = self.cut_before(Some(skipped)) else {
             self.buffer.reheard_skipped = Some(skipped);
-            return;
+            return true;
         };
+        // A word before the gap can still need another match. The lookback
+        // discards words starting before the cut when it has no anchor.
+        if let Some(span) = self
+            .buffer
+            .agreement
+            .waiting()
+            .first()
+            .and_then(|word| word.span.as_ref())
+        {
+            cut = cut.min(span.start);
+            if cut <= self.buffer.start() {
+                return false;
+            }
+        }
         let lookback = self.lookback_before(cut, recording, loudness);
         let agreement = self
             .buffer
@@ -805,6 +837,7 @@ impl AgreementState {
             reheard_skipped: Some(skipped),
             agreement,
         };
+        true
     }
 
     /// Where speech the model skipped begins, past what was delivered: the
@@ -898,14 +931,41 @@ impl AgreementState {
     }
 }
 
-/// LocalAgreement-2 over one buffer: a word leaves once two successive
-/// decodes agree on it.
-///
+#[derive(Default)]
+struct Confirmation {
+    // Each prefix starts at the first waiting word. Releasing words shortens every prefix.
+    prefixes: Box<[usize]>,
+}
+
+impl Confirmation {
+    fn new(predictions: u8) -> Self {
+        Self {
+            prefixes: vec![0; usize::from(predictions - 2)].into_boxed_slice(),
+        }
+    }
+
+    fn observe(&mut self, mut shared: usize) -> usize {
+        for prefix in &mut self.prefixes {
+            let earlier = *prefix;
+            *prefix = shared;
+            shared = shared.min(earlier);
+        }
+        shared
+    }
+
+    fn released(&mut self, words: usize) {
+        for prefix in &mut self.prefixes {
+            *prefix -= words;
+        }
+    }
+}
+
 /// Each decode is lined up by text with the delivered words its audio
 /// covers, and what follows them is new. Timings place cuts, and decide
 /// only what text leaves open.
 #[derive(Default)]
 struct Agreement {
+    confirmation: Confirmation,
     /// The latest hypothesis, including retained speech.
     candidate: Vec<Word>,
     /// Opening words of `candidate` excluded from delivery: delivered,
@@ -958,6 +1018,7 @@ impl Agreement {
     fn next_buffer(&mut self, start: u64, lookback: u64) -> Self {
         Self {
             start,
+            confirmation: std::mem::take(&mut self.confirmation),
             lookback: Some(Lookback {
                 from: lookback,
                 boundary_at_cut: None,
@@ -990,6 +1051,7 @@ impl Agreement {
         &mut self,
         mut words: Vec<Word>,
         window: LookbackWindow,
+        closing: bool,
     ) -> Result<Vec<Word>, UntimedLookback> {
         if words.iter().any(|word| word.span.is_none()) {
             self.lookback = None;
@@ -999,6 +1061,22 @@ impl Agreement {
         decode::split_extension(&mut words, self.delivered.words(), self.start);
         let again = self.delivered_again(&words, Some(window));
         if let Some(again) = &again {
+            self.split_compound(&mut words, again.words);
+            // Stripping a repeat that covers the waiting words would make
+            // a correction look like silence.
+            if closing
+                && again.words == words.len()
+                && !self.waiting().is_empty()
+                && self.ends_with_last_delivered(&words)
+                && let Some(span) = words.last().and_then(|word| word.span.as_ref())
+                && self.waiting().iter().all(|word| {
+                    word.span
+                        .as_ref()
+                        .is_some_and(|tail| span.start <= tail.start && tail.end <= span.end)
+                })
+            {
+                self.candidate.truncate(self.words_out);
+            }
             self.delivered.retime(&again.retiming, &words);
         }
         let by_text = again.map(|again| again.words);
@@ -1084,14 +1162,10 @@ impl Agreement {
         })
     }
 
-    /// The latest decode's words still waiting for a second decode.
     fn waiting(&self) -> &[Word] {
         &self.candidate[self.words_out..]
     }
 
-    /// Takes one decode. Returns the words it newly agrees on with the last
-    /// one, and how the decode stands.
-    ///
     /// Words past `skipped` wait so delivery leaves no hole behind. Agreed
     /// words inside a split number phrase also wait until the phrase closes or
     /// a pause ends it.
@@ -1119,7 +1193,7 @@ impl Agreement {
         skipped: Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
         let Some(Prepared {
-            words: current,
+            words: mut current,
             restored,
         }) = self.prepare(current)
         else {
@@ -1133,6 +1207,7 @@ impl Agreement {
                 first_new,
                 retiming,
             } => {
+                self.split_compound(&mut current, first_new);
                 if let Some(retiming) = &retiming {
                     self.delivered.retime(retiming, &current);
                 }
@@ -1144,16 +1219,18 @@ impl Agreement {
             }
         };
         // Restored words have one model observation, so they stay provisional.
-        let agreed = if restored {
-            first_new
+        let shared = if restored {
+            0
         } else {
-            first_new + lcp(self.waiting(), &current[first_new..])
+            lcp(self.waiting(), &current[first_new..])
         };
+        let matched = first_new + shared;
+        let agreed = first_new + self.confirmation.observe(shared);
         let before_skipped = match skipped {
-            Some(at) => heard_before(&current[..agreed], at),
-            None => agreed,
+            Some(at) => heard_before(&current[..matched], at),
+            None => matched,
         };
-        let deliverable = before_split_number(&current, first_new, before_skipped);
+        let deliverable = before_split_number(&current, first_new, agreed.min(before_skipped));
         // A decode placed by timing alone has not agreed with anything yet.
         let settled = by_text
             && agreed == current.len()
@@ -1161,10 +1238,11 @@ impl Agreement {
             && skipped.is_none();
         self.candidate = current;
         self.words_out = deliverable.max(first_new);
+        self.confirmation.released(self.words_out - first_new);
         let confirmed = self.deliver(first_new..deliverable);
         let standing = match skipped {
             _ if settled => Standing::Settled,
-            Some(skipped) if agreed > before_skipped => Standing::PastSkipped(skipped),
+            Some(skipped) if matched > before_skipped => Standing::PastSkipped(skipped),
             _ => Standing::Current,
         };
         (confirmed, standing)

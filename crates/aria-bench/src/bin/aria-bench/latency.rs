@@ -81,6 +81,11 @@ pub(crate) struct RunCli {
     #[arg(long)]
     model: Option<String>,
 
+    /// Set the prediction interval and required matches for both drivers.
+    /// Requires streaming delivery with `--runner pipeline`.
+    #[arg(long, value_name = "MSxCOUNT")]
+    agreement: Option<aria_bench_driver::AgreementProfile>,
+
     #[arg(long, value_enum, default_value_t = DeviceArg::Auto)]
     device: DeviceArg,
 
@@ -294,6 +299,7 @@ fn run_trials(args: &RunCli) -> Result<Exit, Failure> {
     };
     let settings = Settings {
         backend: args.backend.clone(),
+        agreement: args.agreement,
         model: args
             .model
             .as_deref()

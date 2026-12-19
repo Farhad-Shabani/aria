@@ -15,6 +15,26 @@ fn text_of(segment: Option<TranscriptSegment>) -> Option<String> {
     segment.map(TranscriptSegment::into_text)
 }
 
+#[test]
+fn four_matches_count_only_accepted_decodes_across_a_cut() {
+    let mut agreement = Agreement {
+        confirmation: Confirmation::new(4),
+        ..Agreement::default()
+    };
+    for words in [&["go"][..], &["go", "home"], &[], &["go", "home"]] {
+        assert!(agreement.agree(heard(words), None).0.is_none());
+    }
+    let mut next = agreement.next_buffer_keeping_waiting(100, 0);
+    assert_eq!(
+        text_of(next.agree(heard(&["go", "home"]), None).0).as_deref(),
+        Some("go")
+    );
+    assert_eq!(
+        text_of(next.agree(heard(&["go", "home"]), None).0).as_deref(),
+        Some("home")
+    );
+}
+
 /// Words with their start and end in seconds.
 fn spoken_at(list: &[(&str, f32, f32)]) -> Vec<Word> {
     let sample = |seconds: f32| (seconds * CANONICAL_SAMPLE_RATE as f32) as u64;
@@ -140,6 +160,7 @@ fn words_share_audio_and_lie_apart_only_beyond_drift() {
 #[case::a_new_mark("C", "I,", "CI?", "I?")]
 #[case::a_comma_kept("C", "I", "CI,", "I,")]
 #[case::no_symbol_said_twice("src", "slash", "src/", "slash")]
+#[case::compound("Main", "Hall", "Mainhall,", "Hall,")]
 fn a_waiting_word_merged_into_a_delivered_one_goes_out_as_the_decode_marks_it(
     #[case] delivered: &str,
     #[case] waiting: &str,
@@ -157,6 +178,32 @@ fn a_waiting_word_merged_into_a_delivered_one_goes_out_as_the_decode_marks_it(
     );
 
     assert_eq!(text_of(out).as_deref(), Some(typed));
+}
+
+#[test]
+fn a_compound_before_the_delivery_boundary_stays_whole() {
+    let joined = [("today", 0.0, 0.4), ("to", 0.4, 0.6)];
+    let split = [("to", 0.0, 0.2), ("day", 0.2, 0.4), ("to", 0.4, 0.6)];
+    let closing = [joined[0], joined[1], ("Americans.", 0.6, 1.2)];
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&joined));
+    agreement.agree(spoken_at(&split), None);
+    let (out, _) = agreement.agree(spoken_at(&closing), None);
+    assert!(out.is_none());
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some("Americans.")
+    );
+}
+
+#[test]
+fn a_compound_does_not_take_its_suffix_from_later_speech() {
+    let main = ("Main", 0.0, 0.4);
+    let later = [("Mainhall", 0.0, 0.4), ("liked", 0.8, 1.1)];
+    assert_eq!(
+        typed_through(&[&[main], &[main, ("hall", 0.8, 1.1)], &later, &later]),
+        "Main liked"
+    );
 }
 
 #[test]
@@ -1929,6 +1976,23 @@ fn split_merged_expands_a_written_number_spanning_delivered_and_waiting_words() 
     assert!(decode::split_merged(&mut current, &last, &waiting));
     let texts: Vec<&str> = current.iter().map(|word| word.text.as_str()).collect();
     assert_eq!(texts, ["four", "fifty", "later"]);
+}
+
+#[test]
+fn two_matches_trigger_recovery_even_when_delivery_needs_three() {
+    let mut agreement = Agreement {
+        confirmation: Confirmation::new(3),
+        ..Agreement::default()
+    };
+    let words = spoken_at(&[("before", 0.0, 0.2), ("after", 1.0, 1.2)]);
+    let skipped = words[0].span.as_ref().unwrap().end;
+    agreement.agree(words.clone(), None);
+    let (segment, standing) = agreement.agree(words.clone(), Some(skipped));
+
+    assert_eq!(standing, Standing::PastSkipped(skipped));
+    assert!(segment.is_none());
+    let (segment, _) = agreement.agree(words, Some(skipped));
+    assert_eq!(text_of(segment).as_deref(), Some("before"));
 }
 
 #[test]

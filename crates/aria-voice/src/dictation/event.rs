@@ -211,16 +211,15 @@ impl std::fmt::Debug for CaptionSnapshot {
     }
 }
 
-/// Words streaming is drawing at the caret, starting from `placement`.
-/// The first `typed_scalars` are in the field already. Empty once nothing
-/// remains to show or typing fails.
+/// The preview may include a posted prefix to keep the remaining text aligned.
 #[derive(Clone, PartialEq)]
 pub struct GhostSnapshot {
     pub recording: RecordingId,
     pub text: Arc<str>,
     /// Where `text` starts.
     pub placement: Option<Placement>,
-    /// Unicode scalars at the start of `text` the field already shows.
+    /// Aria has posted this many Unicode scalars from the start of `text`.
+    /// The field may not show them yet.
     pub typed_scalars: u32,
 }
 

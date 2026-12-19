@@ -1,6 +1,8 @@
 use std::cell::LazyCell;
 
-use super::{SpokenParts, SpokenWords, Word, WrittenNumber, without_closing_mark};
+use super::{
+    Agreement, MARKS, SpokenParts, SpokenWords, Word, WrittenNumber, without_closing_mark,
+};
 
 pub(super) fn split_extension(words: &mut Vec<Word>, delivered: &[Word], cut: u64) {
     let Some(span) = delivered.last().and_then(|word| word.span.as_ref()) else {
@@ -56,6 +58,43 @@ pub(super) fn split_merged(current: &mut Vec<Word>, last: &Word, waiting: &[Word
         return true;
     }
     false
+}
+
+impl Agreement {
+    pub(super) fn split_compound(&self, words: &mut Vec<Word>, first_new: usize) {
+        let Some(merged) = words[..first_new].last_mut() else {
+            return;
+        };
+        let (Some(last), [next, ..]) = (self.delivered.last(), self.waiting()) else {
+            return;
+        };
+        if !merged.shares_audio(last) || !merged.shares_audio(next) {
+            return;
+        }
+        let mut letters = merged
+            .text
+            .trim_end_matches(MARKS)
+            .chars()
+            .flat_map(char::to_lowercase);
+        for word in [last, next] {
+            let part = word.text.trim_end_matches(MARKS);
+            if part.is_empty() || !part.chars().all(char::is_alphabetic) {
+                return;
+            }
+            if !part
+                .chars()
+                .flat_map(char::to_lowercase)
+                .all(|ch| letters.next() == Some(ch))
+            {
+                return;
+            }
+        }
+        if letters.next().is_none() {
+            let suffix = next.clone().with_marks_of(merged);
+            *merged = last.clone();
+            words.insert(first_new, suffix);
+        }
+    }
 }
 
 fn extension<'a, 'b>(joined: &'a Word, delivered: &'b [Word]) -> Option<(&'b [Word], &'a str)> {

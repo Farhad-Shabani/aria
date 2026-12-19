@@ -13,9 +13,12 @@ final class GhostStateTests: XCTestCase {
         return snapshot
     }
 
-    private func enabled() -> GhostState {
+    private func enabled(showing first: Aria_Daemon_V1_GhostSnapshot? = nil) -> GhostState {
         var state = GhostState()
         state.setEnabled(true)
+        if let first {
+            state.apply(first, now: 0)
+        }
         return state
     }
 
@@ -84,9 +87,8 @@ final class GhostStateTests: XCTestCase {
         XCTAssertFalse(state.isVisible(now: 2))
     }
 
-    func testATypedLetterFadesOutAsTheFieldTakesIt() {
-        var state = enabled()
-        state.apply(snapshot(text: "hello"), now: 0)
+    func testATypedLetterFadesOutAfterPosting() {
+        var state = enabled(showing: snapshot(text: "hello"))
         state.apply(snapshot(text: "hello", typed: 2), now: 1)
         assertRuns(state, now: 1, [("hello", 1)])
         assertRuns(state, now: 1 + GhostState.solidifyDuration / 2, [("he", 0.5), ("llo", 1)])
@@ -102,6 +104,18 @@ final class GhostStateTests: XCTestCase {
         state.apply(snapshot(text: "hello", typed: 2), now: typedAt)
         let now = typedAt + GhostState.solidifyDuration / 2
         assertRuns(state, now: now, [("he", 0.25), ("llo", now / GhostState.appearDuration)])
+    }
+
+    func testAnOlderFadeInCannotBringBackAPostedLetter() {
+        var state = enabled(showing: snapshot(text: "hello"))
+        state.apply(snapshot(text: "hello", typed: 1), now: 0.01)
+        let now = 0.1
+        state.apply(snapshot(text: "hello", typed: 1), now: now)
+        let runs = state.inkRuns(now: now)
+        XCTAssertEqual(runs.map(\.text), ["h", "ello"])
+        for (run, ink) in zip(runs, [0, now / GhostState.appearDuration]) {
+            XCTAssertEqual(run.ink, ink, accuracy: 0.001)
+        }
     }
 
     func testOnlyNewWordsFadeIn() {
@@ -130,6 +144,24 @@ final class GhostStateTests: XCTestCase {
         state.apply(snapshot(text: "hello world", typed: 2), now: 1)
         assertRuns(state, now: 1, [("he", 0), ("llo world", 1)])
         XCTAssertFalse(state.isFading(now: 1))
+    }
+
+    func testTurningOnReduceMotionFinishesBothFadesWithoutAnotherSnapshot() {
+        var state = enabled(showing: snapshot(text: "hello"))
+        state.apply(snapshot(text: "hello world", typed: 5), now: 1)
+        let now = 1 + GhostState.solidifyDuration / 2
+        XCTAssertTrue(state.isFading(now: now))
+
+        state.reducesMotion = true
+        let runs = state.inkRuns(now: now)
+        XCTAssertEqual(runs.map(\.text), ["hello", " world"])
+        for (run, ink) in zip(runs, [0.0, 1.0]) {
+            XCTAssertEqual(run.ink, ink, accuracy: 0.001)
+        }
+        XCTAssertFalse(state.isFading(now: now))
+
+        state.reducesMotion = false
+        XCTAssertFalse(state.isFading(now: now))
     }
 
     func testALongGhostKeepsItsStartWhereItIsPlaced() {

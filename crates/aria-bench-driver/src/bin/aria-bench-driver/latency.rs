@@ -157,7 +157,7 @@ impl<'a> Recording<'a> {
     ) -> TimelineHeader {
         TimelineHeader {
             clock: TimelineClock::UptimeRaw,
-            build: build::build(),
+            build: build::build(self.job.engine().agreement),
             runner: self.job.runner().kind(),
             profile: build::profile().to_owned(),
             model,
@@ -486,14 +486,13 @@ impl Typed {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use aria_bench_driver::{
-        AttemptOutcome, Depth, Device, Engine, MarkKind, Origin, Timeline, read_timeline_for,
+        AttemptOutcome, Depth, Device, Engine, MarkKind, Timeline, read_timeline_for,
     };
     use aria_kit::audio::canonical_samples;
 
     use super::*;
 
     const SAID: &str = "open aria dash kit now";
-    const SPEECH: &[u8] = include_bytes!("../../../../aria-kit/tests/fixtures/speech.wav");
     const SPEECH_SAMPLES: u64 = 32_000;
 
     fn timeline_of(directory: &Path, trials: Vec<LatencyTrial>) -> Timeline {
@@ -511,11 +510,6 @@ mod tests {
         std::fs::create_dir(&model).unwrap();
         std::fs::set_permissions(&model, std::fs::Permissions::from_mode(0o755)).unwrap();
         crate::write_entry(&model.join("vocab.txt"), "");
-        let pacing = Pacing {
-            origin: Origin::Press,
-            release_delay_ms: 100,
-            chunk_samples: 1_600,
-        };
         let numbers: Vec<u64> = trials.iter().map(|trial| trial.trial).collect();
         let job = LatencyJob::new(
             Depth::Pipeline {
@@ -528,10 +522,11 @@ mod tests {
                 device: Some(Device::Cpu),
                 language: None,
                 python: None,
+                agreement: None,
             },
             Runner::Pipeline,
             Output::Memory,
-            pacing,
+            crate::scripted::PACING,
             trials,
             directory.join("timeline.jsonl"),
         )
@@ -551,8 +546,7 @@ mod tests {
     #[test]
     fn a_latency_job_times_what_memory_delivery_typed() {
         let directory = tempfile::tempdir().unwrap();
-        let audio = directory.path().join("speech.wav");
-        crate::write_entry(&audio, SPEECH);
+        let audio = crate::scripted::speech(directory.path());
 
         let timeline = timeline_of(
             directory.path(),
@@ -662,8 +656,7 @@ mod tests {
     #[ignore = "runs in a child process, which the test above starts"]
     fn layout_trial() {
         let directory = std::path::PathBuf::from(std::env::var_os(LAYOUT_TRIAL).unwrap());
-        let audio = directory.join("speech.wav");
-        crate::write_entry(&audio, SPEECH);
+        let audio = crate::scripted::speech(&directory);
         let trials = vec![LatencyTrial {
             trial: 4,
             audio,
@@ -694,8 +687,7 @@ mod tests {
         private(&model);
         crate::write_entry(&model.join("config.json"), "{}");
         crate::write_entry(&model.join("model.safetensors"), "weights");
-        let audio = root.join("speech.wav");
-        crate::write_entry(&audio, SPEECH);
+        let audio = crate::scripted::speech(root);
         let job = LatencyJob::new(
             Depth::Pipeline {
                 delivery: Delivery::Streaming,
@@ -707,14 +699,11 @@ mod tests {
                 device: None,
                 language: None,
                 python: Some(interpreter),
+                agreement: None,
             },
             Runner::Pipeline,
             Output::Memory,
-            Pacing {
-                origin: Origin::Press,
-                release_delay_ms: 100,
-                chunk_samples: 1_600,
-            },
+            crate::scripted::PACING,
             vec![LatencyTrial {
                 trial: 1,
                 audio,
@@ -747,8 +736,7 @@ mod tests {
     #[test]
     fn input_the_driver_cannot_replay_is_rejected_not_failed() {
         let directory = tempfile::tempdir().unwrap();
-        let audio = directory.path().join("speech.wav");
-        crate::write_entry(&audio, SPEECH);
+        let audio = crate::scripted::speech(directory.path());
         let garbled = directory.path().join("garbled.wav");
         crate::write_entry(&garbled, b"RIFF");
         let longest = canonical_samples(LONGEST);

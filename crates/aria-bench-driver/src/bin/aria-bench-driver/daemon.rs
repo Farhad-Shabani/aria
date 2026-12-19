@@ -366,6 +366,7 @@ fn sandbox_settings_preserve_model_and_profile_paths() {
         device: Some(aria_bench_driver::Device::Cpu),
         language: None,
         python: None,
+        agreement: None,
     };
     let resolved = crate::engine::resolve(&engine, home).unwrap();
     let voice = OwnVoice {
@@ -392,7 +393,7 @@ mod tests {
     use std::process::Command;
 
     use aria_bench_driver::{
-        AttemptOutcome, Device, LatencyTrial, MarkKind, Origin, Output, Pacing, Runner, RunnerKind,
+        AttemptOutcome, Device, LatencyTrial, MarkKind, Output, Runner, RunnerKind,
         read_latency_job, read_timeline_for, write_latency_job,
     };
     use aria_kit::primitives::cancel::CancelToken;
@@ -403,7 +404,6 @@ mod tests {
 
     const MODEL: &str = "ARIA_TEST_WHISPER_MODEL";
     const JOB: &str = "ARIA_BENCH_DAEMON_JOB";
-    const SPEECH: &[u8] = include_bytes!("../../../../aria-kit/tests/fixtures/speech.wav");
 
     fn refuse(_: Option<u32>) -> Result<(), DeliveryError> {
         Err(DeliveryError::ClipboardRejected)
@@ -417,8 +417,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let sandbox = directory.path().join("home");
         std::fs::create_dir(&sandbox).unwrap();
-        let audio = directory.path().join("speech.wav");
-        crate::write_entry(&audio, SPEECH);
+        let audio = crate::scripted::speech(directory.path());
         let device = match aria_stt::whisper::gpu_backend() {
             Some(_) => Device::Gpu,
             None => Device::Cpu,
@@ -434,17 +433,14 @@ mod tests {
                 device: Some(device),
                 language: None,
                 python: None,
+                agreement: None,
             },
             Runner::Daemon {
                 home: sandbox.clone(),
                 own_voice: None,
             },
             Output::Clipboard,
-            Pacing {
-                origin: Origin::Press,
-                release_delay_ms: 100,
-                chunk_samples: 1_600,
-            },
+            crate::scripted::PACING,
             vec![LatencyTrial {
                 trial: 1,
                 audio,

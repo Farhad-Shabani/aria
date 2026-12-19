@@ -100,9 +100,9 @@ pub struct Paced {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Backlog {
     pub text: String,
-    /// The field is still applying the last post, so its caret lags behind
-    /// the text.
-    pub lagging: bool,
+    /// The caret may lag behind a pending post. Reuse the last position
+    /// only while the target allows the preview.
+    pub keep_placement: bool,
 }
 
 impl fmt::Debug for Paced {
@@ -120,7 +120,7 @@ impl fmt::Debug for Backlog {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Backlog")
-            .field("lagging", &self.lagging)
+            .field("keep_placement", &self.keep_placement)
             .finish_non_exhaustive()
     }
 }
@@ -254,6 +254,10 @@ pub trait TranscriptSink {
     /// `None` unless the sink paces its text.
     fn backlog(&self) -> Option<Backlog> {
         None
+    }
+
+    fn placement_revoked(&self) -> bool {
+        false
     }
 
     /// Where the next streamed text would land on screen.

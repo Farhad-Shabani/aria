@@ -50,6 +50,71 @@ pub struct Engine {
     /// Omit to use the driver's default language.
     pub language: Option<String>,
     pub python: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agreement: Option<AgreementProfile>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AgreementProfile {
+    stride_ms: u16,
+    predictions: u8,
+}
+
+impl<'de> Deserialize<'de> for AgreementProfile {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            stride_ms: u16,
+            predictions: u8,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        Self::new(fields.stride_ms, fields.predictions).map_err(serde::de::Error::custom)
+    }
+}
+
+impl std::str::FromStr for AgreementProfile {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (stride, count) = value
+            .split_once('x')
+            .ok_or("expected STRIDE_MSxCOUNT, e.g. 200x3")?;
+        Self::new(
+            stride
+                .parse()
+                .map_err(|_| "invalid stride in milliseconds")?,
+            count.parse().map_err(|_| "invalid prediction count")?,
+        )
+    }
+}
+
+impl std::fmt::Display for AgreementProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.stride_ms, self.predictions)
+    }
+}
+
+impl AgreementProfile {
+    fn new(stride_ms: u16, predictions: u8) -> Result<Self, &'static str> {
+        if stride_ms == 0 {
+            return Err("expected a positive stride in milliseconds");
+        }
+        if predictions < 2 {
+            return Err("expected at least two predictions");
+        }
+        Ok(Self {
+            stride_ms,
+            predictions,
+        })
+    }
+
+    pub fn apply(
+        self,
+        cadence: aria_kit::transcription::Cadence,
+    ) -> Option<aria_kit::transcription::Cadence> {
+        cadence.with_agreement(self.stride_ms, self.predictions)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +327,13 @@ impl Job {
     }
 
     fn validate(&self) -> Result<(), JobError> {
+        if self.engine.agreement.is_some()
+            && (self.depth == Depth::Model || self.depth.delivery() == Some(Delivery::Complete))
+        {
+            return Err(JobError::Invalid(
+                "agreement requires streaming delivery".to_owned(),
+            ));
+        }
         if self.entries.is_empty() {
             return Err(JobError::Invalid("it lists no entries".to_owned()));
         }
@@ -419,11 +491,27 @@ mod tests {
                 device: None,
                 language: None,
                 python: None,
+                agreement: None,
             },
             vec![directory.join("a.wav"), directory.join("b.wav")],
             directory.join("readout.jsonl"),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn agreement_rejects_invalid_command_line_profiles() {
+        for invalid in ["0x3", "200x1", "200", "200x3x4"] {
+            assert!(invalid.parse::<AgreementProfile>().is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_job_cannot_request_a_zero_stride_or_a_single_prediction() {
+        for (stride_ms, predictions) in [(0, 3), (200, 1)] {
+            let value = serde_json::json!({"stride_ms": stride_ms, "predictions": predictions});
+            assert!(serde_json::from_value::<AgreementProfile>(value).is_err());
+        }
     }
 
     #[test]

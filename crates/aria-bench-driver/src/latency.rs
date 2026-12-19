@@ -272,6 +272,14 @@ impl LatencyJob {
     }
 
     fn validate(&self) -> Result<(), JobError> {
+        if self.engine.agreement.is_some()
+            && (self.runner != Runner::Pipeline
+                || self.depth.delivery() != Some(Delivery::Streaming))
+        {
+            return Err(JobError::Invalid(
+                "agreement requires a streaming pipeline run".to_owned(),
+            ));
+        }
         if self.trials.is_empty() {
             return Err(JobError::Invalid("it lists no trials".to_owned()));
         }
@@ -748,6 +756,7 @@ mod tests {
             device: None,
             language: None,
             python: None,
+            agreement: None,
         }
     }
 

@@ -200,7 +200,7 @@ fn run_with(
     let (model, startup) = finish_startup(started, warmup, &resolved.model, inspect)?;
 
     let header = ReadoutHeader {
-        build: build::build(),
+        build: build::build(job.engine().agreement),
         model,
         device: resolved.device,
         language: resolved.language.as_str().to_owned(),
@@ -274,6 +274,7 @@ mod tests {
                 device: None,
                 language: None,
                 python: Some(directory.path().join("python")),
+                agreement: None,
             },
             vec![directory.path().join("a.wav")],
             directory.path().join("readout.jsonl"),
@@ -288,18 +289,21 @@ mod tests {
         assert!(!directory.path().join("readout.jsonl.part").exists());
     }
 
-    fn speech_job(directory: &Path, depth: Depth) -> (Job, std::path::PathBuf) {
+    fn run_speech(
+        depth: Depth,
+        agreement: Option<aria_bench_driver::AgreementProfile>,
+        recognizer: Box<dyn Recognizer>,
+        inspect: impl FnOnce(&Path) -> std::io::Result<ModelIdentity>,
+    ) -> (Startup, aria_bench_driver::Readout) {
         use std::os::unix::fs::PermissionsExt;
 
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path();
         let model = directory.join("model");
         std::fs::create_dir(&model).unwrap();
         std::fs::set_permissions(&model, std::fs::Permissions::from_mode(0o755)).unwrap();
         crate::write_entry(&model.join("vocab.txt"), "");
-        let audio = directory.join("speech.wav");
-        crate::write_entry(
-            &audio,
-            include_bytes!("../../../../aria-kit/tests/fixtures/speech.wav"),
-        );
+        let audio = crate::scripted::speech(directory);
         let job = Job::new(
             depth,
             Engine {
@@ -308,6 +312,7 @@ mod tests {
                 device: Some(Device::Cpu),
                 language: None,
                 python: None,
+                agreement,
             },
             vec![audio],
             directory.join("readout.jsonl"),
@@ -315,28 +320,38 @@ mod tests {
         .unwrap();
         let path = directory.join("job.json");
         write_job(&path, &job).unwrap();
-        (job, path)
+        let startup = run_with(&path, directory, |_| Ok(recognizer), inspect).unwrap();
+        let readout = read_readout_for(job.readout(), job.ids()).unwrap();
+        (startup, readout)
+    }
+
+    #[test]
+    fn a_failed_stream_keeps_only_words_confirmed_by_the_requested_profile() {
+        for (profile, expected) in [("200x2", "hello"), ("200x3", "")] {
+            let warmup_and_two_matches = 1 + 2;
+            let (_, readout) = run_speech(
+                Depth::Stream,
+                Some(profile.parse().unwrap()),
+                Scripted::failing_from("hello", warmup_and_two_matches),
+                ModelIdentity::inspect,
+            );
+            assert_eq!(readout.header.stride_ms, Some(200));
+            assert!(readout.header.build.label.unwrap().ends_with(profile));
+            assert!(matches!(readout.lines[0].outcome, Outcome::Failed(_)));
+            assert_eq!(readout.lines[0].text, expected, "{profile}");
+        }
     }
 
     #[test]
     fn the_load_time_covers_hashing_the_model() {
-        let directory = tempfile::tempdir().unwrap();
-        let (job, path) = speech_job(directory.path(), Depth::Model);
-
         let slow_hashing = |model: &Path| {
             std::thread::sleep(std::time::Duration::from_millis(50));
             ModelIdentity::inspect(model)
         };
 
-        let startup = run_with(
-            &path,
-            directory.path(),
-            |_| Ok(Scripted::hearing("hi")),
-            slow_hashing,
-        )
-        .unwrap();
+        let (startup, readout) =
+            run_speech(Depth::Model, None, Scripted::hearing("hi"), slow_hashing);
 
-        let readout = read_readout_for(job.readout(), job.ids()).unwrap();
         assert!(startup.fingerprint >= Duration::from_millis(50));
         let total = startup.load + startup.warmup + startup.fingerprint + startup.other;
         assert_eq!(u128::from(readout.header.load_ms), total.as_millis());
@@ -344,24 +359,16 @@ mod tests {
 
     #[test]
     fn a_pipeline_job_writes_its_header_and_a_line_per_entry() {
-        let directory = tempfile::tempdir().unwrap();
-        let (job, path) = speech_job(
-            directory.path(),
+        let (_, readout) = run_speech(
             Depth::Pipeline {
                 application: Some("com.apple.Notes".into()),
                 delivery: Delivery::Streaming,
             },
+            None,
+            Scripted::hearing("read and forward slash or write"),
+            ModelIdentity::inspect,
         );
 
-        run_with(
-            &path,
-            directory.path(),
-            |_| Ok(Scripted::hearing("read and forward slash or write")),
-            ModelIdentity::inspect,
-        )
-        .unwrap();
-
-        let readout = read_readout_for(job.readout(), job.ids()).unwrap();
         assert_eq!(readout.header.writing, Some(Writing::Prose));
         assert_eq!(readout.header.stride_ms, Some(100));
         assert_eq!(readout.lines.len(), 1);

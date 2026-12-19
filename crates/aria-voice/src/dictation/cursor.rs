@@ -156,9 +156,36 @@ struct Session<D: TextDelivery> {
     plan: Plan,
     control: Arc<ExecutionControl>,
     insertion: Insertion,
+    clock: PostClock,
     retried: Option<Instant>,
     stage: Stage,
     delivered: Option<Delivered>,
+}
+
+#[derive(Default)]
+struct PostClock {
+    #[cfg(test)]
+    now: Option<Instant>,
+}
+
+impl PostClock {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.now {
+            return now;
+        }
+        Instant::now()
+    }
+
+    fn wait_until(&mut self, due: Instant) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = &mut self.now {
+            *now = (*now).max(due);
+            return *now;
+        }
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        Instant::now()
+    }
 }
 
 enum Stage {
@@ -224,6 +251,7 @@ impl<D: TextDelivery> Session<D> {
             plan,
             control: Arc::clone(control),
             insertion,
+            clock: PostClock::default(),
             retried: None,
             stage: Stage::Typing(armed),
             delivered: None,
@@ -273,13 +301,13 @@ impl<D: TextDelivery> Session<D> {
         delivery: &D,
         posted: &mut impl FnMut(Paced, Held),
     ) -> Result<(), DeliveryError> {
-        self.insertion.hurry(Instant::now());
-        while let Some(due) = self.next_due(Instant::now(), delivery) {
+        self.insertion.hurry(self.clock.now());
+        while let Some(due) = self.next_due(self.clock.now(), delivery) {
             if self.control.should_stop() {
                 return Err(DeliveryError::Cancelled);
             }
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
-            let paced = self.advance(Instant::now(), delivery)?;
+            let now = self.clock.wait_until(due);
+            let paced = self.advance(now, delivery)?;
             if paced != Paced::default() {
                 posted(paced, self.held());
             }
@@ -341,7 +369,7 @@ impl<D: TextDelivery> Session<D> {
                     return Err(self.interrupt(error, has_words));
                 }
                 self.insertion
-                    .enqueue_paced(words, is_mark, || delivery.caret(prepared));
+                    .enqueue_paced(words, is_mark, &self.clock, || delivery.caret(prepared));
                 return Ok(Paced::default());
             }
         }
@@ -514,6 +542,11 @@ impl<D: TextDelivery> Session<D> {
 }
 
 impl<D: TextDelivery> Cursor<D> {
+    #[cfg(test)]
+    pub(super) fn set_post_time(&mut self, now: Instant) {
+        self.session.as_mut().unwrap().clock.now = Some(now);
+    }
+
     pub fn new(delivery: D) -> Self {
         Self {
             delivery: Arc::new(delivery),
@@ -615,9 +648,20 @@ where
             .session
             .as_ref()
             .filter(|session| session.is_streaming())?;
+        let prepared = &session.target.prepared;
         Some(Backlog {
             text: session.insertion.backlog()?,
-            lagging: self.delivery.insertion_pending(&session.target.prepared),
+            keep_placement: self.delivery.insertion_pending(prepared)
+                && self.delivery.can_reuse_placement(prepared),
+        })
+    }
+
+    fn placement_revoked(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            let prepared = &session.target.prepared;
+            session.is_streaming()
+                && self.delivery.insertion_pending(prepared)
+                && !self.delivery.can_reuse_placement(prepared)
         })
     }
 
@@ -755,6 +799,10 @@ mod tests {
 
         fn insertion_pending(&self, _: &PreparedField) -> bool {
             self.pending.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn can_reuse_placement(&self, _: &PreparedField) -> bool {
+            self.refusal.lock().unwrap().is_none()
         }
 
         fn paces(&self, prepared: &PreparedField) -> Option<Input> {
@@ -3098,6 +3146,39 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_post_cannot_keep_the_preview_after_focus_loss() {
+        let (_, mut cursor, _) = pacing(Input::Field, true);
+        let now = Instant::now();
+        cursor.segment(streamed("hello")).unwrap();
+        let due = cursor.next_due(now).unwrap();
+        cursor.advance(due).unwrap();
+        cursor.delivery.set_pending(true);
+        assert!(cursor.backlog().unwrap().keep_placement);
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
+        assert!(!cursor.backlog().unwrap().keep_placement);
+        assert!(cursor.next_due(Instant::now()).is_some());
+    }
+
+    fn queue_closing_mark(cursor: &mut Cursor<Wandering>, words: &str, mark: &str) -> Instant {
+        cursor.segment(deferring(words)).unwrap();
+        let now = run_pacer(cursor, Instant::now());
+        cursor.set_post_time(now);
+        cursor.close_sentence(opened_with_mark(mark)).unwrap();
+        now
+    }
+
+    #[test]
+    fn cancelling_a_paced_closing_mark_still_cancels_the_press() {
+        let (_, mut cursor, _) = pacing(Input::Field, true);
+        queue_closing_mark(&mut cursor, "hello", ".");
+        cursor.delivery.leave(|| DeliveryError::Cancelled);
+        assert!(matches!(
+            cursor.advance(Instant::now() + Duration::from_secs(1)),
+            Err(DeliveryError::Cancelled)
+        ));
+    }
+
+    #[test]
     fn pacing_diagnostics_omit_dictated_text() {
         let (_, mut cursor, _) = pacing(Input::Field, true);
         cursor.segment(streamed("private")).unwrap();
@@ -3159,9 +3240,7 @@ mod tests {
     #[test]
     fn following_that_drops_the_last_owed_mark_ends_pacing() {
         let (log, mut cursor, _) = pacing(Input::Field, true);
-        cursor.segment(deferring("we should")).unwrap();
-        let now = run_pacer(&mut cursor, Instant::now());
-        cursor.close_sentence(opened_with_mark(".")).unwrap();
+        let now = queue_closing_mark(&mut cursor, "we should", ".");
 
         cursor.delivery.move_caret(Caret::between("note", ""));
         cursor.advance(now + Duration::from_secs(1)).unwrap();
@@ -3246,14 +3325,16 @@ mod tests {
     fn completion_types_the_backlog_before_the_closing_space() {
         let (log, mut cursor, _) = pacing(Input::Field, true);
         *cursor.delivery.caret.lock().unwrap() = Caret::between("", "next");
-        cursor.segment(streamed("hello world")).unwrap();
         let started = Instant::now();
+        cursor.set_post_time(started);
+        cursor.segment(streamed("hello world")).unwrap();
 
         cursor
             .completed(Utterance::anonymous("hello world"))
             .unwrap();
 
-        assert!(started.elapsed() < Duration::from_millis(500));
+        let finished = cursor.session.as_ref().unwrap().clock.now();
+        assert!(finished - started < Duration::from_millis(500));
         let posts = posts(&log);
         assert!(posts.len() > 2, "typed in pieces: {posts:?}");
         assert_eq!(posts.last().map(String::as_str), Some(" "));
@@ -3314,22 +3395,17 @@ mod tests {
     }
 
     #[test]
-    fn a_paced_closing_period_types_without_stalling_for_finish_drain() {
+    fn a_paced_closing_period_is_due_at_the_next_post() {
         let (log, mut cursor, _) = pacing(Input::Field, true);
-        cursor.segment(deferring("hello world")).unwrap();
-        std::thread::sleep(Duration::from_millis(210));
-        cursor.advance(Instant::now()).unwrap();
-        cursor.close_sentence(opened_with_mark(".")).unwrap();
+        let last_post = queue_closing_mark(&mut cursor, "hello world", ".");
 
-        let started = Instant::now();
+        assert_eq!(
+            cursor.next_due(last_post),
+            Some(last_post + pacer::POST_INTERVAL)
+        );
         cursor
             .completed(Utterance::anonymous("hello world."))
             .unwrap();
-        assert!(
-            started.elapsed() < Duration::from_millis(100),
-            "closing mark stalled for {:?}",
-            started.elapsed()
-        );
         assert_eq!(posts(&log).concat(), "hello world.");
     }
 
@@ -3344,9 +3420,7 @@ mod tests {
         settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
         cursor.dictation_started(&settings, &control).unwrap();
 
-        cursor.segment(deferring("ship it")).unwrap();
-        run_pacer(&mut cursor, Instant::now());
-        cursor.close_sentence(opened_with_mark(".")).unwrap();
+        queue_closing_mark(&mut cursor, "ship it", ".");
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
 
         let mut dropped = false;

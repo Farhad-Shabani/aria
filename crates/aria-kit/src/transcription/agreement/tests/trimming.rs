@@ -11,6 +11,15 @@ fn frames_at(level: f32, count: usize) -> Vec<f32> {
 /// A word's text, level, and start and end in seconds.
 type Spoken = (&'static str, i16, f32, f32);
 
+const fn across_pause(
+    first: &'static str,
+    second: &'static str,
+    start: f32,
+    end: f32,
+) -> [Spoken; 2] {
+    [(first, 8_000, 0.0, 0.4), (second, 7_000, start, end)]
+}
+
 fn sample_at(seconds: f32) -> usize {
     (seconds * CANONICAL_SAMPLE_RATE as f32) as usize
 }
@@ -155,7 +164,7 @@ fn a_buffer_after_a_cut_hears_its_lookback_and_reads_the_boundary() {
     // Alone, the second buffer is a sentence: "Two." With "one"
     // before it, the model hears the sentence go on. The words
     // before the cut are not delivered again.
-    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    const SPOKEN: [Spoken; 2] = across_pause("one", "two", 1.5, 1.9);
     let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
         let (words, timings) = whole_words(&SPOKEN, window);
         let text = match words.as_slice() {
@@ -250,7 +259,7 @@ fn a_joined_filename_across_a_pause_keeps_the_extension_once(
     #[case] stem: &'static str,
     #[case] seconds: f32,
 ) {
-    let spoken: [Spoken; 2] = [(stem, 8_000, 0.0, 0.4), (".toml", 7_000, 1.5, 1.9)];
+    let spoken = across_pause(stem, ".toml", 1.5, 1.9);
     let audio = spoken_audio(&spoken, seconds);
     let (mut recording, pace) = paced(strides(&audio));
     let decode = |window: &[f32]| {
@@ -287,6 +296,48 @@ fn a_joined_filename_across_a_pause_keeps_the_extension_once(
     assert_eq!(run.ended_before[1], HeardBoundary::GoesOn);
 }
 
+#[test]
+fn a_compound_in_the_closing_lookback_keeps_the_waiting_word_and_its_new_mark() {
+    const SPOKEN: [Spoken; 2] = across_pause("Main", "Hall", 1.5, 1.9);
+    let run = replay(cadence(20_000), &SPOKEN, 2.05, |window| {
+        if window.len() == sample_at(2.05) {
+            Hypothesis::with_words(
+                "Mainhall.",
+                vec![TimedWord {
+                    start: 0.0,
+                    end: 1.9,
+                }],
+            )
+        } else {
+            whole_hypothesis(&SPOKEN, window)
+        }
+    });
+
+    assert_eq!(run.segments, ["Main", "Hall."]);
+    assert_eq!(run.ended_before[1], HeardBoundary::GoesOn);
+    assert_eq!(run.transcript(), "Main Hall.");
+}
+
+#[rstest::rstest]
+#[case::covers_tail("tree.", 1.95, "tree")]
+#[case::partial_overlap("tree.", 1.6, "tree with")]
+#[case::different_word("three.", 1.95, "tree with")]
+fn only_a_closing_repeat_covering_the_waiting_audio_retracts_the_tail(
+    #[case] last: &str,
+    #[case] end: f32,
+    #[case] expected: &str,
+) {
+    const SPOKEN: [Spoken; 2] = across_pause("tree", "with", 1.5, 1.9);
+    let run = replay(cadence(20_000), &SPOKEN, 2.05, |window| {
+        if window.len() == sample_at(2.05) {
+            Hypothesis::with_words(last, vec![TimedWord { start: 0.0, end }])
+        } else {
+            whole_hypothesis(&SPOKEN, window)
+        }
+    });
+    assert_eq!(run.transcript(), expected);
+}
+
 #[rstest::rstest]
 #[case::continues("one", Some(false))]
 #[case::ends("one.", Some(true))]
@@ -295,7 +346,7 @@ fn a_waiting_tail_uses_the_last_lookback_even_when_it_adds_no_words(
     #[case] last: &str,
     #[case] ended: Option<bool>,
 ) {
-    const SPOKEN: [Spoken; 2] = [("one.", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    const SPOKEN: [Spoken; 2] = across_pause("one.", "two", 1.5, 1.9);
     let run = replay(cadence(20_000), &SPOKEN, 2.1, |window| {
         let (words, mut timings) = whole_words(&SPOKEN, window);
         if window.len() == sample_at(2.1) {
@@ -314,7 +365,7 @@ fn a_buffer_word_the_lookback_decode_times_across_the_cut_goes_out() {
     // Engines time the first word after a pause early. The decode
     // that hears "one" again opens "two" where "one" ends, before
     // the cut. "two" follows the delivered word, so it is new.
-    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    const SPOKEN: [Spoken; 2] = across_pause("one", "two", 1.5, 1.9);
     let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
         let (words, mut timings) = whole_words(&SPOKEN, window);
         if words == ["one", "two"] {
@@ -331,7 +382,7 @@ fn a_delivered_word_the_lookback_decode_rewords_across_the_cut_stays_out() {
     // The decode that hears "two" writes "one" as "won" and runs
     // its end on to "two", past the cut. Nothing tells "won" from a
     // new word but its start, which lies before the cut.
-    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    const SPOKEN: [Spoken; 2] = across_pause("one", "two", 1.5, 1.9);
     let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
         let (mut words, mut timings) = whole_words(&SPOKEN, window);
         if words == ["one", "two"] {
@@ -634,7 +685,7 @@ fn a_word_waiting_from_before_the_buffer_keeps_its_audio() {
     // The lookback decode times "two" where "one" ends, before the
     // cut. The next decode is untimed, and capture ends with no
     // more audio, so "two" goes out as the timed decode heard it.
-    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    const SPOKEN: [Spoken; 2] = across_pause("one", "two", 1.5, 1.9);
     let mut batches = strides(&spoken_audio(&SPOKEN, 2.1));
     batches.push(Vec::new());
     let (mut recording, pace) = paced(batches);
@@ -970,7 +1021,7 @@ fn an_untimed_lookback_decode_makes_the_buffers_decode_alone() {
     // The decode that opens on the lookback comes back without
     // timings, so its words can't be split at the cut. Nothing is
     // lost: the buffer decodes alone from then on.
-    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.0, 0.4), ("two", 7_000, 1.5, 1.9)];
+    const SPOKEN: [Spoken; 2] = across_pause("one", "two", 1.5, 1.9);
     let run = replay(cadence(20_000), &SPOKEN, 3.0, |window| {
         let (words, timings) = whole_words(&SPOKEN, window);
         match words.as_slice() {
@@ -1514,6 +1565,43 @@ fn sound_no_decode_names_is_heard_again_once_however_it_falls() {
     for ((layout, ..), at) in layouts.iter().zip(&delivered) {
         assert_eq!(*at, delivered[0], "\"b\" waited longer after {layout}");
     }
+}
+
+#[test]
+fn rehearing_skipped_speech_keeps_the_word_waiting_for_a_third_match_before_it() {
+    // All three words fit in one stride, so "before" has no head start.
+    // The opening silence outlasts the lookback: only a cut lets the
+    // decoder hear "missing" in a window shorter than the recording so far.
+    const SPOKEN: [Spoken; 3] = [
+        ("before", 8_000, 4.5, 4.8),
+        ("missing", 7_000, 4.96, 5.6),
+        ("after", 6_000, 5.75, 5.95),
+    ];
+    let cadence = cadence(20_000).with_agreement(1_500, 3).unwrap();
+    let audio = spoken_audio(&SPOKEN, 9.0);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut heard_to = 0;
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            heard_to += cadence.stride_samples();
+            if window.len() == heard_to {
+                whole_hypothesis(&[SPOKEN[0], SPOKEN[2]], window)
+            } else {
+                whole_hypothesis(&SPOKEN, window)
+            }
+        },
+        |state| {
+            if state.decoded_end <= sample_at(7.5) as u64 {
+                assert!(state.transcript.is_empty(), "only two predictions agree");
+            }
+        },
+    );
+
+    assert_eq!(run.segments.join(" "), "before missing after");
+    assert_eq!(run.transcript(), "before missing after");
 }
 
 #[test]

@@ -11,8 +11,8 @@ pub mod stepped;
 pub use barrier::{BarrierLine, PostedDigest, UnknownBarrierLine};
 pub use entry::{LONGEST_ENTRY, check_entry};
 pub use job::{
-    Delivery, Depth, DepthKind, Device, Engine, Job, JobError, JobKind, VocabularyFiles, entry_id,
-    read_job, read_job_kind, write_job,
+    AgreementProfile, Delivery, Depth, DepthKind, Device, Engine, Job, JobError, JobKind,
+    VocabularyFiles, entry_id, read_job, read_job_kind, write_job,
 };
 pub use latency::{
     Admission, AttemptOutcome, ChunkSend, LatencyJob, LatencyTrial, MarkKind, Origin, Output,

@@ -146,8 +146,7 @@ pub struct Emitted {
     pub joins_previous: bool,
 }
 
-/// How an engine streams: by re-decoding a growing buffer until two
-/// decodes agree on its words, or natively, one chunk at a time.
+/// With agreement, the engine decodes a growing buffer. A native stream takes one chunk at a time.
 #[derive(Clone, Copy)]
 pub enum Stream {
     Agreement {
@@ -610,8 +609,6 @@ impl sealed::Sealed for Whole {
     }
 }
 
-/// Words as they are spoken: LocalAgreement-2 over a growing buffer, or the
-/// engine's own chunked decode.
 #[derive(Clone, Copy)]
 pub struct Streaming;
 

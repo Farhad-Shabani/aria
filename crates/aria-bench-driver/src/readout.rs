@@ -206,6 +206,7 @@ mod tests {
                 device: None,
                 language: None,
                 python: None,
+                agreement: None,
             },
             vec![path.with_file_name("a.wav"), path.with_file_name("b.wav")],
             path.to_owned(),

@@ -127,6 +127,7 @@ impl Insertion {
         &mut self,
         utterance: Utterance<'_>,
         is_mark: bool,
+        clock: &super::PostClock,
         read: impl FnOnce() -> Caret,
     ) {
         if self.queue.is_empty()
@@ -142,7 +143,7 @@ impl Insertion {
         }
         self.push(utterance, is_mark, Held::OnPacer);
         if let Some(pace) = &mut self.pace {
-            let now = Instant::now();
+            let now = clock.now();
             if is_mark {
                 pace.pacer.push_mark(count, now);
             } else {
