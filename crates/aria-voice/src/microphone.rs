@@ -37,8 +37,8 @@ enum Holder {
     ReturnPress,
     PhoneText,
     HistoryRetry,
-    /// Held only while the old speech model drops. A press meanwhile is
-    /// refused, as for any other holder.
+    /// Held only while the old speech model drops. A press meanwhile waits for
+    /// the drop to finish.
     EngineSwap,
 }
 
@@ -50,6 +50,13 @@ pub(crate) enum Admitted {
     /// new dictation starts; the running one goes on to transcribe.
     StopAccepted,
     /// Something else is recording.
+    Busy,
+    Cancelled,
+    TimedOut,
+}
+
+pub(crate) enum PushedAdmitted {
+    Claimed(Claim),
     Busy,
     Cancelled,
     TimedOut,
@@ -76,6 +83,7 @@ impl Gate {
             Some(Holder::Dictation(running)) if running.is_cancelled() => Some(Arc::clone(running)),
             _ => None,
         };
+        let mut waited = false;
         loop {
             if control.is_cancelled() {
                 return Admitted::Cancelled;
@@ -88,21 +96,15 @@ impl Gate {
                 (Some(Holder::Dictation(running)), Some(cancelled))
                     if Arc::ptr_eq(running, cancelled)
             );
-            if !waiting_for_cleanup {
+            let waiting_for_swap = matches!(holder.as_ref(), Some(Holder::EngineSwap));
+            if !waiting_for_cleanup && !waiting_for_swap {
                 break;
             }
-            // Cancellation has no notification, so waiting must poll it.
-            let (released, _) = self
-                .released
-                .wait_timeout(holder, CANCELLATION_POLL)
-                .unwrap_or_else(|poisoned| {
-                    tracing::error!("the microphone lock was poisoned; recovering");
-                    poisoned.into_inner()
-                });
-            holder = released;
+            waited = true;
+            holder = self.wait_release(holder);
         }
         // A waiter must not toggle a different recording that won the slot.
-        if cancelled.is_some() && holder.is_some() {
+        if waited && holder.is_some() {
             return Admitted::Busy;
         }
         match holder.as_ref() {
@@ -123,46 +125,43 @@ impl Gate {
 
     /// Admits an enrollment. `None` when something is already recording.
     pub fn admit_enrollment(self: &Arc<Self>) -> Option<Claim> {
-        let mut holder = self.hold();
-        if holder.is_some() {
-            return None;
-        }
-        *holder = Some(Holder::Enrollment);
-        Some(self.claim())
+        self.try_admit(Holder::Enrollment)
     }
 
     /// Admits a press whose audio a phone or watch pushes in as it records.
-    /// `None` when something is already recording: the phone never stops a
-    /// press at the keyboard. Held as a dictation, so a press or Escape at
-    /// the keyboard stops it.
-    pub(crate) fn admit_pushed(self: &Arc<Self>, control: Arc<ExecutionControl>) -> Option<Claim> {
+    /// Waits for an engine swap to finish, and refuses when anything else holds
+    /// the microphone: the phone never stops a press at the keyboard. Held as a
+    /// dictation, so a press or Escape at the keyboard stops it.
+    pub(crate) fn admit_pushed(self: &Arc<Self>, control: Arc<ExecutionControl>) -> PushedAdmitted {
         let mut holder = self.hold();
+        loop {
+            if control.is_cancelled() {
+                return PushedAdmitted::Cancelled;
+            }
+            if control.deadline_expired() {
+                return PushedAdmitted::TimedOut;
+            }
+            if !matches!(holder.as_ref(), Some(Holder::EngineSwap)) {
+                break;
+            }
+            holder = self.wait_release(holder);
+        }
         if holder.is_some() {
-            return None;
+            return PushedAdmitted::Busy;
         }
         *holder = Some(Holder::Dictation(control));
-        Some(self.claim())
+        PushedAdmitted::Claimed(self.claim())
     }
 
     /// Admits the Return a phone or watch asked for after its text, until
     /// the claim drops. `None` when something is already recording: the
     /// phone is told the Mac is busy, and the press at the keyboard wins.
     pub fn admit_return_press(self: &Arc<Self>) -> Option<Claim> {
-        let mut holder = self.hold();
-        if holder.is_some() {
-            return None;
-        }
-        *holder = Some(Holder::ReturnPress);
-        Some(self.claim())
+        self.try_admit(Holder::ReturnPress)
     }
 
     pub fn admit_phone_text(self: &Arc<Self>) -> Option<Claim> {
-        let mut holder = self.hold();
-        if holder.is_some() {
-            return None;
-        }
-        *holder = Some(Holder::PhoneText);
-        Some(self.claim())
+        self.try_admit(Holder::PhoneText)
     }
 
     /// Waits for whatever records to finish, then holds the gate, so a
@@ -174,15 +173,7 @@ impl Gate {
             if cancel.is_cancelled() {
                 return None;
             }
-            // Cancellation has no notification, so waiting must poll it.
-            let (released, _) = self
-                .released
-                .wait_timeout(holder, CANCELLATION_POLL)
-                .unwrap_or_else(|poisoned| {
-                    tracing::error!("the microphone lock was poisoned; recovering");
-                    poisoned.into_inner()
-                });
-            holder = released;
+            holder = self.wait_release(holder);
         }
         if cancel.is_cancelled() {
             return None;
@@ -191,13 +182,12 @@ impl Gate {
         Some(self.claim())
     }
 
+    pub fn try_admit_engine_swap(self: &Arc<Self>) -> Option<Claim> {
+        self.try_admit(Holder::EngineSwap)
+    }
+
     pub fn admit_history_retry(self: &Arc<Self>) -> Option<Claim> {
-        let mut holder = self.hold();
-        if holder.is_some() {
-            return None;
-        }
-        *holder = Some(Holder::HistoryRetry);
-        Some(self.claim())
+        self.try_admit(Holder::HistoryRetry)
     }
 
     /// Ends the named recording, which goes on to transcribe what it heard.
@@ -240,6 +230,30 @@ impl Gate {
             )
             | None => None,
         }
+    }
+
+    fn try_admit(self: &Arc<Self>, candidate: Holder) -> Option<Claim> {
+        let mut holder = self.hold();
+        if holder.is_some() {
+            return None;
+        }
+        *holder = Some(candidate);
+        Some(self.claim())
+    }
+
+    fn wait_release<'a>(
+        &self,
+        holder: MutexGuard<'a, Option<Holder>>,
+    ) -> MutexGuard<'a, Option<Holder>> {
+        // Cancellation has no notification, so waiting must poll it.
+        let (released, _) = self
+            .released
+            .wait_timeout(holder, CANCELLATION_POLL)
+            .unwrap_or_else(|poisoned| {
+                tracing::error!("the microphone lock was poisoned; recovering");
+                poisoned.into_inner()
+            });
+        released
     }
 
     /// A panic while an operation held the lock leaves the state it was
@@ -294,11 +308,81 @@ mod tests {
             drop(recording);
             let claim = swap.join().unwrap();
             assert!(claim.is_some());
-            assert!(matches!(
-                gate.admit_dictation(StopMode::OnSilence, control(StopMode::OnSilence)),
-                Admitted::Busy
-            ));
+            assert!(gate.admit_enrollment().is_none());
+            let press = scope
+                .spawn(|| gate.admit_dictation(StopMode::OnSilence, control(StopMode::OnSilence)));
+            thread::sleep(Duration::from_millis(50));
+            assert!(!press.is_finished(), "a press waits for the swap to finish");
+            drop(claim);
+            assert!(matches!(press.join().unwrap(), Admitted::Claimed(_)));
         });
+    }
+
+    #[test]
+    fn try_engine_swap_claims_only_an_idle_microphone() {
+        let gate = Gate::new();
+        let recording = gate.admit_enrollment().unwrap();
+        assert!(gate.try_admit_engine_swap().is_none());
+        drop(recording);
+
+        let swap = gate.try_admit_engine_swap();
+        assert!(swap.is_some());
+        assert!(gate.try_admit_engine_swap().is_none());
+        drop(swap);
+        assert!(gate.admit_enrollment().is_some());
+    }
+
+    #[test]
+    fn a_press_cancelled_during_an_engine_swap_does_not_claim_the_microphone() {
+        let gate = Gate::new();
+        let swap = gate.try_admit_engine_swap().unwrap();
+        let cancellation = CancelToken::new();
+        let next =
+            ExecutionControl::for_test_with_cancellation(StopMode::Manual, cancellation.clone());
+
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| gate.admit_dictation(StopMode::Manual, next));
+            thread::sleep(Duration::from_millis(30));
+            assert!(!waiting.is_finished());
+            cancellation.cancel();
+            assert!(matches!(waiting.join().unwrap(), Admitted::Cancelled));
+        });
+
+        drop(swap);
+        assert!(gate.admit_enrollment().is_some());
+    }
+
+    #[test]
+    fn a_pushed_press_waits_for_an_engine_swap() {
+        let gate = Gate::new();
+        let swap = gate.try_admit_engine_swap().unwrap();
+
+        thread::scope(|scope| {
+            let pushed = scope.spawn(|| gate.admit_pushed(control(StopMode::Manual)));
+            thread::sleep(Duration::from_millis(30));
+            assert!(!pushed.is_finished());
+            drop(swap);
+            assert!(matches!(pushed.join().unwrap(), PushedAdmitted::Claimed(_)));
+        });
+    }
+
+    #[test]
+    fn a_pushed_press_cancelled_during_an_engine_swap_returns_cancelled() {
+        let gate = Gate::new();
+        let swap = gate.try_admit_engine_swap().unwrap();
+        let cancellation = CancelToken::new();
+        let next =
+            ExecutionControl::for_test_with_cancellation(StopMode::Manual, cancellation.clone());
+
+        thread::scope(|scope| {
+            let pushed = scope.spawn(|| gate.admit_pushed(next));
+            thread::sleep(Duration::from_millis(30));
+            assert!(!pushed.is_finished());
+            cancellation.cancel();
+            drop(swap);
+            assert!(matches!(pushed.join().unwrap(), PushedAdmitted::Cancelled));
+        });
+        assert!(gate.admit_enrollment().is_some());
     }
 
     #[test]
@@ -323,18 +407,24 @@ mod tests {
         else {
             panic!("an idle microphone admits a dictation");
         };
-        assert!(gate.admit_pushed(control(StopMode::Manual)).is_none());
+        assert!(matches!(
+            gate.admit_pushed(control(StopMode::Manual)),
+            PushedAdmitted::Busy
+        ));
         drop(press);
-        assert!(gate.admit_pushed(control(StopMode::Manual)).is_some());
+        assert!(matches!(
+            gate.admit_pushed(control(StopMode::Manual)),
+            PushedAdmitted::Claimed(_)
+        ));
     }
 
     #[test]
     fn the_keyboard_stops_a_pushed_press() {
         let gate = Gate::new();
         let pushed = control(StopMode::Manual);
-        let _claim = gate
-            .admit_pushed(Arc::clone(&pushed))
-            .expect("an idle microphone admits a pushed press");
+        let PushedAdmitted::Claimed(_claim) = gate.admit_pushed(Arc::clone(&pushed)) else {
+            panic!("an idle microphone admits a pushed press");
+        };
         let _recording = pushed
             .start_recording(
                 aria_settings::DeliveryMode::Streaming,

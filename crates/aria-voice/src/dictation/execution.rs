@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use aria_kit::cancel::{CancelToken, Deadline};
 
-use crate::microphone::{Admitted, Claim, Gate};
+use crate::microphone::{Admitted, Claim, Gate, PushedAdmitted};
 use crate::stt::{Language, Transcript, TranscriptionError};
 use aria_kit::audio::{CaptureError, Inputs, PushedFeed, RecordingReader, Source};
 use aria_primitives::error_chain;
@@ -959,13 +959,20 @@ where
             self.policy.deadline(),
             SoundMuting::Never,
         ));
-        let Some(_claim) = self.microphone.admit_pushed(Arc::clone(&control)) else {
-            tracing::info!(
-                status = "rejected",
-                reason = "busy",
-                "pushed dictation rejected"
-            );
-            return Err(DictationError::Busy);
+        let _claim = match self.microphone.admit_pushed(Arc::clone(&control)) {
+            PushedAdmitted::Claimed(claim) => claim,
+            PushedAdmitted::Cancelled => return Err(DictationError::Cancelled),
+            PushedAdmitted::TimedOut => {
+                return Err(DictationError::OverallTimeout(control.overall_timeout()));
+            }
+            PushedAdmitted::Busy => {
+                tracing::info!(
+                    status = "rejected",
+                    reason = "busy",
+                    "pushed dictation rejected"
+                );
+                return Err(DictationError::Busy);
+            }
         };
         if let Err(error) = self.executor.accept_press() {
             tracing::info!(
