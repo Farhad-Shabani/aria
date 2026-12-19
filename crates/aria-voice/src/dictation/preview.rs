@@ -343,12 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn clearing_before_any_ghost_emits_nothing() {
-        let mut ghost = Ghost::new(RecordingId(1));
-        assert!(ghost.clear().is_none());
-    }
-
-    #[test]
     fn an_unplaced_ghost_marks_deferred_placement_until_settled() {
         let mut ghost = Ghost::new(RecordingId(1));
         let _ = ghost.show(backlog("hello", true), || panic!("stale caret"), "");

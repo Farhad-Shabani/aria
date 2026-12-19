@@ -788,60 +788,69 @@ mod tests {
         );
     }
 
+    fn single_piece_marks(words: &[u32], per_word: bool) -> Vec<TimelineMark> {
+        let words = words.to_vec();
+        vec![
+            mark(10, MarkKind::Available { end: 1_000 }),
+            mark(
+                20,
+                MarkKind::Finalized {
+                    segment: 0,
+                    words: words.clone(),
+                },
+            ),
+            mark(21, MarkKind::Dequeued { segment: 0 }),
+            mark(
+                22,
+                MarkKind::Released {
+                    words: words.clone(),
+                },
+            ),
+            mark(
+                23,
+                MarkKind::CorrectionStarted {
+                    words: words.clone(),
+                },
+            ),
+            mark(
+                24,
+                MarkKind::CorrectionEnded {
+                    words: words.clone(),
+                },
+            ),
+            mark(
+                25,
+                MarkKind::Sink {
+                    piece: 3,
+                    words,
+                    per_word,
+                },
+            ),
+        ]
+    }
+
+    fn paced_attempt(start_ms: u64, end_ms: u64, text: &str) -> TimelineAttempt {
+        TimelineAttempt {
+            start_ns: start_ms * MS,
+            end_ns: end_ms * MS,
+            text: text.to_owned(),
+            layout: Some(vec![PlacedPiece {
+                piece: 3,
+                bytes: 0..text.len(),
+            }]),
+            outcome: AttemptOutcome::Inserted,
+        }
+    }
+
     #[test]
     fn only_a_piece_marked_per_word_pairs_its_words_by_position() {
         let sends = [ChunkSend {
             end: 1_000,
             sent_ns: 5 * MS,
         }];
-        let attempts = [TimelineAttempt {
-            start_ns: 26 * MS,
-            end_ns: 27 * MS,
-            text: "New York now".to_owned(),
-            layout: Some(vec![PlacedPiece {
-                piece: 3,
-                bytes: 0..12,
-            }]),
-            outcome: AttemptOutcome::Inserted,
-        }];
+        let attempts = [paced_attempt(26, 27, "New York now")];
         for per_word in [true, false] {
-            let marks = vec![
-                mark(10, MarkKind::Available { end: 1_000 }),
-                mark(
-                    20,
-                    MarkKind::Finalized {
-                        segment: 0,
-                        words: vec![4, 5, 6],
-                    },
-                ),
-                mark(21, MarkKind::Dequeued { segment: 0 }),
-                mark(
-                    22,
-                    MarkKind::Released {
-                        words: vec![4, 5, 6],
-                    },
-                ),
-                mark(
-                    23,
-                    MarkKind::CorrectionStarted {
-                        words: vec![4, 5, 6],
-                    },
-                ),
-                mark(
-                    24,
-                    MarkKind::CorrectionEnded {
-                        words: vec![4, 5, 6],
-                    },
-                ),
-                mark(
-                    25,
-                    MarkKind::Sink {
-                        piece: 3,
-                        words: vec![4, 5, 6],
-                        per_word,
-                    },
-                ),
-            ];
+            let marks = single_piece_marks(&[4, 5, 6], per_word);
             let trace = Trace {
                 marks: &marks,
                 marks_dropped: 0,
@@ -902,39 +911,8 @@ mod tests {
             end: 1_000,
             sent_ns: 5 * MS,
         }];
-        let typed = |start_ms: u64, text: &str| TimelineAttempt {
-            start_ns: start_ms * MS,
-            end_ns: (start_ms + 2) * MS,
-            text: text.to_owned(),
-            layout: Some(vec![PlacedPiece {
-                piece: 3,
-                bytes: 0..text.len(),
-            }]),
-            outcome: AttemptOutcome::Inserted,
-        };
-        let attempts = [typed(26, "New Yo"), typed(40, "rk")];
-        let marks = [
-            mark(10, MarkKind::Available { end: 1_000 }),
-            mark(
-                20,
-                MarkKind::Finalized {
-                    segment: 0,
-                    words: vec![4, 5],
-                },
-            ),
-            mark(21, MarkKind::Dequeued { segment: 0 }),
-            mark(22, MarkKind::Released { words: vec![4, 5] }),
-            mark(23, MarkKind::CorrectionStarted { words: vec![4, 5] }),
-            mark(24, MarkKind::CorrectionEnded { words: vec![4, 5] }),
-            mark(
-                25,
-                MarkKind::Sink {
-                    piece: 3,
-                    words: vec![4, 5],
-                    per_word: true,
-                },
-            ),
-        ];
+        let attempts = [paced_attempt(26, 28, "New Yo"), paced_attempt(40, 42, "rk")];
+        let marks = single_piece_marks(&[4, 5], true);
         let trace = Trace {
             marks: &marks,
             marks_dropped: 0,
@@ -974,39 +952,8 @@ mod tests {
             end: 1_000,
             sent_ns: 5 * MS,
         }];
-        let typed = |start_ms: u64, text: &str| TimelineAttempt {
-            start_ns: start_ms * MS,
-            end_ns: (start_ms + 2) * MS,
-            text: text.to_owned(),
-            layout: Some(vec![PlacedPiece {
-                piece: 3,
-                bytes: 0..text.len(),
-            }]),
-            outcome: AttemptOutcome::Inserted,
-        };
-        let attempts = [typed(26, "New "), typed(40, "York")];
-        let marks = [
-            mark(10, MarkKind::Available { end: 1_000 }),
-            mark(
-                20,
-                MarkKind::Finalized {
-                    segment: 0,
-                    words: vec![4, 5],
-                },
-            ),
-            mark(21, MarkKind::Dequeued { segment: 0 }),
-            mark(22, MarkKind::Released { words: vec![4, 5] }),
-            mark(23, MarkKind::CorrectionStarted { words: vec![4, 5] }),
-            mark(24, MarkKind::CorrectionEnded { words: vec![4, 5] }),
-            mark(
-                25,
-                MarkKind::Sink {
-                    piece: 3,
-                    words: vec![4, 5],
-                    per_word: true,
-                },
-            ),
-        ];
+        let attempts = [paced_attempt(26, 28, "New "), paced_attempt(40, 42, "York")];
+        let marks = single_piece_marks(&[4, 5], true);
         let trace = Trace {
             marks: &marks,
             marks_dropped: 0,

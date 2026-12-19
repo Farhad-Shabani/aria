@@ -4561,11 +4561,8 @@ mod tests {
     fn streaming_ghosts_preview_at_the_caret_and_clear_once_typed() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         published.delivery.provisional("turn lift", &sinks);
 
         let heard = heard("turn left");
@@ -4589,12 +4586,8 @@ mod tests {
     fn deferred_words_stay_in_the_ghost_until_they_are_typed() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let log = CallLog::default();
-        let mut sinks = (log.history(), Cursor::new(PlacedDelivery));
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         let first = heard("open user underscore");
         publish_corrected(&mut published, first, "open user underscore", &mut sinks).unwrap();
@@ -4614,11 +4607,8 @@ mod tests {
     fn a_filler_only_segment_clears_the_provisional_caption() {
         let (events, snapshots) = caption_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         published.delivery.provisional("um", &sinks);
         publish_corrected(&mut published, heard("um"), "", &mut sinks).unwrap();
@@ -4638,11 +4628,8 @@ mod tests {
             let _ = events.send(event);
         });
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &emitter, Instant::now());
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &emitter);
 
         published
             .delivery
@@ -4687,11 +4674,8 @@ mod tests {
     fn deferred_words_leave_the_ghost_when_a_pause_types_them() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         let heard = heard("twenty");
         publish_corrected(&mut published, heard, "twenty", &mut sinks).unwrap();
@@ -4709,11 +4693,8 @@ mod tests {
     fn the_caption_shows_deferred_words_as_provisional() {
         let (events, snapshots) = caption_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         let heard = heard("open user underscore");
         publish_corrected(&mut published, heard, "open user underscore", &mut sinks).unwrap();
@@ -4757,7 +4738,7 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
-        let mut sinks = (log.history(), Cursor::new(PacedDelivery(log)));
+        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
         sinks.dictation_started(&settings, &control).unwrap();
 
         let heard = heard("hello world");
@@ -4788,7 +4769,7 @@ mod tests {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
         let log = CallLog::default();
-        let mut sinks = (log.history(), Cursor::new(PacedDelivery(log)));
+        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         let text = "red green blue yellow";
         publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
@@ -4802,81 +4783,6 @@ mod tests {
 
     #[test]
     fn a_lagging_transition_recovers_ghost_placement_before_pacing_the_next_segment() {
-        struct LaggingPaced {
-            log: CallLog,
-            pending: Arc<std::sync::atomic::AtomicBool>,
-        }
-        impl TextDelivery for LaggingPaced {
-            type Prepared = ();
-            const DEFAULT_MODE: OutputMode = OutputMode::Insert;
-            const OUTLIVES_PROCESS: bool = true;
-
-            fn frontmost(&self) -> Option<aria_platform::delivery::Application> {
-                None
-            }
-
-            fn prepare(
-                &self,
-                _mode: OutputMode,
-                _should_cancel: impl Fn() -> bool,
-            ) -> Result<(), DeliveryError> {
-                Ok(())
-            }
-
-            fn finish(
-                &self,
-                _prepared: &(),
-                _should_cancel: impl Fn() -> bool,
-            ) -> Result<aria_platform::delivery::Finished, DeliveryError> {
-                Ok(aria_platform::delivery::Finished::Typed)
-            }
-
-            fn press_return(
-                &self,
-                _prepared: &(),
-                _should_cancel: impl Fn() -> bool,
-            ) -> Result<(), DeliveryError> {
-                Ok(())
-            }
-
-            fn deliver_closing_space(
-                &self,
-                _prepared: &(),
-                _space: &str,
-                _should_cancel: impl Fn() -> bool,
-            ) -> Result<(), DeliveryError> {
-                Ok(())
-            }
-
-            fn deliver(
-                &self,
-                _prepared: &(),
-                text: &str,
-                _should_cancel: impl Fn() -> bool,
-            ) -> Result<aria_platform::delivery::DeliveryOutcome, DeliveryError> {
-                self.log.push(format!("deliver:{text}"));
-                self.pending
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                Ok(aria_platform::delivery::DeliveryOutcome::Inserted)
-            }
-
-            fn insertion_pending(&self, _prepared: &()) -> bool {
-                self.pending.load(std::sync::atomic::Ordering::Relaxed)
-            }
-
-            fn paces(&self, _prepared: &()) -> Option<aria_platform::delivery::Input> {
-                Some(aria_platform::delivery::Input::Field)
-            }
-
-            fn placement(&self, _prepared: &()) -> Option<Placement> {
-                Some(Placement {
-                    caret: PLACED,
-                    field: None,
-                    font: None,
-                })
-            }
-        }
-
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
         let settings = DictationSettings {
@@ -4890,11 +4796,10 @@ mod tests {
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
         let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let delivery = LaggingPaced {
-            log: log.clone(),
-            pending: Arc::clone(&pending),
-        };
-        let mut sinks = (log.history(), Cursor::new(delivery));
+        let mut sinks = (
+            log.history(),
+            Cursor::new(PacedDelivery::lagging(log, Arc::clone(&pending))),
+        );
         sinks.dictation_started(&settings, &control).unwrap();
 
         publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
@@ -4928,9 +4833,6 @@ mod tests {
     fn segments_while_waiting_on_the_person_emit_no_ghost() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let mut sinks = (
             CallLog::default().history(),
             Cursor::new(FailsAfter {
@@ -4939,7 +4841,7 @@ mod tests {
                 delivered: std::sync::atomic::AtomicUsize::new(0),
             }),
         );
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         publish_corrected(&mut published, heard("hello"), "hello", &mut sinks).unwrap();
         publish_corrected(&mut published, heard("world"), "world", &mut sinks).unwrap();
@@ -4954,12 +4856,9 @@ mod tests {
     fn a_paced_segment_counts_as_delivered_once_its_last_letter_types() {
         let (events, stages) = stage_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
-        let mut sinks = (log.history(), Cursor::new(PacedDelivery(log)));
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
         publish_corrected(&mut published, heard("green"), "green", &mut sinks).unwrap();
@@ -4977,9 +4876,6 @@ mod tests {
     fn a_segment_that_fails_to_type_clears_its_ghost_for_good() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let mut sinks = (
             CallLog::default().history(),
             Cursor::new(FailsAfter {
@@ -4988,7 +4884,7 @@ mod tests {
                 delivered: std::sync::atomic::AtomicUsize::new(0),
             }),
         );
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         published.delivery.provisional("red", &sinks);
 
         let heard = heard("red");

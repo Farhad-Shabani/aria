@@ -393,7 +393,24 @@ impl TextDelivery for PlacedDelivery {
 }
 
 /// Like [`PlacedDelivery`], but paces streamed text and logs each post.
-pub struct PacedDelivery(pub CallLog);
+pub struct PacedDelivery {
+    log: CallLog,
+    pending: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl PacedDelivery {
+    pub fn new(log: CallLog) -> Self {
+        Self { log, pending: None }
+    }
+
+    /// Marks each post pending until the caller clears `pending`.
+    pub fn lagging(log: CallLog, pending: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            log,
+            pending: Some(pending),
+        }
+    }
+}
 
 impl TextDelivery for PacedDelivery {
     type Prepared = ();
@@ -443,8 +460,17 @@ impl TextDelivery for PacedDelivery {
         text: &str,
         _should_cancel: impl Fn() -> bool,
     ) -> Result<DeliveryOutcome, DeliveryError> {
-        self.0.push(format!("deliver:{text}"));
+        self.log.push(format!("deliver:{text}"));
+        if let Some(pending) = &self.pending {
+            pending.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(DeliveryOutcome::Inserted)
+    }
+
+    fn insertion_pending(&self, _prepared: &()) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     fn paces(&self, _prepared: &()) -> Option<aria_platform::delivery::Input> {
