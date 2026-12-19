@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class RecordingCaretPanel {
+final class RecordingCaretController {
     private var state = RecordingCaretState()
     private lazy var tip = RecordingCaretView()
     private lazy var panel = CaretPanel(content: tip)
@@ -9,6 +9,15 @@ final class RecordingCaretPanel {
 
     deinit {
         expiry?.cancel()
+    }
+
+    func start(events: DaemonEvents) {
+        events.onRecordingCaret { [weak self] update in
+            self?.apply(update)
+        }
+        events.onDictation { [weak self] event in
+            self?.apply(event)
+        }
     }
 
     func apply(_ event: Aria_Daemon_V1_DictationEvent?) {

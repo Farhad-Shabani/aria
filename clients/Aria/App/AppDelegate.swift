@@ -31,7 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let status: StatusController
     let systemTranscriptionStatus: SystemTranscriptionStatus
     let unsavedTranscripts: UnsavedTranscripts
-    private let ghost: GhostController
+    private let recordingCaret = RecordingCaretController()
+    private let ghost = GhostController()
     private(set) lazy var askShortcut: PressController = PressController(
         events: events,
         operation: .ask(
@@ -69,7 +70,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.status = status
         systemTranscriptionStatus = SystemTranscriptionStatus(events: events)
         unsavedTranscripts = UnsavedTranscripts(events: events)
-        ghost = GhostController(events: events)
         super.init()
         events.onChat { [weak self] event in
             self?.chats.apply(event)
@@ -180,7 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         status.start()
-        ghost.start()
+        recordingCaret.start(events: events)
+        ghost.start(events: events)
         events.start()
         offerSetup()
     }

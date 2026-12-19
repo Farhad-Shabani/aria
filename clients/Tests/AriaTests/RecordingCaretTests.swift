@@ -191,9 +191,9 @@ final class RecordingCaretStateTests: XCTestCase {
 }
 
 @MainActor
-final class RecordingCaretPanelTests: XCTestCase {
+final class RecordingCaretControllerTests: XCTestCase {
     func testTheRenderedTipTracksBothSidesOfAFractionalPoint() throws {
-        let overlay = RecordingCaretPanel()
+        let overlay = RecordingCaretController()
         let existing = Set(NSApp.windows.map(\.windowNumber))
         overlay.apply(stage(.recording, recordingID: 1))
         defer { overlay.apply(nil) }
@@ -213,7 +213,7 @@ final class RecordingCaretPanelTests: XCTestCase {
         }
     }
 
-    private func show(_ overlay: RecordingCaretPanel, at caret: CGRect) throws -> CaretPanel {
+    private func show(_ overlay: RecordingCaretController, at caret: CGRect) throws -> CaretPanel {
         let existing = Set(NSApp.windows.map(\.windowNumber))
         overlay.apply(stage(.recording, recordingID: 1))
         overlay.apply(update(caret: caret))
@@ -224,7 +224,7 @@ final class RecordingCaretPanelTests: XCTestCase {
 
     func testTheTipNeverTakesFocusOrInterceptsInput() throws {
         let keyWindow = NSApp.keyWindow
-        let overlay = RecordingCaretPanel()
+        let overlay = RecordingCaretController()
         defer { overlay.apply(nil) }
         let panel = try show(overlay, at: CGRect(x: 125, y: 100, width: 0, height: 18))
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
@@ -236,7 +236,7 @@ final class RecordingCaretPanelTests: XCTestCase {
     }
 
     func testTheRedTipFadesUpTheCaret() throws {
-        let overlay = RecordingCaretPanel()
+        let overlay = RecordingCaretController()
         defer { overlay.apply(nil) }
         let panel = try show(overlay, at: CGRect(x: 125, y: 100, width: 0, height: 18))
         let view = try XCTUnwrap(panel.contentView)
@@ -258,7 +258,7 @@ final class RecordingCaretPanelTests: XCTestCase {
     func testThePanelFollowsOnlyTheActiveRecording() throws {
         let screen = try XCTUnwrap(NSScreen.screens.first)
         let keyWindow = NSApp.keyWindow
-        let overlay = RecordingCaretPanel()
+        let overlay = RecordingCaretController()
         defer { overlay.apply(nil) }
         let panel = try show(overlay, at: CGRect(x: 125, y: 100, width: 0, height: 18))
         XCTAssertTrue(panel.isVisible)

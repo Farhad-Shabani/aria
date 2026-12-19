@@ -13,22 +13,13 @@ final class GhostController {
     ]
     private static let redrawInterval: Duration = .milliseconds(16)
 
-    private let events: DaemonEvents
     private let panel = GhostPanel()
-    private let recordingCaret = RecordingCaretPanel()
     private var state = GhostState()
     private var expiry: Task<Void, Never>?
     private var fading: Task<Void, Never>?
 
-    init(events: DaemonEvents) {
-        self.events = events
-    }
-
     /// The caller starts the stream once every overlay has registered.
-    func start() {
-        events.onRecordingCaret { [weak self] update in
-            self?.recordingCaret.apply(update)
-        }
+    func start(events: DaemonEvents) {
         UserDefaults.standard.register(defaults: [Self.enabledKey: Self.isEnabledByDefault])
         state.setEnabled(UserDefaults.standard.bool(forKey: Self.enabledKey))
         events.onGhost { [weak self] snapshot in
@@ -43,7 +34,6 @@ final class GhostController {
         // empty update is lost.
         events.onDictation { [weak self] event in
             guard let self else { return }
-            recordingCaret.apply(event)
             if let event, !Self.clearingStages.contains(event.stage) { return }
             state.clear()
             render()
