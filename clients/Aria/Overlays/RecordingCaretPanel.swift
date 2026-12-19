@@ -3,8 +3,8 @@ import AppKit
 @MainActor
 final class RecordingCaretPanel {
     private var state = RecordingCaretState()
-    private var panel: CaretPanel?
     private lazy var tip = RecordingCaretView()
+    private lazy var panel = CaretPanel(content: tip)
     private var expiry: Task<Void, Never>?
 
     deinit {
@@ -24,8 +24,6 @@ final class RecordingCaretPanel {
             hide()
             return
         }
-        let panel = self.panel ?? CaretPanel(content: tip)
-        self.panel = panel
         // Window origins snap to whole points, even on Retina displays.
         let window = frame.integral
         if panel.frame != window { panel.setFrame(window, display: false) }
@@ -45,7 +43,7 @@ final class RecordingCaretPanel {
     private func hide() {
         expiry?.cancel()
         expiry = nil
-        if let panel, panel.isVisible { panel.orderOut(nil) }
+        if panel.isVisible { panel.orderOut(nil) }
     }
 }
 

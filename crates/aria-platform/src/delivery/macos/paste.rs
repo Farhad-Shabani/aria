@@ -142,42 +142,12 @@ pub(super) enum Paste {
     Tmux(tmux::Pane),
 }
 
-pub(super) struct Cursor {
+struct Cursor {
     focus: PaneFocus,
     lease: Lease,
 }
 
 const CURSOR_BUDGET: Duration = Duration::from_millis(250);
-
-impl Cursor {
-    fn show(
-        client: terminal::Client,
-        socket: PathBuf,
-        server: i32,
-        pane: String,
-        focus: PaneFocus,
-        deadline: Instant,
-        cancel: &CancelToken,
-    ) -> Option<Self> {
-        let target = Target {
-            client,
-            socket,
-            server,
-            pane,
-        };
-        if !focus.matches(&target, deadline, cancel) {
-            return None;
-        }
-        let lease = target.acquire(deadline, cancel)?;
-        Some(Self { focus, lease })
-    }
-
-    pub(super) fn refresh(&mut self, cancel: &CancelToken) -> bool {
-        let deadline = Instant::now() + CURSOR_BUDGET;
-        self.focus.matches(&self.lease.target, deadline, cancel)
-            && self.lease.renew(deadline, cancel)
-    }
-}
 
 #[derive(Clone)]
 struct PaneFocus {
@@ -300,14 +270,22 @@ impl Front {
 }
 
 impl Paste {
-    pub(super) fn recording_cursor(&self, cancel: &CancelToken) -> Option<Cursor> {
-        if cancel.is_cancelled() {
-            return None;
-        }
-        let deadline = Instant::now() + CURSOR_BUDGET;
-        match self {
+    pub(super) fn recording_cursor(&self) -> impl FnMut(&CancelToken) -> bool + use<> {
+        let mut pane = match self {
             Self::Ghostty(_) => None,
-            Self::Tmux(pane) => pane.recording_cursor(deadline, cancel),
+            Self::Tmux(pane) => Some(pane.clone()),
+        };
+        let mut cursor: Option<Cursor> = None;
+        move |cancel| {
+            let deadline = Instant::now() + CURSOR_BUDGET;
+            if let Some(Cursor { focus, lease }) = &mut cursor {
+                return focus.matches(&lease.target, deadline, cancel)
+                    && lease.renew(deadline, cancel);
+            }
+            cursor = pane
+                .take()
+                .and_then(|pane| pane.recording_cursor(deadline, cancel));
+            cursor.is_some()
         }
     }
 

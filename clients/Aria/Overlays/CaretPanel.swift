@@ -19,7 +19,6 @@ final class CaretPanel: NSPanel {
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         animationBehavior = .none
-        becomesKeyOnlyIfNeeded = true
         // Screen readers should announce only the field underneath.
         setAccessibilityElement(false)
         contentView = content

@@ -13,7 +13,7 @@ use aria_primitives::process::RunError;
 use objc2_foundation::NSAppleEventDescriptor;
 
 use super::super::terminal::{
-    Client, is_private_socket, pane_of, proc_info, run_tmux, terminal_device,
+    Client, cursor::Target, is_private_socket, pane_of, proc_info, run_tmux, terminal_device,
 };
 use super::super::{Undelivered, time_left};
 use super::focus::{self, LOOKUP_TIMEOUT, Lookup};
@@ -138,19 +138,23 @@ impl Pane {
     }
 
     pub(super) fn recording_cursor(
-        &self,
+        self,
         deadline: Instant,
         cancel: &CancelToken,
     ) -> Option<Cursor> {
-        Cursor::show(
-            self.client.clone(),
-            self.socket.clone(),
-            self.server,
-            self.pane.clone(),
-            self.focus.clone(),
-            deadline,
-            cancel,
-        )
+        let target = Target {
+            client: self.client,
+            socket: self.socket,
+            server: self.server,
+            pane: self.pane,
+        };
+        if !self.focus.matches(&target, deadline, cancel) {
+            return None;
+        }
+        Some(Cursor {
+            focus: self.focus,
+            lease: target.acquire(deadline, cancel)?,
+        })
     }
 
     pub(super) fn paste(&self, text: &str, timeout: Duration) -> Result<(), Undelivered> {

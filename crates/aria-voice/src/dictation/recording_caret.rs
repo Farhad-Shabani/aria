@@ -149,40 +149,52 @@ impl Feedback {
 
 #[derive(Default)]
 struct Overlay {
-    position: Option<Rect>,
-    sent: Option<Instant>,
+    last_sent: Option<(Rect, Instant)>,
     delay: Duration,
-    responsive: bool,
-    post_pending: bool,
+    polling: Polling,
+}
+
+#[derive(Default, PartialEq)]
+enum Polling {
+    #[default]
+    BackingOff,
+    Responsive,
+    PostPending,
 }
 
 impl Overlay {
     fn after_post(&mut self, start: Instant, post: Instant, until: Instant) -> Instant {
-        if !self.responsive {
+        if self.polling == Polling::BackingOff {
             return until;
         }
-        self.post_pending = true;
+        self.polling = Polling::PostPending;
         // Posting a key precedes the app applying it. Leave room for that
         // update, without postponing a read already due or queuing another.
         until.min((post + PACER_POLL / 4).max(start + PACER_POLL / 2))
     }
 
     fn observe(&mut self, position: Option<Rect>, now: Instant, cost: Duration) -> bool {
-        let changed = self.position != position;
-        self.responsive = position.is_some() && cost < PACER_POLL / 2;
-        self.delay = if !self.responsive {
-            (self.delay.max(PACER_POLL * 2) * 2).min(REFRESH)
-        } else if changed || self.post_pending {
-            // The first read after a post can still see the old selection.
-            PACER_POLL - cost
+        let changed = self.last_sent.map(|(rect, _)| rect) != position;
+        let pending = self.polling == Polling::PostPending;
+        if position.is_none() || cost >= PACER_POLL / 2 {
+            self.polling = Polling::BackingOff;
+            self.delay = (self.delay.max(PACER_POLL * 2) * 2).min(REFRESH);
         } else {
-            (self.delay.max(PACER_POLL) * 2).min(REFRESH / 2)
-        };
-        self.post_pending = false;
+            self.polling = Polling::Responsive;
+            // The first read after a post can still see the old selection.
+            self.delay = if changed || pending {
+                PACER_POLL - cost
+            } else {
+                (self.delay.max(PACER_POLL) * 2).min(REFRESH / 2)
+            };
+        }
         // The client expires stale positions even if it misses the hide.
-        if changed || self.sent.is_some_and(|sent| now - sent >= REFRESH) {
-            self.position = position;
-            self.sent = position.map(|_| now);
+        if changed
+            || self
+                .last_sent
+                .is_some_and(|(_, sent)| now - sent >= REFRESH)
+        {
+            self.last_sent = position.map(|rect| (rect, now));
             return true;
         }
         false

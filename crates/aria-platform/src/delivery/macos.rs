@@ -121,28 +121,17 @@ impl Destination {
     ) -> Option<impl FnMut(&CancelToken) -> CaretUpdate + Send + use<>> {
         let process = self.process;
         let field = Arc::clone(&self.field);
-        let terminal = match &self.route {
+        let mut terminal = match &self.route {
             Route::Keys { .. } => None,
-            Route::Paste(paste) => Some(paste.clone()),
+            Route::Paste(paste) => Some(paste.recording_cursor()),
         };
-        let mut cursor: Option<paste::Cursor> = None;
         Some(move |cancel: &CancelToken| {
             autoreleasepool(|_| {
                 let in_front = || insertable(observe()).ok() == Some(process);
-                let Some(paste) = &terminal else {
+                let Some(refresh) = &mut terminal else {
                     return CaretUpdate::Overlay(field.position(process, in_front));
                 };
-                if !in_front() {
-                    return CaretUpdate::Unavailable;
-                }
-                let visible = match cursor.as_mut() {
-                    Some(active) => active.refresh(cancel),
-                    None => {
-                        cursor = paste.recording_cursor(cancel);
-                        cursor.is_some()
-                    }
-                };
-                if visible {
+                if in_front() && refresh(cancel) {
                     CaretUpdate::Native
                 } else {
                     CaretUpdate::Unavailable
