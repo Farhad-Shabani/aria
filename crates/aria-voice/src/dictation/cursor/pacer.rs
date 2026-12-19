@@ -5,17 +5,17 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// The shortest wait between two paced posts.
-pub(super) const POST_INTERVAL: Duration = Duration::from_millis(33);
+pub(super) const POST_INTERVAL: Duration = Duration::from_millis(25);
 /// The longest any letter waits after its segment arrives.
-const MAX_LAG: Duration = Duration::from_millis(500);
+const MAX_LAG: Duration = Duration::from_millis(300);
 /// The longest the backlog takes to type once the press ends.
-const FINISH_DRAIN: Duration = Duration::from_millis(200);
+const FINISH_DRAIN: Duration = Duration::from_millis(120);
 /// The gap assumed before two segments arrived: about the median between
 /// streamed segments.
 const FIRST_GAP: Duration = Duration::from_millis(500);
 /// The share of the gap a segment's letters take. Less than all of it, so
 /// text keeps close to the voice and the flow pauses briefly instead.
-const SPREAD_SHARE: f64 = 0.4;
+const SPREAD_SHARE: f64 = 0.25;
 /// A gap between segments is counted at least this long. Longer gaps than
 /// [`LONGEST_GAP`] are pauses in speech, not its rhythm, and are not counted.
 const SHORTEST_GAP: Duration = Duration::from_millis(250);
@@ -313,7 +313,7 @@ mod tests {
             at += ms(700);
         }
         assert!((pacer.gap.as_millis() as i64 - 700).abs() <= 5);
-        assert!((pacer.spread().as_millis() as i64 - 280).abs() <= 5);
+        assert!((pacer.spread().as_millis() as i64 - (700.0 * SPREAD_SHARE) as i64).abs() <= 5);
 
         for _ in 0..30 {
             pacer.push(1, at);
@@ -354,7 +354,7 @@ mod tests {
         let start = Instant::now();
         let mut pacer = Pacer::new(start);
         pacer.push(20, start);
-        let near_end = start + ms(190);
+        let near_end = start + pacer.spread() - ms(10);
         pacer.mark_typed(19, near_end - POST_INTERVAL);
         pacer.hurry(near_end);
 
