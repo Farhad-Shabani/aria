@@ -7,6 +7,7 @@ use aria_kit::audio::{AutoStop, Inputs, SilenceDuration};
 use aria_settings::DeliveryMode;
 
 mod application;
+mod caret;
 mod cursor;
 mod event;
 mod execution;

@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use aria_primitives::cancel::CancelToken;
 use cidre::{ax, cf, os};
 
-use super::{Undelivered, element};
+use super::terminal::cursor::{Lease, Target};
+use super::{Undelivered, element, terminal};
 use crate::delivery::DeliveryError;
 
 mod focus;
@@ -141,6 +142,65 @@ pub(super) enum Paste {
     Tmux(tmux::Pane),
 }
 
+struct Cursor {
+    focus: PaneFocus,
+    lease: Lease,
+}
+
+const CURSOR_BUDGET: Duration = Duration::from_millis(250);
+
+#[derive(Clone)]
+struct PaneFocus {
+    process: u32,
+    tty: String,
+    tab: PinnedTab,
+}
+
+#[derive(Clone)]
+enum PinnedTab {
+    Ghostty(String),
+    Tmux(tmux::Host),
+}
+
+impl PaneFocus {
+    fn check(
+        &self,
+        client: &terminal::Client,
+        until: impl Fn() -> Instant,
+    ) -> Result<(), focus::Lookup> {
+        let target = scripting::target(self.process).map_err(focus::Lookup::Unanswered)?;
+        let focused = match &self.tab {
+            PinnedTab::Ghostty(id) => ghostty::confirmed_id(&target, self.process, until)? == *id,
+            PinnedTab::Tmux(host) => {
+                tmux::confirmed_tty(*host, &target, self.process, until)? == self.tty
+            }
+        };
+        if !focused || !client.is_in_front(&self.tty) {
+            return Err(focus::Lookup::Elsewhere(
+                "the tmux client isn't in front on the focused tab",
+            ));
+        }
+        Ok(())
+    }
+
+    fn matches(&self, pane: &Target, deadline: Instant, cancel: &CancelToken) -> bool {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        let until = || {
+            if cancel.is_cancelled() {
+                Instant::now()
+            } else {
+                deadline
+            }
+        };
+        self.check(&pane.client, until).is_ok()
+            && !cancel.is_cancelled()
+            && tmux::input_pane(&pane.client, &pane.socket, pane.server, deadline, cancel)
+                .is_ok_and(|current| current == pane.pane)
+    }
+}
+
 /// How the app in front takes text.
 pub(super) enum Front {
     Paste(Paste),
@@ -179,7 +239,13 @@ impl Front {
         };
         if bundle_id == ghostty::BUNDLE_ID {
             return match ghostty::Terminal::focused(process) {
-                Ok(terminal) => Self::Paste(Paste::Ghostty(terminal)),
+                Ok(terminal) => {
+                    let deadline = Instant::now() + Duration::from_millis(100);
+                    Self::Paste(match terminal.pane(process, deadline) {
+                        Some(pane) => Paste::Tmux(pane),
+                        None => Paste::Ghostty(terminal),
+                    })
+                }
                 Err(reason) => {
                     refused(reason);
                     Self::Keys(Tab::Unnamed)
@@ -204,11 +270,32 @@ impl Front {
 }
 
 impl Paste {
-    /// Whether the paste finds its exact place again, so text may wait even
-    /// when the field can't be read. A Ghostty terminal can't: a multiplexer
-    /// inside it may show another pane by then.
+    pub(super) fn recording_cursor(&self) -> impl FnMut(&CancelToken) -> bool + use<> {
+        let mut pane = match self {
+            Self::Ghostty(_) => None,
+            Self::Tmux(pane) => Some(pane.clone()),
+        };
+        let mut cursor: Option<Cursor> = None;
+        move |cancel| {
+            let deadline = Instant::now() + CURSOR_BUDGET;
+            if let Some(Cursor { focus, lease }) = &mut cursor {
+                return focus.matches(&lease.target, deadline, cancel)
+                    && lease.renew(deadline, cancel);
+            }
+            cursor = pane
+                .take()
+                .and_then(|pane| pane.recording_cursor(deadline, cancel));
+            cursor.is_some()
+        }
+    }
+
+    /// A terminal surface alone can't tell which pane will receive a paste.
     pub(super) fn pins_target(&self) -> bool {
         matches!(self, Self::Tmux(_))
+    }
+
+    pub(super) fn paces_letters(&self) -> bool {
+        matches!(self, Self::Tmux(pane) if pane.is_ghostty())
     }
 
     pub(super) fn working_folder(
@@ -226,7 +313,7 @@ impl Paste {
     pub(super) fn check_pin(&self, process: u32) -> Result<(), DeliveryError> {
         match self {
             Self::Ghostty(terminal) => terminal.check_pin(process),
-            Self::Tmux(pane) => pane.check_pin(process),
+            Self::Tmux(pane) => pane.check_pin(),
         }
     }
 

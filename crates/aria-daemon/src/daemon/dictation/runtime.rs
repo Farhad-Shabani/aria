@@ -39,6 +39,8 @@ use tonic_health::server::HealthReporter;
 
 const CALL_EVENT_THREAD: &str = "aria-dictation-call";
 
+pub(in crate::daemon) type CallProgress = Arc<EventEmitter<DictationStage>>;
+
 /// The engine a deferred runtime names before settings are read. A retry
 /// that asks for it runs on the configured backend.
 const DEFERRED_ENGINE: &str = "local";
@@ -323,35 +325,37 @@ impl DictationRuntime {
     pub(in crate::daemon) fn emitter_for_call(
         &self,
         sink: impl Fn(DictationStage) + Send + 'static,
-    ) -> DictationEventEmitter {
-        DictationEventEmitter::subscribed_by(CALL_EVENT_THREAD, move |event: DictationEvent| {
+    ) -> CallProgress {
+        Arc::new(EventEmitter::subscribed_by(CALL_EVENT_THREAD, sink))
+    }
+
+    fn operation_emitter(&self, sink: Option<&CallProgress>) -> DictationEventEmitter {
+        let daemon = self.emitter.clone();
+        let Some(sink) = sink else { return daemon };
+        // A caret read can outlive the press. It must not hold the call's stream open.
+        let sink = Arc::downgrade(sink);
+        DictationEventEmitter::forwarded_by(move |event: DictationEvent| {
+            let DictationEvent::Stage(stage) = event else {
+                return daemon.emit(event);
+            };
             // Some callers reject unknown progress stages, or end on the
             // terminal one. Voice feedback, queued segments, vocabulary
             // readiness, loudness and a dropped Return reach the overlay
             // subscription instead.
-            if let DictationEvent::Stage(stage) = event
-                && !matches!(
-                    stage,
-                    DictationStage::SpeakerChanged(_)
-                        | DictationStage::Capturing { .. }
-                        | DictationStage::Vocabulary { .. }
-                        | DictationStage::Loudness { .. }
-                        | DictationStage::SegmentQueued
-                        | DictationStage::ReturnDropped
-                )
+            if !matches!(
+                stage,
+                DictationStage::SpeakerChanged(_)
+                    | DictationStage::Capturing { .. }
+                    | DictationStage::Vocabulary { .. }
+                    | DictationStage::Loudness { .. }
+                    | DictationStage::SegmentQueued
+                    | DictationStage::ReturnDropped
+            ) && let Some(sink) = sink.upgrade()
             {
-                sink(stage);
-            }
-        })
-    }
-
-    fn operation_emitter(&self, sink: Option<&DictationEventEmitter>) -> DictationEventEmitter {
-        let daemon = self.emitter.clone();
-        let sink = sink.cloned();
-        DictationEventEmitter::forwarded_by(move |event: DictationEvent| {
-            daemon.emit(event.clone());
-            if let Some(sink) = &sink {
-                sink.emit(event);
+                daemon.emit(stage.clone());
+                sink.emit(stage);
+            } else {
+                daemon.emit(stage);
             }
         })
     }
@@ -522,7 +526,7 @@ impl DictationRuntime {
         auto_stop: AutoStopRule,
         escape: EscapeRule,
         cancellation: CancelToken,
-        events: Option<&DictationEventEmitter>,
+        events: Option<&CallProgress>,
     ) -> Result<DictationOutcome, DictationRuntimeError> {
         #[cfg(feature = "latency-bench")]
         aria_kit::marks::running();
@@ -742,6 +746,9 @@ fn forward_events(
 ) -> EventEmitter<DictationEvent> {
     let local = EventEmitter::subscribed_by(aria_voice::dictation::EVENT_THREAD, local);
     EventEmitter::forwarded_by(move |event: DictationEvent| match &event {
+        DictationEvent::RecordingCaret { recording, caret } => {
+            subscriptions.broadcast_caret(*recording, *caret);
+        }
         DictationEvent::Level(_) | DictationEvent::Ghost(_) => {
             subscriptions.broadcast_lossy(event);
         }
@@ -826,15 +833,31 @@ mod event_tests {
             route: aria_voice::dictation::TranscriptRoute::Deliver,
         });
         waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        for _ in 0..EVENT_BUFFER * 2 {
+            emitter.emit(DictationEvent::RecordingCaret {
+                recording: RecordingId(1),
+                caret: None,
+            });
+        }
         let voice = DictationStage::SpeakerChanged(aria_voice::dictation::HeardSpeaker::KeptOut);
         emitter.emit(voice.clone());
         let observed = tokio::time::timeout(Duration::from_millis(100), async {
             stream.next().await.unwrap().unwrap();
-            stream.next().await.unwrap().unwrap()
+            let stage = stream.next().await.unwrap().unwrap();
+            let caret = stream.next().await.unwrap().unwrap();
+            (stage, caret)
         })
         .await;
         drop(release);
-        assert_eq!(observed.unwrap(), crate::ipc::wire::Event::from(voice));
+        let (stage, caret) = observed.unwrap();
+        assert_eq!(stage, crate::ipc::wire::Event::from(voice));
+        assert_eq!(
+            caret,
+            crate::ipc::wire::Event::from(DictationEvent::RecordingCaret {
+                recording: RecordingId(1),
+                caret: None,
+            })
+        );
     }
 
     #[tokio::test]
@@ -858,12 +881,52 @@ mod event_tests {
         assert!(closed.is_ok(), "a full subscription outlived a stage event");
     }
 
-    #[test]
-    fn overlay_stages_reach_subscribers_without_changing_call_progress() {
+    fn detached_runtime() -> (tempfile::TempDir, DictationRuntime) {
         let directory = tempfile::tempdir().unwrap();
         let settings =
             Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        (directory, DictationRuntime::detached(settings))
+    }
+
+    #[test]
+    fn caret_updates_neither_fill_call_progress_nor_keep_the_call_open() {
+        let (_directory, runtime) = detached_runtime();
+        let (call, progress) = channel();
+        let (release, blocked) = channel::<()>();
+        let sink = runtime.emitter_for_call(move |stage| {
+            call.send(stage).unwrap();
+            let _ = blocked.recv();
+        });
+        let operation = runtime.operation_emitter(Some(&sink));
+        let timeout = Duration::from_secs(2);
+        operation.emit(DictationStage::SegmentDelivered);
+        assert_eq!(
+            progress.recv_timeout(timeout).unwrap(),
+            DictationStage::SegmentDelivered
+        );
+        for _ in 0..EVENT_BUFFER * 2 {
+            operation.emit(DictationEvent::RecordingCaret {
+                recording: RecordingId(1),
+                caret: None,
+            });
+        }
+        operation.emit(DictationStage::Transcribing);
+        drop(sink);
+        drop(release);
+        assert_eq!(
+            progress.recv_timeout(timeout).unwrap(),
+            DictationStage::Transcribing
+        );
+        assert_eq!(
+            progress.recv_timeout(timeout),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        drop(operation);
+    }
+
+    #[test]
+    fn overlay_stages_reach_subscribers_without_changing_call_progress() {
+        let (_directory, mut runtime) = detached_runtime();
         let (broadcast, received) = channel();
         runtime.emitter = EventEmitter::forwarded_by(move |event: DictationEvent| {
             broadcast.send(event).unwrap();
@@ -904,10 +967,7 @@ mod event_tests {
 
     #[test]
     fn successive_operations_enqueue_before_returning_to_the_caller() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let (sent, received) = channel();
         runtime.emitter = EventEmitter::forwarded_by(move |message| {
             sent.send((std::thread::current().id(), message)).unwrap();
@@ -936,10 +996,7 @@ mod event_tests {
 
     #[test]
     fn delayed_events_reach_each_sink_once() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let (entered, waiting) = channel();
         let (release, blocked) = channel();
         let (daemon, daemon_events) = channel();
@@ -1011,10 +1068,7 @@ mod event_tests {
 
     #[test]
     fn a_capture_without_pushed_input_refuses_a_pushed_press() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let spy = PressSpy::default();
         runtime.execute_with(Box::new(spy.clone()));
         let (_samples, rest) = std::sync::mpsc::channel();
@@ -1036,10 +1090,7 @@ mod event_tests {
 
     #[test]
     fn a_hold_runs_without_the_stored_auto_stop() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let spy = PressSpy::default();
         runtime.execute_with(Box::new(spy.clone()));
 
@@ -1062,10 +1113,7 @@ mod event_tests {
 
     #[test]
     fn escape_cancels_only_a_press_started_to_allow_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let spy = PressSpy::default();
         runtime.execute_with(Box::new(spy.clone()));
 

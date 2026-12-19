@@ -13,18 +13,13 @@ final class GhostController {
     ]
     private static let redrawInterval: Duration = .milliseconds(16)
 
-    private let events: DaemonEvents
     private let panel = GhostPanel()
     private var state = GhostState()
     private var expiry: Task<Void, Never>?
     private var fading: Task<Void, Never>?
 
-    init(events: DaemonEvents) {
-        self.events = events
-    }
-
     /// The caller starts the stream once every overlay has registered.
-    func start() {
+    func start(events: DaemonEvents) {
         UserDefaults.standard.register(defaults: [Self.enabledKey: Self.isEnabledByDefault])
         state.setEnabled(UserDefaults.standard.bool(forKey: Self.enabledKey))
         events.onGhost { [weak self] snapshot in
@@ -125,7 +120,7 @@ private final class GhostPanel {
                 ))
         }
         text.content = content
-        let panel = self.panel ?? makePanel()
+        let panel = self.panel ?? CaretPanel(content: text)
         self.panel = panel
         if panel.frame != style.layout.frame {
             panel.setFrame(style.layout.frame, display: false)
@@ -175,27 +170,6 @@ private final class GhostPanel {
     /// Instant, never faded: a lingering ghost reads as text that landed.
     func hide() {
         panel?.orderOut(nil)
-    }
-
-    private func makePanel() -> NSPanel {
-        let panel = NSPanel(
-            contentRect: .zero,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        panel.animationBehavior = .none
-        panel.becomesKeyOnlyIfNeeded = true
-        // Screen readers would announce words that are not in the field.
-        panel.setAccessibilityElement(false)
-        panel.contentView = text
-        return panel
     }
 
     private static func font(_ placement: Aria_Daemon_V1_Placement, caretHeight: CGFloat) -> NSFont {

@@ -12,8 +12,8 @@ use objc2_foundation::{NSAppleEventDescriptor, NSString};
 
 use super::super::{Undelivered, terminal, time_left, window};
 use super::focus::{self, LOOKUP_TIMEOUT, Lookup};
-use super::key_window;
 use super::scripting::{self, DIRECT_OBJECT, code};
+use super::{PaneFocus, PinnedTab, key_window, tmux};
 use crate::delivery::DeliveryError;
 
 pub(super) const BUNDLE_ID: &str = "com.mitchellh.ghostty";
@@ -117,6 +117,22 @@ impl Terminal {
         scripting::get_text(&target, &tty, timeout).map_err(|lookup| lookup.reason())
     }
 
+    pub(super) fn pane(&self, process: u32, deadline: Instant) -> Option<tmux::Pane> {
+        let tty = self.tty(process, time_left(deadline).ok()?).ok()?;
+        let focus = PaneFocus {
+            process,
+            tty,
+            tab: PinnedTab::Ghostty(self.id.clone()),
+        };
+        tmux::Pane::pin(focus, deadline)
+            .inspect_err(|reason| {
+                if let tmux::Unpinned::PaneUnknown(reason) = reason {
+                    tracing::debug!(reason, "no pinned Ghostty pane");
+                }
+            })
+            .ok()
+    }
+
     fn specifier(&self) -> Option<Retained<NSAppleEventDescriptor>> {
         scripting::specifier(
             TERMINAL,
@@ -160,7 +176,7 @@ fn tty_or_window(
 
 /// Each step asks `deadline` for its end. A fresh one per step gives the
 /// key-window check its full time after a slow scripting answer.
-fn confirmed_id(
+pub(super) fn confirmed_id(
     target: &NSAppleEventDescriptor,
     process: u32,
     deadline: impl Fn() -> Instant,
@@ -180,6 +196,18 @@ fn confirmed_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delivery::macos::{Paste, Route};
+
+    #[test]
+    fn ghostty_neither_splits_nor_resumes_a_paste_in_an_unpinned_pane() {
+        let route = Route::Paste(Paste::Ghostty(Terminal {
+            id: "split".into(),
+            window: None,
+        }));
+
+        assert_eq!(route.paces(), None);
+        assert!(!route.lets_text_wait());
+    }
 
     #[test]
     fn only_the_focused_terminal_without_a_tty_reads_its_window() {

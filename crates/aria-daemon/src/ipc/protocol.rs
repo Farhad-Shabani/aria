@@ -655,6 +655,12 @@ impl From<DictationEvent> for wire::Event {
             DictationEvent::Ghost(ghost) => Self {
                 payload: Some(wire::event::Payload::Ghost(ghost.into())),
             },
+            DictationEvent::RecordingCaret { recording, caret } => Self {
+                payload: Some(wire::event::Payload::RecordingCaret(wire::RecordingCaret {
+                    recording_id: recording.0,
+                    caret: caret.map(Into::into),
+                })),
+            },
             DictationEvent::Level(level) => Self {
                 payload: Some(wire::event::Payload::Level(level.into())),
             },

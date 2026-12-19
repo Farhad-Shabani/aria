@@ -1,8 +1,6 @@
 import CoreGraphics
 
-/// Where the ghost's window goes and how its lines sit, in AppKit screen
-/// coordinates. Accessibility measures from the primary screen's top-left
-/// corner, and AppKit from its bottom-left.
+/// Where the ghost's window goes and how its lines sit, in AppKit screen coordinates.
 struct GhostLayout: Equatable {
     /// The width of a ghost whose field reports no frame.
     static let floatingWidth: CGFloat = 480
@@ -37,7 +35,8 @@ struct GhostLayout: Equatable {
         }
         frame = CGRect(
             x: left,
-            y: primaryScreenHeight - caret.minY - height,
+            y: CaretCoordinates.appKitBottom(
+                accessibilityTop: caret.minY, height: height, primaryScreenHeight: primaryScreenHeight),
             width: width,
             height: height
         )

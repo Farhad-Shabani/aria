@@ -25,6 +25,23 @@ pub(super) fn read(
     caret: cf::Index,
     deadline: Instant,
 ) -> Option<Placement> {
+    measure(field, caret, deadline, |caret, field, before| Placement {
+        caret,
+        field,
+        font: before.and_then(font_of),
+    })
+}
+
+pub(super) fn caret(field: &ax::UiElement, offset: cf::Index, deadline: Instant) -> Option<Rect> {
+    measure(field, offset, deadline, |caret, _, _| caret)
+}
+
+fn measure<T>(
+    field: &ax::UiElement,
+    caret: cf::Index,
+    deadline: Instant,
+    measured: impl FnOnce(Rect, Option<Rect>, Option<&cf::AttrString>) -> T,
+) -> Option<T> {
     let frame = frame(field, deadline);
     let at_caret = bounds(field, caret, 0, deadline);
     let before = (caret > 0)
@@ -36,18 +53,16 @@ pub(super) fn read(
         .flatten()
         .map(|rect| {
             if before.is_some_and(breaks_line) {
-                Previous::LineBreak(rect)
+                Previous::LineBreak {
+                    rect,
+                    before: bounds(field, caret - 1, 0, deadline),
+                }
             } else {
                 Previous::Character(rect)
             }
         });
     let caret_rect = choose_caret(at_caret, previous, frame)?;
-    let font = before.and_then(font_of);
-    Some(Placement {
-        caret: caret_rect,
-        field: frame,
-        font,
-    })
+    Some(measured(caret_rect, frame, before))
 }
 
 /// The character before the caret, as the app measures it.
@@ -56,7 +71,10 @@ enum Previous {
     Character(Rect),
     /// Its rectangle can run to the end of its line, so its right edge is no
     /// caret.
-    LineBreak(Rect),
+    LineBreak {
+        rect: Rect,
+        before: Option<Rect>,
+    },
 }
 
 /// Picks the caret rectangle from the zero-width one and the previous
@@ -69,8 +87,8 @@ fn choose_caret(
 ) -> Option<Rect> {
     let at_caret = at_caret.filter(plausible);
     let chosen = match previous {
-        Some(Previous::LineBreak(line_break)) if plausible(&line_break) => {
-            next_line(at_caret?, line_break)
+        Some(Previous::LineBreak { rect, before }) if plausible(&rect) => {
+            next_line(at_caret?, rect, before)
         }
         Some(Previous::Character(character)) if plausible(&character) => {
             let edge = Rect {
@@ -99,9 +117,19 @@ fn near(at_caret: Rect, edge: Rect) -> bool {
     (at_caret.x - edge.x).abs() <= CARET_DRIFT && (at_caret.y - edge.y).abs() < edge.height / 2.0
 }
 
-/// Some apps, Notes among them, report a caret after a line break on the
-/// break's own line. It belongs at the start of the next one.
-fn next_line(at_caret: Rect, line_break: Rect) -> Rect {
+fn next_line(at_caret: Rect, line_break: Rect, before: Option<Rect>) -> Rect {
+    // AppKit can put zero-length ranges one caret height above their line.
+    // Moving to the bottom of the break would lose paragraph spacing.
+    if at_caret.width == 0.0
+        && let Some(before) = before.filter(plausible)
+        && before.width == 0.0
+        && (before.y + before.height - line_break.y).abs() <= 1.0
+    {
+        return Rect {
+            y: at_caret.y + at_caret.height,
+            ..at_caret
+        };
+    }
     if below(at_caret, line_break) {
         return at_caret;
     }
@@ -320,7 +348,10 @@ mod tests {
     #[test]
     fn a_caret_after_a_line_break_starts_the_next_line() {
         // Notes' own numbers: the caret comes back on the break's line.
-        let line_break = Previous::LineBreak(rect(1006.0, 185.0, 330.0, 16.0));
+        let line_break = Previous::LineBreak {
+            rect: rect(1006.0, 185.0, 330.0, 16.0),
+            before: None,
+        };
         let reported = rect(680.0, 186.0, 0.0, 16.0);
         assert_eq!(
             choose_caret(Some(reported), Some(line_break), None),
@@ -332,6 +363,25 @@ mod tests {
             Some(already_below)
         );
         assert_eq!(choose_caret(None, Some(line_break), None), None);
+    }
+
+    #[test]
+    fn paragraph_spacing_and_changes_in_font_size_survive_a_line_break() {
+        for (before_y, break_y, break_height, reported_y, expected_y) in [
+            (-18.0, 8.0, 26.0, 27.0, 44.0),
+            (27.0, 44.0, 17.0, 54.0, 71.0),
+            (8.0, 8.0, 17.0, 39.0, 39.0),
+        ] {
+            let previous = Previous::LineBreak {
+                rect: rect(36.0, break_y, 300.0, break_height),
+                before: Some(rect(36.0, before_y, 0.0, break_height)),
+            };
+            let reported = rect(13.0, reported_y, 0.0, 17.0);
+            assert_eq!(
+                choose_caret(Some(reported), Some(previous), None),
+                Some(rect(13.0, expected_y, 0.0, 17.0))
+            );
+        }
     }
 
     #[test]
