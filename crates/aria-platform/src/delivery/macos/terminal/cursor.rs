@@ -151,9 +151,8 @@ impl Lease {
             )
             .expect("writing to a String cannot fail");
         }
-        // With -b, tmux queues expiry on the attached client and discards
-        // it on detach. Keep the command client alive instead. Braces parse
-        // the restore before the colour changes, and -C never invokes a shell.
+        // With -b, tmux discards the timer on detach. Braces let tmux parse
+        // the restore command before changing colour. -C avoids a shell.
         write!(
             command,
             " ; display-message -p active ; run-shell -d {} -C {{ {} }}",
@@ -200,7 +199,7 @@ impl Lease {
         let mut timer = Timer { client, owner };
         let mut response = [0; 7];
         if reader.read_exact(&mut response).is_err() || &response != b"active\n" {
-            // A lost acknowledgement doesn't mean the colour never changed.
+            // tmux may have changed the colour before the reply was lost.
             timer.expire();
             return None;
         }

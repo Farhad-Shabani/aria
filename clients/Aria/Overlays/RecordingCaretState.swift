@@ -17,7 +17,7 @@ struct RecordingCaretState {
         case .transcribing, .delivering, .delivered, .cancelled, .failed, nil:
             recordingID = nil
         case .segmentQueued:
-            // The field lost focus or gained a selection. It can still come back.
+            // Typing can resume in the same recording.
             break
         default:
             return
@@ -37,7 +37,7 @@ struct RecordingCaretState {
             caret.width.isFinite, caret.width >= 0,
             caret.x.isFinite, caret.y.isFinite, caret.height.isFinite, caret.height > 0
         else { return }
-        // A wider rectangle describes the following character, not the insertion bar.
+        // A wide rectangle can cover the next character instead of the insertion bar.
         let center = caret.width <= Self.width ? caret.x + caret.width / 2 : caret.x
         let top = primary.height - caret.y
         let bottom = top - caret.height
@@ -52,7 +52,7 @@ struct RecordingCaretState {
         let x = min(max(center - Self.width / 2, screen.minX), screen.maxX - Self.width)
         let frame = CGRect(x: x, y: bottom, width: Self.width, height: height)
         guard screen.contains(frame) else { return }
-        // A hide can be dropped. Allow three 250 ms refresh intervals before clearing the last position.
+        // A lost hide mustn't leave the tip on screen.
         position = (frame, now + .milliseconds(750))
     }
 

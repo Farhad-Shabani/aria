@@ -69,8 +69,8 @@ without the clipboard. A program in Vim mode then reads it as text, so its
 letters don't run as commands. This needs [Automation](./permissions.md)
 permission. Without it, Aria types single-line text as keystrokes.
 
-If you switch tmux panes in Ghostty, `--stream` can pause until you return
-to the original pane. `insert-and-submit` doesn't wait for you to return.
+If you switch tmux panes in Ghostty, `--stream` can pause until you switch
+back. `insert-and-submit` doesn't wait.
 
 ## Save to history
 

@@ -57,8 +57,7 @@ impl Worker {
             tracing::warn!("recording caret worker stopped");
             return;
         };
-        // A replacement inherits the queued wake, even if the worker has
-        // received it but hasn't taken the job yet.
+        // The worker may have received the wake without taking the job yet.
         let replaced = pending
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -130,7 +129,7 @@ impl Feedback {
                 if let Ok(post) = pending.or(before) {
                     until = overlay.after_post(start, post, until);
                 }
-                // A stop can precede the last transcription result by seconds.
+                // Recording can stop before the last transcript arrives.
                 while let Some(left) = until.checked_duration_since(Instant::now()) {
                     match posted.recv_timeout(left.min(STOP_POLL)) {
                         Ok(post) => until = overlay.after_post(start, post, until),
@@ -168,8 +167,7 @@ impl Overlay {
             return until;
         }
         self.polling = Polling::PostPending;
-        // Posting a key precedes the app applying it. Leave room for that
-        // update, without postponing a read already due or queuing another.
+        // Give the app time to apply the key without delaying an earlier read.
         until.min((post + PACER_POLL / 4).max(start + PACER_POLL / 2))
     }
 

@@ -925,8 +925,8 @@ public nonisolated struct Aria_Daemon_V1_Placement: Sendable {
   fileprivate var _field: Aria_Daemon_V1_Rect? = nil
 }
 
-/// Where dictation would type, even before speech. Only display it while
-/// the matching recording is still recording.
+/// Show the insertion point only while the matching recording is active,
+/// even before speech starts.
 public nonisolated struct Aria_Daemon_V1_RecordingCaret: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for

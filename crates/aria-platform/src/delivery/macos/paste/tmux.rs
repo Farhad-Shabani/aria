@@ -1,5 +1,3 @@
-//! Text into the tmux pane where the press started.
-//!
 //! The terminal names its focused tab's tty, and the tmux client in front on
 //! that tty names the pane. `paste-buffer -p` adds paste markers only if the
 //! pane asked for them.
@@ -159,8 +157,7 @@ impl Pane {
 
     pub(super) fn paste(&self, text: &str, timeout: Duration) -> Result<(), Undelivered> {
         let buffer = buffer_name();
-        // Reading stdin yields to tmux's event loop. Check again after the
-        // read so a pane switch can't consume a letter or send it elsewhere.
+        // tmux can switch panes while reading stdin. Recheck after the read.
         let pane = &self.pane;
         let guard = format!(
             "#{{==:#{{pid}}|#{{pane_id}}|#{{pane_active}}|#{{window_active}}|\

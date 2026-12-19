@@ -208,8 +208,8 @@ message Placement {
   double font_size = 4;
 }
 
-// Where dictation would type, even before speech. Only display it while
-// the matching recording is still recording.
+// Show the insertion point only while the matching recording is active,
+// even before speech starts.
 message RecordingCaret {
   uint64 recording_id = 1;
   // Screen points from the primary display's top-left corner. Absent when

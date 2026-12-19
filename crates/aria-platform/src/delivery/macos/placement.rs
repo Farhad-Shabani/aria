@@ -119,7 +119,7 @@ fn near(at_caret: Rect, edge: Rect) -> bool {
 
 fn next_line(at_caret: Rect, line_break: Rect, before: Option<Rect>) -> Rect {
     // AppKit can put zero-length ranges one caret height above their line.
-    // Check against the break itself: its bottom omits paragraph spacing.
+    // Moving to the bottom of the break would lose paragraph spacing.
     if at_caret.width == 0.0
         && let Some(before) = before.filter(plausible)
         && before.width == 0.0

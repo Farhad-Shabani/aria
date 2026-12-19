@@ -61,10 +61,11 @@ extension Aria_Daemon_V1_EventsService {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > Live events only, with no replay. Subscribe before starting an operation
-        /// > whose result arrives here. At most 64 subscribers, each with a 16-event
-        /// > queue. A full queue drops audio levels and ghost snapshots. Other queued
-        /// > events close the stream. Only the latest recording caret waits separately.
+        /// > Subscribe before starting an operation. Past events aren't replayed,
+        /// > but an active system transcription sends its lines so far first.
+        /// > Up to 64 subscribers can each queue 16 events. A full queue drops new
+        /// > audio levels and ghost snapshots. Other events that need queue space
+        /// > close the stream. Only the latest caret update waits outside the queue.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_SubscribeRequest` message.
@@ -104,10 +105,11 @@ extension Aria_Daemon_V1_EventsService {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > Live events only, with no replay. Subscribe before starting an operation
-        /// > whose result arrives here. At most 64 subscribers, each with a 16-event
-        /// > queue. A full queue drops audio levels and ghost snapshots. Other queued
-        /// > events close the stream. Only the latest recording caret waits separately.
+        /// > Subscribe before starting an operation. Past events aren't replayed,
+        /// > but an active system transcription sends its lines so far first.
+        /// > Up to 64 subscribers can each queue 16 events. A full queue drops new
+        /// > audio levels and ghost snapshots. Other events that need queue space
+        /// > close the stream. Only the latest caret update waits outside the queue.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_SubscribeRequest` message.
@@ -144,10 +146,11 @@ extension Aria_Daemon_V1_EventsService.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > Live events only, with no replay. Subscribe before starting an operation
-    /// > whose result arrives here. At most 64 subscribers, each with a 16-event
-    /// > queue. A full queue drops audio levels and ghost snapshots. Other queued
-    /// > events close the stream. Only the latest recording caret waits separately.
+    /// > Subscribe before starting an operation. Past events aren't replayed,
+    /// > but an active system transcription sends its lines so far first.
+    /// > Up to 64 subscribers can each queue 16 events. A full queue drops new
+    /// > audio levels and ghost snapshots. Other events that need queue space
+    /// > close the stream. Only the latest caret update waits outside the queue.
     ///
     /// - Parameters:
     ///   - request: A request containing a single `Aria_Daemon_V1_SubscribeRequest` message.
@@ -178,10 +181,11 @@ extension Aria_Daemon_V1_EventsService.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > Live events only, with no replay. Subscribe before starting an operation
-    /// > whose result arrives here. At most 64 subscribers, each with a 16-event
-    /// > queue. A full queue drops audio levels and ghost snapshots. Other queued
-    /// > events close the stream. Only the latest recording caret waits separately.
+    /// > Subscribe before starting an operation. Past events aren't replayed,
+    /// > but an active system transcription sends its lines so far first.
+    /// > Up to 64 subscribers can each queue 16 events. A full queue drops new
+    /// > audio levels and ghost snapshots. Other events that need queue space
+    /// > close the stream. Only the latest caret update waits outside the queue.
     ///
     /// - Parameters:
     ///   - message: request message to send.

@@ -210,8 +210,8 @@ impl ChildProcess {
     }
 }
 
-// Wake on exit without reaping the leader. The interval bounds cancellation
-// latency, not the cost of each short command.
+// Wake on exit without reaping the leader. The timeout lets the caller
+// check for cancellation while the child runs.
 #[cfg(target_os = "macos")]
 #[allow(
     unsafe_code,

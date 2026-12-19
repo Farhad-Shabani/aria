@@ -43,8 +43,8 @@ const ENDING_UNITS: usize = 16;
 /// posts extend the previous ending and shorter endings never mark a place.
 const MIN_ENDING_UNITS: usize = 3;
 
-// UiElement is Send but not Sync. Only the overlay takes the lock; typing
-// publishes the first bound field without waiting for a read.
+// UiElement is Send but not Sync. Only the overlay locks it so typing
+// never waits for a caret read.
 #[derive(Default)]
 pub(super) struct RecordingField(OnceLock<Mutex<arc::R<ax::UiElement>>>);
 

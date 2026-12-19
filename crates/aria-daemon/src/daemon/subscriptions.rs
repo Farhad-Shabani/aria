@@ -1,7 +1,7 @@
 //! Bounded event streams for daemon subscribers.
 //!
-//! A full queue drops levels and ghosts. Other queued events close the subscription.
-//! Recording carets share a separate latest-value channel.
+//! A full queue drops incoming levels and ghosts. Other events that need
+//! queue space close the subscription. Only the latest caret bypasses the queue.
 //! Disconnected subscribers are removed. A subscriber that attaches while a
 //! system transcription runs gets the session's lines so far first.
 
@@ -156,7 +156,6 @@ impl Subscriptions {
     pub(super) fn broadcast_caret(&self, recording: RecordingId, caret: Option<Rect>) {
         let registry = self.lock_registry();
         if registry.recording == Some(recording) {
-            // No listeners is normal. A slow one sees only the latest position.
             let _ = registry.caret.send(Some(CaretFrame { recording, caret }));
         }
     }
@@ -209,7 +208,7 @@ impl Registry {
                     self.recording = None;
                     self.caret.send_replace(None);
                 }
-                // A refresh can arrive before any subscriber reads this stage.
+                // Clearing on receipt would discard refreshes sent after this stage.
                 DictationStage::SegmentQueued => {
                     self.caret.send_replace(None);
                 }

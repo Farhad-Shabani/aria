@@ -167,8 +167,7 @@ pub trait TextDelivery: Send + Sync + 'static {
         false
     }
 
-    /// How streamed text may reach the app a few letters at a time, or
-    /// `None` where a segment must reach its target in one paste.
+    /// `None` means the caller must keep each streamed segment intact.
     fn paces(&self, _prepared: &Self::Prepared) -> Option<Input> {
         None
     }

@@ -199,7 +199,7 @@ impl Pacer {
         let eps = (self.rate * 1e-9).max(1e-6);
         let ramp = (self.ramp(now) + eps) as usize;
         let mut total = ramp.max(self.typed).min(self.pushed);
-        // Once a post is due, it must take letters that cannot wait for the next slot.
+        // Waiting for the next post could miss a segment's deadline.
         for &(last, deadline) in &self.deadlines {
             if deadline > now && (total == self.typed || deadline >= now + POST_INTERVAL) {
                 break;
