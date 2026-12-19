@@ -13,6 +13,7 @@ final class DaemonEvents {
     private var dictationHandlers: [(Aria_Daemon_V1_DictationEvent?) -> Void] = []
     private var captionHandlers: [(Aria_Daemon_V1_CaptionSnapshot?) -> Void] = []
     private var ghostHandlers: [(Aria_Daemon_V1_GhostSnapshot?) -> Void] = []
+    private var recordingCaretHandlers: [(Aria_Daemon_V1_RecordingCaret) -> Void] = []
     private var chatHandlers: [(Aria_Daemon_V1_ChatEvent?) -> Void] = []
     private var speakerHandlers: [(Aria_Daemon_V1_SpeakerEvent?) -> Void] = []
     private var levelHandlers: [(Float) -> Void] = []
@@ -35,6 +36,10 @@ final class DaemonEvents {
     /// carrying events. Lossy at the source: the next ghost replaces a lost one.
     func onGhost(_ handle: @escaping (Aria_Daemon_V1_GhostSnapshot?) -> Void) {
         ghostHandlers.append(handle)
+    }
+
+    func onRecordingCaret(_ handle: @escaping (Aria_Daemon_V1_RecordingCaret) -> Void) {
+        recordingCaretHandlers.append(handle)
     }
 
     /// Called for every microphone level while a press records. Lossy at the
@@ -161,6 +166,10 @@ final class DaemonEvents {
         for handler in ghostHandlers { handler(ghost) }
     }
 
+    private func publish(recordingCaret: Aria_Daemon_V1_RecordingCaret) {
+        for handler in recordingCaretHandlers { handler(recordingCaret) }
+    }
+
     private func publish(settings: Aria_Daemon_V1_SettingsStatus?) {
         for handler in settingsHandlers { handler(settings) }
     }
@@ -199,6 +208,8 @@ final class DaemonEvents {
                             await MainActor.run { self.publish(caption: caption) }
                         case .ghost(let ghost):
                             await MainActor.run { self.publish(ghost: ghost) }
+                        case .recordingCaret(let caret):
+                            await MainActor.run { self.publish(recordingCaret: caret) }
                         case .level(let level):
                             await MainActor.run { self.publish(level: level.level) }
                         case .systemAudioLevel(let level):

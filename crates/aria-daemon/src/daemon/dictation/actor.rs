@@ -11,15 +11,13 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use aria_voice::dictation::{
-    DictationEventEmitter, DictationOutcome, DictationRequest, EscapeRule,
-};
+use aria_voice::dictation::{DictationOutcome, DictationRequest, EscapeRule};
 
 use super::super::operation::{
     CallError, Pending, Reply, cancellable_call, operation_cancellation,
 };
 use super::super::tasks::Supervised;
-use super::runtime::{AutoStopRule, DictationRuntime, DictationRuntimeError};
+use super::runtime::{AutoStopRule, CallProgress, DictationRuntime, DictationRuntimeError};
 
 /// A handoff slot, not a work queue: admission control stays in the domain
 /// coordinator, so a submitted command is received promptly even while a
@@ -40,7 +38,7 @@ struct DictationCommand {
     cancellation: CancelToken,
     /// Where this press announces its stages. `None` means the daemon's
     /// own emitter, which every press reaches anyway.
-    events: Option<DictationEventEmitter>,
+    events: Option<CallProgress>,
     reply: Reply<DictationOutcome, DictationRuntimeError>,
 }
 
@@ -80,7 +78,7 @@ impl DictationHandle {
         request: DictationRequest,
         auto_stop: AutoStopRule,
         escape: EscapeRule,
-        events: Option<DictationEventEmitter>,
+        events: Option<CallProgress>,
     ) -> Result<Pending<DictationOutcome, DictationRuntimeError>, DictationCallError> {
         let (command, pending) = cancellable_call(|cancellation, reply| DictationCommand {
             request,

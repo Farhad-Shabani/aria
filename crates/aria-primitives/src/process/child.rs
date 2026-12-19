@@ -3,7 +3,6 @@
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
-use std::thread;
 use std::time::Instant;
 
 use rustix::io::Errno;
@@ -50,7 +49,24 @@ impl ChildProcess {
     pub fn wait_until(
         &mut self,
         deadline: Instant,
+        should_cancel: impl FnMut() -> bool,
+    ) -> Result<WaitOutcome, ChildProcessError> {
+        #[cfg(target_os = "macos")]
+        let notify = {
+            let pid = self.process_group;
+            let mut queue = None;
+            Some(move || wait_for_exit(&mut queue, pid, deadline))
+        };
+        #[cfg(not(target_os = "macos"))]
+        let notify = None::<fn() -> io::Result<()>>;
+        self.wait_with(deadline, should_cancel, notify)
+    }
+
+    fn wait_with(
+        &mut self,
+        deadline: Instant,
         mut should_cancel: impl FnMut() -> bool,
+        mut notify: Option<impl FnMut() -> io::Result<()>>,
     ) -> Result<WaitOutcome, ChildProcessError> {
         loop {
             if let Some(status) = self.try_wait()? {
@@ -63,7 +79,19 @@ impl ChildProcess {
             if Instant::now() >= deadline {
                 return Ok(WaitOutcome::TimedOut);
             }
-            thread::sleep(POLL_INTERVAL);
+            if let Some(wait) = &mut notify {
+                match wait() {
+                    Ok(()) => continue,
+                    Err(error) => {
+                        tracing::debug!(%error, "child exit notifications unavailable, polling instead");
+                        notify = None;
+                    }
+                }
+            }
+            let interval = POLL_INTERVAL;
+            #[cfg(target_os = "macos")]
+            let interval = interval.min(deadline.saturating_duration_since(Instant::now()));
+            std::thread::sleep(interval);
         }
     }
 
@@ -202,6 +230,74 @@ impl ChildProcess {
 
     fn child_mut(&mut self) -> Result<&mut Child, ChildProcessError> {
         self.child.as_mut().ok_or(ChildProcessError::MissingChild)
+    }
+}
+
+// Wake on exit without reaping the leader. The timeout lets the caller
+// check for cancellation while the child runs.
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "macOS exposes child exit notifications through kevent"
+)]
+fn wait_for_exit(
+    queue: &mut Option<std::os::fd::OwnedFd>,
+    pid: u32,
+    deadline: Instant,
+) -> io::Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let queue = match queue {
+        Some(queue) => queue,
+        None => {
+            // SAFETY: kqueue takes no arguments and returns a new descriptor on success.
+            let fd = unsafe { libc::kqueue() };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: this is the only owner of the descriptor.
+            queue.insert(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+    };
+    let change = libc::kevent {
+        ident: pid as usize,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    let mut event = change;
+    let timeout = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: deadline
+            .saturating_duration_since(Instant::now())
+            .min(POLL_INTERVAL)
+            .subsec_nanos()
+            .into(),
+    };
+    // SAFETY: the descriptor stays open, and both event arrays have one entry.
+    let count = unsafe {
+        libc::kevent(
+            queue.as_raw_fd(),
+            &raw const change,
+            1,
+            &raw mut event,
+            1,
+            &raw const timeout,
+        )
+    };
+    let error = if count < 0 {
+        io::Error::last_os_error()
+    } else if count == 1 && event.flags & libc::EV_ERROR != 0 {
+        io::Error::from_raw_os_error(event.data as i32)
+    } else {
+        return Ok(());
+    };
+    // An exit between try_wait and registration can remove the process.
+    match error.raw_os_error() {
+        Some(libc::ESRCH | libc::EINTR) => Ok(()),
+        _ => Err(error),
     }
 }
 
@@ -384,6 +480,66 @@ mod tests {
             panic!("the shell should have exited");
         };
         assert_eq!(status.code(), Some(3));
+    }
+
+    #[test]
+    fn losing_exit_notifications_preserves_the_child_status() {
+        let mut command = shell("read line; exit 7");
+        command.stdin(Stdio::piped());
+        let mut process = ChildProcess::spawn(&mut command).unwrap();
+        let mut input = process.take_stdin();
+        let outcome = process
+            .wait_with(
+                Instant::now() + PATIENCE,
+                || false,
+                Some(|| {
+                    drop(input.take());
+                    Err(io::Error::other("exit notification unavailable"))
+                }),
+            )
+            .unwrap();
+        assert!(matches!(outcome, WaitOutcome::Exited(status) if status.code() == Some(7)));
+        assert_eq!(process.try_wait().unwrap().unwrap().code(), Some(7));
+    }
+
+    #[test]
+    fn polling_after_notification_failure_still_checks_cancellation() {
+        let mut process = spawn("sleep 300");
+        let mut checks = 0;
+        let mut notifications = 0;
+        let outcome = process
+            .wait_with(
+                Instant::now() + PATIENCE,
+                || {
+                    checks += 1;
+                    checks == 3
+                },
+                Some(|| {
+                    notifications += 1;
+                    Err(io::Error::other("exit notification unavailable"))
+                }),
+            )
+            .unwrap();
+        assert!(matches!(outcome, WaitOutcome::Cancelled));
+        assert_eq!(notifications, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_kevent_still_respects_the_deadline() {
+        let mut process = spawn("sleep 300");
+        let pid = process.process_group;
+        let mut queue = Some(std::fs::File::open("/dev/null").unwrap().into());
+        let deadline = Instant::now() + POLL_INTERVAL * 2;
+        let outcome = process
+            .wait_with(
+                deadline,
+                || false,
+                Some(|| wait_for_exit(&mut queue, pid, deadline)),
+            )
+            .unwrap();
+        assert!(matches!(outcome, WaitOutcome::TimedOut));
+        assert!(process.try_wait().unwrap().is_none());
     }
 
     #[cfg(target_os = "macos")]

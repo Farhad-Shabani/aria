@@ -15,6 +15,7 @@ final class GhostController {
 
     private let events: DaemonEvents
     private let panel = GhostPanel()
+    private let recordingCaret = RecordingCaretPanel()
     private var state = GhostState()
     private var expiry: Task<Void, Never>?
     private var fading: Task<Void, Never>?
@@ -25,6 +26,9 @@ final class GhostController {
 
     /// The caller starts the stream once every overlay has registered.
     func start() {
+        events.onRecordingCaret { [weak self] update in
+            self?.recordingCaret.apply(update)
+        }
         UserDefaults.standard.register(defaults: [Self.enabledKey: Self.isEnabledByDefault])
         state.setEnabled(UserDefaults.standard.bool(forKey: Self.enabledKey))
         events.onGhost { [weak self] snapshot in
@@ -39,6 +43,7 @@ final class GhostController {
         // empty update is lost.
         events.onDictation { [weak self] event in
             guard let self else { return }
+            recordingCaret.apply(event)
             if let event, !Self.clearingStages.contains(event.stage) { return }
             state.clear()
             render()
@@ -125,7 +130,7 @@ private final class GhostPanel {
                 ))
         }
         text.content = content
-        let panel = self.panel ?? makePanel()
+        let panel = self.panel ?? CaretPanel(content: text)
         self.panel = panel
         if panel.frame != style.layout.frame {
             panel.setFrame(style.layout.frame, display: false)
@@ -175,27 +180,6 @@ private final class GhostPanel {
     /// Instant, never faded: a lingering ghost reads as text that landed.
     func hide() {
         panel?.orderOut(nil)
-    }
-
-    private func makePanel() -> NSPanel {
-        let panel = NSPanel(
-            contentRect: .zero,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        panel.animationBehavior = .none
-        panel.becomesKeyOnlyIfNeeded = true
-        // Screen readers would announce words that are not in the field.
-        panel.setAccessibilityElement(false)
-        panel.contentView = text
-        return panel
     }
 
     private static func font(_ placement: Aria_Daemon_V1_Placement, caretHeight: CGFloat) -> NSFont {
