@@ -7,7 +7,7 @@ use crate::cancel::CancelToken;
 use crate::transcription::FavoredWords;
 
 use super::super::claim::{Claimed, Place, Word};
-use super::super::deferred::MAX_HELD_WORDS;
+use super::super::deferred::MAX_DEFERRED_WORDS;
 use super::super::known_names::opens_a_known_name;
 use super::super::number_words::is_number_word;
 use super::super::symbol_words::leading_name;
@@ -998,7 +998,7 @@ fn respell(chars: &[char], replacements: &[(Range<usize>, &[char])]) -> Option<S
 
 /// The most words a phrase holds for its words to stay as said. A stream
 /// holds no more, so it can't wait on a longer phrase.
-const MAX_PHRASE_WORDS: usize = MAX_HELD_WORDS;
+const MAX_PHRASE_WORDS: usize = MAX_DEFERRED_WORDS;
 
 /// Whether `term` is a phrase holding words a step would type otherwise.
 /// Listed, they stay as said:

@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::VocabularyMatcher;
 use super::claim::{Claimed, Place, Word};
 use super::correction::{JoinContext, Writing};
-use super::deferred::MAX_HELD_WORDS;
+use super::deferred::MAX_DEFERRED_WORDS;
 use super::letter_words::is_spelled_by_one_letter_words;
 use super::number_words::is_number_word;
 use super::symbol_words::{
@@ -685,7 +685,7 @@ const MAX_INNER_PARTS: usize = 3;
 /// "www dot".
 ///
 /// A stream holds the words from the dot on until they are settled, and
-/// holds at most [`MAX_HELD_WORDS`]. The word before the dot is among them
+/// holds at most [`MAX_DEFERRED_WORDS`]. The word before the dot is among them
 /// when its form may change, and so are the `wait.held_before` first
 /// words of a listed name, which its spelling may retype. A name that
 /// needs a longer wait leaves the dot a word, whole or streamed.
@@ -709,8 +709,9 @@ fn after_a_dot(
     let holds = |through: usize| {
         let held = &text[words[index].span.start..words[through].span.end];
         // The bound already leaves room for the word before the dot.
-        held.split_whitespace().take(MAX_HELD_WORDS).count() + wait.held_before.saturating_sub(1)
-            < MAX_HELD_WORDS
+        held.split_whitespace().take(MAX_DEFERRED_WORDS).count()
+            + wait.held_before.saturating_sub(1)
+            < MAX_DEFERRED_WORDS
     };
     if index == last {
         return read(None, true, index);

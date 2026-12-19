@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use aria_bench_driver::{
-    AttemptOutcome, ChunkSend, MarkKind, PlacedPiece, TimelineAttempt, TimelineMark, TimelineTrial,
+    AttemptOutcome, ChunkSend, MarkKind, TimelineAttempt, TimelineMark, TimelineTrial,
 };
 
 use super::alignment::{SAMPLE_NANOS, signed};
@@ -38,12 +38,17 @@ pub enum Stage {
     Correction,
     Deferred,
     Ready,
+    /// From the sink to the attempt that typed the word's last byte, so an
+    /// unpaced piece's wait for the field lands here too.
+    Pacing,
     Dispatch,
     Landing,
 }
 
 impl Stage {
-    pub const ALL: [Self; 11] = [
+    const COUNT: usize = Self::Landing as usize + 1;
+
+    pub const ALL: [Self; Self::COUNT] = [
         Self::Replay,
         Self::CaptureTransfer,
         Self::Recognition,
@@ -53,6 +58,7 @@ impl Stage {
         Self::Correction,
         Self::Deferred,
         Self::Ready,
+        Self::Pacing,
         Self::Dispatch,
         Self::Landing,
     ];
@@ -68,6 +74,7 @@ impl Stage {
             Self::Correction => "correction",
             Self::Deferred => "deferred",
             Self::Ready => "ready",
+            Self::Pacing => "pacing",
             Self::Dispatch => "dispatch",
             Self::Landing => "landing",
         }
@@ -77,7 +84,7 @@ impl Stage {
 /// Stage durations use nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stages {
-    spans: [i64; 11],
+    spans: [i64; Stage::COUNT],
     unattributed: i64,
 }
 
@@ -110,7 +117,7 @@ pub(super) struct Paths<'t> {
     passes: Vec<Pass<'t>>,
     deferred: Vec<(&'t [u32], u64)>,
     sinks: HashMap<u64, Piece<'t>>,
-    payloads: Vec<Payload<'t>>,
+    typed: Vec<PieceAttempt>,
 }
 
 struct Pass<'t> {
@@ -125,17 +132,23 @@ struct Piece<'t> {
     at_ns: u64,
 }
 
-struct Payload<'t> {
+/// One attempt's part of one piece. A paced piece types across several.
+struct PieceAttempt {
+    piece: u64,
+    /// This attempt's bytes within the whole text.
     bytes: Range<usize>,
-    layout: &'t [PlacedPiece],
-    start_ns: u64,
+    /// The whole piece's bytes, joined across the attempts that typed it.
+    piece_bytes: Range<usize>,
+    started_ns: u64,
+    ended_ns: u64,
 }
 
 struct Reached {
     ordinals: Vec<u32>,
     per_word: bool,
     sink_ns: u64,
-    attempt_ns: u64,
+    started_ns: u64,
+    ended_ns: u64,
 }
 
 impl<'t> Paths<'t> {
@@ -153,7 +166,7 @@ impl<'t> Paths<'t> {
             passes: Vec::new(),
             deferred: Vec::new(),
             sinks: HashMap::new(),
-            payloads: Vec::new(),
+            typed: Vec::new(),
         };
         let mut open: Option<(u64, &[u32])> = None;
         for mark in trace.marks {
@@ -226,20 +239,39 @@ impl<'t> Paths<'t> {
                 return None;
             }
             let layout = attempt.layout.as_deref().unwrap_or_default();
-            if layout
-                .iter()
-                .any(|placed| placed.bytes.end > attempt.text.len())
-            {
+            if layout.iter().any(|placed| {
+                placed.bytes.start > placed.bytes.end || placed.bytes.end > attempt.text.len()
+            }) {
                 return None;
             }
+            paths.typed.extend(layout.iter().map(|placed| {
+                let bytes = bytes.start + placed.bytes.start..bytes.start + placed.bytes.end;
+                PieceAttempt {
+                    piece: placed.piece,
+                    piece_bytes: bytes.clone(),
+                    bytes,
+                    started_ns: attempt.start_ns,
+                    ended_ns: attempt.end_ns,
+                }
+            }));
             built = bytes.end;
-            paths.payloads.push(Payload {
-                bytes,
-                layout,
-                start_ns: attempt.start_ns,
-            });
         }
-        (built == text.len()).then_some(paths)
+        if built != text.len() {
+            return None;
+        }
+        paths.join_pieces();
+        Some(paths)
+    }
+
+    fn join_pieces(&mut self) {
+        for piece in self.typed.chunk_by_mut(|last, next| {
+            last.piece == next.piece && last.bytes.end == next.bytes.start
+        }) {
+            let whole = piece[0].bytes.start..piece[piece.len() - 1].bytes.end;
+            for typed in piece {
+                typed.piece_bytes = whole.clone();
+            }
+        }
     }
 
     pub(super) fn group(
@@ -273,7 +305,14 @@ impl<'t> Paths<'t> {
         if ordinals.is_empty() {
             return None;
         }
-        let paired = reached.iter().all(|token| token.per_word) && ordinals.len() == ends.len();
+        let same_attempt = reached.first().is_some_and(|first| {
+            reached.iter().all(|token| {
+                token.started_ns == first.started_ns && token.ended_ns == first.ended_ns
+            })
+        });
+        let paired = same_attempt
+            && reached.iter().all(|token| token.per_word)
+            && ordinals.len() == ends.len();
         Some(
             ends.iter()
                 .enumerate()
@@ -293,24 +332,26 @@ impl<'t> Paths<'t> {
         )
     }
 
+    /// A word arrives with its last byte, which a paced piece may type
+    /// attempts after its first.
     fn reached(&self, token: &Range<usize>) -> Option<Reached> {
-        let payload = self
-            .payloads
+        if token.is_empty() {
+            return None;
+        }
+        let last = token.end.checked_sub(1)?;
+        let placed = self
+            .typed
             .iter()
-            .find(|payload| payload.bytes.start <= token.start && token.end <= payload.bytes.end)?;
-        let within = token.start - payload.bytes.start..token.end - payload.bytes.start;
-        let placed = payload
-            .layout
-            .iter()
-            .find(|placed| placed.bytes.start <= within.start && within.end <= placed.bytes.end)?;
+            .find(|typed| typed.bytes.contains(&last))?;
+        let bytes = &placed.piece_bytes;
+        if token.start < bytes.start {
+            return None;
+        }
         let sink = self.sinks.get(&placed.piece)?;
-        let piece = self.text.get(
-            payload.bytes.start + placed.bytes.start..payload.bytes.start + placed.bytes.end,
-        )?;
-        let starts = word_starts(piece);
+        let starts = word_starts(self.text.get(bytes.clone())?);
         let index = starts
             .iter()
-            .rposition(|&start| start <= within.start - placed.bytes.start)?;
+            .rposition(|&start| start <= token.start - bytes.start)?;
         let ordinals = if sink.per_word && starts.len() == sink.sources.len() {
             vec![sink.sources[index]]
         } else {
@@ -320,7 +361,8 @@ impl<'t> Paths<'t> {
             ordinals,
             per_word: sink.per_word,
             sink_ns: sink.at_ns,
-            attempt_ns: payload.start_ns,
+            started_ns: placed.started_ns,
+            ended_ns: placed.ended_ns,
         })
     }
 
@@ -343,7 +385,11 @@ impl<'t> Paths<'t> {
         let released_ns = latest(sources, |word| self.released.get(&word).copied())?;
         let written = reached.iter().filter(|token| holds(&token.ordinals));
         let sink_ns = written.clone().map(|token| token.sink_ns).max()?;
-        let attempt_ns = written.map(|token| token.attempt_ns).max()?;
+        let typed = written.max_by_key(|token| (token.started_ns, token.ended_ns))?;
+        if typed.started_ns > typed.ended_ns {
+            return None;
+        }
+        let dispatched_ns = typed.ended_ns.min(receipt_ns);
         let correcting_ns = latest(sources, |word| {
             self.passes
                 .iter()
@@ -392,7 +438,8 @@ impl<'t> Paths<'t> {
             correcting_ns,
             corrected_ns,
             sink_ns,
-            attempt_ns,
+            typed.started_ns,
+            dispatched_ns,
             receipt_ns,
         ];
         if !boundaries.is_sorted() || correction + deferred > corrected_ns - correcting_ns {
@@ -411,6 +458,7 @@ impl<'t> Paths<'t> {
             span(7),
             span(8),
             span(9),
+            span(10),
         ];
         Some(Stages {
             spans,
@@ -500,6 +548,7 @@ fn spread(nanos: impl Iterator<Item = i64>) -> Spread {
 #[cfg(test)]
 pub(super) mod worked {
     use super::*;
+    use aria_bench_driver::PlacedPiece;
 
     pub(in crate::latency) const MS: u64 = 1_000_000;
 
@@ -621,25 +670,28 @@ pub(super) mod worked {
         }
     }
 
-    pub(in crate::latency) fn split(spans_ms: [i64; 11]) -> Attribution {
+    pub(in crate::latency) fn split(spans_ms: [i64; Stage::COUNT]) -> Attribution {
         Attribution::Split(stages(spans_ms))
     }
 
-    pub(in crate::latency) fn stages(spans_ms: [i64; 11]) -> Stages {
+    pub(in crate::latency) fn stages(spans_ms: [i64; Stage::COUNT]) -> Stages {
         Stages {
             spans: spans_ms.map(|ms| ms * MS as i64),
             unattributed: 0,
         }
     }
 
-    pub(in crate::latency) const TWENTY: [i64; 11] = [15, 5, 55, 10, 5, 5, 20, 170, 5, 15, 40];
-    pub(in crate::latency) const FIVE: [i64; 11] = [15, 5, 40, 5, 5, 5, 10, 0, 5, 15, 40];
+    pub(in crate::latency) const TWENTY: [i64; Stage::COUNT] =
+        [15, 5, 55, 10, 5, 5, 20, 170, 5, 15, 25, 15];
+    pub(in crate::latency) const FIVE: [i64; Stage::COUNT] =
+        [15, 5, 40, 5, 5, 5, 10, 0, 5, 15, 25, 15];
 }
 
 #[cfg(test)]
 mod tests {
     use super::worked::{FIVE, MS, Recorded, TWENTY, mark, recorded, split, stages};
     use super::*;
+    use aria_bench_driver::PlacedPiece;
 
     const TEXT: &str = "25.";
     const ENDS: [u64; 2] = [1_680, 4_880];
@@ -730,10 +782,64 @@ mod tests {
         assert_eq!(
             attributed(&merged),
             [
-                Attribution::Merged(stages([15, 5, 240, 5, 5, 5, 10, 0, 5, 15, 40])),
+                Attribution::Merged(stages([15, 5, 240, 5, 5, 5, 10, 0, 5, 15, 25, 15])),
                 Attribution::Merged(stages(FIVE)),
             ]
         );
+    }
+
+    fn single_piece_marks(words: &[u32], per_word: bool) -> Vec<TimelineMark> {
+        let words = words.to_vec();
+        vec![
+            mark(10, MarkKind::Available { end: 1_000 }),
+            mark(
+                20,
+                MarkKind::Finalized {
+                    segment: 0,
+                    words: words.clone(),
+                },
+            ),
+            mark(21, MarkKind::Dequeued { segment: 0 }),
+            mark(
+                22,
+                MarkKind::Released {
+                    words: words.clone(),
+                },
+            ),
+            mark(
+                23,
+                MarkKind::CorrectionStarted {
+                    words: words.clone(),
+                },
+            ),
+            mark(
+                24,
+                MarkKind::CorrectionEnded {
+                    words: words.clone(),
+                },
+            ),
+            mark(
+                25,
+                MarkKind::Sink {
+                    piece: 3,
+                    words,
+                    per_word,
+                },
+            ),
+        ]
+    }
+
+    fn paced_attempt(start_ms: u64, end_ms: u64, text: &str) -> TimelineAttempt {
+        TimelineAttempt {
+            start_ns: start_ms * MS,
+            end_ns: end_ms * MS,
+            text: text.to_owned(),
+            layout: Some(vec![PlacedPiece {
+                piece: 3,
+                bytes: 0..text.len(),
+            }]),
+            outcome: AttemptOutcome::Inserted,
+        }
     }
 
     #[test]
@@ -742,54 +848,9 @@ mod tests {
             end: 1_000,
             sent_ns: 5 * MS,
         }];
-        let attempts = [TimelineAttempt {
-            start_ns: 26 * MS,
-            end_ns: 27 * MS,
-            text: "New York now".to_owned(),
-            layout: Some(vec![PlacedPiece {
-                piece: 3,
-                bytes: 0..12,
-            }]),
-            outcome: AttemptOutcome::Inserted,
-        }];
+        let attempts = [paced_attempt(26, 27, "New York now")];
         for per_word in [true, false] {
-            let marks = vec![
-                mark(10, MarkKind::Available { end: 1_000 }),
-                mark(
-                    20,
-                    MarkKind::Finalized {
-                        segment: 0,
-                        words: vec![4, 5, 6],
-                    },
-                ),
-                mark(21, MarkKind::Dequeued { segment: 0 }),
-                mark(
-                    22,
-                    MarkKind::Released {
-                        words: vec![4, 5, 6],
-                    },
-                ),
-                mark(
-                    23,
-                    MarkKind::CorrectionStarted {
-                        words: vec![4, 5, 6],
-                    },
-                ),
-                mark(
-                    24,
-                    MarkKind::CorrectionEnded {
-                        words: vec![4, 5, 6],
-                    },
-                ),
-                mark(
-                    25,
-                    MarkKind::Sink {
-                        piece: 3,
-                        words: vec![4, 5, 6],
-                        per_word,
-                    },
-                ),
-            ];
+            let marks = single_piece_marks(&[4, 5, 6], per_word);
             let trace = Trace {
                 marks: &marks,
                 marks_dropped: 0,
@@ -811,6 +872,121 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_token_spanning_two_adjacent_pieces_stays_unsplit() {
+        let mut trace = recorded();
+        trace.attempts[1].layout = Some(vec![
+            PlacedPiece {
+                piece: 2,
+                bytes: 0..1,
+            },
+            PlacedPiece {
+                piece: 0,
+                bytes: 1..2,
+            },
+        ]);
+        trace.marks.insert(
+            trace.marks.len() - 1,
+            mark(
+                396,
+                MarkKind::Sink {
+                    piece: 2,
+                    words: vec![0],
+                    per_word: true,
+                },
+            ),
+        );
+        let paths = Paths::from_trace(&trace.trace(), TEXT).unwrap();
+        assert_eq!(
+            paths.group(0, std::slice::from_ref(&(0..2)), &ENDS, RECEIPT_NS),
+            [Attribution::Unsplit; 2]
+        );
+    }
+
+    #[test]
+    fn a_word_paced_across_two_attempts_dispatches_with_its_last_byte() {
+        let sends = [ChunkSend {
+            end: 1_000,
+            sent_ns: 5 * MS,
+        }];
+        let attempts = [paced_attempt(26, 28, "New Yo"), paced_attempt(40, 42, "rk")];
+        let marks = single_piece_marks(&[4, 5], true);
+        let trace = Trace {
+            marks: &marks,
+            marks_dropped: 0,
+            chunk_sends: &sends,
+            attempts: &attempts,
+        };
+        let paths = Paths::from_trace(&trace, "New York").unwrap();
+
+        let new = paths.group(0, std::slice::from_ref(&(0..3)), &[32], 30 * MS);
+        let york = paths.group(0, std::slice::from_ref(&(4..8)), &[48], 50 * MS);
+
+        assert_eq!(new, [split([3, 5, 10, 1, 1, 1, 1, 0, 1, 1, 2, 2])]);
+        assert_eq!(york, [split([2, 5, 10, 1, 1, 1, 1, 0, 1, 15, 2, 8])]);
+    }
+
+    #[test]
+    fn a_word_received_before_dispatch_returns_still_splits() {
+        let mut in_memory = recorded();
+        // Memory delivery records receipt inside write(), before attempt.end_ns.
+        in_memory.attempts[1].start_ns = 410 * MS;
+        in_memory.attempts[1].end_ns = 420 * MS;
+        let paths = Paths::from_trace(&in_memory.trace(), TEXT).unwrap();
+
+        let words = paths.group(0, std::slice::from_ref(&(0..2)), &ENDS, 412 * MS);
+        assert_eq!(
+            words,
+            [
+                split([15, 5, 55, 10, 5, 5, 20, 170, 5, 15, 2, 0]),
+                split([15, 5, 40, 5, 5, 5, 10, 0, 5, 15, 2, 0]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_multi_token_group_paced_across_attempts_merges_to_the_last_attempt() {
+        let sends = [ChunkSend {
+            end: 1_000,
+            sent_ns: 5 * MS,
+        }];
+        let attempts = [paced_attempt(26, 28, "New "), paced_attempt(40, 42, "York")];
+        let marks = single_piece_marks(&[4, 5], true);
+        let trace = Trace {
+            marks: &marks,
+            marks_dropped: 0,
+            chunk_sends: &sends,
+            attempts: &attempts,
+        };
+        let paths = Paths::from_trace(&trace, "New York").unwrap();
+
+        let group = paths.group(0, &[0..3, 4..8], &[32, 48], 50 * MS);
+        assert_eq!(
+            group,
+            [
+                Attribution::Merged(stages([3, 5, 10, 1, 1, 1, 1, 0, 1, 15, 2, 8])),
+                Attribution::Merged(stages([2, 5, 10, 1, 1, 1, 1, 0, 1, 15, 2, 8])),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_inverted_placed_range_or_empty_token_leaves_words_unsplit() {
+        let mut inverted = recorded();
+        inverted.attempts[1].layout = Some(vec![PlacedPiece {
+            piece: 0,
+            bytes: Range { start: 2, end: 1 },
+        }]);
+        assert!(Paths::from_trace(&inverted.trace(), TEXT).is_none());
+
+        let valid = recorded();
+        let paths = Paths::from_trace(&valid.trace(), TEXT).unwrap();
+        assert_eq!(
+            paths.group(0, std::slice::from_ref(&(2..2)), &ENDS, RECEIPT_NS),
+            [Attribution::Unsplit; 2]
+        );
     }
 
     #[test]

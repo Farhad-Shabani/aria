@@ -6,14 +6,18 @@ import AppKit
 final class GhostController {
     static let enabledKey = "ghostTextEnabled"
     static let isEnabledByDefault = true
+    /// A delivered segment may leave paced or deferred words in the ghost,
+    /// so only these stages clear it.
     private static let clearingStages: [Aria_Daemon_V1_DictationStage] = [
-        .segmentDelivered, .segmentQueued, .delivered, .failed, .cancelled,
+        .segmentQueued, .delivered, .failed, .cancelled,
     ]
+    private static let redrawInterval: Duration = .milliseconds(16)
 
     private let events: DaemonEvents
     private let panel = GhostPanel()
     private var state = GhostState()
     private var expiry: Task<Void, Never>?
+    private var fading: Task<Void, Never>?
 
     init(events: DaemonEvents) {
         self.events = events
@@ -25,7 +29,10 @@ final class GhostController {
         state.setEnabled(UserDefaults.standard.bool(forKey: Self.enabledKey))
         events.onGhost { [weak self] snapshot in
             guard let self else { return }
-            state.apply(snapshot, now: ProcessInfo.processInfo.systemUptime)
+            let now = ProcessInfo.processInfo.systemUptime
+            state.reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            state.apply(snapshot, now: now)
+            scheduleExpiry()
             render()
         }
         // Stages are never dropped, so they clear the ghost even when its
@@ -43,24 +50,38 @@ final class GhostController {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.state.setEnabled(UserDefaults.standard.bool(forKey: Self.enabledKey))
+                guard self.state.setEnabled(UserDefaults.standard.bool(forKey: Self.enabledKey)) else { return }
                 self.render()
             }
         }
     }
 
-    private func render() {
+    private func scheduleExpiry() {
         expiry?.cancel()
-        guard state.isVisible, let placement = state.placement else {
-            panel.hide()
-            return
-        }
-        panel.show(state.text, at: placement)
+        guard state.placement != nil else { return }
         expiry = Task { [weak self] in
             try? await Task.sleep(for: .seconds(GhostState.expiry))
             guard !Task.isCancelled, let self else { return }
             state.expire(now: ProcessInfo.processInfo.systemUptime)
             render()
+        }
+    }
+
+    private func render() {
+        fading?.cancel()
+        let now = ProcessInfo.processInfo.systemUptime
+        guard state.isVisible(now: now), let placement = state.placement else {
+            expiry?.cancel()
+            panel.hide()
+            return
+        }
+        panel.show(state.inkRuns(now: now), at: placement)
+        if state.isFading(now: now) {
+            fading = Task { [weak self] in
+                try? await Task.sleep(for: Self.redrawInterval)
+                guard !Task.isCancelled, let self else { return }
+                render()
+            }
         }
     }
 }
@@ -74,17 +95,63 @@ private final class GhostPanel {
     /// Font size as a fraction of caret height, for apps that report no font.
     private static let caretToFontSize = 0.83
 
+    private struct StyledPlacement {
+        let placement: Aria_Daemon_V1_Placement
+        let primaryScreenHeight: CGFloat
+        let font: NSFont
+        let layout: GhostLayout
+        let paragraph: NSParagraphStyle
+    }
+
     private var panel: NSPanel?
+    private var styled: StyledPlacement?
     private let text = GhostTextView()
 
-    func show(_ words: String, at placement: Aria_Daemon_V1_Placement) {
+    func show(_ runs: [GhostState.InkRun], at placement: Aria_Daemon_V1_Placement) {
         guard let primary = NSScreen.screens.first else { return }
+        let style = self.style(for: placement, primaryScreenHeight: primary.frame.height)
+        let content = NSMutableAttributedString()
+        for run in runs {
+            content.append(
+                NSAttributedString(
+                    string: run.text,
+                    attributes: [
+                        .font: style.font,
+                        .foregroundColor: NSColor.labelColor.withAlphaComponent(Self.ink * run.ink),
+                        .paragraphStyle: style.paragraph,
+                        .baselineOffset: style.layout.baselineOffset,
+                    ]
+                ))
+        }
+        text.content = content
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        if panel.frame != style.layout.frame {
+            panel.setFrame(style.layout.frame, display: false)
+            text.frame = NSRect(origin: .zero, size: style.layout.frame.size)
+        }
+        text.needsDisplay = true
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func style(
+        for placement: Aria_Daemon_V1_Placement,
+        primaryScreenHeight: CGFloat
+    ) -> StyledPlacement {
+        if let styled,
+            styled.placement == placement,
+            styled.primaryScreenHeight == primaryScreenHeight
+        {
+            return styled
+        }
         let caret = Self.rect(placement.caret)
         let font = Self.font(placement, caretHeight: caret.height)
         let layout = GhostLayout(
             caret: caret,
             field: placement.hasField ? Self.rect(placement.field) : nil,
-            primaryScreenHeight: primary.frame.height,
+            primaryScreenHeight: primaryScreenHeight,
             ascender: font.ascender,
             descender: font.descender
         )
@@ -93,21 +160,15 @@ private final class GhostPanel {
         paragraph.minimumLineHeight = layout.lineHeight
         paragraph.maximumLineHeight = layout.lineHeight
         paragraph.lineBreakMode = .byWordWrapping
-        text.content = NSAttributedString(
-            string: words,
-            attributes: [
-                .font: font,
-                .foregroundColor: NSColor.labelColor.withAlphaComponent(Self.ink),
-                .paragraphStyle: paragraph,
-                .baselineOffset: layout.baselineOffset,
-            ]
+        let next = StyledPlacement(
+            placement: placement,
+            primaryScreenHeight: primaryScreenHeight,
+            font: font,
+            layout: layout,
+            paragraph: paragraph
         )
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
-        panel.setFrame(layout.frame, display: true)
-        text.frame = NSRect(origin: .zero, size: layout.frame.size)
-        text.needsDisplay = true
-        panel.orderFrontRegardless()
+        self.styled = next
+        return next
     }
 
     /// Instant, never faded: a lingering ghost reads as text that landed.

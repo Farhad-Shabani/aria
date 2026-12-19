@@ -392,6 +392,96 @@ impl TextDelivery for PlacedDelivery {
     }
 }
 
+/// Like [`PlacedDelivery`], but paces streamed text and logs each post.
+pub struct PacedDelivery {
+    log: CallLog,
+    pending: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl PacedDelivery {
+    pub fn new(log: CallLog) -> Self {
+        Self { log, pending: None }
+    }
+
+    /// Marks each post pending until the caller clears `pending`.
+    pub fn lagging(log: CallLog, pending: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            log,
+            pending: Some(pending),
+        }
+    }
+}
+
+impl TextDelivery for PacedDelivery {
+    type Prepared = ();
+    const DEFAULT_MODE: OutputMode = OutputMode::Insert;
+    const OUTLIVES_PROCESS: bool = true;
+
+    fn frontmost(&self) -> Option<aria_platform::delivery::Application> {
+        None
+    }
+
+    fn prepare(
+        &self,
+        _mode: OutputMode,
+        _should_cancel: impl Fn() -> bool,
+    ) -> Result<(), DeliveryError> {
+        Ok(())
+    }
+
+    fn finish(
+        &self,
+        _prepared: &(),
+        _should_cancel: impl Fn() -> bool,
+    ) -> Result<Finished, DeliveryError> {
+        Ok(Finished::Typed)
+    }
+
+    fn press_return(
+        &self,
+        _prepared: &Self::Prepared,
+        _should_cancel: impl Fn() -> bool,
+    ) -> Result<(), DeliveryError> {
+        Err(DeliveryError::TargetUnavailable)
+    }
+
+    fn deliver_closing_space(
+        &self,
+        prepared: &Self::Prepared,
+        space: &str,
+        should_cancel: impl Fn() -> bool,
+    ) -> Result<(), DeliveryError> {
+        self.deliver(prepared, space, should_cancel).map(|_| ())
+    }
+
+    fn deliver(
+        &self,
+        _prepared: &(),
+        text: &str,
+        _should_cancel: impl Fn() -> bool,
+    ) -> Result<DeliveryOutcome, DeliveryError> {
+        self.log.push(format!("deliver:{text}"));
+        if let Some(pending) = &self.pending {
+            pending.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(DeliveryOutcome::Inserted)
+    }
+
+    fn insertion_pending(&self, _prepared: &()) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn paces(&self, _prepared: &()) -> Option<aria_platform::delivery::Input> {
+        Some(aria_platform::delivery::Input::Field)
+    }
+
+    fn placement(&self, prepared: &()) -> Option<Placement> {
+        PlacedDelivery.placement(prepared)
+    }
+}
+
 /// Any nonzero sample is speech.
 pub struct Loud;
 

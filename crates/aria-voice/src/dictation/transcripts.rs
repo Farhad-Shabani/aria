@@ -77,10 +77,52 @@ impl From<aria_platform::delivery::DeliveryOutcome> for DeliveryOutcome {
 pub enum Held {
     #[default]
     Nothing,
+    /// The pacer types the words a few letters at a time.
+    OnPacer,
     /// The field may still be applying the previous insertion.
     OnField,
     /// The person may need to restore focus or clear a selection.
     OnPerson,
+}
+
+/// What one post typed, including a retry or a post during completion.
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct Paced {
+    pub text: String,
+    /// Segments whose last letter went out.
+    pub segments: usize,
+    /// The caret moved, so pacing ended.
+    pub moved: bool,
+    pub dropped_mark: bool,
+}
+
+/// Text a pacing sink accepted and has not typed, spaced as it will type.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Backlog {
+    pub text: String,
+    /// The field is still applying the last post, so its caret lags behind
+    /// the text.
+    pub lagging: bool,
+}
+
+impl fmt::Debug for Paced {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Paced")
+            .field("segments", &self.segments)
+            .field("moved", &self.moved)
+            .field("dropped_mark", &self.dropped_mark)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Backlog {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Backlog")
+            .field("lagging", &self.lagging)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where a sink's text went, once any did.
@@ -176,6 +218,14 @@ pub trait TranscriptSink {
 
     fn completed(&mut self, utterance: Utterance<'_>) -> Result<(), Self::Error>;
 
+    fn completed_with(
+        &mut self,
+        utterance: Utterance<'_>,
+        _posted: &mut impl FnMut(Paced, Held),
+    ) -> Result<(), Self::Error> {
+        self.completed(utterance)
+    }
+
     /// The operation named the engine serving this dictation.
     fn served_by(&mut self, _engine: &'static str) {}
 
@@ -189,9 +239,21 @@ pub trait TranscriptSink {
         Held::Nothing
     }
 
-    /// Use `now` to pace retries between segments.
-    fn retry(&mut self, _now: std::time::Instant) -> Result<(), Self::Error> {
-        Ok(())
+    /// Time passed: retry queued words, or type those the pacer made due
+    /// by `now`.
+    fn advance(&mut self, _now: std::time::Instant) -> Result<Paced, Self::Error> {
+        Ok(Paced::default())
+    }
+
+    /// When [`Self::advance`] next has paced work due, or `None` when nothing
+    /// is paced.
+    fn next_due(&self, _now: std::time::Instant) -> Option<std::time::Instant> {
+        None
+    }
+
+    /// `None` unless the sink paces its text.
+    fn backlog(&self) -> Option<Backlog> {
+        None
     }
 
     /// Where the next streamed text would land on screen.

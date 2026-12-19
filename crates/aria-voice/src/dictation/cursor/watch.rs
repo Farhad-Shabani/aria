@@ -62,42 +62,46 @@ impl Watching {
         self.0.is_some()
     }
 
-    #[cfg(feature = "latency-bench")]
     pub(super) fn type_words<'w>(
         &self,
         words: impl Iterator<Item = Word<'w>>,
         caret: &mut Caret,
     ) -> (String, Layout) {
         let mut text = String::new();
-        let mut layout = Layout::default();
+        let mut layout = NO_LAYOUT;
         for word in words {
             let spaced = caret.insert_with(word.text, word.spacing);
-            if self.records()
-                && let Some(piece) = word.piece
-            {
-                // The offset assumes spacing can only prepend one space.
-                let start = text.len() + usize::from(!spaced.starts_with(word.text));
-                layout.push(Placed {
-                    piece,
-                    bytes: start..start + word.text.len(),
-                });
-            }
+            self.place(&mut layout, text.len(), &spaced, &word);
             text.push_str(&spaced);
         }
         (text, layout)
     }
 
+    /// Lays out `typed`, the start of `word` as spaced, `offset` bytes into
+    /// a post. A space the spacing put before the word stays out, so the
+    /// rest of a piece typed later starts where this part ends.
+    #[cfg(feature = "latency-bench")]
+    pub(super) fn place(&self, layout: &mut Layout, offset: usize, typed: &str, word: &Word<'_>) {
+        let Some(piece) = word.piece.filter(|_| self.records()) else {
+            return;
+        };
+        let start = offset + usize::from(typed.starts_with(' ') && !word.text.starts_with(' '));
+        let end = (offset + typed.len()).clamp(start, start + word.text.len());
+        layout.push(Placed {
+            piece,
+            bytes: start..end,
+        });
+    }
+
     #[cfg(not(feature = "latency-bench"))]
     #[inline]
-    pub(super) fn type_words<'w>(
+    pub(super) fn place(
         &self,
-        words: impl Iterator<Item = Word<'w>>,
-        caret: &mut Caret,
-    ) -> (String, Layout) {
-        let text = words
-            .map(|word| caret.insert_with(word.text, word.spacing))
-            .collect();
-        (text, Layout)
+        _layout: &mut Layout,
+        _offset: usize,
+        _typed: &str,
+        _word: &Word<'_>,
+    ) {
     }
 
     pub(super) fn guarded<D: TextDelivery, T>(

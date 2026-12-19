@@ -402,9 +402,9 @@ mod tests {
         board.decoder_done();
         let mut skips = Vec::new();
         loop {
-            match board.next_wake() {
+            match board.next_wake(None) {
                 Wake::Decoded(decoded) if decoded.update.is_none() => skips.push(decoded.read_to),
-                Wake::Decoded(_) | Wake::Snapshot => {}
+                Wake::Decoded(_) | Wake::Snapshot | Wake::Due => {}
                 Wake::DecoderDone => break,
             }
         }

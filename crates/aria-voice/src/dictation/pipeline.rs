@@ -36,12 +36,13 @@ use aria_segmentation::pyannote::Pyannote;
 use aria_settings::StreamingSupport;
 use aria_speaker::wespeaker::WeSpeaker;
 
+use super::preview::{Ghost, Preview, caption_suffix};
 use super::rewrites::{self, CorrectedTranscript, CorrectionSettings};
 use super::{
-    CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
-    DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, GhostSnapshot,
-    HeardSpeaker, Held, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer,
-    StopMode, Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
+    Backlog, CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
+    DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, HeardSpeaker,
+    Held, Paced, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer, StopMode,
+    Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
 
@@ -654,7 +655,6 @@ where
             log_capture_stage(&recording, stage_started);
             let Dictated {
                 finished,
-                mut completion,
                 own_voice,
             } = heard?;
             tracing::info!(
@@ -677,7 +677,7 @@ where
             if settings.delivery_mode == DeliveryMode::Complete {
                 check_execution(control)?;
                 events.emit(DictationStage::Delivering);
-                deliver_transcript(&finished, &mut completion, &recording, control, sinks)?;
+                deliver_transcript(&finished, &recording, control, sinks)?;
             }
             Ok(DictationResult {
                 text: finished.transcript.into_text(),
@@ -846,7 +846,7 @@ where
                 }
             }
             published.ends.names.announce();
-            published.delivery.retry(Instant::now(), sinks);
+            published.delivery.advance(Instant::now(), sinks);
             Ok(())
         };
         let ended = std::thread::scope(|scope| {
@@ -858,11 +858,15 @@ where
             let mut hearing = Hearing::start(scope, decoding, feed, admission, &board, &cancel)
                 .map_err(|error| failed(error, &mut published))?;
             while let Some(event) = hearing
-                .next()
+                .next_until(published.delivery.next_due(Instant::now(), sinks))
                 .map_err(|error| failed(error, &mut published))?
             {
                 act(event, &mut published, sinks)?;
-                published.publish_after_pause(hearing.pause(HELD_WAIT), Instant::now(), sinks)?;
+                published.publish_after_pause(
+                    hearing.pause(DEFERRED_WAIT),
+                    Instant::now(),
+                    sinks,
+                )?;
             }
             let mut ended = hearing
                 .finish()
@@ -991,8 +995,8 @@ where
 struct SegmentEnds<'a, N> {
     corrector: SegmentCorrector<'a>,
     names: Names<'a, N>,
-    /// When a segment last left words held, so a pause is noticed.
-    held_since: Option<Instant>,
+    /// When a segment last left words deferred, so a pause is noticed.
+    deferred_since: Option<Instant>,
 }
 
 /// A press's names, read before each correction, and the readiness last
@@ -1038,7 +1042,7 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
         Self {
             corrector,
             names,
-            held_since: None,
+            deferred_since: None,
         }
     }
 
@@ -1061,26 +1065,30 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
     fn push(&mut self, segment: &TranscriptSegment, text: &str) -> Option<Sourced> {
         self.vocabulary();
         let typed = self.corrector.push_sourced(segment, text);
-        self.held_since = self.corrector.is_holding().then(Instant::now);
+        self.deferred_since = self.corrector.is_deferring().then(Instant::now);
         typed
     }
 
     /// Releases deferred words after a pause. "cd forward slash" keeps
     /// waiting for its next word, and its wait starts over.
     fn release_paused(&mut self) -> Option<Sourced> {
-        if self.corrector.is_holding() {
+        if self.corrector.is_deferring() {
             self.vocabulary();
         }
         let released = self.corrector.release_paused_sourced();
-        self.held_since = self.corrector.is_holding().then(Instant::now);
+        self.deferred_since = self.corrector.is_deferring().then(Instant::now);
         released
     }
 
-    fn is_holding(&self) -> bool {
-        self.corrector.is_holding()
+    fn is_deferring(&self) -> bool {
+        self.corrector.is_deferring()
     }
 
-    /// Everything typed so far, without what is still held.
+    fn deferred_words(&self) -> Option<String> {
+        self.corrector.deferred_words()
+    }
+
+    /// Everything typed so far, without what is still deferred.
     fn text(&self) -> &str {
         self.corrector.text()
     }
@@ -1092,16 +1100,16 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
         self.corrector.finish_sourced()
     }
 
-    /// Whether the held words have waited [`HELD_WAIT`] by `now`.
+    /// Whether the deferred words have waited [`DEFERRED_WAIT`] by `now`.
     fn is_overdue(&self, now: Instant) -> bool {
-        self.held_since
-            .is_some_and(|since| now.duration_since(since) >= HELD_WAIT)
+        self.deferred_since
+            .is_some_and(|since| now.duration_since(since) >= DEFERRED_WAIT)
     }
 }
 
-/// How long the audio stays silent before held words go out, or, with no
+/// How long the audio stays silent before deferred words go out, or, with no
 /// detector, how long they wait. By then the speaker has moved on.
-const HELD_WAIT: Duration = Duration::from_millis(1500);
+const DEFERRED_WAIT: Duration = Duration::from_millis(1500);
 
 /// What one dictation has put out so far: what its segments still hold
 /// back, and their delivery.
@@ -1113,9 +1121,9 @@ struct Published<'a, N> {
 /// Where a dictation's text goes, with the events and logs each step owes.
 struct Delivery<'a> {
     streaming: bool,
-    /// The ghost text shown, until the next segment lands.
-    ghost: Option<Arc<str>>,
-    /// Where the last segment was decoded through: where its held mark
+    ghost: Ghost,
+    preview: Preview,
+    /// Where the last segment was decoded through: where its deferred mark
     /// lands.
     heard_to: u64,
     failure: Option<DictationError>,
@@ -1125,7 +1133,6 @@ struct Delivery<'a> {
     #[cfg(feature = "latency-bench")]
     pieces: u64,
     caption: Option<CaptionSnapshot>,
-    completion: Completion,
     control: &'a ExecutionControl,
     events: &'a DictationEventEmitter,
     started_at: Instant,
@@ -1155,7 +1162,8 @@ impl<'a, N: PressNames> Published<'a, N> {
             ends: SegmentEnds::new(corrector, names),
             delivery: Delivery {
                 streaming,
-                ghost: None,
+                ghost: Ghost::new(control.recording_id()),
+                preview: Preview::default(),
                 heard_to: 0,
                 failure: None,
                 pending_segments: 0,
@@ -1166,7 +1174,6 @@ impl<'a, N: PressNames> Published<'a, N> {
                     .route
                     .delivers()
                     .then(|| CaptionSnapshot::empty(control.recording_id(), false)),
-                completion: Completion::Pending,
                 control,
                 events,
                 started_at,
@@ -1174,7 +1181,7 @@ impl<'a, N: PressNames> Published<'a, N> {
         }
     }
 
-    /// Publishes what `heard` let through: `typed` may open with words held
+    /// Publishes what `heard` let through: `typed` may open with words deferred
     /// from an earlier segment and leave out its own last ones. `speaker` is
     /// the enrolled voice of the press so far, which clients show; the
     /// segment's own label is what history keeps.
@@ -1189,36 +1196,38 @@ impl<'a, N: PressNames> Published<'a, N> {
         S: TranscriptSink,
         S::Error: Into<DictationError>,
     {
-        let delivery = &mut self.delivery;
-        if let Some(caption) = &mut delivery.caption {
-            caption.provisional = Arc::from("");
-        }
-        delivery.ghost = None;
-        delivery.heard_to = heard.window.end;
-        // A streamed segment of only fillers or held words has nothing to type.
-        let Some(typed) = typed else {
-            return Ok(());
+        // The gate dropped its provisional text when it held this segment.
+        self.delivery.preview.gate.clear();
+        self.delivery.preview.deferred = self.ends.deferred_words();
+        self.delivery.heard_to = heard.window.end;
+        // A streamed segment of only fillers or deferred words has nothing to type.
+        let typed = match typed {
+            None => Ok(()),
+            Some(typed) => {
+                // Words held back end the span, so the typed ones end earlier, at a
+                // point no one tracks.
+                let spoken_to = heard
+                    .span
+                    .as_ref()
+                    .filter(|_| !self.ends.is_deferring())
+                    .map(|span| span.end);
+                self.delivery
+                    .type_text(
+                        &typed,
+                        heard.window.start,
+                        heard.span,
+                        spoken_to,
+                        speaker,
+                        sinks,
+                    )
+                    .or_else(|error| self.delivery.undelivered(error))
+            }
         };
-        // Words held back end the span, so the typed ones end earlier, at a
-        // point no one tracks.
-        let spoken_to = heard
-            .span
-            .as_ref()
-            .filter(|_| !self.ends.is_holding())
-            .map(|span| span.end);
-        delivery
-            .type_text(
-                &typed,
-                heard.window.start,
-                heard.span,
-                spoken_to,
-                speaker,
-                sinks,
-            )
-            .or_else(|error| delivery.undelivered(error))
+        self.delivery.show_preview(sinks);
+        typed
     }
 
-    /// With no audio to judge, held words wait [`HELD_WAIT`] by `now`.
+    /// With no audio to judge, deferred words wait [`DEFERRED_WAIT`] by `now`.
     /// Complete delivery holds them to the end of the press.
     fn publish_after_pause<S>(
         &mut self,
@@ -1238,8 +1247,14 @@ impl<'a, N: PressNames> Published<'a, N> {
         if !self.delivery.streaming || !paused {
             return Ok(());
         }
-        let held = self.ends.release_paused();
-        self.delivery.publish_held(held, sinks)
+        let deferred = self.ends.release_paused();
+        if deferred.is_none() {
+            return Ok(());
+        }
+        self.delivery.preview.deferred = self.ends.deferred_words();
+        let published = self.delivery.publish_deferred(deferred, sinks);
+        self.delivery.show_preview(sinks);
+        published
     }
 
     fn publish_ends<S>(self, sinks: &mut S) -> Result<String, DictationError>
@@ -1286,7 +1301,7 @@ impl Delivery<'_> {
 
     /// Publishes the deferred words `held`, corrected as a last segment. A
     /// failure fails the press, as it does for any segment.
-    fn publish_held<S>(
+    fn publish_deferred<S>(
         &mut self,
         held: Option<Sourced>,
         sinks: &mut S,
@@ -1298,13 +1313,13 @@ impl Delivery<'_> {
         let Some(held) = held else {
             return Ok(());
         };
-        // Held words close the last segment, so they end where it was heard to.
+        // Deferred words close the last segment, so they end where it was heard to.
         self.type_text(&held, self.heard_to, None, Some(self.heard_to), None, sinks)
             .or_else(|error| self.undelivered(error))
     }
 
     /// Publishes what the last segment still owes once nothing follows: its
-    /// held words, then its closing mark. Returns everything the press
+    /// deferred words, then its closing mark. Returns everything the press
     /// typed. A cancelled press owes nothing.
     fn publish_ends<N: PressNames, S>(
         &mut self,
@@ -1319,8 +1334,10 @@ impl Delivery<'_> {
             return Ok(ends.text().to_owned());
         }
         let end = ends.finish();
-        let held = self.publish_held(end.words, sinks);
+        self.preview = Preview::default();
+        let held = self.publish_deferred(end.words, sinks);
         self.close_last_sentence(end.mark, sinks);
+        self.show_preview(sinks);
         held.map(|()| end.text)
     }
 
@@ -1370,6 +1387,14 @@ impl Delivery<'_> {
                 spoken_to_ms = spoken_to.map(|end| canonical_duration(end).as_millis()),
                 "dictation segment typed"
             );
+        } else if self.streaming && held == Held::OnPacer {
+            tracing::info!(
+                stage = "delivery",
+                words = text.split_whitespace().count(),
+                elapsed_ms = typed_at.duration_since(self.started_at).as_millis(),
+                spoken_to_ms = spoken_to.map(|end| canonical_duration(end).as_millis()),
+                "dictation segment paced"
+            );
         }
         Ok(())
     }
@@ -1379,11 +1404,36 @@ impl Delivery<'_> {
     fn give_up(&mut self, error: DictationError) {
         self.control.request_recording_stop();
         self.failure = Some(error);
-        self.events
-            .emit(GhostSnapshot::empty(self.control.recording_id()));
+        if let Some(cleared) = self.ghost.clear() {
+            self.events.emit(cleared);
+        }
     }
 
-    fn retry<S>(&mut self, now: Instant, sinks: &mut S)
+    fn next_due<S: TranscriptSink>(&self, now: Instant, sinks: &S) -> Option<Instant> {
+        if let Some(due) = sinks.next_due(now) {
+            return Some(due);
+        }
+        if self.streaming
+            && self.failure.is_none()
+            && !self.waiting
+            && self.ghost.needs_placement()
+            && sinks.backlog().is_some_and(|backlog| backlog.lagging)
+        {
+            return Some(now + super::cursor::PACER_POLL);
+        }
+        None
+    }
+
+    fn place_ghost_if_ready<S: TranscriptSink>(&mut self, sinks: &S) {
+        if self.ghost.needs_placement()
+            && !self.waiting
+            && !sinks.backlog().is_some_and(|backlog| backlog.lagging)
+        {
+            self.show_preview(sinks);
+        }
+    }
+
+    fn advance<S>(&mut self, now: Instant, sinks: &mut S)
     where
         S: TranscriptSink,
         S::Error: Into<DictationError>,
@@ -1391,13 +1441,32 @@ impl Delivery<'_> {
         if !self.streaming || self.failure.is_some() {
             return;
         }
-        if let Err(error) = sinks.retry(now) {
-            let error = stopped_partway(map_sink_error(error, self.control), sinks);
-            self.give_up(log_delivery_error(self.started_at.elapsed(), error));
-            return;
+        self.place_ghost_if_ready(sinks);
+        let paced = match sinks.advance(now) {
+            Ok(paced) => paced,
+            Err(error) => {
+                let error = stopped_partway(map_sink_error(error, self.control), sinks);
+                self.give_up(log_delivery_error(self.started_at.elapsed(), error));
+                return;
+            }
+        };
+        self.progress(paced, sinks.held());
+        self.place_ghost_if_ready(sinks);
+    }
+
+    fn progress(&mut self, paced: Paced, held: Held) {
+        if paced.dropped_mark {
+            self.pending_segments = self.pending_segments.saturating_sub(1);
+            if let Some(cleared) = self.ghost.clear() {
+                self.events.emit(cleared);
+            }
+        } else if (!paced.text.is_empty() || paced.moved)
+            && let Some(ghost) = self.ghost.follow(&paced, &self.preview.text())
+        {
+            self.events.emit(ghost);
         }
         if self.pending_segments != 0 {
-            self.report_delivery(sinks.held());
+            self.report_delivery(held, paced.segments);
         }
     }
 
@@ -1455,6 +1524,7 @@ impl Delivery<'_> {
         if let Some(caption) = &mut self.caption {
             let spaced = Caret::between(&caption.finalized, "").insert_with(text, spacing);
             caption.finalized = caption_suffix(&format!("{}{spaced}", caption.finalized));
+            caption.provisional = caption_suffix(&self.preview.text());
             self.events.emit(caption.clone());
         }
         self.events.emit(DictationStage::SegmentTranscribed {
@@ -1463,19 +1533,23 @@ impl Delivery<'_> {
         });
         if self.streaming {
             self.pending_segments += 1;
-            self.report_delivery(held);
-            self.events
-                .emit(GhostSnapshot::empty(self.control.recording_id()));
+            self.report_delivery(held, 0);
         }
     }
 
-    fn report_delivery(&mut self, held: Held) {
+    fn report_delivery(&mut self, held: Held, paced: usize) {
         match held {
             Held::OnField => {}
+            Held::OnPacer => {
+                let posted = paced.min(self.pending_segments);
+                self.pending_segments -= posted;
+                report_posted(self.events, posted);
+            }
             Held::OnPerson => {
                 if !self.waiting {
                     self.waiting = true;
                     self.events.emit(DictationStage::SegmentQueued);
+                    self.ghost.hidden();
                 }
             }
             Held::Nothing => {
@@ -1501,16 +1575,19 @@ impl Delivery<'_> {
         if !self.streaming {
             return Ok(Dictated {
                 finished,
-                completion: self.completion,
                 own_voice,
             });
         }
         let transcript = Transcript::new(typed)
             .map_err(|error| log_transcription_error(error, self.control, self.started_at))?;
-        // Streaming already typed each segment with its own spacing.
-        let completed = self
-            .completion
-            .publish(Some(&transcript), Attachment::default(), sinks);
+        if sinks.held() == Held::OnPacer && self.failure.is_none() {
+            self.preview = Preview::default();
+            self.show_preview(sinks);
+        }
+        let completed = sinks.completed_with(
+            Utterance::anonymous(transcript.as_str()),
+            &mut |paced, held| self.progress(paced, held),
+        );
         if let Some(error) = self.failure.take() {
             if let Err(error) = completed {
                 let error: DictationError = error.into();
@@ -1532,7 +1609,7 @@ impl Delivery<'_> {
                 .delivered()
                 .is_some_and(|delivery| delivery.outcome == super::DeliveryOutcome::Inserted)
         {
-            self.report_delivery(sinks.held());
+            self.report_delivery(sinks.held(), 0);
         }
         tracing::info!(
             stage = "delivery",
@@ -1545,46 +1622,35 @@ impl Delivery<'_> {
                 transcript,
                 attachment: Attachment::default(),
             },
-            completion: self.completion,
             own_voice,
         })
     }
 
-    /// Hearing decides the preview again whenever it wakes; clients hear of
-    /// a change once.
     fn provisional<S: TranscriptSink>(&mut self, text: &str, sinks: &S) {
-        let shown = caption_suffix(text);
+        text.clone_into(&mut self.preview.gate);
+        self.show_preview(sinks);
+    }
+
+    fn show_preview<S: TranscriptSink>(&mut self, sinks: &S) {
+        let preview = self.preview.text();
+        let shown = caption_suffix(&preview);
         if let Some(caption) = &mut self.caption
             && caption.provisional != shown
         {
             caption.provisional = Arc::clone(&shown);
             self.events.emit(caption.clone());
         }
-        if self.streaming && self.failure.is_none() && self.ghost.as_ref() != Some(&shown) {
-            self.ghost = Some(Arc::clone(&shown));
-            self.events.emit(GhostSnapshot {
-                recording: self.control.recording_id(),
-                text: shown,
-                // Empty text skips the Accessibility read.
-                placement: if text.is_empty() {
-                    None
-                } else {
-                    sinks.placement()
-                },
-            });
+        if self.streaming
+            && self.failure.is_none()
+            && !self.waiting
+            && sinks.held() != Held::OnPerson
+            && let Some(ghost) = self
+                .ghost
+                .show(sinks.backlog(), || sinks.placement(), &preview)
+        {
+            self.events.emit(ghost);
         }
     }
-}
-
-const CAPTION_CHARACTERS: usize = 2_048;
-
-fn caption_suffix(text: &str) -> Arc<str> {
-    let start = text
-        .char_indices()
-        .rev()
-        .nth(CAPTION_CHARACTERS - 1)
-        .map_or(0, |(index, _)| index);
-    Arc::from(&text[start..])
 }
 
 fn log_transcription_error(
@@ -1620,7 +1686,6 @@ fn log_transcription_error(
 /// first, so a cursor that then refuses it cannot lose the utterance.
 fn deliver_transcript<S>(
     finished: &CorrectedTranscript,
-    completion: &mut Completion,
     recording: &RecordingReader,
     control: &ExecutionControl,
     sinks: &mut S,
@@ -1631,8 +1696,10 @@ where
 {
     tracing::info!(stage = "delivery", "dictation stage started");
     let stage_started = Instant::now();
-    completion
-        .publish(Some(&finished.transcript), finished.attachment, sinks)
+    let mut utterance = Utterance::anonymous(finished.transcript.as_str());
+    utterance.spacing.attachment = finished.attachment;
+    sinks
+        .completed(utterance)
         .map_err(|error| map_sink_error(error, control))
         .map_err(|error| log_delivery_error(stage_started.elapsed(), error))?;
     tracing::info!(
@@ -1733,36 +1800,8 @@ fn kept_recording(kept: &[f32]) -> Result<RecordingReader, DictationError> {
 /// A press's text once hearing has ended.
 struct Dictated {
     finished: CorrectedTranscript,
-    /// Whether the sinks still owe the completed transcript.
-    completion: Completion,
     /// Every word typed was the owner's, judged on the whole recording.
     own_voice: bool,
-}
-
-enum Completion {
-    Pending,
-    Published,
-}
-
-impl Completion {
-    fn publish<S: TranscriptSink>(
-        &mut self,
-        transcript: Option<&Transcript>,
-        attachment: Attachment,
-        sinks: &mut S,
-    ) -> Result<(), S::Error> {
-        if matches!(self, Self::Published) {
-            return Ok(());
-        }
-        let Some(transcript) = transcript else {
-            return Ok(());
-        };
-        let mut utterance = Utterance::anonymous(transcript.as_str());
-        utterance.spacing.attachment = attachment;
-        sinks.completed(utterance)?;
-        *self = Self::Published;
-        Ok(())
-    }
 }
 
 /// Two sinks in order. A failure in the first hides that call from the
@@ -1801,8 +1840,18 @@ where
     }
 
     fn completed(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
-        self.0.completed(utterance.clone()).map_err(Into::into)?;
-        self.1.completed(utterance).map_err(Into::into)
+        self.completed_with(utterance, &mut |_, _| {})
+    }
+
+    fn completed_with(
+        &mut self,
+        utterance: Utterance<'_>,
+        posted: &mut impl FnMut(Paced, Held),
+    ) -> Result<(), DictationError> {
+        self.0
+            .completed_with(utterance.clone(), posted)
+            .map_err(Into::into)?;
+        self.1.completed_with(utterance, posted).map_err(Into::into)
     }
 
     fn served_by(&mut self, engine: &'static str) {
@@ -1818,9 +1867,26 @@ where
         self.0.held().max(self.1.held())
     }
 
-    fn retry(&mut self, now: Instant) -> Result<(), DictationError> {
-        self.0.retry(now).map_err(Into::into)?;
-        self.1.retry(now).map_err(Into::into)
+    fn advance(&mut self, now: Instant) -> Result<Paced, DictationError> {
+        let first = self.0.advance(now).map_err(Into::into)?;
+        let second = self.1.advance(now).map_err(Into::into)?;
+        // Only a cursor types, so at most one of them paced anything.
+        Ok(if first == Paced::default() {
+            second
+        } else {
+            first
+        })
+    }
+
+    fn next_due(&self, now: Instant) -> Option<Instant> {
+        match (self.0.next_due(now), self.1.next_due(now)) {
+            (Some(first), Some(second)) => Some(first.min(second)),
+            (first, second) => first.or(second),
+        }
+    }
+
+    fn backlog(&self) -> Option<Backlog> {
+        self.0.backlog().or_else(|| self.1.backlog())
     }
 
     fn placement(&self) -> Option<Placement> {
@@ -1989,10 +2055,10 @@ mod tests {
     use crate::dictation::cursor::QUEUE_RETRY;
     use crate::dictation::testing::FinalLayer;
     use crate::dictation::testing::{
-        CallLog, FieldWithText, Hypotheses, Loud, Operations, PLACED, PlacedDelivery,
-        RecordingDelivery, RecordingSink, settings, timed,
+        CallLog, FieldWithText, Hypotheses, Loud, Operations, PLACED, PacedDelivery,
+        PlacedDelivery, RecordingDelivery, RecordingSink, settings, timed,
     };
-    use crate::dictation::{Cursor, RecordingId};
+    use crate::dictation::{Cursor, GhostSnapshot, RecordingId};
     use crate::speaker::testing::{OWN, Voice, diarizer, tracker};
     use crate::stt::{
         Cadence, ChunkStream, Emitted, Hypothesis, Language, Stream, Streaming, Transcription,
@@ -4489,11 +4555,8 @@ mod tests {
     fn streaming_ghosts_preview_at_the_caret_and_clear_once_typed() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         published.delivery.provisional("turn lift", &sinks);
 
         let heard = heard("turn left");
@@ -4503,23 +4566,306 @@ mod tests {
         drop(events);
 
         let ghosts: Vec<_> = ghosts.iter().collect();
-        assert_eq!(ghosts.len(), 3);
+        assert_eq!(ghosts.len(), 2);
         assert_eq!(ghosts[0].text.as_ref(), "turn lift");
         assert_eq!(
             ghosts[0].placement.as_ref().map(|placed| placed.caret),
             Some(PLACED)
         );
-        assert!(ghosts[1..].iter().all(|ghost| ghost.text.is_empty()));
-        assert!(ghosts[1..].iter().all(|ghost| ghost.placement.is_none()));
+        assert!(ghosts[1].text.is_empty());
+        assert!(ghosts[1].placement.is_none());
+    }
+
+    #[test]
+    fn deferred_words_stay_in_the_ghost_until_they_are_typed() {
+        let (events, ghosts) = ghost_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+
+        let first = heard("open user underscore");
+        publish_corrected(&mut published, first, "open user underscore", &mut sinks).unwrap();
+        // A gate that hides its part leaves the deferred words showing.
+        published.delivery.provisional("", &sinks);
+        published.delivery.provisional("id", &sinks);
+        let next = heard("id");
+        publish_corrected(&mut published, next, "id", &mut sinks).unwrap();
+        drop(published);
+        drop(events);
+
+        let texts: Vec<_> = ghosts.iter().map(|ghost| ghost.text.to_string()).collect();
+        assert_eq!(texts, ["underscore", "underscore id", ""]);
+    }
+
+    #[test]
+    fn a_filler_only_segment_clears_the_provisional_caption() {
+        let (events, snapshots) = caption_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+
+        published.delivery.provisional("um", &sinks);
+        publish_corrected(&mut published, heard("um"), "", &mut sinks).unwrap();
+        drop(published);
+        drop(events);
+
+        let snapshots: Vec<_> = snapshots.iter().collect();
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[0].provisional.as_ref(), "um");
+        assert_eq!(snapshots[1].provisional.as_ref(), "");
+    }
+
+    #[test]
+    fn deferred_words_do_not_flicker_the_ghost_or_duplicate_in_captions() {
+        let (events, received) = std::sync::mpsc::channel();
+        let emitter = DictationEventEmitter::forwarded_by(move |event| {
+            let _ = events.send(event);
+        });
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &emitter);
+
+        published
+            .delivery
+            .provisional("open user underscore", &sinks);
+        publish_corrected(
+            &mut published,
+            heard("open user underscore"),
+            "open user underscore",
+            &mut sinks,
+        )
+        .unwrap();
+        published
+            .publish_after_pause(Pause::Heard, Instant::now(), &mut sinks)
+            .unwrap();
+        drop(published);
+        drop(emitter);
+
+        let all: Vec<_> = received.iter().collect();
+        let ghosts: Vec<_> = all
+            .iter()
+            .filter_map(|event| match event {
+                super::super::DictationEvent::Ghost(ghost) => Some(ghost.text.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ghosts, ["open user underscore", "underscore", ""]);
+
+        for event in &all {
+            if let super::super::DictationEvent::Caption(caption) = event {
+                assert!(
+                    !(caption.finalized.ends_with("underscore")
+                        && caption.provisional.as_ref() == "underscore"),
+                    "duplicate deferred word in caption: finalized={:?} provisional={:?}",
+                    caption.finalized,
+                    caption.provisional
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_words_leave_the_ghost_when_a_pause_types_them() {
+        let (events, ghosts) = ghost_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+
+        let heard = heard("twenty");
+        publish_corrected(&mut published, heard, "twenty", &mut sinks).unwrap();
+        published
+            .publish_after_pause(Pause::Heard, Instant::now(), &mut sinks)
+            .unwrap();
+        drop(published);
+        drop(events);
+
+        let texts: Vec<_> = ghosts.iter().map(|ghost| ghost.text.to_string()).collect();
+        assert_eq!(texts, ["20", ""]);
+    }
+
+    #[test]
+    fn the_caption_shows_deferred_words_as_provisional() {
+        let (events, snapshots) = caption_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+
+        let heard = heard("open user underscore");
+        publish_corrected(&mut published, heard, "open user underscore", &mut sinks).unwrap();
+        drop(published);
+        drop(events);
+
+        let last = snapshots.iter().last().unwrap();
+        assert_eq!(last.finalized.as_ref(), "open user");
+        assert_eq!(last.provisional.as_ref(), "underscore");
+    }
+
+    fn run_paced<N: PressNames, S>(published: &mut Published<'_, N>, sinks: &mut S)
+    where
+        S: TranscriptSink,
+        S::Error: Into<DictationError>,
+    {
+        let mut now = Instant::now();
+        for _ in 0..1_000 {
+            let Some(due) = sinks.next_due(now) else {
+                return;
+            };
+            now = due.max(now);
+            published.delivery.advance(now, sinks);
+        }
+        panic!("the pacer never settled");
+    }
+
+    #[test]
+    fn paced_letters_solidify_in_the_ghost_where_it_was_placed() {
+        let (events, ghosts) = ghost_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let settings = DictationSettings {
+            application: Some(aria_platform::delivery::Application {
+                name: "Slack".into(),
+                bundle_id: Some("com.tinyspeck.slackmacgap".into()),
+            }),
+            ..settings(DeliveryMode::Streaming, OutputMode::Insert)
+        };
+        let mut published =
+            Published::new(&settings, no_terms(), &control, &events, Instant::now());
+        let log = CallLog::default();
+        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
+        sinks.dictation_started(&settings, &control).unwrap();
+
+        let heard = heard("hello world");
+        publish_corrected(&mut published, heard, "hello world", &mut sinks).unwrap();
+        run_paced(&mut published, &mut sinks);
+        drop(published);
+        drop(events);
+
+        let ghosts: Vec<_> = ghosts.iter().collect();
+        let (last, solidifying) = ghosts.split_last().unwrap();
+        assert!(last.text.is_empty());
+        assert!(solidifying.len() > 3, "{ghosts:?}");
+        assert_eq!(solidifying[0].typed_scalars, 0);
+        for (ghost, next) in solidifying.iter().zip(&solidifying[1..]) {
+            assert!(next.typed_scalars > ghost.typed_scalars);
+        }
+        for ghost in solidifying {
+            assert_eq!(ghost.text.as_ref(), "hello world");
+            assert_eq!(
+                ghost.placement.as_ref().map(|placed| placed.caret),
+                Some(PLACED)
+            );
+        }
+    }
+
+    #[test]
+    fn finishing_a_press_advances_the_ghost_until_the_last_post() {
+        let (events, ghosts) = ghost_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let log = CallLog::default();
+        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let text = "red green blue yellow";
+        publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
+        published
+            .finish(finished(Transcript::new(text).unwrap()), false, &mut sinks)
+            .unwrap();
+        let snapshots: Vec<_> = ghosts.try_iter().collect();
+        assert!(snapshots.iter().any(|ghost| ghost.typed_scalars > 0));
+        assert!(snapshots.last().unwrap().text.is_empty());
+    }
+
+    #[test]
+    fn a_lagging_transition_recovers_ghost_placement_before_pacing_the_next_segment() {
+        let (events, ghosts) = ghost_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let settings = DictationSettings {
+            application: Some(aria_platform::delivery::Application {
+                name: "Slack".into(),
+                bundle_id: Some("com.tinyspeck.slackmacgap".into()),
+            }),
+            ..settings(DeliveryMode::Streaming, OutputMode::Insert)
+        };
+        let mut published =
+            Published::new(&settings, no_terms(), &control, &events, Instant::now());
+        let log = CallLog::default();
+        let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut sinks = (
+            log.history(),
+            Cursor::new(PacedDelivery::lagging(log, Arc::clone(&pending))),
+        );
+        sinks.dictation_started(&settings, &control).unwrap();
+
+        publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
+        let mut now = Instant::now() + Duration::from_secs(1);
+        published.delivery.advance(now, &mut sinks);
+        assert!(sinks.1.backlog().unwrap().lagging);
+
+        // Segment 2 arrives while segment 1's final keystroke still lags.
+        publish_corrected(
+            &mut published,
+            heard("blue green"),
+            "blue green",
+            &mut sinks,
+        )
+        .unwrap();
+        pending.store(false, std::sync::atomic::Ordering::Relaxed);
+        now += Duration::from_millis(60);
+        published.delivery.advance(now, &mut sinks);
+        drop(published);
+        drop(events);
+
+        let placed_blue = ghosts
+            .iter()
+            .any(|ghost| ghost.text.contains("blue") && ghost.placement.is_some());
+        assert!(placed_blue, "segment 2 never recovered ghost placement");
+    }
+
+    #[test]
+    fn segments_while_waiting_on_the_person_emit_no_ghost() {
+        let (events, ghosts) = ghost_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut sinks = (
+            CallLog::default().history(),
+            Cursor::new(FailsAfter {
+                typed: 0,
+                refusal: || DeliveryError::TextSelected,
+                delivered: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        );
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+
+        publish_corrected(&mut published, heard("hello"), "hello", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("world"), "world", &mut sinks).unwrap();
+        published.delivery.provisional("again", &sinks);
+        drop(published);
+        drop(events);
+
+        assert!(ghosts.iter().all(|ghost| ghost.text.is_empty()));
+    }
+
+    #[test]
+    fn a_paced_segment_counts_as_delivered_once_its_last_letter_types() {
+        let (events, stages) = stage_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let log = CallLog::default();
+        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+
+        publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("green"), "green", &mut sinks).unwrap();
+        assert!(delivery_stages(stages.try_iter()).is_empty());
+
+        run_paced(&mut published, &mut sinks);
+
+        assert_eq!(
+            delivery_stages(stages.try_iter()),
+            vec![DictationStage::SegmentDelivered; 2]
+        );
     }
 
     #[test]
     fn a_segment_that_fails_to_type_clears_its_ghost_for_good() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        let mut published =
-            Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let mut sinks = (
             CallLog::default().history(),
             Cursor::new(FailsAfter {
@@ -4528,7 +4874,7 @@ mod tests {
                 delivered: std::sync::atomic::AtomicUsize::new(0),
             }),
         );
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         published.delivery.provisional("red", &sinks);
 
         let heard = heard("red");
@@ -5666,12 +6012,12 @@ mod tests {
         // The first retry is still refused. A second one within the interval
         // would type, so a queue still waiting proves it never asked.
         let start = Instant::now();
-        published.delivery.retry(start, &mut sinks);
+        published.delivery.advance(start, &mut sinks);
         published
             .delivery
-            .retry(start + QUEUE_RETRY - Duration::from_millis(1), &mut sinks);
+            .advance(start + QUEUE_RETRY - Duration::from_millis(1), &mut sinks);
         assert_eq!(sinks.held(), Held::OnPerson);
-        published.delivery.retry(start + QUEUE_RETRY, &mut sinks);
+        published.delivery.advance(start + QUEUE_RETRY, &mut sinks);
         assert_eq!(sinks.held(), Held::Nothing);
         drop(published);
         drop(events);
@@ -5696,16 +6042,16 @@ mod tests {
         pending.store(true, std::sync::atomic::Ordering::Relaxed);
         publish_corrected(&mut published, heard("green"), "green", &mut sinks).unwrap();
         let now = Instant::now();
-        published.delivery.retry(now, &mut sinks);
+        published.delivery.advance(now, &mut sinks);
         assert_eq!(sinks.held(), Held::OnField);
         assert_eq!(
             delivery_stages(stages.try_iter()),
             [DictationStage::SegmentDelivered]
         );
         pending.store(false, std::sync::atomic::Ordering::Relaxed);
-        published.delivery.retry(now, &mut sinks);
+        published.delivery.advance(now, &mut sinks);
         assert_eq!(sinks.held(), Held::Nothing);
-        published.delivery.retry(now, &mut sinks);
+        published.delivery.advance(now, &mut sinks);
         drop(published);
         drop(events);
         assert_eq!(delivery_stages(stages), [DictationStage::SegmentDelivered]);
@@ -5719,7 +6065,7 @@ mod tests {
         for text in ["red", "green"] {
             publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
         }
-        published.delivery.retry(Instant::now(), &mut sinks);
+        published.delivery.advance(Instant::now(), &mut sinks);
         assert_eq!(sinks.held(), Held::Nothing);
         drop(published);
         drop(events);
@@ -5854,6 +6200,7 @@ mod tests {
     struct AnswersInTurn {
         answers: Vec<Option<fn() -> DeliveryError>>,
         calls: std::sync::atomic::AtomicUsize,
+        paced: bool,
     }
 
     impl AnswersInTurn {
@@ -5861,6 +6208,7 @@ mod tests {
             Self {
                 answers,
                 calls: std::sync::atomic::AtomicUsize::new(0),
+                paced: false,
             }
         }
     }
@@ -5869,6 +6217,10 @@ mod tests {
         type Prepared = ();
         const DEFAULT_MODE: OutputMode = OutputMode::Insert;
         const OUTLIVES_PROCESS: bool = true;
+
+        fn paces(&self, _: &()) -> Option<aria_platform::delivery::Input> {
+            self.paced.then_some(aria_platform::delivery::Input::Field)
+        }
 
         fn frontmost(&self) -> Option<aria_platform::delivery::Application> {
             None
@@ -5978,6 +6330,38 @@ mod tests {
 
         assert_eq!(segments(&log), ["segment:we should", "segment:."]);
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_refused_paced_mark_neither_retries_alone_nor_counts_as_delivered() {
+        let refusals: [fn() -> DeliveryError; 2] =
+            [|| DeliveryError::CaretMoved, || DeliveryError::TextSelected];
+        for refuse in refusals {
+            let control = ExecutionControl::for_test(StopMode::Manual);
+            let (events, stages) = stage_events();
+            let mut field = AnswersInTurn::new(vec![
+                None,
+                Some(refuse),
+                Some(|| DeliveryError::TargetChanged),
+            ]);
+            field.paced = true;
+            let mut sinks = (CallLog::default().history(), Cursor::new(field));
+            let mut published =
+                start_stream(OutputMode::InsertAndSubmit, &mut sinks, &control, &events);
+            publish_corrected(&mut published, heard("hello."), "hello.", &mut sinks).unwrap();
+            run_paced(&mut published, &mut sinks);
+            published
+                .finish(
+                    finished(Transcript::new("hello.").unwrap()),
+                    false,
+                    &mut sinks,
+                )
+                .unwrap();
+            assert_eq!(
+                delivery_stages(stages.try_iter()),
+                [DictationStage::SegmentDelivered]
+            );
+        }
     }
 
     #[test]
@@ -6117,9 +6501,9 @@ mod tests {
         publish_corrected(&mut published, heard("gold"), "gold", &mut sinks).unwrap();
         pending.store(false, std::sync::atomic::Ordering::Relaxed);
         let start = Instant::now();
-        published.delivery.retry(start, &mut sinks);
+        published.delivery.advance(start, &mut sinks);
         assert_eq!(sinks.held(), Held::OnPerson);
-        published.delivery.retry(start + QUEUE_RETRY, &mut sinks);
+        published.delivery.advance(start + QUEUE_RETRY, &mut sinks);
         assert_eq!(sinks.held(), Held::Nothing);
         drop(published);
         drop(events);
@@ -6413,7 +6797,7 @@ mod tests {
         let mut published = holding_twenty(&settings, &control, &events, &mut sinks);
 
         published
-            .publish_after_pause(Pause::NotYet, Instant::now() + HELD_WAIT, &mut sinks)
+            .publish_after_pause(Pause::NotYet, Instant::now() + DEFERRED_WAIT, &mut sinks)
             .unwrap();
         assert_eq!(segments(&log), ["segment:it is"]);
 
@@ -6518,7 +6902,7 @@ mod tests {
         assert_eq!(segments(&log), ["segment:it is"]);
 
         published
-            .publish_after_pause(Pause::Unjudged, Instant::now() + HELD_WAIT, &mut sinks)
+            .publish_after_pause(Pause::Unjudged, Instant::now() + DEFERRED_WAIT, &mut sinks)
             .unwrap();
         assert_eq!(segments(&log), ["segment:it is", "segment:20"]);
     }
@@ -6547,7 +6931,7 @@ mod tests {
             pipeline.rewritten(&heard("one"), &mut published, &settings.cleanup, &cancel);
 
         assert!(rewritten.is_err());
-        assert!(published.ends.is_holding());
+        assert!(published.ends.is_deferring());
     }
 
     #[test]
@@ -6806,7 +7190,7 @@ mod tests {
         let mut published = holding_twenty(&settings, &control, &events, &mut sinks);
 
         published
-            .publish_after_pause(Pause::Heard, Instant::now() + HELD_WAIT, &mut sinks)
+            .publish_after_pause(Pause::Heard, Instant::now() + DEFERRED_WAIT, &mut sinks)
             .unwrap();
 
         assert_eq!(segments(&log), ["segment:it is"]);
@@ -6835,7 +7219,7 @@ mod tests {
     }
 
     /// A streamed press whose decoder finalizes "it is twenty", waits past
-    /// [`HELD_WAIT`] writing `meanwhile`, then finalizes "one".
+    /// [`DEFERRED_WAIT`] writing `meanwhile`, then finalizes "one".
     fn paused_after_twenty(meanwhile: &'static str) -> Vec<String> {
         use aria_kit::transcription::{OperationSource, OperationStep, TranscriptUpdate};
 
@@ -6848,7 +7232,7 @@ mod tests {
                 let update = match step {
                     1 => TranscriptUpdate::Finalized(TranscriptSegment::new("it is twenty", None)?),
                     2 => {
-                        std::thread::sleep(HELD_WAIT + Duration::from_millis(100));
+                        std::thread::sleep(DEFERRED_WAIT + Duration::from_millis(100));
                         TranscriptUpdate::Provisional {
                             text: meanwhile.to_owned(),
                             source_window: None,

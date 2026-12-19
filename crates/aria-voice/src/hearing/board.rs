@@ -1,10 +1,12 @@
 //! What one hearing's threads tell each other: the decoder's updates, the
 //! walk's snapshots, and when either ends or nobody will listen. Every
-//! change rings one condvar, so no wait needs a timeout to notice it.
+//! change rings one condvar, so no wait needs a timeout to notice it. Only
+//! the caller's own clock, such as typing that falls due, sets a deadline.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Instant;
 
 use aria_kit::audio::RecordingWaker;
 use aria_kit::cancel::CancelToken;
@@ -79,6 +81,8 @@ pub(super) enum Wake {
     /// The walk published a snapshot, or ended.
     Snapshot,
     DecoderDone,
+    /// The caller's deadline passed first.
+    Due,
 }
 
 /// How the walk ended.
@@ -149,13 +153,24 @@ impl Board {
 
     /// The next thing the caller's thread acts on, in the order the threads
     /// produced it: updates first, then a fresh snapshot, then the decoder's
-    /// end once no update is left.
-    pub(super) fn next_wake(&self) -> Wake {
-        let mut state = self.wait_while(self.lock(), |state| {
+    /// end once no update is left. [`Wake::Due`] once `deadline` passes
+    /// with none of them.
+    pub(super) fn next_wake(&self, deadline: Option<Instant>) -> Wake {
+        let waiting = |state: &mut State| {
             state.decoded.is_empty()
                 && !state.walk.as_ref().is_some_and(|walk| walk.unread)
                 && !state.decoder_done
-        });
+        };
+        let mut state = match deadline {
+            None => self.wait_while(self.lock(), waiting),
+            Some(deadline) => {
+                let (state, due) = self.wait_until(self.lock(), deadline, waiting);
+                if due {
+                    return Wake::Due;
+                }
+                state
+            }
+        };
         if let Some(decoded) = state.decoded.pop_front() {
             drop(state);
             #[cfg(feature = "latency-bench")]
@@ -294,6 +309,23 @@ impl Board {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Like [`Self::wait_while`], giving up at `deadline`. True when it gave
+    /// up with `pending` still holding.
+    fn wait_until<'a>(
+        &self,
+        state: MutexGuard<'a, State>,
+        deadline: Instant,
+        mut pending: impl FnMut(&mut State) -> bool,
+    ) -> (MutexGuard<'a, State>, bool) {
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(state, timeout, |state| !self.abandoned() && pending(state))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let due = !self.abandoned() && pending(&mut state);
+        (state, due)
+    }
+
     fn notify(&self, state: MutexGuard<'_, State>) {
         drop(state);
         self.changed.notify_all();
@@ -350,10 +382,23 @@ mod tests {
         board.publish(snapshot());
         board.decoder_done();
 
-        assert!(matches!(board.next_wake(), Wake::Snapshot));
-        assert!(matches!(board.next_wake(), Wake::DecoderDone));
+        assert!(matches!(board.next_wake(None), Wake::Snapshot));
+        assert!(matches!(board.next_wake(None), Wake::DecoderDone));
         board.publish(snapshot());
-        assert!(matches!(board.next_wake(), Wake::Snapshot));
+        assert!(matches!(board.next_wake(None), Wake::Snapshot));
+    }
+
+    #[test]
+    fn a_deadline_wakes_the_caller_with_nothing_else_to_act_on() {
+        let board = Board::new();
+        let recording = RecordingReader::from_samples(&[]);
+        board.start_walk(recording.waker(), snapshot());
+        let deadline = Instant::now() + std::time::Duration::from_millis(20);
+
+        assert!(matches!(board.next_wake(Some(deadline)), Wake::Due));
+        assert!(Instant::now() >= deadline);
+        board.publish(snapshot());
+        assert!(matches!(board.next_wake(Some(deadline)), Wake::Snapshot));
     }
 
     #[test]

@@ -25,7 +25,7 @@ pub use layer::{
 };
 pub use sentences::{
     ClosingMark, HeardBoundary, MarkedWord, Punctuated, SentenceBoundary, SentenceEnds,
-    ends_sentence, without_closing_mark,
+    ends_sentence, without_closing_mark, without_owed_mark,
 };
 pub use spacing::{Attachment, Caret, Ending, Lead, Spacing};
 
