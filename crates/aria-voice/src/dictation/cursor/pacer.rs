@@ -14,7 +14,7 @@ const FINISH_DRAIN: Duration = Duration::from_millis(120);
 const FIRST_GAP: Duration = Duration::from_millis(500);
 /// The share of the gap a segment's letters take. Less than all of it, so
 /// text keeps close to the voice and the flow pauses briefly instead.
-const SPREAD_SHARE: f64 = 0.40;
+const SPREAD_SHARE: f64 = 0.20;
 /// A gap between segments is counted at least this long. Longer gaps than
 /// [`LONGEST_GAP`] are pauses in speech, not its rhythm, and are not counted.
 const SHORTEST_GAP: Duration = Duration::from_millis(250);
@@ -327,7 +327,7 @@ mod tests {
         let start = Instant::now();
         let mut pacer = Pacer::new(start);
         pacer.push(30, start);
-        let pushed = start + ms(100);
+        let pushed = start + pacer.spread() / 2;
         let before = pacer.due_total(pushed);
         pacer.push(30, pushed);
 
@@ -343,18 +343,13 @@ mod tests {
     }
 
     #[test]
-    fn slow_speech_spreads_letters_evenly_up_to_the_lag_limit() {
+    fn slow_speech_spreads_letters_evenly_over_a_fifth_of_the_gap() {
         let (mut pacer, start) = slow_speech();
         pacer.push(100, start);
 
-        assert_eq!(pacer.due(start + MAX_LAG / 2), Due::Letters(50));
-        assert!(matches!(
-            pacer.due(start + MAX_LAG - POST_INTERVAL),
-            Due::Letters(_)
-        ));
-        assert_eq!(pacer.due(start + MAX_LAG - ms(1)), Due::All);
-        assert_eq!(pacer.due(start + MAX_LAG), Due::All);
-        assert!(pacer.next_due(1, start).unwrap() <= start + MAX_LAG);
+        assert_eq!(pacer.due(start + ms(100)), Due::Letters(50));
+        assert_eq!(pacer.due(start + ms(199)), Due::Letters(99));
+        assert_eq!(pacer.due(start + ms(200)), Due::All);
     }
 
     #[test]
@@ -384,17 +379,17 @@ mod tests {
     fn a_short_first_word_types_one_letter_per_post() {
         let start = Instant::now();
         let mut pacer = Pacer::new(start);
-        pacer.push(8, start);
+        pacer.push(4, start);
 
         let mut now = start;
-        for _ in 0..7 {
+        for _ in 0..3 {
             now = pacer.next_due(1, now).unwrap();
             assert_eq!(pacer.due(now - ms(1)), Due::Nothing);
             assert_eq!(pacer.due(now), Due::Letters(1));
             pacer.mark_typed(1, now);
         }
-        assert_eq!(pacer.next_due(1, now), Some(start + ms(200)));
-        assert_eq!(pacer.due(start + ms(200)), Due::All);
+        assert_eq!(pacer.next_due(1, now), Some(start + ms(100)));
+        assert_eq!(pacer.due(start + ms(100)), Due::All);
     }
 
     fn pacing(letters: usize, start: Instant) -> Pacer {
@@ -479,8 +474,7 @@ mod tests {
 
     #[test]
     fn hurrying_types_the_rest_within_the_finish_drain() {
-        let start = Instant::now();
-        let mut pacer = Pacer::new(start);
+        let (mut pacer, start) = slow_speech();
         pacer.push(100, start);
         let stop = start + ms(50);
         pacer.hurry(stop);
@@ -534,7 +528,7 @@ mod tests {
         let start = Instant::now();
         let mut pacer = Pacer::new(start);
         pacer.push(20, start);
-        let mid = start + ms(50);
+        let mid = start + pacer.spread() / 4;
 
         assert_eq!(pacer.next_due(1, mid), Some(mid));
         assert!(pacer.next_due(10, mid).unwrap() > mid);
