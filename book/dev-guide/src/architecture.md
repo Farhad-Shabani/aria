@@ -61,8 +61,8 @@ Choose the call by where the audio comes from, and who ends the recording:
 
 ## Text while speaking
 
-Most engines decode a growing window of audio until successive predictions
-agree on the opening words. Nemotron decodes fixed chunks instead.
+Some engines decode a growing window of audio until successive predictions
+agree on the opening words. Others decode audio in fixed-size chunks.
 Either way, a session hands you finalized segments: text
 that won't change. `next_finalized` returns the next one, and `None` once the
 recording has ended.
