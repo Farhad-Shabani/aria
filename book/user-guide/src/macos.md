@@ -12,9 +12,8 @@ Finish [setup](./quick-start.md) first.
 3. Tap the key again to stop.
 
 On a Mac, you should see your words appear as you speak. Faint words (the inline
-preview) aren't typed yet, and the newest may still change. Each letter turns
-solid as Aria types it. On Linux, the words arrive once you stop. Either way,
-keep the field in front until they do.
+preview) aren't typed yet and may still change. On Linux, the words arrive once
+you stop. Either way, keep the field in front until they do.
 
 ## Tap or hold
 
@@ -72,9 +71,7 @@ the words went.
 
 With **While speaking**, you can type, delete, or click in the field while you
 dictate. Aria types your next words at your cursor, and waits while text is
-selected. In chat apps, documents, browsers, and terminals, Aria types a few
-letters at a time. When Aria pastes directly into a terminal, each phrase
-appears at once. Elsewhere, such as code editors, it types a word at a time.
+selected.
 
 Faint words show only with **While speaking**, in apps that report their cursor.
 With [**Only type my voice**](./speaker-verification.md) on, they wait for your
