@@ -4812,20 +4812,59 @@ mod tests {
         }
     }
 
-    #[test]
-    fn finishing_a_press_advances_the_ghost_until_the_last_post() {
-        let (events, ghosts) = ghost_events();
+    fn finish_with_ghosts(elapsed: Duration) -> Vec<String> {
+        let log = CallLog::default();
+        let shown = log.clone();
+        let events = DictationEventEmitter::forwarded_by(move |event| {
+            if let super::super::DictationEvent::Ghost(ghost) = event {
+                shown.push(format!("ghost:{}:{}", ghost.typed_scalars, ghost.text));
+            }
+        });
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let mut sinks = paced_sinks(PacedDelivery::new);
+        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log.clone())));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let start = Instant::now();
+        sinks.1.set_post_time(start);
         let text = "red green blue yellow";
         publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
+        sinks.1.set_post_time(start + elapsed);
         published
             .finish(finished(Transcript::new(text).unwrap()), false, &mut sinks)
             .unwrap();
-        let snapshots: Vec<_> = ghosts.try_iter().collect();
-        assert!(snapshots.iter().any(|ghost| ghost.typed_scalars > 0));
-        assert!(snapshots.last().unwrap().text.is_empty());
+        log.entries()
+            .into_iter()
+            .filter(|entry| entry.starts_with("ghost:") || entry.starts_with("deliver:"))
+            .collect()
+    }
+
+    #[test]
+    fn finishing_a_press_advances_the_ghost_until_the_last_post() {
+        assert_eq!(
+            finish_with_ghosts(Duration::ZERO),
+            [
+                "ghost:0:red green blue yellow",
+                "deliver:red",
+                "ghost:3:red green blue yellow",
+                "deliver: green",
+                "ghost:9:red green blue yellow",
+                "deliver: blue",
+                "ghost:14:red green blue yellow",
+                "deliver: yellow",
+                "ghost:0:",
+            ]
+        );
+    }
+
+    #[test]
+    fn finishing_with_all_words_due_clears_the_ghost_after_one_post() {
+        assert_eq!(
+            finish_with_ghosts(Duration::from_secs(1)),
+            [
+                "ghost:0:red green blue yellow",
+                "deliver:red green blue yellow",
+                "ghost:0:",
+            ]
+        );
     }
 
     #[test]

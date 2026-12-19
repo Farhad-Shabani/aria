@@ -156,9 +156,36 @@ struct Session<D: TextDelivery> {
     plan: Plan,
     control: Arc<ExecutionControl>,
     insertion: Insertion,
+    clock: PostClock,
     retried: Option<Instant>,
     stage: Stage,
     delivered: Option<Delivered>,
+}
+
+#[derive(Default)]
+struct PostClock {
+    #[cfg(test)]
+    now: Option<Instant>,
+}
+
+impl PostClock {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.now {
+            return now;
+        }
+        Instant::now()
+    }
+
+    fn wait_until(&mut self, due: Instant) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = &mut self.now {
+            *now = (*now).max(due);
+            return *now;
+        }
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        Instant::now()
+    }
 }
 
 enum Stage {
@@ -224,6 +251,7 @@ impl<D: TextDelivery> Session<D> {
             plan,
             control: Arc::clone(control),
             insertion,
+            clock: PostClock::default(),
             retried: None,
             stage: Stage::Typing(armed),
             delivered: None,
@@ -273,13 +301,13 @@ impl<D: TextDelivery> Session<D> {
         delivery: &D,
         posted: &mut impl FnMut(Paced, Held),
     ) -> Result<(), DeliveryError> {
-        self.insertion.hurry(Instant::now());
-        while let Some(due) = self.next_due(Instant::now(), delivery) {
+        self.insertion.hurry(self.clock.now());
+        while let Some(due) = self.next_due(self.clock.now(), delivery) {
             if self.control.should_stop() {
                 return Err(DeliveryError::Cancelled);
             }
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
-            let paced = self.advance(Instant::now(), delivery)?;
+            let now = self.clock.wait_until(due);
+            let paced = self.advance(now, delivery)?;
             if paced != Paced::default() {
                 posted(paced, self.held());
             }
@@ -341,7 +369,7 @@ impl<D: TextDelivery> Session<D> {
                     return Err(self.interrupt(error, has_words));
                 }
                 self.insertion
-                    .enqueue_paced(words, is_mark, || delivery.caret(prepared));
+                    .enqueue_paced(words, is_mark, &self.clock, || delivery.caret(prepared));
                 return Ok(Paced::default());
             }
         }
@@ -514,6 +542,11 @@ impl<D: TextDelivery> Session<D> {
 }
 
 impl<D: TextDelivery> Cursor<D> {
+    #[cfg(test)]
+    pub(super) fn set_post_time(&mut self, now: Instant) {
+        self.session.as_mut().unwrap().clock.now = Some(now);
+    }
+
     pub fn new(delivery: D) -> Self {
         Self {
             delivery: Arc::new(delivery),
@@ -3129,6 +3162,7 @@ mod tests {
     fn queue_closing_mark(cursor: &mut Cursor<Wandering>, words: &str, mark: &str) -> Instant {
         cursor.segment(deferring(words)).unwrap();
         let now = run_pacer(cursor, Instant::now());
+        cursor.set_post_time(now);
         cursor.close_sentence(opened_with_mark(mark)).unwrap();
         now
     }
@@ -3291,14 +3325,16 @@ mod tests {
     fn completion_types_the_backlog_before_the_closing_space() {
         let (log, mut cursor, _) = pacing(Input::Field, true);
         *cursor.delivery.caret.lock().unwrap() = Caret::between("", "next");
-        cursor.segment(streamed("hello world")).unwrap();
         let started = Instant::now();
+        cursor.set_post_time(started);
+        cursor.segment(streamed("hello world")).unwrap();
 
         cursor
             .completed(Utterance::anonymous("hello world"))
             .unwrap();
 
-        assert!(started.elapsed() < Duration::from_millis(500));
+        let finished = cursor.session.as_ref().unwrap().clock.now();
+        assert!(finished - started < Duration::from_millis(500));
         let posts = posts(&log);
         assert!(posts.len() > 2, "typed in pieces: {posts:?}");
         assert_eq!(posts.last().map(String::as_str), Some(" "));
