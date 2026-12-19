@@ -296,6 +296,28 @@ fn a_joined_filename_across_a_pause_keeps_the_extension_once(
     assert_eq!(run.ended_before[1], HeardBoundary::GoesOn);
 }
 
+#[test]
+fn a_compound_in_the_closing_lookback_keeps_the_waiting_word_and_its_new_mark() {
+    const SPOKEN: [Spoken; 2] = across_pause("Main", "Hall", 1.5, 1.9);
+    let run = replay(cadence(20_000), &SPOKEN, 2.05, |window| {
+        if window.len() == sample_at(2.05) {
+            Hypothesis::with_words(
+                "Mainhall.",
+                vec![TimedWord {
+                    start: 0.0,
+                    end: 1.9,
+                }],
+            )
+        } else {
+            whole_hypothesis(&SPOKEN, window)
+        }
+    });
+
+    assert_eq!(run.segments, ["Main", "Hall."]);
+    assert_eq!(run.ended_before[1], HeardBoundary::GoesOn);
+    assert_eq!(run.transcript(), "Main Hall.");
+}
+
 #[rstest::rstest]
 #[case::covers_tail("tree.", 1.95, "tree")]
 #[case::partial_overlap("tree.", 1.6, "tree with")]
