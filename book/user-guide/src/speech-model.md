@@ -30,6 +30,9 @@ first. The rest sit under **Download**, with their size.
 Choosing a model that isn't on your Mac downloads it. Your current model works
 until the download finishes. **Cancel** stops the download.
 
+When an upgrade is available, click **Upgrade** in **Settings → Dictation**.
+Your current model keeps working until you upgrade.
+
 Changing models needs no restart. The first dictation after it may wait while
 the model loads. Recording starts right away, and typing starts once the model
 is ready.

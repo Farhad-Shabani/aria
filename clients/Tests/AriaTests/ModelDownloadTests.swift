@@ -20,10 +20,6 @@ final class ModelDownloadTests: XCTestCase {
         ModelDownload(effects: .init(download: fetch), runner: SetupRunner())
     }
 
-    private func eventually(_ condition: () -> Bool) async {
-        for _ in 0..<1000 where !condition() { await Task.yield() }
-    }
-
     func testADownloadAsksForItsModelAndReportsItsProgress() async {
         let gate = Gate()
         let spy = Spy()

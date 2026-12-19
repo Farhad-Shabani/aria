@@ -156,6 +156,8 @@ struct PaletteModel: Equatable {
     var assistantNames: [Aria_Daemon_V1_AssistantId: String] = [:]
     /// The steps left in Finish Setting Up Aria.
     private(set) var setupSteps = 0
+    var announcement: ReleaseAnnouncement?
+    private var upgradeCommand: PaletteCommand?
     private var prompts: [PaletteCommand] = []
     private var microphones: [PaletteCommand] = []
     /// Already filtered by the query, newest day first.
@@ -248,6 +250,17 @@ struct PaletteModel: Equatable {
     mutating func replace(setupSteps: Int) {
         let selectedID = selected?.id
         self.setupSteps = setupSteps
+        reselect(selectedID)
+    }
+
+    mutating func replace(upgrade: ModelUpgrade?) {
+        let command = upgrade.map(PaletteCommand.reviewUpgrade)
+        guard !query.isEmpty, section == nil, input == nil, listing == nil else {
+            upgradeCommand = command
+            return
+        }
+        let selectedID = selected?.id
+        upgradeCommand = command
         reselect(selectedID)
     }
 
@@ -402,6 +415,12 @@ struct PaletteModel: Equatable {
         renaming = nil
     }
 
+    /// Keep the notice outside the resting selection so Return still runs the first result.
+    var headerAnnouncement: ReleaseAnnouncement? {
+        guard section == nil, input == nil, listing == nil, query.isEmpty else { return nil }
+        return announcement
+    }
+
     var commands: [PaletteCommand] {
         switch listing {
         case .microphones: return matching(microphones)
@@ -413,7 +432,7 @@ struct PaletteModel: Equatable {
             let instructions = query.trimmingCharacters(in: .whitespacesAndNewlines)
             return matching(prompts) + (instructions.isEmpty ? [] : [.oneOff(instructions)])
         }
-        return matching(pageCommands)
+        return matching(pageCommands, including: section == nil ? upgradeCommand : nil)
     }
 
     /// Every command the commands page offers with no prompt input, before search.
@@ -425,12 +444,16 @@ struct PaletteModel: Equatable {
             + (keepsHistory ? HistorySection.allCases.map(PaletteCommand.history) + [.clearHistory] : [])
     }
 
-    private func matching(_ commands: [PaletteCommand]) -> [PaletteCommand] {
+    private func matching(_ commands: [PaletteCommand], including extra: PaletteCommand? = nil) -> [PaletteCommand] {
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return commands }
-        return commands.filter { command in
-            ([command.title] + command.keywords).contains { $0.localizedStandardContains(needle) }
+        func matches(_ command: PaletteCommand) -> Bool {
+            command.title.localizedStandardContains(needle)
+                || command.keywords.contains { $0.localizedStandardContains(needle) }
         }
+        var results = commands.filter(matches)
+        if let extra, matches(extra) { results.append(extra) }
+        return results
     }
 
     /// With nothing typed, history entries take the commands' place: history

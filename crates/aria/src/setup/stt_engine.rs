@@ -36,7 +36,7 @@ pub(super) fn downloads<'a>(
 ) -> impl Iterator<Item = &'a ModelState> {
     models
         .iter()
-        .filter(move |model| model.engine == Some(engine) && model.files.needs_download())
+        .filter(move |model| model.engine == Some(engine) && model.requires_download())
 }
 
 /// Fetches `engine`'s own models not on disk yet. `STEP_MODELS` starts only
@@ -48,19 +48,12 @@ pub(super) fn fetch_engine_models(
     transfer_meter: bool,
     observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
 ) -> Result<Vec<(&'static str, Outcome)>, SetupError> {
-    let (models, protected_legacy) = inspect_models(home, file);
+    let (models, _) = inspect_models(home, file);
     let wanted: Vec<&ModelState> = downloads(&models, engine).collect();
     if !wanted.is_empty() {
         observe(SetupEvent::Started(Step::Models))?;
     }
-    fetch(
-        &aria_settings::config::models_dir(home),
-        &protected_legacy,
-        wanted.into_iter(),
-        |_| true,
-        transfer_meter,
-        observe,
-    )
+    fetch(home, wanted.into_iter(), |_| true, transfer_meter, observe)
 }
 
 fn set_in(

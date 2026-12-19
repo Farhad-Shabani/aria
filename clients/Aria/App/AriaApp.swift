@@ -45,7 +45,11 @@ struct AriaApp: App {
                 FinishSetupMenuItem(
                     setup: appDelegate.setupStatus, health: appDelegate.settingsHealth, poller: poller
                 ) {
-                    appDelegate.settingsPaneRequest.pane = .finishSetup
+                    appDelegate.settingsPaneRequest.destination = .pane(.finishSetup)
+                    appDelegate.settings.request()
+                }
+                MenuAnnouncementRow(announcements: appDelegate.announcements) { row in
+                    appDelegate.settingsPaneRequest.destination = .row(row)
                     appDelegate.settings.request()
                 }
                 Divider()
@@ -96,7 +100,7 @@ struct AriaApp: App {
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Aria") {
-                    appDelegate.settingsPaneRequest.pane = .about
+                    appDelegate.settingsPaneRequest.destination = .pane(.about)
                     appDelegate.settings.request()
                 }
                 CheckForUpdatesCommand(updates: appDelegate.updates)
@@ -229,8 +233,34 @@ private struct FinishSetupMenuItem: View {
     }
 }
 
+private struct MenuAnnouncementRow: View {
+    @ObservedObject var announcements: ReleaseAnnouncements
+    let open: (SettingsRow) -> Void
+
+    var body: some View {
+        if let item = announcements.unread {
+            HStack(spacing: 0) {
+                Button {
+                    announcements.dismiss(item)
+                    open(item.destination)
+                } label: {
+                    HStack(spacing: 8) {
+                        UnreadDot()
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                            Text(item.detail).font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .accessibilityHint("Opens \(item.destination.title) in Settings.")
+                DismissAnnouncementButton { announcements.dismiss(item) }
+                    .padding(.horizontal, 8)
+            }
+        }
+    }
+}
+
 private struct CheckForUpdatesButton: View {
-    private static let dotSide: CGFloat = 6
     @ObservedObject var updates: UpdateController
 
     var body: some View {
@@ -241,8 +271,7 @@ private struct CheckForUpdatesButton: View {
                 Text(updates.actionTitle)
                 Spacer()
                 if updates.isUpdateAvailable {
-                    Circle().fill(.tint).frame(width: Self.dotSide, height: Self.dotSide)
-                        .accessibilityHidden(true)
+                    UnreadDot()
                 }
             }
         }

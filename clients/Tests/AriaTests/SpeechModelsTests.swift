@@ -54,6 +54,29 @@ final class SpeechModelsTests: XCTestCase {
         XCTAssertEqual(models.model("moonshine")?.size, ModelSize.text(250_000_000))
     }
 
+    func testAnInterruptedUpgradeKeepsTheOldModelAvailableOnThisMac() throws {
+        var inspection = Self.mac(running: "parakeet")
+        inspection.models[0].id = "speech-asset"
+        inspection.models[0].label = "Parakeet"
+        inspection.models[0].files = .partial
+        inspection.models[0].legacyBytes = 750_000_000
+        inspection.models[0].upgradeAvailable = true
+
+        let models = SpeechModels(inspection)
+        XCTAssertNil(models.currentDownload)
+        XCTAssertTrue(models.onMac.contains { $0.id == "parakeet" })
+        let upgrade = try XCTUnwrap(models.upgrade)
+        XCTAssertEqual(upgrade.id, "speech-asset")
+        XCTAssertTrue(upgrade.detail.contains("up to \(ModelSize.text(250_000_000))"))
+        XCTAssertTrue(upgrade.detail.contains(ModelSize.text(500_000_000)))
+
+        inspection.sttRunsOn = .server
+        XCTAssertNil(SpeechModels(inspection).upgrade)
+        inspection.sttRunsOn = .local
+        inspection.defaults.sttEngineID = "moonshine"
+        XCTAssertNil(SpeechModels(inspection).upgrade)
+    }
+
     func testAModelSetupCantFetchShowsOnlyWhileItsCurrent() {
         XCTAssertNil(SpeechModels(Self.mac(running: "parakeet")).model("parakeet-mlx"))
 
@@ -67,7 +90,9 @@ final class SpeechModelsTests: XCTestCase {
 
         var pending = Self.mac(running: "parakeet")
         pending.models[0].files = .absent
+        pending.models[0].legacyBytes = 1_000
         let models = SpeechModels(pending)
+        XCTAssertNil(models.upgrade)
         XCTAssertEqual(models.currentDownload?.id, "parakeet")
         XCTAssertEqual(models.currentDownload?.size, ModelSize.text(250_000_000))
     }

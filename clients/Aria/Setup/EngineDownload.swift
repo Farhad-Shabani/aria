@@ -23,7 +23,7 @@ enum EngineDownload: Equatable {
             self = .status("Custom model")
             return
         }
-        let missing = models.filter(\.needsDownload)
+        let missing = models.filter { $0.needsDownload && !$0.upgradeAvailable }
         self = missing.isEmpty ? .status("Downloaded") : .size(ModelSize.download(of: missing))
     }
 

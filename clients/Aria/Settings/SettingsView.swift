@@ -71,10 +71,15 @@ struct SettingsView: View {
         }
         .onChange(of: history.current.pane) { leaveFinishSetupIfDone() }
         .onChange(of: setupItems.isEmpty, initial: true) { leaveFinishSetupIfDone() }
-        .onChange(of: paneRequest.pane, initial: true) { _, pane in
-            guard let pane else { return }
-            history.open(.pane(pane))
-            paneRequest.pane = nil
+        .onChange(of: paneRequest.destination, initial: true) { _, destination in
+            switch destination {
+            case .pane(let pane): history.open(.pane(pane))
+            case .row(let row):
+                reveal(row)
+                focusRequest = row
+            case nil: return
+            }
+            paneRequest.destination = nil
         }
         .task { await settings.sync() }
         .task { await assistantCatalog.load() }
@@ -141,7 +146,8 @@ struct SettingsView: View {
                 openAssistant: { history.open(.assistant) },
                 openStorage: { history.open(.storage) })
         case .dictation:
-            DictationSettings(settings: settings, setup: setupStatus, engineChange: sttEngineChange)
+            DictationSettings(
+                settings: settings, setup: setupStatus, engineChange: sttEngineChange, download: modelDownload)
         case .recognition:
             RecognitionSettings(
                 settings: settings, voices: voices, serverStt: serverStt,

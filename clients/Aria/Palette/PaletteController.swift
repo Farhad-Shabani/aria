@@ -29,7 +29,8 @@ final class PaletteController: ObservableObject {
 
     private let prompts: PromptHotkeys
     private let ask: PressController
-    private let openSettings: @MainActor (SettingsPane?) -> Void
+    private let openSettings: @MainActor (SettingsPaneRequest.Destination?) -> Void
+    let announcements: ReleaseAnnouncements
     private let openSetup: @MainActor () -> Void
     private let setup: SetupStatus
     private let settingsHealth: SettingsHealth
@@ -55,6 +56,8 @@ final class PaletteController: ObservableObject {
     private var replyChange: AnyCancellable?
     private var promptsChange: AnyCancellable?
     private var setupChange: AnyCancellable?
+    private var announcementChange: AnyCancellable?
+    private var upgradeChange: AnyCancellable?
     private var microphonesChange: AnyCancellable?
     /// Where Edit Prompt finds a prompt. `nil` until the app tracks the settings.
     private var settings: DaemonSettings?
@@ -74,7 +77,8 @@ final class PaletteController: ObservableObject {
         prompts: PromptHotkeys, ask: PressController, systemTranscription: SystemTranscriptionStatus,
         history: HistoryState, chats: Chats, unsaved: UnsavedTranscripts,
         events: DaemonEvents, setup: SetupStatus, settingsHealth: SettingsHealth,
-        openSettings: @escaping @MainActor (SettingsPane?) -> Void,
+        announcements: ReleaseAnnouncements,
+        openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void,
         openSetup: @escaping @MainActor () -> Void,
         delivered: @escaping @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void,
         openedByShortcut: @escaping @MainActor () -> Void
@@ -86,6 +90,7 @@ final class PaletteController: ObservableObject {
         self.chats = chats
         self.unsaved = unsaved
         self.openSettings = openSettings
+        self.announcements = announcements
         self.openSetup = openSetup
         self.openedByShortcut = openedByShortcut
         self.setup = setup
@@ -133,6 +138,12 @@ final class PaletteController: ObservableObject {
                 guard let self, !model.lineSelection.isResting else { return }
                 model.lineSelection.follow(transcript.lineIDs)
             }
+        announcementChange = announcements.$unread
+            .sink { [weak self] in self?.model.announcement = $0 }
+        upgradeChange = setup.$speechModels
+            .map(\.upgrade)
+            .removeDuplicates()
+            .sink { [weak self] in self?.model.replace(upgrade: $0) }
         unsavedChange = unsaved.$transcripts
             .sink { [weak self] transcripts in self?.model.replace(unsaved: transcripts) }
         entriesChange = history.$days
@@ -209,9 +220,12 @@ final class PaletteController: ObservableObject {
     }
 
     /// `nil` shows the pane Settings last showed.
-    func showSettings(_ pane: SettingsPane?) {
+    func showSettings(_ destination: SettingsPaneRequest.Destination?) {
         closeForWindow()
-        openSettings(pane)
+        if let item = announcements.unread, destination == .row(item.destination) {
+            announcements.dismiss(item)
+        }
+        openSettings(destination)
     }
 
     func openSettingsFile() {
@@ -250,8 +264,8 @@ final class PaletteController: ObservableObject {
             close()
             gesture.chose(id)
             prompts.press(id)
-        case .openSettings(let pane):
-            showSettings(pane)
+        case .openSettings(let destination):
+            showSettings(destination)
         case .openSetup:
             closeForWindow()
             openSetup()
@@ -497,7 +511,7 @@ final class PaletteController: ObservableObject {
         case .copyPairingCode(let invite, let expiresAt): phonePairing?.copy(invite, until: expiresAt)
         case .turnOnPhonePairing:
             guard let phonePairing else { return }
-            showSettings(.phone)
+            showSettings(.pane(.phone))
             Task { await phonePairing.turn(on: true) }
         case .showInFinder(let file):
             close()

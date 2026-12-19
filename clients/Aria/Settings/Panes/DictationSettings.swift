@@ -4,6 +4,7 @@ struct DictationSettings: View {
     let settings: DaemonSettings
     @ObservedObject var setup: SetupStatus
     let engineChange: SttEngineChange
+    let download: ModelDownload
 
     var body: some View {
         SettingsForm(settings: settings) { editor in
@@ -11,10 +12,7 @@ struct DictationSettings: View {
                 for: editor.snapshot.outputMode, in: settings.streamingUnavailable)
             let delivery = DictationEdits.shownDelivery(editor.snapshot.deliveryMode, canStream: unavailable == nil)
             Section {
-                SpeechModelPicker(
-                    setup: setup, engineChange: engineChange
-                )
-                .settingsRow(.speechModel)
+                SpeechModelPicker(setup: setup, engineChange: engineChange, download: download)
                 deliveryPicker(editor, shown: delivery, unavailable: unavailable)
                     .settingsRow(.deliver)
             }

@@ -4,10 +4,6 @@ import XCTest
 
 @MainActor
 final class SttEngineChangeTests: XCTestCase {
-    private func eventually(_ condition: () -> Bool) async {
-        for _ in 0..<1000 where !condition() { await Task.yield() }
-    }
-
     func testAChangeFollowsSetupThroughTheDownloadAndTheWrite() async {
         let gate = Gate()
         var requested: Aria_Setup_V1_SetSttEngineRequest?

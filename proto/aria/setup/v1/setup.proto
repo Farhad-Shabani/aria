@@ -104,6 +104,11 @@ message Model {
   repeated ModelUse used_by = 7;
   // Display name: its engine's label, else its title.
   string label = 8;
+  // Bytes in older files eligible for removal. Setup rechecks the settings
+  // before cleanup to protect files still in use.
+  uint64 legacy_bytes = 9;
+  // An older version can stand in until the user requests the current files.
+  bool upgrade_available = 10;
 }
 
 // The settings table that loads a model.

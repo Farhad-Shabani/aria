@@ -11,11 +11,17 @@ struct SpeechModels: Equatable {
     private(set) var models: [Model] = []
     /// Nil before the first inspection.
     private(set) var current: String?
+    private(set) var upgrade: ModelUpgrade?
 
     init() {}
 
     init(_ inspection: Aria_Setup_V1_Inspection) {
         current = inspection.defaults.sttEngineID
+        if inspection.sttRunsOn != .server,
+            let model = inspection.models.first(where: { $0.engineID == current && $0.upgradeAvailable })
+        {
+            upgrade = ModelUpgrade(model)
+        }
         models = inspection.sttChoices.compactMap { choice in
             guard choice.settable || choice.id == current else {
                 return nil

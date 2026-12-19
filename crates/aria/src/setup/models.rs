@@ -84,7 +84,7 @@ fn download_at(
 ) -> Result<(&'static str, Outcome), SetupError> {
     let _lock = super::lock_setup(&aria_settings::default_path(home))?;
     let file = settings_file::read(home)?;
-    let (model, protected_legacy) = named(home, &file, name)?;
+    let (model, _) = named(home, &file, name)?;
     if model.files == ModelFiles::External {
         return Err(SetupError::ModelLoadedElsewhere { name: model.name });
     }
@@ -93,8 +93,7 @@ fn download_at(
     }
     observe(SetupEvent::Started(Step::Models))?;
     let fetched = fetch(
-        &aria_settings::config::models_dir(home),
-        &protected_legacy,
+        home,
         std::iter::once(&model),
         |_| true,
         transfer_meter,
