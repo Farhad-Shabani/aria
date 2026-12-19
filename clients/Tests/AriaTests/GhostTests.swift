@@ -3,9 +3,10 @@ import XCTest
 @testable import Aria
 
 final class GhostStateTests: XCTestCase {
-    private func snapshot(text: String = "", placed: Bool = true) -> Aria_Daemon_V1_GhostSnapshot {
+    private func snapshot(text: String = "", typed: UInt32 = 0, placed: Bool = true) -> Aria_Daemon_V1_GhostSnapshot {
         var snapshot = Aria_Daemon_V1_GhostSnapshot()
         snapshot.text = text
+        snapshot.typedScalars = typed
         if placed {
             snapshot.placement.caret.height = 16
         }
@@ -21,34 +22,175 @@ final class GhostStateTests: XCTestCase {
     func testPlacedWordsShowUntilTheyLand() {
         var state = enabled()
         state.apply(snapshot(text: "turn lift"), now: 0)
-        XCTAssertTrue(state.isVisible)
+        XCTAssertTrue(state.isVisible(now: 0))
         XCTAssertEqual(state.text, "turn lift")
         state.apply(snapshot(), now: 1)
-        XCTAssertFalse(state.isVisible)
+        XCTAssertFalse(state.isVisible(now: 1))
     }
 
     func testWordsWithoutACaretShowNothing() {
         var state = enabled()
         state.apply(snapshot(text: "turn lift", placed: false), now: 0)
-        XCTAssertFalse(state.isVisible)
+        XCTAssertFalse(state.isVisible(now: 0))
     }
 
     func testTurningItOffClearsAndKeepsItHidden() {
         var state = enabled()
         state.apply(snapshot(text: "words"), now: 0)
         state.setEnabled(false)
-        XCTAssertFalse(state.isVisible)
+        XCTAssertFalse(state.isVisible(now: 0))
         state.apply(snapshot(text: "words"), now: 1)
-        XCTAssertFalse(state.isVisible)
+        XCTAssertFalse(state.isVisible(now: 1))
     }
 
     func testAGhostLeftAloneExpires() {
         var state = enabled()
         state.apply(snapshot(text: "words"), now: 0)
         state.expire(now: GhostState.expiry - 0.1)
-        XCTAssertTrue(state.isVisible)
+        XCTAssertTrue(state.isVisible(now: GhostState.expiry - 0.1))
         state.expire(now: GhostState.expiry)
-        XCTAssertFalse(state.isVisible)
+        XCTAssertFalse(state.isVisible(now: GhostState.expiry))
+    }
+
+    private func assertRuns(
+        _ state: GhostState,
+        now: TimeInterval,
+        _ expected: [(text: String, ink: Double)],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let runs = state.inkRuns(now: now)
+        XCTAssertEqual(runs.map(\.text), expected.map(\.text), file: file, line: line)
+        for (run, want) in zip(runs, expected) {
+            XCTAssertEqual(run.ink, want.ink, accuracy: 0.001, file: file, line: line)
+        }
+    }
+
+    func testUntypedWordsDrawInOneFullRun() {
+        var state = enabled()
+        state.apply(snapshot(text: "turn lift"), now: 0)
+        assertRuns(state, now: GhostState.appearDuration, [("turn lift", 1)])
+    }
+
+    func testTypedLettersDrawClearAndTheRestInFull() {
+        var state = enabled()
+        state.reducesMotion = true
+        state.apply(snapshot(text: "hello world"), now: 0)
+        state.apply(snapshot(text: "hello world", typed: 5), now: 1)
+        assertRuns(state, now: 1, [("hello", 0), (" world", 1)])
+        XCTAssertTrue(state.isVisible(now: 1))
+
+        state.apply(snapshot(text: "hello world", typed: 11), now: 2)
+        XCTAssertFalse(state.isVisible(now: 2))
+    }
+
+    func testATypedLetterFadesOutAsTheFieldTakesIt() {
+        var state = enabled()
+        state.apply(snapshot(text: "hello"), now: 0)
+        state.apply(snapshot(text: "hello", typed: 2), now: 1)
+        assertRuns(state, now: 1, [("hello", 1)])
+        assertRuns(state, now: 1 + GhostState.solidifyDuration / 2, [("he", 0.5), ("llo", 1)])
+        assertRuns(state, now: 1 + GhostState.solidifyDuration, [("he", 0), ("llo", 1)])
+        XCTAssertTrue(state.isFading(now: 1.01))
+        XCTAssertFalse(state.isFading(now: 1.2))
+    }
+
+    func testTypedLettersFadeOutWhileTheRestStillAppears() {
+        var state = enabled()
+        state.apply(snapshot(text: "hello"), now: 0)
+        let typedAt = GhostState.appearDuration / 2
+        state.apply(snapshot(text: "hello", typed: 2), now: typedAt)
+        let now = typedAt + GhostState.solidifyDuration / 2
+        assertRuns(state, now: now, [("he", 0.25), ("llo", now / GhostState.appearDuration)])
+    }
+
+    func testOnlyNewWordsFadeIn() {
+        var state = enabled()
+        state.apply(snapshot(text: "hello"), now: 0)
+        state.apply(snapshot(text: "hello world"), now: 1)
+        assertRuns(state, now: 1, [("hello", 1), (" world", 0)])
+        assertRuns(state, now: 1 + GhostState.appearDuration / 2, [("hello", 1), (" world", 0.5)])
+        assertRuns(state, now: 1 + GhostState.appearDuration, [("hello world", 1)])
+    }
+
+    func testLettersKeepTheirInkWhenTheGhostMovesToTheCaret() {
+        var state = enabled()
+        state.apply(snapshot(text: "hello world"), now: 0)
+        var moved = snapshot(text: "lo world again")
+        moved.placement.caret.x = 40
+        state.apply(moved, now: 1)
+        assertRuns(state, now: 1, [("lo world", 1), (" again", 0)])
+    }
+
+    func testReduceMotionChangesInkAtOnce() {
+        var state = enabled()
+        state.reducesMotion = true
+        state.apply(snapshot(text: "hello"), now: 0)
+        state.apply(snapshot(text: "hello", typed: 2), now: 1)
+        state.apply(snapshot(text: "hello world", typed: 2), now: 1)
+        assertRuns(state, now: 1, [("he", 0), ("llo world", 1)])
+        XCTAssertFalse(state.isFading(now: 1))
+    }
+
+    func testALongGhostKeepsItsStartWhereItIsPlaced() {
+        var state = enabled()
+        state.apply(snapshot(text: "a" + String(repeating: "b", count: 3000)), now: 0)
+        XCTAssertEqual(state.text.unicodeScalars.count, 2048)
+        XCTAssertTrue(state.text.hasPrefix("ab"))
+    }
+
+    func testTypedResetAtSamePlacementDoesNotHideUntypedWords() {
+        var state = enabled()
+        state.apply(snapshot(text: "hello world"), now: 0)
+        state.apply(snapshot(text: "hello world", typed: 5), now: 1)
+        // Re-anchored at the same caret rect with typed reset to 0.
+        state.apply(snapshot(text: " world more", typed: 0), now: 1.02)
+        assertRuns(state, now: 1.02, [(" world", 1), (" more", 0)])
+        assertRuns(state, now: 1.2, [(" world more", 1)])
+    }
+
+    func testPrefixMismatchAtSamePlacementDoesNotShowTypedWords() {
+        var state = enabled()
+        state.apply(snapshot(text: "hi"), now: 0)
+        // A dropped update jumped straight to different text with typed > 0.
+        state.apply(snapshot(text: "hello world", typed: 5), now: 0.02)
+        assertRuns(state, now: 0.02, [("hello world", 0)])
+        assertRuns(state, now: 0.02 + GhostState.appearDuration / 2, [("hello", 0), (" world", 0.5)])
+        assertRuns(state, now: 0.2, [("hello", 0), (" world", 1)])
+    }
+
+    func testFullyTypedGhostHidesOnceSolidifyFinishes() {
+        var state = enabled()
+        state.apply(snapshot(text: "hello"), now: 0)
+        state.apply(snapshot(text: "hello", typed: 5), now: 1)
+        XCTAssertTrue(state.isVisible(now: 1))
+        XCTAssertTrue(state.isVisible(now: 1 + GhostState.solidifyDuration / 2))
+        XCTAssertFalse(state.isVisible(now: 1 + GhostState.solidifyDuration))
+    }
+
+    func testEnablingReduceMotionMidFadeClearsActiveFades() {
+        var state = enabled()
+        state.apply(snapshot(text: "hello"), now: 0)
+        state.apply(snapshot(text: "hello", typed: 2), now: 0.02)
+        XCTAssertTrue(state.isFading(now: 0.02))
+
+        state.reducesMotion = true
+        state.apply(snapshot(text: "hello", typed: 5), now: 0.03)
+        XCTAssertFalse(state.isFading(now: 0.03))
+        XCTAssertFalse(state.isVisible(now: 0.03))
+    }
+
+    func testMultiScalarGraphemeIsNeverSplitAcrossInkRuns() {
+        var state = enabled()
+        state.apply(snapshot(text: "👍"), now: 0)
+        state.apply(snapshot(text: "👍🏽"), now: 1)
+        assertRuns(state, now: 1, [("👍🏽", 0)])
+
+        state.apply(snapshot(text: "🇺🇸"), now: 2)
+        var moved = snapshot(text: "🇸🇪")
+        moved.placement.caret.x = 40
+        state.apply(moved, now: 3)
+        assertRuns(state, now: 3, [("🇸🇪", 0)])
     }
 }
 
