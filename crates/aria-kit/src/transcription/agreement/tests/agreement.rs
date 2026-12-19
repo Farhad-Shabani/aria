@@ -198,14 +198,11 @@ fn a_compound_before_the_delivery_boundary_stays_whole() {
 
 #[test]
 fn a_compound_does_not_take_its_suffix_from_later_speech() {
-    let mut agreement = Agreement::default();
     let main = ("Main", 0.0, 0.4);
-    agreement.agree(spoken_at(&[main]), None);
-    agreement.agree(spoken_at(&[main, ("hall", 0.8, 1.1)]), None);
-    let later = spoken_at(&[("Mainhall", 0.0, 0.4), ("liked", 0.8, 1.1)]);
+    let later = [("Mainhall", 0.0, 0.4), ("liked", 0.8, 1.1)];
     assert_eq!(
-        text_of(confirmed(&mut agreement, later)).as_deref(),
-        Some("liked")
+        typed_through(&[&[main], &[main, ("hall", 0.8, 1.1)], &later, &later]),
+        "Main liked"
     );
 }
 

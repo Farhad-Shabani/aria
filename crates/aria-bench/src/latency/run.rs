@@ -1221,7 +1221,7 @@ exit 1
     }
 
     #[test]
-    fn retained_profiles_survive_rescoring_without_extending_version_four_settings() {
+    fn rescoring_keeps_agreement_labels_without_changing_saved_settings() {
         let fixture = fixture();
         let mut settings = settings(Output::Memory);
         settings.agreement = Some("200x3".parse().unwrap());

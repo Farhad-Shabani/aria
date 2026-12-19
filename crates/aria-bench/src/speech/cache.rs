@@ -730,6 +730,10 @@ mod tests {
         assert_eq!(cached.wall, Duration::from_millis(1500));
     }
 
+    fn first_key(matrix: &Matrix) -> CacheKey {
+        CacheKey::hash(&matrix.cells().next().unwrap()).unwrap()
+    }
+
     #[test]
     fn the_key_follows_contents_not_paths() {
         let harness = Harness::new();
@@ -740,12 +744,11 @@ mod tests {
             &["a"],
             Some(harness.model()),
         );
-        let key = |matrix: &Matrix| CacheKey::hash(&matrix.cells().next().unwrap()).unwrap();
-        let original = key(&harness.matrix);
+        let original = first_key(&harness.matrix);
 
-        assert_eq!(original, key(&elsewhere));
+        assert_eq!(original, first_key(&elsewhere));
         fs::write(harness.model().join("weights.bin"), "other").unwrap();
-        assert_ne!(original, key(&harness.matrix));
+        assert_ne!(original, first_key(&harness.matrix));
     }
 
     #[test]
@@ -850,9 +853,8 @@ mod tests {
             &["b"],
             Some(harness.model()),
         );
-        let key = |matrix: &Matrix| CacheKey::hash(&matrix.cells().next().unwrap()).unwrap();
 
-        assert_ne!(key(&harness.matrix), key(&renamed));
+        assert_ne!(first_key(&harness.matrix), first_key(&renamed));
     }
 
     #[test]
@@ -875,7 +877,7 @@ mod tests {
                 },
             )
             .unwrap();
-            CacheKey::hash(&matrix.cells().next().unwrap()).unwrap()
+            first_key(&matrix)
         };
 
         let original = key("macOS 27.2", None, None);
@@ -908,7 +910,7 @@ mod tests {
                 },
             )
             .unwrap();
-            CacheKey::hash(&matrix.cells().next().unwrap()).unwrap()
+            first_key(&matrix)
         };
         let model = directory.path().join("model");
         fs::create_dir(&model).unwrap();

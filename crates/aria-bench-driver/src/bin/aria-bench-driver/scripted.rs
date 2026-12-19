@@ -8,6 +8,22 @@ use aria_voice::stt::{
 
 use crate::engine::StreamPlan;
 
+pub(crate) fn speech(directory: &std::path::Path) -> std::path::PathBuf {
+    let audio = directory.join("speech.wav");
+    crate::write_entry(
+        &audio,
+        include_bytes!("../../../../aria-kit/tests/fixtures/speech.wav"),
+    );
+    audio
+}
+
+#[cfg(all(feature = "latency-bench", target_os = "macos"))]
+pub(crate) const PACING: aria_bench_driver::Pacing = aria_bench_driver::Pacing {
+    origin: aria_bench_driver::Origin::Press,
+    release_delay_ms: 100,
+    chunk_samples: 1_600,
+};
+
 pub(crate) fn plan() -> StreamPlan {
     StreamPlan {
         stream: Stream::Agreement {

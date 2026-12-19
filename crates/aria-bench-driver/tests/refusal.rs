@@ -8,6 +8,14 @@ use aria_bench_driver::{Depth, Device, DriverExit, Engine, Job, write_job};
 use aria_kit::primitives::cancel::CancelToken;
 use aria_kit::primitives::process::{Bounds, Capture, run};
 
+fn bounds(stdout: Capture) -> Bounds {
+    Bounds {
+        timeout: Duration::from_secs(60),
+        stdout,
+        stderr: Capture::KeepTail(64 * 1024),
+    }
+}
+
 #[test]
 fn a_refused_whisper_job_writes_only_the_drivers_reason() {
     let directory = tempfile::tempdir().unwrap();
@@ -29,11 +37,7 @@ fn a_refused_whisper_job_writes_only_the_drivers_reason() {
     write_job(&path, &job).unwrap();
     let mut command = Command::new(Path::new(env!("CARGO_BIN_EXE_aria-bench-driver")));
     command.arg(&path).env_clear().env("HOME", directory.path());
-    let bounds = Bounds {
-        timeout: Duration::from_secs(60),
-        stdout: Capture::KeepTail(0),
-        stderr: Capture::KeepTail(64 * 1024),
-    };
+    let bounds = bounds(Capture::KeepTail(0));
 
     let ended = run(&mut command, &[], bounds, &CancelToken::new()).unwrap();
 
@@ -88,11 +92,7 @@ fn a_driver_without_latency_bench_refuses_a_latency_job_before_its_timeline() {
     write_latency_job(&path, &job).unwrap();
     let mut command = Command::new(Path::new(env!("CARGO_BIN_EXE_aria-bench-driver")));
     command.arg(&path).env_clear().env("HOME", directory.path());
-    let bounds = Bounds {
-        timeout: Duration::from_secs(60),
-        stdout: Capture::KeepTail(64 * 1024),
-        stderr: Capture::KeepTail(64 * 1024),
-    };
+    let bounds = bounds(Capture::KeepTail(64 * 1024));
 
     let ended = run(&mut command, &[], bounds, &CancelToken::new()).unwrap();
 
@@ -113,11 +113,7 @@ fn a_driver_without_latency_bench_refuses_a_latency_job_before_its_timeline() {
 fn the_accessibility_probe_answers_without_a_job() {
     let mut command = Command::new(Path::new(env!("CARGO_BIN_EXE_aria-bench-driver")));
     command.arg(aria_platform::accessibility::CHECK_SUBCOMMAND);
-    let bounds = Bounds {
-        timeout: Duration::from_secs(60),
-        stdout: Capture::KeepTail(0),
-        stderr: Capture::KeepTail(64 * 1024),
-    };
+    let bounds = bounds(Capture::KeepTail(0));
 
     let ended = run(&mut command, &[], bounds, &CancelToken::new()).unwrap();
 

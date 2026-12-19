@@ -500,10 +500,14 @@ mod tests {
     }
 
     #[test]
-    fn agreement_rejects_a_stalled_stride_or_a_single_prediction() {
+    fn agreement_rejects_invalid_command_line_profiles() {
         for invalid in ["0x3", "200x1", "200", "200x3x4"] {
             assert!(invalid.parse::<AgreementProfile>().is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn a_job_cannot_request_a_zero_stride_or_a_single_prediction() {
         for (stride_ms, predictions) in [(0, 3), (200, 1)] {
             let value = serde_json::json!({"stride_ms": stride_ms, "predictions": predictions});
             assert!(serde_json::from_value::<AgreementProfile>(value).is_err());

@@ -4739,6 +4739,13 @@ mod tests {
         assert_eq!(last.provisional.as_ref(), "underscore");
     }
 
+    fn paced_sinks(
+        delivery: impl FnOnce(CallLog) -> PacedDelivery,
+    ) -> (RecordingSink, Cursor<PacedDelivery>) {
+        let log = CallLog::default();
+        (log.history(), Cursor::new(delivery(log)))
+    }
+
     fn run_paced<N: PressNames, S>(published: &mut Published<'_, N>, sinks: &mut S)
     where
         S: TranscriptSink,
@@ -4768,8 +4775,7 @@ mod tests {
         };
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let log = CallLog::default();
-        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
+        let mut sinks = paced_sinks(PacedDelivery::new);
         sinks.dictation_started(&settings, &control).unwrap();
 
         let heard = heard("hello world");
@@ -4799,8 +4805,7 @@ mod tests {
     fn finishing_a_press_advances_the_ghost_until_the_last_post() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let log = CallLog::default();
-        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
+        let mut sinks = paced_sinks(PacedDelivery::new);
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         let text = "red green blue yellow";
         publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
@@ -4825,12 +4830,8 @@ mod tests {
         };
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let log = CallLog::default();
         let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut sinks = (
-            log.history(),
-            Cursor::new(PacedDelivery::lagging(log, Arc::clone(&pending))),
-        );
+        let mut sinks = paced_sinks(|log| PacedDelivery::lagging(log, Arc::clone(&pending)));
         sinks.dictation_started(&settings, &control).unwrap();
 
         publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
@@ -4885,8 +4886,7 @@ mod tests {
     fn a_paced_segment_counts_as_delivered_once_its_last_letter_types() {
         let (events, stages) = stage_events();
         let control = ExecutionControl::for_test(StopMode::Manual);
-        let log = CallLog::default();
-        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log)));
+        let mut sinks = paced_sinks(PacedDelivery::new);
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();

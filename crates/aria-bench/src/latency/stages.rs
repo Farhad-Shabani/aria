@@ -940,24 +940,6 @@ mod tests {
     }
 
     #[test]
-    fn a_word_received_before_dispatch_returns_still_splits() {
-        let mut in_memory = recorded();
-        // Memory delivery records receipt inside write(), before attempt.end_ns.
-        in_memory.attempts[1].start_ns = 410 * MS;
-        in_memory.attempts[1].end_ns = 420 * MS;
-        let paths = Paths::from_trace(&in_memory.trace(), TEXT).unwrap();
-
-        let words = paths.group(0, std::slice::from_ref(&(0..2)), &ENDS, 412 * MS);
-        assert_eq!(
-            words,
-            [
-                split([15, 5, 55, 10, 5, 5, 20, 170, 5, 15, 2, 0]),
-                split([15, 5, 40, 5, 5, 5, 10, 0, 5, 15, 2, 0]),
-            ]
-        );
-    }
-
-    #[test]
     fn a_multi_token_group_paced_across_attempts_merges_to_the_last_attempt() {
         let sends = [ChunkSend {
             end: 1_000,

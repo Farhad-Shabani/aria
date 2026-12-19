@@ -336,12 +336,17 @@ mod tests {
         assert_eq!(pacer.due(next - ms(1)), Due::Nothing);
     }
 
+    fn pacing(letters: usize, start: Instant) -> Pacer {
+        let mut pacer = Pacer::new(start);
+        pacer.push(letters, start);
+        pacer
+    }
+
     #[test]
     fn hurrying_keeps_progress_toward_the_next_letter() {
         let start = Instant::now();
         for posted in [0, 3] {
-            let mut pacer = Pacer::new(start);
-            pacer.push(4, start);
+            let mut pacer = pacing(4, start);
             let interval = pacer.spread() / 4;
             for at in 1..=posted {
                 pacer.mark_typed(1, start + interval * at);
@@ -358,8 +363,7 @@ mod tests {
     #[test]
     fn a_closing_mark_keeps_the_tail_on_schedule_and_posts_spaced() {
         let start = Instant::now();
-        let mut pacer = Pacer::new(start);
-        pacer.push(10, start);
+        let mut pacer = pacing(10, start);
         let end = start + pacer.spread();
         pacer.mark_typed(8, end - POST_INTERVAL);
         let stop = end - ms(5);
@@ -378,8 +382,7 @@ mod tests {
     #[test]
     fn a_closing_mark_joins_an_already_due_final_post() {
         let start = Instant::now();
-        let mut pacer = Pacer::new(start);
-        pacer.push(4, start);
+        let mut pacer = pacing(4, start);
         let stop = start + pacer.spread();
         pacer.push_mark(1, stop);
         pacer.hurry(stop);
@@ -391,8 +394,7 @@ mod tests {
     fn hurrying_fits_spaced_posts_within_the_finish_drain() {
         let start = Instant::now();
         for letters in [7, 1_500] {
-            let mut pacer = Pacer::new(start);
-            pacer.push(letters, start);
+            let mut pacer = pacing(letters, start);
             pacer.hurry(start);
             let mut now = start;
             let mut left = letters;

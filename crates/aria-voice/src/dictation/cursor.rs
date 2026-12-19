@@ -3106,8 +3106,9 @@ mod tests {
     #[test]
     fn a_pending_post_cannot_keep_the_preview_after_focus_loss() {
         let (_, mut cursor, _) = pacing(Input::Field, true);
+        let now = Instant::now();
         cursor.segment(streamed("hello")).unwrap();
-        let due = cursor.next_due(Instant::now()).unwrap();
+        let due = cursor.next_due(now).unwrap();
         cursor.advance(due).unwrap();
         cursor.delivery.set_pending(true);
         assert!(cursor.backlog().unwrap().keep_placement);
@@ -3116,12 +3117,17 @@ mod tests {
         assert!(cursor.next_due(Instant::now()).is_some());
     }
 
+    fn queue_closing_mark(cursor: &mut Cursor<Wandering>, words: &str, mark: &str) -> Instant {
+        cursor.segment(deferring(words)).unwrap();
+        let now = run_pacer(cursor, Instant::now());
+        cursor.close_sentence(opened_with_mark(mark)).unwrap();
+        now
+    }
+
     #[test]
     fn cancelling_a_paced_closing_mark_still_cancels_the_press() {
         let (_, mut cursor, _) = pacing(Input::Field, true);
-        cursor.segment(deferring("hello")).unwrap();
-        run_pacer(&mut cursor, Instant::now());
-        cursor.close_sentence(opened_with_mark(".")).unwrap();
+        queue_closing_mark(&mut cursor, "hello", ".");
         cursor.delivery.leave(|| DeliveryError::Cancelled);
         assert!(matches!(
             cursor.advance(Instant::now() + Duration::from_secs(1)),
@@ -3191,9 +3197,7 @@ mod tests {
     #[test]
     fn following_that_drops_the_last_owed_mark_ends_pacing() {
         let (log, mut cursor, _) = pacing(Input::Field, true);
-        cursor.segment(deferring("we should")).unwrap();
-        let now = run_pacer(&mut cursor, Instant::now());
-        cursor.close_sentence(opened_with_mark(".")).unwrap();
+        let now = queue_closing_mark(&mut cursor, "we should", ".");
 
         cursor.delivery.move_caret(Caret::between("note", ""));
         cursor.advance(now + Duration::from_secs(1)).unwrap();
@@ -3376,9 +3380,7 @@ mod tests {
         settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
         cursor.dictation_started(&settings, &control).unwrap();
 
-        cursor.segment(deferring("ship it")).unwrap();
-        run_pacer(&mut cursor, Instant::now());
-        cursor.close_sentence(opened_with_mark(".")).unwrap();
+        queue_closing_mark(&mut cursor, "ship it", ".");
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
 
         let mut dropped = false;

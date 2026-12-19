@@ -204,10 +204,10 @@ mod tests {
         })
     }
 
-    fn backlog(text: &str, lagging: bool) -> Option<Backlog> {
+    fn backlog(text: &str, keep_placement: bool) -> Option<Backlog> {
         Some(Backlog {
             text: text.to_owned(),
-            keep_placement: lagging,
+            keep_placement,
         })
     }
 

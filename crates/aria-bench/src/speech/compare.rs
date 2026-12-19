@@ -960,14 +960,12 @@ mod tests {
 
     #[test]
     fn one_build_puts_backends_in_columns() {
-        let tables = tables(
-            &[
-                results("HEAD 200x3", "whisper", [1; 10]),
-                results("HEAD 200x3", "parakeet", [0; 10]),
-            ],
-            false,
-        )
-        .unwrap();
+        let builds = [("whisper", 1), ("parakeet", 0)].map(|(backend, errors)| {
+            edited(fixture("HEAD", backend, &[("a", errors)]), |header, _| {
+                header.readout.build.label = Some("HEAD 200x3".to_owned());
+            })
+        });
+        let tables = tables(&builds, false).unwrap();
 
         assert_eq!(tables[0].columns, ["whisper", "parakeet"]);
         assert_eq!(tables[0].conditions.backend, None);
