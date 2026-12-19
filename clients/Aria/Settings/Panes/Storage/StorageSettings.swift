@@ -37,7 +37,7 @@ struct StorageSettings: View {
                 Task { await removal.remove(model, using: runner) { await setup.refresh() } }
             }
         } message: { model in
-            if !model.isPartial {
+            if model.bytes > 0 {
                 Text("This frees \(ModelSize.text(model.bytes)).")
             }
         }

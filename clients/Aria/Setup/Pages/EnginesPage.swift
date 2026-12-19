@@ -98,7 +98,7 @@ private struct DownloadsSection: View {
         return Toggle(isOn: fixed ? .constant(downloaded) : toggle(model.id)) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(model.title)
+                    Text(model.upgradeAvailable ? "Upgrade \(model.title)" : model.title)
                     Spacer(minLength: 0)
                     Text(Self.status(model)).monospacedDigit().setupNote()
                 }

@@ -7,6 +7,7 @@ struct ModelDownloadRow: View {
     let detail: String
     @ObservedObject var download: ModelDownload
     @EnvironmentObject private var runner: SetupRunner
+    var isUpgrade = false
     let downloaded: @MainActor () async -> Void
 
     private var state: ModelDownload.State { download.state(of: id) }
@@ -15,8 +16,18 @@ struct ModelDownloadRow: View {
         LabeledContent {
             button
         } label: {
-            Text(title)
-            status
+            if isUpgrade {
+                Label {
+                    Text(title)
+                    status
+                } icon: {
+                    Image(systemName: "arrow.down.to.line").foregroundStyle(.tint)
+                        .accessibilityHidden(true)
+                }
+            } else {
+                Text(title)
+                status
+            }
         }
         .onChange(of: state) { _, state in
             guard case .failed(let message) = state else { return }
@@ -52,7 +63,7 @@ struct ModelDownloadRow: View {
             Button("Cancel") { download.cancel() }
                 .disabled(state == .finishing)
         case .idle, .failed:
-            Button("Download") { download.start(id, then: downloaded) }
+            Button(isUpgrade ? "Upgrade" : "Download") { download.start(id, then: downloaded) }
                 .disabled(runner.isRunning)
         }
     }

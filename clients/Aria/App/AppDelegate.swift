@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var setupState: SetupState = SetupState(
         effects: .live(openAria: { [weak self] in self?.palette.open() }), runner: setupRunner)
     let setupStatus = SetupStatus()
+    lazy var announcements = ReleaseAnnouncements(setup: setupStatus)
     lazy var modelDownload = ModelDownload(effects: .live, runner: setupRunner)
     lazy var sttEngineChange = SttEngineChange(effects: .live, runner: setupRunner)
     let voices: VoiceProfiles
@@ -51,10 +52,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var palette = PaletteController(
         prompts: promptHotkeys, ask: askShortcut, systemTranscription: systemTranscriptionStatus, history: history,
         chats: chats, unsaved: unsavedTranscripts, events: events,
-        setup: setupStatus, settingsHealth: settingsHealth,
-        openSettings: { [weak self] pane in
+        setup: setupStatus, settingsHealth: settingsHealth, announcements: announcements,
+        openSettings: { [weak self] destination in
             guard let self else { return }
-            if let pane { settingsPaneRequest.pane = pane }
+            if let destination { settingsPaneRequest.destination = destination }
             settings.request()
         },
         openSetup: { [weak self] in self?.setup.request() },

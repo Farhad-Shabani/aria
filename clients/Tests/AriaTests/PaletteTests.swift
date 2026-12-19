@@ -620,13 +620,49 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(askTitle(), "Ask Codex")
     }
 
+    private let announcement = ReleaseAnnouncement(
+        id: "smaller-model", title: "A Smaller Parakeet Model", detail: "Free about 1.7 GB",
+        summary: "Free about 1.7 GB with Parakeet", destination: .speechModel)
+
+    func testAnAnnouncementLeavesReturnOnTheUsualCommandOrHistoryEntry() {
+        var model = openModel()
+        model.announcement = announcement
+        XCTAssertEqual(model.headerAnnouncement, announcement)
+        XCTAssertEqual(model.selected?.command, .newTranscription)
+
+        model.keepsHistory = true
+        model.replace(entries: [Self.entry(1, at: 100)])
+        XCTAssertEqual(model.headerAnnouncement, announcement)
+        XCTAssertEqual(model.selected?.entry?.id, 1)
+        model.announcement = nil
+        XCTAssertNil(model.headerAnnouncement)
+        XCTAssertEqual(model.selected?.entry?.id, 1)
+    }
+
+    func testAnAnnouncementStaysOutOfFocusedLists() {
+        var model = openModel(history: [Self.entry(1, at: 100)])
+        model.announcement = announcement
+        model.show(section: .dictation)
+        XCTAssertNil(model.headerAnnouncement)
+        model.show(section: nil)
+        model.attach(Self.entry(1, at: 100))
+        XCTAssertNil(model.headerAnnouncement)
+        model.query = "parakeet"
+        XCTAssertEqual(model.commands.map(\.action), [.runOneOff("parakeet")])
+        model.reset(prompts: [], isSystemTranscriptionRunning: false)
+        model.listMicrophones()
+        XCTAssertNil(model.headerAnnouncement)
+        model.query = "parakeet"
+        XCTAssertTrue(model.commands.isEmpty)
+    }
+
     func testSearchingSetupFindsSetUpAndFinishSettingUpWhileStepsAreLeft() {
         var model = openModel()
         XCTAssertFalse(model.commands.contains(.finishSetup))
 
         model.replace(setupSteps: 2)
         model.query = "setup"
-        XCTAssertEqual(model.commands.map(\.action), [.openSetup, .openSettings(.finishSetup)])
+        XCTAssertEqual(model.commands.map(\.action), [.openSetup, .openSettings(.pane(.finishSetup))])
 
         model.replace(setupSteps: 0)
         XCTAssertEqual(model.commands.map(\.action), [.openSetup])

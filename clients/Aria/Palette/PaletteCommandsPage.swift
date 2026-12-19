@@ -7,15 +7,23 @@ struct PaletteCommandsPage: View {
     @ObservedObject var unsaved: UnsavedTranscripts
     @ObservedObject var chats: Chats
     @ObservedObject var microphones: Microphones
+    var announce: @MainActor (String) -> Void = NSAccessibility.announce
 
     var body: some View {
         PaletteBars {
             VStack(spacing: 0) {
                 searchField
                 if controller.model.showsSectionPills {
-                    PaletteSectionPills(selected: controller.model.section) { section in
-                        controller.model.show(section: section)
+                    HStack {
+                        PaletteSectionPills(selected: controller.model.section) { section in
+                            controller.model.show(section: section)
+                        }
+                        Spacer(minLength: 0)
+                        announcement
                     }
+                    .padding(.leading, PaletteBarMetrics.listInset)
+                    .padding(.trailing, PaletteBarMetrics.leading)
+                    .frame(height: PaletteBarMetrics.pillsHeight, alignment: .top)
                 }
             }
         } content: {
@@ -56,21 +64,25 @@ struct PaletteCommandsPage: View {
             )
         }
         .announcingNotes(of: history)
+        .onChange(of: controller.model.announcement?.id) {
+            guard let item = controller.model.headerAnnouncement else { return }
+            announce(item.summary)
+        }
         .onChange(of: controller.model.promptFailure) { _, failure in
-            if let failure { NSAccessibility.announce(failure.message) }
+            if let failure { announce(failure.message) }
         }
         .onChange(of: controller.model.dictionaryNotice) { _, notice in
-            if let notice { NSAccessibility.announce(notice.message) }
+            if let notice { announce(notice.message) }
         }
         .onChange(of: unsaved.listFailure) { _, failure in
-            if let failure { NSAccessibility.announce(failure) }
+            if let failure { announce(failure) }
         }
         .onChange(of: chats.lastOutcome) { _, outcome in
-            if let outcome { NSAccessibility.announce(outcome.announcement) }
+            if let outcome { announce(outcome.announcement) }
         }
         .onChange(of: systemTranscription.didFailToStart) { _, didFail in
             guard didFail else { return }
-            NSAccessibility.announce(SystemTranscriptionStatus.startFailure)
+            announce(SystemTranscriptionStatus.startFailure)
         }
         .announcingStopFailure(of: systemTranscription)
         .task(id: controller.model.isListingMicrophones) {
@@ -99,6 +111,7 @@ struct PaletteCommandsPage: View {
                     .help("Esc shows everything again.")
             }
             PaletteSearchField(controller: controller, placeholder: placeholder)
+            if !controller.model.showsSectionPills { announcement }
         }
         .padding(.horizontal, PaletteBarMetrics.leading)
         .frame(minHeight: PaletteBarMetrics.headerHeight)
@@ -149,7 +162,7 @@ struct PaletteCommandsPage: View {
                 history.forgetCopied()
                 guard let id else { return }
                 proxy.scrollTo(id)
-                if let title = controller.model.selected?.spokenTitle { NSAccessibility.announce(title) }
+                if let title = controller.model.selected?.spokenTitle { announce(title) }
             }
         }
     }
@@ -199,6 +212,15 @@ struct PaletteCommandsPage: View {
             PaletteResultRow(result: result, isSelected: isSelected) { controller.choose(item) }
         case .unsaved(let transcript):
             PaletteUnsavedRow(transcript: transcript, isSelected: isSelected) { controller.choose(item) }
+        }
+    }
+
+    @ViewBuilder
+    private var announcement: some View {
+        if let item = controller.model.headerAnnouncement {
+            PaletteAnnouncementRow(
+                item: item, open: { controller.showSettings(.row(item.destination)) },
+                dismiss: { controller.announcements.dismiss(item) })
         }
     }
 

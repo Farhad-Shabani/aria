@@ -254,6 +254,8 @@ impl From<&ModelState> for generated::Model {
                 .map(|&section| generated::ModelUse::from(section) as i32)
                 .collect(),
             label: model.label.to_owned(),
+            legacy_bytes: model.legacy_bytes,
+            upgrade_available: model.upgrade_available,
         }
     }
 }

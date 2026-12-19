@@ -6,7 +6,9 @@ struct SpeechModelPicker: View {
 
     @ObservedObject var setup: SetupStatus
     @ObservedObject var engineChange: SttEngineChange
+    let download: ModelDownload
     @EnvironmentObject private var runner: SetupRunner
+    @State private var confirmation: String?
 
     private var models: SpeechModels { setup.speechModels }
 
@@ -40,6 +42,36 @@ struct SpeechModelPicker: View {
         .onChange(of: models.current) { previous, current in
             guard previous != nil, let model = current.flatMap(models.model) else { return }
             NSAccessibility.announce("Using \(model.label)")
+        }
+        .onChange(of: shown) { confirmation = nil }
+        .settingsRow(.speechModel)
+
+        if let upgrade = models.upgrade {
+            let engine = models.current
+            ModelDownloadRow(
+                id: upgrade.id, title: upgrade.title, detail: upgrade.detail, download: download,
+                isUpgrade: true,
+                downloaded: {
+                    await setup.refresh()
+                    let message = "\(upgrade.label) upgraded"
+                    NSAccessibility.announce(message)
+                    if !usesServer, models.current == engine, models.upgrade == nil { confirmation = message }
+                })
+        } else if let message = confirmation {
+            Label {
+                Text(message)
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+            }
+            .task {
+                do {
+                    try await Task.sleep(for: .seconds(3))
+                } catch {
+                    return
+                }
+                confirmation = nil
+            }
         }
     }
 

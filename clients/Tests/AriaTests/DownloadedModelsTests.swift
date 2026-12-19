@@ -50,12 +50,27 @@ final class DownloadedModelsTests: XCTestCase {
         XCTAssertEqual(model("nemotron")?.detail, "Partly downloaded")
         XCTAssertEqual(model("kokoro")?.usedBy, [], "nothing loads it, so it can be deleted")
     }
+
+    func testAnEarlierVersionStillOnYourMacCountsUntilTheNewOneReplacesIt() {
+        var absent = Self.model("parakeet", files: .absent, bytes: 802_000_000, usedBy: [.stt])
+        absent.legacyBytes = 2_550_000_000
+        var partial = Self.model("kokoro", files: .partial, bytes: 354_000_000)
+        partial.legacyBytes = 300_000_000
+        var inspection = Aria_Setup_V1_Inspection()
+        inspection.models = [partial, Self.model("whisper", bytes: 875_000_000), absent]
+
+        let models = DownloadedModels(inspection)
+
+        XCTAssertEqual(models.models.map(\.id), ["parakeet", "whisper", "kokoro"])
+        XCTAssertEqual(models.models.last?.detail, ModelSize.text(300_000_000), "the row shows what the total counts")
+        XCTAssertEqual(models.total, 2_550_000_000 + 875_000_000 + 300_000_000)
+    }
 }
 
 @MainActor
 final class ModelRemovalTests: XCTestCase {
     private let kokoro = DownloadedModels.Model(
-        id: "kokoro", name: "Kokoro", bytes: 354_000_000, isPartial: false, usedBy: [])
+        id: "kokoro", name: "Kokoro", bytes: 354_000_000, usedBy: [])
 
     func testADeletionRefreshesTheList() async {
         var deleted: [String] = []

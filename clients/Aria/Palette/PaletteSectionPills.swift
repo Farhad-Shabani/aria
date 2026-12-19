@@ -9,11 +9,7 @@ struct PaletteSectionPills: View {
         HStack(spacing: 6) {
             pill(nil)
             ForEach(HistorySection.allCases, id: \.self) { pill($0) }
-            Spacer(minLength: 0)
         }
-        // The first pill's fill starts where a row's highlight does.
-        .padding(.horizontal, PaletteBarMetrics.listInset)
-        .frame(height: PaletteBarMetrics.pillsHeight, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("History Sections")
     }

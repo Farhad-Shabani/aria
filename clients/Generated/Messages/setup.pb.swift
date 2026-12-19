@@ -685,6 +685,13 @@ public nonisolated struct Aria_Setup_V1_Model: Sendable {
   /// Display name: its engine's label, else its title.
   public var label: String = String()
 
+  /// Bytes in older files eligible for removal. Setup rechecks the settings
+  /// before cleanup to protect files still in use.
+  public var legacyBytes: UInt64 = 0
+
+  /// An older version can stand in until the user requests the current files.
+  public var upgradeAvailable: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1460,7 +1467,7 @@ nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Model"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{3}engine_id\0\u{3}size_bytes\0\u{3}download_by_default\0\u{1}files\0\u{3}used_by\0\u{1}label\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{3}engine_id\0\u{3}size_bytes\0\u{3}download_by_default\0\u{1}files\0\u{3}used_by\0\u{1}label\0\u{3}legacy_bytes\0\u{3}upgrade_available\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1476,6 +1483,8 @@ nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf.
       case 6: try { try decoder.decodeSingularEnumField(value: &self.files) }()
       case 7: try { try decoder.decodeRepeatedEnumField(value: &self.usedBy) }()
       case 8: try { try decoder.decodeSingularStringField(value: &self.label) }()
+      case 9: try { try decoder.decodeSingularUInt64Field(value: &self.legacyBytes) }()
+      case 10: try { try decoder.decodeSingularBoolField(value: &self.upgradeAvailable) }()
       default: break
       }
     }
@@ -1506,6 +1515,12 @@ nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf.
     if !self.label.isEmpty {
       try visitor.visitSingularStringField(value: self.label, fieldNumber: 8)
     }
+    if self.legacyBytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.legacyBytes, fieldNumber: 9)
+    }
+    if self.upgradeAvailable != false {
+      try visitor.visitSingularBoolField(value: self.upgradeAvailable, fieldNumber: 10)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1518,6 +1533,8 @@ nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf.
     if lhs.files != rhs.files {return false}
     if lhs.usedBy != rhs.usedBy {return false}
     if lhs.label != rhs.label {return false}
+    if lhs.legacyBytes != rhs.legacyBytes {return false}
+    if lhs.upgradeAvailable != rhs.upgradeAvailable {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -7,7 +7,7 @@ struct PaletteCommand: Equatable, Identifiable {
         case startAsk
         case runPrompt(id: String)
         /// `nil` opens the pane Settings last showed.
-        case openSettings(SettingsPane?)
+        case openSettings(SettingsPaneRequest.Destination?)
         case openSetup
         case showPhonePairing
         case listMicrophones
@@ -88,7 +88,13 @@ struct PaletteCommand: Equatable, Identifiable {
         key: .settings, action: .openSettings(nil))
     static let finishSetup = PaletteCommand(
         id: "finish-setup", title: "\(SettingsPane.finishSetup.title)…", symbol: SettingsPane.finishSetup.symbol,
-        number: nil, chord: nil, keywords: ["setup"], action: .openSettings(.finishSetup))
+        number: nil, chord: nil, keywords: ["setup"], action: .openSettings(.pane(.finishSetup)))
+    static func reviewUpgrade(_ upgrade: ModelUpgrade) -> PaletteCommand {
+        PaletteCommand(
+            id: "upgrade-\(upgrade.id)", title: "Review \(upgrade.label) Upgrade…", symbol: "arrow.down.to.line",
+            number: nil, chord: nil, keywords: [SettingsRow.speechModel.title, "update"],
+            action: .openSettings(.row(.speechModel)))
+    }
     static let pairPhone = PaletteCommand(
         id: "pair-phone", title: "Pair Your iPhone", symbol: SettingsPane.phone.symbol, number: nil, chord: nil,
         keywords: ["phone", "pairing", "qr code"], action: .showPhonePairing)

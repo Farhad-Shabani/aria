@@ -15,7 +15,7 @@ struct PaletteLivePage: View {
                 if systemTranscription.isUnlabeled {
                     UnlabeledSpeakersNote(
                         fix: UnlabeledSpeakersNote.Fix(setup.speakerModel),
-                        showSettings: { controller.showSettings(.recognition) },
+                        showSettings: { controller.showSettings(.pane(.recognition)) },
                         openSettingsFile: controller.openSettingsFile)
                 }
                 let marked = controller.model.lineSelection.marked(in: systemTranscription.transcript.lineIDs)
