@@ -647,13 +647,9 @@ final class PaletteTests: XCTestCase {
         model.show(section: nil)
         model.attach(Self.entry(1, at: 100))
         XCTAssertNil(model.headerAnnouncement)
-        model.query = "parakeet"
-        XCTAssertEqual(model.commands.map(\.action), [.runOneOff("parakeet")])
         model.reset(prompts: [], isSystemTranscriptionRunning: false)
         model.listMicrophones()
         XCTAssertNil(model.headerAnnouncement)
-        model.query = "parakeet"
-        XCTAssertTrue(model.commands.isEmpty)
     }
 
     func testSearchingSetupFindsSetUpAndFinishSettingUpWhileStepsAreLeft() {

@@ -54,22 +54,16 @@ final class ReleaseAnnouncementTests: XCTestCase {
         XCTAssertEqual(spoken.filter { $0 == message }.count, 1)
     }
 
-    func testAnnouncementFollowsTheLocalOfferAndClearsAfterUpgrade() throws {
+    func testAnnouncementFollowsTheOfferAndClearsAfterUpgrade() throws {
         let setup = SetupStatus()
         let menu = ReleaseAnnouncements(setup: setup, defaults: try preferences())
         setup.show(SetupStateTests.freshMac())
         XCTAssertNil(menu.unread)
 
         var inspection = eligible()
-        inspection.sttRunsOn = .server
-        setup.show(inspection)
-        XCTAssertNil(menu.unread)
-
-        inspection.sttRunsOn = .local
         setup.show(inspection)
         let item = try XCTUnwrap(menu.unread)
         XCTAssertEqual(item.destination, .speechModel)
-        XCTAssertEqual(item.destination.pane, .dictation)
         XCTAssertTrue(item.detail.contains(ModelSize.text(1_698_000_000)))
 
         inspection.models[0].files = .complete

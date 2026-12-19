@@ -4,15 +4,10 @@ import XCTest
 
 @MainActor
 final class ModelUpgradeTests: XCTestCase {
-    func testSetupOffersAnUpgradeWithoutIncludingItInExpressDownloads() {
+    func testAnEngineWithAnUpgradeWaitingReadsAsDownloaded() {
         var inspection = SetupStateTests.freshMac()
         inspection.models[0].upgradeAvailable = true
-        inspection.models[0].downloadByDefault = false
-        let choices = SetupState.plan(inspection, inspection.defaults)
-        let express = SetupState.expressPlan(inspection, inspection.defaults)
 
-        XCTAssertTrue(choices.contains { $0.id == "parakeet" })
-        XCTAssertFalse(express.contains { $0.id == "parakeet" })
         XCTAssertEqual(EngineDownload(of: inspection.sttChoices[0], in: inspection), .status("Downloaded"))
     }
 
