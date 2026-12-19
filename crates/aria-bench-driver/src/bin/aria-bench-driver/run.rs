@@ -200,7 +200,7 @@ fn run_with(
     let (model, startup) = finish_startup(started, warmup, &resolved.model, inspect)?;
 
     let header = ReadoutHeader {
-        build: build::build(job.engine()),
+        build: build::build(job.engine().agreement),
         model,
         device: resolved.device,
         language: resolved.language.as_str().to_owned(),
@@ -289,7 +289,11 @@ mod tests {
         assert!(!directory.path().join("readout.jsonl.part").exists());
     }
 
-    fn speech_job(directory: &Path, depth: Depth) -> (Job, std::path::PathBuf) {
+    fn speech_job(
+        directory: &Path,
+        depth: Depth,
+        agreement: Option<aria_bench_driver::AgreementProfile>,
+    ) -> (Job, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
 
         let model = directory.join("model");
@@ -309,7 +313,7 @@ mod tests {
                 device: Some(Device::Cpu),
                 language: None,
                 python: None,
-                agreement: None,
+                agreement,
             },
             vec![audio],
             directory.join("readout.jsonl"),
@@ -321,37 +325,34 @@ mod tests {
     }
 
     #[test]
-    fn stream_replay_uses_the_requested_stride_and_identifies_the_profile() {
-        let directory = tempfile::tempdir().unwrap();
-        let (default, path) = speech_job(directory.path(), Depth::Stream);
-        let mut engine = default.engine().clone();
-        engine.agreement = Some("200x3".parse().unwrap());
-        let job = Job::new(
-            Depth::Stream,
-            engine,
-            default.entries().to_vec(),
-            default.readout().to_owned(),
-        )
-        .unwrap();
-        let path = path.with_file_name("profile.json");
-        write_job(&path, &job).unwrap();
-        run_with(
-            &path,
-            directory.path(),
-            |_| Ok(Scripted::hearing("hello")),
-            ModelIdentity::inspect,
-        )
-        .unwrap();
-        let readout = read_readout_for(job.readout(), job.ids()).unwrap();
-        assert_eq!(readout.header.stride_ms, Some(200));
-        assert!(readout.header.build.label.unwrap().ends_with(" 200x3"));
-        assert_eq!(readout.lines[0].text, "hello");
+    fn a_failed_stream_keeps_only_words_confirmed_by_the_requested_profile() {
+        for (profile, expected) in [("200x2", "hello"), ("200x3", "")] {
+            let directory = tempfile::tempdir().unwrap();
+            let (job, path) = speech_job(
+                directory.path(),
+                Depth::Stream,
+                Some(profile.parse().unwrap()),
+            );
+            let warmup_and_two_matches = 1 + 2;
+            run_with(
+                &path,
+                directory.path(),
+                |_| Ok(Scripted::failing_from("hello", warmup_and_two_matches)),
+                ModelIdentity::inspect,
+            )
+            .unwrap();
+            let readout = read_readout_for(job.readout(), job.ids()).unwrap();
+            assert_eq!(readout.header.stride_ms, Some(200));
+            assert!(readout.header.build.label.unwrap().ends_with(profile));
+            assert!(matches!(readout.lines[0].outcome, Outcome::Failed(_)));
+            assert_eq!(readout.lines[0].text, expected, "{profile}");
+        }
     }
 
     #[test]
     fn the_load_time_covers_hashing_the_model() {
         let directory = tempfile::tempdir().unwrap();
-        let (job, path) = speech_job(directory.path(), Depth::Model);
+        let (job, path) = speech_job(directory.path(), Depth::Model, None);
 
         let slow_hashing = |model: &Path| {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -381,6 +382,7 @@ mod tests {
                 application: Some("com.apple.Notes".into()),
                 delivery: Delivery::Streaming,
             },
+            None,
         );
 
         run_with(

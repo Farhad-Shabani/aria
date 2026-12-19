@@ -1,9 +1,9 @@
-use aria_bench_driver::{Build, Engine};
+use aria_bench_driver::{AgreementProfile, Build};
 
-pub(crate) fn build(engine: &Engine) -> Build {
+pub(crate) fn build(agreement: Option<AgreementProfile>) -> Build {
     let label = option_env!("ARIA_BENCH_DRIVER_LABEL");
     Build {
-        label: match engine.agreement {
+        label: match agreement {
             Some(profile) => Some(format!("{} {profile}", label.unwrap_or("unlabeled"))),
             None => label.map(str::to_owned),
         },

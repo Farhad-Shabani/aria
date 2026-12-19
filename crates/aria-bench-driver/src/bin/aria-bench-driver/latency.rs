@@ -157,7 +157,7 @@ impl<'a> Recording<'a> {
     ) -> TimelineHeader {
         TimelineHeader {
             clock: TimelineClock::UptimeRaw,
-            build: build::build(self.job.engine()),
+            build: build::build(self.job.engine().agreement),
             runner: self.job.runner().kind(),
             profile: build::profile().to_owned(),
             model,
