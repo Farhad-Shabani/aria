@@ -40,7 +40,8 @@ pub(super) const WARM_UP: u64 = 0;
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub backend: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // Version 4 readers reject new settings. Jobs and driver labels retain the profile.
+    #[serde(skip_serializing)]
     pub agreement: Option<aria_bench_driver::AgreementProfile>,
     pub model: Option<PathBuf>,
     pub device: Option<Device>,
@@ -330,7 +331,9 @@ pub fn run<F: Field>(
             }
         };
         let scheduled = trials.len();
+        let mut reported = false;
         let mut trial_done = |trial| {
+            reported = true;
             progress(Progress::Trial {
                 block: index,
                 trial,
@@ -390,6 +393,11 @@ pub fn run<F: Field>(
         };
         let stderr = out.join(format!("{name}.stderr"));
         write_new(&stderr, stderr_tail.as_bytes())?;
+        if matches!(end, BlockEnd::Refused(_)) && !reported {
+            return Err(LatencyRunError::InvalidJob(JobError::Invalid(
+                stderr_tail.trim().to_owned(),
+            )));
+        }
         if end == BlockEnd::Complete {
             read_timeline_for(&out.join(&timeline), block_ids(&trials))?;
         }
@@ -428,8 +436,8 @@ pub fn run<F: Field>(
             .map(|(entry, alignment)| (entry.id.clone(), alignment.sha256().to_owned()))
             .collect(),
         settings: settings.clone(),
-        baseline: DriverRecord::from(plan.baseline),
-        candidate: DriverRecord::from(plan.candidate),
+        baseline: DriverRecord::new(plan.baseline, settings.agreement),
+        candidate: DriverRecord::new(plan.candidate, settings.agreement),
         blocks: records,
         text: TextRecord::Retained,
     };
@@ -1210,6 +1218,30 @@ exit 1
             matches!(&refused, Err(LatencyRunError::Unrescorable(report)) if *report == run.out.join(REPORT_FILE)),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn retained_profiles_survive_rescoring_without_extending_version_four_settings() {
+        let fixture = fixture();
+        let mut settings = settings(Output::Memory);
+        settings.agreement = Some("200x3".parse().unwrap());
+        let out = run_memory(&fixture, settings, "steady", "steady").unwrap();
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join(RUN_FILE)).unwrap()).unwrap();
+        assert!(record["settings"].get("agreement").is_none());
+        let compared = compare_run(&out, NO_MARGINS).unwrap();
+        assert!(compared.baseline.ends_with(" 200x3"));
+        assert!(compared.candidate.ends_with(" 200x3"));
+    }
+
+    #[test]
+    fn a_driver_usage_error_before_warmup_is_not_a_measurement() {
+        let fixture = fixture();
+        let result = run_with(&fixture, "invalid-job", "steady");
+        assert!(matches!(
+            result,
+            Err(LatencyRunError::InvalidJob(JobError::Invalid(reason))) if reason == "bad stride"
+        ));
     }
 
     #[test]

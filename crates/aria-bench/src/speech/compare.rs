@@ -27,6 +27,8 @@ pub struct Conditions {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Table {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
     pub conditions: Conditions,
     /// Each column pairs with the first.
     pub columns: Vec<String>,
@@ -93,8 +95,9 @@ impl fmt::Display for Counts {
 }
 
 pub fn tables(results: &[Results], by_tag: bool) -> Result<Vec<Table>, CompareError> {
-    let (builds, build_places) = first_seen(results.iter().map(build_label));
+    let (mut builds, build_places) = first_seen(results.iter().map(build_label));
     let by_build = builds.len() > 1;
+    let build = if by_build { None } else { builds.pop() };
     let (columns, places) = if by_build {
         (builds, build_places)
     } else {
@@ -170,6 +173,7 @@ pub fn tables(results: &[Results], by_tag: bool) -> Result<Vec<Table>, CompareEr
                 }
             }
             Ok(Table {
+                build: build.clone(),
                 conditions,
                 columns: used.iter().map(|index| columns[*index].clone()).collect(),
                 rows: table_rows,
@@ -431,6 +435,9 @@ impl fmt::Display for Table {
             conditions.language,
             short(&conditions.scorer_sha256)
         )?;
+        if let Some(build) = &self.build {
+            write!(f, " · build {build}")?;
+        }
         if let Some(delivery) = conditions.delivery {
             write!(f, " · delivery {delivery}")?;
         }
@@ -955,8 +962,8 @@ mod tests {
     fn one_build_puts_backends_in_columns() {
         let tables = tables(
             &[
-                results("HEAD", "whisper", [1; 10]),
-                results("HEAD", "parakeet", [0; 10]),
+                results("HEAD 200x3", "whisper", [1; 10]),
+                results("HEAD 200x3", "parakeet", [0; 10]),
             ],
             false,
         )
@@ -964,6 +971,7 @@ mod tests {
 
         assert_eq!(tables[0].columns, ["whisper", "parakeet"]);
         assert_eq!(tables[0].conditions.backend, None);
+        assert!(tables[0].to_string().contains("HEAD 200x3"));
     }
 
     #[test]
