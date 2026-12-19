@@ -82,6 +82,15 @@ final class RecordingCaretStateTests: XCTestCase {
         XCTAssertNil(state.frame)
     }
 
+    func testTheTipUsesTheLowerDisplayWhenTheCaretCrossesTheSeam() {
+        var state = recordingState(id: 1)
+        let stacked = [screens[0], CGRect(x: 0, y: -900, width: 1600, height: 900)]
+        state.apply(update(caret: CGRect(x: 125, y: 994, width: 0, height: 18)), screens: stacked)
+        XCTAssertEqual(state.frame, CGRect(x: 124, y: -12, width: 2, height: 6))
+        state.apply(update(caret: CGRect(x: 125, y: 982, width: 0, height: 18)), screens: stacked)
+        XCTAssertEqual(state.frame, CGRect(x: 124, y: 0, width: 2, height: 6))
+    }
+
     func testOnlyTheCurrentRecordingCanShowMoveOrHideTheCaret() {
         var state = RecordingCaretState()
         state.apply(update(), screens: screens)
