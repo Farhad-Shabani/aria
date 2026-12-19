@@ -70,7 +70,8 @@ struct Listening<V, E, G> {
 struct Voices<E, G> {
     diarizer: OnUse<Diarizer<E>>,
     segmenter: OnUse<G>,
-    /// The profiles a refresh named before the diarizer loaded.
+    /// The latest refreshed profiles, reapplied when a lazy diarizer loads or
+    /// reloads.
     enrolled: Option<Vec<Profile>>,
 }
 
@@ -78,57 +79,84 @@ struct Voices<E, G> {
 /// that never filters by voice never holds it. A load that finds nothing is
 /// tried again on the next such press.
 enum OnUse<T> {
-    Loaded(T),
-    Unloaded(Box<dyn FnMut() -> Option<T> + Send>),
+    Given(Option<T>),
+    Lazy {
+        load: Box<dyn FnMut() -> Option<T> + Send>,
+        loaded: Option<T>,
+    },
 }
 
 impl<T> OnUse<T> {
-    fn given(model: Option<T>) -> Self
-    where
-        T: 'static,
-    {
-        match model {
-            Some(model) => Self::Loaded(model),
-            None => Self::Unloaded(Box::new(|| None)),
+    fn lazy(load: impl FnMut() -> Option<T> + Send + 'static) -> Self {
+        Self::Lazy {
+            load: Box::new(load),
+            loaded: None,
+        }
+    }
+
+    fn loaded_mut(&mut self) -> Option<&mut T> {
+        match self {
+            Self::Given(model) | Self::Lazy { loaded: model, .. } => model.as_mut(),
         }
     }
 
     fn get(&mut self) -> Option<&mut T> {
-        if let Self::Unloaded(load) = self {
-            // A panicking load counts as a missing model, which refuses the
-            // press instead of taking the pipeline down.
-            let model = std::panic::catch_unwind(AssertUnwindSafe(load)).unwrap_or_else(|_| {
-                tracing::error!("a voice model panicked while loading");
-                None
-            });
-            *self = Self::Loaded(model?);
-        }
+        self.get_with(|_| {})
+    }
+
+    fn get_with(&mut self, on_load: impl FnOnce(&mut T)) -> Option<&mut T> {
         match self {
-            Self::Loaded(model) => Some(model),
-            Self::Unloaded(_) => None,
+            Self::Given(model) => model.as_mut(),
+            Self::Lazy { load, loaded } => {
+                if loaded.is_none() {
+                    // A panicking load counts as a missing model, which refuses
+                    // the press instead of taking the pipeline down.
+                    let model =
+                        std::panic::catch_unwind(AssertUnwindSafe(load)).unwrap_or_else(|_| {
+                            tracing::error!("a voice model panicked while loading");
+                            None
+                        });
+                    if let Some(mut model) = model {
+                        on_load(&mut model);
+                        *loaded = Some(model);
+                    }
+                }
+                loaded.as_mut()
+            }
+        }
+    }
+
+    fn take_loaded(&mut self) -> Option<T> {
+        match self {
+            Self::Given(_) => None,
+            Self::Lazy { loaded, .. } => loaded.take(),
         }
     }
 }
 
-impl<E: 'static, G: 'static> Voices<E, G> {
+impl<E, G> Voices<E, G> {
     fn given(diarizer: Option<Diarizer<E>>, segmenter: Option<G>) -> Self {
         Self {
-            diarizer: OnUse::given(diarizer),
-            segmenter: OnUse::given(segmenter),
+            diarizer: OnUse::Given(diarizer),
+            segmenter: OnUse::Given(segmenter),
             enrolled: None,
         }
+    }
+
+    fn take_loaded(&mut self) -> (Option<Diarizer<E>>, Option<G>) {
+        (self.diarizer.take_loaded(), self.segmenter.take_loaded())
     }
 }
 
 impl<E: Embedder, G> Voices<E, G> {
     /// The segmenter only serves a diarizer, so it loads only beside one.
     fn loaded(&mut self) -> (Option<&mut Diarizer<E>>, Option<&mut G>) {
-        let mut diarizer = self.diarizer.get();
-        if let Some(diarizer) = diarizer.as_deref_mut()
-            && let Some(enrolled) = self.enrolled.take()
-        {
-            diarizer.set_enrolled(enrolled);
-        }
+        let enrolled = &self.enrolled;
+        let diarizer = self.diarizer.get_with(|diarizer| {
+            if let Some(profiles) = enrolled {
+                diarizer.set_enrolled(profiles.clone());
+            }
+        });
         let segmenter = match diarizer {
             Some(_) => self.segmenter.get(),
             None => None,
@@ -137,10 +165,10 @@ impl<E: Embedder, G> Voices<E, G> {
     }
 
     fn set_enrolled(&mut self, profiles: Vec<Profile>) {
-        match &mut self.diarizer {
-            OnUse::Loaded(diarizer) => diarizer.set_enrolled(profiles),
-            OnUse::Unloaded(_) => self.enrolled = Some(profiles),
+        if let Some(diarizer) = self.diarizer.loaded_mut() {
+            diarizer.set_enrolled(profiles.clone());
         }
+        self.enrolled = Some(profiles);
     }
 }
 
@@ -236,7 +264,7 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
 
     /// Tracks voices with `diarizer` and `segmenter`, so an owner-only
     /// press keeps out the words of other voices.
-    pub fn tracking_voices<F: 'static, H: 'static>(
+    pub fn tracking_voices<F, H>(
         self,
         diarizer: Option<Diarizer<F>>,
         segmenter: Option<H>,
@@ -253,8 +281,8 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
         segmenter: impl FnMut() -> Option<H> + Send + 'static,
     ) -> DictationPipeline<C, V, F, H, T, M, L, S> {
         self.with_voices(Voices {
-            diarizer: OnUse::Unloaded(Box::new(diarizer)),
-            segmenter: OnUse::Unloaded(Box::new(segmenter)),
+            diarizer: OnUse::lazy(diarizer),
+            segmenter: OnUse::lazy(segmenter),
             enrolled: None,
         })
     }
@@ -314,6 +342,13 @@ impl<C, V, E: Embedder, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M,
     /// doesn't wait on them. Waits for a press in progress, which holds them.
     pub fn preload_voices(&self) {
         self.listening().voices.loaded();
+    }
+
+    /// Drops lazily loaded voice models so they reload on the next owner-only
+    /// press. Caller-supplied models passed to `tracking_voices` stay put.
+    pub fn unload_voices(&self) {
+        let dropped = self.listening().voices.take_loaded();
+        drop(dropped);
     }
 }
 
@@ -2224,7 +2259,7 @@ mod tests {
 
     /// A pipeline whose speech gate hears any sound, tracking voices with
     /// `diarizer` and a level segmenter.
-    fn filtered_pipeline<C, E: 'static, T, M: Mode, S>(
+    fn filtered_pipeline<C, E, T, M: Mode, S>(
         capture: C,
         diarizer: Diarizer<E>,
         transcription: Transcription<T, M>,
@@ -8296,6 +8331,67 @@ mod tests {
             1,
             "the press found them loaded"
         );
+    }
+
+    #[test]
+    fn unloading_voices_drops_lazy_models_and_reloads_them_with_enrolled_profiles() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (_directory, capture) = judged_capture();
+        let log = CallLog::default();
+        let diarizer_loads = Arc::new(AtomicUsize::new(0));
+        let segmenter_loads = Arc::new(AtomicUsize::new(0));
+        let count_diarizer = Arc::clone(&diarizer_loads);
+        let count_segmenter = Arc::clone(&segmenter_loads);
+        let pipeline = lazily_filtered_pipeline(
+            capture,
+            move || {
+                count_diarizer.fetch_add(1, Ordering::SeqCst);
+                Some(Diarizer::new(Voice(OWN), Vec::new()))
+            },
+            move || {
+                count_segmenter.fetch_add(1, Ordering::SeqCst);
+                Some(LevelSegmenter)
+            },
+            Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
+            (log.history(), log.cursor()),
+        );
+        let owner =
+            aria_kit::speaker::enrolled_voice("alex", crate::speaker::Role::Owner, OWN.to_vec());
+        let press = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
+
+        pipeline.preload_voices();
+        assert_eq!(diarizer_loads.load(Ordering::SeqCst), 1);
+        assert_eq!(segmenter_loads.load(Ordering::SeqCst), 1);
+
+        // Refresh while already loaded so this pins retention across unload/reload.
+        pipeline.refresh_enrolled(vec![owner]);
+        assert!(pipeline.run(press.clone()).unwrap().own_voice);
+        assert_eq!(diarizer_loads.load(Ordering::SeqCst), 1);
+        assert_eq!(segmenter_loads.load(Ordering::SeqCst), 1);
+
+        pipeline.unload_voices();
+
+        assert!(pipeline.run(press).unwrap().own_voice);
+        assert_eq!(diarizer_loads.load(Ordering::SeqCst), 2);
+        assert_eq!(segmenter_loads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn unloading_voices_keeps_models_supplied_up_front() {
+        let (_directory, capture) = judged_capture();
+        let log = CallLog::default();
+        let pipeline = filtered_pipeline(
+            capture,
+            diarizer(Voice(OWN)),
+            Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
+            (log.history(), log.cursor()),
+        );
+        let press = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
+
+        pipeline.unload_voices();
+
+        assert!(pipeline.run(press).unwrap().own_voice);
     }
 
     #[test]

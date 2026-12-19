@@ -90,6 +90,10 @@ pub trait DictationExecutor: Send + Sync + 'static {
     /// doesn't wait. Blocks until they load. The default does nothing.
     fn preload_voices(&self) {}
 
+    /// Drops lazily loaded voice models so they reload on the next owner-only
+    /// press. The default does nothing.
+    fn unload_voices(&self) {}
+
     /// Accepts or refuses a press before it records. A refusal means the
     /// speech model can't serve it, so nobody speaks into a recording that
     /// can't become text, and may start the work that lets a later press
@@ -132,6 +136,10 @@ impl<E: DictationExecutor + ?Sized> DictationExecutor for Box<E> {
 
     fn preload_voices(&self) {
         (**self).preload_voices();
+    }
+
+    fn unload_voices(&self) {
+        (**self).unload_voices();
     }
 
     fn accept_press(&self) -> Result<(), DictationError> {
