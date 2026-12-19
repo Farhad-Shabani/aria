@@ -926,8 +926,7 @@ impl Confirmation {
         }
     }
 
-    fn observe(&mut self, previous: &[Word], current: &[Word]) -> usize {
-        let mut shared = lcp(previous, current);
+    fn observe(&mut self, mut shared: usize) -> usize {
         for prefix in &mut self.prefixes {
             let earlier = *prefix;
             *prefix = shared;
@@ -1206,17 +1205,18 @@ impl Agreement {
             }
         };
         // Restored words have one model observation, so they stay provisional.
-        let previous = if restored {
-            &[]
+        let shared = if restored {
+            0
         } else {
-            &self.candidate[self.words_out..]
+            lcp(self.waiting(), &current[first_new..])
         };
-        let agreed = first_new + self.confirmation.observe(previous, &current[first_new..]);
+        let matched = first_new + shared;
+        let agreed = first_new + self.confirmation.observe(shared);
         let before_skipped = match skipped {
-            Some(at) => heard_before(&current[..agreed], at),
-            None => agreed,
+            Some(at) => heard_before(&current[..matched], at),
+            None => matched,
         };
-        let deliverable = before_split_number(&current, first_new, before_skipped);
+        let deliverable = before_split_number(&current, first_new, agreed.min(before_skipped));
         // A decode placed by timing alone has not agreed with anything yet.
         let settled = by_text
             && agreed == current.len()
@@ -1228,7 +1228,7 @@ impl Agreement {
         let confirmed = self.deliver(first_new..deliverable);
         let standing = match skipped {
             _ if settled => Standing::Settled,
-            Some(skipped) if agreed > before_skipped => Standing::PastSkipped(skipped),
+            Some(skipped) if matched > before_skipped => Standing::PastSkipped(skipped),
             _ => Standing::Current,
         };
         (confirmed, standing)

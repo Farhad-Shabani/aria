@@ -1982,6 +1982,23 @@ fn split_merged_expands_a_written_number_spanning_delivered_and_waiting_words() 
 }
 
 #[test]
+fn two_matches_trigger_recovery_even_when_delivery_needs_three() {
+    let mut agreement = Agreement {
+        confirmation: Confirmation::new(3),
+        ..Agreement::default()
+    };
+    let words = spoken_at(&[("before", 0.0, 0.2), ("after", 1.0, 1.2)]);
+    let skipped = words[0].span.as_ref().unwrap().end;
+    agreement.agree(words.clone(), None);
+    let (segment, standing) = agreement.agree(words.clone(), Some(skipped));
+
+    assert_eq!(standing, Standing::PastSkipped(skipped));
+    assert!(segment.is_none());
+    let (segment, _) = agreement.agree(words, Some(skipped));
+    assert_eq!(text_of(segment).as_deref(), Some("before"));
+}
+
+#[test]
 fn skipped_speech_inside_an_agreed_number_holds_the_whole_phrase_and_reports_past_skipped() {
     let mut agreement = Agreement::default();
     let words = spoken_at(&[
