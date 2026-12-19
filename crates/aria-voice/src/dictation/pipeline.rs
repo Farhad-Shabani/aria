@@ -1489,6 +1489,13 @@ impl Delivery<'_> {
                 return;
             }
         };
+        if paced.text.is_empty()
+            && self.ghost.is_placed()
+            && sinks.placement_revoked()
+            && let Some(cleared) = self.ghost.clear()
+        {
+            self.events.emit(cleared);
+        }
         self.progress(paced, sinks.held());
         self.place_ghost_if_ready(sinks);
     }
@@ -1926,6 +1933,10 @@ where
 
     fn backlog(&self) -> Option<Backlog> {
         self.0.backlog().or_else(|| self.1.backlog())
+    }
+
+    fn placement_revoked(&self) -> bool {
+        self.0.placement_revoked() || self.1.placement_revoked()
     }
 
     fn placement(&self) -> Option<Placement> {
@@ -4857,6 +4868,43 @@ mod tests {
             .iter()
             .any(|ghost| ghost.text.contains("blue") && ghost.placement.is_some());
         assert!(placed_blue, "segment 2 never recovered ghost placement");
+    }
+
+    #[test]
+    fn the_next_pacing_wake_clears_a_placed_ghost_when_the_app_loses_focus() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (events, ghosts) = ghost_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let pending = Arc::new(AtomicBool::new(false));
+        let focused = Arc::new(AtomicBool::new(true));
+        let mut sinks = paced_sinks(|log| {
+            PacedDelivery::lagging(log, Arc::clone(&pending)).with_focus(Arc::clone(&focused))
+        });
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+
+        let start = Instant::now();
+        publish_corrected(&mut published, heard("red green"), "red green", &mut sinks).unwrap();
+        published.delivery.provisional("blue", &sinks);
+        let first = published.delivery.next_due(start, &sinks).unwrap();
+        published.delivery.advance(first, &mut sinks);
+        let visible = ghosts.try_iter().last().unwrap();
+        assert_eq!(visible.text.as_ref(), "red green blue");
+        assert!(visible.typed_scalars > 0);
+        assert!(visible.placement.is_some());
+        assert!(pending.load(Ordering::Relaxed));
+
+        let next = published.delivery.next_due(first, &sinks).unwrap();
+        published.delivery.advance(next, &mut sinks);
+        assert!(ghosts.try_recv().is_err(), "the same app still has focus");
+
+        let due = published.delivery.next_due(next, &sinks).unwrap();
+        focused.store(false, Ordering::Relaxed);
+        published.delivery.advance(due, &mut sinks);
+
+        let cleared = ghosts.try_iter().last().expect("ghost stayed visible");
+        assert_eq!(cleared.recording, visible.recording);
+        assert!(cleared.placement.is_none());
     }
 
     #[test]

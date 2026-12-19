@@ -71,6 +71,10 @@ impl Ghost {
         matches!(self.anchor, Anchor::Deferred)
     }
 
+    pub(super) fn is_placed(&self) -> bool {
+        matches!(self.anchor, Anchor::Placed(_))
+    }
+
     /// The preview or the backlog changed. The ghost starts again at the
     /// caret `place` reads, unless the field still lags a paced post: its
     /// caret lags too, so the ghost keeps where it stands.

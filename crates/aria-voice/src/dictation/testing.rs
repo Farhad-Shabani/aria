@@ -14,6 +14,7 @@ use aria_kit::voice_activity::{VoiceActivityDetector, VoiceActivityError};
 use aria_platform::delivery::{
     DeliveryError, DeliveryOutcome, Finished, OutputMode, Placement, Rect, TextDelivery,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -395,20 +396,31 @@ impl TextDelivery for PlacedDelivery {
 /// Like [`PlacedDelivery`], but paces streamed text and logs each post.
 pub struct PacedDelivery {
     log: CallLog,
-    pending: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pending: Option<Arc<AtomicBool>>,
+    focused: Option<Arc<AtomicBool>>,
 }
 
 impl PacedDelivery {
     pub fn new(log: CallLog) -> Self {
-        Self { log, pending: None }
+        Self {
+            log,
+            pending: None,
+            focused: None,
+        }
     }
 
     /// Marks each post pending until the caller clears `pending`.
-    pub fn lagging(log: CallLog, pending: Arc<std::sync::atomic::AtomicBool>) -> Self {
+    pub fn lagging(log: CallLog, pending: Arc<AtomicBool>) -> Self {
         Self {
-            log,
             pending: Some(pending),
+            ..Self::new(log)
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_focus(mut self, focused: Arc<AtomicBool>) -> Self {
+        self.focused = Some(focused);
+        self
     }
 }
 
@@ -462,7 +474,7 @@ impl TextDelivery for PacedDelivery {
     ) -> Result<DeliveryOutcome, DeliveryError> {
         self.log.push(format!("deliver:{text}"));
         if let Some(pending) = &self.pending {
-            pending.store(true, std::sync::atomic::Ordering::Relaxed);
+            pending.store(true, Ordering::Relaxed);
         }
         Ok(DeliveryOutcome::Inserted)
     }
@@ -470,11 +482,13 @@ impl TextDelivery for PacedDelivery {
     fn insertion_pending(&self, _prepared: &()) -> bool {
         self.pending
             .as_ref()
-            .is_some_and(|pending| pending.load(std::sync::atomic::Ordering::Relaxed))
+            .is_some_and(|pending| pending.load(Ordering::Relaxed))
     }
 
     fn can_reuse_placement(&self, _prepared: &()) -> bool {
-        true
+        self.focused
+            .as_ref()
+            .is_none_or(|focused| focused.load(Ordering::Relaxed))
     }
 
     fn paces(&self, _prepared: &()) -> Option<aria_platform::delivery::Input> {
@@ -482,6 +496,9 @@ impl TextDelivery for PacedDelivery {
     }
 
     fn placement(&self, prepared: &()) -> Option<Placement> {
+        if !self.can_reuse_placement(prepared) {
+            return None;
+        }
         PlacedDelivery.placement(prepared)
     }
 }

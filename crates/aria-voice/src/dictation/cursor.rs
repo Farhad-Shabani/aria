@@ -623,6 +623,15 @@ where
         })
     }
 
+    fn placement_revoked(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            let prepared = &session.target.prepared;
+            session.is_streaming()
+                && self.delivery.insertion_pending(prepared)
+                && !self.delivery.can_reuse_placement(prepared)
+        })
+    }
+
     fn placement(&self) -> Option<Placement> {
         let session = self.session.as_ref()?;
         if !session.is_streaming() {

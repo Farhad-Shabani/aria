@@ -256,6 +256,10 @@ pub trait TranscriptSink {
         None
     }
 
+    fn placement_revoked(&self) -> bool {
+        false
+    }
+
     /// Where the next streamed text would land on screen.
     fn placement(&self) -> Option<Placement> {
         None
