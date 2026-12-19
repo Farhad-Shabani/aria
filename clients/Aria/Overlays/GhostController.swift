@@ -95,17 +95,63 @@ private final class GhostPanel {
     /// Font size as a fraction of caret height, for apps that report no font.
     private static let caretToFontSize = 0.83
 
+    private struct StyledPlacement {
+        let placement: Aria_Daemon_V1_Placement
+        let primaryScreenHeight: CGFloat
+        let font: NSFont
+        let layout: GhostLayout
+        let paragraph: NSParagraphStyle
+    }
+
     private var panel: NSPanel?
+    private var styled: StyledPlacement?
     private let text = GhostTextView()
 
     func show(_ runs: [GhostState.InkRun], at placement: Aria_Daemon_V1_Placement) {
         guard let primary = NSScreen.screens.first else { return }
+        let style = self.style(for: placement, primaryScreenHeight: primary.frame.height)
+        let content = NSMutableAttributedString()
+        for run in runs {
+            content.append(
+                NSAttributedString(
+                    string: run.text,
+                    attributes: [
+                        .font: style.font,
+                        .foregroundColor: NSColor.labelColor.withAlphaComponent(Self.ink * run.ink),
+                        .paragraphStyle: style.paragraph,
+                        .baselineOffset: style.layout.baselineOffset,
+                    ]
+                ))
+        }
+        text.content = content
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        if panel.frame != style.layout.frame {
+            panel.setFrame(style.layout.frame, display: false)
+            text.frame = NSRect(origin: .zero, size: style.layout.frame.size)
+        }
+        text.needsDisplay = true
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func style(
+        for placement: Aria_Daemon_V1_Placement,
+        primaryScreenHeight: CGFloat
+    ) -> StyledPlacement {
+        if let styled,
+            styled.placement == placement,
+            styled.primaryScreenHeight == primaryScreenHeight
+        {
+            return styled
+        }
         let caret = Self.rect(placement.caret)
         let font = Self.font(placement, caretHeight: caret.height)
         let layout = GhostLayout(
             caret: caret,
             field: placement.hasField ? Self.rect(placement.field) : nil,
-            primaryScreenHeight: primary.frame.height,
+            primaryScreenHeight: primaryScreenHeight,
             ascender: font.ascender,
             descender: font.descender
         )
@@ -114,30 +160,15 @@ private final class GhostPanel {
         paragraph.minimumLineHeight = layout.lineHeight
         paragraph.maximumLineHeight = layout.lineHeight
         paragraph.lineBreakMode = .byWordWrapping
-        let content = NSMutableAttributedString()
-        for run in runs {
-            content.append(
-                NSAttributedString(
-                    string: run.text,
-                    attributes: [
-                        .font: font,
-                        .foregroundColor: NSColor.labelColor.withAlphaComponent(Self.ink * run.ink),
-                        .paragraphStyle: paragraph,
-                        .baselineOffset: layout.baselineOffset,
-                    ]
-                ))
-        }
-        text.content = content
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
-        if panel.frame != layout.frame {
-            panel.setFrame(layout.frame, display: false)
-            text.frame = NSRect(origin: .zero, size: layout.frame.size)
-        }
-        text.needsDisplay = true
-        if !panel.isVisible {
-            panel.orderFrontRegardless()
-        }
+        let next = StyledPlacement(
+            placement: placement,
+            primaryScreenHeight: primaryScreenHeight,
+            font: font,
+            layout: layout,
+            paragraph: paragraph
+        )
+        self.styled = next
+        return next
     }
 
     /// Instant, never faded: a lingering ghost reads as text that landed.

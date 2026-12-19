@@ -60,66 +60,11 @@ struct GhostState {
             return
         }
         let nextText = Self.prefixWithinScalarLimit(snapshot.text)
-        let scalars = Array(nextText.unicodeScalars)
         let typed = Self.snapToGraphemeBoundary(Int(snapshot.typedScalars), in: nextText)
         if reducesMotion {
             fades.removeAll()
         } else {
-            fades.removeAll { now - $0.start >= $0.duration }
-            let oldScalars = Array(text.unicodeScalars)
-            let sameAnchor =
-                placement == snapshot.placement
-                && typed >= typedScalars
-                && Array(oldScalars.prefix(typed)) == Array(scalars.prefix(typed))
-            if !sameAnchor {
-                // Indices no longer line up with earlier text at this anchor.
-                fades.removeAll()
-            }
-            let newUntyped = Self.characters(fromScalarOffset: typed, in: nextText)
-            let seen: Int
-            if sameAnchor {
-                let oldAfterTyped = Self.characters(fromScalarOffset: typed, in: text)
-                seen = Self.seenScalars(old: oldAfterTyped, new: newUntyped, anchored: true)
-                let kept = typed + seen
-                fades = fades.compactMap { fade in
-                    let clamped = fade.scalars.clamped(to: 0..<kept)
-                    guard !clamped.isEmpty else { return nil }
-                    return Fade(
-                        scalars: clamped,
-                        from: fade.from,
-                        to: fade.to,
-                        start: fade.start,
-                        duration: fade.duration
-                    )
-                }
-                if typed > typedScalars {
-                    for (subrange, currentInk) in inkSpans(in: typedScalars..<typed, now: now)
-                    where currentInk > 0 {
-                        fades.append(
-                            Fade(
-                                scalars: subrange,
-                                from: currentInk,
-                                to: 0,
-                                start: now,
-                                duration: Self.solidifyDuration
-                            ))
-                    }
-                }
-            } else {
-                let oldUntyped = Self.characters(
-                    fromScalarOffset: min(typedScalars, oldScalars.count), in: text)
-                seen = Self.seenScalars(old: oldUntyped, new: newUntyped, anchored: false)
-            }
-            if typed + seen < scalars.count {
-                fades.append(
-                    Fade(
-                        scalars: (typed + seen)..<scalars.count,
-                        from: 0,
-                        to: 1,
-                        start: now,
-                        duration: Self.appearDuration
-                    ))
-            }
+            updateFades(nextText: nextText, typed: typed, nextPlacement: snapshot.placement, now: now)
         }
         text = nextText
         typedScalars = typed
@@ -127,14 +72,84 @@ struct GhostState {
         updatedAt = now
     }
 
+    private mutating func updateFades(
+        nextText: String,
+        typed: Int,
+        nextPlacement: Aria_Daemon_V1_Placement,
+        now: TimeInterval
+    ) {
+        fades.removeAll { now - $0.start >= $0.duration }
+        let nextCount = nextText.unicodeScalars.count
+        let sameAnchor =
+            placement == nextPlacement
+            && typed >= typedScalars
+            && text.unicodeScalars.prefix(typed).elementsEqual(nextText.unicodeScalars.prefix(typed))
+        let newUntyped = Self.characters(fromScalarOffset: typed, in: nextText)
+        let seen: Int
+        if sameAnchor {
+            let oldAfterTyped = Self.characters(fromScalarOffset: typed, in: text)
+            seen = Self.seenScalars(old: oldAfterTyped, new: newUntyped, anchored: true)
+            let kept = typed + seen
+            fades = fades.compactMap { fade in
+                let clamped = fade.scalars.clamped(to: 0..<kept)
+                guard !clamped.isEmpty else { return nil }
+                return Fade(
+                    scalars: clamped,
+                    from: fade.from,
+                    to: fade.to,
+                    start: fade.start,
+                    duration: fade.duration
+                )
+            }
+            if typed > typedScalars {
+                for (subrange, currentInk) in inkSpans(in: typedScalars..<typed, now: now)
+                where currentInk > 0 {
+                    fades.append(
+                        Fade(
+                            scalars: subrange,
+                            from: currentInk,
+                            to: 0,
+                            start: now,
+                            duration: Self.solidifyDuration
+                        ))
+                }
+            }
+        } else {
+            // Indices no longer line up with earlier text at this anchor.
+            fades.removeAll()
+            let oldUntyped = Self.characters(fromScalarOffset: typedScalars, in: text)
+            seen = Self.seenScalars(old: oldUntyped, new: newUntyped, anchored: false)
+        }
+        if typed + seen < nextCount {
+            fades.append(
+                Fade(
+                    scalars: (typed + seen)..<nextCount,
+                    from: 0,
+                    to: 1,
+                    start: now,
+                    duration: Self.appearDuration
+                ))
+        }
+    }
+
     /// The ghost's text at `now`, split where its ink changes. Typed letters
     /// keep their place, drawn clear, so the rest lines up after the field's
     /// own text.
     func inkRuns(now: TimeInterval) -> [InkRun] {
-        let scalars = Array(text.unicodeScalars)
-        return inkSpans(in: 0..<scalars.count, now: now).map { range, ink in
-            InkRun(text: String(String.UnicodeScalarView(scalars[range])), ink: ink)
+        let scalars = text.unicodeScalars
+        let spans = inkSpans(in: 0..<scalars.count, now: now)
+        var runs: [InkRun] = []
+        runs.reserveCapacity(spans.count)
+        var offset = 0
+        var index = scalars.startIndex
+        for (range, ink) in spans {
+            let start = scalars.index(index, offsetBy: range.lowerBound - offset)
+            let end = scalars.index(start, offsetBy: range.count)
+            runs.append(InkRun(text: String(scalars[start..<end]), ink: ink))
+            offset = range.upperBound
+            index = end
         }
+        return runs
     }
 
     func isFading(now: TimeInterval) -> Bool {
@@ -154,8 +169,8 @@ struct GhostState {
         fades = []
     }
 
-    private func ink(at index: Int, now: TimeInterval) -> Double {
-        guard let fade = fades.last(where: { $0.scalars.contains(index) && now - $0.start < $0.duration }) else {
+    private func ink(at index: Int, in activeFades: [Fade], now: TimeInterval) -> Double {
+        guard let fade = activeFades.last(where: { $0.scalars.contains(index) }) else {
             return index < typedScalars ? 0 : 1
         }
         let progress = min(max((now - fade.start) / fade.duration, 0), 1)
@@ -172,7 +187,7 @@ struct GhostState {
         .sorted()
         var spans: [(Range<Int>, Double)] = []
         for (lower, upper) in zip(bounds, bounds.dropFirst()) {
-            let value = ink(at: lower, now: now)
+            let value = ink(at: lower, in: activeFades, now: now)
             if let last = spans.last, last.1 == value {
                 spans[spans.count - 1].0 = last.0.lowerBound..<upper
             } else {
@@ -210,15 +225,11 @@ struct GhostState {
     }
 
     private static func characters(fromScalarOffset offset: Int, in text: String) -> [Character] {
-        var count = 0
-        var result: [Character] = []
-        for character in text {
-            if count >= offset {
-                result.append(character)
-            }
-            count += character.unicodeScalars.count
+        let scalars = text.unicodeScalars
+        guard let start = scalars.index(scalars.startIndex, offsetBy: offset, limitedBy: scalars.endIndex) else {
+            return []
         }
-        return result
+        return Array(text[start...])
     }
 
     /// How many scalars at the start of `new` the ghost showed already,

@@ -8,7 +8,7 @@ use super::super::sentences::{
 };
 use super::super::spacing::{Attachment, Caret, Ending, Lead, Spacing};
 use super::super::{Sources, TranscriptSegment};
-use super::correction::Preceding;
+use super::correction::{PhraseEdges, Preceding};
 use super::deferred::{DeferredWords, Undeferred};
 use super::{Corrected, VocabularyMatcher, Writing};
 #[cfg(feature = "latency-bench")]
@@ -180,22 +180,11 @@ impl<'a> SegmentCorrector<'a> {
         if deferred.text.is_empty() {
             return None;
         }
-        let before = preceding(
-            &self.text,
-            &self.sentences,
+        let (corrected, _) = self.correct_text(
+            deferred.text,
             deferred.boundary_before,
-            self.after_symbol,
-        );
-        let (corrected, _) = self.vocabulary.correct_spoken_after_with_phrases(
-            &deferred.text,
-            before,
-            self.writing,
             deferred.phrase_edges,
         );
-        let corrected = corrected.unwrap_or(Corrected {
-            text: deferred.text,
-            attachment: Attachment::default(),
-        });
         if corrected.text.is_empty() {
             return None;
         }
@@ -255,16 +244,12 @@ impl<'a> SegmentCorrector<'a> {
         typed
     }
 
-    fn correct(&mut self, undeferred: Undeferred) -> Option<Sourced> {
-        if undeferred.text.is_empty() {
-            return None;
-        }
-        let Undeferred {
-            text,
-            phrase_edges,
-            boundary_before,
-            sources,
-        } = undeferred;
+    fn correct_text(
+        &self,
+        text: String,
+        boundary_before: SentenceBoundary,
+        phrase_edges: PhraseEdges,
+    ) -> (Corrected, bool) {
         let before = preceding(
             &self.text,
             &self.sentences,
@@ -277,11 +262,25 @@ impl<'a> SegmentCorrector<'a> {
             self.writing,
             phrase_edges,
         );
-        self.after_symbol = after_symbol;
         let corrected = corrected.unwrap_or(Corrected {
             text,
             attachment: Attachment::default(),
         });
+        (corrected, after_symbol)
+    }
+
+    fn correct(&mut self, undeferred: Undeferred) -> Option<Sourced> {
+        if undeferred.text.is_empty() {
+            return None;
+        }
+        let Undeferred {
+            text,
+            phrase_edges,
+            boundary_before,
+            sources,
+        } = undeferred;
+        let (corrected, after_symbol) = self.correct_text(text, boundary_before, phrase_edges);
+        self.after_symbol = after_symbol;
         let punctuated = self.punctuate(corrected, boundary_before)?;
         Some(Sourced {
             punctuated,

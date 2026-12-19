@@ -67,6 +67,18 @@ fn letters(text: &str) -> usize {
     text.graphemes(true).count()
 }
 
+/// `Some(None)` means every queued letter is due; `None` means wait.
+fn due_letters(pace: &Pace, now: Instant) -> Option<Option<usize>> {
+    if pace.pacer.is_caught_up() {
+        return (now >= pace.pacer.next_post(now)).then_some(None);
+    }
+    match pace.pacer.due(now) {
+        Due::Nothing => None,
+        Due::Letters(letters) => Some(Some(letters)),
+        Due::All => Some(None),
+    }
+}
+
 impl Insertion {
     pub(super) fn paced(unit: Unit, now: Instant) -> Self {
         Self {
@@ -183,24 +195,14 @@ impl Insertion {
         if self.queue.is_empty() || delivery.insertion_pending(&target.prepared) {
             return Ok(None);
         }
-        let due = if pace.pacer.is_caught_up() {
-            if now < pace.pacer.next_post(now) {
-                return Ok(None);
-            }
-            None
-        } else {
-            match pace.pacer.due(now) {
-                Due::Nothing => return Ok(None),
-                Due::Letters(letters) => Some(letters),
-                Due::All => None,
-            }
+        let Some(due) = due_letters(pace, now) else {
+            return Ok(None);
         };
         let unit = pace.unit;
         if unit == Unit::Words
             && let Some(limit) = due
             && self.caret().is_none()
-            && let Some(word) = self.queue[0].text.split_whitespace().next()
-            && word.graphemes(true).nth(limit).is_some()
+            && limit < self.next_post_letters(pace)
         {
             return Ok(None);
         }
@@ -233,48 +235,50 @@ impl Insertion {
                 &post.layout,
                 || delivery.deliver_segment(&target.prepared, &post.text, &should_cancel),
             )?;
-            insertion.position = Position::AfterText(caret);
-            let segments = if letters.is_none() {
-                // Following may drop an owed mark the plan never counted.
-                insertion.queue.len()
-            } else {
-                post.whole
-            };
-            insertion.queue.drain(..segments);
-            if let Some(rest) = post.rest
-                && let Some(first) = insertion.queue.first_mut()
-            {
-                first.text = rest;
-                first.spacing = Spacing {
-                    attachment: Attachment::Joined,
-                    lead: Lead::Own,
-                    ending: first.spacing.ending,
-                };
-            }
-            let paced = Paced {
-                text: post.text,
-                segments,
-                moved,
-                dropped_mark: false,
-            };
-            Ok(Some((outcome.into(), post.letters, paced)))
+            let posted_letters = post.letters;
+            let paced = insertion.commit_post(post, caret, letters.is_none(), moved);
+            Ok(Some((outcome.into(), posted_letters, paced)))
         })?;
-        let Some((outcome, letters, paced)) = posted else {
-            if self.queue.is_empty() {
-                self.clear();
+        let result = posted.map(|(outcome, letters, paced)| {
+            if let Some(pace) = &mut self.pace {
+                pace.pacer.mark_typed(letters, now);
             }
-            return Ok(None);
-        };
-        if let Some(pace) = &mut self.pace {
-            pace.pacer.mark_typed(letters, now);
-        }
-        if paced.moved {
-            self.pace = None;
-        }
+            if paced.moved {
+                self.pace = None;
+            }
+            (outcome, paced)
+        });
         if self.queue.is_empty() {
             self.clear();
         }
-        Ok(Some((outcome, paced)))
+        Ok(result)
+    }
+
+    fn commit_post(&mut self, post: PacedPost, caret: Caret, all: bool, moved: bool) -> Paced {
+        self.position = Position::AfterText(caret);
+        let segments = if all {
+            // Following may drop an owed mark the plan never counted.
+            self.queue.len()
+        } else {
+            post.whole
+        };
+        self.queue.drain(..segments);
+        if let Some(rest) = post.rest
+            && let Some(first) = self.queue.first_mut()
+        {
+            first.text = rest;
+            first.spacing = Spacing {
+                attachment: Attachment::Joined,
+                lead: Lead::Own,
+                ending: first.spacing.ending,
+            };
+        }
+        Paced {
+            text: post.text,
+            segments,
+            moved,
+            dropped_mark: false,
+        }
     }
 
     pub(super) fn discard_mark(&mut self) -> Paced {
