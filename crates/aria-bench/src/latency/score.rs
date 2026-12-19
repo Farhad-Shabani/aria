@@ -429,6 +429,26 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_receipt_ends_word_latency_inside_the_write() {
+        use crate::latency::stages::worked::{recorded, split};
+
+        let alignment = parse(&twenty_five()).unwrap();
+        let edits = [edit(412, 0..0, "25"), edit(625, 2..2, ".")];
+        let recorded = recorded();
+
+        let score = score_against(&alignment, typed(&edits, "25.", &recorded.trace()));
+
+        assert_eq!(score.words, [Some(307_000_000), Some(107_000_000)]);
+        assert_eq!(
+            score.stages,
+            [
+                Some(split([15, 5, 55, 10, 5, 5, 20, 170, 5, 15, 2, 0])),
+                Some(split([15, 5, 40, 5, 5, 5, 10, 0, 5, 15, 2, 0])),
+            ]
+        );
+    }
+
+    #[test]
     fn an_unfinished_correction_loses_only_the_stage_split() {
         use crate::latency::stages::worked::{MS, recorded};
 

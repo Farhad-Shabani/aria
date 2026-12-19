@@ -753,6 +753,17 @@ mod tests {
     }
 
     #[test]
+    fn neither_receipt_nor_return_can_precede_the_attempt() {
+        for (start, end) in [(451, 455), (410, 409)] {
+            let mut reordered = recorded();
+            reordered.attempts[1].start_ns = start * MS;
+            reordered.attempts[1].end_ns = end * MS;
+
+            assert_eq!(attributed(&reordered), [Attribution::Unsplit; 2]);
+        }
+    }
+
+    #[test]
     fn a_source_word_spoken_as_two_merges_them_at_the_latest_boundaries() {
         let mut merged = recorded();
         merged.marks = vec![
