@@ -849,11 +849,10 @@ public nonisolated struct Aria_Daemon_V1_CaptionSnapshot: Sendable {
   public init() {}
 }
 
-/// Words streaming is drawing at the caret, starting from `placement`. The
-/// first `typed_scalars` are already in the field; the rest are paced or
-/// still provisional/deferred. Empty once nothing remains to show or typing
-/// fails. A full subscriber queue drops one without closing the subscription;
-/// the next replaces it.
+/// The inline preview, including any prefix posted since the last caret read.
+/// Empty when nothing remains to preview or typing fails.
+/// A full subscriber queue drops one without closing the subscription; the
+/// next replaces it.
 public nonisolated struct Aria_Daemon_V1_GhostSnapshot: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -876,7 +875,8 @@ public nonisolated struct Aria_Daemon_V1_GhostSnapshot: Sendable {
   /// Clears the value of `placement`. Subsequent reads from it will return its default value.
   public mutating func clearPlacement() {self._placement = nil}
 
-  /// Unicode scalars at the start of `text` the field already shows.
+  /// Number of Unicode scalars posted from the start of `text`.
+  /// The field may not show them yet. Zero means no posted prefix.
   public var typedScalars: UInt32 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

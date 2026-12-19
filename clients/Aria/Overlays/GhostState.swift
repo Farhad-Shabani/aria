@@ -1,14 +1,11 @@
 import Foundation
 
-/// The words streaming has heard but not typed, and where to draw them. It
-/// empties once they land, the caret is lost, the press ends, or five seconds
-/// pass without an update.
-///
-/// `text` starts at `placement`. Its first `typedScalars` are in the field
-/// already and draw clear as each letter solidifies.
+/// The first `typedScalars` of `text` have been posted, not necessarily
+/// displayed by the app. They keep their space as they fade to clear so
+/// the remaining letters stay aligned with the original placement.
 struct GhostState {
     static let expiry: TimeInterval = 5
-    /// How long a typed letter takes to clear, while the field draws it.
+    /// How long a letter takes to clear after posting.
     static let solidifyDuration: TimeInterval = 0.08
     /// How long a new letter takes to reach full ghost ink.
     static let appearDuration: TimeInterval = 0.12
@@ -22,7 +19,11 @@ struct GhostState {
     private(set) var text = ""
     private(set) var typedScalars = 0
     private(set) var placement: Aria_Daemon_V1_Placement?
-    var reducesMotion = false
+    var reducesMotion = false {
+        didSet {
+            if reducesMotion { fades.removeAll() }
+        }
+    }
     private var isEnabled = false
     private var updatedAt: TimeInterval?
     private var fades: [Fade] = []
@@ -61,9 +62,7 @@ struct GhostState {
         }
         let nextText = Self.prefixWithinScalarLimit(snapshot.text)
         let typed = Self.snapToGraphemeBoundary(Int(snapshot.typedScalars), in: nextText)
-        if reducesMotion {
-            fades.removeAll()
-        } else {
+        if !reducesMotion {
             updateFades(nextText: nextText, typed: typed, nextPlacement: snapshot.placement, now: now)
         }
         text = nextText
@@ -170,8 +169,9 @@ struct GhostState {
     }
 
     private func ink(at index: Int, in activeFades: [Fade], now: TimeInterval) -> Double {
-        guard let fade = activeFades.last(where: { $0.scalars.contains(index) }) else {
-            return index < typedScalars ? 0 : 1
+        let target: Double = index < typedScalars ? 0 : 1
+        guard let fade = activeFades.last(where: { $0.to == target && $0.scalars.contains(index) }) else {
+            return target
         }
         let progress = min(max((now - fade.start) / fade.duration, 0), 1)
         return fade.from + (fade.to - fade.from) * progress

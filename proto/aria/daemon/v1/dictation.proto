@@ -180,11 +180,10 @@ message CaptionSnapshot {
   bool ended = 4;
 }
 
-// Words streaming is drawing at the caret, starting from `placement`. The
-// first `typed_scalars` are already in the field; the rest are paced or
-// still provisional/deferred. Empty once nothing remains to show or typing
-// fails. A full subscriber queue drops one without closing the subscription;
-// the next replaces it.
+// The inline preview, including any prefix posted since the last caret read.
+// Empty when nothing remains to preview or typing fails.
+// A full subscriber queue drops one without closing the subscription; the
+// next replaces it.
 message GhostSnapshot {
   uint64 recording_id = 1;
   // At most 2,048 Unicode scalars, kept from the start so `placement`
@@ -193,7 +192,8 @@ message GhostSnapshot {
   // Unset when the caret's position is unknown. Otherwise where `text`
   // starts.
   Placement placement = 3;
-  // Unicode scalars at the start of `text` the field already shows.
+  // Number of Unicode scalars posted from the start of `text`.
+  // The field may not show them yet. Zero means no posted prefix.
   uint32 typed_scalars = 4;
 }
 

@@ -80,6 +80,7 @@ final class GhostController {
             fading = Task { [weak self] in
                 try? await Task.sleep(for: Self.redrawInterval)
                 guard !Task.isCancelled, let self else { return }
+                state.reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 render()
             }
         }
