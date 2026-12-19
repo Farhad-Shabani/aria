@@ -1,5 +1,13 @@
 import AppKit
 
+enum CaretCoordinates {
+    // Both systems use the primary screen even when the caret is on another display.
+    // Accessibility measures from the top left, AppKit from the bottom left.
+    static func appKitBottom(accessibilityTop: CGFloat, height: CGFloat, primaryScreenHeight: CGFloat) -> CGFloat {
+        primaryScreenHeight - accessibilityTop - height
+    }
+}
+
 final class CaretPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }

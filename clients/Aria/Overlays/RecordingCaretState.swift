@@ -39,7 +39,8 @@ struct RecordingCaretState {
         else { return }
         // A wide rectangle can cover the next character instead of the insertion bar.
         let center = caret.width <= Self.width ? caret.x + caret.width / 2 : caret.x
-        let bottom = primary.height - caret.y - caret.height
+        let bottom = CaretCoordinates.appKitBottom(
+            accessibilityTop: caret.y, height: caret.height, primaryScreenHeight: primary.height)
         let tip = CGPoint(x: caret.x, y: bottom)
         guard
             let screen = screens.first(where: {
