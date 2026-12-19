@@ -40,7 +40,7 @@ pub(super) const WARM_UP: u64 = 0;
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub backend: String,
-    // Version 4 readers reject new settings. Jobs and driver labels retain the profile.
+    // Older readers reject unknown settings. Driver labels preserve the profile for rescoring.
     #[serde(skip_serializing)]
     pub agreement: Option<aria_bench_driver::AgreementProfile>,
     pub model: Option<PathBuf>,

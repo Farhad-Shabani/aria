@@ -100,7 +100,8 @@ pub struct Paced {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Backlog {
     pub text: String,
-    /// Reuse the last position only while the target can still show the preview.
+    /// The caret may lag behind a pending post. Reuse the last position
+    /// only while the target allows the preview.
     pub keep_placement: bool,
 }
 

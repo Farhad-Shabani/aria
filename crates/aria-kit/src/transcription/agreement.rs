@@ -1,5 +1,3 @@
-//! Committing a transcript prefix when successive decodes agree on it.
-
 use std::time::Duration;
 
 use crate::audio::{RecordingReader, canonical_duration, canonical_samples};
@@ -29,7 +27,7 @@ use loudness::{FrameGrid, Loudness, Pause};
 use opening::Opening;
 pub use window::WindowOpening;
 
-/// How often to decode, how many predictions must agree and when to cut the buffer.
+/// Sets the decode interval, the required matches and the buffer limit.
 #[derive(Clone, Copy)]
 pub struct Cadence {
     stride_samples: usize,
@@ -914,8 +912,7 @@ impl AgreementState {
 
 #[derive(Default)]
 struct Confirmation {
-    // The last two decodes are already available. Older matches need only
-    // their prefix lengths, relative to the first word still waiting.
+    // Each prefix starts at the first waiting word. Releasing words shortens every prefix.
     prefixes: Box<[usize]>,
 }
 
@@ -1044,8 +1041,8 @@ impl Agreement {
         let again = self.delivered_again(&words, Some(window));
         if let Some(again) = &again {
             self.split_compound(&mut words, again.words);
-            // A repeat can absorb the tail's audio. After stripping it, that
-            // correction would look like a decode that heard nothing.
+            // Stripping a repeat that covers the waiting words would make
+            // a correction look like silence.
             if closing
                 && again.words == words.len()
                 && !self.waiting().is_empty()
@@ -1144,14 +1141,10 @@ impl Agreement {
         })
     }
 
-    /// The latest decode's words still waiting for confirmation.
     fn waiting(&self) -> &[Word] {
         &self.candidate[self.words_out..]
     }
 
-    /// Takes one decode. Returns the words it newly agrees on with the last
-    /// one, and how the decode stands.
-    ///
     /// Words past `skipped` wait so delivery leaves no hole behind. Agreed
     /// words inside a split number phrase also wait until the phrase closes or
     /// a pause ends it.

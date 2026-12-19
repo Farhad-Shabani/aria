@@ -81,7 +81,8 @@ pub(crate) struct RunCli {
     #[arg(long)]
     model: Option<String>,
 
-    /// Override the stride and matching prediction count for both streaming pipeline drivers.
+    /// Set the prediction interval and required matches for both drivers.
+    /// Requires streaming delivery with `--runner pipeline`.
     #[arg(long, value_name = "MSxCOUNT")]
     agreement: Option<aria_bench_driver::AgreementProfile>,
 

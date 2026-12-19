@@ -211,14 +211,15 @@ impl std::fmt::Debug for CaptionSnapshot {
     }
 }
 
-/// The inline preview, including any prefix posted since the last caret read.
+/// The preview may include a posted prefix to keep the remaining text aligned.
 #[derive(Clone, PartialEq)]
 pub struct GhostSnapshot {
     pub recording: RecordingId,
     pub text: Arc<str>,
     /// Where `text` starts.
     pub placement: Option<Placement>,
-    /// The field may not yet show these posted Unicode scalars.
+    /// Aria has posted this many Unicode scalars from the start of `text`.
+    /// The field may not show them yet.
     pub typed_scalars: u32,
 }
 

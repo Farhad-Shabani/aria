@@ -849,10 +849,10 @@ public nonisolated struct Aria_Daemon_V1_CaptionSnapshot: Sendable {
   public init() {}
 }
 
-/// The inline preview, including any prefix posted since the last caret read.
-/// Empty when nothing remains to preview or typing fails.
-/// A full subscriber queue drops one without closing the subscription; the
-/// next replaces it.
+/// The preview may include a posted prefix to keep the remaining text aligned.
+/// Clients clear the preview on empty text or dictation failure.
+/// A full queue drops snapshots without closing the subscription.
+/// Each snapshot replaces the previous one.
 public nonisolated struct Aria_Daemon_V1_GhostSnapshot: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -875,8 +875,8 @@ public nonisolated struct Aria_Daemon_V1_GhostSnapshot: Sendable {
   /// Clears the value of `placement`. Subsequent reads from it will return its default value.
   public mutating func clearPlacement() {self._placement = nil}
 
-  /// Number of Unicode scalars posted from the start of `text`.
-  /// The field may not show them yet. Zero means no posted prefix.
+  /// Aria has posted this many Unicode scalars from the start of `text`.
+  /// The field may not show them yet.
   public var typedScalars: UInt32 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

@@ -145,7 +145,7 @@ pub(crate) struct RunCli {
     #[arg(long)]
     model: Option<String>,
 
-    /// Override the streaming model's stride and matching prediction count, e.g. 200x3.
+    /// Set the prediction interval and required matches for models that stream by agreement.
     #[arg(long, value_name = "MSxCOUNT")]
     agreement: Option<aria_bench_driver::AgreementProfile>,
 

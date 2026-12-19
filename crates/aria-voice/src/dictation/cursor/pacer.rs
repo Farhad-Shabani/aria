@@ -92,7 +92,7 @@ impl Pacer {
         let tail_due = self.due_total(now) == self.pushed;
         self.append(letters, now);
         if tail_due {
-            // A closing mark must not turn an already due final post into a wait.
+            // Waiting for punctuation would delay the final post.
             self.from = self.pushed as f64;
             self.since = now;
         } else {
@@ -167,7 +167,7 @@ impl Pacer {
 
     /// Raises the rate so remaining letters fall due within [`FINISH_DRAIN`].
     pub(super) fn hurry(&mut self, now: Instant) {
-        // A post just before the last letter falls due can hold it for one more interval.
+        // The last letter may fall due just after a post, so reserve a full interval.
         self.accelerate(now, self.spread().min(FINISH_DRAIN - POST_INTERVAL));
     }
 

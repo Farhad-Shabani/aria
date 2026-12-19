@@ -1,11 +1,9 @@
 import Foundation
 
-/// The first `typedScalars` of `text` have been posted, not necessarily
-/// displayed by the app. They keep their space as they fade to clear so
-/// the remaining letters stay aligned with the original placement.
+/// Posted letters keep their space as they fade so the rest stay aligned.
+/// The app may not show the posted letters yet.
 struct GhostState {
     static let expiry: TimeInterval = 5
-    /// How long a letter takes to clear after posting.
     static let solidifyDuration: TimeInterval = 0.08
     /// How long a new letter takes to reach full ghost ink.
     static let appearDuration: TimeInterval = 0.12
