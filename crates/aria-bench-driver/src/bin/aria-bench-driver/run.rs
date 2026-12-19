@@ -200,7 +200,7 @@ fn run_with(
     let (model, startup) = finish_startup(started, warmup, &resolved.model, inspect)?;
 
     let header = ReadoutHeader {
-        build: build::build(),
+        build: build::build(job.engine()),
         model,
         device: resolved.device,
         language: resolved.language.as_str().to_owned(),
@@ -274,6 +274,7 @@ mod tests {
                 device: None,
                 language: None,
                 python: Some(directory.path().join("python")),
+                agreement: None,
             },
             vec![directory.path().join("a.wav")],
             directory.path().join("readout.jsonl"),
@@ -308,6 +309,7 @@ mod tests {
                 device: Some(Device::Cpu),
                 language: None,
                 python: None,
+                agreement: None,
             },
             vec![audio],
             directory.join("readout.jsonl"),
@@ -316,6 +318,34 @@ mod tests {
         let path = directory.join("job.json");
         write_job(&path, &job).unwrap();
         (job, path)
+    }
+
+    #[test]
+    fn stream_replay_uses_the_requested_stride_and_identifies_the_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        let (default, path) = speech_job(directory.path(), Depth::Stream);
+        let mut engine = default.engine().clone();
+        engine.agreement = Some("200x3".parse().unwrap());
+        let job = Job::new(
+            Depth::Stream,
+            engine,
+            default.entries().to_vec(),
+            default.readout().to_owned(),
+        )
+        .unwrap();
+        let path = path.with_file_name("profile.json");
+        write_job(&path, &job).unwrap();
+        run_with(
+            &path,
+            directory.path(),
+            |_| Ok(Scripted::hearing("hello")),
+            ModelIdentity::inspect,
+        )
+        .unwrap();
+        let readout = read_readout_for(job.readout(), job.ids()).unwrap();
+        assert_eq!(readout.header.stride_ms, Some(200));
+        assert!(readout.header.build.label.unwrap().ends_with(" 200x3"));
+        assert_eq!(readout.lines[0].text, "hello");
     }
 
     #[test]

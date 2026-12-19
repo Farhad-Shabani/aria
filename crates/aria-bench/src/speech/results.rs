@@ -681,6 +681,7 @@ mod tests {
                 model: Some(directory.path().join("parakeet")),
                 device: None,
                 python: Some(python),
+                agreement: None,
             },
         )
         .unwrap();

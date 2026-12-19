@@ -435,7 +435,12 @@ impl fmt::Display for Table {
             write!(f, " · delivery {delivery}")?;
         }
         if let Some(stride_ms) = conditions.stride_ms {
-            write!(f, " · stride {stride_ms} ms")?;
+            let interval = if conditions.delivery.is_some() {
+                "audio feed"
+            } else {
+                "stride"
+            };
+            write!(f, " · {interval} {stride_ms} ms")?;
         }
         if let Some(backend) = &conditions.backend {
             write!(f, " · backend {backend}")?;

@@ -82,6 +82,12 @@ At 0.5 RTFx, processing takes twice the audio duration.
 
 For pipeline depths, `--application com.apple.Notes` selects Notes formatting.
 
+For models that stream by agreement, add `--agreement 200x3` to `stt run` or `latency run`.
+This requests a prediction every 200 ms and waits for three matching predictions.
+Use `--depth stream` or a pipeline depth with streaming delivery. Latency runs apply the setting to both drivers and require `--runner pipeline`.
+The build label records the setting. Pipeline tables show how often the bench feeds audio, not how often the model predicts.
+Omit the flag to use each model's default.
+
 ## Compare saved runs
 
 Use the matching bench version for older files.

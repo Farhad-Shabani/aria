@@ -50,6 +50,54 @@ pub struct Engine {
     /// Omit to use the driver's default language.
     pub language: Option<String>,
     pub python: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agreement: Option<AgreementProfile>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgreementProfile {
+    stride_ms: u16,
+    predictions: u8,
+}
+
+impl std::str::FromStr for AgreementProfile {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (stride, count) = value
+            .split_once('x')
+            .ok_or("expected STRIDE_MSxCOUNT, e.g. 200x3")?;
+        let stride_ms = stride
+            .parse()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or("expected a positive stride in milliseconds")?;
+        let predictions = count
+            .parse()
+            .ok()
+            .filter(|&n| n >= 2)
+            .ok_or("expected at least two predictions")?;
+        Ok(Self {
+            stride_ms,
+            predictions,
+        })
+    }
+}
+
+impl std::fmt::Display for AgreementProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.stride_ms, self.predictions)
+    }
+}
+
+impl AgreementProfile {
+    pub fn apply(
+        self,
+        cadence: aria_kit::transcription::Cadence,
+    ) -> Option<aria_kit::transcription::Cadence> {
+        cadence.with_agreement(self.stride_ms, self.predictions)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +310,13 @@ impl Job {
     }
 
     fn validate(&self) -> Result<(), JobError> {
+        if self.engine.agreement.is_some()
+            && (self.depth == Depth::Model || self.depth.delivery() == Some(Delivery::Complete))
+        {
+            return Err(JobError::Invalid(
+                "agreement requires streaming delivery".to_owned(),
+            ));
+        }
         if self.entries.is_empty() {
             return Err(JobError::Invalid("it lists no entries".to_owned()));
         }
@@ -419,11 +474,19 @@ mod tests {
                 device: None,
                 language: None,
                 python: None,
+                agreement: None,
             },
             vec![directory.join("a.wav"), directory.join("b.wav")],
             directory.join("readout.jsonl"),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn agreement_rejects_a_stalled_stride_or_a_single_prediction() {
+        for invalid in ["0x3", "200x1", "200", "200x3x4"] {
+            assert!(invalid.parse::<AgreementProfile>().is_err(), "{invalid}");
+        }
     }
 
     #[test]

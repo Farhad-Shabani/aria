@@ -1,8 +1,12 @@
-use aria_bench_driver::Build;
+use aria_bench_driver::{Build, Engine};
 
-pub(crate) fn build() -> Build {
+pub(crate) fn build(engine: &Engine) -> Build {
+    let label = option_env!("ARIA_BENCH_DRIVER_LABEL");
     Build {
-        label: option_env!("ARIA_BENCH_DRIVER_LABEL").map(str::to_owned),
+        label: match engine.agreement {
+            Some(profile) => Some(format!("{} {profile}", label.unwrap_or("unlabeled"))),
+            None => label.map(str::to_owned),
+        },
         commit: option_env!("ARIA_BENCH_DRIVER_COMMIT").map(str::to_owned),
         dirty: option_env!("ARIA_BENCH_DRIVER_DIRTY").map(|dirty| dirty == "true"),
         version: env!("CARGO_PKG_VERSION").to_owned(),

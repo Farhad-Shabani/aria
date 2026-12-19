@@ -15,6 +15,26 @@ fn text_of(segment: Option<TranscriptSegment>) -> Option<String> {
     segment.map(TranscriptSegment::into_text)
 }
 
+#[test]
+fn four_matches_count_only_accepted_decodes_across_a_cut() {
+    let mut agreement = Agreement {
+        confirmation: Confirmation::new(4),
+        ..Agreement::default()
+    };
+    for words in [&["go"][..], &["go", "home"], &[], &["go", "home"]] {
+        assert!(agreement.agree(heard(words), None).0.is_none());
+    }
+    let mut next = agreement.next_buffer_keeping_waiting(100, 0);
+    assert_eq!(
+        text_of(next.agree(heard(&["go", "home"]), None).0).as_deref(),
+        Some("go")
+    );
+    assert_eq!(
+        text_of(next.agree(heard(&["go", "home"]), None).0).as_deref(),
+        Some("home")
+    );
+}
+
 /// Words with their start and end in seconds.
 fn spoken_at(list: &[(&str, f32, f32)]) -> Vec<Word> {
     let sample = |seconds: f32| (seconds * CANONICAL_SAMPLE_RATE as f32) as u64;

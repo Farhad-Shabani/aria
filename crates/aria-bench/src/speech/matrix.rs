@@ -50,6 +50,7 @@ pub enum Selection {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Shared {
     pub application: Option<String>,
+    pub agreement: Option<aria_bench_driver::AgreementProfile>,
     pub model: Option<PathBuf>,
     pub device: Option<Device>,
     pub python: Option<PathBuf>,
@@ -101,6 +102,11 @@ impl Matrix {
         if shared.model.is_some() && backends.len() != 1 {
             return Err(MatrixError::ModelBackends(backends.len()));
         }
+        if shared.agreement.is_some()
+            && (depths.contains(&DepthKind::Model) || deliveries.contains(&Delivery::Complete))
+        {
+            return Err(MatrixError::Agreement);
+        }
         if backends.iter().any(|name| name == PARAKEET_MLX) != shared.python.is_some() {
             return Err(MatrixError::Python);
         }
@@ -123,6 +129,7 @@ impl Matrix {
         let engines = backends
             .into_iter()
             .map(|backend| Engine {
+                agreement: shared.agreement,
                 python: shared.python.clone().filter(|_| backend == PARAKEET_MLX),
                 backend,
                 model: shared.model.clone(),
@@ -251,6 +258,8 @@ pub enum MatrixError {
     Missing(&'static str),
     #[error("a model path goes with exactly one backend, not {0}")]
     ModelBackends(usize),
+    #[error("--agreement requires streaming delivery and cannot use the model depth")]
+    Agreement,
     #[error("pass --python exactly when running parakeet-mlx")]
     Python,
     #[error("the {what} path {} is not absolute", path.display())]

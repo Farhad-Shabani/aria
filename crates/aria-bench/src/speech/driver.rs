@@ -558,6 +558,7 @@ mod tests {
                 device: None,
                 language: None,
                 python: None,
+                agreement: None,
             },
             ids.iter()
                 .map(|id| (directory.join(format!("{id}.wav")), Duration::ZERO)),

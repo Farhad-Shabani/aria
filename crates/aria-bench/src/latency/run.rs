@@ -40,6 +40,8 @@ pub(super) const WARM_UP: u64 = 0;
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub backend: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agreement: Option<aria_bench_driver::AgreementProfile>,
     pub model: Option<PathBuf>,
     pub device: Option<Device>,
     pub language: Option<String>,
@@ -81,6 +83,7 @@ impl Settings {
             device: self.device,
             language: self.language.clone(),
             python: None,
+            agreement: self.agreement,
         }
     }
 
@@ -917,6 +920,7 @@ mod tests {
     fn settings(output: Output) -> Settings {
         Settings {
             backend: "fake".to_owned(),
+            agreement: None,
             model: None,
             device: None,
             language: None,

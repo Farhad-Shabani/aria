@@ -42,6 +42,7 @@ impl CacheKey {
             device,
             language,
             python,
+            agreement,
         } = cell.engine();
         let model = model
             .as_deref()
@@ -113,6 +114,7 @@ impl CacheKey {
             device: *device,
             language: language.as_deref(),
             python,
+            agreement: *agreement,
             entries: cell
                 .corpus()
                 .entries()
@@ -143,6 +145,8 @@ struct Parts<'a> {
     device: Option<Device>,
     language: Option<&'a str>,
     python: Option<Python<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agreement: Option<aria_bench_driver::AgreementProfile>,
     entries: Vec<Entry<'a>>,
 }
 
@@ -852,11 +856,11 @@ mod tests {
     }
 
     #[test]
-    fn the_os_build_and_target_app_join_the_key() {
+    fn the_os_build_target_app_and_agreement_join_the_key() {
         let directory = tempfile::tempdir().unwrap();
         let corpus_dir = directory.path().join("short");
         fs::create_dir(&corpus_dir).unwrap();
-        let key = |system: &str, application: Option<&str>| {
+        let key = |system: &str, application: Option<&str>, agreement: Option<&str>| {
             let driver = driver::fake(&directory.path().join("HEAD")).on_system(system);
             let matrix = Matrix::new(
                 vec![driver],
@@ -866,6 +870,7 @@ mod tests {
                 vec![Delivery::Streaming],
                 Shared {
                     application: application.map(str::to_owned),
+                    agreement: agreement.map(|s| s.parse().unwrap()),
                     ..Shared::default()
                 },
             )
@@ -873,9 +878,13 @@ mod tests {
             CacheKey::hash(&matrix.cells().next().unwrap()).unwrap()
         };
 
-        let original = key("macOS 27.2", None);
-        assert_ne!(original, key("macOS 27.2.1", None));
-        assert_ne!(original, key("macOS 27.2", Some("com.apple.Notes")));
+        let original = key("macOS 27.2", None, None);
+        assert_ne!(original, key("macOS 27.2.1", None, None));
+        assert_ne!(original, key("macOS 27.2", Some("com.apple.Notes"), None));
+        let triple = key("macOS 27.2", None, Some("200x3"));
+        assert_ne!(original, triple);
+        assert_ne!(triple, key("macOS 27.2", None, Some("200x2")));
+        assert_ne!(triple, key("macOS 27.2", None, Some("300x3")));
     }
 
     #[test]

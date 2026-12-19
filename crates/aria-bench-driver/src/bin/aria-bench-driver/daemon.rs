@@ -366,6 +366,7 @@ fn sandbox_settings_preserve_model_and_profile_paths() {
         device: Some(aria_bench_driver::Device::Cpu),
         language: None,
         python: None,
+        agreement: None,
     };
     let resolved = crate::engine::resolve(&engine, home).unwrap();
     let voice = OwnVoice {
@@ -434,6 +435,7 @@ mod tests {
                 device: Some(device),
                 language: None,
                 python: None,
+                agreement: None,
             },
             Runner::Daemon {
                 home: sandbox.clone(),
