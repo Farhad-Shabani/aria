@@ -14,7 +14,7 @@ const FINISH_DRAIN: Duration = Duration::from_millis(120);
 const FIRST_GAP: Duration = Duration::from_millis(500);
 /// The share of the gap a segment's letters take. Less than all of it, so
 /// text keeps close to the voice and the flow pauses briefly instead.
-const SPREAD_SHARE: f64 = 0.25;
+const SPREAD_SHARE: f64 = 0.40;
 /// A gap between segments is counted at least this long. Longer gaps than
 /// [`LONGEST_GAP`] are pauses in speech, not its rhythm, and are not counted.
 const SHORTEST_GAP: Duration = Duration::from_millis(250);
@@ -182,7 +182,7 @@ impl Pacer {
     }
 
     fn spread(&self) -> Duration {
-        self.gap.mul_f64(SPREAD_SHARE)
+        self.gap.mul_f64(SPREAD_SHARE).min(MAX_LAG)
     }
 
     pub(super) fn next_post(&self, now: Instant) -> Instant {
@@ -198,14 +198,15 @@ impl Pacer {
         // The epsilon keeps a letter due at the instant `next_due` names for it.
         let eps = (self.rate * 1e-9).max(1e-6);
         let ramp = (self.ramp(now) + eps) as usize;
-        let forced = self
-            .deadlines
-            .iter()
-            .take_while(|&&(_, at)| at <= now)
-            .map(|&(last, _)| last)
-            .last()
-            .unwrap_or(0);
-        ramp.max(forced).max(self.typed).min(self.pushed)
+        let mut total = ramp.max(self.typed).min(self.pushed);
+        // Once a post is due, it must take letters that cannot wait for the next slot.
+        for &(last, deadline) in &self.deadlines {
+            if deadline > now && (total == self.typed || deadline >= now + POST_INTERVAL) {
+                break;
+            }
+            total = total.max(last);
+        }
+        total
     }
 }
 
@@ -224,6 +225,70 @@ mod tests {
 
     fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)
+    }
+
+    fn slow_speech() -> (Pacer, Instant) {
+        let mut now = Instant::now();
+        let mut pacer = Pacer::new(now);
+        for _ in 0..50 {
+            pacer.push(1, now);
+            pacer.mark_all_typed();
+            now += ms(1_000);
+        }
+        (pacer, now)
+    }
+
+    fn type_until(pacer: &mut Pacer, mut now: Instant, end: Instant) {
+        while let Some(next) = pacer.next_due(1, now) {
+            if next > end {
+                break;
+            }
+            if let Some(last) = pacer.last_post {
+                assert!(next >= last + POST_INTERVAL);
+            }
+            let letters = match pacer.due(next) {
+                Due::Nothing => panic!("woke without a letter due"),
+                Due::Letters(count) => count,
+                Due::All => pacer.pushed - pacer.typed,
+            };
+            pacer.mark_typed(letters, next);
+            now = next;
+        }
+    }
+
+    #[test]
+    fn spaced_posts_finish_by_the_segment_deadline() {
+        let (mut pacer, start) = slow_speech();
+        pacer.push(20, start);
+        type_until(&mut pacer, start, start + MAX_LAG);
+        assert!(pacer.is_caught_up());
+    }
+
+    #[test]
+    fn spaced_posts_finish_by_the_stop_deadline() {
+        let (mut pacer, start) = slow_speech();
+        pacer.push(20, start);
+        pacer.hurry(start);
+        type_until(&mut pacer, start, start + FINISH_DRAIN);
+        assert!(pacer.is_caught_up());
+    }
+
+    #[test]
+    fn a_new_segment_and_stop_keep_the_older_deadline() {
+        let (mut pacer, start) = slow_speech();
+        pacer.push(100, start);
+        let first = pacer.pushed;
+        let second = start + ms(151);
+        type_until(&mut pacer, start, second);
+        pacer.push(1, second);
+        let stop = start + ms(190);
+        type_until(&mut pacer, second, stop);
+        pacer.hurry(stop);
+
+        type_until(&mut pacer, stop, start + MAX_LAG);
+        assert!(pacer.typed >= first);
+        type_until(&mut pacer, start + MAX_LAG, stop + FINISH_DRAIN);
+        assert!(pacer.is_caught_up());
     }
 
     #[test]
@@ -287,17 +352,16 @@ mod tests {
     }
 
     #[test]
-    fn no_letter_waits_past_the_longest_lag() {
-        let start = Instant::now();
-        let mut pacer = Pacer::new(start);
-        // Gaps past the longest count as pauses, so this gap stays long.
-        pacer.gap = ms(60_000);
+    fn slow_speech_spreads_letters_evenly_up_to_the_lag_limit() {
+        let (mut pacer, start) = slow_speech();
         pacer.push(100, start);
 
+        assert_eq!(pacer.due(start + MAX_LAG / 2), Due::Letters(50));
         assert!(matches!(
-            pacer.due(start + MAX_LAG - ms(1)),
+            pacer.due(start + MAX_LAG - POST_INTERVAL),
             Due::Letters(_)
         ));
+        assert_eq!(pacer.due(start + MAX_LAG - ms(1)), Due::All);
         assert_eq!(pacer.due(start + MAX_LAG), Due::All);
         assert!(pacer.next_due(1, start).unwrap() <= start + MAX_LAG);
     }
@@ -326,14 +390,20 @@ mod tests {
     }
 
     #[test]
-    fn the_next_letter_falls_due_when_the_ramp_reaches_it() {
+    fn a_short_first_word_types_one_letter_per_post() {
         let start = Instant::now();
         let mut pacer = Pacer::new(start);
-        pacer.push(6, start);
+        pacer.push(8, start);
 
-        let next = pacer.next_due(1, start).unwrap();
-        assert_eq!(pacer.due(next), Due::Letters(1));
-        assert_eq!(pacer.due(next - ms(1)), Due::Nothing);
+        let mut now = start;
+        for _ in 0..7 {
+            now = pacer.next_due(1, now).unwrap();
+            assert_eq!(pacer.due(now - ms(1)), Due::Nothing);
+            assert_eq!(pacer.due(now), Due::Letters(1));
+            pacer.mark_typed(1, now);
+        }
+        assert_eq!(pacer.next_due(1, now), Some(start + ms(200)));
+        assert_eq!(pacer.due(start + ms(200)), Due::All);
     }
 
     fn pacing(letters: usize, start: Instant) -> Pacer {
