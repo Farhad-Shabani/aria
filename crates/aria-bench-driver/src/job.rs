@@ -54,11 +54,23 @@ pub struct Engine {
     pub agreement: Option<AgreementProfile>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct AgreementProfile {
     stride_ms: u16,
     predictions: u8,
+}
+
+impl<'de> Deserialize<'de> for AgreementProfile {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            stride_ms: u16,
+            predictions: u8,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        Self::new(fields.stride_ms, fields.predictions).map_err(serde::de::Error::custom)
+    }
 }
 
 impl std::str::FromStr for AgreementProfile {
@@ -68,20 +80,12 @@ impl std::str::FromStr for AgreementProfile {
         let (stride, count) = value
             .split_once('x')
             .ok_or("expected STRIDE_MSxCOUNT, e.g. 200x3")?;
-        let stride_ms = stride
-            .parse()
-            .ok()
-            .filter(|&n| n > 0)
-            .ok_or("expected a positive stride in milliseconds")?;
-        let predictions = count
-            .parse()
-            .ok()
-            .filter(|&n| n >= 2)
-            .ok_or("expected at least two predictions")?;
-        Ok(Self {
-            stride_ms,
-            predictions,
-        })
+        Self::new(
+            stride
+                .parse()
+                .map_err(|_| "invalid stride in milliseconds")?,
+            count.parse().map_err(|_| "invalid prediction count")?,
+        )
     }
 }
 
@@ -92,6 +96,19 @@ impl std::fmt::Display for AgreementProfile {
 }
 
 impl AgreementProfile {
+    fn new(stride_ms: u16, predictions: u8) -> Result<Self, &'static str> {
+        if stride_ms == 0 {
+            return Err("expected a positive stride in milliseconds");
+        }
+        if predictions < 2 {
+            return Err("expected at least two predictions");
+        }
+        Ok(Self {
+            stride_ms,
+            predictions,
+        })
+    }
+
     pub fn apply(
         self,
         cadence: aria_kit::transcription::Cadence,
@@ -486,6 +503,10 @@ mod tests {
     fn agreement_rejects_a_stalled_stride_or_a_single_prediction() {
         for invalid in ["0x3", "200x1", "200", "200x3x4"] {
             assert!(invalid.parse::<AgreementProfile>().is_err(), "{invalid}");
+        }
+        for (stride_ms, predictions) in [(0, 3), (200, 1)] {
+            let value = serde_json::json!({"stride_ms": stride_ms, "predictions": predictions});
+            assert!(serde_json::from_value::<AgreementProfile>(value).is_err());
         }
     }
 

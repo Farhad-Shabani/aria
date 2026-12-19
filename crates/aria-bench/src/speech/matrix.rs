@@ -103,7 +103,9 @@ impl Matrix {
             return Err(MatrixError::ModelBackends(backends.len()));
         }
         if shared.agreement.is_some()
-            && (depths.contains(&DepthKind::Model) || deliveries.contains(&Delivery::Complete))
+            && (depths.contains(&DepthKind::Model)
+                || (deliveries.contains(&Delivery::Complete)
+                    && depths.iter().any(|depth| *depth != DepthKind::Stream)))
         {
             return Err(MatrixError::Agreement);
         }
@@ -389,6 +391,29 @@ mod tests {
                 what: "results file",
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn agreement_checks_delivery_only_where_it_applies() {
+        let jobs = |depths| {
+            job_names(
+                Depths::Named(depths),
+                &["parakeet"],
+                &[Delivery::Complete],
+                Shared {
+                    agreement: Some("200x3".parse().unwrap()),
+                    ..Shared::default()
+                },
+            )
+        };
+        assert_eq!(
+            jobs(vec![DepthKind::Stream]).unwrap(),
+            ["HEAD-stream-short-parakeet"]
+        );
+        assert!(matches!(
+            jobs(vec![DepthKind::Stream, DepthKind::Pipeline]),
+            Err(MatrixError::Agreement)
         ));
     }
 
