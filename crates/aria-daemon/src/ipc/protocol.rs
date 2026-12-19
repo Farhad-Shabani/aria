@@ -655,6 +655,12 @@ impl From<DictationEvent> for wire::Event {
             DictationEvent::Ghost(ghost) => Self {
                 payload: Some(wire::event::Payload::Ghost(ghost.into())),
             },
+            DictationEvent::RecordingCaret { recording, caret } => Self {
+                payload: Some(wire::event::Payload::RecordingCaret(wire::RecordingCaret {
+                    recording_id: recording.0,
+                    caret: caret.map(Into::into),
+                })),
+            },
             DictationEvent::Level(level) => Self {
                 payload: Some(wire::event::Payload::Level(level.into())),
             },
@@ -5028,6 +5034,34 @@ mod tests {
         assert_eq!(placement.field, None);
         assert_eq!(placement.font_name, "Helvetica");
         assert_eq!(placement.font_size, 13.0);
+    }
+
+    #[test]
+    fn recording_caret_round_trips_position_and_focus_loss() {
+        let position = Rect {
+            x: -10.5,
+            y: 20.0,
+            width: 0.0,
+            height: 16.0,
+        };
+        for caret in [Some(position), None] {
+            let expected = caret.as_ref().map(|_| wire::Rect {
+                x: -10.5,
+                y: 20.0,
+                width: 0.0,
+                height: 16.0,
+            });
+            let event = wire::Event::from(DictationEvent::RecordingCaret {
+                recording: RecordingId(42),
+                caret,
+            });
+            let decoded = wire::Event::decode(event.encode_to_vec().as_slice()).unwrap();
+            let Some(wire::event::Payload::RecordingCaret(snapshot)) = decoded.payload else {
+                panic!("a recording caret keeps its own payload");
+            };
+            assert_eq!(snapshot.recording_id, 42);
+            assert_eq!(snapshot.caret, expected);
+        }
     }
 
     #[test]

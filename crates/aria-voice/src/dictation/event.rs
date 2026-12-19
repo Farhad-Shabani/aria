@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::level::MicLevel;
 use crate::speaker::SpeakerName;
 use aria_kit::audio::InputDeviceId;
-use aria_platform::delivery::Placement;
+use aria_platform::delivery::{Placement, Rect};
 use aria_settings::DeliveryMode;
 use aria_settings::event::EventEmitter;
 use aria_settings::rpc::RpcErrorCode;
@@ -239,6 +239,10 @@ pub enum DictationEvent {
     Stage(DictationStage),
     Caption(CaptionSnapshot),
     Ghost(GhostSnapshot),
+    RecordingCaret {
+        recording: RecordingId,
+        caret: Option<Rect>,
+    },
     /// How loud the microphone is, while one is recording.
     Level(MicLevel),
 }

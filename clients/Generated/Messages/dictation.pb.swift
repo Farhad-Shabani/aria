@@ -925,6 +925,33 @@ public nonisolated struct Aria_Daemon_V1_Placement: Sendable {
   fileprivate var _field: Aria_Daemon_V1_Rect? = nil
 }
 
+/// Where dictation would type, even before speech. Only display it while
+/// the matching recording is still recording.
+public nonisolated struct Aria_Daemon_V1_RecordingCaret: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var recordingID: UInt64 = 0
+
+  /// Screen points from the primary display's top-left corner. Absent when
+  /// the field loses focus or its caret position is unknown.
+  public var caret: Aria_Daemon_V1_Rect {
+    get {_caret ?? Aria_Daemon_V1_Rect()}
+    set {_caret = newValue}
+  }
+  /// Returns true if `caret` has been explicitly set.
+  public var hasCaret: Bool {self._caret != nil}
+  /// Clears the value of `caret`. Subsequent reads from it will return its default value.
+  public mutating func clearCaret() {self._caret = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _caret: Aria_Daemon_V1_Rect? = nil
+}
+
 public nonisolated struct Aria_Daemon_V1_Rect: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1703,6 +1730,45 @@ nonisolated extension Aria_Daemon_V1_Placement: SwiftProtobuf.Message, SwiftProt
     if lhs._field != rhs._field {return false}
     if lhs.fontName != rhs.fontName {return false}
     if lhs.fontSize != rhs.fontSize {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RecordingCaret: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RecordingCaret"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}recording_id\0\u{1}caret\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.recordingID) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._caret) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.recordingID != 0 {
+      try visitor.visitSingularUInt64Field(value: self.recordingID, fieldNumber: 1)
+    }
+    try { if let v = self._caret {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RecordingCaret, rhs: Aria_Daemon_V1_RecordingCaret) -> Bool {
+    if lhs.recordingID != rhs.recordingID {return false}
+    if lhs._caret != rhs._caret {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

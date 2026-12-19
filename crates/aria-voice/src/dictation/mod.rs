@@ -19,6 +19,7 @@ mod output;
 mod own_voice_eval;
 mod pipeline;
 mod preview;
+mod recording_caret;
 mod resolve;
 mod rewrites;
 pub mod subscribers;

@@ -57,6 +57,7 @@ pub struct DictationPipeline<C, V, E, G, T, M: Mode, L, S> {
     transcription: Transcription<T, M>,
     rewrites: Rewrites<L>,
     sinks: Mutex<S>,
+    caret: super::recording_caret::Feedback,
 }
 
 struct Listening<V, E, G> {
@@ -234,6 +235,7 @@ impl<C, T, M: Mode, S> DictationPipeline<C, SileroVad, WeSpeaker, Pyannote, T, M
             transcription,
             rewrites: Rewrites::new(),
             sinks: Mutex::new(sinks),
+            caret: Default::default(),
         }
     }
 }
@@ -259,6 +261,7 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
             transcription: self.transcription,
             rewrites: self.rewrites,
             sinks: self.sinks,
+            caret: self.caret,
         }
     }
 
@@ -301,6 +304,7 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
             transcription: self.transcription,
             rewrites: self.rewrites,
             sinks: self.sinks,
+            caret: self.caret,
         }
     }
 
@@ -315,6 +319,7 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
             transcription: self.transcription,
             rewrites,
             sinks: self.sinks,
+            caret: self.caret,
         }
     }
 
@@ -663,7 +668,6 @@ where
                 .dictation_started(&settings, control)
                 .map_err(|error| stop_recording(control, map_sink_error(error, control)))
                 .map_err(|error| log_delivery_error(stage_started.elapsed(), error))?;
-            names.find(sinks.destination());
             tracing::info!(
                 stage = "transcription",
                 audio_ms = recording.duration().as_millis(),
@@ -792,6 +796,10 @@ where
         sinks: &mut S,
         names: &mut N,
     ) -> Result<Dictated, DictationError> {
+        let destination = sinks.destination();
+        let sample = destination.as_ref().and_then(Destination::recording_caret);
+        names.find(destination);
+        let caret = self.caret.start(sample, control, events);
         let started_at = Instant::now();
         let started = |error| log_transcription_error(error, control, started_at);
         let board = Board::new();
@@ -829,6 +837,7 @@ where
         // during the press still serve its untyped text.
         let names = Names::new(names, control.recording_id(), events);
         let mut published = Published::new(settings, names, control, events, started_at);
+        published.delivery.caret = caret;
         if admission == Admission::OwnerOnly && !streaming {
             let Some(feed) = feed else {
                 return Err(DictationError::Speaker(TrackingError::Unavailable));
@@ -1156,6 +1165,7 @@ struct Published<'a, N> {
 /// Where a dictation's text goes, with the events and logs each step owes.
 struct Delivery<'a> {
     streaming: bool,
+    caret: Option<super::recording_caret::Tracking>,
     ghost: Ghost,
     preview: Preview,
     /// Where the last segment was decoded through: where its deferred mark
@@ -1197,6 +1207,7 @@ impl<'a, N: PressNames> Published<'a, N> {
             ends: SegmentEnds::new(corrector, names),
             delivery: Delivery {
                 streaming,
+                caret: None,
                 ghost: Ghost::new(control.recording_id()),
                 preview: Preview::default(),
                 heard_to: 0,
@@ -1506,10 +1517,13 @@ impl Delivery<'_> {
             if let Some(cleared) = self.ghost.clear() {
                 self.events.emit(cleared);
             }
-        } else if (!paced.text.is_empty() || paced.moved)
-            && let Some(ghost) = self.ghost.follow(&paced, &self.preview.text())
-        {
-            self.events.emit(ghost);
+        } else if !paced.text.is_empty() || paced.moved {
+            if let Some(caret) = &self.caret {
+                caret.posted();
+            }
+            if let Some(ghost) = self.ghost.follow(&paced, &self.preview.text()) {
+                self.events.emit(ghost);
+            }
         }
         if self.pending_segments != 0 {
             self.report_delivery(held, paced.segments);

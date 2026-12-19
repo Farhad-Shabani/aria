@@ -1061,6 +1061,7 @@ fn decode_event(event: wire::Event) -> Option<Result<DaemonEvent, ClientError>> 
         Some(
             wire::event::Payload::Caption(_)
             | wire::event::Payload::Ghost(_)
+            | wire::event::Payload::RecordingCaret(_)
             | wire::event::Payload::Level(_)
             | wire::event::Payload::SystemAudioLevel(_)
             | wire::event::Payload::Hotkey(_),
