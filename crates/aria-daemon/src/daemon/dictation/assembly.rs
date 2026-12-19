@@ -34,7 +34,7 @@ use aria_voice::stt::{
 };
 
 use super::super::history::{History, HistoryStore};
-use super::model_load::{LoadOutcome, LoadState, ModelLoad, ModelLoader};
+use super::model_load::{LoadOutcome, LoadState, ModelLoad, ModelLoader, UnloadOutcome};
 
 use aria_segmentation::pyannote::Pyannote;
 use aria_speaker::wespeaker::WeSpeaker;
@@ -161,6 +161,10 @@ where
     fn preload_voices(&self) {
         self.pipeline.preload_voices();
     }
+
+    fn unload_voices(&self) {
+        self.pipeline.unload_voices();
+    }
 }
 
 impl From<&DictationInitializationError> for RpcErrorCode {
@@ -214,10 +218,7 @@ pub(super) enum ModelFiles {
 
 impl ModelFiles {
     /// Defers the model's load, after checking its files when asked to.
-    fn defer(
-        self,
-        engine: EngineConfig,
-    ) -> Result<ModelLoad<Box<dyn Recognizer>>, TranscriptionError> {
+    fn defer(self, engine: EngineConfig) -> Result<ModelLoad, TranscriptionError> {
         if matches!(self, Self::Checked) {
             engine.check()?;
         }
@@ -294,25 +295,14 @@ fn select_local(
     files: ModelFiles,
 ) -> Result<SelectedEngine, TranscriptionError> {
     let engine = EngineConfig::try_from(config)?;
-    let model = files.defer(engine.clone())?;
-    Ok(finish_local(engine, model))
-}
-
-fn select_standby(config: SttConfig) -> Result<SelectedEngine, TranscriptionError> {
-    let engine = EngineConfig::try_from(config)?;
-    let for_load = engine.clone();
-    let model = ModelLoad::standby(move |cancel| load_engine(for_load.clone(), cancel));
-    Ok(finish_local(engine, model))
-}
-
-fn finish_local(engine: EngineConfig, model: ModelLoad<Box<dyn Recognizer>>) -> SelectedEngine {
     let name = engine.name();
     let stream = engine.stream();
+    let model = files.defer(engine)?;
     let loader = Some(model.loader());
-    match stream {
+    Ok(match stream {
         Some(stream) => SelectedEngine::new(name, Transcription::stream(stream, model), loader),
         None => SelectedEngine::new(name, Transcription::complete(model), loader),
-    }
+    })
 }
 
 /// Everything a dictation pipeline needs except the engine.
@@ -422,11 +412,6 @@ impl Activity {
             activity: self,
             reset: true,
         }
-    }
-
-    fn touch(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.last_finished = Instant::now();
     }
 
     fn idle_duration(&self, now: Instant) -> Option<Duration> {
@@ -732,8 +717,20 @@ impl DictationEngine {
         }
     }
 
-    pub(super) fn touch_activity(&self) {
-        self.activity.touch();
+    /// The claim proves the microphone is held, so no press runs while the
+    /// speech and voice models drop.
+    pub(super) fn unload_models(&self, _held: &Claim) -> UnloadOutcome {
+        let Some(built) = self.built_yet() else {
+            return UnloadOutcome::Unchanged;
+        };
+        let Some(loader) = built.model.as_ref() else {
+            return UnloadOutcome::Unchanged;
+        };
+        let outcome = loader.unload();
+        if outcome == UnloadOutcome::Unloaded {
+            built.executor.unload_voices();
+        }
+        outcome
     }
 
     /// The built engine, building it first when the last build failed.
@@ -775,15 +772,6 @@ impl EngineParts {
     pub(super) fn engine(&self, backend: &SttBackend) -> Result<Built, DictationError> {
         let selected = select_engine(backend.clone(), ModelFiles::Unchecked, &self.home)
             .map_err(DictationError::Transcription)?;
-        self.finish(selected)
-    }
-
-    pub(super) fn standby_engine(&self, config: &SttConfig) -> Result<Built, DictationError> {
-        let selected = select_standby(config.clone()).map_err(DictationError::Transcription)?;
-        self.finish(selected)
-    }
-
-    fn finish(&self, selected: SelectedEngine) -> Result<Built, DictationError> {
         let parts = ExecutionParts {
             capture: Arc::clone(&self.capture),
             delivery: self.delivery.create(self.delivery_timeout)?,
@@ -1120,7 +1108,7 @@ pub(in crate::daemon::dictation) mod tests {
 
     #[test]
     fn the_engine_refuses_presses_only_after_its_model_fails_to_load() {
-        let model = ModelLoad::<u32>::new(|_cancel| Err(TranscriptionError::NoNativeStream));
+        let model = ModelLoad::from_fn(|_cancel| Err(TranscriptionError::NoNativeStream));
         let (executor, _) = named("current");
         let slot = EngineSlot::new(
             DictationEngine::built("current", local("/current"), executor)
@@ -1156,13 +1144,6 @@ pub(in crate::daemon::dictation) mod tests {
             Err(TranscriptionError::Model { .. })
         ));
         assert!(select(ModelFiles::Unchecked).is_ok());
-        let standby = select_standby(SttConfig::Moonshine {
-            model_directory: missing,
-        })
-        .unwrap();
-        let loader = standby.model.expect("a local engine has a model to load");
-        assert_eq!(loader.state(), LoadState::Standby);
-        assert!(!loader.needs_load());
     }
 
     #[test]
