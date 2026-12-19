@@ -1451,7 +1451,14 @@ exit 1
             stages["stages"][0],
             json!({ "stage": "replay", "p50_ms": null, "p90_ms": null })
         );
-        assert_eq!(stages["stages"].as_array().map(Vec::len), Some(12));
+        assert_eq!(stages["stages"].as_array().map(Vec::len), Some(13));
+        assert!(
+            stages["stages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["stage"] == "pacing")
+        );
     }
 
     #[test]
