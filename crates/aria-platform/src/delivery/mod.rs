@@ -168,7 +168,7 @@ pub trait TextDelivery: Send + Sync + 'static {
     }
 
     /// How streamed text may reach the app a few letters at a time, or
-    /// `None` where each post costs too much to split, as a terminal paste.
+    /// `None` where a segment must reach its target in one paste.
     fn paces(&self, _prepared: &Self::Prepared) -> Option<Input> {
         None
     }
@@ -251,6 +251,12 @@ pub struct Rect {
     pub height: f64,
 }
 
+pub enum CaretUpdate {
+    Overlay(Option<Rect>),
+    Native,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Font {
     pub name: String,
@@ -276,6 +282,15 @@ pub fn frontmost_process() -> Option<u32> {
 #[cfg(not(target_os = "macos"))]
 pub fn frontmost_application() -> Option<Application> {
     None
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Destination {
+    pub fn recording_caret(
+        &self,
+    ) -> Option<fn(&aria_primitives::cancel::CancelToken) -> CaretUpdate> {
+        None
+    }
 }
 
 /// Which apps text may reach: never one with Aria switched off, and only

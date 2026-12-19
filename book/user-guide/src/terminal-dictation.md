@@ -69,6 +69,11 @@ without the clipboard. A program in Vim mode then reads it as text, so its
 letters don't run as commands. This needs [Automation](./permissions.md)
 permission. Without it, Aria types single-line text as keystrokes.
 
+In Ghostty, Aria streams letters when it can identify your tmux pane. If you
+switch panes, `--stream` waits for you to return, except with
+`insert-and-submit`. If Aria can't identify the pane at the start, it pastes
+whole segments instead.
+
 ## Save to history
 
 To keep the text in [history](./history.md#dictate-into-history) without typing

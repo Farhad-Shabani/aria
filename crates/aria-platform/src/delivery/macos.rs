@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_ulong;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aria_primitives::cancel::CancelToken;
@@ -13,8 +14,8 @@ use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
 use objc2_foundation::NSString;
 
 use super::{
-    Application, Caret, DeliveryError, DeliveryOutcome, Finished, Input, OutputMode, Placement,
-    TextDelivery, validate_text, validate_timeout,
+    Application, Caret, CaretUpdate, DeliveryError, DeliveryOutcome, Finished, Input, OutputMode,
+    Placement, TextDelivery, validate_text, validate_timeout,
 };
 use crate::accessibility::Trust;
 
@@ -26,7 +27,7 @@ mod placement;
 mod terminal;
 mod window;
 
-use anchor::{Anchoring, FocusLoss, LastLook, Observation, Post};
+use anchor::{Anchoring, FocusLoss, LastLook, Observation, Post, RecordingField};
 use paste::{Front, Paste, Tab};
 
 /// Typing waits on the text field read. An app's first answer took over
@@ -111,9 +112,45 @@ pub struct Destination {
     application: Option<Application>,
     route: Route,
     captured: Instant,
+    field: Arc<RecordingField>,
 }
 
 impl Destination {
+    pub fn recording_caret(
+        &self,
+    ) -> Option<impl FnMut(&CancelToken) -> CaretUpdate + Send + use<>> {
+        let process = self.process;
+        let field = Arc::clone(&self.field);
+        let terminal = match &self.route {
+            Route::Keys { .. } => None,
+            Route::Paste(paste) => Some(paste.clone()),
+        };
+        let mut cursor: Option<paste::Cursor> = None;
+        Some(move |cancel: &CancelToken| {
+            autoreleasepool(|_| {
+                let in_front = || insertable(observe()).ok() == Some(process);
+                let Some(paste) = &terminal else {
+                    return CaretUpdate::Overlay(field.position(process, in_front));
+                };
+                if !in_front() {
+                    return CaretUpdate::Unavailable;
+                }
+                let visible = match cursor.as_mut() {
+                    Some(active) => active.refresh(cancel),
+                    None => {
+                        cursor = paste.recording_cursor(cancel);
+                        cursor.is_some()
+                    }
+                };
+                if visible {
+                    CaretUpdate::Native
+                } else {
+                    CaretUpdate::Unavailable
+                }
+            })
+        })
+    }
+
     fn record_insertion(
         &self,
         text: &str,
@@ -144,6 +181,7 @@ impl Destination {
             application,
             route,
             captured: Instant::now(),
+            field: Arc::default(),
         }
     }
 
@@ -249,7 +287,7 @@ impl Route {
             Self::Keys {
                 terminal: false, ..
             } => Some(Input::Field),
-            Self::Paste(_) => None,
+            Self::Paste(paste) => paste.paces_letters().then_some(Input::Shell),
         }
     }
 
@@ -408,11 +446,12 @@ impl TextDelivery for MacOsTextDelivery {
                 let destination = Destination::choose(process);
                 let mut anchoring = Anchoring::Pending;
                 let (_, focus, pinned) = read_in_pin(&destination);
-                anchoring.start(if pinned {
+                let focus = if pinned {
                     focus
                 } else {
                     Err(caret::Refusal::Unreadable("focus left the pinned terminal"))
-                });
+                };
+                anchoring.start(focus, &destination.field);
                 Ok(MacOsDeliveryTarget::submitting(destination, anchoring))
             }),
             // The same question, but a refusal costs nothing here: the
@@ -720,7 +759,7 @@ fn read_caret_with(
     };
     let in_front = pinned && insertable(observe()).ok() == Some(destination.process);
     if in_front {
-        anchoring.start(focus);
+        anchoring.start(focus, &destination.field);
     } else {
         anchoring.spend_first_read();
     }
@@ -848,7 +887,7 @@ fn guard_with(
     }
     // Bound only now, since a refused guard posts nothing to that field.
     if let (Some((anchoring, _)), Some(look)) = (press, look) {
-        anchoring.accept(look)?;
+        anchoring.accept(look, &destination.field)?;
     }
     Ok(())
 }
@@ -1125,6 +1164,7 @@ mod tests {
                 terminal: false,
             },
             captured: Instant::now(),
+            field: Arc::default(),
         }
     }
 
@@ -1520,6 +1560,46 @@ mod tests {
             element: cidre::ax::UiElement::with_app_pid(1),
             selection: Some(cidre::cf::Range { loc: 0, len: 0 }),
         }
+    }
+
+    #[test]
+    fn recording_caret_follows_only_the_field_delivery_binds() {
+        let destination = keys();
+        let mut anchoring = Anchoring::Pending;
+        let mut focus = text_field();
+        let elsewhere = caret::Focus {
+            element: cidre::ax::UiElement::with_app_pid(2),
+            ..text_field()
+        };
+        assert_eq!(destination.field.offset(&elsewhere), Some(0));
+        anchoring.start(Ok(text_field()), &destination.field);
+        assert_eq!(destination.field.offset(&elsewhere), None);
+        focus.selection = Some(cidre::cf::Range { loc: 8, len: 0 });
+        assert_eq!(destination.field.offset(&focus), Some(8));
+        focus.selection = Some(cidre::cf::Range { loc: 8, len: 3 });
+        assert_eq!(destination.field.offset(&focus), None);
+        focus.selection = None;
+        assert_eq!(destination.field.offset(&focus), None);
+    }
+
+    #[test]
+    fn recording_caret_respects_a_late_binding() {
+        let destination = keys();
+        let mut anchoring = Anchoring::Unavailable;
+        guard_with(
+            &destination,
+            Some((&mut anchoring, Post::Segment)),
+            &|| false,
+            || permitted(Ok(PREPARED_TARGET)),
+            |_| Ok(Some(LastLook::Bind(text_field()))),
+        )
+        .unwrap();
+        let elsewhere = caret::Focus {
+            element: cidre::ax::UiElement::with_app_pid(2),
+            ..text_field()
+        };
+        assert_eq!(destination.field.offset(&elsewhere), None);
+        assert_eq!(destination.field.offset(&text_field()), Some(0));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 mod acl;
+pub(super) mod cursor;
 pub(super) mod proc_info;
 
 use std::ffi::OsStr;
@@ -323,7 +324,12 @@ pub(super) fn pane_of(listing: &str, client: i32) -> Option<Result<Shown, &'stat
             ("1", _) => Err("the tmux client is read-only"),
             (_, "1") => Err("the tmux client is in control mode"),
             _ if own_pane => Err("the tmux client picks its own active pane"),
-            ("0", "0") if pane.starts_with('%') && !in_mode.is_empty() && !input_off.is_empty() => {
+            ("0", "0")
+                if pane.strip_prefix('%').is_some_and(|id| {
+                    !id.is_empty() && id.len() <= 10 && id.bytes().all(|b| b.is_ascii_digit())
+                }) && !in_mode.is_empty()
+                    && !input_off.is_empty() =>
+            {
                 Ok(Shown {
                     pane: pane.to_owned(),
                     in_mode: in_mode != "0",
@@ -406,6 +412,65 @@ pub(super) fn run_tmux(
 }
 
 #[cfg(test)]
+pub(super) struct TestServer {
+    pub(super) tmux: PathBuf,
+    pub(super) socket: PathBuf,
+    _temp: tempfile::TempDir,
+}
+
+#[cfg(test)]
+impl TestServer {
+    pub(super) fn start() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let server = Self {
+            tmux: std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|dir| dir.join("tmux"))
+                .find(|path| path.is_file())
+                .unwrap(),
+            socket: temp.path().canonicalize().unwrap().join("tmux"),
+            _temp: temp,
+        };
+        server.run(&["-f", "/dev/null", "new-session", "-d", "/bin/cat", "-u"]);
+        server
+    }
+
+    pub(super) fn run(&self, args: &[&str]) -> String {
+        let output = run_tmux(
+            &self.tmux,
+            &self.socket,
+            args,
+            &[],
+            Duration::from_secs(3),
+            &CancelToken::never(),
+        )
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        let stopped = run_tmux(
+            &self.tmux,
+            &self.socket,
+            &["kill-server"],
+            &[],
+            Duration::from_secs(2),
+            &CancelToken::never(),
+        );
+        if !std::thread::panicking() {
+            assert!(stopped.unwrap().status.success());
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -425,6 +490,10 @@ mod tests {
             ),
             ("92 0 0 attached %17 1 0\n", shown(true, false)),
             ("92 0 0 attached %17 0 1\n", shown(false, true)),
+            (
+                "92 0 0 attached %17;other 0 0\n",
+                Some(Err("tmux can't say which pane its client shows")),
+            ),
             ("41 0 0 attached %3 0 0\ntty /dev/ttys004\n", None),
             ("", None),
             (

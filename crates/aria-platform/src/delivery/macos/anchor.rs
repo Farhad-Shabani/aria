@@ -22,13 +22,14 @@
 //! terminal, it needs the caret at its expected offset with nothing selected.
 
 use std::cell::Cell;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use cidre::{arc, ax, cf};
 
 use super::caret::{self, Focus, Refusal};
-use super::element;
-use crate::delivery::DeliveryError;
+use super::{element, placement};
+use crate::delivery::{DeliveryError, Rect};
 
 mod watch;
 use watch::{Evidence, FirstCheck, Seen, Watch};
@@ -41,6 +42,34 @@ const ENDING_UNITS: usize = 16;
 /// Fewer units than this can repeat anywhere in a field, so short paced
 /// posts extend the previous ending and shorter endings never mark a place.
 const MIN_ENDING_UNITS: usize = 3;
+
+// UiElement is Send but not Sync. Only the overlay takes the lock; typing
+// publishes the first bound field without waiting for a read.
+#[derive(Default)]
+pub(super) struct RecordingField(OnceLock<Mutex<arc::R<ax::UiElement>>>);
+
+impl RecordingField {
+    pub(super) fn position(&self, process: u32, in_front: impl Fn() -> bool) -> Option<Rect> {
+        if !in_front() {
+            return None;
+        }
+        let deadline = Instant::now() + placement::READ_BUDGET;
+        let focus = caret::read_focus(process, deadline).ok()?;
+        let rect = placement::caret(&focus.element, self.offset(&focus)?, deadline)?;
+        let now = element::focused_element(&focus.application, deadline).ok()?;
+        (now.equal(&focus.element) && in_front()).then_some(rect)
+    }
+
+    pub(super) fn offset(&self, focus: &Focus) -> Option<cf::Index> {
+        let selection = focus.selection.filter(|selection| selection.len == 0)?;
+        if let Some(field) = self.0.get()
+            && !field.try_lock().ok()?.equal(&focus.element)
+        {
+            return None;
+        }
+        Some(selection.loc)
+    }
+}
 
 pub enum Anchoring {
     Pending,
@@ -59,7 +88,7 @@ impl Anchoring {
     /// Anchors to the element found by the first read that succeeds. A later
     /// read before any text only moves the expected caret, and only within
     /// that element. A busy app that misses one read can still anchor later.
-    pub(super) fn start(&mut self, focus: Result<Focus, Refusal>) {
+    pub(super) fn start(&mut self, focus: Result<Focus, Refusal>, field: &RecordingField) {
         match (&mut *self, focus) {
             (Self::Anchored(anchor), Ok(focus)) => anchor.refresh(&focus),
             // A selection the first read sees is the person's to replace. A
@@ -69,11 +98,11 @@ impl Anchoring {
                 let chosen = focus.selection.filter(|selection| selection.len > 0);
                 *self = Self::Anchored(Anchor {
                     chosen: Cell::new(chosen),
-                    ..Anchor::new(focus)
+                    ..Anchor::bind(focus, field)
                 });
             }
             (Self::Away | Self::Unavailable, Ok(focus)) => {
-                *self = Self::Anchored(Anchor::new(focus));
+                *self = Self::Anchored(Anchor::bind(focus, field));
             }
             (Self::Pending | Self::Away, Err(refusal)) => {
                 tracing::info!(
@@ -207,12 +236,16 @@ impl Anchoring {
 
     /// A field found holding a selection binds the press, but refuses the
     /// post: the words wait for that field to show a bare caret.
-    pub(super) fn accept(&mut self, look: LastLook) -> Result<(), DeliveryError> {
+    pub(super) fn accept(
+        &mut self,
+        look: LastLook,
+        field: &RecordingField,
+    ) -> Result<(), DeliveryError> {
         match (&mut *self, look) {
             (Self::Anchored(anchor), LastLook::Caret(caret)) => anchor.follow(caret),
             (Self::Pending | Self::Away | Self::Unavailable, LastLook::Bind(focus)) => {
                 let selected = focus.selection.is_some_and(|selection| selection.len > 0);
-                *self = Self::Anchored(Anchor::new(focus));
+                *self = Self::Anchored(Anchor::bind(focus, field));
                 if selected {
                     return Err(text_selected());
                 }
@@ -432,7 +465,8 @@ impl CaretTrack {
 }
 
 impl Anchor {
-    fn new(focus: Focus) -> Self {
+    fn bind(focus: Focus, field: &RecordingField) -> Self {
+        field.0.get_or_init(|| Mutex::new(focus.element.clone()));
         Self {
             application: focus.application,
             element: focus.element,
@@ -1212,7 +1246,7 @@ mod tests {
             (Anchoring::Away, selection, false),
         ];
         for (mut anchoring, bound, replaces) in cases {
-            anchoring.start(Ok(focus(1, bound)));
+            anchoring.start(Ok(focus(1, bound)), &RecordingField::default());
 
             let looked = anchoring.look(Ok(focus(1, selection)), Post::Segment, soon());
 
@@ -1229,6 +1263,7 @@ mod tests {
     #[test]
     fn a_selection_refuses_the_first_post_but_binds_its_field() {
         let mut anchoring = Anchoring::Unavailable;
+        let field = RecordingField::default();
         let Ok(Some(look)) = anchoring.look(
             Ok(focus(1, cf::Range { loc: 2, len: 3 })),
             Post::Segment,
@@ -1237,10 +1272,13 @@ mod tests {
             panic!("a text field answers the look");
         };
 
+        assert_eq!(field.offset(&focus(2, caret(0))), Some(0));
         assert!(matches!(
-            anchoring.accept(look),
+            anchoring.accept(look, &field),
             Err(DeliveryError::TextSelected)
         ));
+        assert_eq!(field.offset(&focus(2, caret(0))), None);
+        assert_eq!(field.offset(&focus(1, caret(5))), Some(5));
         let elsewhere = anchoring.look(Ok(focus(2, caret(0))), Post::Segment, soon());
         assert!(matches!(elsewhere, Err(DeliveryError::TargetChanged)));
     }
@@ -1249,7 +1287,7 @@ mod tests {
     fn another_selection_seen_before_any_text_ends_the_choice() {
         let chosen = cf::Range { loc: 0, len: 3 };
         let mut anchoring = Anchoring::Pending;
-        anchoring.start(Ok(focus(1, chosen)));
+        anchoring.start(Ok(focus(1, chosen)), &RecordingField::default());
 
         let other = anchoring.look(
             Ok(focus(1, cf::Range { loc: 4, len: 3 })),
@@ -1323,7 +1361,7 @@ mod tests {
             };
             assert!(!matches!(anchoring, Anchoring::Anchored(_)));
 
-            anchoring.accept(look).unwrap();
+            anchoring.accept(look, &RecordingField::default()).unwrap();
 
             assert!(
                 matches!(&anchoring, Anchoring::Anchored(Anchor { caret: Some(track), .. }) if track.expected == 4)
@@ -1338,7 +1376,7 @@ mod tests {
         let Ok(Some(look)) = anchoring.look(Ok(focus(1, caret(7))), Post::Segment, soon()) else {
             panic!("the bound field is looked");
         };
-        anchoring.accept(look).unwrap();
+        anchoring.accept(look, &RecordingField::default()).unwrap();
 
         assert!(matches!(
             &anchoring,
@@ -1363,7 +1401,7 @@ mod tests {
         let Ok(Some(look)) = anchoring.look(Ok(document(1)), Post::Segment, soon()) else {
             panic!("a document binds the press");
         };
-        anchoring.accept(look).unwrap();
+        anchoring.accept(look, &RecordingField::default()).unwrap();
 
         assert!(matches!(
             anchoring.look(Ok(document(1)), Post::Return, soon()),
@@ -1491,15 +1529,16 @@ mod tests {
     #[test]
     fn a_caret_that_shows_after_binding_starts_the_tracking() {
         let mut anchoring = Anchoring::Unavailable;
+        let field = RecordingField::default();
         let Ok(Some(look)) = anchoring.look(Ok(document(1)), Post::Segment, soon()) else {
             panic!("a field that hides its caret binds the press");
         };
-        anchoring.accept(look).unwrap();
+        anchoring.accept(look, &field).unwrap();
 
         let Ok(Some(look)) = anchoring.look(Ok(focus(1, caret(4))), Post::Segment, soon()) else {
             panic!("the caret it shows now is looked");
         };
-        anchoring.accept(look).unwrap();
+        anchoring.accept(look, &field).unwrap();
 
         assert!(matches!(
             &anchoring,
@@ -1510,7 +1549,7 @@ mod tests {
 
     #[test]
     fn a_refresh_tracks_a_caret_the_bound_field_hid() {
-        let mut anchor = Anchor::new(document(1));
+        let mut anchor = Anchor::bind(document(1), &RecordingField::default());
 
         anchor.refresh(&focus(1, caret(4)));
 
@@ -1627,15 +1666,20 @@ mod tests {
     #[test]
     fn a_field_unreadable_at_first_can_still_anchor_later() {
         let mut anchoring = Anchoring::Pending;
+        let field = RecordingField::default();
+        let elsewhere = focus(2, caret(0));
 
-        anchoring.start(Err(Refusal::Unreadable("too slow")));
+        anchoring.start(Err(Refusal::Unreadable("too slow")), &field);
         assert!(anchoring.is_unavailable());
-        anchoring.start(Err(Refusal::Unreadable("too slow")));
+        anchoring.start(Err(Refusal::Unreadable("too slow")), &field);
         assert!(anchoring.is_unavailable());
-        anchoring.start(Ok(focus(1, caret(3))));
+        assert_eq!(field.offset(&elsewhere), Some(0));
+        anchoring.start(Ok(focus(1, caret(3))), &field);
         assert!(matches!(anchoring, Anchoring::Anchored(_)));
-        anchoring.start(Err(Refusal::Unreadable("too slow")));
+        assert_eq!(field.offset(&elsewhere), None);
+        anchoring.start(Err(Refusal::Unreadable("too slow")), &field);
         assert!(matches!(anchoring, Anchoring::Anchored(_)));
+        assert_eq!(field.offset(&elsewhere), None);
     }
 
     #[test]

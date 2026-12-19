@@ -1,11 +1,10 @@
-//! Text into a tmux pane as a paste, for terminals that can't paste from a
-//! script.
+//! Text into the tmux pane where the press started.
 //!
 //! The terminal names its focused tab's tty, and the tmux client in front on
 //! that tty names the pane. `paste-buffer -p` adds paste markers only if the
 //! pane asked for them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant};
 
@@ -13,13 +12,13 @@ use aria_primitives::cancel::CancelToken;
 use aria_primitives::process::RunError;
 use objc2_foundation::NSAppleEventDescriptor;
 
-use super::super::Undelivered;
 use super::super::terminal::{
     Client, is_private_socket, pane_of, proc_info, run_tmux, terminal_device,
 };
+use super::super::{Undelivered, time_left};
 use super::focus::{self, LOOKUP_TIMEOUT, Lookup};
-use super::key_window;
 use super::scripting::{self, CORE_SUITE, GET_DATA, code};
+use super::{Cursor, PaneFocus, PinnedTab, key_window};
 use crate::delivery::DeliveryError;
 
 /// A terminal that can name its focused tab's tty but can't paste from a
@@ -70,17 +69,10 @@ pub(super) enum Unpinned {
 /// focused tab.
 #[derive(Clone)]
 pub(in crate::delivery::macos) struct Pane {
-    host: Host,
+    focus: PaneFocus,
     client: Client,
     socket: PathBuf,
     server: i32,
-    place: Place,
-}
-
-/// What must stay the same for text to keep going to the pane.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Place {
-    tty: String,
     pane: String,
 }
 
@@ -88,72 +80,52 @@ impl Pane {
     pub(super) fn focused(host: Host, process: u32) -> Result<Self, Unpinned> {
         let target = scripting::target(process).map_err(Unpinned::Refused)?;
         scripting::permit(&target, process, (CORE_SUITE, GET_DATA)).map_err(Unpinned::Refused)?;
-        let tty = confirmed_tty(host, &target, process)
+        let tty = confirmed_tty(host, &target, process, || Instant::now() + LOOKUP_TIMEOUT)
             .map_err(|lookup| Unpinned::Refused(lookup.reason()))?;
-        let Some(client) = Client::in_front(&tty) else {
-            return Err(Unpinned::NoTmux { tty });
+        Self::pin(
+            PaneFocus {
+                process,
+                tty,
+                tab: PinnedTab::Tmux(host),
+            },
+            Instant::now() + LOOKUP_TIMEOUT,
+        )
+    }
+
+    pub(super) fn pin(focus: PaneFocus, deadline: Instant) -> Result<Self, Unpinned> {
+        let Some(client) = Client::in_front(&focus.tty) else {
+            return Err(Unpinned::NoTmux { tty: focus.tty });
         };
         let (socket, server, shown) = client
-            .server(|| Ok(LOOKUP_TIMEOUT), &CancelToken::new())
+            .server(|| time_left(deadline), &CancelToken::never())
             .map_err(Unpinned::PaneUnknown)?;
         Ok(Self {
-            host,
+            focus,
             client,
             socket,
             server,
-            place: Place {
-                tty,
-                pane: shown.pane,
-            },
+            pane: shown.pane,
         })
     }
 
-    /// Refuses unless the same tab has focus, its client is still in front,
-    /// and that client shows the same pane, ready for input.
-    pub(super) fn check_pin(&self, process: u32) -> Result<(), DeliveryError> {
-        let current = scripting::target(process)
-            .map_err(Lookup::Unanswered)
-            .and_then(|target| confirmed_tty(self.host, &target, process))
-            .and_then(|tty| {
-                if !self.client.is_in_front(&tty) {
-                    return Err(Lookup::Elsewhere(
-                        "the tmux client isn't in front on the focused tab",
-                    ));
-                }
-                if !is_private_socket(&self.socket, rustix::process::getuid().as_raw()) {
-                    return Err(Lookup::Unanswered("the tmux socket is no longer private"));
-                }
-                let listing = self
-                    .client
-                    .look(&self.socket, LOOKUP_TIMEOUT, &CancelToken::new())
-                    .ok_or(Lookup::Unanswered("tmux did not answer"))?;
-                let shown = pane_of(&listing, self.client.pid)
-                    .ok_or(Lookup::Elsewhere("the tmux client detached"))?
-                    .map_err(Lookup::Elsewhere)?;
-                // tmux skips a paste into a pane with input off, and still
-                // succeeds.
-                if shown.input_off {
-                    return Err(Lookup::Unanswered("the tmux pane takes no input"));
-                }
-                // Keys go to the mode, so the person isn't typing into the
-                // pane's program.
-                if shown.in_mode {
-                    return Err(Lookup::Elsewhere(
-                        "the tmux pane is in a mode, such as copy mode",
-                    ));
-                }
-                let child_terminals = proc_info::children(self.server)
-                    .into_iter()
-                    .filter_map(proc_info::terminal);
-                if has_popup(&listing, child_terminals) {
-                    return Err(Lookup::Elsewhere("a tmux popup is open"));
-                }
-                Ok(Place {
-                    tty,
-                    pane: shown.pane,
-                })
-            });
-        focus::verdict(&self.place, current)
+    pub(super) fn is_ghostty(&self) -> bool {
+        matches!(self.focus.tab, PinnedTab::Ghostty(_))
+    }
+
+    pub(super) fn check_pin(&self) -> Result<(), DeliveryError> {
+        let current = self
+            .focus
+            .check(&self.client, || Instant::now() + LOOKUP_TIMEOUT);
+        let pane = current.and_then(|()| {
+            input_pane(
+                &self.client,
+                &self.socket,
+                self.server,
+                Instant::now() + LOOKUP_TIMEOUT,
+                &CancelToken::never(),
+            )
+        });
+        focus::verdict(&self.pane, pane)
     }
 
     pub(super) fn working_folder(
@@ -161,10 +133,21 @@ impl Pane {
         deadline: Instant,
         cancel: &CancelToken,
     ) -> Result<PathBuf, &'static str> {
-        self.client.pane_folder(
-            &self.socket,
+        self.client
+            .pane_folder(&self.socket, self.server, &self.pane, deadline, cancel)
+    }
+
+    pub(super) fn recording_cursor(
+        &self,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Option<Cursor> {
+        Cursor::show(
+            self.client.clone(),
+            self.socket.clone(),
             self.server,
-            &self.place.pane,
+            self.pane.clone(),
+            self.focus.clone(),
             deadline,
             cancel,
         )
@@ -172,27 +155,38 @@ impl Pane {
 
     pub(super) fn paste(&self, text: &str, timeout: Duration) -> Result<(), Undelivered> {
         let buffer = buffer_name();
+        // Reading stdin yields to tmux's event loop. Check again after the
+        // read so a pane switch can't consume a letter or send it elsewhere.
+        let pane = &self.pane;
+        let guard = format!(
+            "#{{==:#{{pid}}|#{{pane_id}}|#{{pane_active}}|#{{window_active}}|\
+             #{{pane_in_mode}}|#{{pane_input_off}}|#{{pane_dead}},{}|{pane}|1|1|0|0|0}}",
+            self.server
+        );
+        let command = format!(
+            "load-buffer -b {buffer} - ; if-shell -F -t {pane} '{guard}' \
+             {{ paste-buffer -p -d -b {buffer} -t {pane} }} \
+             {{ delete-buffer -b {buffer} ; display-message -p moved }}"
+        );
         let pasted = run_tmux(
             &self.client.tmux,
             &self.socket,
             &[
-                "load-buffer",
-                "-b",
-                &buffer,
-                "-",
-                ";",
-                "paste-buffer",
-                "-p",
-                "-d",
-                "-b",
-                &buffer,
+                "if-shell",
+                "-F",
                 "-t",
-                &self.place.pane,
+                pane,
+                &guard,
+                &command,
+                "display-message -p moved",
             ],
             text.as_bytes(),
             timeout,
             &CancelToken::new(),
         );
+        if matches!(&pasted, Ok(output) if output.status.success() && output.stdout == b"moved\n") {
+            return Err(Undelivered::Refused(DeliveryError::TargetChanged));
+        }
         let outcome = paste_outcome(pasted);
         if outcome.is_err() {
             self.delete_buffer(&buffer);
@@ -214,6 +208,49 @@ impl Pane {
             tracing::debug!("tmux kept no paste buffer to delete, or didn't answer");
         }
     }
+}
+
+pub(super) fn input_pane(
+    client: &Client,
+    socket: &Path,
+    server: i32,
+    deadline: Instant,
+    cancel: &CancelToken,
+) -> Result<String, Lookup> {
+    if !is_private_socket(socket, rustix::process::getuid().as_raw()) {
+        return Err(Lookup::Unanswered("the tmux socket is no longer private"));
+    }
+    let timeout = time_left(deadline).map_err(Lookup::Unanswered)?;
+    let listing = client
+        .look(socket, timeout, cancel)
+        .ok_or(Lookup::Unanswered("tmux did not answer"))?;
+    let child_terminals = std::iter::once_with(|| proc_info::children(server))
+        .flatten()
+        .filter_map(proc_info::terminal);
+    eligible_pane(&listing, client.pid, child_terminals)
+}
+
+fn eligible_pane(
+    listing: &str,
+    client: i32,
+    child_terminals: impl IntoIterator<Item = u32>,
+) -> Result<String, Lookup> {
+    let shown = pane_of(listing, client)
+        .ok_or(Lookup::Elsewhere("the tmux client detached"))?
+        .map_err(Lookup::Elsewhere)?;
+    // tmux skips a paste into a pane with input off, and still succeeds.
+    if shown.input_off {
+        return Err(Lookup::Unanswered("the tmux pane takes no input"));
+    }
+    if shown.in_mode {
+        return Err(Lookup::Elsewhere(
+            "the tmux pane is in a mode, such as copy mode",
+        ));
+    }
+    if has_popup(listing, child_terminals) {
+        return Err(Lookup::Elsewhere("a tmux popup is open"));
+    }
+    Ok(shown.pane)
 }
 
 /// A random name, so a paste neither replaces nor deletes one of the person's
@@ -251,16 +288,18 @@ fn paste_outcome(pasted: Result<Output, RunError>) -> Result<(), Undelivered> {
     }
 }
 
-fn confirmed_tty(
+pub(super) fn confirmed_tty(
     host: Host,
     target: &NSAppleEventDescriptor,
     process: u32,
+    deadline: impl Fn() -> Instant,
 ) -> Result<String, Lookup> {
     let tty = host
         .tty()
         .ok_or(Lookup::Unanswered("focused tab unaddressable"))?;
-    let tty = scripting::get_text(target, &tty, LOOKUP_TIMEOUT)?;
-    key_window::confirm(process, Instant::now() + LOOKUP_TIMEOUT).map_err(Lookup::Elsewhere)?;
+    let timeout = time_left(deadline()).map_err(Lookup::Unanswered)?;
+    let tty = scripting::get_text(target, &tty, timeout)?;
+    key_window::confirm(process, deadline()).map_err(Lookup::Elsewhere)?;
     Ok(tty)
 }
 
@@ -282,16 +321,111 @@ fn has_popup(listing: &str, child_terminals: impl IntoIterator<Item = u32>) -> b
 
 #[cfg(test)]
 mod tests {
+    use std::process::{Command, Stdio};
+
+    use aria_primitives::process::ChildProcess;
+
     use super::*;
+    use crate::delivery::macos::{Input, Paste, Route, terminal::TestServer};
 
     #[test]
-    fn a_server_child_on_a_terminal_no_pane_has_is_a_popup() {
+    #[ignore = "requires tmux and a pseudo-terminal"]
+    fn ghostty_letters_never_follow_a_pane_switch() {
+        let test = TestServer::start();
+        let mut command = Command::new("/usr/bin/script");
+        command
+            .env_clear()
+            .env("TERM", "xterm-256color")
+            .args(["-q", "/dev/null"])
+            .arg(&test.tmux)
+            .arg("-S")
+            .arg(&test.socket)
+            .args(["attach-session", ";", "wait-for", "-S", "attached"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _client = ChildProcess::spawn(&mut command).unwrap();
+        test.run(&["wait-for", "attached"]);
+        let tty = test.run(&["list-clients", "-F", "#{client_tty}"]);
+        let tty = tty.trim().to_owned();
+        let mut pane = Pane {
+            client: Client::in_front(&tty).expect("attached tmux"),
+            focus: PaneFocus {
+                process: std::process::id(),
+                tab: PinnedTab::Ghostty("split".into()),
+                tty,
+            },
+            socket: test.socket.clone(),
+            server: test
+                .run(&["display", "-p", "#{pid}"])
+                .trim()
+                .parse()
+                .unwrap(),
+            pane: "%0".into(),
+        };
+        let route = Route::Paste(Paste::Tmux(pane.clone()));
+        assert_eq!(route.paces(), Some(Input::Shell));
+        assert!(route.lets_text_wait());
+        let current = || {
+            input_pane(
+                &pane.client,
+                &pane.socket,
+                pane.server,
+                Instant::now() + LOOKUP_TIMEOUT,
+                &CancelToken::never(),
+            )
+            .ok()
+        };
+        test.run(&["split-window", "-d", "/bin/cat", "-u"]);
+        test.run(&["set-buffer", "unrelated"]);
+        let post = |letter| {
+            let start = Instant::now();
+            assert_eq!(current().as_deref(), Some("%0"));
+            assert!(pane.paste(letter, LOOKUP_TIMEOUT).is_ok());
+            eprintln!("tmux pin check and letter: {:?}", start.elapsed());
+        };
+        post("a");
+        post("b");
+        test.run(&["select-pane", "-t", "%1"]);
+        assert_eq!(current().as_deref(), Some("%1"));
+        let refused = |pane: &Pane| {
+            assert!(matches!(
+                pane.paste("x", LOOKUP_TIMEOUT),
+                Err(Undelivered::Refused(DeliveryError::TargetChanged))
+            ));
+        };
+        refused(&pane);
+        test.run(&["select-pane", "-t", "%0"]);
+        test.run(&["copy-mode"]);
+        assert!(current().is_none());
+        refused(&pane);
+        test.run(&["send-keys", "-X", "cancel"]);
+        post("c");
+        pane.server += 1;
+        refused(&pane);
+        let capture = |id| test.run(&["capture-pane", "-p", "-t", id]);
+        assert_eq!(capture("%0").trim_end(), "abc");
+        assert_eq!(capture("%1").trim_end(), "");
+        assert_eq!(
+            test.run(&["list-buffers", "-F", "#{buffer_sample}"]).trim(),
+            "unrelated"
+        );
+    }
+
+    #[test]
+    fn a_popup_takes_input_away_from_the_active_pane() {
         let pane = terminal_device("/dev/null").expect("a device");
         let listing = "92 0 0 attached %17 0 0\ntty /dev/null\n";
 
-        assert!(!has_popup(listing, [pane]));
-        assert!(has_popup(listing, [pane, pane + 1]));
-        assert!(!has_popup(listing, []));
+        assert_eq!(
+            eligible_pane(listing, 92, [pane]).ok().as_deref(),
+            Some("%17")
+        );
+        assert!(matches!(
+            eligible_pane(listing, 92, [pane, pane + 1]),
+            Err(Lookup::Elsewhere(_))
+        ));
+        assert_eq!(eligible_pane(listing, 92, []).ok().as_deref(), Some("%17"));
     }
 
     #[test]
