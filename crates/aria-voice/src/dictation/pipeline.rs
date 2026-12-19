@@ -1452,7 +1452,9 @@ impl Delivery<'_> {
             && self.failure.is_none()
             && !self.waiting
             && self.ghost.needs_placement()
-            && sinks.backlog().is_some_and(|backlog| backlog.lagging)
+            && sinks
+                .backlog()
+                .is_some_and(|backlog| backlog.keep_placement)
         {
             return Some(now + super::cursor::PACER_POLL);
         }
@@ -1462,7 +1464,9 @@ impl Delivery<'_> {
     fn place_ghost_if_ready<S: TranscriptSink>(&mut self, sinks: &S) {
         if self.ghost.needs_placement()
             && !self.waiting
-            && !sinks.backlog().is_some_and(|backlog| backlog.lagging)
+            && !sinks
+                .backlog()
+                .is_some_and(|backlog| backlog.keep_placement)
         {
             self.show_preview(sinks);
         }
@@ -4832,7 +4836,7 @@ mod tests {
         publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
         let mut now = Instant::now() + Duration::from_secs(1);
         published.delivery.advance(now, &mut sinks);
-        assert!(sinks.1.backlog().unwrap().lagging);
+        assert!(sinks.1.backlog().unwrap().keep_placement);
 
         // Segment 2 arrives while segment 1's final keystroke still lags.
         publish_corrected(

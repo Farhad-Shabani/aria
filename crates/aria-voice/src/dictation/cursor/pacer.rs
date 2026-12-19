@@ -41,7 +41,7 @@ pub(super) struct Pacer {
     pushed: usize,
     typed: usize,
     /// Letters due at `since`, rising at `rate` per second.
-    from: usize,
+    from: f64,
     since: Instant,
     rate: f64,
     /// Each push's last letter and when it falls due at the latest, oldest
@@ -57,7 +57,7 @@ impl Pacer {
             last_post: None,
             pushed: 0,
             typed: 0,
-            from: 0,
+            from: 0.0,
             since: now,
             rate: 0.0,
             deadlines: VecDeque::new(),
@@ -78,10 +78,10 @@ impl Pacer {
             }
         }
         self.last_push = Some(now);
-        self.pushed += letters;
-        self.deadlines.push_back((self.pushed, now + MAX_LAG));
-        let rate = self.rate_over(due, self.spread());
-        self.set_ramp(due, now, rate);
+        self.append(letters, now);
+        self.from = due as f64;
+        self.since = now;
+        self.rate = (self.pushed - due) as f64 / self.spread().as_secs_f64();
     }
 
     /// Keeps the current rate as a floor and leaves the segment gap untouched.
@@ -89,11 +89,20 @@ impl Pacer {
         if letters == 0 {
             return;
         }
-        let due = self.due_total(now);
+        let tail_due = self.due_total(now) == self.pushed;
+        self.append(letters, now);
+        if tail_due {
+            // A closing mark must not turn an already due final post into a wait.
+            self.from = self.pushed as f64;
+            self.since = now;
+        } else {
+            self.accelerate(now, self.spread());
+        }
+    }
+
+    fn append(&mut self, letters: usize, now: Instant) {
         self.pushed += letters;
         self.deadlines.push_back((self.pushed, now + MAX_LAG));
-        let rate = self.rate.max(self.rate_over(due, self.spread()));
-        self.set_ramp(due, now, rate);
     }
 
     pub(super) fn is_caught_up(&self) -> bool {
@@ -123,7 +132,7 @@ impl Pacer {
             now
         } else {
             let ramp = (self.rate > 0.0).then(|| {
-                let wait = (target - self.from) as f64 / self.rate;
+                let wait = (target as f64 - self.from) / self.rate;
                 self.since + ceil_duration(wait)
             });
             let deadline = self
@@ -158,11 +167,18 @@ impl Pacer {
 
     /// Raises the rate so remaining letters fall due within [`FINISH_DRAIN`].
     pub(super) fn hurry(&mut self, now: Instant) {
-        let due = self.due_total(now);
-        let rate = self
-            .rate
-            .max(self.rate_over(due, self.spread().min(FINISH_DRAIN)));
-        self.set_ramp(due, now, rate);
+        // A post just before the last letter falls due can hold it for one more interval.
+        self.accelerate(now, self.spread().min(FINISH_DRAIN - POST_INTERVAL));
+    }
+
+    fn accelerate(&mut self, now: Instant, over: Duration) {
+        let progress = self.ramp(now);
+        let rate = (self.pushed as f64 - progress) / over.as_secs_f64();
+        if rate > self.rate {
+            self.from = progress;
+            self.since = now;
+            self.rate = rate;
+        }
     }
 
     fn spread(&self) -> Duration {
@@ -173,22 +189,15 @@ impl Pacer {
         self.last_post.map_or(now, |posted| posted + POST_INTERVAL)
     }
 
-    fn rate_over(&self, due: usize, over: Duration) -> f64 {
-        (self.pushed - due) as f64 / over.as_secs_f64()
-    }
-
-    fn set_ramp(&mut self, due: usize, now: Instant, rate: f64) {
-        self.from = due;
-        self.since = now;
-        self.rate = rate;
+    fn ramp(&self, now: Instant) -> f64 {
+        self.from + self.rate * now.saturating_duration_since(self.since).as_secs_f64()
     }
 
     /// Letters due by `now`, typed ones included.
     fn due_total(&self, now: Instant) -> usize {
-        let elapsed = now.saturating_duration_since(self.since).as_secs_f64();
         // The epsilon keeps a letter due at the instant `next_due` names for it.
         let eps = (self.rate * 1e-9).max(1e-6);
-        let ramp = self.from + (self.rate * elapsed + eps) as usize;
+        let ramp = (self.ramp(now) + eps) as usize;
         let forced = self
             .deadlines
             .iter()
@@ -325,6 +334,84 @@ mod tests {
         let next = pacer.next_due(1, start).unwrap();
         assert_eq!(pacer.due(next), Due::Letters(1));
         assert_eq!(pacer.due(next - ms(1)), Due::Nothing);
+    }
+
+    #[test]
+    fn hurrying_keeps_progress_toward_the_next_letter() {
+        let start = Instant::now();
+        for posted in [0, 3] {
+            let mut pacer = Pacer::new(start);
+            pacer.push(4, start);
+            let interval = pacer.spread() / 4;
+            for at in 1..=posted {
+                pacer.mark_typed(1, start + interval * at);
+            }
+            let scheduled = start + interval * (posted + 1);
+            let stop = scheduled - ms(5);
+            pacer.hurry(stop);
+            let next = pacer.next_due(1, stop).unwrap();
+            assert!(next <= scheduled);
+            assert_ne!(pacer.due(next), Due::Nothing);
+        }
+    }
+
+    #[test]
+    fn a_closing_mark_keeps_the_tail_on_schedule_and_posts_spaced() {
+        let start = Instant::now();
+        let mut pacer = Pacer::new(start);
+        pacer.push(10, start);
+        let end = start + pacer.spread();
+        pacer.mark_typed(8, end - POST_INTERVAL);
+        let stop = end - ms(5);
+        let scheduled = pacer.next_due(1, stop).unwrap();
+        pacer.push_mark(1, stop);
+        pacer.hurry(stop);
+        let next = pacer.next_due(1, stop).unwrap();
+        assert_eq!(next, scheduled);
+        assert_eq!(pacer.due(next), Due::Letters(2));
+        pacer.mark_typed(2, next);
+        let mark = pacer.next_due(1, next).unwrap();
+        assert_eq!(mark, next + POST_INTERVAL);
+        assert_eq!(pacer.due(mark), Due::All);
+    }
+
+    #[test]
+    fn a_closing_mark_joins_an_already_due_final_post() {
+        let start = Instant::now();
+        let mut pacer = Pacer::new(start);
+        pacer.push(4, start);
+        let stop = start + pacer.spread();
+        pacer.push_mark(1, stop);
+        pacer.hurry(stop);
+        assert_eq!(pacer.next_due(1, stop), Some(stop));
+        assert_eq!(pacer.due(stop), Due::All);
+    }
+
+    #[test]
+    fn hurrying_fits_spaced_posts_within_the_finish_drain() {
+        let start = Instant::now();
+        for letters in [7, 1_500] {
+            let mut pacer = Pacer::new(start);
+            pacer.push(letters, start);
+            pacer.hurry(start);
+            let mut now = start;
+            let mut left = letters;
+            while let Some(next) = pacer.next_due(1, now) {
+                if left != letters {
+                    assert!(next >= now + POST_INTERVAL);
+                }
+                let posted = match pacer.due(next) {
+                    Due::Nothing => panic!("woke before a letter was due"),
+                    Due::Letters(count) => count,
+                    Due::All => left,
+                };
+                pacer.mark_typed(posted, next);
+                left -= posted;
+                now = next;
+            }
+            assert_eq!(left, 0);
+            assert!(now <= start + FINISH_DRAIN);
+        }
     }
 
     #[test]

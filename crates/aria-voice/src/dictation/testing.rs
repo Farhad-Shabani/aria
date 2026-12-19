@@ -473,6 +473,10 @@ impl TextDelivery for PacedDelivery {
             .is_some_and(|pending| pending.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    fn can_reuse_placement(&self, _prepared: &()) -> bool {
+        true
+    }
+
     fn paces(&self, _prepared: &()) -> Option<aria_platform::delivery::Input> {
         Some(aria_platform::delivery::Input::Field)
     }

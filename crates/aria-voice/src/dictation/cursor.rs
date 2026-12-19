@@ -615,9 +615,11 @@ where
             .session
             .as_ref()
             .filter(|session| session.is_streaming())?;
+        let prepared = &session.target.prepared;
         Some(Backlog {
             text: session.insertion.backlog()?,
-            lagging: self.delivery.insertion_pending(&session.target.prepared),
+            keep_placement: self.delivery.insertion_pending(prepared)
+                && self.delivery.can_reuse_placement(prepared),
         })
     }
 
@@ -755,6 +757,10 @@ mod tests {
 
         fn insertion_pending(&self, _: &PreparedField) -> bool {
             self.pending.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn can_reuse_placement(&self, _: &PreparedField) -> bool {
+            self.refusal.lock().unwrap().is_none()
         }
 
         fn paces(&self, prepared: &PreparedField) -> Option<Input> {
@@ -3095,6 +3101,32 @@ mod tests {
         assert_eq!(posts.concat(), "hello world again");
         assert_eq!(cursor.held(), Held::Nothing);
         assert_eq!(cursor.backlog().unwrap().text, "");
+    }
+
+    #[test]
+    fn a_pending_post_cannot_keep_the_preview_after_focus_loss() {
+        let (_, mut cursor, _) = pacing(Input::Field, true);
+        cursor.segment(streamed("hello")).unwrap();
+        let due = cursor.next_due(Instant::now()).unwrap();
+        cursor.advance(due).unwrap();
+        cursor.delivery.set_pending(true);
+        assert!(cursor.backlog().unwrap().keep_placement);
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
+        assert!(!cursor.backlog().unwrap().keep_placement);
+        assert!(cursor.next_due(Instant::now()).is_some());
+    }
+
+    #[test]
+    fn cancelling_a_paced_closing_mark_still_cancels_the_press() {
+        let (_, mut cursor, _) = pacing(Input::Field, true);
+        cursor.segment(deferring("hello")).unwrap();
+        run_pacer(&mut cursor, Instant::now());
+        cursor.close_sentence(opened_with_mark(".")).unwrap();
+        cursor.delivery.leave(|| DeliveryError::Cancelled);
+        assert!(matches!(
+            cursor.advance(Instant::now() + Duration::from_secs(1)),
+            Err(DeliveryError::Cancelled)
+        ));
     }
 
     #[test]

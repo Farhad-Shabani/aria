@@ -80,9 +80,11 @@ impl Ghost {
         place: impl FnOnce() -> Option<Placement>,
         preview: &str,
     ) -> Option<GhostSnapshot> {
-        let lagging = backlog.as_ref().is_some_and(|backlog| backlog.lagging);
+        let keep_placement = backlog
+            .as_ref()
+            .is_some_and(|backlog| backlog.keep_placement);
         self.backlog = backlog.map(|backlog| backlog.text).unwrap_or_default();
-        if !lagging {
+        if !keep_placement {
             self.typed.clear();
             // Nothing to draw skips the Accessibility read.
             self.anchor = if self.backlog.is_empty() && preview.is_empty() {
@@ -205,7 +207,7 @@ mod tests {
     fn backlog(text: &str, lagging: bool) -> Option<Backlog> {
         Some(Backlog {
             text: text.to_owned(),
-            lagging,
+            keep_placement: lagging,
         })
     }
 

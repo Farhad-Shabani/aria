@@ -211,16 +211,14 @@ impl std::fmt::Debug for CaptionSnapshot {
     }
 }
 
-/// Words streaming is drawing at the caret, starting from `placement`.
-/// The first `typed_scalars` are in the field already. Empty once nothing
-/// remains to show or typing fails.
+/// The inline preview, including any prefix posted since the last caret read.
 #[derive(Clone, PartialEq)]
 pub struct GhostSnapshot {
     pub recording: RecordingId,
     pub text: Arc<str>,
     /// Where `text` starts.
     pub placement: Option<Placement>,
-    /// Unicode scalars at the start of `text` the field already shows.
+    /// The field may not yet show these posted Unicode scalars.
     pub typed_scalars: u32,
 }
 
