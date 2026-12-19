@@ -18,6 +18,7 @@ mod output;
 #[cfg(test)]
 mod own_voice_eval;
 mod pipeline;
+mod preview;
 mod resolve;
 mod rewrites;
 pub mod subscribers;
@@ -47,7 +48,8 @@ pub use names::{FixedNames, PressNames};
 pub use pipeline::DictationPipeline;
 pub use rewrites::{Cleanup, Rewrites};
 pub use transcripts::{
-    Delivered, DeliveryOutcome, Held, ReturnOffer, TranscriptSink, Utterance, word_count,
+    Backlog, Delivered, DeliveryOutcome, Held, Paced, ReturnOffer, TranscriptSink, Utterance,
+    word_count,
 };
 
 /// Names one recording for as long as the daemon that took it runs. What

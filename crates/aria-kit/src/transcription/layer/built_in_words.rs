@@ -314,7 +314,7 @@ mod tests {
     #[case::last_of_spelled_letters("use N P M")]
     fn a_segment_end_no_built_in_word_can_take_types_at_once(#[case] text: &str) {
         let mut words = DeferredWords::default();
-        let unheld = words.hold(
+        let undeferred = words.defer(
             text,
             Sources::default(),
             SentenceBoundary::Unknown,
@@ -322,13 +322,13 @@ mod tests {
             &VocabularyMatcher::default(),
             Writing::Commands,
         );
-        assert_eq!(unheld.text, text);
+        assert_eq!(undeferred.text, text);
     }
 
     #[test]
     fn a_digit_after_a_typed_capital_types_at_once() {
         let mut words = DeferredWords::default();
-        let unheld = words.hold(
+        let undeferred = words.defer(
             "2",
             Sources::default(),
             SentenceBoundary::Unknown,
@@ -336,6 +336,6 @@ mod tests {
             &VocabularyMatcher::default(),
             Writing::Commands,
         );
-        assert_eq!(unheld.text, "2");
+        assert_eq!(undeferred.text, "2");
     }
 }

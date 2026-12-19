@@ -679,6 +679,7 @@ impl From<GhostSnapshot> for wire::GhostSnapshot {
             recording_id: ghost.recording.0,
             text: ghost.text.to_string(),
             placement: ghost.placement.map(Into::into),
+            typed_scalars: ghost.typed_scalars,
         }
     }
 }
@@ -5014,12 +5015,14 @@ mod tests {
                     size: 13.0,
                 }),
             }),
+            typed_scalars: 7,
         };
         let decoded = wire::Event::from(DictationEvent::Ghost(ghost));
         let Some(wire::event::Payload::Ghost(snapshot)) = decoded.payload else {
             panic!("a ghost keeps its own payload");
         };
         assert_eq!(snapshot.text, "private unconfirmed words");
+        assert_eq!(snapshot.typed_scalars, 7);
         let placement = snapshot.placement.expect("placement survives");
         assert_eq!(placement.caret.expect("caret survives").height, 16.0);
         assert_eq!(placement.field, None);

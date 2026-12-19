@@ -13,7 +13,7 @@ use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
 use objc2_foundation::NSString;
 
 use super::{
-    Application, Caret, DeliveryError, DeliveryOutcome, Finished, OutputMode, Placement,
+    Application, Caret, DeliveryError, DeliveryOutcome, Finished, Input, OutputMode, Placement,
     TextDelivery, validate_text, validate_timeout,
 };
 use crate::accessibility::Trust;
@@ -240,6 +240,16 @@ impl Route {
         match self {
             Self::Keys { .. } => true,
             Self::Paste(paste) => paste.pins_target(),
+        }
+    }
+
+    fn paces(&self) -> Option<Input> {
+        match self {
+            Self::Keys { terminal: true, .. } => Some(Input::Shell),
+            Self::Keys {
+                terminal: false, ..
+            } => Some(Input::Field),
+            Self::Paste(_) => None,
         }
     }
 
@@ -510,6 +520,27 @@ impl TextDelivery for MacOsTextDelivery {
             }
             _ => false,
         }
+    }
+
+    fn paces(&self, prepared: &Self::Prepared) -> Option<Input> {
+        match prepared {
+            MacOsDeliveryTarget::Application { destination, .. }
+            | MacOsDeliveryTarget::ApplicationAndSubmit { destination, .. } => {
+                destination.route.paces()
+            }
+            MacOsDeliveryTarget::ApplicationOrClipboard(_) | MacOsDeliveryTarget::Clipboard => None,
+        }
+    }
+
+    fn validate(&self, prepared: &Self::Prepared, text: &str) -> Result<(), DeliveryError> {
+        validate_text(text)?;
+        if let Some(destination) = prepared.destination()
+            && matches!(destination.route, Route::Keys { terminal: true, .. })
+            && super::holds_line_break(text)
+        {
+            return Err(DeliveryError::LineBreakInTerminal);
+        }
+        Ok(())
     }
 
     fn deliver_closing_space(

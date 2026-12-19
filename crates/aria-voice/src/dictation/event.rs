@@ -212,23 +212,16 @@ impl std::fmt::Debug for CaptionSnapshot {
 }
 
 /// Words streaming has heard but not typed yet, and where to draw them.
-/// Sent with each changed decode preview, and empty once a segment is typed
-/// or fails to type.
+/// Sent whenever they change, and empty once a segment is typed with
+/// nothing left deferred, or fails to type.
 #[derive(Clone, PartialEq)]
 pub struct GhostSnapshot {
     pub recording: RecordingId,
     pub text: Arc<str>,
+    /// Where `text` starts.
     pub placement: Option<Placement>,
-}
-
-impl GhostSnapshot {
-    pub(super) fn empty(recording: RecordingId) -> Self {
-        Self {
-            recording,
-            text: Arc::from(""),
-            placement: None,
-        }
-    }
+    /// Unicode scalars at the start of `text` the field already shows.
+    pub typed_scalars: u32,
 }
 
 impl std::fmt::Debug for GhostSnapshot {
@@ -237,6 +230,7 @@ impl std::fmt::Debug for GhostSnapshot {
             .debug_struct("GhostSnapshot")
             .field("recording", &self.recording)
             .field("placement", &self.placement)
+            .field("typed_scalars", &self.typed_scalars)
             .finish_non_exhaustive()
     }
 }
@@ -313,6 +307,7 @@ mod tests {
         let ghost = GhostSnapshot {
             recording: RecordingId(42),
             text: Arc::from("private unconfirmed words"),
+            typed_scalars: 0,
             placement: Some(Placement {
                 caret: aria_platform::delivery::Rect {
                     x: 10.0,

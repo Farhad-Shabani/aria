@@ -1115,7 +1115,7 @@ mod tests {
     #[case::of_no_known_name("go with plan C")]
     #[case::before_digits_past_the_known_names("go to room Q 23")]
     fn a_capital_no_more_speech_gives_a_name_types_at_once(#[case] text: &str) {
-        let unheld = DeferredWords::default().hold(
+        let undeferred = DeferredWords::default().defer(
             text,
             Sources::default(),
             SentenceBoundary::Unknown,
@@ -1123,6 +1123,6 @@ mod tests {
             &VocabularyMatcher::default(),
             Writing::Commands,
         );
-        assert_eq!(unheld.text, text);
+        assert_eq!(undeferred.text, text);
     }
 }

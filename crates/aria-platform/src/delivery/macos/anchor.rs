@@ -38,6 +38,9 @@ const CATCH_UP_BUDGET: Duration = Duration::from_secs(1);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// UTF-16 units of the last segment compared with the text before the caret.
 const ENDING_UNITS: usize = 16;
+/// Fewer units than this can repeat anywhere in a field, so short paced
+/// posts extend the previous ending and shorter endings never mark a place.
+const MIN_ENDING_UNITS: usize = 3;
 
 pub enum Anchoring {
     Pending,
@@ -400,12 +403,18 @@ impl CaretTrack {
         }
     }
 
-    /// Ends on this segment's text alone, since an app may fix earlier
-    /// text, as `dont` → `don't`. Returns what a watch needs to see it
-    /// land, unless only the field is checked.
+    /// Ends on this segment's text alone once it is long enough to mark a
+    /// place, since an app may fix earlier text, as `dont` → `don't`. Short
+    /// paced posts extend the previous ending instead. Returns what a watch
+    /// needs to see it land, unless only the field is checked.
     fn after_typing(&mut self, text: &str) -> Option<(cf::Index, &str, FirstCheck)> {
         self.expected = advanced(self.expected, text);
-        let ending = self.ending.insert(ending_of(text));
+        let next = if text.encode_utf16().count() < MIN_ENDING_UNITS {
+            ending_after(self.ending.as_deref(), text)
+        } else {
+            ending_of(text)
+        };
+        let ending = self.ending.insert(next);
         let first_check = match self.tracking {
             Tracking::Untested(_) => FirstCheck::EndsUnsettable,
             Tracking::Caret => FirstCheck::KeepsPolling,
@@ -837,9 +846,9 @@ fn judge(
 }
 
 /// Whether `before`, the text before a caret, shows the typed text ends
-/// there. An empty ending, as at the start of a field, marks no place.
+/// there. Short endings can match unrelated spots in the field.
 fn marks_place(ending: &str, before: Option<&str>) -> bool {
-    !ending.is_empty() && before == Some(ending)
+    ending.encode_utf16().count() >= MIN_ENDING_UNITS && before == Some(ending)
 }
 
 fn units_of(text: &str) -> cf::Index {
@@ -1060,6 +1069,24 @@ mod tests {
         assert_eq!(
             ending_after(Some(&long), " ").encode_utf16().count(),
             ENDING_UNITS
+        );
+    }
+
+    #[test]
+    fn short_paced_posts_extend_the_ending_and_short_endings_never_mark_a_place() {
+        let mut track = typed_track();
+        track.after_typing(" ");
+        assert_eq!(track.ending.as_deref(), Some("hello "));
+        track.after_typing("a");
+        assert_eq!(track.ending.as_deref(), Some("hello a"));
+
+        assert_eq!(
+            judge(5, " ", caret(10), Post::Segment, Some(" "), None),
+            Verdict::Moved("caret moved")
+        );
+        assert_eq!(
+            judge(5, "he", caret(10), Post::Segment, Some("he"), None),
+            Verdict::Moved("caret moved")
         );
     }
 

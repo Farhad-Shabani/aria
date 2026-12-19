@@ -235,7 +235,7 @@ pub struct Punctuated {
     /// Opens with the mark the segment before held back.
     pub text: String,
     /// Type `text` with this. With [`Ending::MarkDeferred`], type nothing
-    /// after `text`, so the held mark can still attach.
+    /// after `text`, so the deferred mark can still attach.
     pub spacing: Spacing,
 }
 
@@ -342,10 +342,32 @@ pub fn without_closing_mark(text: &str) -> &str {
     }
 }
 
+/// `text` without the mark it opens with when `lead` says the text before
+/// it owed one: `. Then` → `Then`. A following segment may still drop that
+/// mark, so text shown or typed elsewhere leaves it out.
+pub fn without_owed_mark(text: &str, lead: Lead) -> &str {
+    match lead {
+        Lead::Own => text,
+        Lead::DeferredEnding => text
+            .strip_prefix(['.', '?', '!'])
+            .map_or(text, str::trim_start),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Caret;
     use super::*;
+
+    #[test]
+    fn an_owed_mark_leaves_only_text_that_opens_with_it() {
+        assert_eq!(
+            without_owed_mark(". Then go", Lead::DeferredEnding),
+            "Then go"
+        );
+        assert_eq!(without_owed_mark("?", Lead::DeferredEnding), "");
+        assert_eq!(without_owed_mark(". Then go", Lead::Own), ". Then go");
+    }
 
     fn after(previous: &str, ended: SentenceBoundary, next: &str) -> Punctuated {
         let mut sentences = SentenceEnds::default();
@@ -532,13 +554,13 @@ mod tests {
             opening("open (", SentenceBoundary::Marked(ClosingMark::Period)),
             "But why"
         );
-        // A held mark wins over the late one.
+        // A deferred mark wins over the late one.
         assert_eq!(
             opening("is it?", SentenceBoundary::Marked(ClosingMark::Period)),
             "? But why"
         );
         // A late mark sits only between words of a script written with
-        // spaces, so it never needs other spacing than a held mark's.
+        // spaces, so it never needs other spacing than a deferred mark's.
         assert_eq!(
             after(
                 "She said “stop",

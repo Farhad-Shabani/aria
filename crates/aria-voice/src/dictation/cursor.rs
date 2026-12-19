@@ -1,15 +1,17 @@
 mod insertion;
+mod pacer;
 mod watch;
 
-use insertion::Post;
+use insertion::{Post, Unit};
 
 use super::execution::{ArmedReturn, TakenReturn};
 use super::{
-    Delivered, DeliveryMode, DeliveryOutcome, DictationError, DictationSettings, ExecutionControl,
-    Held, ReturnOffer, TranscriptSink, Utterance,
+    Backlog, Delivered, DeliveryMode, DeliveryOutcome, DictationError, DictationSettings,
+    ExecutionControl, Held, Paced, ReturnOffer, TranscriptSink, Utterance,
 };
+use aria_kit::transcription::Writing;
 use aria_platform::delivery::{
-    DeliveryError, Finished, OutputMode, Placement, TargetPolicy, TextDelivery,
+    DeliveryError, Finished, Input, OutputMode, Placement, TargetPolicy, TextDelivery,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,6 +22,7 @@ pub use watch::{Attempt, DeliveryWatch, Placed};
 use watch::{NO_LAYOUT, Watching};
 
 pub(super) const QUEUE_RETRY: Duration = Duration::from_millis(250);
+pub(super) const PACER_POLL: Duration = pacer::POST_INTERVAL;
 
 /// Streaming can queue segments. Complete mode types the transcript once.
 /// A transcript-only press binds no target and types nothing.
@@ -210,27 +213,110 @@ impl<D: TextDelivery> Session<D> {
             .then(|| delivery.target_process(&target.prepared))
             .flatten()
             .map(|process| control.arm_return(process));
+        let insertion = match delivery.paces(&target.prepared) {
+            Some(input) if !matches!(plan, Plan::Complete(_)) => {
+                Insertion::paced(paced_unit(input, settings), Instant::now())
+            }
+            _ => Insertion::default(),
+        };
         Ok(Self {
             target,
             plan,
             control: Arc::clone(control),
-            insertion: Insertion::default(),
+            insertion,
             retried: None,
             stage: Stage::Typing(armed),
             delivered: None,
         })
     }
 
-    fn retry(&mut self, now: Instant, delivery: &D) -> Result<(), DeliveryError> {
+    fn advance(&mut self, now: Instant, delivery: &D) -> Result<Paced, DeliveryError> {
+        if self.held() != Held::OnPacer {
+            return self.retry(now, delivery);
+        }
+        let posted =
+            self.insertion
+                .type_due(now, &self.target, delivery, should_cancel(&self.control));
+        match posted {
+            Ok(Some((outcome, paced))) => {
+                self.posted(outcome);
+                Ok(paced)
+            }
+            Ok(None) => Ok(Paced::default()),
+            Err(DeliveryError::Cancelled) => {
+                Err(self.interrupt(DeliveryError::Cancelled, self.insertion.has_words()))
+            }
+            Err(error) if !self.insertion.has_words() => {
+                if !self.plan.keeps_queue(&error) {
+                    let _ = self.interrupt(error, false);
+                    tracing::warn!("closing period not typed");
+                }
+                Ok(self.insertion.discard_mark())
+            }
+            Err(error) if self.plan.keeps_queue(&error) => {
+                self.insertion.hold_for_person();
+                Ok(Paced::default())
+            }
+            Err(error) => Err(self.interrupt(error, true)),
+        }
+    }
+
+    /// When [`Self::advance`] next has letters to type.
+    fn next_due(&self, now: Instant, delivery: &D) -> Option<Instant> {
+        if !self.is_typing() {
+            return None;
+        }
+        self.insertion.next_due(now, &self.target, delivery)
+    }
+
+    /// Types the paced backlog within the pacer's finish drain.
+    fn drain(
+        &mut self,
+        delivery: &D,
+        posted: &mut impl FnMut(Paced, Held),
+    ) -> Result<(), DeliveryError> {
+        self.insertion.hurry(Instant::now());
+        while let Some(due) = self.next_due(Instant::now(), delivery) {
+            if self.control.should_stop() {
+                return Err(DeliveryError::Cancelled);
+            }
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            let paced = self.advance(Instant::now(), delivery)?;
+            if paced != Paced::default() {
+                posted(paced, self.held());
+            }
+        }
+        Ok(())
+    }
+
+    fn posted(&mut self, outcome: DeliveryOutcome) {
+        self.retried = None;
+        self.delivered = Some(Delivered {
+            outcome,
+            words: None,
+        });
+    }
+
+    /// A lone mark can fail without failing the press. Report the skipped
+    /// automatic Return even then.
+    fn interrupt(&mut self, error: DeliveryError, has_words: bool) -> DeliveryError {
+        self.stage = Stage::Interrupted;
+        if !has_words && self.plan.output() == OutputMode::InsertAndSubmit {
+            self.control.drop_submitted_return();
+        }
+        error
+    }
+
+    fn retry(&mut self, now: Instant, delivery: &D) -> Result<Paced, DeliveryError> {
         // Checking a pending insertion must not start the retry timer.
         if !self.is_queueing() || delivery.insertion_pending(&self.target.prepared) {
-            return Ok(());
+            return Ok(Paced::default());
         }
         if self
             .retried
             .is_some_and(|at| now.duration_since(at) < QUEUE_RETRY)
         {
-            return Ok(());
+            return Ok(Paced::default());
         }
         self.retried = Some(now);
         // Skip field reads while another app has focus. Submission must detect focus loss.
@@ -239,22 +325,36 @@ impl<D: TextDelivery> Session<D> {
             && delivery.frontmost().as_ref() != Some(app)
         {
             self.insertion.hold_for_person();
-            return Ok(());
+            return Ok(Paced::default());
         }
         self.type_text(Text::Queued, delivery)
     }
 
-    fn type_text(&mut self, text: Text<'_>, delivery: &D) -> Result<(), DeliveryError> {
+    fn type_text(&mut self, text: Text<'_>, delivery: &D) -> Result<Paced, DeliveryError> {
         let streaming = self.is_streaming();
         let prepared = &self.target.prepared;
+        if streaming && self.insertion.is_pacing() {
+            let is_mark = matches!(text, Text::ClosingMark(_));
+            if let Text::Words(words) | Text::ClosingMark(words) = text {
+                if !words.text.is_empty()
+                    && let Err(error) = delivery.validate(prepared, words.text)
+                {
+                    let has_words = !is_mark || self.insertion.has_words();
+                    return Err(self.interrupt(error, has_words));
+                }
+                self.insertion
+                    .enqueue_paced(words, is_mark, || delivery.caret(prepared));
+                return Ok(Paced::default());
+            }
+        }
         let (next, has_words) = match text {
             Text::Words(words) if streaming && delivery.insertion_pending(prepared) => {
                 self.insertion.enqueue(words, Held::OnField);
-                return Ok(());
+                return Ok(Paced::default());
             }
             Text::Words(words) => (Some(words), true),
             Text::ClosingMark(mark) => (Some(mark), self.insertion.is_queueing()),
-            Text::Queued if !self.insertion.is_queueing() => return Ok(()),
+            Text::Queued if !self.insertion.is_queueing() => return Ok(Paced::default()),
             Text::Queued => (None, true),
         };
         let post = if streaming {
@@ -270,27 +370,18 @@ impl<D: TextDelivery> Session<D> {
             should_cancel(&self.control),
         );
         match posted {
-            Ok(outcome) => {
-                self.retried = None;
-                self.delivered = Some(Delivered {
-                    outcome,
-                    words: None,
-                });
+            Ok((outcome, paced)) => {
+                self.posted(outcome);
+                return Ok(paced);
             }
             Err(error) if self.plan.keeps_queue(&error) => match next {
                 Some(utterance) if has_words => self.insertion.enqueue(utterance, Held::OnPerson),
                 Some(_) => return Err(error),
                 None => self.insertion.hold_for_person(),
             },
-            Err(error) => {
-                self.stage = Stage::Interrupted;
-                if !has_words && self.plan.output() == OutputMode::InsertAndSubmit {
-                    self.control.drop_submitted_return();
-                }
-                return Err(error);
-            }
+            Err(error) => return Err(self.interrupt(error, has_words)),
         }
-        Ok(())
+        Ok(Paced::default())
     }
 
     fn leave_queue(&mut self, leftover: Leftover, delivery: &D) -> Result<(), DeliveryError> {
@@ -311,11 +402,25 @@ impl<D: TextDelivery> Session<D> {
         Ok(())
     }
 
-    fn complete(&mut self, utterance: Utterance<'_>, delivery: &D) -> Result<(), DeliveryError> {
+    fn complete(
+        &mut self,
+        utterance: Utterance<'_>,
+        delivery: &D,
+        posted: &mut impl FnMut(Paced, Held),
+    ) -> Result<(), DeliveryError> {
         match self.plan {
-            Plan::Complete(_) => self.type_text(Text::Words(utterance), delivery)?,
+            Plan::Complete(_) => {
+                self.type_text(Text::Words(utterance), delivery)?;
+            }
             Plan::Streaming(leftover) | Plan::StreamingSubmit(leftover) => {
-                self.type_text(Text::Queued, delivery)?;
+                self.drain(delivery, posted)?;
+                if !self.is_typing() {
+                    return Ok(());
+                }
+                let retried = self.type_text(Text::Queued, delivery)?;
+                if retried.segments > 0 {
+                    posted(retried, self.held());
+                }
                 if let Err(error) = self.leave_queue(leftover, delivery) {
                     self.stage = Stage::Interrupted;
                     return Err(error);
@@ -392,7 +497,7 @@ impl<D: TextDelivery> Session<D> {
         // Preserve the original error. Never submit a partial transcript.
         if result.is_err_and(|error| !matches!(error, DictationError::Cancelled))
             && !self.control.should_stop()
-            && self.held() == Held::OnField
+            && matches!(self.held(), Held::OnField | Held::OnPacer)
             && let Err(error) = self.type_text(Text::Queued, delivery)
         {
             tracing::warn!(%error, "could not type queued words after dictation failed");
@@ -472,10 +577,18 @@ where
     }
 
     fn completed(&mut self, utterance: Utterance<'_>) -> Result<(), DeliveryError> {
+        self.completed_with(utterance, &mut |_, _| {})
+    }
+
+    fn completed_with(
+        &mut self,
+        utterance: Utterance<'_>,
+        posted: &mut impl FnMut(Paced, Held),
+    ) -> Result<(), DeliveryError> {
         if let Some(session) = &mut self.session
             && session.is_typing()
         {
-            session.complete(utterance, &*self.delivery)?;
+            session.complete(utterance, &*self.delivery, posted)?;
         }
         Ok(())
     }
@@ -488,11 +601,26 @@ where
         self.session.as_ref().map_or(Held::Nothing, Session::held)
     }
 
-    fn retry(&mut self, now: Instant) -> Result<(), DeliveryError> {
-        if let Some(session) = &mut self.session {
-            session.retry(now, &*self.delivery)?;
+    fn advance(&mut self, now: Instant) -> Result<Paced, DeliveryError> {
+        match &mut self.session {
+            Some(session) => session.advance(now, &*self.delivery),
+            None => Ok(Paced::default()),
         }
-        Ok(())
+    }
+
+    fn next_due(&self, now: Instant) -> Option<Instant> {
+        self.session.as_ref()?.next_due(now, &*self.delivery)
+    }
+
+    fn backlog(&self) -> Option<Backlog> {
+        let session = self
+            .session
+            .as_ref()
+            .filter(|session| session.is_streaming())?;
+        Some(Backlog {
+            text: session.insertion.backlog()?,
+            lagging: self.delivery.insertion_pending(&session.target.prepared),
+        })
     }
 
     fn placement(&self) -> Option<Placement> {
@@ -531,6 +659,16 @@ where
 
 fn should_cancel(control: &ExecutionControl) -> impl Fn() -> bool + '_ {
     || control.should_stop()
+}
+
+/// Shells and prose apps take part of a word. Elsewhere a paced post ends
+/// at a word.
+fn paced_unit(input: Input, settings: &DictationSettings) -> Unit {
+    match input {
+        Input::Shell => Unit::Letters,
+        Input::Field if settings.writing() == Writing::Prose => Unit::Letters,
+        Input::Field => Unit::Words,
+    }
 }
 
 #[cfg(test)]
@@ -576,6 +714,7 @@ mod tests {
         pending: std::sync::atomic::AtomicBool,
         /// The person selected text: posts refuse, and nothing follows.
         selected: std::sync::atomic::AtomicBool,
+        paces: Option<Input>,
     }
 
     impl Wandering {
@@ -620,6 +759,10 @@ mod tests {
 
         fn insertion_pending(&self, _: &PreparedField) -> bool {
             self.pending.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn paces(&self, prepared: &PreparedField) -> Option<Input> {
+            self.paces.filter(|_| prepared.mode != OutputMode::Copy)
         }
 
         fn frontmost(&self) -> Option<Application> {
@@ -735,6 +878,7 @@ mod tests {
             moved: std::sync::atomic::AtomicBool::new(false),
             pending: std::sync::atomic::AtomicBool::new(false),
             selected: std::sync::atomic::AtomicBool::new(false),
+            paces: None,
         }
     }
 
@@ -818,7 +962,7 @@ mod tests {
             cursor.segment(Utterance::anonymous("hello")).unwrap();
             assert_eq!(cursor.held(), Held::OnPerson);
             cursor.delivery.come_back();
-            cursor.retry(Instant::now()).unwrap();
+            cursor.advance(Instant::now()).unwrap();
 
             assert_eq!(cursor.held(), Held::Nothing);
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
@@ -843,7 +987,7 @@ mod tests {
 
         cursor.delivery.come_back();
         let start = Instant::now();
-        cursor.retry(start).unwrap();
+        cursor.advance(start).unwrap();
         assert_eq!(
             cursor.held(),
             Held::OnPerson,
@@ -851,7 +995,7 @@ mod tests {
         );
 
         *cursor.delivery.front.lock().unwrap() = Some(app("com.notes", "com.notes"));
-        cursor.retry(start + QUEUE_RETRY).unwrap();
+        cursor.advance(start + QUEUE_RETRY).unwrap();
 
         assert_eq!(cursor.held(), Held::Nothing);
         assert_eq!(
@@ -871,11 +1015,11 @@ mod tests {
         cursor.delivery.set_pending(false);
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
         let start = Instant::now();
-        cursor.retry(start).unwrap();
+        cursor.advance(start).unwrap();
         assert_eq!(cursor.held(), Held::OnPerson);
 
         cursor.delivery.come_back();
-        cursor.retry(start + QUEUE_RETRY).unwrap();
+        cursor.advance(start + QUEUE_RETRY).unwrap();
         assert_eq!(cursor.held(), Held::Nothing);
         assert_eq!(
             log.entries(),
@@ -1256,7 +1400,7 @@ mod tests {
             let now = Instant::now();
             for word in ["one", "two", "three", "four", "five", "six"] {
                 cursor.segment(Utterance::anonymous(word)).unwrap();
-                cursor.retry(now).unwrap();
+                cursor.advance(now).unwrap();
             }
             assert_eq!(cursor.held(), Held::OnField);
             assert_eq!(
@@ -1265,8 +1409,8 @@ mod tests {
             );
             cursor.delivery.move_caret(Caret::between("(", ""));
             cursor.delivery.set_pending(false);
-            cursor.retry(now).unwrap();
-            cursor.retry(now + QUEUE_RETRY).unwrap();
+            cursor.advance(now).unwrap();
+            cursor.advance(now + QUEUE_RETRY).unwrap();
             assert_eq!(cursor.held(), Held::Nothing);
             assert_eq!(
                 log.entries(),
@@ -1472,7 +1616,7 @@ mod tests {
         cursor.segment(opened_with_mark(". Ship it")).unwrap();
         cursor.delivery.select(false);
         cursor.delivery.move_caret(Caret::between("(", ""));
-        cursor.retry(Instant::now()).unwrap();
+        cursor.advance(Instant::now()).unwrap();
         cursor
             .completed(Utterance::anonymous("we should. Ship it"))
             .unwrap();
@@ -1578,13 +1722,13 @@ mod tests {
         *cursor.delivery.front.lock().unwrap() = Some(app("Safari", "com.apple.Safari"));
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
         assert!(matches!(
-            cursor.retry(Instant::now()),
+            cursor.advance(Instant::now()),
             Err(DeliveryError::TargetChanged)
         ));
         *cursor.delivery.front.lock().unwrap() = Some(app("Messages", "com.apple.MobileSMS"));
         cursor.delivery.come_back();
         cursor.delivery.select(false);
-        cursor.retry(Instant::now()).unwrap();
+        cursor.advance(Instant::now()).unwrap();
         cursor
             .completed(Utterance::anonymous("hello world"))
             .unwrap();
@@ -2030,7 +2174,7 @@ mod tests {
 
         *cursor.delivery.front.lock().unwrap() = Some(notes.clone());
         cursor.delivery.come_back();
-        cursor.retry(Instant::now()).unwrap();
+        cursor.advance(Instant::now()).unwrap();
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
         cursor.completed(Utterance::anonymous("hello")).unwrap();
         cursor.dictation_finished(Ok(()));
@@ -2303,10 +2447,10 @@ mod tests {
         cursor.segment(streamed("hello")).unwrap();
         cursor.segment(streamed("there")).unwrap();
         let start = Instant::now();
-        cursor.retry(start).unwrap();
+        cursor.advance(start).unwrap();
         cursor.delivery.select(false);
         *cursor.delivery.caret.lock().unwrap() = Caret::between("(", "");
-        cursor.retry(start + QUEUE_RETRY).unwrap();
+        cursor.advance(start + QUEUE_RETRY).unwrap();
         cursor.segment(streamed("again")).unwrap();
         cursor
             .completed(Utterance::anonymous("hello there again"))
@@ -2671,10 +2815,10 @@ mod tests {
             pending(cursor, true);
             cursor.segment(piece("naïve", 1)).unwrap();
             cursor.segment(piece("über", 2)).unwrap();
-            cursor.retry(Instant::now()).unwrap();
+            cursor.advance(Instant::now()).unwrap();
             assert_eq!(cursor.held(), Held::OnField);
             pending(cursor, false);
-            cursor.retry(Instant::now()).unwrap();
+            cursor.advance(Instant::now()).unwrap();
             cursor
                 .completed(Utterance::anonymous("café naïve über"))
                 .unwrap();
@@ -2727,6 +2871,50 @@ mod tests {
         }
 
         #[test]
+        fn a_watch_records_contiguous_piece_layouts_across_paced_attempts() {
+            let log = CallLog::default();
+            let mut delivery = wandering(&log);
+            delivery.paces = Some(Input::Field);
+            let (mut cursor, watch) = watched(delivery);
+            let control = ExecutionControl::for_test(StopMode::Manual);
+            let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+            settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
+            cursor.dictation_started(&settings, &control).unwrap();
+
+            cursor.segment(piece("hello", 0)).unwrap();
+            let now = run_pacer(&mut cursor, Instant::now());
+            cursor.segment(piece("world again", 1)).unwrap();
+            run_pacer(&mut cursor, now);
+
+            let seen = watch.seen();
+            let mut joined = String::new();
+            let mut piece_ranges: Vec<(u64, std::ops::Range<usize>)> = Vec::new();
+            for attempt in &seen {
+                let base = joined.len();
+                joined.push_str(&attempt.text);
+                for placed in &attempt.layout {
+                    let range = base + placed.bytes.start..base + placed.bytes.end;
+                    if let Some((last_piece, last_range)) = piece_ranges.last_mut()
+                        && *last_piece == placed.piece
+                        && last_range.end == range.start
+                    {
+                        last_range.end = range.end;
+                    } else {
+                        piece_ranges.push((placed.piece, range));
+                    }
+                }
+            }
+            assert_eq!(joined, "hello world again");
+            assert_eq!(
+                piece_ranges
+                    .iter()
+                    .map(|(id, range)| (*id, &joined[range.clone()]))
+                    .collect::<Vec<_>>(),
+                [(0, "hello"), (1, "world again")]
+            );
+        }
+
+        #[test]
         fn text_the_watch_refuses_reaches_no_field_and_waits() {
             let log = CallLog::default();
             let (mut cursor, watch) = watched(wandering(&log));
@@ -2758,7 +2946,7 @@ mod tests {
             watch
                 .refusing
                 .store(false, std::sync::atomic::Ordering::SeqCst);
-            cursor.retry(Instant::now()).unwrap();
+            cursor.advance(Instant::now()).unwrap();
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
         }
 
@@ -2860,5 +3048,368 @@ mod tests {
                 assert_eq!(watch.admitted().last(), Some(&Some(TYPED_PROCESS)));
             }
         }
+    }
+
+    /// A streaming press into `input` that paces, in a prose app or a
+    /// command one.
+    fn pacing(input: Input, prose: bool) -> (CallLog, Cursor<Wandering>, Arc<ExecutionControl>) {
+        let log = CallLog::default();
+        let mut delivery = wandering(&log);
+        delivery.paces = Some(input);
+        let mut cursor = Cursor::new(delivery);
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+        if prose {
+            settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
+        }
+        cursor.dictation_started(&settings, &control).unwrap();
+        (log, cursor, control)
+    }
+
+    fn posts(log: &CallLog) -> Vec<String> {
+        log.entries()
+            .iter()
+            .filter_map(|entry| entry.strip_prefix("deliver:").map(str::to_owned))
+            .collect()
+    }
+
+    /// Advances as the pipeline does, waking whenever the cursor says,
+    /// until nothing more falls due.
+    fn run_pacer(cursor: &mut Cursor<Wandering>, from: Instant) -> Instant {
+        let mut now = from;
+        for _ in 0..1_000 {
+            let Some(due) = cursor.next_due(now) else {
+                return now;
+            };
+            now = due.max(now);
+            cursor.advance(now).unwrap();
+        }
+        panic!("the pacer never settled");
+    }
+
+    #[test]
+    fn paced_segments_type_in_pieces_that_join_to_the_same_text() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        cursor.segment(streamed("hello world")).unwrap();
+        cursor.segment(streamed("again")).unwrap();
+        assert_eq!(cursor.held(), Held::OnPacer);
+        let backlog = cursor.backlog().unwrap();
+        assert_eq!(backlog.text, "hello world again");
+
+        run_pacer(&mut cursor, Instant::now());
+
+        let posts = posts(&log);
+        assert!(posts.len() > 3, "typed in pieces: {posts:?}");
+        assert_eq!(posts.concat(), "hello world again");
+        assert_eq!(cursor.held(), Held::Nothing);
+        assert_eq!(cursor.backlog().unwrap().text, "");
+    }
+
+    #[test]
+    fn pacing_diagnostics_omit_dictated_text() {
+        let (_, mut cursor, _) = pacing(Input::Field, true);
+        cursor.segment(streamed("private")).unwrap();
+        let backlog = cursor.backlog().unwrap();
+        let posted = cursor
+            .advance(Instant::now() + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(posted.text, "private");
+        assert!(!format!("{backlog:?} {posted:?}").contains("private"));
+    }
+
+    #[test]
+    fn the_first_paced_post_matches_the_preview_after_existing_text() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        *cursor.delivery.caret.lock().unwrap() = Caret::between("Hello", "");
+        cursor.segment(streamed("world")).unwrap();
+        let shown = cursor.backlog().unwrap();
+        let due = cursor.next_due(Instant::now()).unwrap();
+        let first = cursor.advance(due).unwrap();
+        assert_eq!(shown.text, " world");
+        assert_eq!(first.text, " ");
+        run_pacer(&mut cursor, due);
+        assert_eq!(posts(&log).concat(), shown.text);
+    }
+
+    #[test]
+    fn a_command_word_reads_the_field_only_when_it_can_post() {
+        let (_, mut cursor, _) = pacing(Input::Field, false);
+        cursor.segment(streamed("hello")).unwrap();
+        let reads = || {
+            cursor
+                .delivery
+                .caret_reads
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let before = reads();
+        run_pacer(&mut cursor, Instant::now());
+        assert_eq!(
+            cursor
+                .delivery
+                .caret_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            before + 1
+        );
+    }
+
+    #[test]
+    fn a_shell_paces_letters_in_any_app() {
+        let (log, mut cursor, _) = pacing(Input::Shell, false);
+        cursor.segment(streamed("git status")).unwrap();
+
+        run_pacer(&mut cursor, Instant::now());
+
+        let posts = posts(&log);
+        assert!(posts.len() > 2, "typed by letter: {posts:?}");
+        assert_eq!(posts.concat(), "git status");
+    }
+
+    #[test]
+    fn following_that_drops_the_last_owed_mark_ends_pacing() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        cursor.segment(deferring("we should")).unwrap();
+        let now = run_pacer(&mut cursor, Instant::now());
+        cursor.close_sentence(opened_with_mark(".")).unwrap();
+
+        cursor.delivery.move_caret(Caret::between("note", ""));
+        cursor.advance(now + Duration::from_secs(1)).unwrap();
+
+        assert_eq!(cursor.held(), Held::Nothing);
+        assert_eq!(cursor.next_due(now), None, "nothing is left to wake for");
+        assert!(cursor.backlog().is_none(), "following ends pacing");
+        cursor
+            .completed(Utterance::anonymous("we should."))
+            .unwrap();
+        assert_eq!(posts(&log).concat(), "we should");
+    }
+
+    #[test]
+    fn a_caret_read_while_the_field_is_away_does_not_space_the_paced_queue() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
+        *cursor.delivery.caret.lock().unwrap() = Caret::between("Elsewhere.", "");
+        cursor.segment(streamed("hello")).unwrap();
+        let now = run_pacer(&mut cursor, Instant::now());
+        assert_eq!(cursor.held(), Held::OnPerson);
+
+        cursor.delivery.come_back();
+        *cursor.delivery.caret.lock().unwrap() = Caret::between("", "");
+        cursor.segment(streamed("there")).unwrap();
+        cursor.advance(now + QUEUE_RETRY).unwrap();
+
+        assert_eq!(posts(&log).concat(), "hello there");
+    }
+
+    #[test]
+    fn a_paced_post_never_splits_a_letter() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        cursor.segment(streamed("e\u{301}🧑‍🧑‍🧒")).unwrap();
+
+        run_pacer(&mut cursor, Instant::now());
+
+        assert_eq!(posts(&log), ["e\u{301}", "🧑‍🧑‍🧒"]);
+    }
+
+    #[test]
+    fn a_command_app_paces_whole_words() {
+        let (log, mut cursor, _) = pacing(Input::Field, false);
+        cursor
+            .segment(streamed("git commit dash dash amend"))
+            .unwrap();
+
+        run_pacer(&mut cursor, Instant::now());
+
+        let posts = posts(&log);
+        assert!(posts.len() > 1, "typed in pieces: {posts:?}");
+        assert_eq!(posts.concat(), "git commit dash dash amend");
+        let words = ["git", "commit", "dash", "amend"];
+        for post in &posts {
+            assert!(
+                post.split_whitespace().all(|word| words.contains(&word)),
+                "{post:?} splits a word"
+            );
+        }
+    }
+
+    #[test]
+    fn letters_due_while_the_field_applies_a_post_go_out_together() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        let start = Instant::now();
+        cursor.segment(streamed("abcdefghij")).unwrap();
+        cursor.delivery.set_pending(true);
+        cursor.advance(start + Duration::from_millis(300)).unwrap();
+        assert!(posts(&log).is_empty());
+
+        cursor.delivery.set_pending(false);
+        cursor.advance(start + Duration::from_millis(300)).unwrap();
+        let posts = posts(&log);
+        assert_eq!(posts.len(), 1);
+        assert!(
+            posts[0].len() >= 4,
+            "one post took the due letters: {posts:?}"
+        );
+    }
+
+    #[test]
+    fn completion_types_the_backlog_before_the_closing_space() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        *cursor.delivery.caret.lock().unwrap() = Caret::between("", "next");
+        cursor.segment(streamed("hello world")).unwrap();
+        let started = Instant::now();
+
+        cursor
+            .completed(Utterance::anonymous("hello world"))
+            .unwrap();
+
+        assert!(started.elapsed() < Duration::from_millis(500));
+        let posts = posts(&log);
+        assert!(posts.len() > 2, "typed in pieces: {posts:?}");
+        assert_eq!(posts.last().map(String::as_str), Some(" "));
+        assert_eq!(posts.concat(), "hello world ");
+    }
+
+    #[test]
+    fn a_cancelled_press_types_no_more_of_its_backlog() {
+        let (log, mut cursor, control) = pacing(Input::Field, true);
+        cursor.segment(streamed("hello world")).unwrap();
+        control.cancel();
+
+        let cancelled = cursor.completed(Utterance::anonymous("hello world"));
+        cursor.dictation_finished(Err(&DictationError::Cancelled));
+
+        assert!(matches!(cancelled, Err(DeliveryError::Cancelled)));
+        assert!(posts(&log).is_empty());
+    }
+
+    #[test]
+    fn focus_lost_mid_backlog_waits_on_the_person_then_types_the_rest() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        let start = Instant::now();
+        cursor.segment(streamed("hello world")).unwrap();
+        cursor.advance(start + Duration::from_millis(100)).unwrap();
+        assert_eq!(posts(&log).len(), 1);
+
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
+        cursor.advance(start + Duration::from_millis(150)).unwrap();
+        assert_eq!(cursor.held(), Held::OnPerson);
+        assert_eq!(cursor.next_due(start), None);
+
+        cursor.delivery.come_back();
+        let remaining = cursor.backlog().unwrap().text;
+        let retried = cursor.advance(start + Duration::from_secs(1)).unwrap();
+        assert_eq!(retried.text, remaining);
+        assert_eq!(retried.segments, 1);
+        assert_eq!(cursor.held(), Held::Nothing);
+        assert_eq!(posts(&log).concat(), "hello world");
+        assert_eq!(posts(&log).len(), 2);
+    }
+
+    #[test]
+    fn a_moved_caret_ends_pacing_and_types_the_rest_there() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        let start = Instant::now();
+        cursor.segment(streamed("hello world")).unwrap();
+        cursor.advance(start + Duration::from_millis(100)).unwrap();
+
+        cursor.delivery.move_caret(Caret::between("note", ""));
+        cursor.advance(start + Duration::from_millis(150)).unwrap();
+        cursor.segment(streamed("again")).unwrap();
+
+        let posts = posts(&log);
+        assert_eq!(posts.len(), 3, "{posts:?}");
+        assert_eq!(posts[2], " again");
+        assert_eq!(cursor.next_due(start), None);
+    }
+
+    #[test]
+    fn a_paced_closing_period_types_without_stalling_for_finish_drain() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        cursor.segment(deferring("hello world")).unwrap();
+        std::thread::sleep(Duration::from_millis(210));
+        cursor.advance(Instant::now()).unwrap();
+        cursor.close_sentence(opened_with_mark(".")).unwrap();
+
+        let started = Instant::now();
+        cursor
+            .completed(Utterance::anonymous("hello world."))
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "closing mark stalled for {:?}",
+            started.elapsed()
+        );
+        assert_eq!(posts(&log).concat(), "hello world.");
+    }
+
+    #[test]
+    fn a_paced_closing_mark_failure_under_submit_drops_return_without_failing() {
+        let log = CallLog::default();
+        let mut delivery = wandering(&log);
+        delivery.paces = Some(Input::Field);
+        let mut cursor = Cursor::new(delivery);
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut settings = settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
+        settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
+        cursor.dictation_started(&settings, &control).unwrap();
+
+        cursor.segment(deferring("ship it")).unwrap();
+        run_pacer(&mut cursor, Instant::now());
+        cursor.close_sentence(opened_with_mark(".")).unwrap();
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
+
+        let mut dropped = false;
+        cursor
+            .completed_with(Utterance::anonymous("ship it."), &mut |paced, _| {
+                dropped |= paced.dropped_mark;
+            })
+            .unwrap();
+        assert!(dropped);
+        assert!(control.return_dropped());
+        assert_eq!(posts(&log).concat(), "ship it");
+    }
+
+    #[test]
+    fn an_empty_paced_segment_does_not_spin_the_pacer() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        cursor.segment(streamed("")).unwrap();
+        assert_eq!(cursor.held(), Held::Nothing);
+        assert_eq!(cursor.next_due(Instant::now()), None);
+        cursor.completed(Utterance::anonymous("")).unwrap();
+        assert!(posts(&log).is_empty());
+    }
+
+    #[test]
+    fn a_split_spaced_segment_leaves_no_trailing_space_after_caret_move() {
+        let (log, mut cursor, _) = pacing(Input::Field, true);
+        *cursor.delivery.caret.lock().unwrap() = Caret::between("", "next");
+        let start = Instant::now();
+        let mut spaced = streamed("hello world");
+        spaced.spacing.ending = Ending::Spaced;
+        cursor.segment(spaced).unwrap();
+        cursor.advance(start + Duration::from_millis(60)).unwrap();
+
+        cursor.delivery.move_caret(Caret::between("end", ""));
+        cursor.advance(start + Duration::from_secs(1)).unwrap();
+
+        let typed = posts(&log).concat();
+        assert!(
+            !typed.ends_with(' '),
+            "stray trailing space after moving to end of field: {typed:?}"
+        );
+    }
+
+    #[test]
+    fn a_command_word_wakes_once_for_a_long_word() {
+        let (_, mut cursor, _) = pacing(Input::Field, false);
+        cursor.segment(streamed("supercalifragilistic")).unwrap();
+        let mut now = Instant::now();
+        let mut wakes = 0;
+        while let Some(due) = cursor.next_due(now) {
+            wakes += 1;
+            now = due.max(now);
+            cursor.advance(now).unwrap();
+            assert!(wakes <= 2, "too many wakes for one word: {wakes}");
+        }
+        assert_eq!(wakes, 1);
     }
 }

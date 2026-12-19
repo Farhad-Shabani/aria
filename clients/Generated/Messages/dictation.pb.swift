@@ -849,9 +849,11 @@ public nonisolated struct Aria_Daemon_V1_CaptionSnapshot: Sendable {
   public init() {}
 }
 
-/// Words streaming has heard but not typed yet, sent with each changed decode
-/// preview. Empty once a segment is typed or fails to type. A full subscriber
-/// queue drops one without closing the subscription; the next replaces it.
+/// Words streaming is drawing at the caret, starting from `placement`. The
+/// first `typed_scalars` are already in the field; the rest are paced or
+/// still provisional/deferred. Empty once nothing remains to show or typing
+/// fails. A full subscriber queue drops one without closing the subscription;
+/// the next replaces it.
 public nonisolated struct Aria_Daemon_V1_GhostSnapshot: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -859,9 +861,12 @@ public nonisolated struct Aria_Daemon_V1_GhostSnapshot: Sendable {
 
   public var recordingID: UInt64 = 0
 
+  /// At most 2,048 Unicode scalars, kept from the start so `placement`
+  /// stays true.
   public var text: String = String()
 
-  /// Unset when the caret's position is unknown.
+  /// Unset when the caret's position is unknown. Otherwise where `text`
+  /// starts.
   public var placement: Aria_Daemon_V1_Placement {
     get {_placement ?? Aria_Daemon_V1_Placement()}
     set {_placement = newValue}
@@ -870,6 +875,9 @@ public nonisolated struct Aria_Daemon_V1_GhostSnapshot: Sendable {
   public var hasPlacement: Bool {self._placement != nil}
   /// Clears the value of `placement`. Subsequent reads from it will return its default value.
   public mutating func clearPlacement() {self._placement = nil}
+
+  /// Unicode scalars at the start of `text` the field already shows.
+  public var typedScalars: UInt32 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1604,7 +1612,7 @@ nonisolated extension Aria_Daemon_V1_CaptionSnapshot: SwiftProtobuf.Message, Swi
 
 nonisolated extension Aria_Daemon_V1_GhostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GhostSnapshot"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}recording_id\0\u{1}text\0\u{1}placement\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}recording_id\0\u{1}text\0\u{1}placement\0\u{3}typed_scalars\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1615,6 +1623,7 @@ nonisolated extension Aria_Daemon_V1_GhostSnapshot: SwiftProtobuf.Message, Swift
       case 1: try { try decoder.decodeSingularUInt64Field(value: &self.recordingID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.text) }()
       case 3: try { try decoder.decodeSingularMessageField(value: &self._placement) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.typedScalars) }()
       default: break
       }
     }
@@ -1634,6 +1643,9 @@ nonisolated extension Aria_Daemon_V1_GhostSnapshot: SwiftProtobuf.Message, Swift
     try { if let v = self._placement {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
     } }()
+    if self.typedScalars != 0 {
+      try visitor.visitSingularUInt32Field(value: self.typedScalars, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1641,6 +1653,7 @@ nonisolated extension Aria_Daemon_V1_GhostSnapshot: SwiftProtobuf.Message, Swift
     if lhs.recordingID != rhs.recordingID {return false}
     if lhs.text != rhs.text {return false}
     if lhs._placement != rhs._placement {return false}
+    if lhs.typedScalars != rhs.typedScalars {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

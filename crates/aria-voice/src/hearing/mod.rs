@@ -14,7 +14,7 @@ use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::thread::Scope;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aria_kit::audio::{RecordingReader, canonical_duration, canonical_samples};
 use aria_kit::backend::BackendError;
@@ -350,6 +350,15 @@ impl<'scope> Hearing<'scope> {
     /// The next thing to act on, waiting until something happens. `None`
     /// once the decoder is done: what is still held comes with [`Self::finish`].
     pub(crate) fn next(&mut self) -> Result<Option<Event>, HearingError> {
+        self.next_until(None)
+    }
+
+    /// Like [`Self::next`], giving [`Event::Idle`] once `deadline` passes
+    /// with nothing else to act on.
+    pub(crate) fn next_until(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Event>, HearingError> {
         loop {
             if let Some(event) = self.events.pop_front() {
                 return Ok(Some(event));
@@ -357,7 +366,7 @@ impl<'scope> Hearing<'scope> {
             if self.done {
                 return Ok(None);
             }
-            match self.board.next_wake() {
+            match self.board.next_wake(deadline) {
                 Wake::Decoded(decoded) => {
                     if let Some(update) = decoded.update {
                         self.take(update, decoded.read_to)?;
@@ -367,6 +376,7 @@ impl<'scope> Hearing<'scope> {
                 }
                 Wake::Snapshot => {}
                 Wake::DecoderDone => self.done = true,
+                Wake::Due => return Ok(Some(Event::Idle)),
             }
             let snapshot = self.turns.is_some().then(|| self.board.snapshot());
             // Queued ahead of what the gate releases, so whose voice it is

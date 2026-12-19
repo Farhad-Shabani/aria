@@ -97,6 +97,16 @@ pub enum DeliveryOutcome {
     Copied,
 }
 
+/// What a destination does with text that arrives a few letters at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    /// A text field, where part of a word may open completions that a
+    /// later key accepts.
+    Field,
+    /// A terminal where Aria can post part of a word.
+    Shell,
+}
+
 pub trait TextDelivery: Send + Sync + 'static {
     type Prepared: Send;
 
@@ -155,6 +165,18 @@ pub trait TextDelivery: Send + Sync + 'static {
     /// A timeout also returns `false`, even if the field hasn't caught up.
     fn insertion_pending(&self, _prepared: &Self::Prepared) -> bool {
         false
+    }
+
+    /// How streamed text may reach the app a few letters at a time, or
+    /// `None` where each post costs too much to split, as a terminal paste.
+    fn paces(&self, _prepared: &Self::Prepared) -> Option<Input> {
+        None
+    }
+
+    /// Checks whether `text` may be posted to `prepared` before pacing splits
+    /// it across posts.
+    fn validate(&self, _prepared: &Self::Prepared, _text: &str) -> Result<(), DeliveryError> {
+        Ok(())
     }
 
     /// Types the closing space: "open src" streamed before `notes` →

@@ -3,11 +3,13 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
-use super::super::sentences::{HeardBoundary, Punctuated, SentenceBoundary, SentenceEnds};
+use super::super::sentences::{
+    HeardBoundary, Punctuated, SentenceBoundary, SentenceEnds, without_owed_mark,
+};
 use super::super::spacing::{Attachment, Caret, Ending, Lead, Spacing};
 use super::super::{Sources, TranscriptSegment};
 use super::correction::Preceding;
-use super::deferred::{DeferredWords, Unheld};
+use super::deferred::{DeferredWords, Undeferred};
 use super::{Corrected, VocabularyMatcher, Writing};
 #[cfg(feature = "latency-bench")]
 use crate::marks;
@@ -28,6 +30,7 @@ use crate::marks;
 /// assert_eq!(end.mark.unwrap().text, ".");
 /// assert_eq!(end.text, "open user_id.");
 /// ```
+#[derive(Clone)]
 pub struct SegmentCorrector<'a> {
     vocabulary: Vocabulary<'a>,
     writing: Writing,
@@ -79,7 +82,7 @@ impl<'a> SegmentCorrector<'a> {
         self.vocabulary = Vocabulary::Shared(vocabulary);
     }
 
-    /// The text to type for `segment`: the words held before it, then its
+    /// The text to type for `segment`: the words deferred before it, then its
     /// own up to those the next segment may still change. `None` when it
     /// has nothing to type. `heard_before` is how the decode heard the word
     /// before `segment`. A mark it wrote there is typed only when that word
@@ -106,7 +109,7 @@ impl<'a> SegmentCorrector<'a> {
         #[cfg(feature = "latency-bench")]
         let pass = Pass::start(
             self.words
-                .held_sources()
+                .deferred_sources()
                 .unwrap_or_default()
                 .iter()
                 .chain(sources.ordinals())
@@ -121,15 +124,17 @@ impl<'a> SegmentCorrector<'a> {
             self.last_word.clear();
             self.last_word.push_str(last);
         }
-        // Held words can't go on into a new sentence, so they're corrected
+        // Deferred words can't go on into a new sentence, so they're corrected
         // on their own first: "H T T P", then "S now" after a sentence end.
         let ended = if boundary_before.ended() {
-            self.words.finish().and_then(|held| self.correct(held))
+            self.words
+                .finish()
+                .and_then(|deferred| self.correct(deferred))
         } else {
             None
         };
         let (text, sentences, after_symbol) = (&self.text, &self.sentences, self.after_symbol);
-        let unheld = self.words.hold(
+        let undeferred = self.words.defer(
             segment,
             sources,
             boundary_before,
@@ -137,16 +142,16 @@ impl<'a> SegmentCorrector<'a> {
             &self.vocabulary,
             self.writing,
         );
-        let typed = self.correct(unheld);
+        let typed = self.correct(undeferred);
         #[cfg(feature = "latency-bench")]
-        pass.end(self.words.held_sources());
+        pass.end(self.words.deferred_sources());
         match (ended, typed) {
             (Some(ended), Some(typed)) => Some(joined(ended, typed)),
             (ended, typed) => ended.or(typed),
         }
     }
 
-    /// A pause releases held words except a named slash or backslash,
+    /// A pause releases deferred words except a named slash or backslash,
     /// letters, or a filename whose case the next word may still change.
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused(&mut self) -> Option<Punctuated> {
@@ -155,17 +160,59 @@ impl<'a> SegmentCorrector<'a> {
 
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused_sourced(&mut self) -> Option<Sourced> {
-        let held = self.words.release_paused(&self.vocabulary, &self.text)?;
-        self.correct_held(held)
+        let deferred = self.words.release_paused(&self.vocabulary, &self.text)?;
+        self.correct_deferred(deferred)
     }
 
-    pub fn is_holding(&self) -> bool {
-        self.words.is_holding()
+    pub fn is_deferring(&self) -> bool {
+        self.words.is_deferring()
     }
 
-    /// Everything typed so far, without what is still held.
+    /// Everything typed so far, without what is still deferred.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The deferred words as they would type if nothing followed. Any
+    /// closing mark owed by the text before them is left out so the preview
+    /// contains only the deferred words.
+    pub fn deferred_words(&self) -> Option<String> {
+        let deferred = self.words.peek_finish()?;
+        if deferred.text.is_empty() {
+            return None;
+        }
+        let before = preceding(
+            &self.text,
+            &self.sentences,
+            deferred.boundary_before,
+            self.after_symbol,
+        );
+        let (corrected, _) = self.vocabulary.correct_spoken_after_with_phrases(
+            &deferred.text,
+            before,
+            self.writing,
+            deferred.phrase_edges,
+        );
+        let corrected = corrected.unwrap_or(Corrected {
+            text: deferred.text,
+            attachment: Attachment::default(),
+        });
+        if corrected.text.is_empty() {
+            return None;
+        }
+        let punctuated = match self.mark_timing {
+            MarkTiming::Deferred => self.sentences.clone().punctuate(
+                &corrected.text,
+                corrected.attachment,
+                deferred.boundary_before,
+            ),
+            MarkTiming::AsDecoded => Punctuated {
+                text: corrected.text,
+                spacing: Spacing::default(),
+            },
+        };
+        let text = without_owed_mark(&punctuated.text, punctuated.spacing.lead);
+        (!text.is_empty()).then(|| text.to_owned())
     }
 
     pub fn finish(self) -> StreamEnd {
@@ -178,7 +225,10 @@ impl<'a> SegmentCorrector<'a> {
     }
 
     pub fn finish_sourced(mut self) -> SourcedEnd {
-        let words = self.words.finish().and_then(|held| self.correct_held(held));
+        let words = self
+            .words
+            .finish()
+            .and_then(|deferred| self.correct_deferred(deferred));
         let mark = self.sentences.finish().map(|mark| Sourced {
             punctuated: self.keep(Punctuated {
                 text: mark,
@@ -197,25 +247,25 @@ impl<'a> SegmentCorrector<'a> {
         }
     }
 
-    fn correct_held(&mut self, held: Unheld) -> Option<Sourced> {
+    fn correct_deferred(&mut self, deferred: Undeferred) -> Option<Sourced> {
         #[cfg(feature = "latency-bench")]
-        let pass = Pass::start(held.sources.ordinals().iter().copied());
-        let typed = self.correct(held);
+        let pass = Pass::start(deferred.sources.ordinals().iter().copied());
+        let typed = self.correct(deferred);
         #[cfg(feature = "latency-bench")]
-        pass.end(self.words.held_sources());
+        pass.end(self.words.deferred_sources());
         typed
     }
 
-    fn correct(&mut self, unheld: Unheld) -> Option<Sourced> {
-        if unheld.text.is_empty() {
+    fn correct(&mut self, undeferred: Undeferred) -> Option<Sourced> {
+        if undeferred.text.is_empty() {
             return None;
         }
-        let Unheld {
+        let Undeferred {
             text,
             phrase_edges,
             boundary_before,
             sources,
-        } = unheld;
+        } = undeferred;
         let before = preceding(
             &self.text,
             &self.sentences,
@@ -293,7 +343,7 @@ enum MarkTiming {
     AsDecoded,
 }
 
-/// What a dictation still owed once nothing follows: its held words, then
+/// What a dictation still owed once nothing follows: its deferred words, then
 /// its closing mark.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamEnd {
@@ -400,6 +450,7 @@ fn preceding<'a>(
     }
 }
 
+#[derive(Clone)]
 enum Vocabulary<'a> {
     Borrowed(&'a VocabularyMatcher),
     Shared(Arc<VocabularyMatcher>),
@@ -430,6 +481,33 @@ pub(super) mod tests {
             .push(segment, &ended.into())
             .map(|punctuated| punctuated.text)
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn deferred_words_read_as_they_would_type_without_changing_what_types() {
+        let vocabulary = VocabularyMatcher::default();
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        assert_eq!(
+            typed(&mut corrector, "open user underscore", None),
+            "open user"
+        );
+        assert_eq!(corrector.deferred_words().as_deref(), Some("underscore"));
+        assert_eq!(corrector.deferred_words().as_deref(), Some("underscore"));
+
+        assert_eq!(typed(&mut corrector, "id", None), "_id");
+        assert_eq!(corrector.deferred_words(), None);
+    }
+
+    #[test]
+    fn deferred_words_never_show_a_closing_mark_that_may_drop() {
+        let vocabulary = VocabularyMatcher::default();
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        assert_eq!(typed(&mut corrector, "We should.", None), "We should");
+        assert_eq!(typed(&mut corrector, "twenty.", Some(true)), "");
+
+        assert_eq!(corrector.deferred_words().as_deref(), Some("20"));
+        let end = corrector.finish();
+        assert_eq!(end.words.unwrap().text, ". 20");
     }
 
     #[test]
@@ -477,13 +555,13 @@ pub(super) mod tests {
         let vocabulary = VocabularyMatcher::default();
         let mut corrector = SegmentCorrector::new(&vocabulary);
         assert_eq!(typed(&mut corrector, "it is twenty", None), "it is");
-        assert!(corrector.is_holding());
+        assert!(corrector.is_deferring());
         assert_eq!(corrector.text(), "it is");
 
         let twenty = corrector.release_paused().unwrap();
 
         assert_eq!(twenty.text, "20");
-        assert!(!corrector.is_holding());
+        assert!(!corrector.is_deferring());
         assert_eq!(corrector.finish().text, "it is 20");
     }
 
@@ -506,7 +584,7 @@ pub(super) mod tests {
         let _ = plain.push("it works", &HeardBoundary::Unknown);
         let _ = plain.push("But why", &HeardBoundary::after("Works."));
         assert_eq!(plain.finish().text, "it works. But why");
-        // Held words go out first, and the mark follows them.
+        // Deferred words go out first, and the mark follows them.
         let mut held = SegmentCorrector::new(&vocabulary);
         let _ = held.push("it is twenty", &HeardBoundary::Unknown);
         let _ = held.push("Then go", &HeardBoundary::after("twenty."));
@@ -532,7 +610,7 @@ pub(super) mod tests {
         let _ = respelled.push("We'll", &HeardBoundary::Unknown);
         let _ = respelled.push("see", &HeardBoundary::after("Well."));
         assert_eq!(respelled.finish().text, "We'll see");
-        // Held words are still the last pushed once they go out.
+        // Deferred words are still the last pushed once they go out.
         let mut held = SegmentCorrector::new(&vocabulary);
         let _ = held.push("it is twenty", &HeardBoundary::Unknown);
         let _ = held.push("Then go", &late);

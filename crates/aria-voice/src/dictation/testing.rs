@@ -392,6 +392,70 @@ impl TextDelivery for PlacedDelivery {
     }
 }
 
+/// Like [`PlacedDelivery`], but paces streamed text and logs each post.
+pub struct PacedDelivery(pub CallLog);
+
+impl TextDelivery for PacedDelivery {
+    type Prepared = ();
+    const DEFAULT_MODE: OutputMode = OutputMode::Insert;
+    const OUTLIVES_PROCESS: bool = true;
+
+    fn frontmost(&self) -> Option<aria_platform::delivery::Application> {
+        None
+    }
+
+    fn prepare(
+        &self,
+        _mode: OutputMode,
+        _should_cancel: impl Fn() -> bool,
+    ) -> Result<(), DeliveryError> {
+        Ok(())
+    }
+
+    fn finish(
+        &self,
+        _prepared: &(),
+        _should_cancel: impl Fn() -> bool,
+    ) -> Result<Finished, DeliveryError> {
+        Ok(Finished::Typed)
+    }
+
+    fn press_return(
+        &self,
+        _prepared: &Self::Prepared,
+        _should_cancel: impl Fn() -> bool,
+    ) -> Result<(), DeliveryError> {
+        Err(DeliveryError::TargetUnavailable)
+    }
+
+    fn deliver_closing_space(
+        &self,
+        prepared: &Self::Prepared,
+        space: &str,
+        should_cancel: impl Fn() -> bool,
+    ) -> Result<(), DeliveryError> {
+        self.deliver(prepared, space, should_cancel).map(|_| ())
+    }
+
+    fn deliver(
+        &self,
+        _prepared: &(),
+        text: &str,
+        _should_cancel: impl Fn() -> bool,
+    ) -> Result<DeliveryOutcome, DeliveryError> {
+        self.0.push(format!("deliver:{text}"));
+        Ok(DeliveryOutcome::Inserted)
+    }
+
+    fn paces(&self, _prepared: &()) -> Option<aria_platform::delivery::Input> {
+        Some(aria_platform::delivery::Input::Field)
+    }
+
+    fn placement(&self, prepared: &()) -> Option<Placement> {
+        PlacedDelivery.placement(prepared)
+    }
+}
+
 /// Any nonzero sample is speech.
 pub struct Loud;
 
