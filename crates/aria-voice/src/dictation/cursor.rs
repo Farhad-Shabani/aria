@@ -3359,22 +3359,17 @@ mod tests {
     }
 
     #[test]
-    fn a_paced_closing_period_types_without_stalling_for_finish_drain() {
+    fn a_paced_closing_period_is_due_at_the_next_post() {
         let (log, mut cursor, _) = pacing(Input::Field, true);
-        cursor.segment(deferring("hello world")).unwrap();
-        std::thread::sleep(Duration::from_millis(210));
-        cursor.advance(Instant::now()).unwrap();
-        cursor.close_sentence(opened_with_mark(".")).unwrap();
+        let last_post = queue_closing_mark(&mut cursor, "hello world", ".");
 
-        let started = Instant::now();
+        assert_eq!(
+            cursor.next_due(last_post),
+            Some(last_post + pacer::POST_INTERVAL)
+        );
         cursor
             .completed(Utterance::anonymous("hello world."))
             .unwrap();
-        assert!(
-            started.elapsed() < Duration::from_millis(100),
-            "closing mark stalled for {:?}",
-            started.elapsed()
-        );
         assert_eq!(posts(&log).concat(), "hello world.");
     }
 
