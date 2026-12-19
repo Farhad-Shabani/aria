@@ -3,7 +3,6 @@
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
-use std::thread;
 use std::time::Instant;
 
 use rustix::io::Errno;
@@ -52,6 +51,8 @@ impl ChildProcess {
         deadline: Instant,
         mut should_cancel: impl FnMut() -> bool,
     ) -> Result<WaitOutcome, ChildProcessError> {
+        #[cfg(target_os = "macos")]
+        let mut queue = None;
         loop {
             if let Some(status) = self.try_wait()? {
                 self.terminate_group()?;
@@ -63,7 +64,11 @@ impl ChildProcess {
             if Instant::now() >= deadline {
                 return Ok(WaitOutcome::TimedOut);
             }
-            thread::sleep(POLL_INTERVAL);
+            #[cfg(target_os = "macos")]
+            wait_for_exit(&mut queue, self.process_group, deadline)
+                .map_err(ChildProcessError::Inspect)?;
+            #[cfg(not(target_os = "macos"))]
+            std::thread::sleep(POLL_INTERVAL);
         }
     }
 
@@ -202,6 +207,74 @@ impl ChildProcess {
 
     fn child_mut(&mut self) -> Result<&mut Child, ChildProcessError> {
         self.child.as_mut().ok_or(ChildProcessError::MissingChild)
+    }
+}
+
+// Wake on exit without reaping the leader. The interval bounds cancellation
+// latency, not the cost of each short command.
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "macOS exposes child exit notifications through kevent"
+)]
+fn wait_for_exit(
+    queue: &mut Option<std::os::fd::OwnedFd>,
+    pid: u32,
+    deadline: Instant,
+) -> io::Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let queue = match queue {
+        Some(queue) => queue,
+        None => {
+            // SAFETY: kqueue takes no arguments and returns a new descriptor on success.
+            let fd = unsafe { libc::kqueue() };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: this is the only owner of the descriptor.
+            queue.insert(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+    };
+    let change = libc::kevent {
+        ident: pid as usize,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    let mut event = change;
+    let timeout = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: deadline
+            .saturating_duration_since(Instant::now())
+            .min(POLL_INTERVAL)
+            .subsec_nanos()
+            .into(),
+    };
+    // SAFETY: the descriptor stays open, and both event arrays have one entry.
+    let count = unsafe {
+        libc::kevent(
+            queue.as_raw_fd(),
+            &raw const change,
+            1,
+            &raw mut event,
+            1,
+            &raw const timeout,
+        )
+    };
+    let error = if count < 0 {
+        io::Error::last_os_error()
+    } else if count == 1 && event.flags & libc::EV_ERROR != 0 {
+        io::Error::from_raw_os_error(event.data as i32)
+    } else {
+        return Ok(());
+    };
+    // An exit between try_wait and registration can remove the process.
+    match error.raw_os_error() {
+        Some(libc::ESRCH | libc::EINTR) => Ok(()),
+        _ => Err(error),
     }
 }
 
