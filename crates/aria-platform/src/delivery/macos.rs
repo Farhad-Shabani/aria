@@ -1494,7 +1494,7 @@ mod tests {
             || permitted(Ok(PREPARED_TARGET)),
             |_| {
                 cancelled.set(true);
-                Ok(Some(LastLook::Bind(text_field())))
+                Ok(Some(LastLook::Bind(text_field(1))))
             },
         );
 
@@ -1543,10 +1543,10 @@ mod tests {
         assert!(matches!(result, Err(DeliveryError::Cancelled)));
     }
 
-    fn text_field() -> caret::Focus {
+    fn text_field(element_pid: i32) -> caret::Focus {
         caret::Focus {
             application: cidre::ax::UiElement::with_app_pid(1),
-            element: cidre::ax::UiElement::with_app_pid(1),
+            element: cidre::ax::UiElement::with_app_pid(element_pid),
             selection: Some(cidre::cf::Range { loc: 0, len: 0 }),
         }
     }
@@ -1555,13 +1555,10 @@ mod tests {
     fn recording_caret_follows_only_the_field_delivery_binds() {
         let destination = keys();
         let mut anchoring = Anchoring::Pending;
-        let mut focus = text_field();
-        let elsewhere = caret::Focus {
-            element: cidre::ax::UiElement::with_app_pid(2),
-            ..text_field()
-        };
+        let mut focus = text_field(1);
+        let elsewhere = text_field(2);
         assert_eq!(destination.field.offset(&elsewhere), Some(0));
-        anchoring.start(Ok(text_field()), &destination.field);
+        anchoring.start(Ok(text_field(1)), &destination.field);
         assert_eq!(destination.field.offset(&elsewhere), None);
         focus.selection = Some(cidre::cf::Range { loc: 8, len: 0 });
         assert_eq!(destination.field.offset(&focus), Some(8));
@@ -1580,15 +1577,12 @@ mod tests {
             Some((&mut anchoring, Post::Segment)),
             &|| false,
             || permitted(Ok(PREPARED_TARGET)),
-            |_| Ok(Some(LastLook::Bind(text_field()))),
+            |_| Ok(Some(LastLook::Bind(text_field(1)))),
         )
         .unwrap();
-        let elsewhere = caret::Focus {
-            element: cidre::ax::UiElement::with_app_pid(2),
-            ..text_field()
-        };
+        let elsewhere = text_field(2);
         assert_eq!(destination.field.offset(&elsewhere), None);
-        assert_eq!(destination.field.offset(&text_field()), Some(0));
+        assert_eq!(destination.field.offset(&text_field(1)), Some(0));
     }
 
     #[test]
@@ -1610,7 +1604,7 @@ mod tests {
             Some((&mut anchoring, Post::Segment)),
             &|| false,
             observe,
-            |_| Ok(Some(LastLook::Bind(text_field()))),
+            |_| Ok(Some(LastLook::Bind(text_field(1)))),
         );
 
         assert!(matches!(result, Err(DeliveryError::TargetChanged)));

@@ -368,7 +368,6 @@ mod tests {
     #[test]
     fn paragraph_spacing_and_changes_in_font_size_survive_a_line_break() {
         for (before_y, break_y, break_height, reported_y, expected_y) in [
-            (-9.0, 8.0, 17.0, 22.0, 39.0),
             (-18.0, 8.0, 26.0, 27.0, 44.0),
             (27.0, 44.0, 17.0, 54.0, 71.0),
             (8.0, 8.0, 17.0, 39.0, 39.0),

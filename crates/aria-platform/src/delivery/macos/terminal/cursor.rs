@@ -400,9 +400,7 @@ mod tests {
         assert!(show(server + 1, &cancel).is_none());
         let mut first = show(server, &cancel).unwrap();
         let expired = first.restore(&first.timer.as_ref().unwrap().owner);
-        let started = Instant::now();
         assert!(first.renew(deadline(), &cancel));
-        eprintln!("tmux cursor renewal: {:?}", started.elapsed());
         run(&["if-shell", "-F", "1", &expired]);
         assert_eq!(colour(), "#ff3b30\n");
         let mut next = show(server, &cancel).unwrap();

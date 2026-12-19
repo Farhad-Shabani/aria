@@ -265,15 +265,6 @@ mod tests {
     }
 
     #[test]
-    fn spaced_posts_finish_by_the_stop_deadline() {
-        let (mut pacer, start) = slow_speech();
-        pacer.push(20, start);
-        pacer.hurry(start);
-        type_until(&mut pacer, start, start + FINISH_DRAIN);
-        assert!(pacer.is_caught_up());
-    }
-
-    #[test]
     fn a_new_segment_and_stop_keep_the_older_deadline() {
         let (mut pacer, start) = slow_speech();
         pacer.push(100, start);

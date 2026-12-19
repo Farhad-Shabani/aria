@@ -31,11 +31,16 @@ final class RecordingCaretStateTests: XCTestCase {
         CGRect(x: -1600, y: 500, width: 1600, height: 1000),
     ]
 
-    func testTheCaretTracksTheInsertionPointAcrossDisplaysBeforeSpeech() {
+    private func recordingState(id: UInt64) -> RecordingCaretState {
         var state = RecordingCaretState()
-        state.apply(stage(.recording, recordingID: 1))
+        state.apply(stage(.recording, recordingID: id))
+        return state
+    }
+
+    func testTheCaretTracksTheInsertionPointAcrossDisplaysBeforeSpeech() {
+        var state = recordingState(id: 1)
         XCTAssertNil(state.frame)
-        state.apply(update(), screens: screens)
+        state.apply(update(caret: CGRect(x: 125, y: 100, width: 0, height: 18)), screens: screens)
         XCTAssertEqual(state.frame, CGRect(x: 124, y: 882, width: 2, height: 6))
 
         let moved = CGRect(x: -400, y: -50, width: 12, height: 24)
@@ -44,8 +49,7 @@ final class RecordingCaretStateTests: XCTestCase {
     }
 
     func testTheTipCentersOnThinBarsButNotOnWholeCharacters() throws {
-        var state = RecordingCaretState()
-        state.apply(stage(.recording, recordingID: 1))
+        var state = recordingState(id: 1)
         for (width, center) in [(0.0, 125.5), (1.0, 126.0), (2.0, 126.5), (9.0, 125.5)] {
             let caret = CGRect(x: 125.5, y: 100.5, width: width, height: 18)
             state.apply(update(caret: caret), screens: screens)
@@ -56,8 +60,7 @@ final class RecordingCaretStateTests: XCTestCase {
     }
 
     func testTheTintStaysAtTheBottomOfTheCaretEvenWhenLinesTouch() throws {
-        var state = RecordingCaretState()
-        state.apply(stage(.recording, recordingID: 1))
+        var state = recordingState(id: 1)
         for height in [10.0, 13.5, 18.0, 32.0] {
             let caret = CGRect(x: 125, y: 100.25, width: 0, height: height)
             state.apply(update(caret: caret), screens: screens)
@@ -70,8 +73,7 @@ final class RecordingCaretStateTests: XCTestCase {
     }
 
     func testTheTintStaysOnTheCaretsScreenAtEitherEdge() {
-        var state = RecordingCaretState()
-        state.apply(stage(.recording, recordingID: 1))
+        var state = recordingState(id: 1)
         state.apply(update(caret: CGRect(x: 0, y: 3, width: 0, height: 18)), screens: screens)
         XCTAssertEqual(state.frame, CGRect(x: 0, y: 979, width: 2, height: 6))
         state.apply(update(caret: CGRect(x: 1599, y: 8, width: 1, height: 18)), screens: screens)
@@ -93,16 +95,16 @@ final class RecordingCaretStateTests: XCTestCase {
         XCTAssertNil(state.frame)
         state.apply(update(), screens: screens)
         XCTAssertNil(state.frame)
-        state.apply(update(recordingID: 2), screens: screens)
+        let current = CGRect(x: 125, y: 100, width: 0, height: 18)
+        state.apply(update(recordingID: 2, caret: current), screens: screens)
         state.apply(update(caret: nil), screens: screens)
         state.apply(update(caret: CGRect(x: 10, y: 15, width: 0, height: 30)), screens: screens)
         XCTAssertEqual(state.frame, CGRect(x: 124, y: 882, width: 2, height: 6))
     }
 
     func testAStationaryCaretSurvivesRefreshesAndExpiresIfTheHideIsLost() {
-        var state = RecordingCaretState()
+        var state = recordingState(id: 1)
         let start = ContinuousClock.now
-        state.apply(stage(.recording, recordingID: 1))
         state.apply(update(), screens: screens, now: start)
         state.apply(update(), screens: screens, now: start + .milliseconds(250))
         state.expire(now: start + .milliseconds(999))
@@ -114,9 +116,8 @@ final class RecordingCaretStateTests: XCTestCase {
     }
 
     func testALatePositionCannotExtendTheNextRecordingsDeadline() {
-        var state = RecordingCaretState()
+        var state = recordingState(id: 1)
         let start = ContinuousClock.now
-        state.apply(stage(.recording, recordingID: 1))
         state.apply(update(), screens: screens, now: start)
         state.apply(stage(.recording, recordingID: 2))
         state.apply(update(recordingID: 2), screens: screens, now: start + .milliseconds(250))
@@ -132,8 +133,7 @@ final class RecordingCaretStateTests: XCTestCase {
             .capturing, .loudness, .vocabulary, .speakerChanged, .segmentTranscribed, .segmentDelivered,
             .unspecified, .UNRECOGNIZED(100),
         ]
-        var state = RecordingCaretState()
-        state.apply(stage(.recording, recordingID: 1))
+        var state = recordingState(id: 1)
         state.apply(update(), screens: screens)
         for value in progress {
             state.apply(stage(value))
@@ -150,8 +150,7 @@ final class RecordingCaretStateTests: XCTestCase {
             .transcribing, .delivering, .delivered, .cancelled, .failed, nil,
         ]
         for ending in endings {
-            var state = RecordingCaretState()
-            state.apply(stage(.recording, recordingID: 1))
+            var state = recordingState(id: 1)
             state.apply(update(), screens: screens)
             state.apply(ending.map { stage($0) })
             XCTAssertNil(state.frame, "\(String(describing: ending))")
@@ -162,8 +161,7 @@ final class RecordingCaretStateTests: XCTestCase {
     }
 
     func testMissingOrUnusableGeometryHidesTheCaretWithoutEndingTheRecording() {
-        var state = RecordingCaretState()
-        state.apply(stage(.recording, recordingID: 1))
+        var state = recordingState(id: 1)
         let invalid: [CGRect?] = [
             nil, .zero, CGRect(x: CGFloat.nan, y: 0, width: 0, height: 16),
             CGRect(x: 100, y: 100, width: 0, height: -5),
@@ -206,26 +204,32 @@ final class RecordingCaretPanelTests: XCTestCase {
         }
     }
 
-    func testTheRedTipFadesUpTheCaretAndNeverTakesFocus() throws {
-        let screen = try XCTUnwrap(NSScreen.screens.first)
+    private func show(_ overlay: RecordingCaretPanel, at caret: CGRect) throws -> CaretPanel {
         let existing = Set(NSApp.windows.map(\.windowNumber))
+        overlay.apply(stage(.recording, recordingID: 1))
+        overlay.apply(update(caret: caret))
+        return try XCTUnwrap(
+            NSApp.windows.first { !existing.contains($0.windowNumber) && $0 is CaretPanel } as? CaretPanel
+        )
+    }
+
+    func testTheTipNeverTakesFocusOrInterceptsInput() throws {
         let keyWindow = NSApp.keyWindow
         let overlay = RecordingCaretPanel()
-        overlay.apply(stage(.recording, recordingID: 1))
-        overlay.apply(update())
-        let panel = try XCTUnwrap(
-            NSApp.windows.first { !existing.contains($0.windowNumber) && $0 is CaretPanel } as? NSPanel
-        )
-        defer { panel.orderOut(nil) }
-        XCTAssertTrue(panel.isVisible)
-        XCTAssertEqual(panel.frame, CGRect(x: 124, y: screen.frame.height - 118, width: 2, height: 6))
+        defer { overlay.apply(nil) }
+        let panel = try show(overlay, at: CGRect(x: 125, y: 100, width: 0, height: 18))
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
         XCTAssertTrue(panel.ignoresMouseEvents)
         XCTAssertFalse(panel.canBecomeKey)
         XCTAssertFalse(panel.canBecomeMain)
         XCTAssertFalse(panel.isAccessibilityElement())
         XCTAssertTrue(NSApp.keyWindow === keyWindow)
+    }
 
+    func testTheRedTipFadesUpTheCaret() throws {
+        let overlay = RecordingCaretPanel()
+        defer { overlay.apply(nil) }
+        let panel = try show(overlay, at: CGRect(x: 125, y: 100, width: 0, height: 18))
         let view = try XCTUnwrap(panel.contentView)
         let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: image)
@@ -240,7 +244,16 @@ final class RecordingCaretPanelTests: XCTestCase {
         XCTAssertGreaterThan(tip.redComponent, 0.75)
         XCTAssertLessThan(tip.greenComponent, 0.5)
         XCTAssertLessThan(tip.blueComponent, 0.5)
+    }
 
+    func testThePanelFollowsOnlyTheActiveRecording() throws {
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        let keyWindow = NSApp.keyWindow
+        let overlay = RecordingCaretPanel()
+        defer { overlay.apply(nil) }
+        let panel = try show(overlay, at: CGRect(x: 125, y: 100, width: 0, height: 18))
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(panel.frame, CGRect(x: 124, y: screen.frame.height - 118, width: 2, height: 6))
         overlay.apply(update(caret: CGRect(x: 240, y: 200, width: 9, height: 25)))
         XCTAssertEqual(panel.frame, CGRect(x: 239, y: screen.frame.height - 225, width: 2, height: 7))
         overlay.apply(update(caret: nil))

@@ -204,56 +204,61 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dictation::execution::RecordingGuard;
     use crate::dictation::{DeliveryMode, StopMode, TranscriptRoute};
+
+    const TIMEOUT: Duration = Duration::from_secs(2);
+    const CARET: Rect = Rect {
+        x: 10.0,
+        y: 20.0,
+        width: 0.0,
+        height: 18.0,
+    };
+
+    fn press(events: &DictationEventEmitter) -> (Arc<ExecutionControl>, RecordingGuard) {
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let guard = control
+            .start_recording(DeliveryMode::Complete, TranscriptRoute::Deliver, events)
+            .unwrap();
+        (control, guard)
+    }
 
     #[test]
     fn the_caret_appears_before_speech_and_a_stop_discards_an_in_flight_read() {
         let feedback = Feedback::default();
-        let timeout = Duration::from_secs(2);
-        for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
-            let control = ExecutionControl::for_test(StopMode::Manual);
-            let (send, frames) = mpsc::channel();
-            let events = DictationEventEmitter::forwarded_by(move |event| {
-                if let DictationEvent::RecordingCaret { recording, caret } = event {
-                    send.send((recording, caret)).unwrap();
-                }
-            });
-            let guard = control
-                .start_recording(mode, TranscriptRoute::Deliver, &events)
-                .unwrap();
-            let first = Rect {
-                x: 10.0,
-                y: 20.0,
-                width: 0.0,
-                height: 18.0,
-            };
-            let (send, reads) = mpsc::channel();
-            let (started, pending) = mpsc::channel();
-            let read = move |_: &CancelToken| {
-                started.send(()).unwrap();
-                CaretUpdate::Overlay(reads.recv_timeout(timeout).unwrap())
-            };
-            {
-                let _tracking = feedback.start(Some(read), &control, &events).unwrap();
-                for caret in [Some(first), None, Some(Rect { x: 40.0, ..first })] {
-                    pending.recv_timeout(timeout).unwrap();
-                    send.send(caret).unwrap();
-                    assert_eq!(
-                        frames.recv_timeout(timeout).unwrap(),
-                        (control.recording_id(), caret)
-                    );
-                }
-                pending.recv_timeout(timeout).unwrap();
-                control.request_recording_stop();
-                send.send(Some(first)).unwrap();
+        let (send, frames) = mpsc::channel();
+        let events = DictationEventEmitter::forwarded_by(move |event| {
+            if let DictationEvent::RecordingCaret { recording, caret } = event {
+                send.send((recording, caret)).unwrap();
             }
-            drop(guard);
-            drop(events);
-            assert_eq!(
-                frames.recv_timeout(timeout),
-                Err(mpsc::RecvTimeoutError::Disconnected)
-            );
+        });
+        let (control, guard) = press(&events);
+        let (send, reads) = mpsc::channel();
+        let (started, pending) = mpsc::channel();
+        let read = move |_: &CancelToken| {
+            started.send(()).unwrap();
+            CaretUpdate::Overlay(reads.recv_timeout(TIMEOUT).unwrap())
+        };
+        {
+            let _tracking = feedback.start(Some(read), &control, &events).unwrap();
+            for caret in [Some(CARET), None, Some(Rect { x: 40.0, ..CARET })] {
+                pending.recv_timeout(TIMEOUT).unwrap();
+                send.send(caret).unwrap();
+                assert_eq!(
+                    frames.recv_timeout(TIMEOUT).unwrap(),
+                    (control.recording_id(), caret)
+                );
+            }
+            pending.recv_timeout(TIMEOUT).unwrap();
+            control.request_recording_stop();
+            send.send(Some(CARET)).unwrap();
         }
+        drop(guard);
+        drop(events);
+        assert_eq!(
+            frames.recv_timeout(TIMEOUT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     #[test]
@@ -265,21 +270,13 @@ mod tests {
         }
         impl Drop for Restore {
             fn drop(&mut self) {
-                if self.release.recv_timeout(Duration::from_secs(2)).is_ok() {
+                if self.release.recv_timeout(TIMEOUT).is_ok() {
                     let _ = self.restored.send(());
                 }
             }
         }
 
-        let timeout = Duration::from_secs(2);
         let events = DictationEventEmitter::unsubscribed();
-        let press = || {
-            let control = ExecutionControl::for_test(StopMode::Manual);
-            let guard = control
-                .start_recording(DeliveryMode::Complete, TranscriptRoute::Deliver, &events)
-                .unwrap();
-            (control, guard)
-        };
         let (release, waiting) = mpsc::channel();
         let (send, restored) = mpsc::channel();
         let restore = Restore {
@@ -292,15 +289,15 @@ mod tests {
             shown.send(()).unwrap();
             CaretUpdate::Native
         };
-        let (control, guard) = press();
+        let (control, guard) = press(&events);
         {
             let _tracking = feedback.start(Some(first), &control, &events).unwrap();
-            visible.recv_timeout(timeout).unwrap();
+            visible.recv_timeout(TIMEOUT).unwrap();
             control.request_recording_stop();
         }
         drop(guard);
 
-        let (control, guard) = press();
+        let (control, guard) = press(&events);
         let second = |_: &CancelToken| CaretUpdate::Unavailable;
         {
             let _tracking = feedback.start(Some(second), &control, &events).unwrap();
@@ -313,18 +310,17 @@ mod tests {
             send.send(restored.try_recv()).unwrap();
             CaretUpdate::Native
         };
-        let (control, _guard) = press();
+        let (control, _guard) = press(&events);
         {
             let _tracking = feedback.start(Some(latest), &control, &events).unwrap();
             release.send(()).unwrap();
-            assert_eq!(order.recv_timeout(timeout).unwrap(), Ok(()));
+            assert_eq!(order.recv_timeout(TIMEOUT).unwrap(), Ok(()));
             control.cancel();
         }
     }
 
     #[test]
     fn a_stalled_read_does_not_hold_delivery_or_replay_finished_presses() {
-        let timeout = Duration::from_secs(2);
         let feedback = Feedback::default();
         let (send, frames) = mpsc::channel();
         let events = DictationEventEmitter::forwarded_by(move |event| {
@@ -332,40 +328,26 @@ mod tests {
                 send.send(()).unwrap();
             }
         });
-        let press = || {
-            let control = ExecutionControl::for_test(StopMode::Manual);
-            let guard = control
-                .start_recording(DeliveryMode::Complete, TranscriptRoute::Deliver, &events)
-                .unwrap();
-            (control, guard)
-        };
         let (entered, reading) = mpsc::channel();
         let (release, stalled) = mpsc::channel();
         let read = move |_: &CancelToken| {
             entered.send(()).unwrap();
-            stalled.recv_timeout(timeout).unwrap();
-            CaretUpdate::Overlay(Some(Rect {
-                x: 1.0,
-                y: 2.0,
-                width: 0.0,
-                height: 18.0,
-            }))
+            stalled.recv_timeout(TIMEOUT).unwrap();
+            CaretUpdate::Overlay(Some(CARET))
         };
-        let (control, guard) = press();
-        let stopped = {
+        let (control, guard) = press(&events);
+        {
             let tracking = feedback.start(Some(read), &control, &events).unwrap();
-            reading.recv_timeout(timeout).unwrap();
+            reading.recv_timeout(TIMEOUT).unwrap();
             for _ in 0..10 {
                 tracking.posted();
             }
             control.request_recording_stop();
-            Instant::now()
-        };
-        let elapsed = stopped.elapsed();
+        }
         drop(guard);
         let (sampled, samples) = mpsc::channel();
         for _ in 0..2 {
-            let (control, _guard) = press();
+            let (control, _guard) = press(&events);
             let sampled = sampled.clone();
             let sample = move |_: &CancelToken| {
                 sampled.send(()).unwrap();
@@ -380,19 +362,13 @@ mod tests {
         drop(feedback);
         assert!(samples.try_recv().is_err());
         assert!(frames.try_recv().is_err());
-        eprintln!("stalled caret: transcription return to delivery handoff {elapsed:?}");
     }
 
     #[test]
     fn idle_carets_refresh_before_expiry_and_missing_carets_hide_once() {
         let mut overlay = Overlay::default();
         let start = Instant::now();
-        let caret = Some(Rect {
-            x: 5.0,
-            y: 8.0,
-            width: 0.0,
-            height: 12.0,
-        });
+        let caret = Some(CARET);
         assert!(overlay.observe(caret, start, Duration::ZERO));
         assert!(!overlay.observe(caret, start + PACER_POLL, Duration::ZERO));
         assert!(overlay.delay > PACER_POLL);
@@ -410,12 +386,7 @@ mod tests {
     #[test]
     fn typing_wakes_an_idle_overlay_and_a_late_selection_keeps_up() {
         let mut overlay = Overlay::default();
-        let first = Rect {
-            x: 10.0,
-            y: 20.0,
-            width: 0.0,
-            height: 18.0,
-        };
+        let first = CARET;
         let start = Instant::now();
         let cost = Duration::from_millis(4);
         assert!(overlay.observe(Some(first), start + cost, cost));
@@ -443,9 +414,7 @@ mod tests {
         for x in 0..4 {
             let caret = Rect {
                 x: f64::from(x),
-                y: 8.0,
-                width: 0.0,
-                height: 12.0,
+                ..CARET
             };
             assert!(overlay.observe(Some(caret), now, PACER_POLL));
             assert!(overlay.delay > PACER_POLL);

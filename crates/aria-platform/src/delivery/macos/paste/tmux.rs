@@ -382,31 +382,31 @@ mod tests {
         };
         test.run(&["split-window", "-d", "/bin/cat", "-u"]);
         test.run(&["set-buffer", "unrelated"]);
-        let post = |letter| {
-            let start = Instant::now();
+        for letter in ["a", "b"] {
             assert_eq!(current().as_deref(), Some("%0"));
             assert!(pane.paste(letter, LOOKUP_TIMEOUT).is_ok());
-            eprintln!("tmux pin check and letter: {:?}", start.elapsed());
-        };
-        post("a");
-        post("b");
+        }
         test.run(&["select-pane", "-t", "%1"]);
         assert_eq!(current().as_deref(), Some("%1"));
-        let refused = |pane: &Pane| {
-            assert!(matches!(
-                pane.paste("x", LOOKUP_TIMEOUT),
-                Err(Undelivered::Refused(DeliveryError::TargetChanged))
-            ));
-        };
-        refused(&pane);
+        assert!(matches!(
+            pane.paste("x", LOOKUP_TIMEOUT),
+            Err(Undelivered::Refused(DeliveryError::TargetChanged))
+        ));
         test.run(&["select-pane", "-t", "%0"]);
         test.run(&["copy-mode"]);
         assert!(current().is_none());
-        refused(&pane);
+        assert!(matches!(
+            pane.paste("x", LOOKUP_TIMEOUT),
+            Err(Undelivered::Refused(DeliveryError::TargetChanged))
+        ));
         test.run(&["send-keys", "-X", "cancel"]);
-        post("c");
+        assert_eq!(current().as_deref(), Some("%0"));
+        assert!(pane.paste("c", LOOKUP_TIMEOUT).is_ok());
         pane.server += 1;
-        refused(&pane);
+        assert!(matches!(
+            pane.paste("x", LOOKUP_TIMEOUT),
+            Err(Undelivered::Refused(DeliveryError::TargetChanged))
+        ));
         let capture = |id| test.run(&["capture-pane", "-p", "-t", id]);
         assert_eq!(capture("%0").trim_end(), "abc");
         assert_eq!(capture("%1").trim_end(), "");

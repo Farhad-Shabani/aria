@@ -881,12 +881,16 @@ mod event_tests {
         assert!(closed.is_ok(), "a full subscription outlived a stage event");
     }
 
-    #[test]
-    fn caret_updates_neither_fill_call_progress_nor_keep_the_call_open() {
+    fn detached_runtime() -> (tempfile::TempDir, DictationRuntime) {
         let directory = tempfile::tempdir().unwrap();
         let settings =
             Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let runtime = DictationRuntime::detached(settings);
+        (directory, DictationRuntime::detached(settings))
+    }
+
+    #[test]
+    fn caret_updates_neither_fill_call_progress_nor_keep_the_call_open() {
+        let (_directory, runtime) = detached_runtime();
         let (call, progress) = channel();
         let (release, blocked) = channel::<()>();
         let sink = runtime.emitter_for_call(move |stage| {
@@ -922,10 +926,7 @@ mod event_tests {
 
     #[test]
     fn overlay_stages_reach_subscribers_without_changing_call_progress() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let (broadcast, received) = channel();
         runtime.emitter = EventEmitter::forwarded_by(move |event: DictationEvent| {
             broadcast.send(event).unwrap();
@@ -966,10 +967,7 @@ mod event_tests {
 
     #[test]
     fn successive_operations_enqueue_before_returning_to_the_caller() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let (sent, received) = channel();
         runtime.emitter = EventEmitter::forwarded_by(move |message| {
             sent.send((std::thread::current().id(), message)).unwrap();
@@ -998,10 +996,7 @@ mod event_tests {
 
     #[test]
     fn delayed_events_reach_each_sink_once() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let (entered, waiting) = channel();
         let (release, blocked) = channel();
         let (daemon, daemon_events) = channel();
@@ -1073,10 +1068,7 @@ mod event_tests {
 
     #[test]
     fn a_capture_without_pushed_input_refuses_a_pushed_press() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let spy = PressSpy::default();
         runtime.execute_with(Box::new(spy.clone()));
         let (_samples, rest) = std::sync::mpsc::channel();
@@ -1098,10 +1090,7 @@ mod event_tests {
 
     #[test]
     fn a_hold_runs_without_the_stored_auto_stop() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let spy = PressSpy::default();
         runtime.execute_with(Box::new(spy.clone()));
 
@@ -1124,10 +1113,7 @@ mod event_tests {
 
     #[test]
     fn escape_cancels_only_a_press_started_to_allow_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let settings =
-            Arc::new(SettingsStore::open(directory.path().join("settings.toml")).unwrap());
-        let mut runtime = DictationRuntime::detached(settings);
+        let (_directory, mut runtime) = detached_runtime();
         let spy = PressSpy::default();
         runtime.execute_with(Box::new(spy.clone()));
 

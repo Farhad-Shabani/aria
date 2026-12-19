@@ -276,10 +276,15 @@ mod tests {
             .expect("not a status")
     }
 
+    fn subscribed() -> (Subscriptions, EventStream) {
+        let subscriptions = Subscriptions::new();
+        let stream = subscriptions.subscribe().unwrap();
+        (subscriptions, stream)
+    }
+
     #[tokio::test]
     async fn progress_overtakes_the_latest_caret_without_losing_queue_space() {
-        let subscriptions = Subscriptions::new();
-        let mut stream = subscriptions.subscribe().unwrap();
+        let (subscriptions, mut stream) = subscribed();
         let id = RecordingId(1);
         subscriptions.broadcast(recording(id));
         for x in 0..EVENT_BUFFER * 2 {
@@ -320,8 +325,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_carets_do_not_outlive_a_recording_or_a_subscription() {
-        let subscriptions = Subscriptions::new();
-        let mut stream = subscriptions.subscribe().unwrap();
+        let (subscriptions, mut stream) = subscribed();
         let first = RecordingId(1);
         let second = RecordingId(2);
         subscriptions.broadcast(recording(first));
@@ -351,10 +355,9 @@ mod tests {
         assert!(stream.next().await.is_none());
     }
 
-    #[tokio::test]
-    async fn a_queued_segment_hides_the_old_position_but_accepts_refreshes() {
-        let subscriptions = Subscriptions::new();
-        let mut stream = subscriptions.subscribe().unwrap();
+    #[test]
+    fn a_queued_segment_hides_the_old_position_but_accepts_refreshes() {
+        let (subscriptions, mut stream) = subscribed();
         let id = RecordingId(1);
         subscriptions.broadcast(recording(id));
         subscriptions.broadcast_caret(id, Some(POSITION));
@@ -375,10 +378,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_refresh_after_queueing_survives_until_each_subscriber_polls() {
-        let subscriptions = Subscriptions::new();
-        let mut fast = subscriptions.subscribe().unwrap();
+    #[test]
+    fn a_refresh_after_queueing_survives_until_each_subscriber_polls() {
+        let (subscriptions, mut fast) = subscribed();
         let mut slow = subscriptions.subscribe().unwrap();
         let id = RecordingId(1);
         subscriptions.broadcast(recording(id));
@@ -406,8 +408,8 @@ mod tests {
         assert!(slow.next().now_or_never().is_none());
     }
 
-    #[tokio::test]
-    async fn a_vanished_subscriber_no_longer_holds_a_slot() {
+    #[test]
+    fn a_vanished_subscriber_no_longer_holds_a_slot() {
         let subscriptions = Subscriptions::new();
         let streams = admitted(&subscriptions, MAX_SUBSCRIBERS);
         drop(streams);
