@@ -55,9 +55,20 @@ impl RecordingField {
         }
         let deadline = Instant::now() + placement::READ_BUDGET;
         let focus = caret::read_focus(process, deadline).ok()?;
-        let rect = placement::caret(&focus.element, self.offset(&focus)?, deadline)?;
-        let now = element::focused_element(&focus.application, deadline).ok()?;
-        (now.equal(&focus.element) && in_front()).then_some(rect)
+        self.measure(&focus, |offset| {
+            let rect = placement::caret(&focus.element, offset, deadline)?;
+            let now = element::focused_element(&focus.application, deadline).ok()?;
+            (now.equal(&focus.element) && in_front()).then_some(rect)
+        })
+    }
+
+    fn measure(&self, focus: &Focus, read: impl FnOnce(cf::Index) -> Option<Rect>) -> Option<Rect> {
+        let was_bound = self.0.get().is_some();
+        let rect = read(self.offset(focus)?)?;
+        if !was_bound {
+            self.offset(focus)?;
+        }
+        Some(rect)
     }
 
     pub(super) fn offset(&self, focus: &Focus) -> Option<cf::Index> {
@@ -1350,6 +1361,24 @@ mod tests {
 
     fn soon() -> Instant {
         Instant::now() + CATCH_UP_BUDGET
+    }
+
+    #[test]
+    fn a_binding_during_measurement_keeps_only_the_matching_caret() {
+        let rect = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 0.0,
+            height: 18.0,
+        };
+        for (bound, expected) in [(2, None), (1, Some(rect))] {
+            let field = RecordingField::default();
+            let measured = field.measure(&focus(1, caret(4)), |_| {
+                Anchoring::Pending.start(Ok(focus(bound, caret(4))), &field);
+                Some(rect)
+            });
+            assert_eq!(measured, expected);
+        }
     }
 
     #[test]
