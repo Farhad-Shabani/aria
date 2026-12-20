@@ -621,7 +621,7 @@ mod tests {
             OperationSource::new("stalling", move |_, _| {
                 step += 1;
                 if step == 1 {
-                    // Read up to the word's end: its turn is not stable there.
+                    // Decoded up to the word's end: its turn is not stable there.
                     let word = SECOND..3 * SECOND / 2;
                     let hello = TranscriptSegment::new("hello", Some(word.clone()))?
                         .with_word_spans(vec![word.clone()])?;
@@ -798,6 +798,8 @@ mod tests {
                 &cancel,
             )
             .unwrap();
+            // Drop before `hearing` on panic so the decoder unblocks before joining.
+            let release_next = release_next;
 
             let mut released_aria = false;
             loop {
