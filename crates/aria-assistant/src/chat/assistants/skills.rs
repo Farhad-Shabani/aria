@@ -5,60 +5,104 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
+use aria_platform::volume::{self, Mounts};
 use rustix::fs::{Mode, OFlags};
 use serde::Deserialize;
 
 const MAX_ENTRIES: usize = 256;
 pub(super) const MAX_SKILL_BYTES: u64 = 64 * 1024;
+const MAX_SETTINGS_BYTES: u64 = 512 * 1024;
 pub(super) const PREPARATION_LIMIT: Duration = Duration::from_secs(1);
 
-pub(super) fn scan(
-    roots: impl IntoIterator<Item = PathBuf>,
+pub(super) struct Scan<'a> {
+    mounts: Mounts,
     deadline: Instant,
-    cancel: &CancelToken,
-    mut visit: impl FnMut(&str, &Path) -> io::Result<()>,
-) -> io::Result<()> {
-    let check = || {
-        if cancel.is_cancelled() || Instant::now() >= deadline {
+    cancel: &'a CancelToken,
+    remaining: usize,
+}
+
+impl<'a> Scan<'a> {
+    pub(super) fn new(timeout: Duration, cancel: &'a CancelToken) -> io::Result<Self> {
+        let deadline = Instant::now() + timeout.min(PREPARATION_LIMIT);
+        Ok(Self {
+            mounts: Mounts::load().map_err(io::Error::other)?,
+            deadline,
+            cancel,
+            remaining: MAX_ENTRIES,
+        })
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if self.cancel.is_cancelled() || Instant::now() >= self.deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        Ok::<_, io::Error>(())
-    };
-    let mut remaining = MAX_ENTRIES;
-    for root in roots {
-        check()?;
-        if !root.try_exists()? {
-            continue;
+        Ok(())
+    }
+
+    // Even checking existence on a stalled network volume can outlive the turn.
+    pub(super) fn local(&self, path: &Path) -> io::Result<Option<PathBuf>> {
+        self.check()?;
+        match self.mounts.canonicalize(path) {
+            Ok(path) => Ok(Some(path)),
+            Err(volume::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(volume::Error::Io(e)) => Err(e),
+            Err(volume::Error::Network) => Err(io::ErrorKind::PermissionDenied.into()),
         }
-        let root = trusted_directory(&root)?;
+    }
+
+    pub(super) fn settings<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        path: &Path,
+    ) -> io::Result<T> {
+        let Some(path) = self.local(path)? else {
+            return Ok(T::default());
+        };
+        let text = read_file(&path, MAX_SETTINGS_BYTES)?;
+        serde_json::from_str(&text).map_err(|_| io::ErrorKind::InvalidData.into())
+    }
+
+    pub(super) fn visit(
+        &mut self,
+        root: &Path,
+        mut visit: impl FnMut(&str, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(root) = self.local(root)? else {
+            return Ok(());
+        };
+        if !trusted_directory(&root) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let synced = root.join("synced");
         for entry in fs::read_dir(root)? {
-            check()?;
-            remaining = remaining.checked_sub(1).ok_or(io::ErrorKind::InvalidData)?;
+            self.check()?;
+            self.remaining = self
+                .remaining
+                .checked_sub(1)
+                .ok_or(io::ErrorKind::InvalidData)?;
             let entry = entry?;
             let filename = entry.file_name();
             let Some(name) = filename.to_str().filter(|name| valid_name(name)) else {
                 continue;
             };
             // Dotfile managers link skill folders. Never follow a link at SKILL.md.
-            let Ok(directory) = trusted_directory(&entry.path()) else {
+            let Ok(Some(directory)) = self.local(&entry.path()) else {
                 continue;
             };
-            if !directory.starts_with(&synced) {
-                visit(name, &directory.join("SKILL.md"))?;
+            let file = directory.join("SKILL.md");
+            if !directory.starts_with(&synced)
+                && trusted_directory(&directory)
+                && !self.mounts.is_mount_point(&file)
+            {
+                visit(name, &file)?;
             }
         }
+        self.check()
     }
-    check()
 }
 
-pub(super) fn trusted_directory(path: &Path) -> io::Result<PathBuf> {
-    let path = path.canonicalize()?;
-    let metadata = path.symlink_metadata()?;
-    if !metadata.is_dir() || !trusted(&metadata) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(path)
+pub(super) fn trusted_directory(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir() && trusted(&metadata))
 }
 
 fn trusted(metadata: &fs::Metadata) -> bool {
@@ -101,6 +145,12 @@ pub(super) struct Header {
     pub disable_slash_command: Option<bool>,
     #[serde(rename = "allowed-tools")]
     _discarded: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "license")]
+    _license: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "compatibility")]
+    _compatibility: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "metadata")]
+    _metadata: Option<serde::de::IgnoredAny>,
 }
 
 // An unquoted hint such as [topic] is a list in YAML.
@@ -143,4 +193,43 @@ fn split_header(text: &str) -> Option<(Header, &str)> {
         end += line.len();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn a_network_skill_does_not_block_a_local_neighbor() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().canonicalize()?;
+        let remote = home.join("share");
+        let skills = home.join("skills");
+        fs::create_dir_all(remote.join("draft"))?;
+        fs::create_dir_all(skills.join("brief"))?;
+        symlink(remote.join("draft"), skills.join("draft"))?;
+        symlink(remote.join("settings.json"), home.join("settings.json"))?;
+        let cancel = CancelToken::never();
+        let mut scan = Scan::new(PREPARATION_LIMIT, &cancel)?;
+        scan.mounts = Mounts::from_network([remote.clone()]);
+        let mut names = Vec::new();
+        scan.visit(&skills, |name, _| {
+            names.push(name.to_owned());
+            Ok(())
+        })?;
+        assert_eq!(names, ["brief"]);
+        assert!(scan.local(&home.join("settings.json")).is_err());
+        assert!(scan.visit(&remote, |_, _| Ok(())).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn descriptive_metadata_does_not_change_the_instructions() {
+        let text = "---\nlicense: MIT\ncompatibility: macOS\nmetadata:\n  version: '1'\ndescription: Shorten\n---\nBe brief.";
+        let (header, body) = parse("brief", text).unwrap();
+        assert_eq!(header.description.as_deref(), Some("Shorten"));
+        assert_eq!(body, "Be brief.");
+    }
 }

@@ -4,13 +4,14 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aria_kit::cancel::CancelToken;
 use aria_primitives::private_fs;
+use serde::Deserialize;
 use tempfile::TempDir;
 
-use crate::chat::assistants::skills::{self, MAX_SKILL_BYTES, PREPARATION_LIMIT};
+use crate::chat::assistants::skills::{self, MAX_SKILL_BYTES, Scan};
 
 pub(super) struct Guides {
     pub directory: TempDir,
@@ -23,47 +24,64 @@ pub(super) fn prepare(
     timeout: Duration,
     cancel: &CancelToken,
 ) -> Option<Guides> {
-    let deadline = Instant::now() + timeout.min(PREPARATION_LIMIT);
+    match Scan::new(timeout, cancel).and_then(|mut scan| collect(home, work, &mut scan)) {
+        Ok(guides) => guides,
+        Err(error) => {
+            tracing::warn!(kind = ?error.kind(), "skipping Antigravity's personal skills");
+            None
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct Manifest {
+    #[serde(default)]
+    exclude: BTreeSet<String>,
+}
+
+fn collect(home: &Path, work: &Path, scan: &mut Scan<'_>) -> io::Result<Option<Guides>> {
+    let manifest: Manifest = scan.settings(&home.join(".gemini/config/skills.json"))?;
+    // CLI-only roots take precedence and are exempt from manifest exclusions.
     let roots = [
-        ".gemini/config/skills",
-        ".gemini/antigravity-cli/skills",
-        ".gemini/skills",
-        ".agents/skills",
-    ]
-    .map(|root| home.join(root));
+        (".gemini/antigravity-cli/skills", false),
+        (".gemini/skills", false),
+        (".gemini/config/skills", true),
+        (".agents/skills", true),
+    ];
     let mut seen = BTreeSet::new();
     let mut guides = None;
-    let result = skills::scan(roots, deadline, cancel, |name, path| {
-        // A provider-specific override also shadows a shared skill when disabled.
-        if !seen.insert(name.to_owned()) {
-            return Ok(());
-        }
-        let Ok(text) = skills::read_file(path, MAX_SKILL_BYTES) else {
-            return Ok(());
-        };
-        let Some((header, body)) = skills::parse(name, &text) else {
-            return Ok(());
-        };
-        let Some(description) = header.description.as_deref().map(str::trim) else {
-            return Ok(());
-        };
-        if header.disable_model_invocation
-            || description.is_empty()
-            || description.chars().count() > 1024
-        {
-            return Ok(());
-        }
-        let guides = match &mut guides {
-            Some(guides) => guides,
-            None => guides.insert(Guides::new(work)?),
-        };
-        guides.add(name, description, body)
-    });
-    if let Err(error) = result {
-        tracing::warn!(kind = ?error.kind(), "skipping Antigravity's personal skills");
-        return None;
+    for (root, filtered) in roots {
+        scan.visit(&home.join(root), |name, path| {
+            if (filtered && manifest.exclude.contains(name)) || seen.contains(name) {
+                return Ok(());
+            }
+            let text = match skills::read_file(path, MAX_SKILL_BYTES) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                result => result,
+            };
+            // A disabled override shadows a shared skill. An empty folder does not.
+            seen.insert(name.to_owned());
+            let Ok(text) = text else { return Ok(()) };
+            let Some((header, body)) = skills::parse(name, &text) else {
+                return Ok(());
+            };
+            let Some(description) = header.description.as_deref().map(str::trim) else {
+                return Ok(());
+            };
+            if header.disable_model_invocation
+                || description.is_empty()
+                || description.chars().count() > 1024
+            {
+                return Ok(());
+            }
+            let guides = match &mut guides {
+                Some(guides) => guides,
+                None => guides.insert(Guides::new(work)?),
+            };
+            guides.add(name, description, body)
+        })?;
     }
-    guides
+    Ok(guides)
 }
 
 impl Guides {
@@ -95,6 +113,52 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+    use crate::chat::assistants::skills::PREPARATION_LIMIT;
+
+    #[test]
+    fn manifest_exclusions_apply_only_below_the_cli_roots() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let work = tempfile::tempdir()?;
+        let install = |root: &str, name: &str| -> io::Result<()> {
+            let dir = home.path().join(root).join("skills").join(name);
+            fs::create_dir_all(&dir)?;
+            fs::write(
+                dir.join("SKILL.md"),
+                format!("---\ndescription: {name}\n---\n{root}"),
+            )
+        };
+        for name in ["draft", "brief", "hidden", "other"] {
+            install(".agents", name)?;
+            install(".gemini/config", name)?;
+        }
+        install(".gemini/antigravity-cli", "draft")?;
+        install(".gemini", "brief")?;
+        fs::create_dir_all(home.path().join(".gemini/skills/other"))?;
+        install(".agents", "private")?;
+        fs::write(
+            home.path().join(".gemini/config/skills.json"),
+            r#"{"exclude":["draft","brief","hidden","private"]}"#,
+        )?;
+        let guides = prepare(
+            home.path(),
+            work.path(),
+            PREPARATION_LIMIT,
+            &CancelToken::never(),
+        )
+        .unwrap();
+        let dir = guides.directory.path();
+        assert_eq!(
+            fs::read_to_string(dir.join("draft.md"))?,
+            ".gemini/antigravity-cli"
+        );
+        assert_eq!(fs::read_to_string(dir.join("brief.md"))?, ".gemini");
+        assert_eq!(fs::read_to_string(dir.join("other.md"))?, ".gemini/config");
+        for name in ["private", "hidden"] {
+            assert!(!guides.catalog.contains(name));
+            assert!(!dir.join(format!("{name}.md")).exists());
+        }
+        Ok(())
+    }
 
     #[test]
     fn personal_overrides_shadow_shared_skills_without_enabling_manual_skills() -> io::Result<()> {

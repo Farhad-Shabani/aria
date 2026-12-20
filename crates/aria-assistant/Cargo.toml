@@ -21,6 +21,7 @@ aria-primitives = { workspace = true }
 aria-provider   = { workspace = true }
 aria-settings   = { workspace = true }
 getrandom       = { workspace = true, features = [ "std" ] }
+glob            = "0.3"
 rusqlite        = { workspace = true }
 rustix          = { workspace = true, features = [ "event", "fs", "process", "system", "termios" ] }
 serde           = { workspace = true }

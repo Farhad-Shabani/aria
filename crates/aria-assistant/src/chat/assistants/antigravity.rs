@@ -197,10 +197,14 @@ pub(super) fn run(
         deny.extend(blocked.iter().map(String::as_str));
         allow.push(format!("read_file({path})"));
         tools.extend(READ_TOOLS.iter().map(|(name, _)| *name));
-        instructions.push_str("\nRead files only within the project directory: ");
-        instructions.push_str(&json!(path).to_string());
         guides =
             turn.prepare(|timeout, cancel| skills::prepare(user_home, &work, timeout, cancel))?;
+        instructions.push_str("\nRead files only within ");
+        if guides.is_some() {
+            instructions.push_str("this turn's Aria guide directory or ");
+        }
+        instructions.push_str("the project directory: ");
+        instructions.push_str(&json!(path).to_string());
         if let Some(guides) = &guides {
             instructions.push_str(&guides.catalog);
         }
@@ -649,6 +653,7 @@ esac"#,
             let request = event["message"]["content"].as_str().unwrap();
             assert!(request.contains(path.trim()) && request.ends_with("Draft it"));
             assert!(agent.contains("Draft a message") && !agent.contains("project.md"));
+            assert!(agent.contains("guide directory or the project directory"));
             assert!(!agent.contains(path.trim()) && !agent.contains(body));
             assert_eq!(fs::read_to_string(home.join("agy.guide"))?, body);
             assert!(!Path::new(path.trim()).exists());

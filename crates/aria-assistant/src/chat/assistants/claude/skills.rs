@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aria_kit::cancel::CancelToken;
 use aria_primitives::private_fs;
@@ -12,11 +12,10 @@ use serde::Deserialize;
 use tempfile::TempDir;
 
 use crate::chat::assistants::skills::{
-    self, ArgumentHint, MAX_SKILL_BYTES, PREPARATION_LIMIT, read_file, trusted_directory,
-    valid_name,
+    self, ArgumentHint, MAX_SKILL_BYTES, Scan, read_file, trusted_directory, valid_name,
 };
 
-const MAX_SETTINGS_BYTES: u64 = 512 * 1024;
+const MAX_GIT_POINTER_BYTES: u64 = 4096;
 
 // Restricted Claude skips personal skills. Only attach a complete, private
 // snapshot: a plugin can otherwise start hooks and servers of its own.
@@ -26,10 +25,13 @@ pub(super) fn attach(
     timeout: Duration,
     cancel: &CancelToken,
 ) -> Option<TempDir> {
-    let deadline = Instant::now() + timeout.min(PREPARATION_LIMIT);
-    let config = config_directory(command)?;
+    let home = variable(command, "HOME")?;
+    let config =
+        variable(command, "CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), Path::to_owned);
     let workdir = command.get_current_dir()?;
-    let snapshot = match prepare(&config, workdir, deadline, cancel) {
+    let snapshot = match Scan::new(timeout, cancel)
+        .and_then(|mut scan| prepare(&mut scan, &config, home, workdir))
+    {
         Ok(snapshot) => snapshot?,
         Err(error) => {
             tracing::warn!(kind = ?error.kind(), "skipping Claude's personal skills");
@@ -46,44 +48,40 @@ pub(super) fn attach(
     Some(snapshot)
 }
 
-fn config_directory(command: &Command) -> Option<PathBuf> {
-    let variable = |key: &str| {
-        command
-            .get_envs()
-            .find(|(name, _)| *name == key)
-            .and_then(|(_, value)| value.map(Path::new))
-    };
-    let config = match variable("CLAUDE_CONFIG_DIR") {
-        Some(path) => path.to_owned(),
-        None => variable("HOME")?.join(".claude"),
-    };
-    config.is_absolute().then_some(config)
+fn variable<'a>(command: &'a Command, key: &str) -> Option<&'a Path> {
+    command
+        .get_envs()
+        .find(|(name, _)| *name == key)
+        .and_then(|(_, value)| value.map(Path::new))
 }
 
 fn prepare(
+    scan: &mut Scan<'_>,
     config: &Path,
+    home: &Path,
     workdir: &Path,
-    deadline: Instant,
-    cancel: &CancelToken,
 ) -> io::Result<Option<TempDir>> {
-    let stopped = || cancel.is_cancelled() || Instant::now() >= deadline;
-    let skills = config.join("skills");
-    if stopped() || !skills.try_exists()? {
+    let Some(config) = scan.local(config)? else {
+        return Ok(None);
+    };
+    if !trusted_directory(&config) || scan.local(&config.join("skills"))?.is_none() {
         return Ok(None);
     }
-    trusted_directory(config)?;
     let mut visibility = BTreeMap::new();
-    for directory in [config, &workdir.join(".claude")] {
+    for directory in [&config, &workdir.join(".claude")] {
         for filename in ["settings.json", "settings.local.json"] {
-            if stopped() {
-                return Ok(None);
-            }
-            restrict(&mut visibility, &directory.join(filename))?;
+            restrict(&mut visibility, scan.settings(&directory.join(filename))?)?;
         }
+    }
+    if let Some(root) = checkout(scan, home, workdir)? {
+        restrict(
+            &mut visibility,
+            scan.settings(&root.join(".claude/settings.local.json"))?,
+        )?;
     }
 
     let mut snapshot = None;
-    skills::scan([skills], deadline, cancel, |name, path| {
+    scan.visit(&config.join("skills"), |name, path| {
         let limit = visibility.get(name).copied().unwrap_or(Visibility::On);
         if limit == Visibility::Off {
             return Ok(());
@@ -103,6 +101,54 @@ fn prepare(
         private_fs::create_file(&target.join("SKILL.md"))?.write_all(instructions.as_bytes())
     })?;
     Ok(snapshot)
+}
+
+// Claude also reads local settings at the main checkout, even when launched
+// in a linked worktree. Shared settings.json stays relative to the launch folder.
+fn checkout(scan: &Scan<'_>, home: &Path, workdir: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(start) = scan.local(workdir)? else {
+        return Ok(None);
+    };
+    let home = scan.local(home)?;
+    for root in start.ancestors() {
+        if Some(root) == home.as_deref() {
+            break;
+        }
+        let Some(git) = scan.local(&root.join(".git"))? else {
+            continue;
+        };
+        let checkout = if git.is_dir() {
+            if !trusted_directory(&git) {
+                break;
+            }
+            root.to_owned()
+        } else {
+            let pointer = read_file(&git, MAX_GIT_POINTER_BYTES)?;
+            let Some(target) = pointer.trim().strip_prefix("gitdir: ") else {
+                break;
+            };
+            let Some(own) = scan.local(&root.join(target))? else {
+                break;
+            };
+            let Some(common) = scan.local(&own.join("commondir"))? else {
+                break;
+            };
+            let path = read_file(&common, MAX_GIT_POINTER_BYTES)?;
+            let Some(mut shared) = scan.local(&own.join(path.trim()))? else {
+                break;
+            };
+            if !shared.ends_with(".git") || !trusted_directory(&shared) {
+                break;
+            }
+            shared.pop();
+            shared
+        };
+        if checkout != start && Some(&checkout) != home.as_ref() && trusted_directory(&checkout) {
+            return Ok(Some(checkout));
+        }
+        break;
+    }
+    Ok(None)
 }
 
 fn create_plugin() -> io::Result<TempDir> {
@@ -126,7 +172,7 @@ enum Visibility {
     Off,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Settings {
     #[serde(default, rename = "skillOverrides")]
     overrides: BTreeMap<String, Visibility>,
@@ -144,14 +190,7 @@ struct Permissions {
 
 // Restricted mode ignores settings files, and plugin names have a prefix.
 // Project settings may narrow personal visibility but never expand it.
-fn restrict(visibility: &mut BTreeMap<String, Visibility>, path: &Path) -> io::Result<()> {
-    match path.symlink_metadata() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-        Ok(_) => {}
-    }
-    let text = read_file(&path.canonicalize()?, MAX_SETTINGS_BYTES)?;
-    let settings: Settings = serde_json::from_str(&text).map_err(|_| io::ErrorKind::InvalidData)?;
+fn restrict(visibility: &mut BTreeMap<String, Visibility>, settings: Settings) -> io::Result<()> {
     for (name, limit) in settings.overrides {
         let name = name.strip_prefix("aria:").unwrap_or(&name);
         let current = visibility.entry(name.to_owned()).or_insert(Visibility::On);
@@ -163,19 +202,24 @@ fn restrict(visibility: &mut BTreeMap<String, Visibility>, path: &Path) -> io::R
         .iter()
         .chain(&settings.permissions.ask)
     {
-        if let Some(name) = rule
-            .strip_prefix("Skill(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            let name = name.strip_prefix("aria:").unwrap_or(name);
-            if valid_name(name) {
-                visibility.insert(name.to_owned(), Visibility::Off);
-                continue;
-            }
+        let (tool, scope) = rule.trim().split_once('(').unwrap_or((rule.trim(), ""));
+        let tool = glob::Pattern::new(tool.trim()).map_err(|_| io::ErrorKind::InvalidData)?;
+        if !tool.matches("Skill") {
+            continue;
         }
-        if rule.starts_with("Skill") {
+        let scope = scope
+            .strip_suffix(')')
+            .ok_or(io::ErrorKind::PermissionDenied)?;
+        let scope = scope.strip_prefix("skill:").unwrap_or(scope);
+        if scope == "aria *" {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        let name = scope.strip_suffix(" *").unwrap_or(scope);
+        let name = name.strip_prefix("aria:").unwrap_or(name);
+        if !valid_name(name) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        visibility.insert(name.to_owned(), Visibility::Off);
     }
     Ok(())
 }
@@ -229,6 +273,7 @@ mod tests {
     use super::super::{PROGRAM, chat_command};
     use super::*;
     use crate::chat::SessionSpec;
+    use crate::chat::assistants::skills::PREPARATION_LIMIT;
     use crate::chat::process::run_cli;
 
     fn write(path: &Path, text: &str) {
@@ -326,6 +371,78 @@ mod tests {
     }
 
     #[test]
+    fn skill_rules_hide_only_their_targets() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        for name in ["draft", "deploy", "review", "publish"] {
+            write(
+                &home.join(".claude/skills").join(name).join("SKILL.md"),
+                "Test.",
+            );
+        }
+        let settings = home.join(".claude/settings.json");
+        write(
+            &settings,
+            r#"{"permissions":{
+            "deny":["Skill(deploy *)","Skill(skill:review)","mcp__*"],
+            "ask":["Skill(aria:publish)"]
+        }}"#,
+        );
+        let plugin = snapshot(home).unwrap();
+        let skills = plugin.path().join("skills");
+        assert!(skills.join("draft/SKILL.md").is_file());
+        assert_eq!(fs::read_dir(skills).unwrap().count(), 1);
+        for (key, rule) in [("deny", "*"), ("ask", "Ski*"), ("deny", "Skill(aria *)")] {
+            write(
+                &settings,
+                &format!(r#"{{"permissions":{{"{key}":["{rule}"]}}}}"#),
+            );
+            assert!(snapshot(home).is_none(), "{rule}");
+        }
+    }
+
+    #[test]
+    fn nested_chats_and_worktrees_respect_main_checkout_local_settings() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path();
+        for name in ["draft", "hidden", "local"] {
+            write(
+                &home.join(".claude/skills").join(name).join("SKILL.md"),
+                "Test.",
+            );
+        }
+        let main = home.join("main");
+        write(
+            &main.join(".claude/settings.local.json"),
+            r#"{"skillOverrides":{"hidden":"off"}}"#,
+        );
+        write(
+            &main.join(".claude/settings.json"),
+            r#"{"skillOverrides":{"draft":"off"}}"#,
+        );
+        write(&main.join(".git/worktrees/branch/commondir"), "../..\n");
+        let branch = home.join("branch");
+        write(
+            &branch.join(".git"),
+            "gitdir: ../main/.git/worktrees/branch\n",
+        );
+        for workdir in [main.join("src"), branch.clone(), branch.join("src")] {
+            write(
+                &workdir.join(".claude/settings.local.json"),
+                r#"{"permissions":{"deny":["Skill(local)"]}}"#,
+            );
+            let mut command = chat(home);
+            command.current_dir(&workdir);
+            let plugin = attach(&mut command, PREPARATION_LIMIT, &CancelToken::never()).unwrap();
+            let skills = plugin.path().join("skills");
+            assert!(skills.join("draft/SKILL.md").is_file());
+            assert!(!skills.join("local").exists());
+            assert!(!skills.join("hidden").exists());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn unsafe_or_unsupported_skills_do_not_hide_an_eligible_neighbor() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path();
@@ -380,35 +497,60 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_turn_retains_the_chat_limits_and_sees_edited_instructions() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path();
+    fn a_resumed_turn_retains_the_chat_limits_and_sees_edited_instructions() -> anyhow::Result<()> {
+        use crate::chat::cli_child::testing::fake_executable;
+        use crate::chat::{Assistant, CliAssistant, Session, Step, StepSink};
+        use aria_settings::config::AssistantId;
+
+        struct NoSteps;
+        impl StepSink for NoSteps {
+            fn step(&mut self, step: Step) {
+                panic!("unexpected step: {step:?}");
+            }
+        }
+        let root = tempfile::tempdir()?;
+        let home = root.path().canonicalize()?;
+        let binary = fake_executable(
+            &home,
+            "claude",
+            r#"
+set -eu
+cat >/dev/null
+printf '%s\n' "$@" > "$0.args"
+while [ "$1" != --plugin-dir ]; do shift; done
+answer=$(tail -n 1 "$2/skills/brief/SKILL.md")
+printf '{"type":"result","is_error":false,"result":"%s","session_id":"turn"}\n' "$answer"
+"#,
+        );
+        let assistant = CliAssistant::for_id(AssistantId::ClaudeCode, &home, &home)
+            .unwrap()
+            .with_binary(binary);
+        let mut session = assistant.open(SessionSpec {
+            workdir: &home,
+            model_id: None,
+            resume: None,
+        });
         let file = home.join(".claude/skills/brief/SKILL.md");
         let cancel = CancelToken::never();
         for (resume, words) in [(None, "One sentence."), (Some("turn"), "Two sentences.")] {
             write(&file, words);
-            let mut command = chat_command(
-                Path::new(PROGRAM.binary),
-                SessionSpec {
-                    workdir: home,
-                    model_id: None,
-                    resume,
-                },
+            assert_eq!(session.resume_id(), resume);
+            assert_eq!(
+                session.prompt("Explain", &mut NoSteps, &cancel, Duration::from_secs(5))?,
+                words
             );
-            command.env("CLAUDE_CONFIG_DIR", home.join(".claude"));
-            let _plugin = attach(&mut command, PREPARATION_LIMIT, &cancel).unwrap();
-            let args: Vec<_> = command.get_args().collect();
+            let log = fs::read_to_string(home.join("claude.args"))?;
+            let args: Vec<_> = log.lines().collect();
             let value = |key: &str| args.windows(2).find(|pair| pair[0] == key).unwrap()[1];
-            let path = Path::new(value("--plugin-dir")).join("skills/brief/SKILL.md");
-            assert!(fs::read_to_string(path).unwrap().ends_with(words));
-            assert!(args.iter().any(|arg| *arg == "--restricted"));
-            assert!(args.iter().any(|arg| *arg == "--strict-mcp-config"));
+            assert!(!Path::new(value("--plugin-dir")).exists());
+            assert!(args.contains(&"--restricted"));
+            assert!(args.contains(&"--strict-mcp-config"));
             assert_eq!(value("--tools"), "Read,Glob,Grep,Skill");
-            let settings: serde_json::Value =
-                serde_json::from_str(value("--settings").to_str().unwrap()).unwrap();
+            let settings: serde_json::Value = serde_json::from_str(value("--settings"))?;
             assert_eq!(settings["disableAllHooks"], true);
             assert_eq!(settings["disableSkillShellExecution"], true);
         }
+        Ok(())
     }
 
     #[test]

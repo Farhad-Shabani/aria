@@ -191,6 +191,7 @@ dependencies = [
  "aria-settings",
  "aria-testkit",
  "getrandom 0.4.3",
+ "glob",
  "rusqlite",
  "rustix",
  "serde",

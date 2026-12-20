@@ -62,11 +62,12 @@ pub(crate) fn extract_with_claude(
     timeout: Duration,
 ) -> Result<String, AssistantError> {
     let run = Run {
-        cli: &Cli::Claude,
+        cli: &Cli::Claude(Default::default()),
         input: message.into(),
         steps: None,
         cancel,
         timeout,
+        preparation: Duration::ZERO,
     };
     run.execute(
         extraction_command(workdir, model, system_prompt),
@@ -101,9 +102,14 @@ fn confine(command: &mut Command, tools: Tools) {
 pub(super) fn run_chat(
     mut run: Run<'_>,
     binary: &Path,
+    home: &Path,
     spec: SessionSpec<'_>,
 ) -> Result<Reply, AssistantError> {
     let mut command = chat_command(binary, spec);
+    if std::env::home_dir().as_deref() != Some(home) {
+        command.env_remove("CLAUDE_CONFIG_DIR");
+    }
+    command.env("HOME", home);
     let _skills = run.prepare(|timeout, cancel| skills::attach(&mut command, timeout, cancel))?;
     run.execute(command, |output| parse_claude(&output.stdout))
 }
@@ -341,7 +347,7 @@ pub(super) fn step(line: &str) -> Result<Option<Step>, serde_json::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::argv;
+    use super::super::tests::{TEST_CLAUDE, argv};
     use super::*;
 
     #[test]
@@ -486,12 +492,12 @@ mod tests {
         ];
         for (line, expected) in cases {
             assert_eq!(
-                super::super::step(&Cli::Claude, &line).expect("json"),
+                super::super::step(&TEST_CLAUDE, &line).expect("json"),
                 expected,
                 "{line}"
             );
         }
-        assert!(super::super::step(&Cli::Claude, "not json").is_err());
+        assert!(super::super::step(&TEST_CLAUDE, "not json").is_err());
     }
 
     #[test]

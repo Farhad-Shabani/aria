@@ -116,7 +116,7 @@ pub struct CliAssistant {
 impl CliAssistant {
     pub fn for_id(id: AssistantId, home: &Path, codex_home: &Path) -> Option<Self> {
         let cli = match id {
-            AssistantId::ClaudeCode => Cli::Claude,
+            AssistantId::ClaudeCode => Cli::Claude(home.into()),
             AssistantId::Codex => Cli::Codex(codex_home.into()),
             AssistantId::Antigravity => Cli::Antigravity(home.into()),
             AssistantId::LocalModel => return None,
@@ -160,7 +160,7 @@ impl Assistant for CliAssistant {
     fn models(&self, cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
         let command = self.cli.account_command(&self.binary)?;
         match self.cli {
-            Cli::Claude => claude::models(command, cancel),
+            Cli::Claude(_) => claude::models(command, cancel),
             Cli::Codex(_) => codex::models(command, cancel),
             Cli::Antigravity(_) => antigravity::models(command, cancel),
         }
@@ -192,11 +192,12 @@ impl Assistant for CliAssistant {
             steps: None,
             cancel,
             timeout,
+            preparation: Duration::ZERO,
         };
         let path = directory.path();
         let model = request.model_id;
         match &self.cli {
-            Cli::Claude => run.execute(
+            Cli::Claude(_) => run.execute(
                 claude::prompt_command(&self.binary, path, model),
                 |output| claude::parse_prompt(&output.stdout),
             ),
@@ -232,7 +233,7 @@ const UNFAMILIAR_STATUS: &str = "its status check gave an answer Aria doesn’t 
 const UNREADABLE_STATUS: &str = "its status check couldn’t be read";
 #[derive(Clone, Debug)]
 enum Cli {
-    Claude,
+    Claude(PathBuf),
     Codex(PathBuf),
     Antigravity(PathBuf),
 }
@@ -240,7 +241,7 @@ enum Cli {
 impl Cli {
     fn program(&self) -> &'static Program {
         match self {
-            Self::Claude => &claude::PROGRAM,
+            Self::Claude(_) => &claude::PROGRAM,
             Self::Codex(_) => &codex::PROGRAM,
             Self::Antigravity(_) => &antigravity::PROGRAM,
         }
@@ -332,6 +333,7 @@ impl Session for CliSession {
             steps: Some(steps),
             cancel,
             timeout,
+            preparation: Duration::ZERO,
         };
         let resume = self.resume.as_deref();
         let spec = SessionSpec {
@@ -340,7 +342,7 @@ impl Session for CliSession {
             resume,
         };
         let reply = match cli {
-            Cli::Claude => claude::run_chat(run, binary, spec),
+            Cli::Claude(home) => claude::run_chat(run, binary, home, spec),
             Cli::Codex(_) => run.execute(codex::chat_command(binary, spec, cancel)?, |output| {
                 codex::parse_chat(&output.stdout, resume)
             }),
@@ -363,6 +365,7 @@ struct Run<'a> {
     steps: Option<&'a mut dyn StepSink>,
     cancel: &'a CancelToken,
     timeout: Duration,
+    preparation: Duration,
 }
 
 impl Run<'_> {
@@ -375,10 +378,7 @@ impl Run<'_> {
         if self.cancel.is_cancelled() {
             return Err(AssistantError::Cancelled);
         }
-        self.timeout = self
-            .timeout
-            .checked_sub(started.elapsed())
-            .ok_or(AssistantError::Timeout(self.timeout))?;
+        self.preparation = started.elapsed();
         Ok(prepared)
     }
 
@@ -388,6 +388,10 @@ impl Run<'_> {
         parse: impl FnOnce(&Output) -> Result<T, AssistantError>,
     ) -> Result<T, AssistantError> {
         let mut warned = false;
+        let remaining = self
+            .timeout
+            .checked_sub(self.preparation)
+            .ok_or(AssistantError::Timeout(self.timeout))?;
         let output = run_cli(
             &mut command,
             &self.input,
@@ -409,8 +413,12 @@ impl Run<'_> {
                 }
             },
             self.cancel,
-            self.timeout,
-        )?;
+            remaining,
+        )
+        .map_err(|error| match error {
+            AssistantError::Timeout(_) => AssistantError::Timeout(self.timeout),
+            other => other,
+        })?;
         output.reply(parse(&output))
     }
 }
@@ -439,7 +447,7 @@ fn step(cli: &Cli, line: &str) -> Result<Option<Step>, Unparsed> {
         return Ok(None);
     }
     match cli {
-        Cli::Claude => claude::step(line),
+        Cli::Claude(_) => claude::step(line),
         Cli::Codex(_) => codex::step(line),
         Cli::Antigravity(_) => antigravity::step(line),
     }
