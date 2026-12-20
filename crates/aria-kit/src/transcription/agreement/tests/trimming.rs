@@ -2406,6 +2406,39 @@ fn a_cap_cut_defers_unconfirmed_edge_words_when_buffer_has_delivered() {
 }
 
 #[test]
+fn a_finished_recording_revises_a_clipped_tail_after_a_single_decode() {
+    const SPOKEN: [Spoken; 4] = [
+        ("calls", 8_000, 0.0, 0.65),
+        ("for", 7_000, 0.7, 1.35),
+        ("rain", 6_000, 1.7, 2.15),
+        ("tomorrow", 5_000, 2.2, 2.6),
+    ];
+    let mut recording = recorded(&spoken_audio(&SPOKEN, 3.0));
+    let run = run(
+        AgreementState::new(Cadence::from_millis(500, 2_000), WindowOpening::Anywhere),
+        &mut recording,
+        None,
+        |window| {
+            let (mut words, mut timings) = whole_words(&SPOKEN, window);
+            if window.len() == sample_at(2.0) {
+                words.extend(["the", "water"]);
+                timings.extend(
+                    [TimedWord {
+                        start: 1.8,
+                        end: 1.8,
+                    }; 2],
+                );
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |_| {},
+    );
+
+    assert_eq!(run.segments, ["calls for", "rain tomorrow"]);
+    assert_eq!(run.transcript(), "calls for rain tomorrow");
+}
+
+#[test]
 fn a_cap_cut_flushes_when_nothing_delivered_in_buffer_even_if_carried_word_retimes() {
     const SPOKEN: [Spoken; 7] = [
         ("alpha", 8_000, 0.0, 0.5),

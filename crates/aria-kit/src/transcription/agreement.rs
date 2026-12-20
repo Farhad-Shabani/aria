@@ -804,17 +804,9 @@ impl AgreementState {
         )
     }
 
-    /// The buffer must go whether or not the speaker paused. When this
-    /// buffer has delivered timed words and a cut lands past its opening —
-    /// a little before the last delivered word's end, any skipped speech,
-    /// and the first waiting word's start — the unconfirmed tail waits for
-    /// the next buffer instead of going out clipped at the cap. Otherwise
-    /// the unconfirmed tail goes out, and the cut lands a little before the
-    /// last delivered word or the skipped speech, whichever comes first. A
-    /// later cut would lose short words the model missed in between.
-    /// Without timings the cut lands at the end: an earlier one would
-    /// re-decode words just typed. Skipped speech too near the opening to
-    /// cut before is ignored, or the words heard after it would be lost.
+    /// A cap must advance even without a pause. Keep the edge for the next
+    /// decode where timings allow it. Otherwise release the tail and cut
+    /// before any skipped speech, or at the end without timings.
     fn cap_cut(
         &mut self,
         recording: &RecordingReader,
@@ -826,21 +818,16 @@ impl AgreementState {
         let skipped = self
             .skipped_speech(loudness)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer.start());
-        let deferred_cut = (!self.untimed && !self.buffer.agreement.delivered.own().is_empty())
-            .then(|| self.buffer.agreement.delivered.through())
-            .flatten()
-            .and_then(|through| {
-                let mut cut = through.saturating_sub(CUT_OVERLAP_SAMPLES);
-                if let Some(at) = skipped {
-                    cut = cut.min(at.saturating_sub(CUT_OVERLAP_SAMPLES));
-                }
-                if let Some(word) = self.buffer.agreement.waiting().first() {
-                    cut = cut.min(word.span.as_ref()?.start);
-                }
-                (cut > self.buffer.start()).then_some(cut.min(available))
-            });
-        let (tail, cut) = match deferred_cut {
-            Some(cut) => (None, cut),
+        let edge = available - self.cadence.stride_samples as u64;
+        let deferred = self.deferred_cap_cut(edge, skipped);
+        let keep_waiting = deferred.is_some();
+        let (tail, cut) = match deferred {
+            Some((prefix, cut)) => {
+                let agreement = &mut self.buffer.agreement;
+                agreement.words_out = prefix.end;
+                let tail = agreement.deliver(prefix);
+                (self.commit(ordinals, tail), cut.min(available))
+            }
             None => {
                 let tail = self.buffer.agreement.take_tail(skipped);
                 let tail = self.commit(ordinals, tail);
@@ -861,7 +848,7 @@ impl AgreementState {
             BufferPause::None | BufferPause::BrokenAt(_) => None,
         };
         let lookback = self.lookback_before(cut, recording, loudness);
-        let agreement = if deferred_cut.is_some() {
+        let agreement = if keep_waiting {
             self.buffer
                 .agreement
                 .next_buffer_keeping_waiting(cut, lookback)
@@ -875,6 +862,39 @@ impl AgreementState {
             agreement,
         };
         tail
+    }
+
+    fn deferred_cap_cut(
+        &self,
+        edge: u64,
+        skipped: Option<u64>,
+    ) -> Option<(std::ops::Range<usize>, u64)> {
+        if self.untimed {
+            return None;
+        }
+        let agreement = &self.buffer.agreement;
+        let mut prefix = agreement.words_out..agreement.words_out;
+        let through = if agreement.delivered.own().is_empty() {
+            // A file can fill the buffer on its first decode. Keep words
+            // that only the final stride could have introduced.
+            let tail = agreement.tail_range(skipped);
+            let words = &agreement.candidate;
+            let offset = words[tail.clone()]
+                .iter()
+                .position(|word| word.span.as_ref().is_some_and(|span| span.start >= edge))?;
+            let split = tail.start + offset;
+            prefix = tail.start..before_split_number(words, tail.start, split);
+            words[prefix.clone()].last()?.span.as_ref()?.end
+        } else {
+            agreement.delivered.through()?
+        };
+        let mut cut = skipped
+            .map_or(through, |at| at.min(through))
+            .saturating_sub(CUT_OVERLAP_SAMPLES);
+        if let Some(word) = agreement.candidate.get(prefix.end) {
+            cut = cut.min(word.span.as_ref()?.start);
+        }
+        (cut > self.buffer.start()).then_some((prefix, cut))
     }
 
     /// Where a cut lands so the next buffer hears the last delivered word
