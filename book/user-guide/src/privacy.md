@@ -62,22 +62,15 @@ stay on your computer.
   text Aria pastes through the clipboard on Linux or into a Mac terminal. Aria
   asks clipboard managers to skip it on Mac and Linux, but they may ignore that
   hint.
-- **Key presses:** Aria watches for its shortcuts. On a Mac, it also checks
-  **Return** and **Esc** during dictation. While Aria tracks an insertion for
-  undo, it checks for typing and editing keys so an edit cancels undo.
-  Aria never records or logs what you type.
+- **Key presses:** Aria watches for your Aria shortcuts. On a Mac, it also
+  watches **Return**, **Esc**, and whether you edit while dictating. It never
+  records or logs what you type.
 - **Linux keyboard access:** The [udev rule](./permissions.md#on-linux) for the
   Aria key lets every program you run read every key and send input.
-- **Focused text fields on a Mac:** Aria reads a few characters beside the
-  cursor for spacing, streaming, and inline previews. It skips password fields.
-  Aria never saves or logs text it reads from a field.
-- **[Undo on a Mac](./macos.md#cancel-with-esc):** Aria keeps up to 64 KiB of
-  dictated text in memory while you can undo it. While typing into a native
-  field, Aria reads the typed range in short spans to track editor formatting
-  changes. When you ask to undo, it reads the typed range to confirm the words
-  still match. That range can cover the whole field. In a pinned tmux pane, Aria
-  captures the cursor line once before typing, and captures the visible pane
-  while verifying undo. Aria never logs or saves text it reads for undo.
+- **Focused text fields on a Mac:** Aria reads text beside the cursor for
+  spacing, streaming, and inline previews. For [undo](./macos.md#cancel-with-esc),
+  Aria reads the text it typed and, in tmux, the visible pane. Aria skips
+  password fields and never saves or logs what it reads.
 
 ## Chats
 
