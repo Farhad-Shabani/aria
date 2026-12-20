@@ -66,15 +66,7 @@ final class StatusController: ObservableObject {
 
     /// From the event stream, which sends nil whenever it carries nothing.
     func receive(_ event: Aria_Daemon_V1_DictationEvent?) {
-        let change = press.apply(
-            event, foreground: picker.foreground, now: effects.now(), frontmostApp: effects.frontmostApp)
-        // An event can change the press's microphone or voice with nothing
-        // new in front.
-        if let change {
-            apply(change)
-        } else {
-            render()
-        }
+        apply(press.apply(event, foreground: picker.foreground, now: effects.now(), frontmostApp: effects.frontmostApp))
     }
 
     /// From the event stream, which sends nil whenever it carries nothing.
@@ -93,7 +85,9 @@ final class StatusController: ObservableObject {
 
     /// A pill that ended keeps its place for its own lifetime, then lets go.
     /// A change that leaves the foreground alone leaves its expiry running.
-    private func apply(_ change: PillChange) {
+    private func apply(_ change: PillChange?) {
+        // The microphone, voice or Ask glow can change without replacing the foreground.
+        guard let change else { return render() }
         guard case .changed(let next) = picker.apply(change) else { return }
         expiry?.cancel()
         expiry = nil
@@ -135,11 +129,7 @@ final class StatusController: ObservableObject {
             dismissAskFailure()
             apply(.askNotice(.preparingAsk, recording: nil))
         case .recording(let id):
-            if let change = press.noteAsk(id, foreground: picker.foreground, now: effects.now()) {
-                apply(change)
-            } else {
-                render()
-            }
+            apply(press.noteAsk(id, foreground: picker.foreground, now: effects.now()))
         case .ended:
             let run = press.endAsk(foreground: picker.foreground)
             if run != nil || picker.foreground?.state == .preparingAsk {
@@ -161,7 +151,6 @@ final class StatusController: ObservableObject {
     func dismissAskFailure() {
         if askFailure != nil { askFailure = nil }
     }
-
 }
 
 extension StatusController {

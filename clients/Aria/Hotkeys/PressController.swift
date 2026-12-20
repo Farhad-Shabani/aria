@@ -93,8 +93,9 @@ final class PressController {
     ) async {
         var recording: RunID?
         let opened: @MainActor (UInt64) -> Void = { id in
-            recording = .recording(id)
-            started(.recording(id))
+            let run = RunID.recording(id)
+            recording = run
+            started(run)
         }
         guard canRun(), let heard = try? await record(projectDirectory: nil, opened: opened) else {
             gesture.abandon()

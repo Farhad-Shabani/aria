@@ -168,7 +168,7 @@ struct AriaApp: App {
     }
 }
 
-struct AskFailureRow: View {
+private struct AskFailureRow: View {
     @ObservedObject var status: StatusController
     let openSettingsFile: () -> Void
 

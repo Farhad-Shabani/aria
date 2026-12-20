@@ -53,10 +53,7 @@ struct PressPill {
         frontmostApp: @MainActor () -> NSRunningApplication?
     ) -> PillChange? {
         guard let event else {
-            heard.apply(nil)
-            capturedOn = nil
-            vocabulary = nil
-            isTooQuiet = false
+            clearRecordingDetails()
             guard let recording, recording.source != .stream, recording.isShown(in: foreground) else {
                 self.recording = nil
                 return .reset
@@ -135,6 +132,10 @@ struct PressPill {
 
     private mutating func beginRecording(_ recording: Recording) {
         self.recording = recording
+        clearRecordingDetails()
+    }
+
+    private mutating func clearRecordingDetails() {
         heard.apply(nil)
         capturedOn = nil
         vocabulary = nil
