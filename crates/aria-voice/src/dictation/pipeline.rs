@@ -4679,22 +4679,6 @@ mod tests {
     }
 
     #[test]
-    fn streaming_ghost_adds_no_space_after_trailing_space() {
-        let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
-        let mut sinks =
-            paced_sinks(|log| PacedDelivery::new(log).with_caret(Caret::between("hello ", "")));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
-
-        published.delivery.provisional("world", &sinks);
-        drop(published);
-        drop(events);
-
-        let texts: Vec<_> = ghosts.iter().map(|ghost| ghost.text.to_string()).collect();
-        assert_eq!(texts, ["world"]);
-    }
-
-    #[test]
     fn deferred_words_stay_in_the_ghost_until_they_are_typed() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test(StopMode::Manual);

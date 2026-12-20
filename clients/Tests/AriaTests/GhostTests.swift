@@ -234,6 +234,25 @@ final class GhostStateTests: XCTestCase {
 }
 
 final class GhostLayoutTests: XCTestCase {
+    private func makeLayout(
+        caret: CGRect,
+        field: CGRect? = nil,
+        primaryScreenHeight: CGFloat = 1000,
+        screens: [CGRect] = [],
+        ascender: CGFloat = 12,
+        descender: CGFloat = -4
+    ) throws -> GhostLayout {
+        try XCTUnwrap(
+            GhostLayout(
+                caret: caret,
+                field: field,
+                primaryScreenHeight: primaryScreenHeight,
+                screens: screens,
+                ascender: ascender,
+                descender: descender
+            ))
+    }
+
     private func layoutLines(
         _ content: NSAttributedString,
         size: CGSize
@@ -261,14 +280,10 @@ final class GhostLayoutTests: XCTestCase {
     }
 
     func testAFieldWrapsTheGhostLikeItsOwnText() throws {
-        let layout = try XCTUnwrap(
-            GhostLayout(
-                caret: CGRect(x: 160, y: 100, width: 0, height: 20),
-                field: CGRect(x: 100, y: 90, width: 300, height: 200),
-                primaryScreenHeight: 1000,
-                ascender: 12,
-                descender: -4
-            ))
+        let layout = try makeLayout(
+            caret: CGRect(x: 160, y: 100, width: 0, height: 20),
+            field: CGRect(x: 100, y: 90, width: 300, height: 200)
+        )
         XCTAssertEqual(layout.firstLineIndent, 60)
         XCTAssertEqual(layout.lineHeight, 20)
         XCTAssertEqual(layout.lineCount, 6)
@@ -278,42 +293,27 @@ final class GhostLayoutTests: XCTestCase {
     }
 
     func testAShortFieldStillHoldsOneLine() throws {
-        let layout = try XCTUnwrap(
-            GhostLayout(
-                caret: CGRect(x: 160, y: 100, width: 0, height: 20),
-                field: CGRect(x: 100, y: 95, width: 300, height: 20),
-                primaryScreenHeight: 1000,
-                ascender: 12,
-                descender: -4
-            ))
+        let layout = try makeLayout(
+            caret: CGRect(x: 160, y: 100, width: 0, height: 20),
+            field: CGRect(x: 100, y: 95, width: 300, height: 20)
+        )
         XCTAssertEqual(layout.lineCount, 1)
         XCTAssertEqual(layout.frame.height, 20)
         XCTAssertEqual(layout.frame.maxY, 900)
     }
 
     func testPartialRemainingHeightFloorsToWholeLines() throws {
-        let layout = try XCTUnwrap(
-            GhostLayout(
-                caret: CGRect(x: 160, y: 100, width: 0, height: 20),
-                field: CGRect(x: 100, y: 80, width: 300, height: 55),
-                primaryScreenHeight: 1000,
-                ascender: 12,
-                descender: -4
-            ))
+        let layout = try makeLayout(
+            caret: CGRect(x: 160, y: 100, width: 0, height: 20),
+            field: CGRect(x: 100, y: 80, width: 300, height: 55)
+        )
         // 35pt remain below caret.minY: one full 20pt line, never a half-sliced second line.
         XCTAssertEqual(layout.lineCount, 1)
         XCTAssertEqual(layout.frame.height, 20)
     }
 
     func testWithoutAFieldTheGhostFloatsFromTheCaret() throws {
-        let layout = try XCTUnwrap(
-            GhostLayout(
-                caret: CGRect(x: 160, y: 100, width: 0, height: 20),
-                field: nil,
-                primaryScreenHeight: 1000,
-                ascender: 12,
-                descender: -4
-            ))
+        let layout = try makeLayout(caret: CGRect(x: 160, y: 100, width: 0, height: 20))
         XCTAssertEqual(layout.firstLineIndent, 0)
         XCTAssertEqual(layout.frame.minX, 160)
         XCTAssertEqual(layout.frame.width, GhostLayout.floatingWidth)
@@ -323,15 +323,11 @@ final class GhostLayoutTests: XCTestCase {
     func testFloatingLayoutClampsToTheActiveScreenEdges() throws {
         let primary = CGRect(x: 0, y: 0, width: 1000, height: 800)
         let secondary = CGRect(x: 1000, y: 0, width: 1000, height: 800)
-        let layout = try XCTUnwrap(
-            GhostLayout(
-                caret: CGRect(x: 1850, y: 750, width: 0, height: 20),
-                field: nil,
-                primaryScreenHeight: primary.height,
-                screens: [primary, secondary],
-                ascender: 12,
-                descender: -4
-            ))
+        let layout = try makeLayout(
+            caret: CGRect(x: 1850, y: 750, width: 0, height: 20),
+            primaryScreenHeight: primary.height,
+            screens: [primary, secondary]
+        )
         XCTAssertEqual(layout.frame.minX, 1850)
         XCTAssertEqual(layout.frame.width, 150)
         XCTAssertEqual(layout.lineCount, 2)
@@ -344,14 +340,10 @@ final class GhostLayoutTests: XCTestCase {
             CGRect(x: 100, y: 90, width: -10, height: 20),
             CGRect(x: 100, y: 90, width: 300, height: -20),
         ] {
-            let floating = try XCTUnwrap(
-                GhostLayout(
-                    caret: CGRect(x: 160, y: 100, width: 0, height: 20),
-                    field: badField,
-                    primaryScreenHeight: 1000,
-                    ascender: 12,
-                    descender: -4
-                ))
+            let floating = try makeLayout(
+                caret: CGRect(x: 160, y: 100, width: 0, height: 20),
+                field: badField
+            )
             XCTAssertEqual(floating.frame.minX, 160)
             XCTAssertEqual(floating.frame.width, GhostLayout.floatingWidth)
         }
@@ -373,15 +365,11 @@ final class GhostLayoutTests: XCTestCase {
     }
 
     func testFractionalFrameSnapsWindowToWholePointsWithoutShiftingDrawRect() throws {
-        let layout = try XCTUnwrap(
-            GhostLayout(
-                caret: CGRect(x: 160.5, y: 100.5, width: 0, height: 20),
-                field: CGRect(x: 100.5, y: 90, width: 300, height: 200),
-                primaryScreenHeight: 1000,
-                ascender: 12,
-                descender: -4
-            ))
-        XCTAssertEqual(layout.windowFrame, layout.frame.integral)
+        let layout = try makeLayout(
+            caret: CGRect(x: 160.5, y: 100.5, width: 0, height: 20),
+            field: CGRect(x: 100.5, y: 90, width: 300, height: 200)
+        )
+        XCTAssertEqual(layout.windowFrame, CGRect(x: 100, y: 779, width: 301, height: 121))
         XCTAssertEqual(layout.windowFrame.minX + layout.drawRect.minX, layout.frame.minX, accuracy: 0.001)
         XCTAssertEqual(layout.windowFrame.maxY - layout.drawRect.minY, layout.frame.maxY, accuracy: 0.001)
         XCTAssertEqual(layout.drawRect.size, layout.frame.size)
@@ -390,14 +378,12 @@ final class GhostLayoutTests: XCTestCase {
     func testEndOfLineWrapsFirstWordIntactInsteadOfSplittingOrDroppingIt() throws {
         let font = NSFont.systemFont(ofSize: 13)
         for caretX in [CGFloat(385), CGFloat(400), CGFloat(410)] {
-            let layout = try XCTUnwrap(
-                GhostLayout(
-                    caret: CGRect(x: caretX, y: 100, width: 0, height: 16),
-                    field: CGRect(x: 100, y: 90, width: 300, height: 200),
-                    primaryScreenHeight: 1000,
-                    ascender: font.ascender,
-                    descender: font.descender
-                ))
+            let layout = try makeLayout(
+                caret: CGRect(x: caretX, y: 100, width: 0, height: 16),
+                field: CGRect(x: 100, y: 90, width: 300, height: 200),
+                ascender: font.ascender,
+                descender: font.descender
+            )
             XCTAssertLessThan(layout.firstLineIndent, layout.frame.width, "caretX=\(caretX)")
             let content = GhostText(font: font, layout: layout)
                 .attributedString(for: [GhostState.InkRun(text: "world again", ink: 1)])
@@ -416,14 +402,12 @@ final class GhostLayoutTests: XCTestCase {
 
     func testNewlineInsideGhostResetsNextParagraphIndentToLeftEdge() throws {
         let font = NSFont.systemFont(ofSize: 13)
-        let layout = try XCTUnwrap(
-            GhostLayout(
-                caret: CGRect(x: 200, y: 100, width: 0, height: 16),
-                field: CGRect(x: 100, y: 90, width: 300, height: 200),
-                primaryScreenHeight: 1000,
-                ascender: font.ascender,
-                descender: font.descender
-            ))
+        let layout = try makeLayout(
+            caret: CGRect(x: 200, y: 100, width: 0, height: 16),
+            field: CGRect(x: 100, y: 90, width: 300, height: 200),
+            ascender: font.ascender,
+            descender: font.descender
+        )
         let content = GhostText(font: font, layout: layout)
             .attributedString(for: [GhostState.InkRun(text: " first\nsecond", ink: 1)])
         let lines = layoutLines(content, size: layout.frame.size)
