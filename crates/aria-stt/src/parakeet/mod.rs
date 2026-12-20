@@ -115,11 +115,41 @@ const MAX_FAVORED_WORDS: usize = 1_000;
 
 pub struct Parakeet {
     model: Mutex<ParakeetModel>,
+    available_languages: Vec<&'static str>,
 }
 
 struct ParakeetModel {
     decoder: Box<ParakeetTDT>,
     hotwords: AppliedHotwords,
+    language: AppliedLanguage,
+}
+
+struct AppliedLanguage {
+    applied: Language,
+}
+
+impl Default for AppliedLanguage {
+    fn default() -> Self {
+        Self {
+            applied: Language::Automatic,
+        }
+    }
+}
+
+impl AppliedLanguage {
+    // Skip unchanged languages because `set_target_lang` scans the full model vocabulary.
+    fn apply<E>(
+        &mut self,
+        language: &Language,
+        set: impl FnOnce(&str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if &self.applied == language {
+            return Ok(());
+        }
+        set(language.as_str())?;
+        self.applied = language.clone();
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -217,11 +247,14 @@ impl Engine for Parakeet {
         )
         .map_err(|source| load_error(BackendError::engine(source)))?;
         check_cancelled(cancel)?;
+        let available_languages = model.available_languages();
         Ok(Self {
             model: Mutex::new(ParakeetModel {
                 decoder: Box::new(model),
                 hotwords: AppliedHotwords::default(),
+                language: AppliedLanguage::default(),
             }),
+            available_languages,
         })
     }
 }
@@ -236,27 +269,40 @@ impl StreamingEngine for Parakeet {
 }
 
 impl Recognizer for Parakeet {
-    /// Accepts any language: the engine takes no language input.
     fn validate_language(
         &self,
-        _language: &Language,
-        _cancel: &CancelToken,
+        language: &Language,
+        cancel: &CancelToken,
     ) -> Result<(), TranscriptionError> {
-        Ok(())
+        check_cancelled(cancel)?;
+        supported_language(&self.available_languages, language)
     }
 
     fn recognize_with(
         &self,
         samples: &[f32],
-        _language: &Language,
+        language: &Language,
         cancel: &CancelToken,
     ) -> Result<Hypothesis, TranscriptionError> {
         check_cancelled(cancel)?;
+        supported_language(&self.available_languages, language)?;
         let mut model = self
             .model
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (text, tokens) = decode_window(&mut model.decoder, samples)?;
+        check_cancelled(cancel)?;
+        let ParakeetModel {
+            decoder,
+            language: applied,
+            ..
+        } = &mut *model;
+        applied
+            .apply(language, |code| decoder.set_target_lang(code))
+            .map_err(|_| TranscriptionError::UnsupportedLanguage {
+                backend: BACKEND,
+                language: language.as_str().to_owned(),
+            })?;
+        let (text, tokens) = decode_window(decoder, samples)?;
         check_cancelled(cancel)?;
         let words = word_timings(tokens.iter().map(|token| {
             let timing = TimedWord {
@@ -314,6 +360,24 @@ fn execution(device: Device) -> Result<ExecutionConfig, TranscriptionError> {
     }
 }
 
+fn supported_language(available: &[&str], language: &Language) -> Result<(), TranscriptionError> {
+    let Language::Specific(code) = language else {
+        return Ok(());
+    };
+    if code
+        .as_str()
+        .split('-')
+        .next()
+        .is_some_and(|primary| available.contains(&primary))
+    {
+        return Ok(());
+    }
+    Err(TranscriptionError::UnsupportedLanguage {
+        backend: BACKEND,
+        language: code.as_str().to_owned(),
+    })
+}
+
 /// What one window said. The bindings decode owned samples, so the window is
 /// copied out of the recording. Token mode keeps the text identical to an
 /// untimed decode — word mode would rebuild it.
@@ -337,7 +401,76 @@ fn decode_window(
 
 #[cfg(test)]
 mod tests {
+    use aria_kit::transcription::LanguageCode;
+
     use super::*;
+
+    #[test]
+    fn supported_language_accepts_listed_codes_and_region_subtags() {
+        let multilingual = ["de", "en", "ru", "auto"];
+        let english_only = ["en", "auto"];
+        let en_us = Language::Specific(LanguageCode::new("en-US").expect("valid code"));
+        let ru = Language::Specific(LanguageCode::new("ru").expect("valid code"));
+        let ja = Language::Specific(LanguageCode::new("ja").expect("valid code"));
+
+        assert!(supported_language(&multilingual, &Language::Automatic).is_ok());
+        assert!(supported_language(&multilingual, &en_us).is_ok());
+        assert!(supported_language(&multilingual, &ru).is_ok());
+        assert!(matches!(
+            supported_language(&multilingual, &ja),
+            Err(TranscriptionError::UnsupportedLanguage { backend, language })
+                if backend == BACKEND && language == "ja"
+        ));
+        assert!(supported_language(&english_only, &en_us).is_ok());
+        assert!(matches!(
+            supported_language(&english_only, &ru),
+            Err(TranscriptionError::UnsupportedLanguage { backend, language })
+                if backend == BACKEND && language == "ru"
+        ));
+    }
+
+    #[test]
+    fn language_reaches_the_model_only_when_it_changes() {
+        let mut applied = AppliedLanguage::default();
+        let mut calls = Vec::new();
+        let english = Language::Specific(LanguageCode::english());
+        let russian = Language::Specific(LanguageCode::new("ru").expect("valid code"));
+
+        applied
+            .apply::<()>(&Language::Automatic, |code| {
+                calls.push(code.to_owned());
+                Ok(())
+            })
+            .unwrap();
+        applied
+            .apply::<()>(&english, |code| {
+                calls.push(code.to_owned());
+                Ok(())
+            })
+            .unwrap();
+        applied
+            .apply::<()>(&english, |code| {
+                calls.push(code.to_owned());
+                Ok(())
+            })
+            .unwrap();
+        let failed = applied.apply(&russian, |_| Err("unsupported"));
+        assert!(failed.is_err());
+        applied
+            .apply::<()>(&russian, |code| {
+                calls.push(code.to_owned());
+                Ok(())
+            })
+            .unwrap();
+        applied
+            .apply::<()>(&Language::Automatic, |code| {
+                calls.push(code.to_owned());
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(calls, vec!["en", "ru", "auto"]);
+    }
 
     #[test]
     fn words_reach_the_model_only_when_they_change() {

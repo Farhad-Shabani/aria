@@ -370,6 +370,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aria-parakeet"
+version = "0.1.0"
+source = "git+https://github.com/Farhad-Shabani/parakeet-rs?rev=062907876c3b8739b64f929813086ad647e7a742#062907876c3b8739b64f929813086ad647e7a742"
+dependencies = [
+ "eyre",
+ "hound",
+ "ndarray",
+ "ort",
+ "realfft",
+ "serde",
+ "serde_json",
+ "tokenizers",
+]
+
+[[package]]
 name = "aria-platform"
 version = "0.13.0"
 dependencies = [
@@ -469,13 +484,13 @@ version = "0.13.0"
 dependencies = [
  "anyhow",
  "aria-kit",
+ "aria-parakeet",
  "aria-testkit",
  "base64 0.23.1",
  "candle-core",
  "candle-nn",
  "candle-transformers",
  "ort",
- "parakeet-rs",
  "serde",
  "serde_json",
  "tempfile",
@@ -3091,22 +3106,6 @@ checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "parakeet-rs"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7b670d1b7da5f4b0aa10d636f6d2b6e954da3c5e50071cdd3bbac1e4cbb0a69"
-dependencies = [
- "eyre",
- "hound",
- "ndarray",
- "ort",
- "realfft",
- "serde",
- "serde_json",
- "tokenizers",
 ]
 
 [[package]]
