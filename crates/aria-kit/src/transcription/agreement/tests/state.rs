@@ -254,11 +254,11 @@ fn a_pending_segment_keeps_its_audio_from_being_released() {
     )
     .unwrap();
     pending.source_window = Some(STRIDE as u64..2 * STRIDE as u64);
-    state.pending_segment = Some(pending);
+    state.pending_segments.push_back(pending);
     state.untimed = true;
     assert_eq!(state.retained_from(), STRIDE as u64);
 
-    state.pending_segment = None;
+    state.pending_segments.clear();
     assert_eq!(state.retained_from(), 10 * STRIDE as u64);
 }
 
@@ -352,14 +352,16 @@ fn an_untimed_cap_tail_keeps_the_decode_window_after_trim() {
         .buffer
         .agreement
         .next_buffer(state.decoded_end, state.decoded_end);
-    let first = state.one_at_a_time(confirmed, tail).unwrap();
+    let first = state
+        .release_segments(confirmed.into_iter().chain(tail))
+        .unwrap();
     assert_eq!(first.span(), None);
     assert_eq!(
         first.source_window(),
         Some(STRIDE as u64..10 * STRIDE as u64)
     );
     assert_eq!(state.retained_from(), STRIDE as u64);
-    let pending = state.pending_segment.as_ref().unwrap();
+    let pending = state.pending_segments.front().unwrap();
     assert_eq!(pending.source_window(), first.source_window());
     assert_eq!(pending.span(), None);
 }

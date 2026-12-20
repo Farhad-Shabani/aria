@@ -90,10 +90,12 @@ impl Loudness {
             .collect();
         let loudest = squares.iter().copied().fold(0.0_f32, f32::max);
         let quiet = loudest * TRIM_QUIET_FRACTION;
-        // Capped at `quiet`, so every loud frame is also speech.
+        // Capped at `quiet` above `QUIETEST_SPEECH` so loud speech counts as
+        // speech while dither never does.
         let speech = (room_noise(&squares) * SPEECH_OVER_NOISE)
             .max(SILENCE_FLOOR)
-            .min(quiet);
+            .min(quiet)
+            .max(QUIETEST_SPEECH);
         Self {
             squares,
             loudest,

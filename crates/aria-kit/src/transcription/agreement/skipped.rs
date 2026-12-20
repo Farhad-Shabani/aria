@@ -10,10 +10,9 @@ use super::{HEARD_MARGIN_FRAMES, Word};
 /// skipped speech: about half a second, longer than a cough or a breath.
 const UNHEARD_SPEECH_FRAMES: usize = 17;
 
-/// Where speech no heard word accounts for begins, from the frame that
-/// holds `from` on:
-/// the first of enough speech frames in a row outside every word's
-/// timing. An untimed word leaves no speech skipped.
+/// Sample span of the first stretch of speech no heard word accounts for,
+/// from the frame that holds `from` on. An untimed word leaves no speech
+/// skipped.
 ///
 /// Before the last heard word, only loud frames count. The model skipped
 /// past softer sound there to reach that word, so it is background. Past
@@ -28,7 +27,7 @@ pub(super) fn unheard_speech(
     words: &[Word],
     from: u64,
     reheard: Option<u64>,
-) -> Option<u64> {
+) -> Option<Range<u64>> {
     let heard = heard_frames(words, frames, loudness.frames())?;
     let past_last_word = heard
         .iter()
@@ -53,7 +52,7 @@ pub(super) fn unheard_speech(
         UNHEARD_SPEECH_FRAMES,
         |frame| unheard[frame],
     )
-    .map(|frame| frames.start(frame))
+    .map(|run| frames.start(run.start)..frames.start(run.end))
 }
 
 /// Which of the buffer's `count` frames a word covers, reaching as far as
@@ -69,14 +68,22 @@ fn heard_frames(words: &[Word], frames: FrameGrid, count: usize) -> Option<Vec<b
     Some(heard)
 }
 
-/// The first frame of the first `length` frames in a row, among `frames`,
-/// that `holds` for.
-fn first_run(frames: Range<usize>, length: usize, holds: impl Fn(usize) -> bool) -> Option<usize> {
+fn first_run(
+    frames: Range<usize>,
+    length: usize,
+    holds: impl Fn(usize) -> bool,
+) -> Option<Range<usize>> {
     let mut run = 0;
+    let end = frames.end;
     for frame in frames {
         run = if holds(frame) { run + 1 } else { 0 };
         if run == length {
-            return Some(frame + 1 - length);
+            let start = frame + 1 - length;
+            let mut stop = frame + 1;
+            while stop < end && holds(stop) {
+                stop += 1;
+            }
+            return Some(start..stop);
         }
     }
     None

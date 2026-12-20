@@ -61,6 +61,28 @@ fn replay(
     )
 }
 
+fn replay_finished(audio: &[i16], decode: impl FnMut(&[f32]) -> Hypothesis) -> Run {
+    let samples: Vec<f32> = audio
+        .iter()
+        .map(|&sample| f32::from(sample) / crate::audio::PCM_SCALE)
+        .collect();
+    let mut recording = RecordingReader::from_samples(&samples);
+    run(
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
+        &mut recording,
+        None,
+        decode,
+        |_| {},
+    )
+}
+
+fn drop_word(words: &mut Vec<&str>, timings: &mut Vec<TimedWord>, target: &str) {
+    if let Some(index) = words.iter().position(|&word| word == target) {
+        words.remove(index);
+        timings.remove(index);
+    }
+}
+
 fn strides(audio: &[i16]) -> Vec<Vec<i16>> {
     audio.chunks(STRIDE).map(<[i16]>::to_vec).collect()
 }
@@ -98,7 +120,7 @@ fn whole_words(spoken: &[Spoken], window: &[f32]) -> (Vec<&'static str>, Vec<Tim
 }
 
 fn unheard_speech(loudness: &Loudness, words: &[Word]) -> Option<u64> {
-    skipped::unheard_speech(loudness, FrameGrid::new(0), words, 0, None)
+    skipped::unheard_speech(loudness, FrameGrid::new(0), words, 0, None).map(|span| span.start)
 }
 
 fn timed_word(first_frame: usize, frames: usize) -> Word {
@@ -1801,4 +1823,360 @@ fn a_mark_read_at_a_cut_never_reaches_the_words_after_it() {
             HeardBoundary::Ended
         ]
     );
+}
+
+#[test]
+fn a_final_buffer_whose_speech_has_no_words_is_redecoded() {
+    const SPOKEN: [Spoken; 2] = [("hello", 8_000, 1.0, 1.4), ("world", 7_000, 1.5, 2.1)];
+    let audio = spoken_audio(&SPOKEN, 2.5);
+    let mut calls = 0;
+
+    let run = replay_finished(&audio, |window| {
+        calls += 1;
+        if window.len() >= sample_at(2.4) {
+            Hypothesis::new("")
+        } else {
+            whole_hypothesis(&SPOKEN, window)
+        }
+    });
+
+    assert_eq!(calls, 2);
+    assert_eq!(run.transcript(), "hello world");
+}
+
+#[test]
+fn a_final_decode_that_skips_speech_between_words_redecodes_the_gap() {
+    const SPOKEN: [Spoken; 3] = [
+        ("before", 8_000, 0.0, 0.4),
+        ("missing", 7_000, 0.6, 1.3),
+        ("after", 6_000, 1.5, 1.9),
+    ];
+    let audio = spoken_audio(&SPOKEN, 2.2);
+
+    let run = replay_finished(&audio, |window| {
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        if window.len() >= sample_at(2.1) {
+            drop_word(&mut words, &mut timings, "missing");
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.segments, ["before", "missing after"]);
+    assert_eq!(run.transcript(), "before missing after");
+}
+
+#[test]
+fn a_final_redecode_starts_before_a_short_missed_word_ahead_of_skipped_speech() {
+    const SPOKEN: [Spoken; 3] = [
+        ("a", 8_000, 0.0, 0.4),
+        ("b", 6_000, 0.5, 0.8),
+        ("c", 7_000, 0.9, 1.6),
+    ];
+    let audio = spoken_audio(&SPOKEN, 2.0);
+
+    let run = replay_finished(&audio, |window| {
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        if words.first() == Some(&"a") {
+            words.truncate(1);
+            timings.truncate(1);
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.transcript(), "a b c");
+}
+
+#[test]
+fn unrecovered_skipped_speech_at_finish_still_delivers_trailing_words_once() {
+    const SPOKEN: [Spoken; 2] = [("before", 8_000, 0.0, 0.4), ("after", 6_000, 1.8, 2.2)];
+    let mut audio = spoken_audio(&SPOKEN, 2.5);
+    audio[sample_at(0.6)..sample_at(1.5)].fill(3_000);
+    let mut calls = 0;
+
+    let run = replay_finished(&audio, |window| {
+        calls += 1;
+        if calls == 1 {
+            whole_hypothesis(&SPOKEN, window)
+        } else {
+            Hypothesis::new("")
+        }
+    });
+
+    assert_eq!(calls, 2);
+    assert_eq!(run.segments, ["before", "after"]);
+    assert_eq!(run.transcript(), "before after");
+}
+
+#[test]
+fn skipped_speech_before_horizon_end_is_redecoded() {
+    const SPOKEN: [Spoken; 3] = [
+        ("before", 8_000, 0.0, 0.4),
+        ("missing", 7_000, 0.6, 1.3),
+        ("after", 6_000, 1.5, 1.9),
+    ];
+    let cadence = Cadence::from_millis(500, 20_000);
+    let audio = spoken_audio(&SPOKEN, 3.0);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+
+    let run = run_within(
+        Horizon::EndsAt(sample_at(2.4) as u64),
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (mut words, mut timings) = whole_words(&SPOKEN, window);
+            if window.len() >= sample_at(2.0) {
+                drop_word(&mut words, &mut timings, "missing");
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |_| {},
+    );
+
+    assert_eq!(run.segments.join(" "), "before missing after");
+}
+
+#[test]
+fn cap_cut_followed_by_tail_decodes_the_new_buffer() {
+    const SPOKEN: [Spoken; 3] = [
+        ("before", 8_000, 0.0, 0.4),
+        ("missing", 7_000, 0.6, 1.3),
+        ("after", 6_000, 1.5, 1.9),
+    ];
+    let cadence = Cadence::from_millis(500, 2_000);
+    let audio = spoken_audio(&SPOKEN, 2.0);
+    let mut batches = strides_of(cadence, &audio);
+    batches.push(Vec::new());
+    let (mut recording, pace) = paced(batches);
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (mut words, mut timings) = whole_words(&SPOKEN, window);
+            if window.len() >= sample_at(1.4)
+                && window.len() <= sample_at(2.0)
+                && words.first() == Some(&"before")
+            {
+                drop_word(&mut words, &mut timings, "missing");
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |_| {},
+    );
+
+    assert_eq!(run.transcript(), "before missing after");
+}
+
+#[test]
+fn rehear_skipped_followed_by_tail_decodes_the_new_buffer() {
+    const SPOKEN: [Spoken; 3] = [
+        ("before", 8_000, 0.0, 0.4),
+        ("missing", 7_000, 0.6, 1.3),
+        ("after", 6_000, 1.5, 1.9),
+    ];
+    let audio = spoken_audio(&SPOKEN, 2.0);
+    let batches = vec![
+        audio[..sample_at(1.95)].to_vec(),
+        audio[sample_at(1.95)..].to_vec(),
+        Vec::new(),
+    ];
+    let cadence = Cadence::from_millis(50, 20_000);
+    let (mut recording, pace) = paced(batches);
+    let mut calls = 0;
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            calls += 1;
+            let (mut words, mut timings) = whole_words(&SPOKEN, window);
+            if calls <= 2 {
+                drop_word(&mut words, &mut timings, "missing");
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |_| {},
+    );
+
+    assert_eq!(run.transcript(), "before missing after");
+}
+
+#[test]
+fn a_final_redecode_does_not_repeat_a_delivered_word_whose_audio_trails() {
+    const SPOKEN: [Spoken; 2] = [("before", 8_000, 0.0, 0.48), ("world", 7_000, 0.7, 1.4)];
+    let audio = spoken_audio(&SPOKEN, 1.6);
+    let mut calls = 0;
+
+    let run = replay_finished(&audio, |_window| {
+        calls += 1;
+        if calls == 1 {
+            Hypothesis::with_words(
+                "before",
+                vec![TimedWord {
+                    start: 0.0,
+                    end: 0.4,
+                }],
+            )
+        } else {
+            Hypothesis::with_words(
+                "before world",
+                vec![
+                    TimedWord {
+                        start: 0.0,
+                        end: 0.08,
+                    },
+                    TimedWord {
+                        start: 0.2,
+                        end: 0.9,
+                    },
+                ],
+            )
+        }
+    });
+
+    assert_eq!(calls, 2);
+    assert_eq!(run.transcript(), "before world");
+}
+
+#[test]
+fn a_shorter_final_redecode_keeps_already_heard_trailing_words() {
+    const SPOKEN: [Spoken; 4] = [
+        ("before", 8_000, 0.0, 0.4),
+        ("missing", 7_000, 0.6, 1.3),
+        ("after1", 6_000, 1.8, 2.0),
+        ("after2", 5_000, 2.05, 2.25),
+    ];
+    let audio = spoken_audio(&SPOKEN, 2.5);
+    let mut calls = 0;
+
+    let run = replay_finished(&audio, |window| {
+        calls += 1;
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        if calls == 1 {
+            drop_word(&mut words, &mut timings, "missing");
+        } else {
+            words.retain(|word| *word == "missing");
+            timings.truncate(words.len());
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(calls, 2);
+    assert_eq!(run.transcript(), "before missing after1 after2");
+}
+
+#[test]
+fn a_final_redecode_preserves_the_sentence_boundary_before_it() {
+    const SPOKEN: [Spoken; 3] = [
+        ("We", 8_000, 0.0, 0.2),
+        ("should", 7_000, 0.25, 0.45),
+        ("after", 6_000, 1.6, 2.0),
+    ];
+    let cadence = Cadence::from_millis(800, 20_000);
+    let mut audio = spoken_audio(&SPOKEN, 2.4);
+    audio[sample_at(0.6)..sample_at(1.4)].fill(3_000);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (words, timings) = whole_words(&SPOKEN, window);
+            match words.as_slice() {
+                ["We", "should"] => Hypothesis::with_words("We should.", timings),
+                ["We", "should", "after"] => Hypothesis::with_words("We should after.", timings),
+                _ => Hypothesis::new(""),
+            }
+        },
+        |_| {},
+    );
+
+    assert_eq!(run.segments, ["We should.", "after."]);
+    assert_eq!(
+        run.ended_before,
+        [HeardBoundary::Unknown, HeardBoundary::GoesOn]
+    );
+}
+
+#[test]
+fn an_untimed_final_redecode_keeps_words_that_match_earlier_delivered_text() {
+    const SPOKEN: [Spoken; 5] = [
+        ("I", 8_000, 0.0, 0.15),
+        ("want", 7_500, 0.2, 0.35),
+        ("to", 7_000, 0.4, 0.55),
+        ("go", 6_500, 0.6, 0.75),
+        ("home", 6_000, 1.0, 1.7),
+    ];
+    let audio = spoken_audio(&SPOKEN, 2.0);
+    let mut calls = 0;
+
+    let run = replay_finished(&audio, |window| {
+        calls += 1;
+        if calls == 1 {
+            let (mut words, mut timings) = whole_words(&SPOKEN, window);
+            words.truncate(4);
+            timings.truncate(4);
+            Hypothesis::with_words(words.join(" "), timings)
+        } else {
+            Hypothesis::new("go home")
+        }
+    });
+
+    assert_eq!(calls, 2);
+    assert_eq!(run.transcript(), "I want to go go home");
+}
+
+#[test]
+fn sub_floor_silence_does_not_trigger_a_final_redecode() {
+    let mut samples = vec![0.0_f32; sample_at(0.5)];
+    samples.extend(vec![0.001_f32; sample_at(1.0)]);
+    let mut recording = RecordingReader::from_samples(&samples);
+    let mut calls = 0;
+
+    let run = run(
+        AgreementState::new(Cadence::from_millis(100, 20_000), WindowOpening::Anywhere),
+        &mut recording,
+        None,
+        |_| {
+            calls += 1;
+            Hypothesis::new("")
+        },
+        |_| {},
+    );
+
+    assert_eq!(calls, 1);
+    assert_eq!(run.final_transcript, None);
+}
+
+#[test]
+fn a_short_empty_on_lead_in_press_gets_the_closing_pad_on_tail() {
+    const SPOKEN: [Spoken; 1] = [("hello", 8_000, 0.2, 0.95)];
+    let audio = spoken_audio(&SPOKEN, 1.0);
+    let cadence = Cadence::from_millis(500, 20_000);
+    let mut batches = strides_of(cadence, &audio);
+    batches.push(Vec::new());
+    let (mut recording, pace) = paced(batches);
+    let mut saw_pad = false;
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::OnLeadIn),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            if window.len() > sample_at(1.5) {
+                saw_pad = true;
+                whole_hypothesis(&SPOKEN, window)
+            } else {
+                Hypothesis::new("")
+            }
+        },
+        |_| {},
+    );
+
+    assert!(saw_pad);
+    assert_eq!(run.transcript(), "hello");
 }

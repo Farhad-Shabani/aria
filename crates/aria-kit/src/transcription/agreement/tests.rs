@@ -172,7 +172,7 @@ fn previews_replace_the_accepted_tail_and_drain_after_final_segments() {
                 events.push(format!("final:{}", segment.as_str()));
             }
             Some(TranscriptUpdate::Provisional { text: preview, .. }) => {
-                assert!(state.pending_segment.is_none());
+                assert!(state.pending_segments.is_empty());
                 events.push(format!("preview:{preview}"));
             }
             None => {}
@@ -234,7 +234,7 @@ fn consuming_previews_preserves_decodes_segments_and_completion_through_trims() 
             .expect("script succeeds")
         {
             if matches!(step.update, Some(TranscriptUpdate::Provisional { .. })) {
-                assert!(state.pending_segment.is_none());
+                assert!(state.pending_segments.is_empty());
             }
             if let Some(TranscriptUpdate::Finalized(segment)) = step.update {
                 segments.push(segment.into_text());

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use crate::audio::{RecordingReader, canonical_duration, canonical_samples};
@@ -126,14 +127,21 @@ pub struct AgreementState {
     /// Stream position the last decode reached.
     decoded_end: u64,
     transcript: Vec<String>,
-    /// A segment waiting for the next call, so a step carries one segment
-    /// even when a trim or an ending produces two.
-    pending_segment: Option<TranscriptSegment>,
+    /// Segments waiting for later calls, so a step carries one segment
+    /// even when a trim or an ending produces more than one.
+    pending_segments: VecDeque<TranscriptSegment>,
     pending_preview: Option<(String, std::ops::Range<u64>)>,
     finished: bool,
     /// The engine times no words, so a lookback can't be split off. Every
     /// buffer from here on decodes alone.
     untimed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DecodedWindow {
+    from: u64,
+    to: u64,
+    silence: usize,
 }
 
 /// A cut or a skip replaces it whole.
@@ -146,6 +154,7 @@ struct Buffer {
     /// unheard from there to the next heard word is sound, not speech, and
     /// holds no word back.
     reheard_skipped: Option<u64>,
+    last_decoded: Option<DecodedWindow>,
     agreement: Agreement,
 }
 
@@ -154,6 +163,7 @@ impl Buffer {
         Self {
             pause_level: None,
             reheard_skipped: None,
+            last_decoded: None,
             agreement: Agreement {
                 start,
                 confirmation: Confirmation::new(cadence.predictions),
@@ -250,7 +260,7 @@ impl AgreementState {
             buffer: Buffer::new(0, cadence),
             decoded_end: 0,
             transcript: Vec::new(),
-            pending_segment: None,
+            pending_segments: VecDeque::new(),
             pending_preview: None,
             finished: false,
             untimed: false,
@@ -260,7 +270,7 @@ impl AgreementState {
     /// Whether a skip is allowed: only while nothing was decoded since
     /// reading last started, so a skip loses no heard word.
     pub(super) fn skips(&self) -> bool {
-        !self.finished && self.decoded_end == self.read_from && self.pending_segment.is_none()
+        !self.finished && self.decoded_end == self.read_from && self.pending_segments.is_empty()
     }
 
     /// Starts afresh at `at`, past the speech heard so far, as a buffer
@@ -280,9 +290,9 @@ impl AgreementState {
     /// lookback decode may time before the buffer.
     pub(super) fn retained_from(&self) -> u64 {
         let pending = self
-            .pending_segment
-            .as_ref()
-            .and_then(TranscriptSegment::source_window)
+            .pending_segments
+            .iter()
+            .filter_map(TranscriptSegment::source_window)
             .map(|span| span.start);
         let waiting = self
             .buffer
@@ -363,7 +373,7 @@ impl AgreementState {
         if previews {
             check_cancelled(cancel)?;
         }
-        if let Some(segment) = self.pending_segment.take() {
+        if let Some(segment) = self.pending_segments.pop_front() {
             return Ok(Some(Pulled::Update(ChunkStep {
                 update: Some(TranscriptUpdate::Finalized(segment)),
                 transcript: None,
@@ -413,9 +423,11 @@ impl AgreementState {
                         &mut decode,
                     )?
                 }
-                Stride::Tail => self.finish_after(ordinals, None)?,
+                Stride::Tail => {
+                    self.finish_after(recording, ordinals, None, None, cancel, &mut decode)?
+                }
                 Stride::Bounded => return Ok(Some(Pulled::AtHorizon)),
-                Stride::Ended(at) => self.end(ordinals, at),
+                Stride::Ended(at) => self.end(recording, ordinals, at, cancel, &mut decode)?,
             };
             // Every stride's provisional text goes out, changed or not. The caller
             // decides what is worth showing.
@@ -530,6 +542,11 @@ impl AgreementState {
             timed(|| decode_after_silence(recording.span(decode_from..available), silence, decode));
         let hypothesis = hypothesis?;
         check_cancelled(cancel)?;
+        self.buffer.last_decoded = Some(DecodedWindow {
+            from: decode_from,
+            to: available,
+            silence,
+        });
         if hypothesis.words().is_empty() && !hypothesis.as_str().trim().is_empty() {
             self.untimed = true;
         }
@@ -542,17 +559,23 @@ impl AgreementState {
         // moves the window on.
         let skipped_in_window = skipped.map(|at| at - self.buffer.start());
         let step = if closing {
-            self.finish_after(ordinals, confirmed)?
+            self.finish_after(
+                recording,
+                ordinals,
+                confirmed,
+                Some((&loudness, pause)),
+                cancel,
+                decode,
+            )?
         } else {
             let tail =
                 self.trim_when_due(recording, ordinals, &loudness, pause, available, standing);
-            self.one_at_a_time(confirmed, tail)
+            self.release_segments(confirmed.into_iter().chain(tail))
                 .map(|segment| ChunkStep {
                     update: Some(TranscriptUpdate::Finalized(segment)),
                     transcript: None,
                 })
         };
-        // A step hands out one segment and parks any second for the next call.
         let released = step.as_ref().and_then(|step| match &step.update {
             Some(TranscriptUpdate::Finalized(segment)) => Some(segment),
             _ => None,
@@ -563,7 +586,7 @@ impl AgreementState {
             behind,
             heard_count,
             skipped_in_window,
-            [released, self.pending_segment.as_ref()],
+            released.into_iter().chain(self.pending_segments.iter()),
             standing == Standing::Settled,
         );
         Ok(step)
@@ -588,7 +611,7 @@ impl AgreementState {
             }
             BufferPause::BrokenAt(at) => Some(at),
         };
-        let words = self.words_of(hypothesis, decoded_from);
+        let words = self.words_of(hypothesis, decoded_from, self.decoded_end);
         let words = if decoded_from < self.buffer.start() {
             let window = LookbackWindow {
                 from: decoded_from,
@@ -612,10 +635,10 @@ impl AgreementState {
         words
     }
 
-    fn words_of(&self, hypothesis: &Hypothesis, from: u64) -> Vec<Word> {
+    fn words_of(&self, hypothesis: &Hypothesis, from: u64, to: u64) -> Vec<Word> {
         let texts: Vec<&str> = hypothesis.as_str().split_whitespace().collect();
         let mut spans = self
-            .spans_of(hypothesis, from, texts.len())
+            .spans_of(hypothesis, from, to, texts.len())
             .map(Vec::into_iter);
         texts
             .iter()
@@ -630,6 +653,7 @@ impl AgreementState {
         &self,
         hypothesis: &Hypothesis,
         from: u64,
+        to: u64,
         words: usize,
     ) -> Option<Vec<std::ops::Range<u64>>> {
         if hypothesis.words().len() != words {
@@ -638,7 +662,7 @@ impl AgreementState {
         let spans: Result<Vec<_>, TranscriptionError> = hypothesis
             .words()
             .iter()
-            .map(|word| word.span_in(from..self.decoded_end))
+            .map(|word| word.span_in(from..to))
             .collect();
         spans
             .inspect_err(|error| {
@@ -694,6 +718,7 @@ impl AgreementState {
             self.buffer = Buffer {
                 pause_level: Some(pause.level),
                 reheard_skipped: None,
+                last_decoded: None,
                 agreement,
             };
             return None;
@@ -777,6 +802,7 @@ impl AgreementState {
         self.buffer = Buffer {
             pause_level,
             reheard_skipped: skipped,
+            last_decoded: None,
             agreement,
         };
         tail
@@ -835,6 +861,7 @@ impl AgreementState {
         self.buffer = Buffer {
             pause_level: None,
             reheard_skipped: Some(skipped),
+            last_decoded: None,
             agreement,
         };
         true
@@ -865,22 +892,42 @@ impl AgreementState {
             from,
             self.buffer.reheard_skipped,
         )
+        .map(|span| span.start)
     }
 
-    /// A step carries one segment. When it produced two, the second waits
-    /// for the next call.
-    fn one_at_a_time(
-        &mut self,
-        first: Option<TranscriptSegment>,
-        second: Option<TranscriptSegment>,
-    ) -> Option<TranscriptSegment> {
-        match (first, second) {
-            (Some(first), Some(second)) => {
-                self.pending_segment = Some(second);
-                Some(first)
-            }
-            (first, second) => first.or(second),
+    /// End-of-stream skipped speech: no later stride can stall on opening
+    /// audio, so scanning starts at delivered speech (or buffer start).
+    /// `reheard_skipped` only masks frames once this buffer has been decoded.
+    fn skipped_speech_at_end(&self, loudness: &Loudness, heard: &[Word]) -> Option<u64> {
+        if loudness.loudest <= SILENCE_FLOOR {
+            return None;
         }
+        let from = self
+            .buffer
+            .agreement
+            .delivered
+            .through()
+            .unwrap_or(self.buffer.start())
+            .max(self.buffer.start());
+        let reheard = self.buffer.last_decoded.and(self.buffer.reheard_skipped);
+        skipped::unheard_speech(
+            loudness,
+            FrameGrid::new(self.buffer.start()),
+            heard,
+            from,
+            reheard,
+        )
+        .map(|span| span.start)
+    }
+
+    fn release_segments(
+        &mut self,
+        segments: impl IntoIterator<Item = TranscriptSegment>,
+    ) -> Option<TranscriptSegment> {
+        let mut iter = segments.into_iter();
+        let first = iter.next();
+        self.pending_segments.extend(iter);
+        first
     }
 
     /// The speech heard ended, and every decode of it is done: sends out
@@ -892,16 +939,29 @@ impl AgreementState {
     /// names words in noise. An empty last decode counts here, unlike at
     /// the end of a recording. A decoder that fell behind still heard them
     /// in its last decode, so they go out.
-    fn end(&mut self, ordinals: &mut Ordinals, at: u64) -> Option<ChunkStep> {
-        let tail = self.buffer.agreement.take_end(at);
-        let tail = self.commit(ordinals, tail);
+    fn end(
+        &mut self,
+        recording: &RecordingReader,
+        ordinals: &mut Ordinals,
+        at: u64,
+        cancel: &CancelToken,
+        decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
+    ) -> Result<Option<ChunkStep>, TranscriptionError> {
+        let segments = if self.buffer.agreement.waiting_words == WaitingWords::Heard
+            && self.decoded_end.min(at) > self.buffer.start()
+        {
+            self.drain_closing(recording, ordinals, None, Some(at), cancel, decode)?
+        } else {
+            let tail = self.buffer.agreement.take_end(at);
+            self.commit(ordinals, tail).into_iter().collect()
+        };
         // What the decodes heard past the end, or left out, stays out of
         // the provisional text too.
         self.skip_before(self.decoded_end);
-        tail.map(|segment| ChunkStep {
+        Ok(self.release_segments(segments).map(|segment| ChunkStep {
             update: Some(TranscriptUpdate::Finalized(segment)),
             transcript: None,
-        })
+        }))
     }
 
     /// Delivers whatever was never confirmed by a second decode, plus the
@@ -909,11 +969,15 @@ impl AgreementState {
     /// that returned empty still delivers the tail from the last good one.
     fn finish_after(
         &mut self,
+        recording: &RecordingReader,
         ordinals: &mut Ordinals,
         committed: Option<TranscriptSegment>,
+        measured: Option<(&Loudness, BufferPause)>,
+        cancel: &CancelToken,
+        decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
-        let tail = self.buffer.agreement.take_tail(None);
-        let tail = self.commit(ordinals, tail);
+        let mut segments: Vec<TranscriptSegment> = committed.into_iter().collect();
+        segments.extend(self.drain_closing(recording, ordinals, measured, None, cancel, decode)?);
         // Nobody spoke, which is an ordinary end to a streaming transcription, not a
         // failure. `Operation::finish` still answers `NoSpeech` for callers
         // that asked for a transcript and got none.
@@ -924,10 +988,101 @@ impl AgreementState {
         self.finished = true;
         Ok(Some(ChunkStep {
             update: self
-                .one_at_a_time(committed, tail)
+                .release_segments(segments)
                 .map(TranscriptUpdate::Finalized),
             transcript,
         }))
+    }
+
+    fn drain_closing(
+        &mut self,
+        recording: &RecordingReader,
+        ordinals: &mut Ordinals,
+        measured: Option<(&Loudness, BufferPause)>,
+        bound: Option<u64>,
+        cancel: &CancelToken,
+        decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
+    ) -> Result<Vec<TranscriptSegment>, TranscriptionError> {
+        let end = bound.map_or(self.decoded_end, |at| self.decoded_end.min(at));
+        let owned_loudness;
+        let (loudness, pause) = match measured {
+            Some(measured) => measured,
+            None => {
+                owned_loudness = Loudness::of(recording.span(self.buffer.start()..end));
+                let pause = self.buffer.pause(&owned_loudness);
+                (&owned_loudness, pause)
+            }
+        };
+        let skipped = (!matches!(pause, BufferPause::Unbroken))
+            .then(|| self.skipped_speech_at_end(loudness, &self.buffer.agreement.candidate))
+            .flatten();
+        let Some(skipped) = skipped else {
+            let tail = self.buffer.agreement.take_tail(bound);
+            return Ok(self.commit(ordinals, tail).into_iter().collect());
+        };
+        let mut segments = Vec::new();
+        let old_start = self.buffer.start();
+        let before = self.buffer.agreement.take_tail(Some(skipped));
+        if let Some(before) = self.commit(ordinals, before) {
+            segments.push(before);
+        }
+        let boundary = self.buffer.agreement.closing_boundary();
+        let after_range = self.buffer.agreement.tail_range(bound);
+        let after_words = self.buffer.agreement.candidate[after_range].to_vec();
+        let floor = self
+            .buffer
+            .agreement
+            .delivered
+            .through()
+            .unwrap_or(old_start)
+            .max(old_start);
+        let frames = FrameGrid::new(old_start);
+        let mut scan_from = frames.past(floor);
+        if self.buffer.agreement.delivered.through().is_some() && floor > old_start {
+            let fade_limit = (scan_from + HEARD_MARGIN_FRAMES).min(frames.index(skipped));
+            while scan_from < fade_limit && loudness.is_speech(scan_from) {
+                scan_from += 1;
+            }
+        }
+        let cut_floor = frames.start(scan_from).max(floor);
+        let scan_end = frames.index(skipped).min(loudness.frames());
+        let onset = (scan_from..scan_end)
+            .find(|&frame| loudness.is_speech(frame))
+            .map_or(skipped, |frame| frames.start(frame));
+        let cut = onset.saturating_sub(window::LEAD_IN_SAMPLES).max(cut_floor);
+        let silence = self.opening.closing_pad();
+        let already_decoded = self.buffer.last_decoded
+            == Some(DecodedWindow {
+                from: cut,
+                to: end,
+                silence,
+            });
+        let combined = if !already_decoded && cut < end {
+            let hypothesis = decode_after_silence(recording.span(cut..end), silence, decode)?;
+            check_cancelled(cancel)?;
+            if hypothesis.words().is_empty() && !hypothesis.as_str().trim().is_empty() {
+                self.untimed = true;
+            }
+            let words = self.words_of(&hypothesis, cut, end);
+            let words = if crammed(&words) { Vec::new() } else { words };
+            let reheard = strip_delivered_overlap(&self.buffer.agreement.delivered, words);
+            splice_reheard(reheard, after_words)
+        } else {
+            after_words
+        };
+        let tail = self.buffer.agreement.deliver_words(&combined, boundary);
+        if let Some(tail) = self.commit(ordinals, tail) {
+            segments.push(tail);
+        }
+        if let Some(remaining) = skipped::unheard_speech(loudness, frames, &combined, skipped, None)
+        {
+            tracing::warn!(
+                skipped_ms = canonical_duration(remaining.start - old_start).as_millis(),
+                gap_ms = canonical_duration(remaining.end - remaining.start).as_millis(),
+                "final decode still skipped speech"
+            );
+        }
+        Ok(segments)
     }
 }
 
@@ -1535,6 +1690,25 @@ impl Agreement {
         Some(segment.with_boundary_before(before))
     }
 
+    fn closing_boundary(&mut self) -> HeardBoundary {
+        let at_cut = self.lookback.take().and_then(|cut| cut.boundary_at_cut);
+        self.delivered
+            .boundary_before(&self.candidate[..self.words_out])
+            .or(at_cut)
+            .unwrap_or_default()
+    }
+
+    fn deliver_words(
+        &mut self,
+        words: &[Word],
+        before: HeardBoundary,
+    ) -> Option<TranscriptSegment> {
+        let segment = segment_of(words)?;
+        self.delivered.push(words, &before);
+        self.words_out = self.candidate.len();
+        Some(segment.with_boundary_before(before))
+    }
+
     fn has_waiting_words(&self) -> bool {
         !self.tail_range(None).is_empty()
     }
@@ -1827,13 +2001,13 @@ fn timed<T>(work: impl FnOnce() -> T) -> (T, Option<u128>) {
     (work(), None)
 }
 
-fn log_step(
+fn log_step<'a>(
     decoded: u64,
     decode_ms: Option<u128>,
     behind: u64,
     heard: usize,
     skipped: Option<u64>,
-    released: [Option<&TranscriptSegment>; 2],
+    released: impl IntoIterator<Item = &'a TranscriptSegment>,
     settled: bool,
 ) {
     let millis = |samples: u64| canonical_duration(samples).as_millis();
@@ -1845,7 +2019,6 @@ fn log_step(
         skipped_ms = skipped.map(millis),
         words = released
             .into_iter()
-            .flatten()
             .map(|segment| segment.as_str().split_whitespace().count())
             .sum::<usize>(),
         settled,
@@ -1861,6 +2034,59 @@ fn crammed(words: &[Word]) -> bool {
         };
         last.end.saturating_sub(first.start) < CRAMMED_SPAN_SAMPLES
     })
+}
+
+fn strip_delivered_overlap(delivered: &Delivered, mut words: Vec<Word>) -> Vec<Word> {
+    let Some(through) = delivered.through() else {
+        return words;
+    };
+    let tail = delivered.words();
+    let max_overlap = words
+        .iter()
+        .take_while(|word| {
+            word.span
+                .as_ref()
+                .is_some_and(|span| span.start <= through + Word::DRIFT)
+        })
+        .count()
+        .min(tail.len());
+    for count in (1..=max_overlap).rev() {
+        let was = &tail[tail.len() - count..];
+        let said = &words[..count];
+        if lcp(was, said) == count {
+            words.drain(..count);
+            break;
+        }
+    }
+    words
+}
+
+fn splice_reheard(mut reheard: Vec<Word>, after_words: Vec<Word>) -> Vec<Word> {
+    if reheard.is_empty() {
+        return after_words;
+    }
+    if after_words.is_empty() {
+        return reheard;
+    }
+    if let Some(reheard_end) = reheard
+        .last()
+        .and_then(|word| word.span.as_ref())
+        .map(|span| span.end)
+    {
+        if let Some(from) = after_words.iter().position(|word| {
+            word.span
+                .as_ref()
+                .is_some_and(|span| span.start >= reheard_end)
+        }) {
+            reheard.extend(after_words.into_iter().skip(from));
+        }
+        return reheard;
+    }
+    if reheard.len() + TOLERATED_LOSS < after_words.len() {
+        after_words
+    } else {
+        reheard
+    }
 }
 
 /// How many leading words end before `at`. Untimed words count as heard.
