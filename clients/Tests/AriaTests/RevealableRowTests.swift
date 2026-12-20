@@ -11,7 +11,9 @@ final class RevealableRowTests: XCTestCase {
     func testARowBuiltAfterItsRevealStillScrollsIntoViewThenClears() throws {
         let page = RevealFixturePage()
         page.revealed = .memory
-        let host = NSHostingView(rootView: RevealFixture(page: page))
+        // A locked session can stop animation frames while the mark's clock keeps running.
+        let fixture = RevealFixture(page: page).environment(\._accessibilityReduceMotion, true)
+        let host = NSHostingView(rootView: fixture)
         let window = NSWindow(
             contentRect: NSRect(x: -10000, y: -10000, width: 500, height: 300),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -22,9 +24,11 @@ final class RevealableRowTests: XCTestCase {
 
         RunLoop.main.run(until: Date().addingTimeInterval(2.5))
         XCTAssertEqual(page.revealed, .memory)
+        let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
+        XCTAssertLessThanOrEqual(scroll.contentView.bounds.origin.y, 0)
 
         page.hasRows = true
-        let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
+        host.layoutSubtreeIfNeeded()
         wait(
             for: [
                 XCTNSPredicateExpectation(
