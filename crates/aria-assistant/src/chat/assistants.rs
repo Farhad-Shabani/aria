@@ -7,9 +7,9 @@
 //! keeps the rest of the user's config, so its provider, endpoints and
 //! credential store still apply.
 //!
-//! Instructions still reach a chat turn: skills, Claude's CLAUDE.md files,
-//! and Codex's AGENTS.md from the user's Codex home and the checkout. A
-//! Codex prompt run keeps the AGENTS.md files out.
+//! Claude chat gets personal skill instructions without their tool grants.
+//! Codex chat reads AGENTS.md from the user's Codex home and the checkout.
+//! A Codex prompt run keeps the AGENTS.md files out.
 
 pub(super) mod antigravity;
 pub(super) mod claude;
@@ -346,9 +346,7 @@ impl Session for CliSession {
             resume,
         };
         let reply = match cli {
-            Cli::Claude => run.execute(claude::chat_command(binary, spec), |output| {
-                claude::parse_claude(&output.stdout)
-            }),
+            Cli::Claude => claude::run_chat(run, binary, spec),
             Cli::Codex(_) => run.execute(codex::chat_command(binary, spec, cancel)?, |output| {
                 codex::parse_chat(&output.stdout, resume)
             }),

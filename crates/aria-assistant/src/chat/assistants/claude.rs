@@ -1,7 +1,9 @@
+mod skills;
+
 use std::borrow::Cow;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
 use serde::Deserialize;
@@ -96,7 +98,25 @@ fn confine(command: &mut Command, tools: Tools) {
     command.args(["--restricted", "--strict-mcp-config", "--tools", allowed]);
 }
 
-pub(super) fn chat_command(binary: &Path, spec: SessionSpec<'_>) -> Command {
+pub(super) fn run_chat(
+    mut run: Run<'_>,
+    binary: &Path,
+    spec: SessionSpec<'_>,
+) -> Result<Reply, AssistantError> {
+    let mut command = chat_command(binary, spec);
+    let started = Instant::now();
+    let _skills = skills::attach(&mut command, run.timeout, run.cancel);
+    if run.cancel.is_cancelled() {
+        return Err(AssistantError::Cancelled);
+    }
+    run.timeout = run
+        .timeout
+        .checked_sub(started.elapsed())
+        .ok_or(AssistantError::Timeout(run.timeout))?;
+    run.execute(command, |output| parse_claude(&output.stdout))
+}
+
+fn chat_command(binary: &Path, spec: SessionSpec<'_>) -> Command {
     let mut command = PROGRAM.command(binary);
     stream(&mut command);
     confine(&mut command, Tools::Reading);

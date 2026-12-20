@@ -24,6 +24,7 @@ getrandom       = { workspace = true, features = [ "std" ] }
 rusqlite        = { workspace = true }
 rustix          = { workspace = true, features = [ "event", "fs", "process", "system", "termios" ] }
 serde           = { workspace = true }
+serde-saphyr    = { workspace = true }
 serde_json      = { workspace = true }
 tempfile        = { workspace = true }
 thiserror       = { workspace = true }

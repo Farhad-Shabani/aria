@@ -2,9 +2,9 @@
 
 # Chat
 
-Ask a question by voice or in a terminal. **Your assistant
-may send your question and project files to cloud services.** Aria sends your
-assistant text, never audio. Your assistant may [save chats](./privacy.md#chats)
+Ask a question by voice or in a terminal. **Your assistant may send your
+question, project files, and skill instructions to cloud services.** Aria sends
+your assistant text, never audio. Your assistant may [save chats](./privacy.md#chats)
 even with **Save history** off. To keep requests on your computer,
 [use a local model](#use-a-local-model).
 
@@ -34,6 +34,10 @@ The reply appears in the search bar. To cancel while you wait, tap the Aria
 key again.
 
 <aria-pill-run script="ask"></aria-pill-run>
+
+Claude Code can use your personal skills automatically. For example, if you
+have a drafting skill, say “Draft a reply to Sam.” Skills can't run commands
+or edit files in **Ask**.
 
 ## Continue a chat
 

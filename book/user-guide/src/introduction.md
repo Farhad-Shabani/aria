@@ -28,8 +28,8 @@ Start with the [Quickstart](./quick-start.md) to install Aria, or see
 - **Speech:** Aria recognizes speech and reads text aloud on your computer.
   Your audio leaves only when you choose a [speech server](./server.md).
 - **Assistants and downloads:** Downloading models needs network access. An
-  assistant you ask may send your request, and project files in chats, to cloud
-  services.
+  assistant may send your request, project files, and skill instructions to
+  cloud services.
 - **History:** Aria saves your dictations on your computer by default.
 
 See [Privacy](./privacy.md) for what Aria keeps, where it goes, and how to
