@@ -282,6 +282,10 @@ impl AgreementState {
         self.pending_preview = None;
     }
 
+    pub(super) fn decoded_to(&self) -> u64 {
+        self.decoded_end
+    }
+
     /// The earliest position a reader may still need. Never decreases: a
     /// cut lands at or after the opening, so the next lookback starts no
     /// earlier. A cap-forced trim moves the opening past a segment nobody

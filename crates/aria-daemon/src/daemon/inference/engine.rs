@@ -127,19 +127,19 @@ impl Engine {
                 .completed()
                 .map(|transcript| self.transcript(transcript.as_str()));
             budget.admit(&update, completed.as_ref())?;
-            let read_to = recording.held_to();
+            let decoded_to = operation.decoded_to();
             let update = match update {
                 TranscriptUpdate::Finalized(segment) => {
-                    TranscriptUpdate::Finalized(bounded_segment(segment, read_to)?)
+                    TranscriptUpdate::Finalized(bounded_segment(segment, decoded_to)?)
                 }
                 provisional => provisional,
             };
-            let retained_from = operation.retained_from().min(read_to);
+            let retained_from = operation.retained_from().min(decoded_to);
             recording.release_before(retained_from);
             let event = Event::Update {
                 update,
                 retained_from,
-                read_to,
+                decoded_to,
                 completed,
             };
             emit(event, events, OUTPUT_STALL_TIMEOUT, cancel)?;
@@ -281,7 +281,7 @@ mod tests {
                 source_window: None,
             },
             retained_from: 0,
-            read_to: 0,
+            decoded_to: 0,
             completed: None,
         }
     }
@@ -352,5 +352,65 @@ mod tests {
             source_window: None,
         };
         assert!(OutputBudget::default().admit(&preview, None).is_err());
+    }
+
+    #[test]
+    fn streaming_engine_reports_decoded_to_behind_buffered_audio() {
+        use aria_kit::transcription::{Cadence, Hypothesis, Language, TimedWord, WindowOpening};
+
+        struct Constant;
+
+        impl Recognizer for Constant {
+            fn validate_language(
+                &self,
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                Ok(())
+            }
+
+            fn recognize_with(
+                &self,
+                _: &[f32],
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<Hypothesis, TranscriptionError> {
+                Ok(Hypothesis::with_words(
+                    "hello",
+                    vec![TimedWord {
+                        start: 0.0,
+                        end: 0.05,
+                    }],
+                ))
+            }
+        }
+
+        let engine = Engine::new(
+            "test",
+            Some(Stream::Agreement {
+                cadence: Cadence::from_millis(100, 500),
+                opening: WindowOpening::Anywhere,
+            }),
+            Box::new(Constant),
+        );
+        let (prepared, mut writer) = engine
+            .prepare(Start {
+                engine: "test".into(),
+                language: Language::Automatic,
+                strategy: Strategy::Streaming,
+            })
+            .unwrap();
+        writer.push(&[0.5; 24_000]);
+        writer.finish();
+        let (events, mut receiver) = mpsc::channel(32);
+
+        engine
+            .recognize(prepared, &events, &CancelToken::never())
+            .unwrap();
+
+        let Event::Update { decoded_to, .. } = receiver.try_recv().unwrap() else {
+            panic!("first emitted event is an update");
+        };
+        assert_eq!(decoded_to, 8_000);
     }
 }

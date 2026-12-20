@@ -101,11 +101,11 @@ pub(super) fn release(gate: &mut Gate, timeline: &Timeline) -> Vec<Heard> {
 pub(super) fn preview(
     gate: &mut Gate,
     timeline: &Timeline,
-    read_to: u64,
+    decoded_to: u64,
     text: &str,
     window: Option<&Range<u64>>,
 ) -> Option<String> {
-    gate.propose(text.to_owned(), window.cloned(), read_to);
+    gate.propose(text.to_owned(), window.cloned(), decoded_to);
     gate.decide(timeline, None)
         .preview
         .filter(|shown| !shown.is_empty())

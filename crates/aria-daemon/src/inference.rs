@@ -45,7 +45,7 @@ pub(crate) enum Event {
     Update {
         update: TranscriptUpdate,
         retained_from: u64,
-        read_to: u64,
+        decoded_to: u64,
         completed: Option<Completion>,
     },
     Complete(Completion),

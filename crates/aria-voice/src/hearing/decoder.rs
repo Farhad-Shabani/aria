@@ -142,8 +142,8 @@ fn decode<T: Recognizer>(
     operation.finish(recording)
 }
 
-/// Puts an update on the board, or only where the operation has read when
-/// it skipped audio.
+/// Puts an update on the board, or only where the operation has decoded
+/// to when it skipped audio.
 fn post<T: Recognizer>(
     board: &Board,
     operation: &Operation<'_, T>,
@@ -151,7 +151,7 @@ fn post<T: Recognizer>(
 ) -> Result<(), TranscriptionError> {
     let decoded = Decoded {
         update,
-        read_to: operation.read_to(),
+        decoded_to: operation.decoded_to(),
         retained_from: operation.retained_from(),
     };
     // An abandoned board means nobody will read another update.
@@ -403,7 +403,9 @@ mod tests {
         let mut skips = Vec::new();
         loop {
             match board.next_wake(None) {
-                Wake::Decoded(decoded) if decoded.update.is_none() => skips.push(decoded.read_to),
+                Wake::Decoded(decoded) if decoded.update.is_none() => {
+                    skips.push(decoded.decoded_to);
+                }
                 Wake::Decoded(_) | Wake::Snapshot | Wake::Due => {}
                 Wake::DecoderDone => break,
             }

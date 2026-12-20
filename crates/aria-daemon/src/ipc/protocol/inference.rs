@@ -132,7 +132,7 @@ impl From<Event> for wire::InferenceResponse {
             Event::Update {
                 update,
                 retained_from,
-                read_to,
+                decoded_to,
                 completed,
             } => {
                 let mut provisional_source_window = None;
@@ -166,7 +166,7 @@ impl From<Event> for wire::InferenceResponse {
                 };
                 Body::Update(wire::InferenceUpdate {
                     retained_from_sample: retained_from,
-                    read_to_sample: Some(read_to),
+                    decoded_to_sample: Some(decoded_to),
                     body: Some(body),
                     completed: completed.map(Into::into),
                     provisional_source_window,
@@ -186,19 +186,19 @@ impl TryFrom<wire::InferenceResponse> for Event {
                 Ok(Self::Complete(value.try_into()?))
             }
             wire::inference_response::Body::Update(value) => {
-                let read_to = value
-                    .read_to_sample
+                let decoded_to = value
+                    .decoded_to_sample
                     .ok_or(ProtocolError::InvalidInference)?;
-                if read_to > MAX_AUDIO_SAMPLES || value.retained_from_sample > read_to {
+                if decoded_to > MAX_AUDIO_SAMPLES || value.retained_from_sample > decoded_to {
                     return Err(ProtocolError::InvalidInference);
                 }
                 let body = value.body.ok_or(ProtocolError::InvalidInference)?;
                 let update = match (body, value.provisional_source_window) {
                     (wire::inference_update::Body::Provisional(text), window) => {
-                        preview(text, window, read_to)?
+                        preview(text, window, decoded_to)?
                     }
                     (wire::inference_update::Body::Finalized(segment), None) => {
-                        TranscriptUpdate::Finalized(finalized(segment, read_to)?)
+                        TranscriptUpdate::Finalized(finalized(segment, decoded_to)?)
                     }
                     (wire::inference_update::Body::Finalized(_), Some(_misplaced)) => {
                         return Err(ProtocolError::InvalidInference);
@@ -207,7 +207,7 @@ impl TryFrom<wire::InferenceResponse> for Event {
                 Ok(Self::Update {
                     update,
                     retained_from: value.retained_from_sample,
-                    read_to,
+                    decoded_to,
                     completed: value.completed.map(TryInto::try_into).transpose()?,
                 })
             }
@@ -218,12 +218,12 @@ impl TryFrom<wire::InferenceResponse> for Event {
 fn preview(
     text: String,
     window: Option<wire::InferenceSpan>,
-    read_to: u64,
+    decoded_to: u64,
 ) -> Result<TranscriptUpdate, ProtocolError> {
     if text.len() > MAX_TEXT_BYTES
         || window
             .as_ref()
-            .is_some_and(|span| out_of_bounds(span, read_to))
+            .is_some_and(|span| out_of_bounds(span, decoded_to))
     {
         return Err(ProtocolError::InvalidInference);
     }
@@ -235,17 +235,17 @@ fn preview(
 
 fn finalized(
     segment: wire::InferenceSegment,
-    read_to: u64,
+    decoded_to: u64,
 ) -> Result<TranscriptSegment, ProtocolError> {
     if segment.text.len() > MAX_TEXT_BYTES
         || segment
             .source_window
             .as_ref()
-            .is_some_and(|span| out_of_bounds(span, read_to))
+            .is_some_and(|span| out_of_bounds(span, decoded_to))
         || segment
             .span
             .as_ref()
-            .is_some_and(|span| out_of_bounds(span, read_to))
+            .is_some_and(|span| out_of_bounds(span, decoded_to))
     {
         return Err(ProtocolError::InvalidInference);
     }
@@ -321,8 +321,8 @@ fn wire_span(span: Range<u64>) -> wire::InferenceSpan {
     }
 }
 
-fn out_of_bounds(span: &wire::InferenceSpan, read_to: u64) -> bool {
-    span.start_sample > span.end_sample || span.end_sample > read_to
+fn out_of_bounds(span: &wire::InferenceSpan, decoded_to: u64) -> bool {
+    span.start_sample > span.end_sample || span.end_sample > decoded_to
 }
 
 #[cfg(test)]
@@ -351,7 +351,7 @@ mod tests {
                 TranscriptSegment::new("words", Some(12..24)).unwrap(),
             ),
             retained_from: 8,
-            read_to: 32,
+            decoded_to: 32,
             completed: Some(Completion {
                 text: "words".into(),
                 engine: "whisper".into(),
@@ -360,7 +360,7 @@ mod tests {
         let Event::Update {
             update,
             retained_from,
-            read_to,
+            decoded_to,
             completed,
         } = Event::try_from(wire::InferenceResponse::from(event)).unwrap()
         else {
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(segment.as_str(), "words");
         assert_eq!(segment.span(), Some(12..24));
         assert_eq!(retained_from, 8);
-        assert_eq!(read_to, 32);
+        assert_eq!(decoded_to, 32);
         assert_eq!(completed.unwrap().text, "words");
     }
 
@@ -385,7 +385,7 @@ mod tests {
                     source_window: window.clone(),
                 },
                 retained_from: 8,
-                read_to: 32,
+                decoded_to: 32,
                 completed: None,
             };
             let response = wire::InferenceResponse::from(event);
@@ -428,7 +428,7 @@ mod tests {
                 source_window: Some(8..32),
             },
             retained_from: 8,
-            read_to: 32,
+            decoded_to: 32,
             completed: None,
         });
         let reversed = std::ops::Range { start: 32, end: 8 };
@@ -468,7 +468,7 @@ mod tests {
                         .with_boundary_before(boundary),
                 ),
                 retained_from: 0,
-                read_to: 0,
+                decoded_to: 0,
                 completed: None,
             })
         };
@@ -540,7 +540,7 @@ mod tests {
                     .unwrap(),
             ),
             retained_from: 8,
-            read_to: 32,
+            decoded_to: 32,
             completed: None,
         };
         let response = wire::InferenceResponse::from(event);
@@ -550,7 +550,7 @@ mod tests {
         let mut one_word_short = response.clone();
         finalized_mut(&mut one_word_short).words = vec![wire_span(12..16)];
         assert!(Event::try_from(one_word_short).is_err());
-        // 13..32 leaves out the start of the span; 9..33 reads past read_to.
+        // 13..32 leaves out the start of the span; 9..33 reaches past decoded_to.
         for window in [13..32, 9..33] {
             let mut invalid = response.clone();
             finalized_mut(&mut invalid).source_window = Some(wire_span(window));
@@ -561,9 +561,9 @@ mod tests {
     #[test]
     fn inference_updates_reject_missing_fields_and_impossible_positions() {
         assert!(Event::try_from(wire::InferenceResponse { body: None }).is_err());
-        let update = |retained_from, read_to, span: (u64, u64)| wire::InferenceUpdate {
+        let update = |retained_from, decoded_to, span: (u64, u64)| wire::InferenceUpdate {
             retained_from_sample: retained_from,
-            read_to_sample: read_to,
+            decoded_to_sample: decoded_to,
             provisional_source_window: None,
             body: Some(wire::inference_update::Body::Finalized(
                 wire::InferenceSegment {

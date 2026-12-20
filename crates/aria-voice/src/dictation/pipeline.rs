@@ -5360,13 +5360,13 @@ mod tests {
                 Some(segment) => OperationStep::Update {
                     update: TranscriptUpdate::Finalized(segment),
                     retained_from: end,
-                    read_to: end,
+                    decoded_to: end,
                     completed: None,
                 },
                 None => OperationStep::Complete {
                     transcript: Transcript::new(text).unwrap(),
                     retained_from: end,
-                    read_to: end,
+                    decoded_to: end,
                 },
             })
         })
@@ -5684,7 +5684,7 @@ mod tests {
                                 return Ok(OperationStep::Complete {
                                     transcript: Transcript::new("unlocated").unwrap(),
                                     retained_from: end,
-                                    read_to: end,
+                                    decoded_to: end,
                                 });
                             }
                             if std::mem::take(&mut first) {
@@ -5693,7 +5693,7 @@ mod tests {
                                         TranscriptSegment::new("discarded", None).unwrap(),
                                     ),
                                     retained_from: end,
-                                    read_to: end,
+                                    decoded_to: end,
                                     completed: Some(Transcript::new("discarded").unwrap()),
                                 });
                             }
@@ -5709,7 +5709,7 @@ mod tests {
                                     Ok(OperationStep::Complete {
                                         transcript: Transcript::new("discarded").unwrap(),
                                         retained_from: end,
-                                        read_to: end,
+                                        decoded_to: end,
                                     })
                                 }
                                 _ => unreachable!(),
@@ -6269,7 +6269,7 @@ mod tests {
                     Ok(OperationStep::Update {
                         update: TranscriptUpdate::Finalized(TranscriptSegment::new(text, None)?),
                         retained_from: 0,
-                        read_to: reader.held_to(),
+                        decoded_to: reader.held_to(),
                         completed: None,
                     })
                 })
@@ -7404,7 +7404,7 @@ mod tests {
             OperationSource::new("scripted", move |reader, _previews| {
                 step += 1;
                 reader.fill().map_err(TranscriptionError::Capture)?;
-                let read_to = reader.held_to();
+                let decoded_to = reader.held_to();
                 let update = match step {
                     1 => TranscriptUpdate::Finalized(TranscriptSegment::new("it is twenty", None)?),
                     2 => {
@@ -7419,14 +7419,14 @@ mod tests {
                         return Ok(OperationStep::Complete {
                             transcript: Transcript::new("it is twenty one")?,
                             retained_from: 0,
-                            read_to,
+                            decoded_to,
                         });
                     }
                 };
                 Ok(OperationStep::Update {
                     update,
                     retained_from: 0,
-                    read_to,
+                    decoded_to,
                     completed: None,
                 })
             })
@@ -7525,7 +7525,7 @@ mod tests {
                 OperationSource::new("scripted", move |reader, _previews| {
                     step += 1;
                     reader.fill().map_err(TranscriptionError::Capture)?;
-                    let read_to = reader.held_to();
+                    let decoded_to = reader.held_to();
                     let text = match step {
                         1 => "it is twenty",
                         2 => "one apple",
@@ -7533,14 +7533,14 @@ mod tests {
                             return Ok(OperationStep::Complete {
                                 transcript: Transcript::new("it is twenty one apple")?,
                                 retained_from: 0,
-                                read_to,
+                                decoded_to,
                             });
                         }
                     };
                     Ok(OperationStep::Update {
                         update: TranscriptUpdate::Finalized(TranscriptSegment::new(text, None)?),
                         retained_from: 0,
-                        read_to,
+                        decoded_to,
                         completed: None,
                     })
                 })

@@ -55,6 +55,10 @@ impl NativeState {
         self.fed = at;
     }
 
+    pub(super) fn decoded_to(&self) -> u64 {
+        self.fed
+    }
+
     /// The audio of the held word and of the chunk the last segment came
     /// from both stay: their readers still want them.
     pub(super) fn retained_from(&self) -> u64 {
@@ -202,6 +206,7 @@ impl NativeState {
             let emitted = self.stream.feed(&tail)?;
             parts.extend(self.absorb(&emitted, tail_start, chunk));
         }
+        self.fed = self.fed.max(audio_end);
         if audio_end > self.read_from {
             let silence = vec![0.0; chunk as usize];
             for _ in 0..FLUSH_CHUNKS {
