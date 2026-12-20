@@ -321,41 +321,55 @@ final class GhostLayoutTests: XCTestCase {
     }
 
     func testFloatingLayoutClampsToTheActiveScreenEdges() throws {
-        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let primary = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let secondary = CGRect(x: 1000, y: 0, width: 1000, height: 800)
         let layout = try XCTUnwrap(
             GhostLayout(
-                caret: CGRect(x: 850, y: 750, width: 0, height: 20),
+                caret: CGRect(x: 1850, y: 750, width: 0, height: 20),
                 field: nil,
-                primaryScreenHeight: 800,
-                screen: screen,
+                primaryScreenHeight: primary.height,
+                screens: [primary, secondary],
                 ascender: 12,
                 descender: -4
             ))
+        XCTAssertEqual(layout.frame.minX, 1850)
         XCTAssertEqual(layout.frame.width, 150)
         XCTAssertEqual(layout.lineCount, 2)
         XCTAssertEqual(layout.frame.height, 40)
     }
 
-    func testBogusFieldFallsBackToFloatingAndInvalidCaretIsRejected() throws {
-        let floating = try XCTUnwrap(
-            GhostLayout(
-                caret: CGRect(x: 160, y: 100, width: 0, height: 20),
-                field: CGRect(x: 100, y: 90, width: 0, height: 20),
-                primaryScreenHeight: 1000,
-                ascender: 12,
-                descender: -4
-            ))
-        XCTAssertEqual(floating.frame.minX, 160)
-        XCTAssertEqual(floating.frame.width, GhostLayout.floatingWidth)
+    func testBogusOrNegativeFieldFallsBackToFloatingAndInvalidCaretIsRejected() throws {
+        for badField in [
+            CGRect(x: 100, y: 90, width: 0, height: 20),
+            CGRect(x: 100, y: 90, width: -10, height: 20),
+            CGRect(x: 100, y: 90, width: 300, height: -20),
+        ] {
+            let floating = try XCTUnwrap(
+                GhostLayout(
+                    caret: CGRect(x: 160, y: 100, width: 0, height: 20),
+                    field: badField,
+                    primaryScreenHeight: 1000,
+                    ascender: 12,
+                    descender: -4
+                ))
+            XCTAssertEqual(floating.frame.minX, 160)
+            XCTAssertEqual(floating.frame.width, GhostLayout.floatingWidth)
+        }
 
-        XCTAssertNil(
-            GhostLayout(
-                caret: CGRect(x: 160, y: 100, width: 0, height: 0),
-                field: nil,
-                primaryScreenHeight: 1000,
-                ascender: 12,
-                descender: -4
-            ))
+        for badCaret in [
+            CGRect(x: 160, y: 100, width: 0, height: 0),
+            CGRect(x: 160, y: 100, width: -2, height: 20),
+            CGRect(x: 160, y: 100, width: 0, height: -20),
+        ] {
+            XCTAssertNil(
+                GhostLayout(
+                    caret: badCaret,
+                    field: nil,
+                    primaryScreenHeight: 1000,
+                    ascender: 12,
+                    descender: -4
+                ))
+        }
     }
 
     func testFractionalFrameSnapsWindowToWholePointsWithoutShiftingDrawRect() throws {
@@ -375,7 +389,7 @@ final class GhostLayoutTests: XCTestCase {
 
     func testEndOfLineWrapsFirstWordIntactInsteadOfSplittingOrDroppingIt() throws {
         let font = NSFont.systemFont(ofSize: 13)
-        for caretX in [CGFloat(385), CGFloat(400)] {
+        for caretX in [CGFloat(385), CGFloat(400), CGFloat(410)] {
             let layout = try XCTUnwrap(
                 GhostLayout(
                     caret: CGRect(x: caretX, y: 100, width: 0, height: 16),
@@ -384,21 +398,19 @@ final class GhostLayoutTests: XCTestCase {
                     ascender: font.ascender,
                     descender: font.descender
                 ))
-            let first = GhostText.paragraphStyle(
-                lineHeight: layout.lineHeight, firstLineIndent: layout.firstLineIndent)
-            let following = GhostText.paragraphStyle(lineHeight: layout.lineHeight, firstLineIndent: 0)
-            let content = GhostText.attributedString(
-                runs: [GhostState.InkRun(text: "world again", ink: 1)],
-                font: font,
-                layout: layout,
-                firstParagraph: first,
-                followingParagraph: following,
-                ink: 0.4
-            )
+            XCTAssertLessThan(layout.firstLineIndent, layout.frame.width, "caretX=\(caretX)")
+            let content = GhostText(font: font, layout: layout, ink: 0.4)
+                .attributedString(for: [GhostState.InkRun(text: "world again", ink: 1)])
             let lines = layoutLines(content, size: layout.frame.size)
             XCTAssertEqual(lines.count, 2, "caretX=\(caretX)")
             XCTAssertEqual(lines[1].text, "world again", "caretX=\(caretX)")
             XCTAssertEqual(lines[1].used.minX, 0, accuracy: 0.5, "caretX=\(caretX)")
+            // Verify NSStringDrawing (used by GhostTextView.draw) also wraps onto 2 lines.
+            let drawn = content.boundingRect(
+                with: layout.frame.size,
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+            )
+            XCTAssertEqual(drawn.height, 32, accuracy: 0.5, "caretX=\(caretX)")
         }
     }
 
@@ -412,17 +424,8 @@ final class GhostLayoutTests: XCTestCase {
                 ascender: font.ascender,
                 descender: font.descender
             ))
-        let first = GhostText.paragraphStyle(
-            lineHeight: layout.lineHeight, firstLineIndent: layout.firstLineIndent)
-        let following = GhostText.paragraphStyle(lineHeight: layout.lineHeight, firstLineIndent: 0)
-        let content = GhostText.attributedString(
-            runs: [GhostState.InkRun(text: " first\nsecond", ink: 1)],
-            font: font,
-            layout: layout,
-            firstParagraph: first,
-            followingParagraph: following,
-            ink: 0.4
-        )
+        let content = GhostText(font: font, layout: layout, ink: 0.4)
+            .attributedString(for: [GhostState.InkRun(text: " first\nsecond", ink: 1)])
         let lines = layoutLines(content, size: layout.frame.size)
         XCTAssertEqual(lines.count, 2)
         XCTAssertEqual(lines[0].used.minX, 100, accuracy: 0.5)

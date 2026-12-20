@@ -27,72 +27,110 @@ struct GhostLayout: Equatable {
         )
     }
 
+    static func isValidCaret(_ rect: CGRect) -> Bool {
+        rect.origin.x.isFinite && rect.origin.y.isFinite
+            && rect.size.width.isFinite && rect.size.width >= 0
+            && rect.size.height.isFinite && rect.size.height > 0
+    }
+
+    static func screen(
+        for caret: CGRect,
+        primaryScreenHeight: CGFloat,
+        in screens: [CGRect]
+    ) -> CGRect? {
+        guard isValidCaret(caret), primaryScreenHeight.isFinite else { return nil }
+        let caretBottom = CaretCoordinates.appKitBottom(
+            accessibilityTop: caret.origin.y,
+            height: caret.size.height,
+            primaryScreenHeight: primaryScreenHeight
+        )
+        return screens.first { $0.contains(CGPoint(x: caret.origin.x, y: caretBottom)) }
+    }
+
+    private static func validField(_ rect: CGRect?) -> CGRect? {
+        guard let rect,
+            rect.origin.x.isFinite, rect.origin.y.isFinite,
+            rect.size.width.isFinite, rect.size.width > 0,
+            rect.size.height.isFinite, rect.size.height > 0
+        else { return nil }
+        return rect
+    }
+
     init?(
         caret: CGRect,
         field: CGRect?,
         primaryScreenHeight: CGFloat,
-        screen: CGRect? = nil,
+        screens: [CGRect] = [],
         ascender: CGFloat,
         descender: CGFloat
     ) {
-        guard caret.minX.isFinite, caret.minY.isFinite,
-            caret.width.isFinite, caret.width >= 0,
-            caret.height.isFinite, caret.height > 0,
+        guard Self.isValidCaret(caret),
             primaryScreenHeight.isFinite,
             ascender.isFinite, descender.isFinite
         else { return nil }
-        lineHeight = caret.height
-        baselineOffset = (caret.height - ascender - abs(descender)) / 2
-        let validField = field.flatMap { rect -> CGRect? in
-            guard rect.minX.isFinite, rect.minY.isFinite,
-                rect.width.isFinite, rect.width > 0,
-                rect.height.isFinite, rect.height > 0
-            else { return nil }
-            return rect
-        }
+        lineHeight = caret.size.height
+        baselineOffset = (caret.size.height - ascender - abs(descender)) / 2
+        let activeScreen = Self.screen(
+            for: caret, primaryScreenHeight: primaryScreenHeight, in: screens)
+        let caretTopAppKit = CaretCoordinates.appKitBottom(
+            accessibilityTop: caret.origin.y, height: 0, primaryScreenHeight: primaryScreenHeight)
+        let screenAvailable = activeScreen.map { caretTopAppKit - $0.minY }
         let left: CGFloat
         let width: CGFloat
-        let lines: Int
-        if let field = validField {
-            left = min(field.minX, caret.minX)
+        let available: CGFloat
+        if let field = Self.validField(field) {
+            left = min(field.origin.x, caret.origin.x)
             width = field.maxX - left
-            firstLineIndent = max(0, caret.minX - left)
-            let fieldAvailable = field.maxY - caret.minY
-            let available =
-                screen.map { min(fieldAvailable, (primaryScreenHeight - caret.minY) - $0.minY) }
-                ?? fieldAvailable
-            lines = Int(max(1, min(Self.maxLines, floor(available / lineHeight))))
+            let rawIndent = max(0, caret.origin.x - left)
+            // NSStringDrawing stops wrapping onto line 2 when firstLineHeadIndent >= width.
+            firstLineIndent = width >= 1 ? min(rawIndent, width - 1) : 0
+            let fieldAvailable = field.maxY - caret.origin.y
+            available = screenAvailable.map { min(fieldAvailable, $0) } ?? fieldAvailable
         } else {
-            left = caret.minX
+            left = caret.origin.x
             firstLineIndent = 0
-            if let screen, screen.maxX > left {
-                width = min(Self.floatingWidth, max(lineHeight, screen.maxX - left))
-                let available = (primaryScreenHeight - caret.minY) - screen.minY
-                lines = Int(max(1, min(Self.maxLines, floor(available / lineHeight))))
+            if let activeScreen, activeScreen.maxX > left {
+                width = min(Self.floatingWidth, max(lineHeight, activeScreen.maxX - left))
             } else {
                 width = Self.floatingWidth
-                lines = Int(Self.maxLines)
             }
+            available = screenAvailable ?? (lineHeight * Self.maxLines)
         }
+        let lines = Int(max(1, min(Self.maxLines, floor(available / lineHeight))))
         lineCount = lines
         let height = CGFloat(lines) * lineHeight
         frame = CGRect(
             x: left,
             y: CaretCoordinates.appKitBottom(
-                accessibilityTop: caret.minY, height: height, primaryScreenHeight: primaryScreenHeight),
+                accessibilityTop: caret.origin.y, height: height, primaryScreenHeight: primaryScreenHeight),
             width: width,
             height: height
         )
     }
 }
 
-enum GhostText {
+struct GhostText {
     private static let closingPunctuation: Set<Character> = [
         ".", ",", "!", "?", ":", ";", ")", "]", "}", "%", "”", "'", "’",
     ]
     private static let lineBreaks: Set<Character> = ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"]
 
-    static func paragraphStyle(lineHeight: CGFloat, firstLineIndent: CGFloat) -> NSParagraphStyle {
+    let font: NSFont
+    let layout: GhostLayout
+    let ink: CGFloat
+    private let firstParagraph: NSParagraphStyle
+    private let followingParagraph: NSParagraphStyle
+
+    init(font: NSFont, layout: GhostLayout, ink: CGFloat) {
+        self.font = font
+        self.layout = layout
+        self.ink = ink
+        firstParagraph = Self.paragraphStyle(
+            lineHeight: layout.lineHeight, firstLineIndent: layout.firstLineIndent)
+        followingParagraph = Self.paragraphStyle(lineHeight: layout.lineHeight, firstLineIndent: 0)
+    }
+
+    private static func paragraphStyle(lineHeight: CGFloat, firstLineIndent: CGFloat) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.firstLineHeadIndent = firstLineIndent
         style.minimumLineHeight = lineHeight
@@ -101,72 +139,41 @@ enum GhostText {
         return style
     }
 
-    static func attributedString(
-        runs: [GhostState.InkRun],
-        font: NSFont,
-        layout: GhostLayout,
-        firstParagraph: NSParagraphStyle,
-        followingParagraph: NSParagraphStyle,
-        ink: CGFloat
-    ) -> NSAttributedString {
+    func attributedString(for runs: [GhostState.InkRun]) -> NSAttributedString {
         let content = NSMutableAttributedString()
+        func append(_ string: String, color: NSColor, paragraph: NSParagraphStyle) {
+            content.append(
+                NSAttributedString(
+                    string: string,
+                    attributes: [
+                        .font: font,
+                        .foregroundColor: color,
+                        .paragraphStyle: paragraph,
+                        .baselineOffset: layout.baselineOffset,
+                    ]
+                ))
+        }
         // Without a leading break opportunity, TextKit splits or drops the first
         // word when `firstLineHeadIndent` leaves too little room on line 1.
         if layout.firstLineIndent > 0, layout.lineCount > 1,
             let first = runs.first(where: { !$0.text.isEmpty })?.text.first,
             !first.isWhitespace, !first.isNewline,
-            !closingPunctuation.contains(first)
+            !Self.closingPunctuation.contains(first)
         {
-            content.append(
-                NSAttributedString(
-                    string: "\u{200B}",
-                    attributes: [
-                        .font: font,
-                        .foregroundColor: NSColor.clear,
-                        .paragraphStyle: firstParagraph,
-                        .baselineOffset: layout.baselineOffset,
-                    ]
-                ))
+            append("\u{200B}", color: .clear, paragraph: firstParagraph)
         }
         var inFirstParagraph = true
         for run in runs where !run.text.isEmpty {
             let color = NSColor.labelColor.withAlphaComponent(ink * run.ink)
-            if inFirstParagraph, let split = run.text.firstIndex(where: { lineBreaks.contains($0) }) {
+            if inFirstParagraph, let split = run.text.firstIndex(where: { Self.lineBreaks.contains($0) }) {
                 let afterBreak = run.text.index(after: split)
-                content.append(
-                    NSAttributedString(
-                        string: String(run.text[..<afterBreak]),
-                        attributes: [
-                            .font: font,
-                            .foregroundColor: color,
-                            .paragraphStyle: firstParagraph,
-                            .baselineOffset: layout.baselineOffset,
-                        ]
-                    ))
+                append(String(run.text[..<afterBreak]), color: color, paragraph: firstParagraph)
                 inFirstParagraph = false
                 if afterBreak < run.text.endIndex {
-                    content.append(
-                        NSAttributedString(
-                            string: String(run.text[afterBreak...]),
-                            attributes: [
-                                .font: font,
-                                .foregroundColor: color,
-                                .paragraphStyle: followingParagraph,
-                                .baselineOffset: layout.baselineOffset,
-                            ]
-                        ))
+                    append(String(run.text[afterBreak...]), color: color, paragraph: followingParagraph)
                 }
             } else {
-                content.append(
-                    NSAttributedString(
-                        string: run.text,
-                        attributes: [
-                            .font: font,
-                            .foregroundColor: color,
-                            .paragraphStyle: inFirstParagraph ? firstParagraph : followingParagraph,
-                            .baselineOffset: layout.baselineOffset,
-                        ]
-                    ))
+                append(run.text, color: color, paragraph: inFirstParagraph ? firstParagraph : followingParagraph)
             }
         }
         return content

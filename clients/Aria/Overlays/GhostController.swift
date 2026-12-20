@@ -18,6 +18,11 @@ final class GhostController {
     private var expiry: Task<Void, Never>?
     private var fading: Task<Void, Never>?
 
+    deinit {
+        expiry?.cancel()
+        fading?.cancel()
+    }
+
     /// The caller starts the stream once every overlay has registered.
     func start(events: DaemonEvents) {
         UserDefaults.standard.register(defaults: [Self.enabledKey: Self.isEnabledByDefault])
@@ -55,9 +60,9 @@ final class GhostController {
         expiry?.cancel()
         guard state.placement != nil else { return }
         expiry = Task { [weak self] in
-            while let self, let remaining = state.remainingExpiry(now: ProcessInfo.processInfo.systemUptime) {
+            while let remaining = self?.state.remainingExpiry(now: ProcessInfo.processInfo.systemUptime) {
                 try? await Task.sleep(for: .seconds(max(remaining, 0.001)))
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
                 state.expire(now: ProcessInfo.processInfo.systemUptime)
                 render()
             }
@@ -95,12 +100,8 @@ private final class GhostPanel {
 
     private struct StyledPlacement {
         let placement: Aria_Daemon_V1_Placement
-        let primaryScreenHeight: CGFloat
-        let screen: CGRect?
-        let font: NSFont
-        let layout: GhostLayout
-        let firstParagraph: NSParagraphStyle
-        let followingParagraph: NSParagraphStyle
+        let screens: [CGRect]
+        let styledText: GhostText
     }
 
     private var panel: NSPanel?
@@ -109,22 +110,14 @@ private final class GhostPanel {
 
     func show(_ runs: [GhostState.InkRun], at placement: Aria_Daemon_V1_Placement) {
         let screens = NSScreen.screens.map(\.frame)
-        guard let primary = screens.first,
-            let style = self.style(for: placement, primaryScreenHeight: primary.height, screens: screens)
-        else {
+        guard let style = self.style(for: placement, screens: screens) else {
             hide()
             return
         }
-        text.content = GhostText.attributedString(
-            runs: runs,
-            font: style.font,
-            layout: style.layout,
-            firstParagraph: style.firstParagraph,
-            followingParagraph: style.followingParagraph,
-            ink: Self.ink
-        )
-        let windowFrame = style.layout.windowFrame
-        text.drawRect = style.layout.drawRect
+        text.content = style.styledText.attributedString(for: runs)
+        let layout = style.styledText.layout
+        let windowFrame = layout.windowFrame
+        text.drawRect = layout.drawRect
         let panel = self.panel ?? CaretPanel(content: text)
         self.panel = panel
         if panel.frame != windowFrame {
@@ -139,43 +132,32 @@ private final class GhostPanel {
 
     private func style(
         for placement: Aria_Daemon_V1_Placement,
-        primaryScreenHeight: CGFloat,
         screens: [CGRect]
     ) -> StyledPlacement? {
-        let caret = Self.rect(placement.caret)
-        let caretBottom = CaretCoordinates.appKitBottom(
-            accessibilityTop: caret.minY, height: caret.height, primaryScreenHeight: primaryScreenHeight)
-        let screen = screens.first { $0.contains(CGPoint(x: caret.minX, y: caretBottom)) }
         if let styled,
             styled.placement == placement,
-            styled.primaryScreenHeight == primaryScreenHeight,
-            styled.screen == screen
+            styled.screens == screens
         {
             return styled
         }
-        guard caret.height.isFinite, caret.height > 0 else { return nil }
-        let font = Self.font(placement, caretHeight: caret.height)
+        guard let primary = screens.first else { return nil }
+        let caret = Self.rect(placement.caret)
+        guard GhostLayout.isValidCaret(caret) else { return nil }
+        let font = Self.font(placement, caretHeight: caret.size.height)
         guard
             let layout = GhostLayout(
                 caret: caret,
                 field: placement.hasField ? Self.rect(placement.field) : nil,
-                primaryScreenHeight: primaryScreenHeight,
-                screen: screen,
+                primaryScreenHeight: primary.height,
+                screens: screens,
                 ascender: font.ascender,
                 descender: font.descender
             )
         else { return nil }
-        let firstParagraph = GhostText.paragraphStyle(
-            lineHeight: layout.lineHeight, firstLineIndent: layout.firstLineIndent)
-        let followingParagraph = GhostText.paragraphStyle(lineHeight: layout.lineHeight, firstLineIndent: 0)
         let next = StyledPlacement(
             placement: placement,
-            primaryScreenHeight: primaryScreenHeight,
-            screen: screen,
-            font: font,
-            layout: layout,
-            firstParagraph: firstParagraph,
-            followingParagraph: followingParagraph
+            screens: screens,
+            styledText: GhostText(font: font, layout: layout, ink: Self.ink)
         )
         self.styled = next
         return next
