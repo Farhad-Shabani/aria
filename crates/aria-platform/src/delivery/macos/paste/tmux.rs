@@ -311,24 +311,14 @@ impl Pane {
             .pane_folder(&self.socket, self.server, &self.pane, deadline, cancel)
     }
 
-    pub(super) fn recording_cursor(
-        self,
-        deadline: Instant,
-        cancel: &CancelToken,
-    ) -> Option<Cursor> {
+    pub(super) fn into_cursor(self) -> Cursor {
         let target = Target {
             client: self.client,
             socket: self.socket,
             server: self.server,
             pane: self.pane,
         };
-        if !self.focus.matches(&target, deadline, cancel) {
-            return None;
-        }
-        Some(Cursor {
-            focus: self.focus,
-            lease: target.acquire(deadline, cancel)?,
-        })
+        Cursor::Pending(self.focus, target)
     }
 
     pub(in crate::delivery::macos) fn paste(
@@ -508,6 +498,18 @@ mod tests {
 
     use super::*;
     use crate::delivery::macos::{Input, Route, terminal::TestServer};
+
+    #[test]
+    fn missing_initial_terminal_focus_keeps_the_pinned_pane_eligible() {
+        let mut pane = Pane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2);
+        pane.focus.process = u32::MAX;
+        let mut refresh = super::super::Paste::Tmux(pane).recording_cursor();
+        let cancel = CancelToken::new();
+        assert!(refresh(true, &cancel));
+        assert!(refresh(false, &cancel));
+        cancel.cancel();
+        assert!(!refresh(true, &cancel));
+    }
 
     #[test]
     #[ignore = "requires tmux and a pseudo-terminal"]

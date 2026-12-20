@@ -194,7 +194,7 @@ impl Destination {
                 let Some(refresh) = &mut terminal else {
                     return CaretUpdate::Overlay(field.position(process, in_front));
                 };
-                if in_front() && refresh(cancel) {
+                if refresh(in_front(), cancel) {
                     CaretUpdate::Native
                 } else {
                     CaretUpdate::Unavailable

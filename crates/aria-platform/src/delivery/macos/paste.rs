@@ -143,9 +143,9 @@ pub(super) enum Paste {
     Tmux(tmux::Pane),
 }
 
-struct Cursor {
-    focus: PaneFocus,
-    lease: Lease,
+enum Cursor {
+    Pending(PaneFocus, Target),
+    Active(PaneFocus, Lease),
 }
 
 const CURSOR_BUDGET: Duration = Duration::from_millis(250);
@@ -184,9 +184,14 @@ impl PaneFocus {
         Ok(())
     }
 
-    fn matches(&self, pane: &Target, deadline: Instant, cancel: &CancelToken) -> bool {
+    fn check_pane(
+        &self,
+        pane: &Target,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<(), focus::Lookup> {
         if cancel.is_cancelled() {
-            return false;
+            return Err(focus::Lookup::Unanswered("recording stopped"));
         }
         let until = || {
             if cancel.is_cancelled() {
@@ -195,10 +200,12 @@ impl PaneFocus {
                 deadline
             }
         };
-        self.check(&pane.client, until).is_ok()
-            && !cancel.is_cancelled()
-            && tmux::input_pane(&pane.client, &pane.socket, pane.server, deadline, cancel)
-                .is_ok_and(|current| current == pane.pane)
+        self.check(&pane.client, until)?;
+        let current = tmux::input_pane(&pane.client, &pane.socket, pane.server, deadline, cancel)?;
+        if current != pane.pane {
+            return Err(focus::Lookup::Elsewhere("another tmux pane has focus"));
+        }
+        Ok(())
     }
 }
 
@@ -271,21 +278,36 @@ impl Front {
 }
 
 impl Paste {
-    pub(super) fn recording_cursor(&self) -> impl FnMut(&CancelToken) -> bool + use<> {
-        let mut pane = match self {
+    pub(super) fn recording_cursor(&self) -> impl FnMut(bool, &CancelToken) -> bool + use<> {
+        let mut cursor = match self {
             Self::Ghostty(_) => None,
-            Self::Tmux(pane) => Some(pane.clone()),
+            Self::Tmux(pane) => Some(pane.clone().into_cursor()),
         };
-        let mut cursor: Option<Cursor> = None;
-        move |cancel| {
-            let deadline = Instant::now() + CURSOR_BUDGET;
-            if let Some(Cursor { focus, lease }) = &mut cursor {
-                return focus.matches(&lease.target, deadline, cancel)
-                    && lease.renew(deadline, cancel);
+        move |in_front, cancel| {
+            if cancel.is_cancelled() {
+                return false;
             }
-            cursor = pane
-                .take()
-                .and_then(|pane| pane.recording_cursor(deadline, cancel));
+            let deadline = Instant::now() + CURSOR_BUDGET;
+            if let Some(Cursor::Active(focus, lease)) = &mut cursor {
+                let focused = in_front
+                    && match focus.check_pane(&lease.target, deadline, cancel) {
+                        Ok(()) => true,
+                        Err(focus::Lookup::Elsewhere(_)) => false,
+                        // A missed check can't confirm focus or rule it out.
+                        Err(focus::Lookup::Unanswered(_)) => return !cancel.is_cancelled(),
+                    };
+                return lease.track(focused, deadline, cancel);
+            }
+            let Some(Cursor::Pending(focus, target)) = cursor.take() else {
+                return false;
+            };
+            if !in_front || focus.check_pane(&target, deadline, cancel).is_err() {
+                cursor = Some(Cursor::Pending(focus, target));
+                return true;
+            }
+            cursor = target
+                .acquire(deadline, cancel)
+                .map(|lease| Cursor::Active(focus, lease));
             cursor.is_some()
         }
     }

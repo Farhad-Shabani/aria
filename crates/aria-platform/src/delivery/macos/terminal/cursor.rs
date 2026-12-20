@@ -18,6 +18,7 @@ const RED: &str = "#ff3b30";
 const BUDGET: Duration = Duration::from_millis(250);
 const EXPIRY: Duration = Duration::from_millis(1250);
 const OWNER: &str = "@aria-recording-cursor";
+const RESTORED: &[u8] = b"restored\n";
 const ACTIVE: &str = "#{pid}|#{client_pid}|#{session_id}|#{window_id}|#{pane_id}|\
                       active=#{pane_active}:#{window_active}|mode=#{pane_in_mode}|\
                       off=#{pane_input_off}|dead=#{pane_dead}|\
@@ -50,12 +51,8 @@ impl Target {
         (output.status.success() && !cancel.is_cancelled()).then_some(output.stdout)
     }
 
-    pub(in crate::delivery::macos) fn acquire(
-        self,
-        deadline: Instant,
-        cancel: &CancelToken,
-    ) -> Option<Lease> {
-        let output = self.run(
+    fn settings(&self, deadline: Instant, cancel: &CancelToken) -> Option<Vec<u8>> {
+        self.run(
             &[
                 "show-options",
                 "-Ap",
@@ -67,7 +64,15 @@ impl Target {
             ],
             deadline,
             cancel,
-        )?;
+        )
+    }
+
+    pub(in crate::delivery::macos) fn acquire(
+        self,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Option<Lease> {
+        let output = self.settings(deadline, cancel)?;
         let snapshot = Snapshot::parse(std::str::from_utf8(&output).ok()?)?;
         let mut lease = Lease {
             target: self,
@@ -93,9 +98,17 @@ pub(in crate::delivery::macos) struct Lease {
 struct Timer {
     owner: String,
     client: ChildProcess,
+    reply: UnixStream,
 }
 
 impl Timer {
+    fn restored(&mut self) -> bool {
+        let mut reply = [0; RESTORED.len()];
+        self.reply.set_nonblocking(true).is_ok()
+            && self.reply.read_exact(&mut reply).is_ok()
+            && reply == RESTORED
+    }
+
     fn expire(&mut self) {
         let deadline = Instant::now() + EXPIRY + BUDGET;
         if !matches!(
@@ -108,12 +121,38 @@ impl Timer {
 }
 
 impl Lease {
-    pub(in crate::delivery::macos) fn renew(
+    pub(in crate::delivery::macos) fn track(
         &mut self,
+        focused: bool,
         deadline: Instant,
         cancel: &CancelToken,
     ) -> bool {
-        self.arm(None, deadline, cancel)
+        if cancel.is_cancelled() {
+            return false;
+        }
+        if !focused {
+            return self.suspend();
+        }
+        if let Some(timer) = &mut self.timer {
+            if matches!(timer.client.try_wait(), Ok(None)) {
+                return self.arm(None, deadline, cancel) || self.suspend();
+            }
+            // The colour alone can't distinguish expiry from a manual reset.
+            if !timer.restored() {
+                return false;
+            }
+            self.timer = None;
+        }
+        let Some(output) = self.target.settings(deadline, cancel) else {
+            return !cancel.is_cancelled();
+        };
+        let Some(snapshot) = std::str::from_utf8(&output).ok().and_then(Snapshot::parse) else {
+            return false;
+        };
+        if !snapshot.can_resume(self.session, self.window, self.previous.as_deref()) {
+            return false;
+        }
+        self.arm(Some(&snapshot), deadline, cancel) || self.suspend()
     }
 
     fn arm(
@@ -181,7 +220,7 @@ impl Lease {
         {
             return None;
         }
-        let (mut reader, writer) = UnixStream::pair().ok()?;
+        let (reader, writer) = UnixStream::pair().ok()?;
         reader
             .set_read_timeout(Some(time_left(deadline).ok()?))
             .ok()?;
@@ -196,9 +235,13 @@ impl Lease {
                 .stderr(Stdio::null()),
         )
         .ok()?;
-        let mut timer = Timer { client, owner };
+        let mut timer = Timer {
+            client,
+            owner,
+            reply: reader,
+        };
         let mut response = [0; 7];
-        if reader.read_exact(&mut response).is_err() || &response != b"active\n" {
+        if timer.reply.read_exact(&mut response).is_err() || &response != b"active\n" {
             // tmux may have changed the colour before the reply was lost.
             timer.expire();
             return None;
@@ -215,30 +258,35 @@ impl Lease {
         format!(
             "if-shell -F -t {pane} '#{{==:#{{pid}}|#{{{OWNER}}},{}|{}}}' {{ \
              set-option -pu -t {pane} {OWNER} ; \
-             if-shell -F -t {pane} '#{{==:#{{cursor-colour}},{RED}}}' {{ {change} }} }}",
+             if-shell -F -t {pane} '#{{==:#{{cursor-colour}},{RED}}}' \
+             {{ {change} ; display-message -p restored }} }}",
             self.target.server,
             owner.replace('#', "##")
         )
+    }
+
+    fn suspend(&mut self) -> bool {
+        let Some(mut timer) = self.timer.take() else {
+            return true;
+        };
+        let command = self.restore(&timer.owner);
+        match self.target.run(
+            &["if-shell", "-F", "1", &command],
+            Instant::now() + BUDGET,
+            &CancelToken::never(),
+        ) {
+            Some(reply) if reply == RESTORED => return true,
+            None => timer.expire(),
+            Some(_) => {}
+        }
+        // The timer may have restored the colour first.
+        timer.restored()
     }
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let Some(mut timer) = self.timer.take() else {
-            return;
-        };
-        let command = self.restore(&timer.owner);
-        if self
-            .target
-            .run(
-                &["if-shell", "-F", "1", &command],
-                Instant::now() + BUDGET,
-                &CancelToken::never(),
-            )
-            .is_none()
-        {
-            timer.expire();
-        }
+        self.suspend();
     }
 }
 
@@ -252,6 +300,13 @@ struct Snapshot<'a> {
 }
 
 impl<'a> Snapshot<'a> {
+    fn can_resume(&self, session: u32, window: u32, previous: Option<&str>) -> bool {
+        self.session == session
+            && self.window == window
+            && self.owner.is_empty()
+            && self.previous == previous
+    }
+
     fn parse(output: &'a str) -> Option<Self> {
         let mut fields = output.strip_suffix('\n')?.split('|');
         let session = fields.next()?.strip_prefix('$')?.parse().ok()?;
@@ -339,6 +394,20 @@ mod tests {
     }
 
     #[test]
+    fn only_the_original_unclaimed_pane_setting_allows_resuming() {
+        let restored = Snapshot::parse("$2|@5|1|green|\n").unwrap();
+        assert!(restored.can_resume(2, 5, None));
+        assert!(!restored.can_resume(3, 5, None));
+        assert!(!restored.can_resume(2, 6, None));
+        assert!(!restored.can_resume(2, 5, Some("green")));
+        let explicit = Snapshot::parse("$2|@5|0||\n").unwrap();
+        assert!(explicit.can_resume(2, 5, Some("")));
+        assert!(!explicit.can_resume(2, 5, None));
+        let claimed = Snapshot::parse("$2|@5|0|#ff3b30|0123456789abcdef-i\n").unwrap();
+        assert!(!claimed.can_resume(2, 5, None));
+    }
+
+    #[test]
     fn unrecognised_settings_and_format_expressions_never_become_tmux_commands() {
         for output in [
             "$2|@5|0|#ff3b30|\n",
@@ -397,50 +466,87 @@ mod tests {
         let cancel = CancelToken::new();
         run(&["set", "-w", "cursor-colour", "green"]);
         assert!(show(server + 1, &cancel).is_none());
+
         let mut first = show(server, &cancel).unwrap();
         let expired = first.restore(&first.timer.as_ref().unwrap().owner);
-        assert!(first.renew(deadline(), &cancel));
+        assert!(first.track(true, deadline(), &cancel));
         run(&["if-shell", "-F", "1", &expired]);
         assert_eq!(colour(), "#ff3b30\n");
+        first.timer.as_mut().unwrap().expire();
+        assert_eq!(colour(), "");
+        assert!(first.track(true, deadline(), &cancel));
+        assert_eq!(run(&["display", "-p", "#{cursor_colour}"]), "#ff3b30\n");
+        run(&["set", "-pu", "cursor-colour"]);
+        assert!(!first.track(true, deadline(), &cancel));
+        assert_eq!(colour(), "");
+        drop(first);
+
+        let mut first = show(server, &cancel).unwrap();
+        run(&["copy-mode"]);
+        assert!(first.track(false, deadline(), &cancel));
+        assert_eq!(colour(), "");
+        run(&["send-keys", "-X", "cancel"]);
+        assert!(first.track(true, deadline(), &cancel));
+        assert_eq!(colour(), "#ff3b30\n");
         let mut next = show(server, &cancel).unwrap();
-        assert!(!first.renew(deadline(), &cancel));
+        assert!(!first.track(true, deadline(), &cancel));
         drop(first);
         assert_eq!(colour(), "#ff3b30\n");
+
         run(&["split-window", "/bin/cat", "-u"]);
         assert_eq!(run(&["display", "-p", "#{cursor_colour}"]), "green\n");
-        assert!(!next.renew(deadline(), &cancel));
-        drop(next);
+        assert!(next.track(true, deadline(), &cancel));
         assert_eq!(colour(), "");
+        drop(next);
         assert!(show(server, &cancel).is_none());
+
         run(&["select-pane", "-t", "%0"]);
         run(&["set", "-p", "cursor-colour", ""]);
         let mut cursor = show(server, &cancel).unwrap();
         run(&["new-window", "/bin/cat", "-u"]);
-        assert!(!cursor.renew(deadline(), &cancel));
-        drop(cursor);
+        assert!(cursor.track(true, deadline(), &cancel));
         assert_eq!(colour(), "\n");
+        drop(cursor);
+
         run(&["select-window", "-t", "@0"]);
         run(&["set", "-p", "cursor-colour", "default"]);
         let mut cursor = show(server, &cancel).unwrap();
         cancel.cancel();
-        assert!(!cursor.renew(deadline(), &cancel));
+        assert!(!cursor.track(true, deadline(), &cancel));
         drop(cursor);
         assert_eq!(colour(), "default\n");
         assert!(show(server, &cancel).is_none());
+
         let cancel = CancelToken::never();
+        let mut reset = show(server, &cancel).unwrap();
+        run(&["set", "-p", "cursor-colour", "default"]);
+        reset.timer.as_mut().unwrap().expire();
+        assert!(!reset.track(true, deadline(), &cancel));
+        drop(reset);
+        assert_eq!(colour(), "default\n");
         let mut cursor = show(server, &cancel).unwrap();
         run(&["set", "-p", "cursor-colour", "yellow"]);
-        assert!(!cursor.renew(deadline(), &cancel));
+        assert!(!cursor.track(true, deadline(), &cancel));
         drop(cursor);
         assert_eq!(colour(), "yellow\n");
 
+        let mut paused = show(server, &cancel).unwrap();
+        assert!(paused.track(false, deadline(), &cancel));
+        run(&["set", "-p", "cursor-colour", "blue"]);
+        assert!(!paused.track(true, deadline(), &cancel));
+        drop(paused);
+        assert_eq!(colour(), "blue\n");
+        run(&["set", "-p", "cursor-colour", "yellow"]);
+
         let mut abandoned = show(server, &cancel).unwrap();
+        assert_eq!(colour(), "#ff3b30\n");
         run(&["detach-client", "-s", "0"]);
         drop(client);
         abandoned.target.socket = test.socket.with_file_name("gone");
         drop(abandoned);
         assert_eq!(colour(), "yellow\n");
         assert_eq!(run(&["display", "-p", "#{@aria-recording-cursor}"]), "\n");
+
         let _client = attach();
         let mut abandoned = show(server, &cancel).unwrap();
         assert_eq!(colour(), "#ff3b30\n");
