@@ -24,7 +24,10 @@ service SettingsService {
   rpc GetStatus(GetSettingsStatusRequest) returns (GetSettingsStatusResponse);
 }
 
-message GetSettingsRequest {}
+message GetSettingsRequest {
+  // As in ListAssistantsRequest. An unsupported selection requires an upgrade.
+  repeated AssistantId supported_assistant_ids = 1;
+}
 
 message GetSettingsStatusRequest {}
 
@@ -60,6 +63,8 @@ message UpdateSettingsRequest {
   // The revision the client last saw.
   uint64 expected_revision = 1;
   SettingsPatch patch = 2;
+  // Applies to both the updated snapshot and a revision conflict.
+  repeated AssistantId supported_assistant_ids = 3;
 }
 
 message UpdateSettingsResponse {

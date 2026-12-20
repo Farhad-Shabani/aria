@@ -775,9 +775,10 @@ impl DaemonClient {
     pub(crate) fn get_settings(&self) -> Result<SettingsSnapshot, ClientError> {
         let mut settings =
             wire::settings_service_client::SettingsServiceClient::new(self.channel.clone());
-        let response = self.call(REQUEST_TIMEOUT, wire::GetSettingsRequest {}, |request| {
-            settings.get(request)
-        })?;
+        let request = wire::GetSettingsRequest {
+            supported_assistant_ids: super::protocol::assistant_ids(),
+        };
+        let response = self.call(REQUEST_TIMEOUT, request, |request| settings.get(request))?;
 
         SettingsSnapshot::try_from(response).map_err(ClientError::from)
     }

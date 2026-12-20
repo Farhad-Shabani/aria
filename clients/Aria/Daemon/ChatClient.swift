@@ -214,9 +214,13 @@ enum SignInProgress: Equatable, Sendable {
     case deviceCode(verificationURL: String, userCode: String)
 }
 
+extension Aria_Daemon_V1_AssistantId {
+    static let supported = allCases.filter { $0 != .unspecified }
+}
+
 enum ChatClient {
     static let listAssistantsRequest = Aria_Daemon_V1_ListAssistantsRequest.with {
-        $0.supportedIds = Aria_Daemon_V1_AssistantId.allCases.filter { $0 != .unspecified }
+        $0.supportedIds = Aria_Daemon_V1_AssistantId.supported
     }
 
     static func assistants() async throws -> [Assistant] {

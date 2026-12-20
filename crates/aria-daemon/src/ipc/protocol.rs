@@ -2992,6 +2992,7 @@ impl From<(u64, SettingsPatch)> for wire::UpdateSettingsRequest {
         Self {
             expected_revision,
             patch: Some(patch.into()),
+            supported_assistant_ids: assistant_ids(),
         }
     }
 }
@@ -3137,28 +3138,36 @@ impl TryFrom<wire::SettingsSnapshot> for SettingsSnapshot {
     }
 }
 
+pub(crate) fn assistant_ids() -> Vec<i32> {
+    AssistantId::ALL
+        .iter()
+        .map(|&id| wire::AssistantId::from(id) as i32)
+        .collect()
+}
+
+pub(crate) fn supports_assistant(ids: &[i32], id: AssistantId) -> bool {
+    if ids.is_empty() {
+        matches!(
+            id,
+            AssistantId::ClaudeCode | AssistantId::Codex | AssistantId::LocalModel
+        )
+    } else {
+        ids.contains(&(wire::AssistantId::from(id) as i32))
+    }
+}
+
 impl wire::ListAssistantsRequest {
     pub(super) fn all() -> Self {
         Self {
-            supported_ids: AssistantId::ALL
-                .iter()
-                .map(|&id| wire::AssistantId::from(id) as i32)
-                .collect(),
+            supported_ids: assistant_ids(),
         }
     }
 
     pub(crate) fn assistant_ids(self) -> impl Iterator<Item = AssistantId> {
-        AssistantId::ALL.iter().copied().filter(move |&id| {
-            if self.supported_ids.is_empty() {
-                matches!(
-                    id,
-                    AssistantId::ClaudeCode | AssistantId::Codex | AssistantId::LocalModel
-                )
-            } else {
-                self.supported_ids
-                    .contains(&(wire::AssistantId::from(id) as i32))
-            }
-        })
+        AssistantId::ALL
+            .iter()
+            .copied()
+            .filter(move |&id| supports_assistant(&self.supported_ids, id))
     }
 }
 

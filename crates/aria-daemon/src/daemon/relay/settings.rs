@@ -26,8 +26,10 @@ impl LanSettings {
 impl wire::settings_service_server::SettingsService for LanSettings {
     async fn get(
         &self,
-        request: Request<wire::GetSettingsRequest>,
+        mut request: Request<wire::GetSettingsRequest>,
     ) -> Result<Response<wire::SettingsSnapshot>, Status> {
+        // The relay consumes the IDs locally. Phones use only the display name.
+        request.get_mut().supported_assistant_ids = crate::ipc::protocol::assistant_ids();
         let mut response =
             wire::settings_service_server::SettingsService::get(&self.inner, request)
                 .await
@@ -43,6 +45,7 @@ impl wire::settings_service_server::SettingsService for LanSettings {
         request: Request<wire::UpdateSettingsRequest>,
     ) -> Result<Response<wire::UpdateSettingsResponse>, Status> {
         let (metadata, extensions, mut update) = request.into_parts();
+        update.supported_assistant_ids = crate::ipc::protocol::assistant_ids();
         if let Some(patch) = update.patch.take() {
             update.patch = Some(scoped(patch)?);
         }
@@ -103,6 +106,8 @@ impl wire::settings_service_server::SettingsService for LanSettings {
 fn without_mac_choices(snapshot: &mut wire::SettingsSnapshot) {
     snapshot.transcripts_dir = String::new();
     if let Some(settings) = &mut snapshot.settings {
+        settings.assistant_id = None;
+        settings.assistant_models.clear();
         settings.microphone = String::new();
         if settings.vocabulary_dir.is_some() {
             settings.vocabulary_dir = Some(String::new());
@@ -286,6 +291,7 @@ mod tests {
                     own_voice_only: Some(true),
                     ..Default::default()
                 }),
+                ..Default::default()
             }))
             .await
             .expect_err("an invalid file is never written over");
@@ -321,6 +327,7 @@ mod tests {
                     history_enabled: Some(false),
                     ..Default::default()
                 }),
+                ..Default::default()
             }))
             .await
             .expect_err("a read-only file refuses the write");
@@ -343,7 +350,7 @@ mod tests {
 
         let snapshot = running
             .lan
-            .get(Request::new(wire::GetSettingsRequest {}))
+            .get(Request::new(wire::GetSettingsRequest::default()))
             .await
             .expect("the view is readable")
             .into_inner();
@@ -362,6 +369,116 @@ mod tests {
         assert!(snapshot.settings.is_some());
         assert_eq!(refused.code(), tonic::Code::PermissionDenied);
         assert_eq!(unchecked.code(), tonic::Code::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn older_clients_never_switch_assistants_or_lose_hidden_model_choices() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "[assistant.models]\nantigravity = \"gemini-test\"\ncodex = \"visible\"\n",
+        )
+        .unwrap();
+        let store = Arc::new(SettingsStore::open(path).unwrap());
+        let running = serve(Arc::clone(&store));
+        let desktop = &running.lan.inner;
+        let get = || Request::new(wire::GetSettingsRequest::default());
+        let before = desktop.get(get()).await.unwrap().into_inner();
+        let initial = before.settings.unwrap();
+        let visible = initial.assistant_models;
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].model_id, "visible");
+        let edit = |revision, mute_sound| {
+            Request::new(wire::UpdateSettingsRequest {
+                expected_revision: revision,
+                patch: Some(wire::SettingsPatch {
+                    mute_sound: Some(mute_sound),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        let updated = desktop
+            .update(edit(before.revision, !initial.mute_sound))
+            .await
+            .unwrap()
+            .into_inner();
+        let Some(wire::update_settings_response::Result::Snapshot(after)) = updated.result else {
+            panic!("expected update")
+        };
+        assert_eq!(after.settings.unwrap().assistant_models, visible);
+        let stale = desktop
+            .update(edit(before.revision, initial.mute_sound))
+            .await
+            .unwrap()
+            .into_inner();
+        let Some(wire::update_settings_response::Result::Conflict(conflict)) = stale.result else {
+            panic!("expected conflict")
+        };
+        assert_eq!(
+            conflict.current.unwrap().settings.unwrap().assistant_models,
+            visible
+        );
+
+        let select = aria_settings::SettingsPatch {
+            assistant_id: Some(aria_settings::config::AssistantId::Antigravity),
+            ..Default::default()
+        };
+        let updated = desktop
+            .update(Request::new((after.revision, select).into()))
+            .await
+            .unwrap()
+            .into_inner();
+        let Some(wire::update_settings_response::Result::Snapshot(active)) = updated.result else {
+            panic!("expected update")
+        };
+        assert!(
+            active
+                .settings
+                .unwrap()
+                .assistant_models
+                .iter()
+                .any(|entry| entry.model_id == "gemini-test")
+        );
+        let write = edit(active.revision, initial.mute_sound);
+        for error in [
+            desktop.get(get()).await.unwrap_err(),
+            desktop.update(write).await.unwrap_err(),
+        ] {
+            let failure = crate::ipc::protocol::rpc_failure(&error).unwrap();
+            assert_eq!(failure.code, RpcErrorCode::Unsupported);
+            assert!(failure.message.contains("Update Aria"));
+        }
+        assert_eq!(store.snapshot().unwrap().revision, active.revision);
+        let phone = running.lan.get(get()).await.unwrap().into_inner();
+        assert_eq!(phone.assistant_name, "Antigravity");
+        let settings = phone.settings.unwrap();
+        assert!(settings.assistant_id.is_none() && settings.assistant_models.is_empty());
+        let change = wire::UpdateSettingsRequest {
+            expected_revision: phone.revision,
+            patch: Some(wire::SettingsPatch {
+                history_enabled: Some(!settings.history_enabled),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let response = running
+            .lan
+            .update(Request::new(change))
+            .await
+            .unwrap()
+            .into_inner();
+        let Some(wire::update_settings_response::Result::Snapshot(changed)) = response.result
+        else {
+            panic!("expected phone update")
+        };
+        assert_eq!(changed.assistant_name, phone.assistant_name);
+        assert_ne!(
+            changed.settings.unwrap().history_enabled,
+            settings.history_enabled
+        );
+        running.stop().await;
     }
 
     #[test]
