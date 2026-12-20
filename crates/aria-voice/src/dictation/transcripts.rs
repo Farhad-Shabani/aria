@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::{DictationError, DictationSettings, ExecutionControl};
 use crate::speaker::Label;
 use aria_kit::cancel::CancelToken;
-use aria_kit::transcription::Spacing;
+use aria_kit::transcription::{Caret, Spacing};
 use aria_platform::delivery::{Application, DeliveryError, Placement};
 
 /// `at` gives the audio start even without word timings. Speaker attribution
@@ -258,6 +258,10 @@ pub trait TranscriptSink {
 
     fn placement_revoked(&self) -> bool {
         false
+    }
+
+    fn caret(&self) -> Option<Caret> {
+        None
     }
 
     /// Where the next streamed text would land on screen.

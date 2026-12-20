@@ -11,7 +11,7 @@ use super::{
 };
 use aria_kit::transcription::Writing;
 use aria_platform::delivery::{
-    DeliveryError, Finished, Input, OutputMode, Placement, TargetPolicy, TextDelivery,
+    Caret, DeliveryError, Finished, Input, OutputMode, Placement, TargetPolicy, TextDelivery,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -234,10 +234,12 @@ impl<D: TextDelivery> Session<D> {
     ) -> Result<Self, DeliveryError> {
         let plan = Plan::from_settings(settings)?;
         let target = Target::prepare(&settings.target, plan.output(), delivery, control, watching)?;
-        if plan.waits_for_focus() {
+        let initial = if plan.waits_for_focus() {
             // A Return taken during this read could land in a different field of the same app.
-            let _ = delivery.caret(&target.prepared);
-        }
+            delivery.caret(&target.prepared)
+        } else {
+            Caret::default()
+        };
         let armed = settings
             .return_sends
             .then(|| delivery.target_process(&target.prepared))
@@ -245,9 +247,9 @@ impl<D: TextDelivery> Session<D> {
             .map(|process| control.arm_return(process));
         let insertion = match delivery.paces(&target.prepared) {
             Some(input) if !matches!(plan, Plan::Complete(_)) => {
-                Insertion::paced(paced_unit(input, settings), Instant::now())
+                Insertion::paced(paced_unit(input, settings), Instant::now(), initial)
             }
-            _ => Insertion::default(),
+            _ => Insertion::new(initial),
         };
         Ok(Self {
             target,
@@ -672,6 +674,14 @@ where
                 && self.delivery.insertion_pending(prepared)
                 && !self.delivery.can_reuse_placement(prepared)
         })
+    }
+
+    fn caret(&self) -> Option<Caret> {
+        let session = self
+            .session
+            .as_ref()
+            .filter(|session| session.is_streaming())?;
+        Some(session.insertion.preview_caret())
     }
 
     fn placement(&self) -> Option<Placement> {

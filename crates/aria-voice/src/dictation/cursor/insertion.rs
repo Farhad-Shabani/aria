@@ -17,12 +17,18 @@ pub(super) struct Insertion {
     pace: Option<Pace>,
 }
 
-#[derive(Default)]
 enum Position {
-    #[default]
-    Unread,
+    /// Holds the last caret read from the field as a projection for pacing and
+    /// the ghost. The first post still reads the field fresh.
+    Unread(Caret),
     Followed(Caret),
     AfterText(Caret),
+}
+
+impl Default for Position {
+    fn default() -> Self {
+        Self::Unread(Caret::default())
+    }
 }
 
 struct Queued {
@@ -59,8 +65,6 @@ pub(super) enum Unit {
 struct Pace {
     pacer: Pacer,
     unit: Unit,
-    // Only a projection. The first post must read the field again after focus loss.
-    initial: Caret,
 }
 
 fn letters(text: &str) -> usize {
@@ -80,12 +84,19 @@ fn due_letters(pace: &Pace, now: Instant) -> Option<Option<usize>> {
 }
 
 impl Insertion {
-    pub(super) fn paced(unit: Unit, now: Instant) -> Self {
+    pub(super) fn new(initial: Caret) -> Self {
         Self {
+            position: Position::Unread(initial),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn paced(unit: Unit, now: Instant, initial: Caret) -> Self {
+        Self {
+            position: Position::Unread(initial),
             pace: Some(Pace {
                 pacer: Pacer::new(now),
                 unit,
-                initial: Caret::default(),
             }),
             ..Self::default()
         }
@@ -131,10 +142,9 @@ impl Insertion {
         read: impl FnOnce() -> Caret,
     ) {
         if self.queue.is_empty()
-            && self.caret().is_none()
-            && let Some(pace) = &mut self.pace
+            && let Position::Unread(initial) = &mut self.position
         {
-            pace.initial = read();
+            *initial = read();
         }
         let mut caret = self.projected();
         let count = letters(&caret.insert_with(utterance.text, utterance.spacing));
@@ -153,12 +163,21 @@ impl Insertion {
     }
 
     pub(super) fn backlog(&self) -> Option<String> {
-        let mut caret = self.caret().unwrap_or(self.pace.as_ref()?.initial);
+        self.pace.as_ref()?;
+        let mut caret = self.preview_caret();
         Some(
             self.words(None, self.is_following())
                 .map(|word| caret.insert_with(word.text, word.spacing))
                 .collect(),
         )
+    }
+
+    pub(super) fn preview_caret(&self) -> Caret {
+        match self.position {
+            Position::Unread(caret) | Position::Followed(caret) | Position::AfterText(caret) => {
+                caret
+            }
+        }
     }
 
     pub(super) fn next_due<D: TextDelivery>(
@@ -222,10 +241,8 @@ impl Insertion {
                 }
                 if letters.is_none() {
                     insertion.queue.clear();
-                } else if insertion.caret().is_none()
-                    && let Some(pace) = &mut insertion.pace
-                {
-                    pace.initial = before_caret;
+                } else if let Position::Unread(initial) = &mut insertion.position {
+                    *initial = before_caret;
                 }
                 return Ok(None);
             }
@@ -372,7 +389,7 @@ impl Insertion {
     ) -> Result<(), DeliveryError> {
         self.following(target, delivery, |insertion| {
             let mut caret = match insertion.position {
-                Position::Unread => return Ok(()),
+                Position::Unread(_) => return Ok(()),
                 Position::Followed(caret) | Position::AfterText(caret) => caret,
             };
             let space = caret.close();
@@ -426,16 +443,13 @@ impl Insertion {
 
     fn caret(&self) -> Option<Caret> {
         match self.position {
-            Position::Unread => None,
+            Position::Unread(_) => None,
             Position::Followed(caret) | Position::AfterText(caret) => Some(caret),
         }
     }
 
     fn projected(&self) -> Caret {
-        let mut caret = self
-            .caret()
-            .or_else(|| self.pace.as_ref().map(|pace| pace.initial))
-            .unwrap_or_default();
+        let mut caret = self.preview_caret();
         for word in self.words(None, self.is_following()) {
             let _ = caret.insert_with(word.text, word.spacing);
         }
@@ -507,7 +521,7 @@ impl Insertion {
         let Some(first) = self.words(None, self.is_following()).next() else {
             return 1;
         };
-        let mut caret = self.caret().unwrap_or(pace.initial);
+        let mut caret = self.preview_caret();
         let spaced = caret.insert_with(
             first.text,
             Spacing {

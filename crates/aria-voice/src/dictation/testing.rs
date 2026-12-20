@@ -398,6 +398,7 @@ pub struct PacedDelivery {
     log: CallLog,
     pending: Option<Arc<AtomicBool>>,
     focused: Option<Arc<AtomicBool>>,
+    caret: Caret,
 }
 
 impl PacedDelivery {
@@ -406,6 +407,7 @@ impl PacedDelivery {
             log,
             pending: None,
             focused: None,
+            caret: Caret::default(),
         }
     }
 
@@ -420,6 +422,12 @@ impl PacedDelivery {
     #[cfg(test)]
     pub(super) fn with_focus(mut self, focused: Arc<AtomicBool>) -> Self {
         self.focused = Some(focused);
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_caret(mut self, caret: Caret) -> Self {
+        self.caret = caret;
         self
     }
 }
@@ -493,6 +501,10 @@ impl TextDelivery for PacedDelivery {
 
     fn paces(&self, _prepared: &()) -> Option<aria_platform::delivery::Input> {
         Some(aria_platform::delivery::Input::Field)
+    }
+
+    fn caret(&self, _prepared: &()) -> Caret {
+        self.caret
     }
 
     fn placement(&self, prepared: &()) -> Option<Placement> {

@@ -1704,9 +1704,12 @@ impl Delivery<'_> {
             && self.failure.is_none()
             && !self.waiting
             && sinks.held() != Held::OnPerson
-            && let Some(ghost) = self
-                .ghost
-                .show(sinks.backlog(), || sinks.placement(), &preview)
+            && let Some(ghost) = self.ghost.show(
+                sinks.backlog(),
+                sinks.caret().unwrap_or_default(),
+                || sinks.placement(),
+                &preview,
+            )
         {
             self.events.emit(ghost);
         }
@@ -1951,6 +1954,10 @@ where
 
     fn placement_revoked(&self) -> bool {
         self.0.placement_revoked() || self.1.placement_revoked()
+    }
+
+    fn caret(&self) -> Option<Caret> {
+        self.0.caret().or_else(|| self.1.caret())
     }
 
     fn placement(&self) -> Option<Placement> {
@@ -4636,8 +4643,49 @@ mod tests {
             ghosts[0].placement.as_ref().map(|placed| placed.caret),
             Some(PLACED)
         );
-        assert!(ghosts[1].text.is_empty());
+        assert_eq!(ghosts[1].text.as_ref(), "");
         assert!(ghosts[1].placement.is_none());
+    }
+
+    #[test]
+    fn streaming_ghost_spaces_after_typed_or_existing_words() {
+        let (events, ghosts) = ghost_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut sinks =
+            paced_sinks(|log| PacedDelivery::new(log).with_caret(Caret::between("hello", "")));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+
+        // Before the first segment, existing text before the caret needs a space.
+        published.delivery.provisional("world", &sinks);
+        publish_corrected(&mut published, heard("world"), "world", &mut sinks).unwrap();
+        published.delivery.provisional("", &sinks);
+        run_paced(&mut published, &mut sinks);
+
+        // After the pacer empties its backlog, the next preview still leads with a space.
+        published.delivery.provisional("again", &sinks);
+        drop(published);
+        drop(events);
+
+        let ghosts: Vec<_> = ghosts.iter().collect();
+        assert_eq!(ghosts.first().unwrap().text.as_ref(), " world");
+        assert_eq!(ghosts.last().unwrap().text.as_ref(), " again");
+        assert_eq!(ghosts.last().unwrap().typed_scalars, 0);
+    }
+
+    #[test]
+    fn streaming_ghost_adds_no_space_after_trailing_space() {
+        let (events, ghosts) = ghost_events();
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let mut sinks =
+            paced_sinks(|log| PacedDelivery::new(log).with_caret(Caret::between("hello ", "")));
+        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+
+        published.delivery.provisional("world", &sinks);
+        drop(published);
+        drop(events);
+
+        let texts: Vec<_> = ghosts.iter().map(|ghost| ghost.text.to_string()).collect();
+        assert_eq!(texts, ["world"]);
     }
 
     #[test]
@@ -4658,7 +4706,7 @@ mod tests {
         drop(events);
 
         let texts: Vec<_> = ghosts.iter().map(|ghost| ghost.text.to_string()).collect();
-        assert_eq!(texts, ["underscore", "underscore id", ""]);
+        assert_eq!(texts, [" underscore", " underscore id", ""]);
     }
 
     #[test]
@@ -4713,7 +4761,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(ghosts, ["open user underscore", "underscore", ""]);
+        assert_eq!(ghosts, ["open user underscore", " underscore", ""]);
 
         for event in &all {
             if let super::super::DictationEvent::Caption(caption) = event {
