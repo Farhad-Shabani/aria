@@ -9,6 +9,8 @@ mod ios;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(not(target_os = "macos"))]
+mod no_undo;
 
 #[cfg(target_os = "ios")]
 pub use ios::Destination;
@@ -23,7 +25,11 @@ pub use linux::LinuxTextDelivery as PlatformTextDelivery;
 #[cfg(target_os = "macos")]
 pub use macos::Destination;
 #[cfg(target_os = "macos")]
+pub use macos::DictationUndo;
+#[cfg(target_os = "macos")]
 pub use macos::MacOsTextDelivery as PlatformTextDelivery;
+#[cfg(not(target_os = "macos"))]
+pub use no_undo::DictationUndo;
 
 #[cfg(not(any(target_os = "ios", target_os = "linux", target_os = "macos")))]
 compile_error!("no text-delivery adapter exists for this target");
@@ -97,6 +103,12 @@ pub enum DeliveryOutcome {
     Copied,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoOutcome {
+    Removed,
+    Refused,
+}
+
 /// What a destination does with text that arrives a few letters at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
@@ -126,6 +138,8 @@ pub trait TextDelivery: Send + Sync + 'static {
         mode: OutputMode,
         should_cancel: impl Fn() -> bool,
     ) -> Result<Self::Prepared, DeliveryError>;
+
+    fn track_undo(&self, _prepared: &mut Self::Prepared, _undo: &DictationUndo) {}
 
     fn finish(
         &self,
@@ -416,9 +430,8 @@ pub enum DeliveryError {
     #[error("text is selected in the field")]
     TextSelected,
 
-    /// Raised like `TargetChanged`, before any of the text is typed, but the
-    /// field the press started in is unknown, so nothing can wait for it.
-    #[error("focus left a field Aria could not identify")]
+    /// Unlike `CaretMoved`, this must not retry at the current position.
+    #[error("Aria could not verify where to type")]
     TargetUnverified,
 
     #[error("Aria is switched off in the app in front")]

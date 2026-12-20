@@ -13,6 +13,7 @@ use super::{CATCH_UP_BUDGET, FocusLoss, POLL_INTERVAL, element, selection_end, u
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Evidence {
     Landed(Seen),
+    Unsettable,
     FocusLost,
     /// Lack of confirmation doesn't mean the insertion failed.
     Unconfirmed,
@@ -343,7 +344,7 @@ impl<'r> Landing<'r> {
         if self.first_check == FirstCheck::EndsUnsettable
             && field.is_selection_settable() == Some(false)
         {
-            return Some(Evidence::Unconfirmed);
+            return Some(Evidence::Unsettable);
         }
         self.first_check = FirstCheck::KeepsPolling;
         if selection.loc >= self.expected || self.ending.is_empty() {
@@ -631,7 +632,7 @@ mod tests {
 
         let caret = Some(Evidence::Landed(Seen::Caret));
         let ending = Some(Evidence::Landed(Seen::Ending));
-        let unconfirmed = Some(Evidence::Unconfirmed);
+        let unsettable = Some(Evidence::Unsettable);
         let cases: [(&str, FirstCheck, &[FakeField], Option<Evidence>); 9] = [
             (
                 "caret at the end",
@@ -655,13 +656,13 @@ mod tests {
                 "unsettable caret on the first check",
                 EndsUnsettable,
                 &[FakeField::caret(2, 0).unsettable()],
-                unconfirmed,
+                unsettable,
             ),
             (
                 "an unreadable selection keeps the first check",
                 EndsUnsettable,
                 &[FakeField::default(), FakeField::caret(2, 0).unsettable()],
-                unconfirmed,
+                unsettable,
             ),
             (
                 "unsettable caret after the first check",

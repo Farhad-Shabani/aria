@@ -1,0 +1,64 @@
+use super::UndoOutcome;
+
+#[derive(Clone, Default)]
+pub struct DictationUndo {
+    #[cfg(feature = "test-util")]
+    test_field: std::sync::Arc<
+        std::sync::Mutex<Option<(std::sync::Arc<std::sync::Mutex<String>>, String)>>,
+    >,
+}
+
+impl std::fmt::Debug for DictationUndo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DictationUndo").finish_non_exhaustive()
+    }
+}
+
+impl DictationUndo {
+    pub fn discard(&self) {
+        #[cfg(feature = "test-util")]
+        {
+            *self
+                .test_field
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = None;
+        }
+    }
+
+    pub fn undo(&self) -> UndoOutcome {
+        #[cfg(feature = "test-util")]
+        {
+            let Some((field, text)) = self
+                .test_field
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+            else {
+                return UndoOutcome::Refused;
+            };
+            let mut value = field.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(prefix) = value.strip_suffix(&text) else {
+                return UndoOutcome::Refused;
+            };
+            let prefix = prefix.to_owned();
+            *value = prefix;
+            UndoOutcome::Removed
+        }
+        #[cfg(not(feature = "test-util"))]
+        {
+            UndoOutcome::Refused
+        }
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn record_test_insertion(
+        &self,
+        field: std::sync::Arc<std::sync::Mutex<String>>,
+        text: &str,
+    ) {
+        *self
+            .test_field
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some((field, text.to_owned()));
+    }
+}
