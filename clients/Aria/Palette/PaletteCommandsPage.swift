@@ -8,6 +8,7 @@ struct PaletteCommandsPage: View {
     @ObservedObject var chats: Chats
     @ObservedObject var microphones: Microphones
     var announce: @MainActor (String) -> Void = NSAccessibility.announce
+    @State private var announcedID: String?
 
     var body: some View {
         PaletteBars {
@@ -64,9 +65,10 @@ struct PaletteCommandsPage: View {
             )
         }
         .announcingNotes(of: history)
-        .onChange(of: controller.model.announcement?.id) {
-            guard let item = controller.model.headerAnnouncement else { return }
-            announce(item.summary)
+        .onChange(of: controller.model.headerAnnouncement, initial: true) { previous, item in
+            guard let item, item.id != announcedID else { return }
+            announcedID = item.id
+            if previous != item { announce(item.summary) }
         }
         .onChange(of: controller.model.promptFailure) { _, failure in
             if let failure { announce(failure.message) }

@@ -7,16 +7,17 @@ struct ModelDownloadRow: View {
     let detail: String
     @ObservedObject var download: ModelDownload
     @EnvironmentObject private var runner: SetupRunner
-    var isUpgrade = false
+    var upgradeLabel: String?
     let downloaded: @MainActor () async -> Void
 
     private var state: ModelDownload.State { download.state(of: id) }
+    var progressLabel: String { "Downloading \(upgradeLabel ?? title)" }
 
     var body: some View {
         LabeledContent {
             button
         } label: {
-            if isUpgrade {
+            if upgradeLabel != nil {
                 Label {
                     Text(title)
                     status
@@ -41,7 +42,7 @@ struct ModelDownloadRow: View {
         case .idle: Text(markdown: detail)
         case .downloading(let transfer):
             ProgressView(value: transfer?.fraction)
-                .accessibilityLabel("Downloading \(title)")
+                .accessibilityLabel(progressLabel)
             if let transfer {
                 Text("Downloading… \(transfer.progress)")
                     .monospacedDigit()
@@ -63,7 +64,7 @@ struct ModelDownloadRow: View {
             Button("Cancel") { download.cancel() }
                 .disabled(state == .finishing)
         case .idle, .failed:
-            Button(isUpgrade ? "Upgrade" : "Download") { download.start(id, then: downloaded) }
+            Button(upgradeLabel == nil ? "Download" : "Upgrade") { download.start(id, then: downloaded) }
                 .disabled(runner.isRunning)
         }
     }

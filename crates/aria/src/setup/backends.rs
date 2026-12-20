@@ -288,7 +288,7 @@ mod tests {
             for model in loaded {
                 let lands = assets
                     .iter()
-                    .any(|asset| assets::holds(&models_dir, asset, &model.path));
+                    .any(|asset| assets::destination(&models_dir, asset, &model.path));
                 assert!(
                     lands,
                     "{key} downloads nothing into {}",

@@ -930,14 +930,19 @@ mod tests {
     fn a_legacy_parakeet_engine_moves_once_the_default_model_lands() {
         use std::os::unix::fs::PermissionsExt;
 
+        use aria_settings::config::{model_folder, models_dir};
+
         let home = tempfile::tempdir().unwrap();
-        let models = aria_settings::config::models_dir(home.path());
-        let legacy = models.join(aria_settings::config::model_folder::PARAKEET_FP32);
-        let primary = models.join(aria_settings::config::model_folder::PARAKEET);
+        let models = models_dir(home.path());
+        let legacy = models.join(model_folder::PARAKEET_FP32);
+        let primary = models.join(model_folder::PARAKEET);
         std::fs::create_dir_all(&legacy).unwrap();
-        let legacy_vocab = legacy.join("vocab.txt");
-        std::fs::write(&legacy_vocab, b"").unwrap();
-        std::fs::set_permissions(&legacy_vocab, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for name in model_folder::PARAKEET_FP32_FILES {
+            let path = legacy.join(name);
+            std::fs::write(&path, b"").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
 
         let cache = settings_file(home.path(), "[stt]\nbackend = \"parakeet\"\n");
         let legacy_backend =

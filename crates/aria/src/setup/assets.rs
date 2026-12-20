@@ -70,12 +70,7 @@ pub(super) const PARAKEET: Asset = Asset {
     folders: &[(model_folder::PARAKEET, aria_stt::parakeet::MODEL)],
     legacy_files: &[(
         model_folder::PARAKEET_FP32,
-        &[
-            "encoder-model.onnx",
-            "encoder-model.onnx.data",
-            "decoder_joint-model.onnx",
-            "vocab.txt",
-        ],
+        model_folder::PARAKEET_FP32_FILES,
     )],
 };
 
@@ -146,14 +141,19 @@ pub(super) const EXTRAS: [Asset; 2] = [
 pub(super) fn present(models: &Path, asset: &Asset) -> bool {
     asset
         .files()
-        .all(|(relative, _)| models.join(relative).exists())
+        .all(|(relative, _)| models.join(relative).is_file())
 }
 
-/// Whether `path` is one of the asset's files, or a directory holding one.
-pub(super) fn holds(models: &Path, asset: &Asset, path: &Path) -> bool {
-    asset
-        .files()
-        .any(|(relative, _)| models.join(relative).starts_with(path))
+pub(super) fn destination(models: &Path, asset: &Asset, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(models) else {
+        return false;
+    };
+    asset.folders.iter().any(|&(folder, files)| {
+        relative == Path::new(folder)
+            || relative
+                .strip_prefix(folder)
+                .is_ok_and(|name| files.iter().any(|file| name == Path::new(file.file_name)))
+    })
 }
 
 /// Whether any of the asset's files, finished or `.part`, is on disk.
@@ -164,14 +164,42 @@ pub(super) fn partly_present(models: &Path, asset: &Asset) -> bool {
     })
 }
 
-pub(super) fn legacy_bytes(models: &Path, asset: &Asset, protected_legacy: &[PathBuf]) -> u64 {
-    let len = |path: &Path| fs::symlink_metadata(path).map_or(0, |file| file.len());
-    removable_legacy(models, asset, protected_legacy)
-        .map(|relative| {
-            let file = models.join(relative);
-            len(&file) + len(&download::partial(&file))
-        })
-        .sum()
+pub(super) fn current_bytes(models: &Path, asset: &Asset) -> Result<Option<u64>, SetupError> {
+    current_files(models, asset, count_relative)
+}
+
+pub(super) fn legacy_bytes(
+    models: &Path,
+    asset: &Asset,
+    protected_legacy: &[PathBuf],
+) -> Result<Option<u64>, SetupError> {
+    legacy_files(models, asset, protected_legacy, count_relative)
+}
+
+// A failed transfer can leave an empty part that still needs removing.
+pub(super) fn total(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a + b),
+        _ => a.or(b),
+    }
+}
+
+fn count_relative(models: &Path, relative: &Path) -> Result<Option<u64>, SetupError> {
+    let file = models.join(relative);
+    let len = |path: &Path| metadata(path).map(|info| info.map(|info| info.len()));
+    Ok(total(len(&file)?, len(&download::partial(&file))?))
+}
+
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>, SetupError> {
+    match fs::symlink_metadata(path) {
+        Ok(info) => Ok(Some(info)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(SetupError::Io {
+            action: "inspect",
+            path: path.to_owned(),
+            source,
+        }),
+    }
 }
 
 /// Fetches every file of an asset. `received` gets the byte count on disk
@@ -183,6 +211,15 @@ pub(super) fn obtain(
     meter: bool,
     received: &mut dyn FnMut(u64) -> Result<(), SetupError>,
 ) -> Result<(), SetupError> {
+    for &(folder, _) in asset.folders {
+        if let Folder::Linked(path) = managed_folder(models, folder)? {
+            return Err(SetupError::Io {
+                action: "download through a symbolic link at",
+                path,
+                source: io::ErrorKind::InvalidInput.into(),
+            });
+        }
+    }
     let mut finished = 0;
     for (relative, file) in asset.files() {
         let dest = models.join(relative);
@@ -218,43 +255,91 @@ pub(super) fn remove(
     models: &Path,
     asset: &Asset,
     protected_legacy: &[PathBuf],
-) -> Result<u64, SetupError> {
-    let mut freed = 0;
-    for (relative, _) in asset.files() {
-        freed += remove_relative(models, &relative)?;
-    }
-    freed += remove_legacy(models, asset, protected_legacy)?;
-    Ok(freed)
+) -> Result<Option<u64>, SetupError> {
+    let current = current_files(models, asset, remove_relative)?;
+    Ok(total(
+        current,
+        remove_legacy(models, asset, protected_legacy)?,
+    ))
 }
 
 pub(super) fn remove_legacy(
     models: &Path,
     asset: &Asset,
     protected_legacy: &[PathBuf],
-) -> Result<u64, SetupError> {
-    let mut freed = 0;
-    for relative in removable_legacy(models, asset, protected_legacy) {
-        freed += remove_relative(models, &relative)?;
-    }
-    Ok(freed)
+) -> Result<Option<u64>, SetupError> {
+    legacy_files(models, asset, protected_legacy, remove_relative)
 }
 
-/// Never follow a linked folder during cleanup. Its target may contain user files.
-fn removable_legacy<'a>(
-    models: &'a Path,
-    asset: &'a Asset,
-    protected_legacy: &'a [PathBuf],
-) -> impl Iterator<Item = PathBuf> + 'a {
-    asset
-        .legacy_files
-        .iter()
-        .filter(move |&&(folder, _)| {
-            fs::symlink_metadata(models.join(folder)).is_ok_and(|folder| folder.is_dir())
-                && !protected_legacy
-                    .iter()
-                    .any(|path| uses_legacy_folder(models, folder, path))
-        })
-        .flat_map(|&(folder, files)| files.iter().map(move |file| Path::new(folder).join(file)))
+fn current_files(
+    models: &Path,
+    asset: &Asset,
+    visit: impl Fn(&Path, &Path) -> Result<Option<u64>, SetupError>,
+) -> Result<Option<u64>, SetupError> {
+    let mut bytes = None;
+    for &(folder, files) in asset.folders {
+        if matches!(managed_folder(models, folder)?, Folder::Present) {
+            for file in files {
+                bytes = total(
+                    bytes,
+                    visit(models, &Path::new(folder).join(file.file_name))?,
+                );
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn legacy_files(
+    models: &Path,
+    asset: &Asset,
+    protected_legacy: &[PathBuf],
+    visit: impl Fn(&Path, &Path) -> Result<Option<u64>, SetupError>,
+) -> Result<Option<u64>, SetupError> {
+    let mut bytes = None;
+    for &(folder, files) in asset.legacy_files {
+        if !matches!(managed_folder(models, folder)?, Folder::Present)
+            || protected_legacy
+                .iter()
+                .any(|path| uses_legacy_folder(models, folder, path))
+        {
+            continue;
+        }
+        for file in files {
+            bytes = total(bytes, visit(models, &Path::new(folder).join(file))?);
+        }
+    }
+    Ok(bytes)
+}
+
+enum Folder {
+    Present,
+    Missing,
+    Linked(PathBuf),
+}
+
+fn managed_folder(models: &Path, folder: &str) -> Result<Folder, SetupError> {
+    let mut path = models.to_owned();
+    let mut components = Path::new(folder).iter();
+    loop {
+        let Some(info) = metadata(&path)? else {
+            return Ok(Folder::Missing);
+        };
+        if info.is_symlink() {
+            return Ok(Folder::Linked(path));
+        }
+        if !info.is_dir() {
+            return Err(SetupError::Io {
+                action: "inspect",
+                path,
+                source: io::ErrorKind::NotADirectory.into(),
+            });
+        }
+        let Some(component) = components.next() else {
+            return Ok(Folder::Present);
+        };
+        path.push(component);
+    }
 }
 
 fn uses_legacy_folder(models: &Path, folder: &str, path: &Path) -> bool {
@@ -265,11 +350,9 @@ fn uses_legacy_folder(models: &Path, folder: &str, path: &Path) -> bool {
     }
 }
 
-fn remove_relative(models: &Path, relative: &Path) -> Result<u64, SetupError> {
+fn remove_relative(models: &Path, relative: &Path) -> Result<Option<u64>, SetupError> {
     let file = models.join(relative);
-    let mut freed = 0;
-    freed += remove_file(&file)?;
-    freed += remove_file(&download::partial(&file))?;
+    let freed = total(remove_file(&file)?, remove_file(&download::partial(&file))?);
     let parents = file.ancestors().skip(1).take_while(|dir| *dir != models);
     for dir in parents {
         match fs::remove_dir(dir) {
@@ -296,8 +379,7 @@ fn remove_relative(models: &Path, relative: &Path) -> Result<u64, SetupError> {
     Ok(freed)
 }
 
-/// Deletes one file. Returns its size, or 0 when it was absent.
-fn remove_file(path: &Path) -> Result<u64, SetupError> {
+fn remove_file(path: &Path) -> Result<Option<u64>, SetupError> {
     let io_error = |source| SetupError::Io {
         action: "remove",
         path: path.to_path_buf(),
@@ -305,11 +387,11 @@ fn remove_file(path: &Path) -> Result<u64, SetupError> {
     };
     let bytes = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata.len(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(io_error(source)),
     };
     fs::remove_file(path).map_err(io_error)?;
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 #[cfg(test)]
@@ -392,12 +474,12 @@ mod tests {
         let via_dotdot = legacy.join("sub").join("..");
         assert_eq!(
             remove_legacy(dir.path(), &PARAKEET, &[via_dotdot]).unwrap(),
-            0
+            None
         );
         assert!(legacy.join("vocab.txt").exists());
 
         let freed = remove_legacy(dir.path(), &PARAKEET, &[]).unwrap();
-        assert_eq!(freed, (b"vocab".len() + b"enc".len()) as u64);
+        assert_eq!(freed, Some((b"vocab".len() + b"enc".len()) as u64));
         assert!(!legacy.join("vocab.txt").exists());
         assert!(!legacy.join("encoder-model.onnx").exists());
         assert!(legacy.join("notes.txt").exists());
@@ -413,9 +495,12 @@ mod tests {
         fs::write(part, b"half").unwrap();
         fs::write(legacy.join("notes.txt"), b"user").unwrap();
 
-        assert_eq!(legacy_bytes(dir.path(), &PARAKEET, &[legacy]), 0);
-        let counted = legacy_bytes(dir.path(), &PARAKEET, &[]);
-        assert_eq!(counted, (b"vocab".len() + b"half".len()) as u64);
+        assert_eq!(
+            legacy_bytes(dir.path(), &PARAKEET, &[legacy]).unwrap(),
+            None
+        );
+        let counted = legacy_bytes(dir.path(), &PARAKEET, &[]).unwrap();
+        assert_eq!(counted, Some((b"vocab".len() + b"half".len()) as u64));
         assert_eq!(remove_legacy(dir.path(), &PARAKEET, &[]).unwrap(), counted);
     }
 
@@ -428,8 +513,45 @@ mod tests {
         fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), &legacy).unwrap();
 
-        assert_eq!(legacy_bytes(dir.path(), &PARAKEET, &[]), 0);
-        assert_eq!(remove_legacy(dir.path(), &PARAKEET, &[]).unwrap(), 0);
+        assert_eq!(legacy_bytes(dir.path(), &PARAKEET, &[]).unwrap(), None);
+        assert_eq!(remove_legacy(dir.path(), &PARAKEET, &[]).unwrap(), None);
         assert!(elsewhere.path().join("vocab.txt").exists());
+    }
+
+    #[test]
+    fn a_linked_parent_excludes_both_generations_from_storage_and_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        for folder in [model_folder::PARAKEET, model_folder::PARAKEET_FP32] {
+            let path = elsewhere.path().join(folder);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("vocab.txt"), b"user").unwrap();
+        }
+        std::os::unix::fs::symlink(
+            elsewhere.path().join("parakeet"),
+            dir.path().join("parakeet"),
+        )
+        .unwrap();
+        assert_eq!(current_bytes(dir.path(), &PARAKEET).unwrap(), None);
+        assert_eq!(legacy_bytes(dir.path(), &PARAKEET, &[]).unwrap(), None);
+        assert_eq!(remove(dir.path(), &PARAKEET, &[]).unwrap(), None);
+        assert!(matches!(
+            obtain(dir.path(), &PARAKEET, false, &mut |_| Ok(())),
+            Err(SetupError::Io { path, .. }) if path == dir.path().join("parakeet")
+        ));
+        for folder in [model_folder::PARAKEET, model_folder::PARAKEET_FP32] {
+            assert!(elsewhere.path().join(folder).join("vocab.txt").exists());
+        }
+    }
+
+    #[test]
+    fn legacy_removal_reports_a_failed_directory_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-directory");
+        fs::write(&file, b"").unwrap();
+        assert!(matches!(
+            remove_legacy(&file, &PARAKEET, &[]),
+            Err(SetupError::Io { source, .. }) if source.kind() == io::ErrorKind::NotADirectory
+        ));
     }
 }

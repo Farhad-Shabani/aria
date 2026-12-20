@@ -30,13 +30,14 @@ pub fn set_stt_engine(
 
 /// What setting `engine` downloads: its own models not on disk yet.
 /// Anything else missing stays a step of setup itself.
-pub(super) fn downloads<'a>(
-    models: &'a [ModelState],
-    engine: &'a str,
-) -> impl Iterator<Item = &'a ModelState> {
-    models
-        .iter()
-        .filter(move |model| model.engine == Some(engine) && model.requires_download())
+fn downloads(
+    home: &Path,
+    file: &CheckedSettings,
+    engine: &str,
+) -> Result<Vec<ModelState>, SetupError> {
+    let (mut models, _) = inspect_models(home, file, |_, key| key == Some(engine))?;
+    models.retain(ModelState::requires_download);
+    Ok(models)
 }
 
 /// Fetches `engine`'s own models not on disk yet. `STEP_MODELS` starts only
@@ -48,12 +49,11 @@ pub(super) fn fetch_engine_models(
     transfer_meter: bool,
     observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
 ) -> Result<Vec<(&'static str, Outcome)>, SetupError> {
-    let (models, _) = inspect_models(home, file);
-    let wanted: Vec<&ModelState> = downloads(&models, engine).collect();
+    let wanted = downloads(home, file, engine)?;
     if !wanted.is_empty() {
         observe(SetupEvent::Started(Step::Models))?;
     }
-    fetch(home, wanted.into_iter(), |_| true, transfer_meter, observe)
+    fetch(home, wanted.iter(), |_| true, transfer_meter, observe)
 }
 
 fn set_in(
@@ -87,6 +87,21 @@ fn set_in(
 }
 
 #[cfg(test)]
+pub(super) fn with_legacy_parakeet_vocab_only(home: &Path) {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use aria_settings::config::{model_folder, models_dir};
+
+    let legacy = models_dir(home).join(model_folder::PARAKEET_FP32);
+    fs::create_dir_all(&legacy).unwrap();
+    fs::set_permissions(&legacy, fs::Permissions::from_mode(0o755)).unwrap();
+    let vocab = legacy.join("vocab.txt");
+    fs::write(&vocab, b"").unwrap();
+    fs::set_permissions(vocab, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use std::fs;
 
@@ -94,7 +109,6 @@ mod tests {
     use aria_settings::{Apply, Key};
 
     use super::super::assets;
-    use super::super::model_states;
     use super::super::testing::home;
     use super::*;
 
@@ -164,6 +178,46 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_voice_folder_does_not_block_switching_recognition_engines() {
+        let home = home("[stt]\nbackend = \"whisper\"\n");
+        with_moonshine_on_disk(home.path());
+        let models = aria_settings::config::models_dir(home.path());
+        fs::write(models.join("kokoro"), b"not a directory").unwrap();
+
+        let (result, _) = set_engine(home.path(), backend::MOONSHINE);
+        assert_eq!(result.unwrap().settings, SettingsWrite::Written);
+    }
+
+    #[test]
+    fn switching_to_parakeet_with_only_the_legacy_vocab_fetches_before_the_write() {
+        let settings = "[stt]\nbackend = \"whisper\"\n";
+        let home = home(settings);
+        with_legacy_parakeet_vocab_only(home.path());
+        let mut events = Vec::new();
+
+        let result = set_in(
+            home.path(),
+            &Host::mac(),
+            backend::PARAKEET,
+            false,
+            &mut |event| {
+                events.push(event);
+                Err(SetupError::Invalid("stop before the download"))
+            },
+        );
+
+        assert!(result.is_err());
+        assert!(matches!(
+            events.as_slice(),
+            [SetupEvent::Started(Step::Models)]
+        ));
+        assert_eq!(
+            fs::read_to_string(aria_settings::default_path(home.path())).unwrap(),
+            settings
+        );
+    }
+
+    #[test]
     fn an_engine_that_cant_be_set_in_place_is_refused_before_anything_changes() {
         let settings = "[stt]\nbackend = \"whisper\"\n";
         let home = home(settings);
@@ -188,10 +242,10 @@ mod tests {
         let mac = home("");
         with_moonshine_on_disk(mac.path());
         let file = settings_file::read(mac.path()).unwrap();
-        let models = model_states(mac.path(), &file).unwrap();
-
         let names = |engine| {
-            downloads(&models, engine)
+            downloads(mac.path(), &file, engine)
+                .unwrap()
+                .into_iter()
                 .map(|model| model.name)
                 .collect::<Vec<_>>()
         };
@@ -201,7 +255,10 @@ mod tests {
 
         let elsewhere = home("[stt]\nbackend = \"nemotron\"\nmodel = \"/elsewhere/nemotron\"\n");
         let file = settings_file::read(elsewhere.path()).unwrap();
-        let models = model_states(elsewhere.path(), &file).unwrap();
-        assert_eq!(downloads(&models, backend::NEMOTRON).count(), 0);
+        assert!(
+            downloads(elsewhere.path(), &file, backend::NEMOTRON)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

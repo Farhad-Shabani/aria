@@ -77,6 +77,27 @@ final class SpeechModelsTests: XCTestCase {
         XCTAssertNil(SpeechModels(inspection).upgrade)
     }
 
+    @MainActor
+    func testThePickerHidesTheOldModelsUpgradeUntilASwitchFails() async {
+        var inspection = Self.mac(running: "parakeet")
+        inspection.models[0].label = "Parakeet"
+        inspection.models[0].legacyBytes = 750_000_000
+        inspection.models[0].upgradeAvailable = true
+        let setup = SetupStatus()
+        setup.show(inspection)
+        let runner = SetupRunner()
+        let change = SttEngineChange(
+            effects: .init(run: { _, _ in throw SetupClientError.failed("offline") }), runner: runner)
+        let picker = SpeechModelPicker(
+            setup: setup, engineChange: change, download: ModelDownload(effects: .live, runner: runner))
+
+        XCTAssertEqual(picker.upgradeRow?.progressLabel, "Downloading Parakeet")
+        change.start("moonshine") {}
+        XCTAssertNil(picker.upgradeRow)
+        await eventually { !change.isRunning }
+        XCTAssertEqual(picker.upgradeRow?.progressLabel, "Downloading Parakeet")
+    }
+
     func testAModelSetupCantFetchShowsOnlyWhileItsCurrent() {
         XCTAssertNil(SpeechModels(Self.mac(running: "parakeet")).model("parakeet-mlx"))
 

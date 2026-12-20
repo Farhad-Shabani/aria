@@ -131,9 +131,21 @@ mod tests {
     fn coming_back_fetches_the_local_model_before_the_write() {
         let settings = "[stt]\nbackend = \"moonshine\"\nruns_on = \"server\"\n";
         let home = home(settings);
+        assert_fetches_before_write(home.path(), settings);
+    }
+
+    #[test]
+    fn coming_back_to_parakeet_with_only_the_legacy_vocab_fetches_before_the_write() {
+        let settings = "[stt]\nbackend = \"parakeet\"\nruns_on = \"server\"\n";
+        let home = home(settings);
+        crate::setup::stt_engine::with_legacy_parakeet_vocab_only(home.path());
+        assert_fetches_before_write(home.path(), settings);
+    }
+
+    fn assert_fetches_before_write(home: &Path, settings: &str) {
         let mut events = Vec::new();
 
-        let result = set_in(home.path(), RunsOn::Local, false, &mut |event| {
+        let result = set_in(home, RunsOn::Local, false, &mut |event| {
             events.push(event);
             Err(SetupError::Invalid("stop before the download"))
         });
@@ -144,7 +156,7 @@ mod tests {
             [SetupEvent::Started(Step::Models)]
         ));
         assert_eq!(
-            fs::read_to_string(aria_settings::default_path(home.path())).unwrap(),
+            fs::read_to_string(aria_settings::default_path(home)).unwrap(),
             settings
         );
     }

@@ -147,6 +147,7 @@ fn extract(
 ) -> Result<(), DownloadError> {
     fetch(file, archive, meter, received, stop)?;
     let part = partial(dest);
+    discard_untrusted_part(&part)?;
     let output = OpenOptions::new()
         .write(true)
         .create(true)
@@ -274,8 +275,17 @@ impl io::Write for Sha256Writer {
 
 /// A resumed download inherits every byte already on disk.
 fn discard_untrusted_part(part: &Path) -> Result<(), DownloadError> {
-    if !part.exists() || trusted(part).is_ok() {
-        return Ok(());
+    match fs::symlink_metadata(part) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(DownloadError::Io {
+                action: "inspect",
+                path: part.to_owned(),
+                source,
+            });
+        }
+        Ok(info) if info.is_file() && trusted(part).is_ok() => return Ok(()),
+        Ok(_) => {}
     }
     fs::remove_file(part).map_err(|source| DownloadError::Io {
         action: "remove",
@@ -426,6 +436,22 @@ mod tests {
         discard_untrusted_part(&part).unwrap();
 
         assert!(!part.exists());
+    }
+
+    #[test]
+    fn a_link_is_never_a_resumable_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere");
+        let part = dir.path().join("model.part");
+        for exists in [false, true] {
+            if exists {
+                fs::write(&target, b"other file").unwrap();
+            }
+            std::os::unix::fs::symlink(&target, &part).unwrap();
+            discard_untrusted_part(&part).unwrap();
+            assert!(!part.is_symlink());
+            assert_eq!(target.exists(), exists);
+        }
     }
 
     #[test]

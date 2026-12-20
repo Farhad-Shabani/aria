@@ -109,6 +109,9 @@ message Model {
   uint64 legacy_bytes = 9;
   // An older version can stand in until the user requests the current files.
   bool upgrade_available = 10;
+  // Includes partial downloads and removable older files, even for an external
+  // model. Absent means no managed files. An empty download counts as zero.
+  optional uint64 stored_bytes = 11;
 }
 
 // The settings table that loads a model.

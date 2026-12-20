@@ -4,7 +4,6 @@ struct DownloadedModels: Equatable {
     struct Model: Equatable, Identifiable {
         let id: String
         let name: String
-        /// During a partial download, only files from older versions count.
         let bytes: UInt64
         /// Empty when no setting loads it, so it can be deleted.
         let usedBy: [Aria_Setup_V1_ModelUse]
@@ -16,12 +15,12 @@ struct DownloadedModels: Equatable {
 
     init(_ inspection: Aria_Setup_V1_Inspection) {
         models = inspection.models
-            .filter { $0.files == .complete || $0.files == .partial || $0.legacyBytes > 0 }
+            .filter(\.hasStoredBytes)
             .map { model in
                 Model(
                     id: model.id,
                     name: model.label,
-                    bytes: (model.files == .complete ? model.sizeBytes : 0) + model.legacyBytes,
+                    bytes: model.storedBytes,
                     usedBy: model.usedBy
                 )
             }

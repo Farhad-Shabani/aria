@@ -20,8 +20,8 @@ struct ReleaseAnnouncement: Equatable {
                 summary: "\(benefit) with \(upgrade.label)", destination: .speechModel)
         }
         return Self(
-            id: id, title: "\(upgrade.label) Update", detail: "Review in Dictation",
-            summary: "\(upgrade.label) update available", destination: .speechModel)
+            id: id, title: "\(upgrade.label) Upgrade", detail: "Review in Dictation",
+            summary: "\(upgrade.label) upgrade available", destination: .speechModel)
     }
 }
 

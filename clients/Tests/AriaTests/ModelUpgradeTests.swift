@@ -18,10 +18,11 @@ final class ModelUpgradeTests: XCTestCase {
         inspection.models[0].legacyBytes = 0
 
         let upgrade = try XCTUnwrap(SpeechModels(inspection).upgrade)
-        XCTAssertEqual(upgrade.title, "A model update is available")
+        XCTAssertEqual(upgrade.title, "A model upgrade is available")
         XCTAssertEqual(upgrade.detail, "Download \(ModelSize.text(10)) for the latest version.")
         let notice = try XCTUnwrap(ReleaseAnnouncement.current(for: SpeechModels(inspection)))
-        XCTAssertEqual(notice.summary, "Parakeet update available")
+        XCTAssertEqual(notice.title, "Parakeet Upgrade")
+        XCTAssertEqual(notice.summary, "Parakeet upgrade available")
         XCTAssertEqual(notice.detail, "Review in Dictation")
     }
 }

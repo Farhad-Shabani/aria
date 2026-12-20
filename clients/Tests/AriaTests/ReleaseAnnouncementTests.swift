@@ -22,6 +22,14 @@ final class ReleaseAnnouncementTests: XCTestCase {
     }
 
     func testVoiceOverHearsALateNoticeOnceEvenAfterClearingSearch() throws {
+        try assertNoticeIsSpokenOnce(arrivesDuringSearch: false)
+    }
+
+    func testVoiceOverHearsANoticeThatArrivesDuringSearchOnlyWhenItFirstAppears() throws {
+        try assertNoticeIsSpokenOnce(arrivesDuringSearch: true)
+    }
+
+    private func assertNoticeIsSpokenOnce(arrivesDuringSearch: Bool) throws {
         let app = AppDelegate()
         app.announcements = ReleaseAnnouncements(setup: app.setupStatus, defaults: try preferences())
         let controller = app.palette
@@ -41,11 +49,21 @@ final class ReleaseAnnouncementTests: XCTestCase {
         window.orderBack(nil)
         host.layoutSubtreeIfNeeded()
 
+        if arrivesDuringSearch {
+            controller.model.query = "microphone"
+            host.layoutSubtreeIfNeeded()
+        }
         app.setupStatus.show(eligible())
         host.layoutSubtreeIfNeeded()
-        let item = try XCTUnwrap(controller.model.headerAnnouncement)
-        let message = item.summary
-        XCTAssertTrue(spoken.contains(message))
+        let message = try XCTUnwrap(controller.model.announcement).summary
+        if arrivesDuringSearch {
+            XCTAssertNil(controller.model.headerAnnouncement)
+            XCTAssertFalse(spoken.contains(message))
+            controller.model.query = ""
+            host.layoutSubtreeIfNeeded()
+        }
+        XCTAssertEqual(controller.model.headerAnnouncement?.summary, message)
+        XCTAssertEqual(spoken.filter { $0 == message }.count, 1)
 
         controller.model.query = "microphone"
         host.layoutSubtreeIfNeeded()
@@ -108,7 +126,7 @@ final class ReleaseAnnouncementTests: XCTestCase {
         app.announcements.dismiss(item)
         controller.model.query = ""
         XCTAssertNil(controller.model.headerAnnouncement)
-        for query in ["parakeet", "speech model", "upgrade"] {
+        for query in ["parakeet", "speech model", "update", "upgrade"] {
             controller.model.query = query
             XCTAssertEqual(controller.model.selected?.command?.action, action)
         }

@@ -204,6 +204,12 @@ pub mod model_folder {
     pub const PARAKEET: &str = "parakeet/parakeet-tdt-0.6b-v3-w8";
     // Previous default folder, kept for fallback on existing installs.
     pub const PARAKEET_FP32: &str = "parakeet/parakeet-tdt-0.6b-v3";
+    pub const PARAKEET_FP32_FILES: &[&str] = &[
+        "encoder-model.onnx",
+        "encoder-model.onnx.data",
+        "decoder_joint-model.onnx",
+        "vocab.txt",
+    ];
     pub const MOONSHINE: &str = "moonshine/base";
     pub const NEMOTRON: &str = "nemotron/nemotron-speech-streaming-en-0.6b";
     pub const QWEN: &str = "qwen/qwen3-tts-0.6b-customvoice";
