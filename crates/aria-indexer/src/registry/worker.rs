@@ -17,7 +17,7 @@ use super::personal::{Pairs, PersonalError, PersonalSources, SourcesStamp};
 use super::{
     Command, DictionaryState, Entry, Error, LIVE_BYTES, MAX_PERSONAL_RETRY, MAX_PROJECTS,
     PERSONAL_RETRY, REFRESH_BUDGET, REFRESH_INTERVAL, Removed, Requester, Runtime, SCAN_BUDGET,
-    SOURCES_POLL, SlotUse, fits,
+    SOURCES_POLL, SlotUse, TABLE_BUDGET, fits,
 };
 use crate::collection::Collector;
 use crate::names::ProjectNames;
@@ -172,11 +172,16 @@ impl<C: Collector> Worker<C> {
                 }
                 continue;
             }
-            let deadline = Deadline::after(REFRESH_BUDGET);
-            let scan = Deadline::after(SCAN_BUDGET);
-            let token = self.control(Arc::clone(&cancel), deadline);
+            let deadline = Deadline::after(if root.is_some() {
+                REFRESH_BUDGET
+            } else {
+                TABLE_BUDGET
+            });
             let result = contained(|| match root.as_ref() {
-                Some(root) => self.refresh_project(root, scan, &cancel, &token),
+                Some(root) => {
+                    let token = self.control(Arc::clone(&cancel), deadline);
+                    self.refresh_project(root, Deadline::after(SCAN_BUDGET), &cancel, &token)
+                }
                 None => self.refresh_personal(),
             });
             let result = within_budget(result, deadline).or_else(|error| match error {
@@ -221,14 +226,16 @@ impl<C: Collector> Worker<C> {
     /// and rules that found no room, are read again on their own, since no
     /// save may come to bring them back.
     pub(super) fn refresh_personal(&mut self) -> Result<(), Error> {
-        self.runtime.registry().dictionary = DictionaryState::Unconfirmed;
+        self.runtime
+            .registry()
+            .set_dictionary(DictionaryState::Unconfirmed);
         let stamp = self.sources.stamp();
         let result = self.compile_personal();
         self.stamp = Some(stamp);
         if result.is_ok() {
             let mut registry = self.runtime.registry();
             if matches!(registry.dictionary, DictionaryState::Unconfirmed) {
-                registry.dictionary = DictionaryState::Current;
+                registry.set_dictionary(DictionaryState::Current);
             }
         }
         self.retry = match result {
@@ -327,7 +334,7 @@ impl<C: Collector> Worker<C> {
         order: &[Slot],
         room: usize,
     ) -> Result<(NameTable, Vec<Slot>), Error> {
-        let deadline = Deadline::after(REFRESH_BUDGET);
+        let deadline = Deadline::after(TABLE_BUDGET);
         let token = self.control(Arc::new(AtomicBool::new(false)), deadline);
         contained(|| {
             within_budget(
@@ -458,7 +465,7 @@ impl<C: Collector> Worker<C> {
             Room::Within(bytes) => bytes,
             Room::Any => usize::MAX,
         };
-        let deadline = Deadline::after(REFRESH_BUDGET);
+        let deadline = Deadline::after(TABLE_BUDGET);
         let token = self.control(Arc::new(AtomicBool::new(false)), deadline);
         let result = contained(|| {
             within_budget(

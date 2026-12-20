@@ -202,6 +202,19 @@ pub(in super::super) fn is_english(folded: &str) -> bool {
         .all(|part| english_words().contains(part) || english_words().contains(possessive(part).0))
 }
 
+pub fn is_english_or_plural(word: &str) -> bool {
+    let folded = word.to_lowercase();
+    if folded.is_empty() {
+        return false;
+    }
+    if is_english(&folded) {
+        return true;
+    }
+    folded
+        .strip_suffix('s')
+        .is_some_and(|stem| stem.chars().count() >= MIN_TOKEN_LEN && is_english(stem))
+}
+
 fn english_words() -> &'static fst::Set<&'static [u8]> {
     static WORDS: OnceLock<fst::Set<&'static [u8]>> = OnceLock::new();
     // The folding test opens these same bytes, so no build that fails here
@@ -552,10 +565,7 @@ fn in_a_written_name(before: &str, after: &str) -> bool {
             && after.next().is_some_and(char::is_alphanumeric))
 }
 
-/// Python's `difflib.SequenceMatcher.ratio`: twice the characters in the
-/// matching blocks over both lengths, the blocks found longest-first and
-/// earliest-first, as difflib finds them. The thresholds were tuned
-/// against that number, so it is that number.
+// The thresholds depend on choosing the longest match first, then the earliest.
 fn ratio<E>(a: &[char], b: &[char], check: &impl Fn(usize) -> Result<(), E>) -> Result<f64, E> {
     if a.is_empty() && b.is_empty() {
         return Ok(1.0);
@@ -591,21 +601,23 @@ fn longest_match<E>(
 ) -> Result<(usize, usize, usize), E> {
     check(0)?;
     let mut best = (a_low, b_low, 0);
-    let mut lengths = vec![0; b_high - b_low + 1];
-    for (i, a_char) in a.iter().enumerate().take(a_high).skip(a_low) {
+    let width = b_high - b_low + 1;
+    let mut prev = vec![0; width];
+    let mut curr = vec![0; width];
+    for (i, a_elem) in a.iter().enumerate().take(a_high).skip(a_low) {
         check(0)?;
-        let mut next = vec![0; b_high - b_low + 1];
-        for (j, b_char) in b.iter().enumerate().take(b_high).skip(b_low) {
-            if a_char != b_char {
+        curr.fill(0);
+        for (j, b_elem) in b.iter().enumerate().take(b_high).skip(b_low) {
+            if a_elem != b_elem {
                 continue;
             }
-            let size = lengths[j - b_low] + 1;
-            next[j - b_low + 1] = size;
+            let size = prev[j - b_low] + 1;
+            curr[j - b_low + 1] = size;
             if size > best.2 {
                 best = (i + 1 - size, j + 1 - size, size);
             }
         }
-        lengths = next;
+        std::mem::swap(&mut prev, &mut curr);
     }
     Ok(best)
 }

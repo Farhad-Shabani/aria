@@ -1,40 +1,42 @@
 use std::cell::LazyCell;
 
 use super::{
-    Agreement, MARKS, SpokenParts, SpokenWords, Word, WrittenNumber, without_closing_mark,
+    Agreement, Decoded, MARKS, SpokenParts, SpokenWords, Word, WrittenNumber, without_closing_mark,
 };
 
-pub(super) fn split_extension(words: &mut Vec<Word>, delivered: &[Word], cut: u64) {
+pub(super) fn split_extension(decoded: &mut Decoded, delivered: &[Word], cut: u64) {
     let Some(span) = delivered.last().and_then(|word| word.span.as_ref()) else {
         return;
     };
     let start = span.end.max(cut);
-    for (at, joined) in words.iter_mut().enumerate() {
-        let Some(said) = &joined.span else { continue };
+    let found = decoded.words().iter().enumerate().find_map(|(at, joined)| {
+        let said = joined.span.as_ref()?;
         // Timing drift alone can move a repeated word across the boundary.
         if said.start + Word::DRIFT >= span.end
             || said.end <= start + Word::DRIFT
             || !joined.text.contains('.')
         {
-            continue;
+            return None;
         }
-        if let Some((tail, rest)) = extension(joined, delivered) {
-            *joined = Word::new(rest, Some(start..said.end));
-            words.splice(
-                at..at,
-                tail.iter()
-                    .map(|word| Word::new(without_closing_mark(&word.text), word.span.clone())),
-            );
-            break;
-        }
+        let (tail, rest) = extension(joined, delivered)?;
+        let prefix: Vec<Word> = tail
+            .iter()
+            .map(|word| Word::new(without_closing_mark(&word.text), word.span.clone()))
+            .collect();
+        let rest_word = Word::new(rest, Some(start..said.end));
+        Some((at, prefix, rest_word))
+    });
+    if let Some((at, prefix, rest_word)) = found {
+        let delivered_count = prefix.len();
+        decoded.replace_split(at, delivered_count, prefix, rest_word);
     }
 }
 
-pub(super) fn split_merged(current: &mut Vec<Word>, last: &Word, waiting: &[Word]) -> bool {
+pub(super) fn split_merged(decoded: &mut Decoded, last: &Word, waiting: &[Word]) -> bool {
     let run = || std::iter::once(last).chain(waiting);
     let parts: Vec<_> = run().map(|word| SpokenParts::of(&word.text)).collect();
     let spoken = LazyCell::new(|| SpokenWords::from_words(run().map(|word| word.text.as_str())));
-    for (at, merged) in current.iter_mut().enumerate() {
+    let found = decoded.words().iter().enumerate().find_map(|(at, merged)| {
         let count = SpokenParts::of(&merged.text)
             .said_in(&parts)
             .filter(|&count| count >= 2)
@@ -42,27 +44,28 @@ pub(super) fn split_merged(current: &mut Vec<Word>, last: &Word, waiting: &[Word
                 WrittenNumber::parse(&merged.text)?
                     .said_in(&spoken, 0)
                     .filter(|&count| count >= 2)
-            });
-        let Some(count) = count else {
-            continue;
-        };
+            })?;
         let spanned: Vec<Word> = run().take(count).cloned().collect();
         if merged.span.is_none()
             || spanned.iter().any(|word| word.span.is_none())
             || !Word::runs_match_audio(&spanned, std::slice::from_ref(merged))
         {
-            continue;
+            return None;
         }
-        *merged = waiting[count - 2].clone().with_marks_of(merged);
-        current.splice(at..at, run().take(count - 1).cloned());
+        let tail = waiting[count - 2].clone().with_marks_of(merged);
+        let prefix: Vec<Word> = run().take(count - 1).cloned().collect();
+        Some((at, prefix, tail))
+    });
+    if let Some((at, prefix, tail)) = found {
+        decoded.replace_split(at, 1, prefix, tail);
         return true;
     }
     false
 }
 
 impl Agreement {
-    pub(super) fn split_compound(&self, words: &mut Vec<Word>, first_new: usize) {
-        let Some(merged) = words[..first_new].last_mut() else {
+    pub(super) fn split_compound(&self, decoded: &mut Decoded, first_new: usize) {
+        let Some(merged) = decoded.words()[..first_new].last() else {
             return;
         };
         let (Some(last), [next, ..]) = (self.delivered.last(), self.waiting()) else {
@@ -91,8 +94,7 @@ impl Agreement {
         }
         if letters.next().is_none() {
             let suffix = next.clone().with_marks_of(merged);
-            *merged = last.clone();
-            words.insert(first_new, suffix);
+            decoded.replace_split(first_new - 1, 1, std::iter::once(last.clone()), suffix);
         }
     }
 }

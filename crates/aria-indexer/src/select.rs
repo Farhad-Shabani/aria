@@ -2,15 +2,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::Component;
 
 use aria_kit::cancel::CancelToken;
-use aria_kit::transcription::layer::vocabulary::matching_forms;
+use aria_kit::transcription::layer::vocabulary::{
+    Term, matching_forms, spells_without_symbol, spoken_tokens,
+};
 
 use super::scan::{MAX_SOURCE_BYTES, MAX_TERMS, SELECTED_TERMS};
-use aria_kit::transcription::layer::vocabulary::Term;
-
-use super::Source;
+use super::{Source, content};
 
 const MAX_WORDS: usize = 6;
 const MAX_NUMBER_DIGITS: usize = 2;
+const MAX_CONTENT_TERMS: usize = 50;
+const MAX_BOOST_PATHS: usize = 150;
+pub(crate) const MAX_BOOST_PHRASES: usize = 200;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -26,12 +29,11 @@ pub(crate) struct Selection {
     /// Folder names a named slash glues to, shallowest first, up to the cap.
     /// "crates forward slash aria" → `crates/aria`.
     pub(crate) folder_names: Vec<String>,
+    pub(crate) boost_phrases: Vec<String>,
     /// Names that pass the keep rules, before the cap.
     pub(crate) found: usize,
 }
 
-/// A name has a spoken form only through a symbol, and is sayable only when
-/// short, with at most one short number: `vex16.rs`, not `icon-1024-dark.png`.
 pub(crate) fn eligible(name: &str) -> bool {
     if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
         return false;
@@ -81,12 +83,12 @@ fn spoken_words(part: &str) -> Vec<&str> {
     words
 }
 
-/// Keeps the names that pass `eligible` and share no spoken form, shallow
-/// names first, up to the cap. Folder names come from `folders` alone, each
-/// at its shallowest depth, so a folder counts whatever its files are named.
+/// Check for conflicting spellings before applying the limit. A name below
+/// the cutoff can make a higher-ranked name ambiguous.
 pub(crate) fn terms(
     sources: &[Source],
     folders: &HashMap<String, usize>,
+    content_terms: &[String],
     cancel: &CancelToken,
 ) -> Result<Selection, Error> {
     let check = || {
@@ -97,9 +99,13 @@ pub(crate) fn terms(
         }
     };
     check()?;
-    let mut count = 0usize;
+    let mut count = content_terms.len();
+    if count > MAX_TERMS {
+        return Err(Error::TooLarge);
+    }
     let mut scratch = 64 * 1024;
     let mut depths: HashMap<&str, usize> = HashMap::new();
+    let mut path_ranks: HashMap<&str, (u8, usize)> = HashMap::new();
     let mut names: Vec<(usize, &str)> = Vec::new();
     for (name, &depth) in folders {
         check()?;
@@ -114,11 +120,23 @@ pub(crate) fn terms(
         if count > MAX_TERMS {
             return Err(Error::TooLarge);
         }
-        let depth = source
-            .relative_path
-            .components()
-            .filter(|component| matches!(component, Component::Normal(_)))
-            .count();
+        let mut depth = 0usize;
+        let mut first_component: Option<&str> = None;
+        for component in source.relative_path.components() {
+            if let Component::Normal(part) = component {
+                if first_component.is_none() {
+                    first_component = part.to_str();
+                }
+                depth += 1;
+            }
+        }
+        let tier = if depth <= 1 {
+            0
+        } else if first_component.is_some_and(content::is_safe_config_dotfolder) {
+            1
+        } else {
+            2
+        };
         for candidate in &source.candidates {
             check()?;
             let canonical = candidate.canonical.as_str();
@@ -132,11 +150,32 @@ pub(crate) fn terms(
                     depths.insert(canonical, depth);
                 }
             }
+            if content::is_boostable_path_name(canonical) {
+                let rank = (tier, depth);
+                path_ranks
+                    .entry(canonical)
+                    .and_modify(|existing| {
+                        if rank < *existing {
+                            *existing = rank;
+                        }
+                    })
+                    .or_insert(rank);
+            }
         }
+    }
+    let mut ranked_content = Vec::new();
+    for term in content_terms {
+        check()?;
+        let canonical = term.as_str();
+        if !is_selectable_content_term(canonical) {
+            continue;
+        }
+        charge(&mut scratch, 256)?;
+        ranked_content.push(canonical);
     }
     let mut aliases: HashMap<String, &str> = HashMap::new();
     let mut conflicts = HashSet::new();
-    for &canonical in depths.keys() {
+    for &canonical in depths.keys().chain(&ranked_content) {
         check()?;
         for alias in matching_forms(canonical) {
             check()?;
@@ -151,6 +190,19 @@ pub(crate) fn terms(
             }
         }
     }
+    let mut accepted = Vec::new();
+    for canonical in ranked_content {
+        check()?;
+        if conflicts.contains(canonical) || accepted.contains(&canonical) {
+            continue;
+        }
+        depths.entry(canonical).or_insert(0);
+        accepted.push(canonical);
+        if accepted.len() == MAX_CONTENT_TERMS {
+            break;
+        }
+    }
+    let boost_phrases = build_boost_phrases(&accepted, &path_ranks, &conflicts, &aliases, cancel)?;
     let mut kept: Vec<(usize, &str)> = depths
         .into_iter()
         .filter(|(canonical, _)| !conflicts.contains(canonical))
@@ -178,8 +230,87 @@ pub(crate) fn terms(
     Ok(Selection {
         terms,
         folder_names: folders,
+        boost_phrases,
         found,
     })
+}
+
+fn is_selectable_content_term(term: &str) -> bool {
+    if term.contains(['.', '-', '_']) {
+        return eligible(term);
+    }
+    spells_without_symbol(term)
+}
+
+fn spoken_phrase(canonical: &str, aliases: &HashMap<String, &str>) -> Option<String> {
+    if !canonical.is_ascii() {
+        return None;
+    }
+    let tokens = spoken_tokens(canonical);
+    if tokens.is_empty() || tokens.iter().any(|t| t.chars().all(char::is_numeric)) {
+        return None;
+    }
+    let preferred = tokens.join(" ");
+    if aliases.get(&preferred).copied() == Some(canonical) {
+        return Some(preferred);
+    }
+    // `spoken_tokens` collapses repeated symbols. The matcher keeps each one.
+    matching_forms(canonical)
+        .find(|form| form.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' '))
+}
+
+fn build_boost_phrases(
+    content_terms: &[&str],
+    path_ranks: &HashMap<&str, (u8, usize)>,
+    conflicts: &HashSet<&str>,
+    aliases: &HashMap<String, &str>,
+    cancel: &CancelToken,
+) -> Result<Vec<String>, Error> {
+    let mut phrases = Vec::with_capacity(MAX_BOOST_PHRASES);
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for term in content_terms {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let Some(phrase) = spoken_phrase(term, aliases) else {
+            continue;
+        };
+        if seen.insert(phrase.clone()) {
+            phrases.push(phrase);
+            if phrases.len() == MAX_BOOST_PHRASES {
+                return Ok(phrases);
+            }
+        }
+    }
+
+    let mut ranked_paths: Vec<(u8, usize, String, &str)> = path_ranks
+        .iter()
+        .filter(|(name, _)| !conflicts.contains(*name))
+        .map(|(&name, &(tier, depth))| (tier, depth, name.to_ascii_lowercase(), name))
+        .collect();
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    ranked_paths.sort_unstable();
+
+    let mut path_count = 0usize;
+    for (_, _, _, name) in ranked_paths {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if path_count >= MAX_BOOST_PATHS || phrases.len() >= MAX_BOOST_PHRASES {
+            break;
+        }
+        if let Some(phrase) = spoken_phrase(name, aliases)
+            && seen.insert(phrase.clone())
+        {
+            phrases.push(phrase);
+            path_count += 1;
+        }
+    }
+
+    Ok(phrases)
 }
 
 /// Names with no letter, or with a symbol other than `-`, are skipped: the
@@ -217,7 +348,7 @@ mod tests {
     }
 
     fn select(sources: &[Source]) -> Selection {
-        terms(sources, &HashMap::new(), &CancelToken::never()).unwrap()
+        terms(sources, &HashMap::new(), &[], &CancelToken::never()).unwrap()
     }
 
     /// Distinct sayable names: `name-aaaa`, `name-aaab`, …
@@ -240,6 +371,15 @@ mod tests {
             .iter()
             .map(|term| term.canonical.as_str())
             .collect()
+    }
+
+    fn documented(repo: &str, text: &str) -> Vec<String> {
+        let cancel = CancelToken::never();
+        let mut scan = content::ContentScan::default();
+        for path in ["guide.md", "reference.md"] {
+            scan.ingest(std::path::Path::new(path), text, &cancel);
+        }
+        scan.finish(repo, &cancel).unwrap().terms
     }
 
     #[test]
@@ -294,7 +434,7 @@ mod tests {
             ]
             .map(|(name, depth)| (name.to_owned(), depth)),
         );
-        let selected = terms(&[], &folders, &CancelToken::never()).unwrap();
+        let selected = terms(&[], &folders, &[], &CancelToken::never()).unwrap();
         assert_eq!(
             selected.folder_names,
             ["crates", "docs", "tools", "aria-cli", "aria-kit", "src"]
@@ -342,7 +482,7 @@ mod tests {
         let cancel = CancelToken::new();
         cancel.cancel();
         assert!(matches!(
-            terms(&[], &HashMap::new(), &cancel),
+            terms(&[], &HashMap::new(), &[], &cancel),
             Err(Error::Cancelled)
         ));
         let names = generated(64);
@@ -351,7 +491,7 @@ mod tests {
             checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 100
         });
         assert!(matches!(
-            terms(&[source("one", &names)], &HashMap::new(), &cancel),
+            terms(&[source("one", &names)], &HashMap::new(), &[], &cancel),
             Err(Error::Cancelled)
         ));
     }
@@ -363,7 +503,7 @@ mod tests {
             .candidates
             .resize(MAX_TERMS + 1, input.candidates[0].clone());
         assert!(matches!(
-            terms(&[input], &HashMap::new(), &CancelToken::never()),
+            terms(&[input], &HashMap::new(), &[], &CancelToken::never()),
             Err(Error::TooLarge)
         ));
         let names = generated(MAX_TERMS);
@@ -371,9 +511,123 @@ mod tests {
             terms(
                 &[source("one", &names)],
                 &HashMap::new(),
+                &[],
                 &CancelToken::never()
             ),
             Err(Error::TooLarge)
         ));
+    }
+
+    #[test]
+    fn content_terms_respect_the_selection_cap_and_collision_rules() {
+        let mut names = generated(SELECTED_TERMS);
+        names.push("Parakeet-RS".to_owned());
+        let sources = [source("one", &names)];
+        let content = documented(
+            "fixture",
+            "Use `Kokoro`, parakeet-rs, SileroVad and SileroVAD in the `app`.",
+        );
+        let selected = terms(&sources, &HashMap::new(), &content, &CancelToken::never()).unwrap();
+        assert_eq!(selected.terms.len(), SELECTED_TERMS);
+        let kept = canonicals(&selected);
+        assert!(kept.contains(&"Kokoro"));
+        assert!(!kept.contains(&"Parakeet-RS"));
+        assert!(!kept.contains(&"parakeet-rs"));
+        assert!(!kept.contains(&"SileroVad"));
+        assert!(!kept.contains(&"SileroVAD"));
+        assert!(!kept.contains(&"app"));
+        assert!(selected.boost_phrases.contains(&"kokoro".to_owned()));
+        assert!(!selected.boost_phrases.contains(&"silero vad".to_owned()));
+        assert!(
+            !selected
+                .boost_phrases
+                .contains(&"parakeet dash rs".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejected_compounds_and_collisions_do_not_spend_the_content_budget() {
+        let cancel = CancelToken::never();
+        let mut scan = content::ContentScan::default();
+        let mut common = String::from("SileroVad::new() ");
+        for i in 0..MAX_CONTENT_TERMS {
+            use std::fmt::Write;
+            write!(common, "SpeakingRate{i} ").unwrap();
+        }
+        for path in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+            scan.ingest(std::path::Path::new(path), &common, &cancel);
+        }
+        for path in ["e.rs", "f.rs"] {
+            scan.ingest(
+                std::path::Path::new(path),
+                "SileroVAD KokoroEngine",
+                &cancel,
+            );
+        }
+        let ranked = scan.finish("fixture", &cancel).unwrap();
+        let selected = terms(&[], &HashMap::new(), &ranked.terms, &cancel).unwrap();
+        assert_eq!(canonicals(&selected), ["KokoroEngine"]);
+        assert_eq!(selected.boost_phrases, ["kokoro engine"]);
+    }
+
+    #[test]
+    fn a_conflict_below_the_content_cutoff_rejects_both_spellings_and_backfills() {
+        let mut ranked = generated(MAX_CONTENT_TERMS + 2);
+        ranked.push(ranked[0].to_ascii_uppercase());
+        let selected = terms(&[], &HashMap::new(), &ranked, &CancelToken::never()).unwrap();
+        assert_eq!(canonicals(&selected), ranked[1..=MAX_CONTENT_TERMS]);
+        assert_eq!(selected.boost_phrases.len(), MAX_CONTENT_TERMS);
+        assert_eq!(selected.found, MAX_CONTENT_TERMS);
+    }
+
+    #[test]
+    fn boosts_speak_every_separator_as_the_matcher_expects() {
+        let names = ["foo__bar.py", "foo_bar.py", "foo-_bar.py", "foo..bar.py"];
+        let selected = select(&[source("one", &names)]);
+        assert_eq!(
+            selected.boost_phrases,
+            [
+                "foo dash underscore bar dot py",
+                "foo dot dot bar dot py",
+                "foo underscore underscore bar dot py",
+                "foo underscore bar dot py",
+            ]
+        );
+    }
+
+    #[test]
+    fn boost_phrases_prioritize_content_then_root_then_safe_dotfolders_then_shallow() {
+        let sources = vec![
+            source("crates/a/b/deep.rs", &["deep.rs"]),
+            source("crates/a/license_check.rs", &["license_check.rs"]),
+            source(".github/workflows/release.yml", &["release.yml"]),
+            source("Cargo.toml", &["Cargo.toml"]),
+            source("LICENSE-APACHE", &["LICENSE-APACHE"]),
+            source("icon-dark.svg", &["icon-dark.svg"]),
+        ];
+        let content = documented(
+            "fixture",
+            "# Config\nSet SpeakingRate for `Kokoro` and parakeet-rs in the `app`.",
+        );
+        let selected = terms(&sources, &HashMap::new(), &content, &CancelToken::never()).unwrap();
+        assert_eq!(
+            selected.boost_phrases,
+            vec![
+                "kokoro",
+                "parakeet dash rs",
+                "cargo dot toml",
+                "release dot yml",
+                "license underscore check dot rs",
+                "deep dot rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_project_name_can_also_be_a_common_software_term() {
+        let content = documented("cli", "See `cli` and `api`.");
+        let selected = terms(&[], &HashMap::new(), &content, &CancelToken::never()).unwrap();
+        assert_eq!(canonicals(&selected), ["cli"]);
+        assert_eq!(selected.boost_phrases, ["cli"]);
     }
 }

@@ -9,7 +9,9 @@ use std::sync::{Arc, Weak};
 use crate::cancel::CancelToken;
 
 use super::personal::{PersonalRules, Respellings};
-use super::{MatchError, Origin, Term, first_word, has_symbol, matching_forms};
+use super::{
+    MatchError, Origin, Term, first_word, has_symbol, matching_forms, spells_without_symbol,
+};
 
 /// How many sources one table can tell apart.
 pub const SLOTS: usize = 64;
@@ -294,8 +296,7 @@ const PATH_BYTES: usize = 2 * (size_of::<(Arc<str>, Holders)>() + 1);
 
 pub(super) enum Settled<'a> {
     Spelled(&'a str),
-    // Only a symbol shows that words are a name, so a name without one
-    // keeps the speaker's casing.
+    // Keep the recognizer's casing for ordinary words.
     Heard,
     // No name wins a form two names share.
     Shared,
@@ -571,6 +572,15 @@ impl NameTable {
         self.core.index.get(first).map(AsRef::as_ref)
     }
 
+    pub fn is_shared_form(&self, form: &str, served: Holders) -> bool {
+        matches!(
+            first_word(form)
+                .and_then(|first| self.bucket(first.as_ref()))
+                .and_then(|bucket| self.settle(bucket, form, served)),
+            Some(Settled::Shared)
+        )
+    }
+
     pub(super) fn names_a_path(&self, word: &str, served: Holders) -> bool {
         self.core
             .paths
@@ -633,13 +643,21 @@ impl NameTable {
         if origin != Origin::Written && self.core.personal.types_otherwise(form, canonical) {
             shared = true;
         }
-        Some(if shared {
-            Settled::Shared
-        } else if origin == Origin::Written && !has_symbol(canonical) {
-            Settled::Heard
-        } else {
-            Settled::Spelled(canonical)
-        })
+        if shared {
+            return Some(Settled::Shared);
+        }
+        if has_symbol(canonical) {
+            return Some(Settled::Spelled(canonical));
+        }
+        if origin == Origin::Written && !spells_without_symbol(canonical) {
+            return Some(Settled::Heard);
+        }
+        let spelling = self
+            .core
+            .personal
+            .listed_spelling(canonical)
+            .unwrap_or(canonical);
+        Some(Settled::Spelled(spelling))
     }
 
     /// Whether `said` begins a longer form that types a name for `served`.
@@ -1045,8 +1063,7 @@ fn forms_of(canonical: &str, respellings: &Respellings) -> Vec<(String, Origin)>
     let symbolic = has_symbol(canonical);
     let mut forms = Vec::new();
     for (index, form) in matching_forms(canonical).enumerate() {
-        // A pair already corrects a name without a symbol, and such a name
-        // types as heard.
+        // Personal pairs already handle plain words.
         if symbolic {
             forms.extend(
                 respellings

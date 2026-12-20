@@ -14,6 +14,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use unicode_normalization::UnicodeNormalization;
 
 use super::collection::{Collector, Error};
+use super::content::{self, ContentScan, MAX_FILE_BYTES};
 use super::extract::{Extractor, TextInput};
 use super::project::{Forbidden, Identity, is_repo};
 use super::scan::{MAX_CANDIDATES, MAX_SOURCE_BYTES, MAX_TERMS};
@@ -59,11 +60,11 @@ impl<E: Extractor> Collector for LocalCollector<E> {
     }
 }
 
-/// Lists file and folder names breadth-first until `deadline`. A limit, the
-/// deadline, or an unreadable folder shortens the result and marks it
-/// partial. Cancellation, a failing extractor, a `home` it can't identify,
-/// or a missing or replaced selected folder fails it. It never reads `home`,
-/// a volume root or a network volume, so selecting one fails it too.
+/// Reads names and text files breadth-first. The deadline, exhausted scan
+/// budgets and unreadable subfolders can leave a partial result.
+/// Cancellation, extractor errors, an unknown `home` or a missing or
+/// replaced root fail the scan. The scan excludes `home`, volume roots
+/// and network volumes.
 pub fn scan<E: Extractor>(
     selected: &Path,
     extractor: &mut E,
@@ -92,12 +93,14 @@ pub fn scan<E: Extractor>(
         cancel,
         extractor,
         root: &root,
+        uid: rustix::process::getuid().as_raw(),
         forbidden,
         deadline,
         coverage: Coverage::default(),
         term_count: 0,
         sources: Vec::new(),
         folders: HashMap::new(),
+        content: ContentScan::default(),
         retained_bytes: 0,
         stopped: false,
     };
@@ -114,14 +117,21 @@ pub fn scan<E: Extractor>(
     let Scanner {
         sources,
         folders,
-        coverage,
+        content,
+        mut coverage,
         ..
     } = scanner;
+    let repo_name = root.file_name().and_then(OsStr::to_str).unwrap_or("");
+    let outcome = content.finish(repo_name, cancel).ok_or(Error::Cancelled)?;
+    if outcome.truncated {
+        coverage.completeness = coverage.completeness.max(Completeness::Partial);
+    }
     Ok(Discovery {
         root,
         identity,
         sources,
         folders,
+        content_terms: outcome.terms,
         coverage,
     })
 }
@@ -132,12 +142,14 @@ struct Scanner<'a, E: Extractor> {
     /// Canonical, so a folder's path below it is canonical too: the walk
     /// follows no symlink.
     root: &'a Path,
+    uid: u32,
     forbidden: Forbidden,
     deadline: Deadline,
     coverage: Coverage,
     term_count: usize,
     sources: Vec<Source>,
     folders: HashMap<String, usize>,
+    content: ContentScan,
     retained_bytes: usize,
     /// A walk-wide limit was reached; what was found so far stays.
     stopped: bool,
@@ -157,7 +169,7 @@ struct Listing {
     budget_spent: bool,
 }
 
-enum Rules {
+pub(crate) enum Rules {
     Absent,
     Present(Gitignore),
     Unreadable,
@@ -203,14 +215,23 @@ impl<E: Extractor> Scanner<'_, E> {
         queue: &mut VecDeque<Pending>,
     ) -> Result<(), Error<E::Error>> {
         let mut ignores = pending.ignores;
-        match self.ignore_rules(directory, &pending.path)? {
+        match Rules::read(
+            directory,
+            &pending.path,
+            || check_cancelled(self.cancel),
+            &mut self.coverage.ignore_bytes,
+            &mut self.retained_bytes,
+        )? {
             Rules::Absent => {}
             Rules::Present(rules) => ignores.push(Rc::new(rules)),
             Rules::Unreadable => {
                 self.skip_unreadable();
                 return Ok(());
             }
-            Rules::Stopped => return Ok(()),
+            Rules::Stopped => {
+                self.stop();
+                return Ok(());
+            }
         }
         let Some(Listing {
             names,
@@ -227,9 +248,14 @@ impl<E: Extractor> Scanner<'_, E> {
                 return Ok(());
             }
             let name = name.as_os_str();
-            if name.as_bytes().starts_with(b".") {
-                self.coverage.hidden += 1;
-                continue;
+            let hidden = name.as_bytes().starts_with(b".");
+            if hidden {
+                let allow_dotfolder = pending.depth == 0
+                    && name.to_str().is_some_and(content::is_safe_config_dotfolder);
+                if !allow_dotfolder {
+                    self.coverage.hidden += 1;
+                    continue;
+                }
             }
             let path = join_relative(&pending.path, name);
             // Reading a mount point would already reach its volume, which
@@ -245,6 +271,10 @@ impl<E: Extractor> Scanner<'_, E> {
             };
             check_cancelled(self.cancel)?;
             let kind = FileType::from_raw_mode(metadata.st_mode);
+            if hidden && kind != FileType::Directory {
+                self.coverage.hidden += 1;
+                continue;
+            }
             if ignores
                 .iter()
                 .rev()
@@ -262,6 +292,7 @@ impl<E: Extractor> Scanner<'_, E> {
                     {
                         continue;
                     }
+                    self.content.record_path(&path);
                     if let Some(text) = name.to_str() {
                         self.input(&path, SourceKind::DirectoryName, &composed(text))?;
                         if !self.name_folder(text, &path) {
@@ -282,8 +313,16 @@ impl<E: Extractor> Scanner<'_, E> {
                     if kind == FileType::Symlink {
                         self.coverage.symlinks += 1;
                     }
+                    self.content.record_path(&path);
                     if let Some(text) = name.to_str() {
                         self.input(&path, SourceKind::FileName, &composed(text))?;
+                        if kind == FileType::RegularFile
+                            && metadata.st_size >= 0
+                            && (metadata.st_size as u64) <= MAX_FILE_BYTES as u64
+                            && content::is_readable_file(&path, text)
+                        {
+                            self.read_file_content(directory, name, &path)?;
+                        }
                     }
                 }
                 _ => self.coverage.unsupported += 1,
@@ -348,9 +387,17 @@ impl<E: Extractor> Scanner<'_, E> {
             budget_spent,
         }))
     }
+}
 
-    fn ignore_rules(&mut self, directory: &File, scope: &Path) -> Result<Rules, Error<E::Error>> {
-        check_cancelled(self.cancel)?;
+impl Rules {
+    pub(crate) fn read<E>(
+        directory: &File,
+        scope: &Path,
+        check: impl Fn() -> Result<(), E>,
+        ignore_bytes: &mut usize,
+        retained_bytes: &mut usize,
+    ) -> Result<Self, E> {
+        check()?;
         let descriptor = match rustix::fs::openat(
             directory,
             ".gitignore",
@@ -359,29 +406,28 @@ impl<E: Extractor> Scanner<'_, E> {
         ) {
             Ok(descriptor) => descriptor,
             // Git doesn't follow a symlinked `.gitignore` either.
-            Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Ok(Rules::Absent),
-            Err(_) => return Ok(Rules::Unreadable),
+            Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Ok(Self::Absent),
+            Err(_) => return Ok(Self::Unreadable),
         };
         let mut file = File::from(descriptor);
         match file.metadata() {
-            Ok(metadata) if !metadata.is_file() => return Ok(Rules::Absent),
+            Ok(metadata) if !metadata.is_file() => return Ok(Self::Absent),
             Ok(metadata) if metadata.len() <= MAX_IGNORE_BYTES as u64 => {}
-            _ => return Ok(Rules::Unreadable),
+            _ => return Ok(Self::Unreadable),
         }
         let mut contents = Vec::new();
         let mut buffer = [0; WORK_BYTES];
         loop {
-            check_cancelled(self.cancel)?;
+            check()?;
             let Ok(count) = file.read(&mut buffer) else {
-                return Ok(Rules::Unreadable);
+                return Ok(Self::Unreadable);
             };
-            self.coverage.ignore_bytes += count;
-            if self.coverage.ignore_bytes > MAX_TOTAL_BYTES {
-                self.stop();
-                return Ok(Rules::Stopped);
+            *ignore_bytes += count;
+            if *ignore_bytes > MAX_TOTAL_BYTES {
+                return Ok(Self::Stopped);
             }
             if contents.len() + count > MAX_IGNORE_BYTES {
-                return Ok(Rules::Unreadable);
+                return Ok(Self::Unreadable);
             }
             if count == 0 {
                 break;
@@ -392,18 +438,98 @@ impl<E: Extractor> Scanner<'_, E> {
         let path = join_relative(scope, OsStr::new(".gitignore"));
         let mut builder = GitignoreBuilder::new(scope);
         for line in text.trim_start_matches('\u{feff}').lines() {
-            check_cancelled(self.cancel)?;
-            if !self.reserve(512 + 2 * line.len()) {
-                return Ok(Rules::Stopped);
+            check()?;
+            *retained_bytes += 512 + 2 * line.len();
+            if *retained_bytes > MAX_SOURCE_BYTES {
+                return Ok(Self::Stopped);
             }
             // Git skips a pattern it can't parse and applies the rest.
             let _ = builder.add_line(Some(path.clone()), line);
         }
         let Ok(rules) = builder.build() else {
-            return Ok(Rules::Unreadable);
+            return Ok(Self::Unreadable);
         };
+        check()?;
+        Ok(Self::Present(rules))
+    }
+}
+
+impl<E: Extractor> Scanner<'_, E> {
+    fn read_file_content(
+        &mut self,
+        directory: &File,
+        name: &OsStr,
+        relative_path: &Path,
+    ) -> Result<(), Error<E::Error>> {
+        if self.coverage.content_bytes == content::MAX_TOTAL_BYTES {
+            self.mark(Completeness::Partial);
+            return Ok(());
+        }
         check_cancelled(self.cancel)?;
-        Ok(Rules::Present(rules))
+        let descriptor = match rustix::fs::openat(
+            directory,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(descriptor) => descriptor,
+            Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Ok(()),
+            Err(_) => {
+                self.skip_unreadable();
+                return Ok(());
+            }
+        };
+        let mut file = File::from(descriptor);
+        let Ok(metadata) = file.metadata() else {
+            self.skip_unreadable();
+            return Ok(());
+        };
+        if !metadata.is_file()
+            || metadata.uid() != self.uid
+            || metadata.len() > MAX_FILE_BYTES as u64
+        {
+            return Ok(());
+        }
+        let limit = MAX_FILE_BYTES.min(content::MAX_TOTAL_BYTES - self.coverage.content_bytes);
+        let mut buf = Vec::with_capacity((metadata.len() as usize).min(limit));
+        let mut chunk = [0u8; WORK_BYTES];
+        while buf.len() < limit {
+            check_cancelled(self.cancel)?;
+            self.stop_if_late();
+            if self.stopped {
+                return Ok(());
+            }
+            let remaining = WORK_BYTES.min(limit - buf.len());
+            let Ok(n) = file.read(&mut chunk[..remaining]) else {
+                self.skip_unreadable();
+                return Ok(());
+            };
+            if n == 0 {
+                break;
+            }
+            self.coverage.content_bytes += n;
+            if chunk[..n].contains(&0) {
+                return Ok(());
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        if buf.len() == limit && !file.metadata().is_ok_and(|m| m.len() == limit as u64) {
+            self.mark(Completeness::Partial);
+            return Ok(());
+        }
+        let Ok(text) = std::str::from_utf8(&buf) else {
+            return Ok(());
+        };
+        if text.contains("-----BEGIN ")
+            && (text.contains("PRIVATE KEY-----") || text.contains("PRIVATE KEY BLOCK-----"))
+        {
+            return Ok(());
+        }
+        self.coverage.content_files += 1;
+        if !self.content.ingest(relative_path, text, self.cancel) {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
     }
 
     fn input(&mut self, path: &Path, kind: SourceKind, text: &str) -> Result<(), Error<E::Error>> {
@@ -757,6 +883,44 @@ mod tests {
     }
 
     #[test]
+    fn binary_reads_count_and_a_short_budget_never_indexes_a_file_prefix() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write(root, "a.bin", [0; WORK_BYTES - 1]);
+        let bytes = vec![0xff; MAX_FILE_BYTES];
+        for index in 1..content::MAX_TOTAL_BYTES / MAX_FILE_BYTES {
+            write(root, &format!("b{index}"), &bytes);
+        }
+        write(root, "c.md", "Try `Kokoro`.");
+        let mut last = b"Try `Kokoro`.".to_vec();
+        last.resize(MAX_FILE_BYTES, b' ');
+        write(root, "d.md", last);
+
+        let result = scan(root);
+        assert_eq!(result.coverage.content_bytes, content::MAX_TOTAL_BYTES);
+        assert_eq!(result.coverage.completeness, Completeness::Partial);
+        assert!(!result.content_terms.iter().any(|term| term == "Kokoro"));
+    }
+
+    #[test]
+    fn armored_keys_do_not_contribute_terms_under_unrecognized_filenames() {
+        let temp = tempfile::tempdir().unwrap();
+        for (file, label) in [
+            ("one.asc", "PGP PRIVATE KEY BLOCK"),
+            ("two.txt", "OPENSSH PRIVATE KEY"),
+        ] {
+            write(
+                temp.path(),
+                file,
+                format!("-----BEGIN {label}-----\n`Kokoro`\n"),
+            );
+        }
+        let result = scan(temp.path());
+        assert_eq!(result.coverage.content_files, 0);
+        assert!(result.content_terms.is_empty());
+    }
+
+    #[test]
     fn file_contents_never_yield_names() {
         let temp = tempfile::tempdir().unwrap();
         write(temp.path(), "notes.txt", "Use ledger-api and URLSession.\n");
@@ -916,6 +1080,7 @@ mod tests {
             super::super::select::terms(
                 &discovery.sources,
                 &discovery.folders,
+                &discovery.content_terms,
                 &CancelToken::never(),
             )
             .unwrap()
@@ -1339,5 +1504,67 @@ mod tests {
         assert!(open_child_directory(&directory, OsStr::new("link")).is_err());
         assert!(open_beneath(&directory, Path::new("link")).is_err());
         assert!(open_beneath(&directory, Path::new("../outside")).is_err());
+    }
+
+    #[test]
+    fn safe_config_dotfolders_are_indexed_while_secrets_binaries_and_oversized_files_are_excluded()
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write(root, ".github/workflows/release.yml", "jobs: [parakeet-rs]");
+        write(root, ".cargo/config.toml", "alias = 'parakeet-rs'");
+        write(root, ".hidden/nope.yml", "SecretHiddenTerm");
+        write(root, ".env", "EnvSecretToken EnvSecretToken");
+        write(root, ".env.local", "EnvSecretToken");
+        write(root, "cert.pem", "PemSecretToken");
+        write(root, "backup.pem", "PemSecretToken");
+        write(
+            root,
+            "src/a.rs",
+            "pub struct SileroVad; // SingleFileSecret",
+        );
+        write(root, "docs/guide.md", "Use `SileroVad` and `Kokoro` here.");
+        write(root, "src/b.rs", "fn run() { Kokoro::load(); }");
+        fs::write(root.join("blob.dat"), b"\0BinarySecretTerm\0").unwrap();
+        fs::write(root.join("blob2.dat"), b"\0BinarySecretTerm\0").unwrap();
+        let big = "OversizedTerm ".repeat(12_000);
+        write(root, "big1.txt", &big);
+        write(root, "big2.txt", &big);
+
+        let result = scan(root);
+        let found_names = names(&result);
+        assert!(found_names.contains("release.yml"), "{found_names:?}");
+        assert!(found_names.contains("config.toml"), "{found_names:?}");
+        assert!(!found_names.contains("nope.yml"), "{found_names:?}");
+
+        assert!(
+            result.content_terms.contains(&"SileroVad".to_owned()),
+            "{:?}",
+            result.content_terms
+        );
+        assert!(
+            result.content_terms.contains(&"Kokoro".to_owned()),
+            "{:?}",
+            result.content_terms
+        );
+        assert!(
+            result.content_terms.contains(&"parakeet-rs".to_owned()),
+            "{:?}",
+            result.content_terms
+        );
+        for excluded in [
+            "EnvSecretToken",
+            "PemSecretToken",
+            "SingleFileSecret",
+            "BinarySecretTerm",
+            "OversizedTerm",
+            "SecretHiddenTerm",
+        ] {
+            assert!(
+                !result.content_terms.iter().any(|t| t == excluded),
+                "{excluded} leaked into {:?}",
+                result.content_terms
+            );
+        }
     }
 }

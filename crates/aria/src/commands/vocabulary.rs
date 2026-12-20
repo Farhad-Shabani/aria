@@ -13,7 +13,7 @@ use super::runtime_paths;
 pub(super) enum VocabularyCommand {
     /// Show whether a directory has a prepared vocabulary
     Status { directory: Option<PathBuf> },
-    /// Rescan file and folder names to prepare a directory's vocabulary
+    /// Rescan a directory's project vocabulary
     Refresh { directory: Option<PathBuf> },
     /// Drop the names Aria keeps for a directory's project
     Forget { directory: Option<PathBuf> },

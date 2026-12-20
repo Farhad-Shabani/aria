@@ -93,8 +93,8 @@ Manage [project vocabulary](./project-spellings.md) and
 | Command | Does |
 |---|---|
 | `aria vocabulary status [DIR]` | Check whether a folder's vocabulary is ready |
-| `aria vocabulary refresh [DIR]` | Rescan a folder's file and folder names |
-| `aria vocabulary forget [DIR]` | Drop cached names for a folder |
+| `aria vocabulary refresh [DIR]` | Rescan a folder's project vocabulary |
+| `aria vocabulary forget [DIR]` | Clear cached names without turning off project vocabulary |
 | `aria vocabulary list` | List words in your personal dictionary |
 | `aria vocabulary add WORD` | Add a word to your dictionary |
 | `aria vocabulary remove WORD` | Remove a word from your dictionary |

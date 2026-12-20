@@ -1446,6 +1446,67 @@ fn a_word_heard_after_soft_background_goes_out_at_once() {
 }
 
 #[test]
+fn a_cap_keeps_a_provisional_phrase_for_the_closing_decode() {
+    let edges = [0.0, 4.0, 4.2, 4.4, 4.6, 4.8, 5.0];
+    for (duration, expected) in [(1.2, "rho-index.js"), (0.1, "row dash index dot jay")] {
+        let mut recording = recorded(&vec![8_192; sample_at(5.2)]);
+        let mut first = Some(
+            Hypothesis::with_words(
+                "open row dash index dot jay",
+                edges
+                    .windows(2)
+                    .map(|pair| TimedWord {
+                        start: pair[0],
+                        end: pair[1],
+                    })
+                    .collect(),
+            )
+            .with_provisional_from(1),
+        );
+        let result = run(
+            AgreementState::new(cadence(5_000), WindowOpening::Anywhere),
+            &mut recording,
+            None,
+            |window| {
+                if let Some(phrase) = first.take() {
+                    return phrase;
+                }
+                let end = seconds_at(window.len());
+                assert!(end >= 1.2, "the next decode must hear the whole phrase");
+                Hypothesis::with_words(
+                    "rho-index.js",
+                    vec![TimedWord {
+                        start: end - duration,
+                        end,
+                    }],
+                )
+            },
+            |_| {},
+        );
+        assert_eq!(result.segments, ["open", expected]);
+        assert_eq!(result.transcript(), format!("open {expected}"));
+    }
+}
+
+#[test]
+fn an_untimed_provisional_phrase_at_the_cap_leaves_room_for_new_speech() {
+    let mut recording = recorded(&vec![8_192; 3 * STRIDE]);
+    let mut answers = VecDeque::from([
+        Hypothesis::new("open row").with_provisional_from(1),
+        Hypothesis::new("now"),
+    ]);
+    let result = run(
+        AgreementState::new(cadence(200), WindowOpening::Anywhere),
+        &mut recording,
+        None,
+        |_| answers.pop_front().unwrap(),
+        |_| {},
+    );
+    assert_eq!(result.windows, [2 * STRIDE, STRIDE]);
+    assert_eq!(result.transcript(), "open row now");
+}
+
+#[test]
 fn a_cap_cut_keeps_a_missed_word_before_skipped_speech() {
     // The first buffer hears only "a": "b" is too short to count as
     // skipped speech, "c" long enough. A cut at "c" would throw "b"
@@ -2599,7 +2660,7 @@ fn a_cap_cut_flushes_when_first_waiting_word_loses_timing() {
         &[ALPHA, BETA, GAMMA, delta, EPSILON],
         3.0,
         |words, timings| {
-            // A revision leaves the last confirmed word timed despite the invalid span.
+            // Changing "gamma" keeps the untimed decode from confirming it.
             words[2] = "gammer";
             timings[2] = TimedWord {
                 start: 1.85,

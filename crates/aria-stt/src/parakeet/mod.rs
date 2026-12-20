@@ -9,7 +9,6 @@
 //!     .with(VocabularyMatcher::new(["aria-stt", "Cargo.toml"])?);
 //! let mut session = Session::microphone(&transcription, &Language::ENGLISH)?;
 //!
-//! // Committed words arrive as you speak and are never revised.
 //! while let Some(words) = session.next_finalized()? {
 //!     print!("{}", words.as_str());
 //! }
@@ -22,12 +21,15 @@
 //! For audio you already hold, [`crate::Transcription::transcribe_file`] decodes a
 //! WAV in one call. Streaming runs at [`CADENCE`].
 
+mod splice;
+
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 #[cfg(all(target_os = "macos", feature = "parakeet-gpu"))]
 use parakeet_rs::ExecutionProvider;
-use parakeet_rs::{ExecutionConfig, ParakeetTDT, TimedToken, TimestampMode, Transcriber as _};
+use parakeet_rs::{DecodePair, ExecutionConfig, Hotwords, ParakeetTDT, TimedToken, TimestampMode};
 
 use aria_kit::audio::{CANONICAL_SAMPLE_RATE, CHANNELS};
 use aria_kit::backend::onnx::{environment, without_environment_providers};
@@ -105,17 +107,20 @@ pub const MODEL: &[ModelDownload] = &[
     },
 ];
 
-/// A word commits when two decodes of the growing buffer agree on it.
-/// The twenty-second cap bounds re-decode cost.
 pub const CADENCE: Cadence = Cadence::from_millis(500, 20000);
 
 // Higher values cause long lists to substitute similar-sounding ordinary words.
 const FAVOR_STRENGTH: f32 = 1.0;
+// Project names get more weight because each replacement must pass verification.
+const PROJECT_FAVOR_STRENGTH: f32 = 1.5;
 const MAX_FAVORED_WORDS: usize = 1_000;
+const MAX_PROJECT_PHRASES: usize = 200;
 
 pub struct Parakeet {
     model: Mutex<ParakeetModel>,
     languages: Vec<&'static str>,
+    // Sharing the model lock would block delivery during inference.
+    pending_favored: Mutex<Option<FavoredWords>>,
 }
 
 struct ParakeetModel {
@@ -124,38 +129,91 @@ struct ParakeetModel {
     language: Language,
 }
 
+struct ProjectBoost {
+    hotwords: Hotwords,
+    phrases: Vec<splice::Phrase>,
+}
+
 #[derive(Default)]
 struct AppliedHotwords {
-    applied: Vec<String>,
+    personal_list: Vec<String>,
+    project_list: Vec<String>,
+    personal_hotwords: Option<Hotwords>,
+    project_boost: Option<ProjectBoost>,
 }
 
 impl AppliedHotwords {
-    // Skip unchanged lists because `set_hotwords` scans the full model vocabulary.
-    fn next_phrases<'a>(&mut self, words: &'a FavoredWords) -> Option<Vec<&'a str>> {
-        if words.iter().nth(MAX_FAVORED_WORDS).is_some() {
-            if self.applied.is_empty() {
-                return None;
+    fn collect_eligible<'a>(incoming: impl Iterator<Item = &'a str>, cap: usize) -> Vec<&'a str> {
+        let mut total = 0usize;
+        let mut phrases = Vec::new();
+        for word in incoming {
+            total += 1;
+            if total > cap {
+                return Vec::new();
             }
-            self.applied.clear();
-            return Some(Vec::new());
+            // A written filename can make the model predict its suffix too early.
+            if word.chars().any(char::is_alphanumeric)
+                && word
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c.is_whitespace())
+            {
+                phrases.push(word);
+            }
         }
-        // Partial windows can complete symbol-joined names before the speaker
-        // says the suffix, so leave them to spelling correction.
-        let eligible = |word: &&str| {
-            word.chars()
-                .all(|c| c.is_alphanumeric() || c.is_whitespace())
-        };
-        if self
-            .applied
+        phrases
+    }
+
+    // Rebuilding an unchanged list would scan the whole model vocabulary.
+    fn changed(stored: &[String], phrases: &[&str]) -> bool {
+        !stored
             .iter()
             .map(String::as_str)
-            .eq(words.iter().filter(eligible))
-        {
-            return None;
+            .eq(phrases.iter().copied())
+    }
+
+    fn next_personal<'a>(&self, words: &'a FavoredWords) -> Option<Vec<&'a str>> {
+        let phrases = Self::collect_eligible(words.iter(), MAX_FAVORED_WORDS);
+        Self::changed(&self.personal_list, &phrases).then_some(phrases)
+    }
+
+    fn next_project<'a>(&self, words: &'a FavoredWords, personal: &[&str]) -> Option<Vec<&'a str>> {
+        let personal_folded: HashSet<String> = personal.iter().map(|w| w.to_lowercase()).collect();
+        let phrases: Vec<&'a str> =
+            Self::collect_eligible(words.project_iter(), MAX_PROJECT_PHRASES)
+                .into_iter()
+                .filter(|phrase| !personal_folded.contains(&phrase.to_lowercase()))
+                .collect();
+        Self::changed(&self.project_list, &phrases).then_some(phrases)
+    }
+
+    fn sync(&mut self, decoder: &ParakeetTDT, words: &FavoredWords) {
+        let personal_update = self.next_personal(words);
+        let personal_refs: Vec<&str> = match &personal_update {
+            Some(list) => list.clone(),
+            None => self.personal_list.iter().map(String::as_str).collect(),
+        };
+        let project_update = self.next_project(words, &personal_refs);
+
+        if let Some(personal) = personal_update {
+            let built = (!personal.is_empty()).then(|| decoder.build_hotwords(&personal));
+            self.personal_hotwords = built.flatten();
+            self.personal_list = personal.into_iter().map(str::to_owned).collect();
         }
-        let phrases: Vec<&str> = words.iter().filter(eligible).collect();
-        self.applied = phrases.iter().map(|&phrase| phrase.to_owned()).collect();
-        Some(phrases)
+        if let Some(project) = project_update {
+            let phrases: Vec<splice::Phrase> = project
+                .iter()
+                .filter_map(|phrase| splice::Phrase::new(phrase))
+                .collect();
+            let boost = if phrases.is_empty() {
+                None
+            } else {
+                decoder
+                    .build_hotwords(&project)
+                    .map(|hotwords| ProjectBoost { hotwords, phrases })
+            };
+            self.project_boost = boost;
+            self.project_list = project.into_iter().map(str::to_owned).collect();
+        }
     }
 }
 
@@ -227,6 +285,7 @@ impl Engine for Parakeet {
                 language: Language::Automatic,
             }),
             languages,
+            pending_favored: Mutex::new(None),
         })
     }
 }
@@ -263,42 +322,94 @@ impl Recognizer for Parakeet {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         check_cancelled(cancel)?;
+        let ParakeetModel {
+            decoder,
+            hotwords,
+            language: applied_language,
+        } = &mut *model;
+        let pending = self
+            .pending_favored
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(words) = pending {
+            hotwords.sync(decoder, &words);
+            check_cancelled(cancel)?;
+        }
         // Skip unchanged languages because `set_target_lang` scans the full model vocabulary.
-        if model.language != *language {
-            model
-                .decoder
-                .set_target_lang(language.as_str())
-                .map_err(|_| TranscriptionError::UnsupportedLanguage {
+        if *applied_language != *language {
+            decoder.set_target_lang(language.as_str()).map_err(|_| {
+                TranscriptionError::UnsupportedLanguage {
                     backend: BACKEND,
                     language: language.as_str().to_owned(),
-                })?;
-            model.language = language.clone();
+                }
+            })?;
+            *applied_language = language.clone();
         }
-        let (text, tokens) = decode_window(&mut model.decoder, samples)?;
+        let encoded = decoder
+            .encode_samples(samples.to_vec(), CANONICAL_SAMPLE_RATE, CHANNELS)
+            .map_err(inference_error)?;
         check_cancelled(cancel)?;
-        let words = word_timings(tokens.iter().map(|token| {
-            let timing = TimedWord {
-                start: token.start,
-                end: token.end,
-            };
-            (token.text.as_str(), timing)
-        }));
-        Ok(Hypothesis::with_words(text, words))
+
+        let personal = hotwords
+            .personal_hotwords
+            .as_ref()
+            .map(|hw| (hw, FAVOR_STRENGTH));
+        let mode = Some(TimestampMode::Tokens);
+        let Some(boost) = hotwords.project_boost.as_ref() else {
+            let plain = decoder
+                .decode_encoded(&encoded, personal, mode)
+                .map_err(inference_error)?;
+            check_cancelled(cancel)?;
+            return Ok(Hypothesis::with_words(
+                plain.text,
+                tokens_to_words(&plain.tokens),
+            ));
+        };
+
+        let DecodePair { primary, secondary } = decoder
+            .decode_encoded_pair(
+                &encoded,
+                personal,
+                (&boost.hotwords, PROJECT_FAVOR_STRENGTH),
+                mode,
+            )
+            .map_err(inference_error)?;
+        check_cancelled(cancel)?;
+        let primary_words = tokens_to_words(&primary.tokens);
+        let Some(secondary) = secondary else {
+            return Ok(Hypothesis::with_words(primary.text, primary_words));
+        };
+        let secondary_words = tokens_to_words(&secondary.tokens);
+
+        let outcome = splice::apply(
+            splice::Pass {
+                text: &primary.text,
+                words: &primary_words,
+            },
+            splice::Pass {
+                text: &secondary.text,
+                words: &secondary_words,
+            },
+            &boost.phrases,
+        );
+        let mut hypothesis = Hypothesis::with_words(outcome.text, outcome.words);
+        if let Some(from) = outcome.provisional_from {
+            hypothesis = hypothesis.with_provisional_from(from);
+        }
+        Ok(hypothesis)
     }
 
-    /// Accepts up to 1,000 entries and favors only phrases of letters, digits,
-    /// and whitespace. A longer list clears the previous favored words.
+    /// Queues both lists without waiting for inference. Each list has its own
+    /// limit. Even ignored phrases with punctuation count toward it. Exceeding
+    /// the limit disables the whole list.
     fn favor(&self, words: &FavoredWords, cancel: &CancelToken) -> Result<(), TranscriptionError> {
         check_cancelled(cancel)?;
-        let mut model = self
-            .model
+        *self
+            .pending_favored
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        check_cancelled(cancel)?;
-        if let Some(phrases) = model.hotwords.next_phrases(words) {
-            model.decoder.set_hotwords(&phrases, FAVOR_STRENGTH);
-        }
-        check_cancelled(cancel)
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(words.clone());
+        Ok(())
     }
 }
 
@@ -347,25 +458,21 @@ fn supported_language(available: &[&str], language: &Language) -> Result<(), Tra
     })
 }
 
-/// What one window said. The bindings decode owned samples, so the window is
-/// copied out of the recording. Token mode keeps the text identical to an
-/// untimed decode — word mode would rebuild it.
-fn decode_window(
-    model: &mut ParakeetTDT,
-    window: &[f32],
-) -> Result<(String, Vec<TimedToken>), TranscriptionError> {
-    model
-        .transcribe_samples(
-            window.to_vec(),
-            CANONICAL_SAMPLE_RATE,
-            CHANNELS,
-            Some(TimestampMode::Tokens),
-        )
-        .map(|decoded| (decoded.text, decoded.tokens))
-        .map_err(|source| TranscriptionError::Inference {
-            backend: BACKEND,
-            source: BackendError::engine(source),
-        })
+fn inference_error(source: impl std::error::Error + Send + Sync + 'static) -> TranscriptionError {
+    TranscriptionError::Inference {
+        backend: BACKEND,
+        source: BackendError::engine(source),
+    }
+}
+
+fn tokens_to_words(tokens: &[TimedToken]) -> Vec<TimedWord> {
+    word_timings(tokens.iter().map(|token| {
+        let timing = TimedWord {
+            start: token.start,
+            end: token.end,
+        };
+        (token.text.as_str(), timing)
+    }))
 }
 
 #[cfg(test)]
@@ -409,14 +516,17 @@ mod tests {
         let mut hotwords = AppliedHotwords::default();
         let listed = FavoredWords::new(["Qwen", "tmux"]);
 
-        assert_eq!(hotwords.next_phrases(&FavoredWords::default()), None);
-        assert_eq!(hotwords.next_phrases(&listed), Some(vec!["Qwen", "tmux"]));
+        assert_eq!(hotwords.next_personal(&FavoredWords::default()), None);
+        let first = hotwords.next_personal(&listed);
+        assert_eq!(first, Some(vec!["Qwen", "tmux"]));
+        hotwords.personal_list = first.unwrap().into_iter().map(str::to_owned).collect();
+
         assert_eq!(
-            hotwords.next_phrases(&FavoredWords::new(["Qwen", "tmux"])),
+            hotwords.next_personal(&FavoredWords::new(["Qwen", "tmux"])),
             None
         );
         assert_eq!(
-            hotwords.next_phrases(&FavoredWords::default()),
+            hotwords.next_personal(&FavoredWords::default()),
             Some(vec![])
         );
     }
@@ -426,15 +536,14 @@ mod tests {
         let mut hotwords = AppliedHotwords::default();
         let mixed = FavoredWords::new(["Qwen2", "alpha beta", "alpha.org", "alpha.com", "RMA-DM"]);
 
-        assert_eq!(
-            hotwords.next_phrases(&mixed),
-            Some(vec!["Qwen2", "alpha beta"])
-        );
-        assert_eq!(
-            hotwords.next_phrases(&FavoredWords::new(["alpha.org"])),
-            Some(vec![])
-        );
-        assert_eq!(hotwords.next_phrases(&FavoredWords::new(["RMA-DM"])), None);
+        let kept = hotwords.next_personal(&mixed).unwrap();
+        assert_eq!(kept, vec!["Qwen2", "alpha beta"]);
+        hotwords.personal_list = kept.into_iter().map(str::to_owned).collect();
+
+        let alpha_org = FavoredWords::new(["alpha.org"]);
+        assert_eq!(hotwords.next_personal(&alpha_org), Some(vec![]));
+        hotwords.personal_list.clear();
+        assert_eq!(hotwords.next_personal(&FavoredWords::new(["RMA-DM"])), None);
     }
 
     #[test]
@@ -442,13 +551,37 @@ mod tests {
         let mut hotwords = AppliedHotwords::default();
         let words = |n| FavoredWords::new((0..n).map(|i| format!("term{i}")));
 
-        assert_eq!(
-            hotwords.next_phrases(&words(1_000)).map(|p| p.len()),
-            Some(1_000)
-        );
-        assert_eq!(hotwords.next_phrases(&words(1_001)), Some(vec![]));
-        assert_eq!(hotwords.next_phrases(&words(1_002)), None);
-        assert_eq!(hotwords.next_phrases(&words(1)), Some(vec!["term0"]));
+        let thousand = words(1_000);
+        let at_cap = hotwords.next_personal(&thousand).unwrap();
+        assert_eq!(at_cap.len(), 1_000);
+        hotwords.personal_list = at_cap.into_iter().map(str::to_owned).collect();
+
+        assert_eq!(hotwords.next_personal(&words(1_001)), Some(vec![]));
+        hotwords.personal_list.clear();
+        assert_eq!(hotwords.next_personal(&words(1_002)), None);
+        assert_eq!(hotwords.next_personal(&words(1)), Some(vec!["term0"]));
+    }
+
+    #[test]
+    fn project_phrases_track_changes_filter_symbols_dedup_personal_and_respect_cap() {
+        let mut hotwords = AppliedHotwords::default();
+        let initial = FavoredWords::new(["Ghostty"]).with_project([
+            "cargo dot toml",
+            "ghostty",
+            "Cargo.toml",
+            "   ",
+            "kokoro",
+        ]);
+        let kept = hotwords.next_project(&initial, &["Ghostty"]).unwrap();
+        assert_eq!(kept, vec!["cargo dot toml", "kokoro"]);
+        hotwords.project_list = kept.into_iter().map(str::to_owned).collect();
+        assert_eq!(hotwords.next_project(&initial, &["Ghostty"]), None);
+
+        let too_many = FavoredWords::default()
+            .with_project((0..=MAX_PROJECT_PHRASES).map(|i| format!("term {i}")));
+        assert_eq!(hotwords.next_project(&too_many, &[]), Some(vec![]));
+        hotwords.project_list.clear();
+        assert_eq!(hotwords.next_project(&too_many, &[]), None);
     }
 
     #[test]

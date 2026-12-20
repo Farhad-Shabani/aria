@@ -125,7 +125,7 @@ impl PressVocabulary {
     }
 
     pub fn favored(&self) -> FavoredWords {
-        self.runtime.favored()
+        self.runtime.favored_for(self.answer.project(&self.runtime))
     }
 
     /// The project's newest names ready now, else the personal words now.
@@ -561,5 +561,34 @@ mod tests {
         open.send(()).unwrap();
         assert_eq!(settled(&running), Some(canonical(&aria)));
         assert_eq!(settled(&newest), Some(canonical(&aria)));
+    }
+
+    #[test]
+    fn favored_includes_project_boost_phrases_once_the_project_is_ready() {
+        let base = tempfile::tempdir().unwrap();
+        let aria = project(base.path(), "aria");
+        std::fs::write(aria.as_path().join("Cargo.toml"), "name = 'Kokoro'\n").unwrap();
+        std::fs::create_dir_all(aria.as_path().join("docs")).unwrap();
+        std::fs::write(
+            aria.as_path().join("docs/guide.md"),
+            "Use `Kokoro` in this project.\n",
+        )
+        .unwrap();
+        let (runtime, mut worker) = local_runtime(base.path());
+        let _thread = runtime.spawn_finder_with(|_, _, _| None);
+
+        let off = PressVocabulary::off(Arc::clone(&runtime));
+        assert!(off.favored().project_iter().next().is_none());
+
+        let press = PressVocabulary::in_folder_within(Arc::clone(&runtime), aria.clone(), PLENTY);
+        assert_eq!(settled(&press), Some(canonical(&aria)));
+        assert!(press.favored().project_iter().next().is_none());
+
+        refresh_once(&runtime, &mut worker, &aria).unwrap();
+        let favored = press.favored();
+        let phrases: Vec<&str> = favored.project_iter().collect();
+        assert!(!phrases.is_empty());
+        assert!(phrases.contains(&"cargo dot toml"), "{phrases:?}");
+        assert!(phrases.contains(&"kokoro"), "{phrases:?}");
     }
 }

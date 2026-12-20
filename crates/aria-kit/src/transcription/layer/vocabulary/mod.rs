@@ -12,6 +12,7 @@ mod personal;
 mod table;
 mod variants;
 pub(super) use fuzzy::is_english;
+pub use fuzzy::is_english_or_plural;
 pub use personal::PersonalRules;
 use table::{Bucket, Settled};
 pub use table::{Holders, NameTable, SLOTS, Slot, TableWatch};
@@ -732,43 +733,84 @@ enum Said {
     Letters,
 }
 
-// Every form says a symbol, so words alone never match a name.
+fn expand_symbols(text: &str, hyphen: &'static str, name: usize, said: Said) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut part = String::new();
+    for character in text.chars() {
+        let Some(symbol) = spoken_symbol(character, hyphen, name) else {
+            part.push(character);
+            continue;
+        };
+        push_part(&part, said, &mut words);
+        part.clear();
+        words.push(symbol.to_owned());
+    }
+    push_part(&part, said, &mut words);
+    words
+}
+
+fn push_unique_alias(aliases: &mut Vec<String>, canonical_lower: &str, raw: &str) {
+    let alias = normalize(raw);
+    if alias != canonical_lower && !aliases.contains(&alias) {
+        aliases.push(alias);
+    }
+}
+
 fn aliases(canonical: &str) -> Vec<String> {
+    let canonical_lower = canonical.to_lowercase();
     if !has_symbol(canonical) {
+        if spells_without_symbol(canonical) {
+            let words = spoken_words(canonical);
+            if words.len() >= 2 {
+                let alias = normalize(&words.join(" "));
+                if alias != canonical_lower {
+                    return vec![alias];
+                }
+            }
+        }
         return Vec::new();
     }
     let mut aliases = Vec::new();
-    let hyphens = if canonical.contains('-') { 2 } else { 1 };
-    // Each alias says a symbol by one of its names throughout, never a mix.
+    let hyphens: Vec<&'static str> = [symbol_words::DASH]
+        .into_iter()
+        .chain(symbol_words::word('-'))
+        .take(if canonical.contains('-') { 2 } else { 1 })
+        .collect();
     let names = canonical
         .chars()
         .map(|character| symbol_words::listed_names(character).len())
         .max()
         .unwrap_or(1);
-    for hyphen in [symbol_words::DASH]
-        .into_iter()
-        .chain(symbol_words::word('-'))
-        .take(hyphens)
-    {
+    for &hyphen in &hyphens {
         for name in 0..names {
             for said in [Said::Whole, Said::Words, Said::Letters] {
-                let mut words: Vec<String> = Vec::new();
-                let mut part = String::new();
-                for character in canonical.chars() {
-                    let Some(symbol) = spoken_symbol(character, hyphen, name) else {
-                        part.push(character);
-                        continue;
-                    };
-                    push_part(&part, said, &mut words);
-                    part.clear();
-                    words.push(symbol.to_owned());
-                }
-                push_part(&part, said, &mut words);
-                let alias = normalize(&words.join(" "));
-                if alias != canonical.to_lowercase() && !aliases.contains(&alias) {
-                    aliases.push(alias);
-                }
+                let words = expand_symbols(canonical, hyphen, name, said);
+                push_unique_alias(&mut aliases, &canonical_lower, &words.join(" "));
             }
+        }
+    }
+    // A recognizer can spell out the stem but write the extension, or vice versa.
+    if let Some((stem, ext)) = canonical.rsplit_once('.')
+        && !stem.is_empty()
+        && !ext.is_empty()
+        && !stem.ends_with(symbol_words::is_symbol)
+        && stem.chars().any(|c| c != '.' && symbol_words::is_symbol(c))
+        && ext.chars().all(char::is_alphanumeric)
+    {
+        for &hyphen in &hyphens {
+            let mut words = expand_symbols(stem, hyphen, 0, Said::Whole);
+            if let Some(last) = words.last_mut() {
+                last.push('.');
+                last.push_str(ext);
+                push_unique_alias(&mut aliases, &canonical_lower, &words.join(" "));
+            }
+        }
+        if let Some(dot) = symbol_words::word('.') {
+            push_unique_alias(
+                &mut aliases,
+                &canonical_lower,
+                &format!("{stem} {dot} {ext}"),
+            );
         }
     }
     aliases
@@ -776,6 +818,71 @@ fn aliases(canonical: &str) -> Vec<String> {
 
 fn has_symbol(name: &str) -> bool {
     name.chars().any(symbol_words::is_symbol)
+}
+
+pub fn spells_without_symbol(name: &str) -> bool {
+    if name.chars().count() < 3
+        || !name.chars().all(char::is_alphanumeric)
+        || name.chars().all(char::is_numeric)
+    {
+        return false;
+    }
+    spoken_words(name).iter().any(|part| {
+        part.chars().count() >= 3
+            && !part.chars().all(char::is_numeric)
+            && !is_english_or_plural(part)
+    })
+}
+
+/// Splits camel case into lowercase words. Repeated `.`, `-`, `_` or `/`
+/// between letters or digits count as one spoken symbol.
+pub fn spoken_tokens(text: &str) -> Vec<String> {
+    spoken_token_spans(text)
+        .map(|(_, token)| token.chars().flat_map(char::to_lowercase).collect())
+        .collect()
+}
+
+pub fn spoken_token_spans(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        loop {
+            let (start, mut prev) = chars.next()?;
+            if !prev.is_alphanumeric() {
+                let name = match prev {
+                    '-' => Some(symbol_words::DASH),
+                    '/' => symbol_words::listed_names('/').into_iter().last(),
+                    '.' | '_' => symbol_words::word(prev),
+                    _ => None,
+                };
+                let Some(name) = name else { continue };
+                while chars.next_if(|&(_, c)| c == prev).is_some() {}
+                if let Some(&(end, next)) = chars.peek()
+                    && next.is_alphanumeric()
+                    && text[..start].ends_with(char::is_alphanumeric)
+                {
+                    return Some((start..end, name));
+                }
+                continue;
+            }
+            while let Some(&(at, ch)) = chars.peek() {
+                if !ch.is_alphanumeric() {
+                    break;
+                }
+                if ch.is_uppercase() {
+                    let lower_follows = text[at + ch.len_utf8()..].starts_with(char::is_lowercase);
+                    if (prev.is_lowercase() && (at - start > prev.len_utf8() || lower_follows))
+                        || (prev.is_uppercase() && lower_follows)
+                    {
+                        break;
+                    }
+                }
+                chars.next();
+                prev = ch;
+            }
+            let end = chars.peek().map_or(text.len(), |&(at, _)| at);
+            return Some((start..end, &text[start..end]));
+        }
+    })
 }
 
 fn push_part(part: &str, said: Said, words: &mut Vec<String>) {
@@ -1504,5 +1611,106 @@ mod tests {
             ),
             Err(MatchError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn non_english_symbolless_project_terms_restore_spelling_while_english_compounds_stay_heard() {
+        let matcher = compile(
+            &[
+                "Kokoro",
+                "tokio",
+                "ONNX",
+                "SileroVad",
+                "SpeakingRate",
+                "CancelToken",
+            ],
+            PersonalRules::default(),
+        );
+        assert_eq!(
+            matcher
+                .correct("run kokoro on onnx with silero vad")
+                .as_deref(),
+            Some("run Kokoro on ONNX with SileroVad")
+        );
+        assert_eq!(
+            matcher.correct("switch to Tokio runtime").as_deref(),
+            Some("switch to tokio runtime")
+        );
+        assert_eq!(
+            matcher.correct("slow down your speaking rate and cancel token"),
+            None
+        );
+        assert!(is_english_or_plural("Speaking"));
+        assert!(is_english_or_plural("tokens"));
+        assert!(!is_english_or_plural("Kokoro"));
+    }
+
+    #[test]
+    fn dictionary_spelling_wins_for_project_terms_without_symbols() {
+        let matcher = compile(
+            &["tokio", "tokio.rs", "KokoroTts"],
+            PersonalRules::new(
+                vec!["Tokio".into(), "Tokio.rs".into(), "KokoroTTS".into()],
+                vec![],
+            ),
+        );
+        assert_eq!(matcher.correct("use Tokio here"), None);
+        assert_eq!(
+            matcher.correct("use tokio in Tokio.rs").as_deref(),
+            Some("use Tokio in tokio.rs")
+        );
+        assert_eq!(
+            streamed(
+                &[("run kokoro", None), ("tts with tokio", None)],
+                &matcher,
+                Writing::Commands
+            ),
+            "run KokoroTTS with Tokio"
+        );
+    }
+
+    #[test]
+    fn spoken_tokens_splits_camel_case_collapses_separators_and_keeps_unicode() {
+        assert_eq!(spoken_tokens("Cargo.toml."), ["cargo", "dot", "toml"]);
+        assert_eq!(spoken_tokens("dash."), ["dash"]);
+        assert_eq!(spoken_tokens("foo__bar"), ["foo", "underscore", "bar"]);
+        assert_eq!(spoken_tokens("SileroVad"), ["silero", "vad"]);
+        assert_eq!(spoken_tokens("HTMLParser"), ["html", "parser"]);
+        assert_eq!(spoken_tokens("vex16.rs"), ["vex16", "dot", "rs"]);
+        assert_eq!(spoken_tokens("yML"), ["yml"]);
+        assert_eq!(spoken_tokens("über"), ["über"]);
+    }
+
+    #[test]
+    fn non_english_compound_joins_across_streaming_segments() {
+        let matcher = compile(&["SileroVad"], PersonalRules::default());
+        assert_eq!(
+            streamed(
+                &[("use silero", None), ("vad here", None)],
+                &matcher,
+                Writing::Commands
+            ),
+            "use SileroVad here"
+        );
+    }
+
+    #[test]
+    fn mixed_spoken_separator_and_written_extension_matches() {
+        let matcher = compile(
+            &["slash-cases.json", "foo_bar.py"],
+            PersonalRules::default(),
+        );
+        assert_eq!(
+            matcher.correct("Add a row in slash dash cases.json."),
+            Some("Add a row in slash-cases.json.".into())
+        );
+        assert_eq!(
+            matcher.correct("Open slash-cases dot json"),
+            Some("Open slash-cases.json".into())
+        );
+        assert_eq!(
+            matcher.correct("Edit foo underscore bar.py"),
+            Some("Edit foo_bar.py".into())
+        );
     }
 }

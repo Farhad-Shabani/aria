@@ -12,6 +12,8 @@ use aria_kit::cancel::{CancelToken, Deadline};
 use aria_platform::volume::{self, Mounts};
 use rustix::fs::{AtFlags, CWD, FileType};
 
+use super::discover::{Rules, open_directory};
+
 pub(crate) const MAX_MEMBERS: usize = 40;
 /// A group's parts at most: its own names and each member's.
 pub const MAX_PARTS: usize = MAX_MEMBERS + 1;
@@ -296,6 +298,8 @@ fn allowed_children(
     forbidden: &Forbidden,
     check: impl Fn() -> Result<(), Error>,
 ) -> Result<impl Iterator<Item = Result<ProjectRoot, Error>>, Error> {
+    let directory = open_directory(found).map_err(Error::Unreadable)?;
+    let ignores = Rules::read(&directory, Path::new("."), &check, &mut 0, &mut 0)?;
     let mut names: Vec<OsString> = Vec::new();
     for entry in fs::read_dir(found).map_err(Error::Unreadable)? {
         check()?;
@@ -303,7 +307,13 @@ fn allowed_children(
             continue;
         };
         let name = entry.file_name();
-        if name.as_bytes().starts_with(b".") {
+        if name.as_bytes().starts_with(b".")
+            || match &ignores {
+                Rules::Absent => false,
+                Rules::Present(rules) => rules.matched(&name, true).is_ignore(),
+                Rules::Unreadable | Rules::Stopped => true,
+            }
+        {
             continue;
         }
         // Where the listing gives no entry type, finding it reads the
@@ -489,6 +499,24 @@ mod tests {
         let project = resolve(&home_folder(temp.path()), &nested.join("src")).unwrap();
 
         assert_eq!(project.root().as_path(), canonical(&nested));
+    }
+
+    #[test]
+    fn a_group_skips_ignored_repos_without_changing_direct_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = home_folder(temp.path());
+        let group = temp.path().join("workspace");
+        let private = group.join("private");
+        repo(&private);
+        repo(&group.join("public"));
+        fs::write(group.join(".gitignore"), "/*\n!/public/\n").unwrap();
+
+        let project = resolve(&home, &group).unwrap();
+        assert_eq!(paths(project.members()), [canonical(&group).join("public")]);
+        assert_eq!(
+            resolve(&home, &private).unwrap().root().as_path(),
+            canonical(&private)
+        );
     }
 
     #[test]

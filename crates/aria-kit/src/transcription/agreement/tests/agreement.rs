@@ -1971,10 +1971,14 @@ fn a_delivered_symbol_number_respelled_to_two_words_keeps_its_span(
 fn split_merged_expands_a_written_number_spanning_delivered_and_waiting_words() {
     let last = spoken_at(&[("four", 0.0, 0.3)]).pop().unwrap();
     let waiting = spoken_at(&[("fifty", 0.3, 0.6), ("later", 0.7, 1.0)]);
-    let mut current = spoken_at(&[("450", 0.0, 0.6), ("later", 0.7, 1.0)]);
+    let mut current = Decoded::new(spoken_at(&[("450", 0.0, 0.6), ("later", 0.7, 1.0)]), None);
 
     assert!(decode::split_merged(&mut current, &last, &waiting));
-    let texts: Vec<&str> = current.iter().map(|word| word.text.as_str()).collect();
+    let texts: Vec<&str> = current
+        .words()
+        .iter()
+        .map(|word| word.text.as_str())
+        .collect();
     assert_eq!(texts, ["four", "fifty", "later"]);
 }
 

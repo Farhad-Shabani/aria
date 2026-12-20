@@ -102,8 +102,13 @@ fn measure(root: &Path, repetitions: usize, fixed_cases: bool) -> Result<Value, 
         .map_err(|error| failure("cold_scan", scan_category(&error)))?;
         let cold_scan_us = started.elapsed().as_secs_f64() * 1e6;
         let started = Instant::now();
-        let selection = select::terms(&discovery.sources, &discovery.folders, &cancel)
-            .map_err(|error| failure("selection", selection_category(&error)))?;
+        let selection = select::terms(
+            &discovery.sources,
+            &discovery.folders,
+            &discovery.content_terms,
+            &cancel,
+        )
+        .map_err(|error| failure("selection", selection_category(&error)))?;
         let select_us = started.elapsed().as_secs_f64() * 1e6;
         let started = Instant::now();
         let matcher =

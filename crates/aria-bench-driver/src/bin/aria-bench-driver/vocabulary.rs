@@ -25,6 +25,7 @@ const SETTINGS: &str = "[dictation.vocabulary]\nenabled = true\n";
 /// All entries use the same vocabulary even if the indexer rescans.
 pub(crate) struct Vocabulary {
     names: Arc<VocabularyMatcher>,
+    favored: FavoredWords,
     project: Option<PathBuf>,
 }
 
@@ -66,6 +67,7 @@ impl Vocabulary {
         }
         Ok(Self {
             names: press.names(),
+            favored: press.favored(),
             project: press.project(),
         })
     }
@@ -150,7 +152,7 @@ impl PressNames for Vocabulary {
     }
 
     fn favored(&self) -> FavoredWords {
-        self.names.favored()
+        self.favored.clone()
     }
 
     fn project(&self) -> Option<PathBuf> {
