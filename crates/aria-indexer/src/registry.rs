@@ -49,10 +49,11 @@ const SOURCES_POLL: Duration = Duration::from_secs(1);
 const PERSONAL_RETRY: Duration = Duration::from_secs(1);
 const MAX_PERSONAL_RETRY: Duration = Duration::from_secs(60);
 const LIVE_BYTES: usize = 128 * 1024 * 1024;
-const REFRESH_BUDGET: Duration = Duration::from_secs(2);
+const TABLE_BUDGET: Duration = Duration::from_secs(2);
+const REFRESH_BUDGET: Duration = Duration::from_secs(10);
 // The scan stops here, leaving the rest of the refresh budget for selection
 // and compilation.
-const SCAN_BUDGET: Duration = Duration::from_secs(1);
+const SCAN_BUDGET: Duration = Duration::from_secs(5);
 
 type Reply = mpsc::Sender<Result<Status, Error>>;
 
@@ -3714,7 +3715,7 @@ pub(crate) mod tests {
     /// `StaticCollector` does.
     struct ScriptedCollector {
         inner: StaticCollector,
-        entered: mpsc::Sender<()>,
+        entered: mpsc::Sender<Duration>,
         go: mpsc::Receiver<()>,
         calls: Arc<AtomicUsize>,
     }
@@ -3729,7 +3730,7 @@ pub(crate) mod tests {
             cancel: &CancelToken,
         ) -> Result<Discovery, collection::Error<Self::Error>> {
             if self.calls.fetch_add(1, Ordering::AcqRel) == 0 {
-                self.entered.send(()).unwrap();
+                self.entered.send(deadline.timeout()).unwrap();
                 self.go.recv().unwrap();
             }
             self.inner.collect(selected, deadline, cancel)
@@ -3738,7 +3739,7 @@ pub(crate) mod tests {
 
     /// The test's side of a `ScriptedCollector`.
     struct Script {
-        entered: mpsc::Receiver<()>,
+        entered: mpsc::Receiver<Duration>,
         go: mpsc::Sender<()>,
         calls: Arc<AtomicUsize>,
     }
@@ -3782,12 +3783,13 @@ pub(crate) mod tests {
         let (runtime, worker, script) = scripted_runtime(temporary.path(), &selected);
         let thread = worker.spawn().unwrap();
         let refresh = refreshing(&runtime, &selected);
-        script.entered.recv().unwrap();
+        let scan_budget = script.entered.recv().unwrap();
         let pressed = press(&runtime, Some(&selected));
 
         script.go.send(()).unwrap();
 
         assert!(is_ready(&refresh.join().unwrap().unwrap()));
+        assert_eq!(scan_budget, Duration::from_secs(5));
         assert_eq!(script.calls.load(Ordering::Acquire), 1);
         assert_eq!(pressed.term_count(), 0);
         assert_eq!(
