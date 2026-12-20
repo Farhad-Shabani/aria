@@ -37,8 +37,10 @@ final class PaletteController: ObservableObject {
     /// Shows in the pill how typing went, once the palette is gone.
     private let delivered: @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void
     private let openedByShortcut: @MainActor () -> Void
+    private let events: DaemonEvents
     private lazy var panel = PalettePanel(
-        resignedKey: { [weak self] in self?.close() },
+        events: events,
+        resignedKey: { [weak self] in self?.close(returningFocus: false) },
         pressed: { [weak self] event in self?.press(event) ?? false },
         followsPointer: { [weak self] follows in self?.followPointer(follows) })
     private var gesture = PaletteGesture()
@@ -93,6 +95,7 @@ final class PaletteController: ObservableObject {
         self.announcements = announcements
         self.openSetup = openSetup
         self.openedByShortcut = openedByShortcut
+        self.events = events
         self.setup = setup
         self.settingsHealth = settingsHealth
         self.delivered = delivered
@@ -263,7 +266,7 @@ final class PaletteController: ObservableObject {
         case .runPrompt(let id):
             close()
             gesture.chose(id)
-            prompts.press(id)
+            prompts.press(id, in: frontApp?.bundleIdentifier)
         case .openSettings(let destination):
             showSettings(destination)
         case .openSetup:
@@ -514,7 +517,7 @@ final class PaletteController: ObservableObject {
             showSettings(.pane(.phone))
             Task { await phonePairing.turn(on: true) }
         case .showInFinder(let file):
-            close()
+            close(returningFocus: false)
             NSWorkspace.shared.activateFileViewerSelecting([file])
         case .saveTranscript(let transcript): save(transcript)
         case .discardTranscript: model.isConfirmingTranscriptDiscard = true
@@ -793,21 +796,19 @@ final class PaletteController: ObservableObject {
         if leavesChat, model.page == .commands, history.isOpen { history.refresh() }
     }
 
-    /// The palette's panel never activates Aria, and macOS declines a plain
-    /// activate() while another app is in front. The window would open behind that app.
     private func closeForWindow() {
         NSApplication.shared.activate(ignoringOtherApps: true)
-        close()
+        close(returningFocus: false)
     }
 
-    private func close() {
+    private func close(returningFocus: Bool = true) {
         cancelPageWork()
         promptRun.release()
         model.closeMenu()
         deletion = nil
         chatDeletion = nil
         chats.close()
-        panel.hide()
+        panel.hide(returningTo: returningFocus ? frontApp : nil)
         history.close()
     }
 

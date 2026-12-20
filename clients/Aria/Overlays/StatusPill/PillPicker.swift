@@ -2,10 +2,11 @@ import Foundation
 
 enum PillChange: Equatable {
     case show(PillState, run: RunID?)
+    case askNotice(PillState, recording: RunID?)
     /// Clears the foreground only while `run` still owns it, so text handed
     /// back never ends a refusal that came after its press.
     case clear(ifRun: RunID?)
-    /// The stream went away: clears the foreground, whoever owns it.
+    /// The stream went away. The shortcut's own call can still be running.
     case reset
 }
 
@@ -17,6 +18,7 @@ struct PillPicker {
     struct Foreground: Equatable {
         let state: PillState
         let run: RunID?
+        var isLocalNotice = false
     }
 
     struct Expiry: Equatable {
@@ -51,10 +53,15 @@ struct PillPicker {
                 guard let run, run == cancelledRun else { return .unchanged }
             }
             return replace(Foreground(state: state, run: run))
+        case .askNotice(let state, let recording):
+            if let foreground, foreground.state.isRecording, foreground.run != recording { return .unchanged }
+            return replace(Foreground(state: state, run: nil, isLocalNotice: true))
         case .clear(let run):
             guard foreground?.run == run else { return .unchanged }
             return replace(nil)
-        case .reset: return replace(nil)
+        case .reset:
+            guard foreground?.isLocalNotice != true else { return .unchanged }
+            return replace(nil)
         }
     }
 

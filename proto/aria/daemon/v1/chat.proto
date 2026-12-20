@@ -49,8 +49,10 @@ service ChatService {
   // A chat the daemon doesn't know is INVALID_REQUEST. An ask on either name
   // running or waiting refuses with BUSY. Served only on the unix socket.
   rpc RenameChat(RenameChatRequest) returns (RenameChatResponse);
-  // Where an ask goes, for a client with no working directory of its own.
-  // Answers with the focused project, else the configured one.
+  // For clients without a working directory, use the focused project or,
+  // if none, the configured working directory. If neither is set, use an
+  // owner-only folder for general chats. Return INVALID_REQUEST for unreadable
+  // project roots, conflicting project names, or an invalid selected directory.
   rpc Resolve(ResolveChatTargetRequest) returns (ResolveChatTargetResponse);
   // Run a stored prompt, or instructions for one run, on text or a history
   // entry. With an output mode, type the result into the app the request

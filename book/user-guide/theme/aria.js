@@ -13,7 +13,8 @@
 
   // OverlayStyle.swift
   const TINT = {
-    alert: "rgb(224 107 115)",
+    recording: "rgb(224 107 115)",
+    ink: "#ecebe7",
     working: "rgb(230 191 122)",
     done: "rgb(150 240 215)",
     quiet: "rgb(184 184 184)",
@@ -98,6 +99,9 @@
   const GLYPH = {
     checkmark: `<path ${S} d="M2.6 6.4 5 8.8l4.5-5.4"/>`,
     xmark: `<path ${S} d="M3.2 3.2l5.6 5.6M8.8 3.2 3.2 8.8"/>`,
+    silence: `<g fill="currentColor"><circle cx="1" cy="6" r="1"/><rect x="3" y="5" width="6" height="2" rx="1"/><circle cx="11" cy="6" r="1"/></g>`,
+    bubble: `<path ${S} d="M3 1.5h6a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5l-2.5 1.6V9.4A2 2 0 0 1 1 7.5v-4a2 2 0 0 1 2-2Z"/>`,
+    exclamation: `<circle ${S} cx="6" cy="6" r="5"/><path ${S} d="M6 3.5v3M6 8.5h.01"/>`,
     undo: `<path ${S} d="M4.6 1.6 2 4.2l2.6 2.6M2 4.2h5a3 3 0 0 1 0 6H4"/>`,
     alignLeft: `<path ${S} d="M1.8 2.1h8.4M1.8 4.7h5.6M1.8 7.3h8.4M1.8 9.9h5.6"/>`,
     clipboard: `<rect ${S} x="2.2" y="3.4" width="5.6" height="7" rx="1"/><path ${S} d="M4.6 1.6h4.2a1 1 0 0 1 1 1v5.8"/>`,
@@ -151,14 +155,14 @@
   // PillState.swift: each state's tint and words. StatusPillView.swift: its mark.
   const words = (n) => (n === 1 ? "1 word" : `${n} words`);
   const STATES = {
-    recording: { tint: TINT.alert, mark: "ribbon", detail: () => null },
+    recording: { tint: TINT.recording, mark: "ribbon", detail: () => null },
     transcribing: { tint: TINT.working, mark: "ribbon", detail: () => "transcribing" },
-    typing: { tint: TINT.working, mark: "bar", detail: () => "typing" },
+    typing: { tint: TINT.working, mark: "sweep", detail: () => "typing" },
     done: { tint: TINT.done, mark: "checkmark", detail: (a) => words(a.words) },
     copied: { tint: TINT.done, mark: "clipboard", detail: (a) => `copied · ${words(a.words)}` },
     history: { tint: TINT.quiet, mark: "history", detail: (a) => `saved to history · ${words(a.words)}` },
     "not-typed": { tint: TINT.quiet, mark: "notTyped", detail: (a) => `not typed · ${words(a.words)}` },
-    canceled: { tint: TINT.alert, mark: "xmark", detail: () => "canceled" },
+    canceled: { tint: TINT.quiet, mark: "xmark", detail: () => "canceled" },
     undone: { tint: TINT.done, mark: "undo", detail: () => "undone" },
     "undo-refused": { tint: TINT.quiet, mark: "alignLeft", detail: () => "couldn’t undo" },
     interrupted: { tint: TINT.quiet, mark: "hand", detail: () => "stopped · focus moved" },
@@ -167,8 +171,9 @@
     "return-dropped": { tint: TINT.quiet, mark: "return", detail: (a) => `${words(a.words)} · return not sent` },
     asking: { tint: TINT.working, mark: "sparkles", detail: (a) => a.step || "thinking" },
     replied: { tint: TINT.done, mark: "checkmark", detail: () => "replied" },
-    "no-reply": { tint: TINT.alert, mark: "dot", detail: () => "no reply" },
-    failed: { tint: TINT.alert, mark: "dot", detail: (a) => a.message || "couldn't type" },
+    "no-speech": { tint: TINT.quiet, mark: "silence", detail: () => "no speech" },
+    "no-reply": { tint: TINT.quiet, mark: "bubble", detail: () => "no reply" },
+    failed: { tint: TINT.ink, mark: "exclamation", detail: (a) => a.message || "couldn't type" },
   };
   const TIMED = new Set(["recording", "asking"]);
 
@@ -177,7 +182,7 @@
     .pill { position: relative; display: inline-flex; align-items: center; gap: 7px; height: 30px; box-sizing: border-box;
       padding: 9px; border-radius: 15px; background: rgba(14,14,15,.85); overflow: hidden; isolation: isolate;
       font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-      font-variant-numeric: tabular-nums; color: #ecebe7; -webkit-font-smoothing: antialiased;
+      font-variant-numeric: tabular-nums; color: ${TINT.ink}; -webkit-font-smoothing: antialiased;
       transition: opacity .3s ease; }
     .pill.app { padding: 5px 9px 5px 5px; }
     .pill::before { content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
@@ -201,16 +206,17 @@
     .glyph { width: 12px; height: 12px; }
     .breathe { animation: breathe 1.4s ease-in-out infinite alternate; }
     @keyframes breathe { to { transform: scale(1.25); } }
-    .dot { width: 10px; height: 10px; margin: 1px; border-radius: 50%; }
-    .bar { position: relative; width: 26px; height: 3px; border-radius: 2px; background: rgba(236,235,231,.18); overflow: hidden; }
-    .bar i { position: absolute; inset: 0; border-radius: 2px; transform-origin: left; animation: fill 1.2s ease-out infinite; }
-    @keyframes fill { from { transform: scaleX(.001); } to { transform: scaleX(1); } }
+    .sweep { width: ${R.width}px; height: 1.5px; border-radius: 1px; overflow: hidden;
+      background: color-mix(in srgb, currentColor 30%, transparent); }
+    .sweep::before { content: ""; display: block; height: 100%; background: linear-gradient(to right, transparent, currentColor, transparent);
+      animation: sweep 1.6s linear -.8s infinite; }
+    @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
     .appicon { position: relative; width: 20px; height: 20px; }
     .appicon::before { content: ""; position: absolute; inset: calc(20px * 100 / 1024); border-radius: calc(20px * 185 / 1024);
       background: linear-gradient(#fbe27a, #f2c230 45%, #fff 46%, #f7f5ef); box-shadow: inset 0 0 0 .5px rgba(0,0,0,.25); }
     @media (prefers-reduced-motion: reduce) {
       .breathe, .glow.lit { animation: none; } .glow.lit { opacity: 1; }
-      .bar i { animation: none; }
+      .sweep::before { animation: none; }
     }
   `;
 
@@ -253,8 +259,7 @@
         if (showsApp) mark += `<span class="appicon" role="img" aria-label="${esc(a.appName || "app")}"></span>`;
         if (a.state === "recording" && a.device) mark += glyph(a.device, "rgba(236,235,231,.5)");
         mark += "<canvas></canvas>";
-      } else if (spec.mark === "bar") mark = `<span class="bar"><i style="background:${spec.tint}"></i></span>`;
-      else if (spec.mark === "dot") mark = `<span class="dot" style="background:${spec.tint}"></span>`;
+      } else if (spec.mark === "sweep") mark = `<span class="sweep" style="color:${spec.tint}"></span>`;
       else mark = glyph(spec.mark, spec.tint).replace('class="glyph"', `class="glyph${a.state === "asking" ? " breathe" : ""}"`);
 
       const label = [a.prompt, spec.detail(a)].filter(Boolean).join(" · ");

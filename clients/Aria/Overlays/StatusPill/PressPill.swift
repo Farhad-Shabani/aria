@@ -9,17 +9,39 @@ struct PressPill {
     private(set) var vocabulary: VocabularyReadiness?
     /// Whether the last recording is too quiet, as its LOUDNESS events say.
     private(set) var isTooQuiet = false
-    /// The last recording a chat press started. Its events carry no sign of
-    /// the chat, so the press reports it.
-    private(set) var askRecording: RunID?
+
+    private struct Recording {
+        enum Source {
+            case stream
+            case awaitingCall
+            case interruptedBeforeCall
+            case awaitingStream
+            case ask
+        }
+
+        let id: UInt64
+        var route: Aria_Daemon_V1_TranscriptRoute
+        var source: Source
+
+        var run: RunID { .recording(id) }
+        var isAsk: Bool { source == .awaitingStream || source == .ask }
+
+        func isShown(in foreground: PillPicker.Foreground?) -> Bool {
+            foreground?.run == run && foreground?.state.isRecording == true
+        }
+    }
+
     private var heard = HeardSpeaker()
-    private var lastRecording: UInt64?
+    private var recording: Recording?
     /// The app in front when that recording opened: where its words go.
     private var startApp = StartApp(bundleID: nil)
-    /// That recording's route, which only its opening event names.
-    private var route = Aria_Daemon_V1_TranscriptRoute.unspecified
 
     var voice: HeardSpeaker.Voice? { heard.voice }
+
+    var askRecording: RunID? {
+        guard let recording, recording.isAsk else { return nil }
+        return recording.run
+    }
 
     /// `foreground` is the picker's foreground, never the fallback: a streamed
     /// segment and a dropped Return build on it alone. `nil` is the stream
@@ -31,40 +53,42 @@ struct PressPill {
         frontmostApp: @MainActor () -> NSRunningApplication?
     ) -> PillChange? {
         guard let event else {
-            heard.apply(nil)
-            lastRecording = nil
-            capturedOn = nil
-            vocabulary = nil
-            isTooQuiet = false
-            // A new daemon numbers its recordings from 1 again.
-            askRecording = nil
-            return .reset
+            clearRecordingDetails()
+            guard let recording, recording.source != .stream, recording.isShown(in: foreground) else {
+                self.recording = nil
+                return .reset
+            }
+            // Reconnecting doesn't replay recording starts. A restarted daemon can reuse IDs.
+            self.recording?.source = recording.isAsk ? .ask : .interruptedBeforeCall
+            return nil
         }
         if event.stage == .undone || event.stage == .undoRefused {
             return .show(event.stage == .undone ? .undone : .undoRefused, run: .recording(event.recordingID))
         }
         if event.stage == .recording {
-            lastRecording = event.recordingID
-            route = event.route
+            if recording?.source == .awaitingStream, recording?.id == event.recordingID {
+                recording?.source = .ask
+                return nil
+            }
+            let couldBeAsk = event.route == .transcriptOnly || event.route == .unspecified
+            let source: Recording.Source = couldBeAsk && foreground?.state == .preparingAsk ? .awaitingCall : .stream
+            beginRecording(Recording(id: event.recordingID, route: event.route, source: source))
             startApp = StartApp(bundleID: frontmostApp()?.bundleIdentifier)
-            capturedOn = nil
-            vocabulary = nil
-            isTooQuiet = false
         }
-        if event.stage == .capturing, event.recordingID == lastRecording {
+        if event.stage == .capturing, event.recordingID == recording?.id {
             capturedOn = CapturedOn(event)
         }
-        if event.stage == .vocabulary, event.recordingID == lastRecording {
+        if event.stage == .vocabulary, event.recordingID == recording?.id {
             vocabulary = VocabularyReadiness(event.readiness)
         }
-        if event.stage == .loudness, event.recordingID == lastRecording {
+        if event.stage == .loudness, event.recordingID == recording?.id {
             isTooQuiet = event.loudness == .tooQuiet
         }
         heard.apply(event)
         if let foreground, let state = foreground.state.segment(event.stage, startApp: startApp) {
             return .show(state, run: foreground.run)
         }
-        let run = lastRecording.map(RunID.recording)
+        let run = recording?.run
         // It follows the terminal stage, whose pill it keeps.
         if event.stage == .returnDropped {
             return .show(.returnDropped(after: foreground?.state), run: run)
@@ -72,16 +96,49 @@ struct PressPill {
         guard let state = PillState(event, now: now, frontApp: frontmostApp()?.localizedName) else { return nil }
         // Text handed back ends only its own recording's pill, never a
         // refusal that beat its last event here.
-        guard let shown = state.pill(for: route) else { return .clear(ifRun: run) }
+        guard let shown = state.pill(for: recording?.route ?? .unspecified) else { return .clear(ifRun: run) }
         return .show(shown, run: run)
     }
 
-    /// Marks a recording a chat press started, so its pill glows.
-    mutating func noteAsk(_ run: RunID) -> Bool {
-        // A ticket is Aria's work anyway; only the recording needs marking.
-        guard case .recording = run else { return false }
-        askRecording = run
-        return true
+    mutating func noteAsk(_ id: UInt64, foreground: PillPicker.Foreground?, now: Date) -> PillChange? {
+        if let recording, recording.source == .awaitingCall || recording.source == .interruptedBeforeCall {
+            if recording.id == id {
+                self.recording?.source = .ask
+                self.recording?.route = .transcriptOnly
+                return nil
+            }
+            guard recording.source == .interruptedBeforeCall, recording.isShown(in: foreground) else {
+                self.recording?.source = .stream
+                return nil
+            }
+        } else if foreground?.state != .preparingAsk && (foreground != nil || recording != nil) {
+            return nil
+        }
+        beginRecording(Recording(id: id, route: .transcriptOnly, source: .awaitingStream))
+        return .show(.recording(since: now), run: .recording(id))
+    }
+
+    mutating func endAsk(foreground: PillPicker.Foreground?) -> RunID? {
+        guard let recording else { return nil }
+        if recording.source == .awaitingCall {
+            self.recording?.source = .stream
+            return nil
+        }
+        guard recording.source != .stream, recording.isShown(in: foreground) else { return nil }
+        self.recording?.source = .stream
+        return recording.run
+    }
+
+    private mutating func beginRecording(_ recording: Recording) {
+        self.recording = recording
+        clearRecordingDetails()
+    }
+
+    private mutating func clearRecordingDetails() {
+        heard.apply(nil)
+        capturedOn = nil
+        vocabulary = nil
+        isTooQuiet = false
     }
 }
 

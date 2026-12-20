@@ -21,17 +21,10 @@ struct PaletteSearchField: NSViewRepresentable {
 
     func updateNSView(_ field: FocusingTextField, context: Context) {
         context.coordinator.controller = controller
-        field.placeholderString = placeholder
+        field.hint = placeholder
         field.setAccessibilityLabel(placeholder)
         if field.stringValue != controller.model.query { field.stringValue = controller.model.query }
-        // The keys come back here whenever no title is being edited, such as
-        // after a rename.
-        guard !controller.model.isRenaming, field.currentEditor() == nil, let window = field.window else {
-            return
-        }
-        window.makeFirstResponder(field)
-        let end = (field.stringValue as NSString).length
-        field.currentEditor()?.selectedRange = NSRange(location: end, length: 0)
+        if !controller.model.isRenaming { field.restoreFocus() }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(controller: controller) }

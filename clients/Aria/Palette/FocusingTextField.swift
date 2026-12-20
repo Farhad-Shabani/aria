@@ -3,6 +3,15 @@ import AppKit
 /// A borderless one-line field that takes the keys, with its text selected, as soon as it is in a
 /// window.
 final class FocusingTextField: NSTextField {
+    // Ghost text overlaps the placeholder until dictation inserts the first words.
+    var hint: String? {
+        didSet { if !isDictating { placeholderString = hint } }
+    }
+
+    var isDictating = false {
+        didSet { placeholderString = isDictating ? nil : hint }
+    }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         isBordered = false
@@ -18,6 +27,12 @@ final class FocusingTextField: NSTextField {
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+    }
+
+    func restoreFocus() {
+        guard currentEditor() == nil, let window else { return }
+        window.makeFirstResponder(self)
+        currentEditor()?.selectedRange = NSRange(location: stringValue.utf16.count, length: 0)
     }
 
     override func viewDidMoveToWindow() {

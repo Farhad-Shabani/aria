@@ -7,10 +7,11 @@ Available on Mac.
 While you dictate or ask, a small pill at the bottom of the screen shows what's
 happening. Its color tells the state:
 
-- **Red:** recording, canceled, or failed.
+- **Red:** recording.
 - **Amber:** working.
 - **Mint:** done.
 - **Gray:** stopped short, such as with no text field.
+- **White exclamation point:** something went wrong.
 
 ## While you dictate
 
@@ -40,7 +41,7 @@ happening. Its color tells the state:
 | <aria-pill state="canceled"></aria-pill> | You canceled the dictation. |
 | <aria-pill state="undone"></aria-pill> | You [held **Esc**](./macos.md#cancel-with-esc) and removed what Aria typed. |
 | <aria-pill state="undo-refused"></aria-pill> | You held **Esc**, but Aria couldn't remove the text. |
-| <aria-pill state="failed" message="no speech"></aria-pill> | Something went wrong. The pill says what. |
+| <aria-pill state="no-speech"></aria-pill> | Aria didn't hear any speech. |
 
 ## When you ask
 
@@ -50,6 +51,9 @@ happening. Its color tells the state:
 | <aria-pill state="asking" step="reading" glow clock="6"></aria-pill> | Thinking, reading, or searching. |
 | <aria-pill state="replied" glow></aria-pill> | Replied. If it says **copied**, the reply is on the clipboard. |
 | <aria-pill state="no-reply"></aria-pill> | No reply came back. |
+| <aria-pill state="failed" message="check chat"></aria-pill> | Check for a reply before asking again. |
+
+If Aria can't record or send your question, click Aria in the menu bar for help.
 
 When a [prompt](./prompts.md) runs, its name comes first, as in **Polish ·
 typing**.

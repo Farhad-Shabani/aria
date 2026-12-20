@@ -50,8 +50,8 @@ final class PromptHotkeys: ObservableObject {
             }
     }
 
-    func press(_ id: String) {
-        controllers[id]?.press()
+    func press(_ id: String, in application: String?) {
+        controllers[id]?.press(in: application)
     }
 
     func isBusy(_ id: String) -> Bool {
@@ -78,10 +78,8 @@ final class PromptHotkeys: ObservableObject {
                     operation: .prompt(
                         id: id,
                         canRun: { [weak self] in self?.canRun(id) ?? false },
-                        refused: { [weak self] run, failure in self?.refuse(id, run: run, failure) })
-                ) { [weak self] started in
-                    self?.note(started, prompt: id)
-                }
+                        started: { [weak self] in self?.note($0, prompt: id) },
+                        refused: { [weak self] run, failure in self?.refuse(id, run: run, failure) }))
             controllers[id] = controller
             controller.chord.bind(plan.chords[id])
         }

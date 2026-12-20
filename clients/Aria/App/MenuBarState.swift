@@ -16,7 +16,8 @@ enum MenuBarState: Equatable {
         case (.stopped, _): self = .stopped
         case (.working, _): self = .switching
         case (.running, .recording): self = .listening
-        case (.running, .transcribing), (.running, .delivering), (.running, .asking): self = .working
+        case (.running, .transcribing), (.running, .delivering), (.running, .preparingAsk), (.running, .asking):
+            self = .working
         case (.running, .delivered), (.running, .replied), (.running, .undone): self = .done
         case (.running, .noSpeech), (.running, .failed), (.running, .noReply): self = .attention
         case (.running, .cancelled), (.running, .interrupted), (.running, .excluded), (.running, .noTextField),

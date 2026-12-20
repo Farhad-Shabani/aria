@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// A floating panel that takes keys without activating Aria, so the app in
-/// front stays in front and a prompt run from here still types into it.
 @MainActor
 final class PalettePanel {
     static let size = NSSize(width: 760, height: 480)
@@ -17,6 +15,12 @@ final class PalettePanel {
 
     private let panel: KeyPanel
     private let host = NSHostingView(rootView: AnyView(EmptyView()))
+    private weak var dictationField: FocusingTextField? {
+        didSet {
+            oldValue?.isDictating = false
+            dictationField?.isDictating = true
+        }
+    }
 
     /// - Parameters:
     ///   - resignedKey: Called when clicking elsewhere takes the keys away,
@@ -26,12 +30,27 @@ final class PalettePanel {
     ///   - followsPointer: `true` on a pointer move and `false` on a key press or a left or
     ///     right click, before the views see the event.
     init(
+        events: DaemonEvents,
         resignedKey: @escaping @MainActor () -> Void,
         pressed: @escaping @MainActor (NSEvent) -> Bool,
         followsPointer: @escaping @MainActor (Bool) -> Void
     ) {
         panel = KeyPanel(resignedKey: resignedKey, pressed: pressed, followsPointer: followsPointer)
         configure()
+        events.onDictation { [weak self] event in self?.apply(event) }
+    }
+
+    func apply(_ event: Aria_Daemon_V1_DictationEvent?) {
+        switch event?.stage {
+        case .recording:
+            let editor = panel.firstResponder as? NSTextView
+            dictationField =
+                event?.route == .deliver && panel.isKeyWindow ? editor?.delegate as? FocusingTextField : nil
+        case .delivered, .failed, .cancelled, nil:
+            dictationField = nil
+        default:
+            break
+        }
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -39,6 +58,8 @@ final class PalettePanel {
     func show(_ content: some View) {
         host.rootView = AnyView(content)
         position()
+        // Dictation targets the active app, not just the window receiving keys.
+        NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
     }
 
@@ -49,9 +70,12 @@ final class PalettePanel {
         return savePanel.url
     }
 
-    func hide() {
+    func hide(returningTo application: NSRunningApplication?) {
+        let hadFocus = panel.isKeyWindow
+        dictationField = nil
         panel.orderOut(nil)
         host.rootView = AnyView(EmptyView())
+        if hadFocus { application?.activate() }
     }
 
     private func configure() {
@@ -119,7 +143,7 @@ private final class KeyPanel: NSPanel {
         self.followsPointer = followsPointer
         super.init(
             contentRect: NSRect(origin: .zero, size: PalettePanel.size),
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
@@ -141,7 +165,7 @@ private final class KeyPanel: NSPanel {
         super.sendEvent(event)
     }
 
-    /// Aria stays inactive while the panel has the keys, so the Edit menu never sees them.
+    // A menu bar app may have no Edit menu to handle these shortcuts.
     private static func editAction(for event: NSEvent) -> Selector? {
         guard event.modifierFlags.intersection(PaletteKey.chordModifiers) == .command else { return nil }
         return switch event.charactersIgnoringModifiers?.lowercased() {

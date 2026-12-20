@@ -35,6 +35,7 @@ struct AriaApp: App {
                 }
                 .padding(8)
                 SystemTranscriptionStatusRow(status: appDelegate.systemTranscriptionStatus)
+                AskFailureRow(status: appDelegate.status, openSettingsFile: openSettingsFile)
                 if let message = poller.failure?.message {
                     Text(markdown: message)
                         .font(.caption)
@@ -110,15 +111,7 @@ struct AriaApp: App {
                     .keyboardShortcut(",")
             }
             CommandGroup(replacing: .newItem) {
-                Button("Open Settings File") {
-                    let health = appDelegate.settingsHealth
-                    let settings = appDelegate.settings
-                    Task {
-                        await health.openSettingsFile()
-                        // A failed open reports inside Settings, so bring it up.
-                        if health.openFailure != nil { settings.request() }
-                    }
-                }
+                Button("Open Settings File", action: openSettingsFile)
             }
             CommandGroup(replacing: .sidebar) {}
             CommandGroup(replacing: .toolbar) {}
@@ -162,6 +155,43 @@ struct AriaApp: App {
         }
         .setupWindowScene()
         .commandsRemoved()
+    }
+
+    private func openSettingsFile() {
+        let health = appDelegate.settingsHealth
+        let settings = appDelegate.settings
+        Task {
+            await health.openSettingsFile()
+            // Settings shows the error if the file won't open.
+            if health.openFailure != nil { settings.request() }
+        }
+    }
+}
+
+private struct AskFailureRow: View {
+    @ObservedObject var status: StatusController
+    let openSettingsFile: () -> Void
+
+    var body: some View {
+        if let failure = status.askFailure {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top) {
+                    Text(failure.message)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Dismiss", systemImage: "xmark", action: status.dismissAskFailure)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Dismiss Ask error")
+                        .help("Dismiss Ask error")
+                }
+                .padding(.horizontal, 8)
+                if failure.opensSettingsFile {
+                    Button("Open Settings File", action: openSettingsFile)
+                }
+            }
+        }
     }
 }
 
