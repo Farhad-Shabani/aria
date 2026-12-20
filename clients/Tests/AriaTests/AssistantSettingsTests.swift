@@ -12,8 +12,8 @@ final class AssistantSettingsTests: XCTestCase {
     }
 
     func testOnlyAnAssistantWithoutADefaultAsksForAModel() {
-        XCTAssertEqual(AssistantModelSection.noModelChoice(needsModel: false, modelID: ""), "Default")
-        XCTAssertEqual(AssistantModelSection.noModelChoice(needsModel: false, modelID: "gpt"), "Default")
+        XCTAssertEqual(AssistantModelSection.noModelChoice(needsModel: false, modelID: ""), "Assistant Default")
+        XCTAssertEqual(AssistantModelSection.noModelChoice(needsModel: false, modelID: "gpt"), "Assistant Default")
         XCTAssertEqual(AssistantModelSection.noModelChoice(needsModel: true, modelID: ""), "Choose a model")
         XCTAssertNil(AssistantModelSection.noModelChoice(needsModel: true, modelID: "qwen"))
     }

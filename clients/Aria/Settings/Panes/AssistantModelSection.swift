@@ -87,7 +87,7 @@ struct AssistantModelSection: View {
     }
 
     static func noModelChoice(needsModel: Bool, modelID: String) -> String? {
-        if !needsModel { return "Default" }
+        if !needsModel { return ModelLabels.assistantDefault }
         return modelID.isEmpty ? "Choose a model" : nil
     }
 

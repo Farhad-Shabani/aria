@@ -2,6 +2,21 @@ import Foundation
 import GRPCCore
 import GRPCProtobuf
 
+struct ModelLabels {
+    static let assistantDefault = "Assistant Default"
+
+    private var counts: [String: Int] = [:]
+
+    init(_ names: some Sequence<String>) {
+        for name in names { counts[name, default: 0] += 1 }
+    }
+
+    func disambiguated(_ name: String, id: String) -> String? {
+        guard counts[name, default: 0] > 1 || name == Self.assistantDefault else { return nil }
+        return "\(name) (\(id))"
+    }
+}
+
 struct ModelChoice: Identifiable, Equatable, Sendable {
     enum Target: Hashable, Sendable {
         case commandLine(Aria_Daemon_V1_AssistantId, model: String?)
@@ -179,7 +194,7 @@ struct ModelCatalog: Equatable {
             if server == nil, !assistant.needsModel {
                 rows.append(
                     ModelChoice(
-                        id: .commandLine(assistant.id, model: nil), name: "Assistant Default", source: label,
+                        id: .commandLine(assistant.id, model: nil), name: ModelLabels.assistantDefault, source: label,
                         isChosen: isActive && listed.isEmpty))
             }
             var seen = Set<String>()
@@ -208,12 +223,11 @@ struct ModelCatalog: Equatable {
 
     private mutating func distinguishNames(from start: Int) {
         guard rows[start...].contains(where: { $0.modelID != nil && $0.name != $0.modelID }) else { return }
-        var counts = [String: Int]()
-        for row in rows[start...] { counts[row.name, default: 0] += 1 }
+        let labels = ModelLabels(rows[start...].lazy.map(\.name))
         for index in start..<rows.count {
             let row = rows[index]
-            if let id = row.modelID, counts[row.name, default: 0] > 1 {
-                rows[index].name = "\(row.name) (\(id))"
+            if let id = row.modelID, let title = labels.disambiguated(row.name, id: id) {
+                rows[index].name = title
             }
         }
     }
