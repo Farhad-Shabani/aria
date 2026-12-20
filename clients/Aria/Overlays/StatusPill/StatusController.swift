@@ -134,6 +134,12 @@ final class StatusController: ObservableObject {
         case .preparing:
             dismissAskFailure()
             apply(.askNotice(.preparingAsk, recording: nil))
+        case .recording(let id):
+            if let change = press.noteAsk(id, foreground: picker.foreground, now: effects.now()) {
+                apply(change)
+            } else {
+                render()
+            }
         case .ended:
             let run = press.endAsk(foreground: picker.foreground)
             if run != nil || picker.foreground?.state == .preparingAsk {
@@ -156,13 +162,6 @@ final class StatusController: ObservableObject {
         if askFailure != nil { askFailure = nil }
     }
 
-    func noteAsk(_ run: RunID) {
-        if let change = press.noteAsk(run, foreground: picker.foreground, now: effects.now()) {
-            apply(change)
-        } else {
-            render()
-        }
-    }
 }
 
 extension StatusController {

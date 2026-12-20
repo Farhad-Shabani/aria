@@ -7,7 +7,7 @@ private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "
 /// on in the daemon while its chat is closed, and shows again when the chat reopens.
 @MainActor
 final class Chats: ObservableObject {
-    enum Input {
+    private enum Input {
         case typed
         case spoken(ownVoice: Bool, failed: @MainActor (AskStartFailure) -> Void)
 
@@ -23,7 +23,6 @@ final class Chats: ObservableObject {
     }
 
     struct Effects {
-        /// The folder and assistant a chat started from the palette runs with.
         var resolve: () async throws -> ChatTarget
         /// Sends a new chat's first question, with any quote, typing nothing. The daemon names
         /// the chat.
@@ -48,7 +47,7 @@ final class Chats: ObservableObject {
     @Published private(set) var followed: [Chat] = []
     @Published private var shownID: Chat.ID?
     /// The chat a spoken follow-up is being recorded for.
-    @Published var recording: ChatKey?
+    @Published private var recording: ChatKey?
     /// Why the shown chat's saved asks couldn't be read.
     @Published private(set) var error: HistoryFailure?
     /// The last Stop, until the chat it was for stops replying or another chat shows.
@@ -77,8 +76,30 @@ final class Chats: ObservableObject {
 
     var shown: Chat? { followed.first { $0.id == shownID } }
 
-    /// Shows the new chat at once. The chat takes its key from the daemon's reply.
-    func startNew(
+    func askSpoken(
+        _ target: AskTarget,
+        record: @MainActor (_ folder: String?) async throws -> DictationClient.Transcript?,
+        onFailure: @escaping @MainActor (AskStartFailure) -> Void
+    ) async throws -> Bool {
+        switch target {
+        case .new:
+            let destination = try await effects.resolve()
+            guard let heard = try await record(destination.workdir) else { return false }
+            startNew(heard.text, at: destination, input: .spoken(ownVoice: heard.ownVoice, failed: onFailure))
+        case .followUp(let chat):
+            let folder = shown.flatMap { $0.key == chat ? $0.folder : nil }
+            recording = chat
+            defer { recording = nil }
+            guard let heard = try await record(folder) else { return false }
+            // The chat can close or change its name during recording.
+            let key = recording ?? chat
+            open(key, folder: folder)
+            ask(heard.text, in: key, input: .spoken(ownVoice: heard.ownVoice, failed: onFailure))
+        }
+        return true
+    }
+
+    private func startNew(
         _ question: String, quoting quote: String? = nil, from entry: UInt64? = nil, at target: ChatTarget,
         input: Input
     ) {
@@ -113,12 +134,6 @@ final class Chats: ObservableObject {
         }
         guard !Task.isCancelled else { return }
         startNew(question, quoting: quote, from: entry, at: target, input: .typed)
-    }
-
-    /// A spoken follow-up. The chat may have closed during recording, so it opens again.
-    func followUp(_ question: String, in chat: ChatKey, folder: String?, input: Input) {
-        open(chat, folder: folder)
-        ask(question, in: chat, input: input)
     }
 
     var takesFollowUp: Bool {

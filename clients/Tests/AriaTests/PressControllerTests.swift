@@ -8,10 +8,13 @@ final class PressControllerTests: XCTestCase {
     private static let minted = ChatKey(assistantID: .claudeCode, name: "minted")
     private static let chat = ChatTarget(workdir: "/code/aria", assistantID: .claudeCode)
 
-    private static func chats(refusing failure: DaemonFailure? = nil) -> Chats {
+    private static func chats(
+        refusing failure: DaemonFailure? = nil,
+        resolve: @escaping () async throws -> ChatTarget = { PressControllerTests.chat }
+    ) -> Chats {
         Chats(
             effects: .init(
-                resolve: { Self.chat },
+                resolve: resolve,
                 start: { _, _, _, _ in
                     if let failure { throw failure }
                     return StartedChat(ticket: 7, chat: minted)
@@ -37,7 +40,6 @@ final class PressControllerTests: XCTestCase {
                 during()
                 return heard.map { DictationClient.Transcript(text: $0, ownVoice: true) }
             },
-            resolve: { chat },
             runPrompt: { _, _, _ in throw failure })
     }
 
@@ -48,6 +50,7 @@ final class PressControllerTests: XCTestCase {
 
     func testAPalettePromptKeepsTheAppThatOpenedThePalette() async {
         var destination: String?
+        var runs: [RunID] = []
         var effects = Self.effects(hearing: "tidy this up") { _ in }
         effects.runPrompt = { _, _, application in
             destination = application
@@ -55,11 +58,13 @@ final class PressControllerTests: XCTestCase {
         }
         let controller = PressController(
             events: DaemonEvents(),
-            operation: .prompt(id: "polish", canRun: { true }, refused: { _, _ in XCTFail() }),
+            operation: .prompt(
+                id: "polish", canRun: { true }, started: { runs.append($0) }, refused: { _, _ in XCTFail() }),
             effects: effects)
         controller.press(in: "com.example.editor")
         await waitUntil { destination != nil }
         XCTAssertEqual(destination, "com.example.editor")
+        XCTAssertEqual(runs, [.recording(5), .ticket(7)])
     }
 
     func testAPromptRunTheDaemonTurnsDownIsReportedWithItsRecording() async {
@@ -68,7 +73,7 @@ final class PressControllerTests: XCTestCase {
         let controller = PressController(
             events: DaemonEvents(),
             operation: .prompt(
-                id: "polish", canRun: { true },
+                id: "polish", canRun: { true }, started: { _ in },
                 refused: {
                     runs.append($0)
                     refusals.append($1)
@@ -86,7 +91,7 @@ final class PressControllerTests: XCTestCase {
         var refusals = 0
         let controller = PressController(
             events: DaemonEvents(),
-            operation: .prompt(id: "polish", canRun: { true }, refused: { _, _ in refusals += 1 }),
+            operation: .prompt(id: "polish", canRun: { true }, started: { _ in }, refused: { _, _ in refusals += 1 }),
             effects: Self.effects(hearing: "tidy this up", promptFailing: .timeout) { _ in })
 
         controller.press()
@@ -114,10 +119,8 @@ final class PressControllerTests: XCTestCase {
 
     func testAskPreparesImmediatelyIgnoresRepeatsAndRecoversFromResolveFailure() async {
         var feedback: [PressController.AskFeedback] = []
-        var started: [RunID] = []
         var available = false
-        var effects = Self.effects(hearing: "When is lunch?") { _ in }
-        effects.resolve = {
+        let chats = Self.chats {
             guard available else { throw DaemonFailure.refused(.invalidRequest) }
             return Self.chat
         }
@@ -125,33 +128,28 @@ final class PressControllerTests: XCTestCase {
         let controller = PressController(
             events: DaemonEvents(),
             operation: .ask(
-                Self.chats(), target: { feedback.last == .preparing ? nil : .new }, show: { shown += 1 },
+                chats, target: { feedback.last == .preparing ? nil : .new }, show: { shown += 1 },
                 feedback: { feedback.append($0) }),
-            effects: effects,
-            started: {
-                XCTAssertEqual(feedback, [.preparing])
-                started.append($0)
-            })
+            effects: Self.effects(hearing: "When is lunch?") { _ in })
 
         controller.press()
         controller.press()
         XCTAssertEqual(feedback, [.preparing])
         await waitUntil { !controller.isBusy }
         XCTAssertEqual(feedback, [.preparing, .failed(.refused(.invalidRequest))])
-        XCTAssertEqual(started, [])
         XCTAssertEqual(shown, 0)
 
         available = true
         feedback.removeAll()
         controller.press()
         await waitUntil { !controller.isBusy }
-        XCTAssertEqual(feedback, [.preparing, .ended])
-        XCTAssertEqual(started, [.recording(5)])
+        XCTAssertEqual(feedback, [.preparing, .recording(5), .ended])
         XCTAssertEqual(shown, 1)
     }
 
     func testFollowUpReportsRecordingStartupFailureAndReleasesChat() async {
         let chats = Self.chats()
+        chats.open(Self.key, folder: nil)
         var feedback: [PressController.AskFeedback] = []
         var effects = Self.effects(hearing: nil) { _ in }
         effects.transcribe = { _, _ in throw DaemonFailure.unavailable }
@@ -166,7 +164,7 @@ final class PressControllerTests: XCTestCase {
 
         await waitUntil { !controller.isBusy }
         XCTAssertEqual(feedback, [.preparing, .failed(.unavailable)])
-        XCTAssertNil(chats.recording)
+        XCTAssertTrue(chats.takesFollowUp)
     }
 
     func testAskEndsPreparationOnStopCancellationOrSilenceWithoutARecording() async {
@@ -183,8 +181,7 @@ final class PressControllerTests: XCTestCase {
                 operation: .ask(
                     Self.chats(), target: { .new }, show: { XCTFail("nothing shows") },
                     feedback: { feedback.append($0) }),
-                effects: effects,
-                started: { _ in XCTFail("no recording opened") })
+                effects: effects)
 
             controller.press()
 
@@ -210,7 +207,7 @@ final class PressControllerTests: XCTestCase {
 
         controller.press()
         await waitUntil { !controller.isBusy }
-        XCTAssertEqual(feedback, [.preparing, .failed(.refused(.captureFailed))])
+        XCTAssertEqual(feedback, [.preparing, .recording(5), .failed(.refused(.captureFailed))])
 
         opens = false
         feedback.removeAll()
@@ -228,8 +225,7 @@ final class PressControllerTests: XCTestCase {
                 events: DaemonEvents(),
                 operation: .ask(
                     chats, target: { target }, show: { shown = true }, feedback: status.controller.askFeedback),
-                effects: Self.effects(hearing: "When is lunch?") { _ in },
-                started: status.controller.noteAsk)
+                effects: Self.effects(hearing: "When is lunch?") { _ in })
 
             controller.press()
             await waitUntil { status.controller.askFailure != nil }
@@ -271,7 +267,7 @@ final class PressControllerTests: XCTestCase {
             operation: .ask(
                 chats, target: { AskTarget(shown: chats.shown) }, show: {},
                 feedback: status.controller.askFeedback),
-            effects: effects, started: status.controller.noteAsk)
+            effects: effects)
 
         controller.press()
         await waitUntil { first != nil }
@@ -297,7 +293,7 @@ final class PressControllerTests: XCTestCase {
             let controller = PressController(
                 events: DaemonEvents(),
                 operation: .ask(chats, target: { .new }, show: {}, feedback: status.controller.askFeedback),
-                effects: Self.effects(hearing: "Lunch?") { _ in }, started: status.controller.noteAsk)
+                effects: Self.effects(hearing: "Lunch?") { _ in })
             controller.press()
             await waitUntil { status.controller.askFailure != nil }
             let notice = try XCTUnwrap(status.controller.askFailure)
@@ -319,7 +315,7 @@ final class PressControllerTests: XCTestCase {
             events: DaemonEvents(),
             operation: .ask(
                 Self.chats(), target: { .new }, show: { XCTFail() }, feedback: status.controller.askFeedback),
-            effects: effects, started: status.controller.noteAsk)
+            effects: effects)
         controller.press()
         await waitUntil { !controller.isBusy }
         XCTAssertEqual(status.shown?.label, "couldn’t transcribe")
@@ -349,7 +345,6 @@ final class PressControllerTests: XCTestCase {
 
         await waitUntil { shown == 1 && !controller.isBusy }
         XCTAssertEqual(tookFollowUpWhileRecording, false, "nothing is typed in while it is recorded")
-        XCTAssertNil(chats.recording)
         XCTAssertEqual(chats.shown?.key, Self.key)
         XCTAssertEqual(chats.shown?.asks.map(\.question), ["And dinner?"])
         XCTAssertEqual(folders, ["/code/aria"])
@@ -418,7 +413,8 @@ final class PressControllerTests: XCTestCase {
         controller.press()
 
         await waitUntil { folders.count == 1 && !controller.isBusy }
-        XCTAssertNil(chats.recording)
         XCTAssertNil(chats.shown)
+        chats.open(Self.key, folder: nil)
+        XCTAssertTrue(chats.takesFollowUp)
     }
 }

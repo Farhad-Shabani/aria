@@ -104,8 +104,7 @@ struct PressPill {
         return .show(shown, run: run)
     }
 
-    mutating func noteAsk(_ run: RunID, foreground: PillPicker.Foreground?, now: Date) -> PillChange? {
-        guard case .recording(let id) = run else { return nil }
+    mutating func noteAsk(_ id: UInt64, foreground: PillPicker.Foreground?, now: Date) -> PillChange? {
         if let recording, recording.source == .awaitingCall || recording.source == .interruptedBeforeCall {
             if recording.id == id {
                 self.recording?.source = .ask
@@ -120,7 +119,7 @@ struct PressPill {
             return nil
         }
         beginRecording(Recording(id: id, route: .transcriptOnly, source: .awaitingStream))
-        return .show(.recording(since: now), run: run)
+        return .show(.recording(since: now), run: .recording(id))
     }
 
     mutating func endAsk(foreground: PillPicker.Foreground?) -> RunID? {

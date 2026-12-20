@@ -94,7 +94,7 @@ final class StatusSequenceTests: XCTestCase {
         let status = StatusHarness()
         status.controller.askFeedback(.preparing)
         status.receive(nil as Aria_Daemon_V1_DictationEvent?)
-        status.controller.noteAsk(.recording(5))
+        status.controller.askFeedback(.recording(5))
         XCTAssertEqual(status.shown?.state, .recording(since: status.clock.now))
         XCTAssertEqual(status.shown?.glows, true)
         status.receive(nil as Aria_Daemon_V1_DictationEvent?)
@@ -110,13 +110,13 @@ final class StatusSequenceTests: XCTestCase {
             let start = status.clock.now
             let opening = Events.dictation(.recording, recording: 5) { $0.route = .transcriptOnly }
             if callFirst {
-                status.controller.noteAsk(.recording(5))
+                status.controller.askFeedback(.recording(5))
                 status.clock.advance(by: 1)
                 status.receive(opening)
             } else {
                 status.receive(opening)
                 status.clock.advance(by: 1)
-                status.controller.noteAsk(.recording(5))
+                status.controller.askFeedback(.recording(5))
             }
             XCTAssertEqual(status.shown?.state, .recording(since: start))
             XCTAssertEqual(status.shown?.glows, true)
@@ -138,7 +138,7 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertEqual(status.controller.live, .recording(since: start))
 
         status.clock.advance(by: 1)
-        status.controller.noteAsk(.recording(5))
+        status.controller.askFeedback(.recording(5))
         XCTAssertEqual(status.shown?.state, .recording(since: start))
         XCTAssertEqual(status.shown?.glows, true)
         status.controller.askFeedback(.failed(.unavailable))
@@ -148,7 +148,7 @@ final class StatusSequenceTests: XCTestCase {
     func testANewDaemonCanReuseTheActiveAsksRecordingID() {
         let status = StatusHarness()
         status.controller.askFeedback(.preparing)
-        status.controller.noteAsk(.recording(5))
+        status.controller.askFeedback(.recording(5))
         status.receive(nil as Aria_Daemon_V1_DictationEvent?)
         status.clock.advance(by: 1)
         status.receive(Events.dictation(.recording, recording: 5) { $0.route = .deliver })
@@ -166,7 +166,7 @@ final class StatusSequenceTests: XCTestCase {
         status.receive(nil as Aria_Daemon_V1_DictationEvent?)
         status.clock.advance(by: 1)
         status.receive(Events.dictation(.recording, recording: 5))
-        status.controller.noteAsk(.recording(5))
+        status.controller.askFeedback(.recording(5))
         status.controller.askFeedback(.failed(.unavailable))
         XCTAssertEqual(status.shown?.state, .recording(since: status.clock.now))
         XCTAssertEqual(status.shown?.glows, false)
@@ -177,7 +177,7 @@ final class StatusSequenceTests: XCTestCase {
         status.controller.askFeedback(.preparing)
         status.receive(Events.dictation(.recording, recording: 7) { $0.route = .transcriptOnly })
         let recording = status.shown
-        status.controller.noteAsk(.recording(5))
+        status.controller.askFeedback(.recording(5))
         XCTAssertEqual(status.shown, recording)
         status.receive(nil as Aria_Daemon_V1_DictationEvent?)
         XCTAssertNil(status.shown)
@@ -186,7 +186,7 @@ final class StatusSequenceTests: XCTestCase {
     func testReconnectingMidAskKeepsTheTranscriptOutOfTheDeliveryPill() {
         let status = StatusHarness()
         status.controller.askFeedback(.preparing)
-        status.controller.noteAsk(.recording(5))
+        status.controller.askFeedback(.recording(5))
         status.receive(nil as Aria_Daemon_V1_DictationEvent?)
         status.receive(Events.dictation(.transcribing, recording: 5))
         XCTAssertEqual(status.shown?.glows, true)
@@ -199,7 +199,7 @@ final class StatusSequenceTests: XCTestCase {
         status.controller.askFeedback(.preparing)
         status.receive(Events.dictation(.recording))
         status.receive(Events.dictation(.transcribing))
-        status.controller.noteAsk(.recording(1))
+        status.controller.askFeedback(.recording(1))
         status.controller.askFeedback(.ended)
         XCTAssertEqual(status.shown?.state, .transcribing)
         XCTAssertEqual(status.shown?.glows, true)
@@ -211,7 +211,7 @@ final class StatusSequenceTests: XCTestCase {
         status.receive(Events.dictation(.recording))
         status.receive(Events.dictation(.cancelled, recording: 0))
         status.clock.advance(by: 0.6)
-        status.controller.noteAsk(.recording(1))
+        status.controller.askFeedback(.recording(1))
         status.controller.askFeedback(.ended)
         XCTAssertEqual(status.shown?.state, .cancelled)
         status.clock.advance(by: 0.3)
@@ -311,7 +311,7 @@ final class StatusSequenceTests: XCTestCase {
 
     func testALostStreamClearsEverythingAndForgetsTheAskRecording() {
         let status = StatusHarness()
-        status.controller.noteAsk(.recording(5))
+        status.controller.askFeedback(.recording(5))
         status.receive(Events.dictation(.recording, recording: 5))
         XCTAssertEqual(status.shown?.glows, true)
         status.receive(Events.chat(.replied, ticket: 9))

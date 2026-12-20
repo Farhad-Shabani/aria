@@ -107,7 +107,7 @@ final class ChatsTests: XCTestCase {
 
     private func starting(_ harness: Harness) async -> Chats {
         let chats = Chats(effects: harness.effects)
-        chats.startNew("When is lunch?", at: Self.target, input: .typed)
+        await chats.startNew("When is lunch?", quoting: "Lunch plans", from: 2)
         await waitUntil { harness.starts.count == 1 }
         return chats
     }
@@ -128,20 +128,20 @@ final class ChatsTests: XCTestCase {
     }
 
     private func started(_ harness: Harness) async -> Chats {
-        let chats = Chats(effects: harness.effects)
-        chats.startNew("When is lunch?", at: Self.target, input: .typed)
-        await waitUntil { harness.starts.count == 1 }
+        let chats = await starting(harness)
         harness.starts[0].resume(returning: Self.named(7))
         await waitUntil { chats.shown?.asks.first?.ticket == 7 }
         return chats
     }
 
-    func testANewAskShowsAtOnceAndTakesItsKeyFromTheReply() async {
+    func testANewAskShowsAtOnceAndTakesItsKeyFromTheReply() async throws {
         let harness = Harness()
         let chats = Chats(effects: harness.effects)
 
-        chats.startNew("When is lunch?", at: Self.target, input: .spoken(ownVoice: true, failed: { _ in XCTFail() }))
+        let submitted = try await chats.askSpoken(
+            .new, record: { _ in .init(text: "When is lunch?", ownVoice: true) }, onFailure: { _ in XCTFail() })
 
+        XCTAssertTrue(submitted)
         XCTAssertNil(chats.shown?.key, "the daemon names it")
         XCTAssertEqual(chats.shown?.asks.map(\.question), ["When is lunch?"])
         XCTAssertEqual(chats.shown?.asks.first?.state, .running("Starting…"))
@@ -214,11 +214,12 @@ final class ChatsTests: XCTestCase {
         XCTAssertEqual(chats.shown?.asks.map(\.state), [.replied("Noon."), .lost])
     }
 
-    func testARefusalAfterStreamLossProducesOnlyTheSpokenNotice() async {
+    func testARefusalAfterStreamLossProducesOnlyTheSpokenNotice() async throws {
         let harness = Harness()
         let chats = Chats(effects: harness.effects)
         var notices: [AskStartFailure] = []
-        chats.startNew("Lunch?", at: Self.target, input: .spoken(ownVoice: false, failed: { notices.append($0) }))
+        _ = try await chats.askSpoken(
+            .new, record: { _ in .init(text: "Lunch?", ownVoice: false) }, onFailure: { notices.append($0) })
         await waitUntil { harness.starts.count == 1 }
         chats.apply(nil)
         XCTAssertNil(chats.shown?.asks.first?.state.announcement)
@@ -671,17 +672,22 @@ final class ChatsTests: XCTestCase {
         XCTAssertEqual(AskTarget(shown: nil), .new)
     }
 
-    func testARenameMovesTheShownChatAndItsRecordingToTheNewName() {
+    func testARenameMovesTheShownChatAndItsRecordingToTheNewName() async throws {
         let chats = opened(Harness(), keepsHistory: false)
         let renamed = ChatKey(assistantID: .claudeCode, name: "Lunch plans")
-        chats.recording = Self.key
-
-        chats.renamed(
-            ChatKey(assistantID: .claudeCode, name: "other"), to: ChatKey(assistantID: .claudeCode, name: "ignored"))
-        XCTAssertEqual(chats.shown?.key, Self.key, "another chat's rename")
-        chats.renamed(Self.key, to: renamed)
-
-        XCTAssertEqual(chats.shown?.key, renamed)
-        XCTAssertEqual(chats.recording, renamed)
+        let submitted = try await chats.askSpoken(
+            .followUp(Self.key),
+            record: { _ in
+                chats.renamed(
+                    ChatKey(assistantID: .claudeCode, name: "other"),
+                    to: ChatKey(assistantID: .claudeCode, name: "ignored"))
+                XCTAssertEqual(chats.shown?.key, Self.key, "another chat's rename")
+                chats.renamed(Self.key, to: renamed)
+                XCTAssertEqual(chats.shown?.key, renamed)
+                XCTAssertFalse(chats.takesFollowUp)
+                return nil
+            }, onFailure: { _ in XCTFail() })
+        XCTAssertFalse(submitted)
+        XCTAssertTrue(chats.takesFollowUp)
     }
 }

@@ -13,7 +13,4 @@ enum PressClient {
         }
     }
 
-    static func runPrompt(text: String, promptID: String, application: String?) async throws -> UInt64 {
-        try await ChatClient.runPrompt(text: text, promptID: promptID, application: application)
-    }
 }

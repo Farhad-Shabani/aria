@@ -8,6 +8,7 @@ import Foundation
 final class PressController {
     enum AskFeedback: Equatable {
         case preparing
+        case recording(UInt64)
         case ended
         case failed(DaemonFailure)
         case submissionFailed(AskStartFailure)
@@ -20,45 +21,33 @@ final class PressController {
         /// `canRun` is asked before recording, so a prompt that can't run
         /// records nothing. `refused` hears a run that surely never started,
         /// and the recording it was heard from: no chat event reports it.
-        case prompt(id: String, canRun: @MainActor () -> Bool, refused: @MainActor (RunID?, DaemonFailure) -> Void)
+        case prompt(
+            id: String, canRun: @MainActor () -> Bool, started: @MainActor (RunID) -> Void,
+            refused: @MainActor (RunID?, DaemonFailure) -> Void)
     }
 
     struct Effects {
         var transcribe:
             (_ projectDirectory: String?, _ onRecording: @escaping @MainActor (UInt64) -> Void) async throws ->
                 DictationClient.Transcript?
-        var resolve: () async throws -> ChatTarget
         var runPrompt: (_ text: String, _ promptID: String, _ application: String?) async throws -> UInt64
 
         static var live: Self {
-            .init(
-                transcribe: PressClient.transcribe,
-                resolve: ChatClient.resolve,
-                runPrompt: PressClient.runPrompt)
+            .init(transcribe: PressClient.transcribe, runPrompt: ChatClient.runPrompt)
         }
     }
 
     private let operation: Operation
     private let effects: Effects
     private var pressNumber = 0
-    /// Hears the recording and ticket IDs, so the pill can name the run.
-    private let started: @MainActor (RunID) -> Void
     private(set) lazy var chord = ChordBinding { [weak self] in self?.press() }
     private var gesture = PressGesture()
-    /// The recording the last press opened, which a refusal names.
-    private var recording: RunID?
 
-    /// A chat ends on the event stream, not on the call that started it: a
-    /// reply, a failure, or the daemon's own cancel.
-    init(
-        events: DaemonEvents,
-        operation: Operation,
-        effects: Effects = .live,
-        started: @escaping @MainActor (RunID) -> Void = { _ in }
-    ) {
+    init(events: DaemonEvents, operation: Operation, effects: Effects = .live) {
         self.operation = operation
         self.effects = effects
-        self.started = started
+        // Ask hands off to Chats. Only a prompt holds the shortcut until its ticket ends.
+        guard case .prompt = operation else { return }
         events.onChat { [weak self] chat in
             guard let self else { return }
             guard let chat else {
@@ -76,7 +65,6 @@ final class PressController {
 
     func press(in application: String? = nil) {
         guard gesture.press() == .record else { return }
-        recording = nil
         switch operation {
         case .ask(let chats, let target, let show, let feedback):
             pressNumber += 1
@@ -88,10 +76,10 @@ final class PressController {
             }
             feedback(.preparing)
             Task { await self.ask(target, in: chats, show: show, feedback: feedback) }
-        case .prompt(let id, let canRun, let refused):
+        case .prompt(let id, let canRun, let started, let refused):
             // NSWorkspace can still report Aria just after the palette closes.
             let target = application ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            Task { await self.runPrompt(id: id, in: target, canRun: canRun, refused: refused) }
+            Task { await self.runPrompt(id: id, in: target, canRun: canRun, started: started, refused: refused) }
         }
     }
 
@@ -100,9 +88,15 @@ final class PressController {
     /// A prompt names no project, so the daemon picks the vocabulary.
     private func runPrompt(
         id: String, in application: String?, canRun: @MainActor () -> Bool,
+        started: @escaping @MainActor (RunID) -> Void,
         refused: @MainActor (RunID?, DaemonFailure) -> Void
     ) async {
-        guard canRun(), let heard = try? await record(projectDirectory: nil) else {
+        var recording: RunID?
+        let opened: @MainActor (UInt64) -> Void = { id in
+            recording = .recording(id)
+            started(.recording(id))
+        }
+        guard canRun(), let heard = try? await record(projectDirectory: nil, opened: opened) else {
             gesture.abandon()
             return
         }
@@ -133,22 +127,13 @@ final class PressController {
             feedback(.submissionFailed(failure))
         }
         do {
-            switch target {
-            case .new:
-                let chat = try await effects.resolve()
-                guard let heard = try await record(projectDirectory: chat.workdir) else { return }
-                chats.startNew(heard.text, at: chat, input: .spoken(ownVoice: heard.ownVoice, failed: failed))
-            case .followUp(let chat):
-                let folder = chats.shown.flatMap { $0.key == chat ? $0.folder : nil }
-                chats.recording = chat
-                defer { chats.recording = nil }
-                guard let heard = try await record(projectDirectory: folder) else { return }
-                // A rename during recording moves `recording` to the new name.
-                chats.followUp(
-                    heard.text, in: chats.recording ?? chat, folder: folder,
-                    input: .spoken(ownVoice: heard.ownVoice, failed: failed))
-            }
-            show()
+            let submitted = try await chats.askSpoken(
+                target,
+                record: { folder in
+                    try await record(projectDirectory: folder) { feedback(.recording($0)) }
+                },
+                onFailure: failed)
+            if submitted { show() }
         } catch {
             guard !(error is CancellationError) else { return }
             let failure = error as? DaemonFailure ?? .other
@@ -159,11 +144,10 @@ final class PressController {
         }
     }
 
-    private func record(projectDirectory: String?) async throws -> DictationClient.Transcript? {
-        let heard = try await effects.transcribe(projectDirectory) { [weak self] id in
-            self?.recording = .recording(id)
-            self?.started(.recording(id))
-        }
+    private func record(projectDirectory: String?, opened: @escaping @MainActor (UInt64) -> Void) async throws
+        -> DictationClient.Transcript?
+    {
+        let heard = try await effects.transcribe(projectDirectory, opened)
         guard let heard, !heard.text.isEmpty else { return nil }
         return heard
     }

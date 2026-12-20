@@ -39,8 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         operation: .ask(
             chats, target: { [weak self] in self?.palette.askTarget },
             show: { [weak self] in self?.palette.showChat() },
-            feedback: { [weak self] in self?.status.askFeedback($0) }),
-        started: { [weak self] in self?.status.noteAsk($0) })
+            feedback: { [weak self] in self?.status.askFeedback($0) }))
     let promptHotkeys: PromptHotkeys
     private var caption = CaptionState()
     private var shownCommitted: String?
