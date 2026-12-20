@@ -2099,3 +2099,39 @@ fn before_split_number_holds_across_short_gaps_and_releases_across_trim_pauses()
     ]);
     assert_eq!(before_split_number(&pause_gap, 0, 3), 3);
 }
+
+#[test]
+fn a_discarded_prefix_ending_past_skipped_does_not_block_earlier_waiting_words() {
+    let mut agreement = Agreement::default();
+    let see = spoken_at(&[("see", 0.5, 0.8)]);
+    agreement.agree(see.clone(), None);
+    assert_eq!(
+        text_of(agreement.agree(see.clone(), None).0).as_deref(),
+        Some("see")
+    );
+
+    let skipped = spoken_at(&[("gap", 1.2, 1.3)])[0]
+        .span
+        .as_ref()
+        .unwrap()
+        .start;
+    let (out, standing) = agreement.agree(spoken_at(&[("'s", 0.5, 2.0)]), Some(skipped));
+    assert!(out.is_none());
+    assert_eq!(standing, Standing::Current);
+
+    let words = spoken_at(&[("'s", 0.5, 2.0), ("before", 0.9, 1.1), ("after", 1.8, 2.0)]);
+    agreement.agree(words.clone(), Some(skipped));
+    let (out, standing) = agreement.agree(words.clone(), Some(skipped));
+    assert_eq!(text_of(out).as_deref(), Some("before"));
+    assert_eq!(standing, Standing::PastSkipped(skipped));
+
+    let mut tail = Agreement::default();
+    tail.agree(see.clone(), None);
+    tail.agree(see, None);
+    tail.agree(words, Some(skipped));
+    assert_eq!(
+        text_of(tail.take_tail(Some(skipped))).as_deref(),
+        Some("before")
+    );
+    assert_eq!(text_of(tail.take_tail(None)).as_deref(), Some("after"));
+}

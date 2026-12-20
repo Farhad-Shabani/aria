@@ -552,8 +552,39 @@ impl AgreementState {
         }
         let heard = self.read_decode(&hypothesis, decode_from, pause, closing);
         let heard_count = heard.len();
-        let skipped = self.skipped_speech(&loudness, &heard);
-        let (confirmed, standing) = self.buffer.agreement.agree(heard, skipped);
+        let buffer_start = self.buffer.start();
+        let opening = self.skipped_opening();
+        let reheard = self.buffer.reheard_skipped;
+        let untimed = self.untimed;
+        let mut skipped = None;
+        let (confirmed, standing) =
+            self.buffer
+                .agreement
+                .agree_in(heard, |through, undelivered| {
+                    skipped = (!untimed)
+                        .then(|| {
+                            skipped_past(
+                                &loudness,
+                                buffer_start,
+                                through,
+                                opening,
+                                reheard,
+                                undelivered,
+                            )
+                        })
+                        .flatten();
+                    skipped
+                });
+        if heard_count == 0 && !untimed {
+            skipped = skipped_past(
+                &loudness,
+                buffer_start,
+                self.buffer.agreement.delivered.through(),
+                opening,
+                reheard,
+                &[],
+            );
+        }
         let confirmed = self.commit(ordinals, confirmed);
         // Relative to this decode's window, so it is read before the trim
         // moves the window on.
@@ -684,6 +715,11 @@ impl AgreementState {
         segment.source_window = Some(from..self.decoded_end);
         ordinals.number(&mut segment);
         self.transcript.push(segment.as_str().to_owned());
+        if let Some(reheard) = self.buffer.reheard_skipped
+            && segment.span().is_some_and(|span| span.end > reheard)
+        {
+            self.buffer.reheard_skipped = None;
+        }
         Some(segment)
     }
 
@@ -780,7 +816,7 @@ impl AgreementState {
         available: u64,
     ) -> Option<TranscriptSegment> {
         let skipped = self
-            .skipped_speech(loudness, &self.buffer.agreement.candidate)
+            .skipped_speech(loudness)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer.start());
         let tail = self.buffer.agreement.take_tail(skipped);
         let tail = self.commit(ordinals, tail);
@@ -867,57 +903,49 @@ impl AgreementState {
         true
     }
 
-    /// Where speech the model skipped begins, past what was delivered: the
-    /// first stretch of speech no word of `heard` covers. Nothing within a
-    /// stride of the opening counts, or a buffer the model keeps skipping
-    /// the start of would never move on. A buffer that opened in a pause
-    /// starts on no sound, so all its speech counts, or the words after a
-    /// skipped first word would go out ahead of it.
-    fn skipped_speech(&self, loudness: &Loudness, heard: &[Word]) -> Option<u64> {
-        let opening = match self.buffer.pause_level {
+    /// Nothing within a stride of the opening counts, or a buffer the model
+    /// keeps skipping the start of would never move on. A buffer that opened
+    /// in a pause starts on no sound, so all its speech counts, or the words
+    /// after a skipped first word would go out ahead of it.
+    fn skipped_opening(&self) -> u64 {
+        match self.buffer.pause_level {
             Some(_) => self.buffer.start(),
             None => self.buffer.start() + self.cadence.stride_samples as u64,
-        };
-        let from = self
-            .buffer
-            .agreement
-            .delivered
-            .through()
-            .unwrap_or(self.buffer.start())
-            .max(opening);
-        skipped::unheard_speech(
+        }
+    }
+
+    fn skipped_speech(&self, loudness: &Loudness) -> Option<u64> {
+        if self.untimed {
+            return None;
+        }
+        let undelivered = self.buffer.agreement.undelivered_timed()?;
+        skipped_past(
             loudness,
-            FrameGrid::new(self.buffer.start()),
-            heard,
-            from,
+            self.buffer.start(),
+            self.buffer.agreement.delivered.through(),
+            self.skipped_opening(),
             self.buffer.reheard_skipped,
+            undelivered,
         )
-        .map(|span| span.start)
     }
 
     /// End-of-stream skipped speech: no later stride can stall on opening
     /// audio, so scanning starts at delivered speech (or buffer start).
     /// `reheard_skipped` only masks frames once this buffer has been decoded.
-    fn skipped_speech_at_end(&self, loudness: &Loudness, heard: &[Word]) -> Option<u64> {
-        if loudness.loudest <= SILENCE_FLOOR {
+    fn skipped_speech_at_end(&self, loudness: &Loudness) -> Option<u64> {
+        if self.untimed || loudness.loudest <= SILENCE_FLOOR {
             return None;
         }
-        let from = self
-            .buffer
-            .agreement
-            .delivered
-            .through()
-            .unwrap_or(self.buffer.start())
-            .max(self.buffer.start());
+        let undelivered = self.buffer.agreement.undelivered_timed()?;
         let reheard = self.buffer.last_decoded.and(self.buffer.reheard_skipped);
-        skipped::unheard_speech(
+        skipped_past(
             loudness,
-            FrameGrid::new(self.buffer.start()),
-            heard,
-            from,
+            self.buffer.start(),
+            self.buffer.agreement.delivered.through(),
+            self.buffer.start(),
             reheard,
+            undelivered,
         )
-        .map(|span| span.start)
     }
 
     fn release_segments(
@@ -1014,7 +1042,7 @@ impl AgreementState {
             }
         };
         let skipped = (!matches!(pause, BufferPause::Unbroken))
-            .then(|| self.skipped_speech_at_end(loudness, &self.buffer.agreement.candidate))
+            .then(|| self.skipped_speech_at_end(loudness))
             .flatten();
         let Some(skipped) = skipped else {
             let tail = self.buffer.agreement.take_tail(bound);
@@ -1313,7 +1341,7 @@ impl Agreement {
             .count();
         (opening.revised <= TOLERATED_LOSS || 2 * kept >= CARRIED_WORDS).then(|| Again {
             words: opening.words,
-            retiming: expected.retiming(&opening.pairs),
+            retiming: expected.retiming(&opening.pairs, opening.last_matched_end),
         })
     }
 
@@ -1321,31 +1349,47 @@ impl Agreement {
         &self.candidate[self.words_out..]
     }
 
-    /// Words past `skipped` wait so delivery leaves no hole behind. Agreed
-    /// words inside a split number phrase also wait until the phrase closes or
-    /// a pause ends it.
-    fn agree(
+    fn undelivered_timed(&self) -> Option<&[Word]> {
+        self.candidate
+            .iter()
+            .all(|word| word.span.is_some())
+            .then(|| &self.candidate[self.tail_range(None).start..])
+    }
+
+    /// Words past skipped speech wait so delivery leaves no hole behind.
+    /// Agreed words inside a split number phrase also wait until the phrase
+    /// closes or a pause ends it.
+    fn agree_in(
         &mut self,
         current: Vec<Word>,
-        skipped: Option<u64>,
+        find_skipped: impl FnOnce(Option<u64>, &[Word]) -> Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
         let waiting = self.waiting();
         let said_again = (0..current.len())
             .map(|at| lcp(waiting, &current[at..]))
             .max()
             .unwrap_or(0);
-        let agreed = self.take_decode(current, skipped);
-        self.waiting_words = match agreed.1 {
+        let (confirmed, standing) = self.take_decode(current, find_skipped);
+        self.waiting_words = match standing {
             Standing::Ignored => WaitingWords::SaidAgain(said_again),
             Standing::Current | Standing::PastSkipped(_) | Standing::Settled => WaitingWords::Heard,
         };
-        agreed
+        (confirmed, standing)
+    }
+
+    #[cfg(test)]
+    fn agree(
+        &mut self,
+        current: Vec<Word>,
+        skipped: Option<u64>,
+    ) -> (Option<TranscriptSegment>, Standing) {
+        self.agree_in(current, |_, _| skipped)
     }
 
     fn take_decode(
         &mut self,
         current: Vec<Word>,
-        skipped: Option<u64>,
+        find_skipped: impl FnOnce(Option<u64>, &[Word]) -> Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
         let Some(Prepared {
             words: mut current,
@@ -1365,6 +1409,8 @@ impl Agreement {
                 self.split_compound(&mut current, first_new);
                 if let Some(retiming) = &retiming {
                     self.delivered.retime(retiming, &current);
+                } else if let Some(last) = current[..first_new].last() {
+                    self.delivered.retime_last(last);
                 }
                 (first_new, true)
             }
@@ -1372,6 +1418,11 @@ impl Agreement {
                 self.timing_recovery = true;
                 (first_new, false)
             }
+        };
+        let skipped = if current.iter().all(|word| word.span.is_some()) {
+            find_skipped(self.delivered.through(), &current[first_new..])
+        } else {
+            None
         };
         // Restored words have one model observation, so they stay provisional.
         let shared = if restored {
@@ -1382,7 +1433,7 @@ impl Agreement {
         let matched = first_new + shared;
         let agreed = first_new + self.confirmation.observe(shared);
         let before_skipped = match skipped {
-            Some(at) => heard_before(&current[..matched], at),
+            Some(at) => first_new + heard_before(&current[first_new..matched], at),
             None => matched,
         };
         let deliverable = before_split_number(&current, first_new, agreed.min(before_skipped));
@@ -1724,7 +1775,7 @@ impl Agreement {
                 .max(self.words_out)
         };
         let through = match skipped {
-            Some(at) => heard_before(&self.candidate, at).max(undelivered),
+            Some(at) => undelivered + heard_before(&self.candidate[undelivered..], at),
             None => self.candidate.len(),
         };
         undelivered..through
@@ -2087,6 +2138,29 @@ fn splice_reheard(mut reheard: Vec<Word>, after_words: Vec<Word>) -> Vec<Word> {
     } else {
         reheard
     }
+}
+
+fn skipped_past(
+    loudness: &Loudness,
+    buffer_start: u64,
+    through: Option<u64>,
+    opening: u64,
+    reheard: Option<u64>,
+    undelivered: &[Word],
+) -> Option<u64> {
+    let from = through
+        .map(|end| end + Word::DRIFT)
+        .unwrap_or(buffer_start)
+        .max(opening);
+    let reheard = reheard.filter(|&at| through.is_none_or(|end| end <= at));
+    skipped::unheard_speech(
+        loudness,
+        FrameGrid::new(buffer_start),
+        undelivered,
+        from,
+        reheard,
+    )
+    .map(|span| span.start)
 }
 
 /// How many leading words end before `at`. Untimed words count as heard.

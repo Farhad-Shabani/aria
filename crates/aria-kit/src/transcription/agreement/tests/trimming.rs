@@ -2180,3 +2180,186 @@ fn a_short_empty_on_lead_in_press_gets_the_closing_pad_on_tail() {
     assert!(saw_pad);
     assert_eq!(run.transcript(), "hello");
 }
+
+#[test]
+fn a_stretched_discarded_prefix_does_not_hide_skipped_speech() {
+    const SPOKEN: [Spoken; 5] = [
+        ("see", 8_000, 0.5, 0.8),
+        ("said", 7_500, 0.9, 1.3),
+        ("uncas", 7_000, 1.3, 1.9),
+        ("pointing", 6_500, 2.0, 2.4),
+        ("north", 6_000, 2.4, 2.8),
+    ];
+    let mut collapsed = 0;
+
+    let run = replay(Cadence::from_millis(500, 20_000), &SPOKEN, 4.5, |window| {
+        let (words, timings) = whole_words(&SPOKEN, window);
+        if window.len() <= sample_at(1.5) && words.first() == Some(&"see") {
+            return Hypothesis::with_words("see", vec![timings[0]]);
+        }
+        if window.len() < sample_at(3.0) {
+            return Hypothesis::new("");
+        }
+        if words.as_slice() == ["see", "said", "uncas", "pointing", "north"]
+            && timings[0].start == 0.5
+            && collapsed < 2
+        {
+            collapsed += 1;
+            return Hypothesis::with_words(
+                "'s pointing north",
+                vec![
+                    TimedWord {
+                        start: timings[0].start,
+                        end: timings[2].end,
+                    },
+                    timings[3],
+                    timings[4],
+                ],
+            );
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(collapsed, 2);
+    assert_eq!(run.transcript(), "see said uncas pointing north");
+}
+
+#[test]
+fn a_retimed_delivered_word_is_not_treated_as_skipped_speech() {
+    const SPOKEN: [Spoken; 2] = [("hello", 8_000, 0.5, 1.6), ("world", 7_000, 1.7, 2.1)];
+    let audio = spoken_audio(&SPOKEN, 3.0);
+    let cadence = Cadence::from_millis(500, 20_000);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut narrowed = 0;
+    let mut cuts = 0;
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            if window.len() >= sample_at(1.0) && window.len() < sample_at(2.0) {
+                narrowed += 1;
+                Hypothesis::with_words(
+                    "hello",
+                    vec![TimedWord {
+                        start: 0.5,
+                        end: 0.8,
+                    }],
+                )
+            } else {
+                whole_hypothesis(&SPOKEN, window)
+            }
+        },
+        |state| {
+            if state.buffer.start() > 0 {
+                cuts += 1;
+            }
+        },
+    );
+
+    assert!(narrowed >= 2);
+    assert_eq!(cuts, 0);
+    assert_eq!(run.transcript(), "hello world");
+}
+
+#[test]
+fn an_untimed_repeat_of_delivered_words_does_not_report_skipped_speech() {
+    const SPOKEN: [Spoken; 1] = [("hello", 8_000, 0.2, 1.2)];
+    let mut calls = 0;
+
+    let run = replay(Cadence::from_millis(500, 20_000), &SPOKEN, 2.0, |_| {
+        calls += 1;
+        Hypothesis::new("hello")
+    });
+
+    assert_eq!(calls, 4);
+    assert_eq!(run.transcript(), "hello");
+}
+
+#[test]
+fn delivering_past_reheard_skipped_does_not_mask_later_skipped_speech() {
+    const SPOKEN: [Spoken; 4] = [
+        ("start", 8_000, 0.0, 0.4),
+        ("noise", 7_500, 0.6, 1.3),
+        ("middle", 7_000, 1.5, 1.9),
+        ("ending", 6_500, 2.3, 3.0),
+    ];
+    let mut final_retry = false;
+
+    let run = replay(Cadence::from_millis(500, 20_000), &SPOKEN, 3.5, |window| {
+        let (mut words, mut timings) = whole_words(&SPOKEN, window);
+        drop_word(&mut words, &mut timings, "noise");
+        if words.last() == Some(&"ending") {
+            if window.len() < sample_at(2.0) {
+                final_retry = true;
+            } else {
+                drop_word(&mut words, &mut timings, "ending");
+            }
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert!(final_retry);
+    assert_eq!(run.transcript(), "start middle ending");
+}
+
+#[test]
+fn trailing_decay_within_heard_margin_of_delivered_word_is_not_skipped() {
+    const SPOKEN: [Spoken; 1] = [("hello", 8_000, 0.5, 0.8)];
+    let mut audio = spoken_audio(&SPOKEN, 1.5);
+    audio[sample_at(0.8)..sample_at(0.8) + 17 * TRIM_FRAME_SAMPLES].fill(6_000);
+    let cadence = Cadence::from_millis(500, 20_000);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut calls = 0;
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            calls += 1;
+            whole_hypothesis(&SPOKEN, window)
+        },
+        |_| {},
+    );
+
+    assert_eq!(calls, 3);
+    assert_eq!(run.transcript(), "hello");
+}
+
+#[test]
+fn a_spelling_equivalent_delivered_word_retimes_without_triggering_skipped_speech() {
+    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.5, 1.6), ("world", 7_000, 1.7, 2.1)];
+    let audio = spoken_audio(&SPOKEN, 3.0);
+    let cadence = Cadence::from_millis(500, 20_000);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut cuts = 0;
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            if window.len() >= sample_at(1.0) && window.len() < sample_at(2.0) {
+                Hypothesis::with_words(
+                    "1",
+                    vec![TimedWord {
+                        start: 0.5,
+                        end: 0.8,
+                    }],
+                )
+            } else {
+                whole_hypothesis(&SPOKEN, window)
+            }
+        },
+        |state| {
+            if state.buffer.start() > 0 {
+                cuts += 1;
+            }
+        },
+    );
+
+    assert_eq!(cuts, 0);
+    assert_eq!(run.transcript(), "1 world");
+}
