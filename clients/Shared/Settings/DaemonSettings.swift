@@ -48,7 +48,11 @@ final class DaemonSettings: ObservableObject {
     private var answer: Aria_Daemon_V1_SettingsSnapshot?
     /// Edits the daemon has not accepted yet, oldest first. Each goes in its
     /// own request, so a refusal drops only that edit.
-    @Published private var pending: [Edit] = []
+    private struct PendingEdit {
+        let patch: @MainActor (Aria_Daemon_V1_Settings) -> Aria_Daemon_V1_SettingsPatch?
+        let accepted: (@MainActor (Aria_Daemon_V1_Settings) -> Void)?
+    }
+    @Published private var pending: [PendingEdit] = []
     @Published private var isPushing = false
     /// A fetch that overlaps a push may predate it. The revision can't tell:
     /// it's a hash of the file's values, so it has no order.
@@ -113,9 +117,24 @@ final class DaemonSettings: ObservableObject {
     /// Shows the edit right away, then sends it. The daemon's answer replaces
     /// what was shown.
     func edit(_ edit: @escaping Edit) async {
-        pending.append(edit)
+        pending.append(PendingEdit(patch: edit, accepted: nil))
         show()
         await push()
+    }
+
+    // A picker reports the result now. A later sync must not apply a choice it reported as failed.
+    func submit(
+        _ edit: @escaping @MainActor (Aria_Daemon_V1_Settings) -> Aria_Daemon_V1_SettingsPatch?
+    ) async -> Aria_Daemon_V1_Settings? {
+        var result: Aria_Daemon_V1_Settings?
+        pending.append(PendingEdit(patch: edit, accepted: { result = $0 }))
+        show()
+        if isPushing {
+            for await pushing in $isPushing.values where !pushing { break }
+        } else {
+            await push()
+        }
+        return result
     }
 
     private func adopt(_ answer: Aria_Daemon_V1_SettingsSnapshot) {
@@ -129,7 +148,7 @@ final class DaemonSettings: ObservableObject {
     private func show() {
         guard var shown = answer?.settings else { return }
         for edit in pending {
-            edit(shown).apply(to: &shown)
+            edit.patch(shown)?.apply(to: &shown)
         }
         snapshot = shown
     }
@@ -151,7 +170,13 @@ final class DaemonSettings: ObservableObject {
         guard !isPushing else { return }
         isPushing = true
         pushCount += 1
-        defer { isPushing = false }
+        defer {
+            if pending.contains(where: { $0.accepted != nil }) {
+                pending.removeAll { $0.accepted != nil }
+                show()
+            }
+            isPushing = false
+        }
         // A refused edit is dropped, but its error stays after later edits
         // succeed. That error is how the person learns the control snapped
         // back. A later failure replaces it.
@@ -159,9 +184,20 @@ final class DaemonSettings: ObservableObject {
         var conflicts = 0
         while let next = pending.first {
             do {
-                switch try await send(next) {
+                let base = try await currentAnswer()
+                guard let patch = next.patch(base.settings) else {
+                    pending.removeFirst()
+                    show()
+                    conflicts = 0
+                    continue
+                }
+                var request = Aria_Daemon_V1_UpdateSettingsRequest()
+                request.expectedRevision = base.revision
+                request.patch = patch
+                switch try await transport.update(request).result {
                 case .snapshot(let answer):
                     pending.removeFirst()
+                    next.accepted?(answer.settings)
                     adopt(answer)
                     conflicts = 0
                 case .conflict(let conflict):
@@ -196,20 +232,12 @@ final class DaemonSettings: ObservableObject {
         lastError = refusal
     }
 
-    /// Sends one edit, built on the daemon's last answer or a fresh fetch.
-    private func send(_ edit: Edit) async throws -> Aria_Daemon_V1_UpdateSettingsResponse.OneOf_Result? {
+    private func currentAnswer() async throws -> Aria_Daemon_V1_SettingsSnapshot {
         try Task.checkCancellation()
-        let base: Aria_Daemon_V1_SettingsSnapshot
-        if let answer {
-            base = answer
-        } else {
-            base = try await transport.snapshot()
-            adopt(base)
-        }
+        if let answer { return answer }
+        let base = try await transport.snapshot()
+        adopt(base)
         try Task.checkCancellation()
-        var request = Aria_Daemon_V1_UpdateSettingsRequest()
-        request.expectedRevision = base.revision
-        request.patch = edit(base.settings)
-        return try await transport.update(request).result
+        return base
     }
 }

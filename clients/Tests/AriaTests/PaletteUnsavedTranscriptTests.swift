@@ -65,6 +65,10 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
         model.query = "unsaved"
         XCTAssertEqual(model.items.first, .unsaved(Self.transcript("a.txt")))
 
+        model.query = "/"
+        XCTAssertEqual(model.selected?.command?.action, .startTranscription)
+        XCTAssertFalse(model.items.contains(.unsaved(Self.transcript("a.txt"))))
+
         model.query = "settings"
         XCTAssertFalse(model.items.contains(.unsaved(Self.transcript("a.txt"))))
     }

@@ -48,6 +48,19 @@ public enum Aria_Daemon_V1_ChatService: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "ListModelCatalog" metadata.
+        public enum ListModelCatalog: Sendable {
+            /// Request type for "ListModelCatalog".
+            public typealias Input = Aria_Daemon_V1_ListModelCatalogRequest
+            /// Response type for "ListModelCatalog".
+            public typealias Output = Aria_Daemon_V1_ListModelCatalogResponse
+            /// Descriptor for "ListModelCatalog".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.ChatService"),
+                method: "ListModelCatalog",
+                type: .serverStreaming
+            )
+        }
         /// Namespace for "CheckAssistant" metadata.
         public enum CheckAssistant: Sendable {
             /// Request type for "CheckAssistant".
@@ -247,6 +260,7 @@ public enum Aria_Daemon_V1_ChatService: Sendable {
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             ListAssistants.descriptor,
             ListModels.descriptor,
+            ListModelCatalog.descriptor,
             CheckAssistant.descriptor,
             FindModelServers.descriptor,
             SignIn.descriptor,
@@ -317,6 +331,30 @@ extension Aria_Daemon_V1_ChatService {
             deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ListAssistantModelsResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListAssistantModelsResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "ListModelCatalog" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Unix socket only. Sends one group per assistant as it finishes, then
+        /// > closes. A source failure leaves the other groups available.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_ListModelCatalogRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_ListModelCatalogRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_ListModelCatalogResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func listModelCatalog<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_ListModelCatalogRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_ListModelCatalogRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ListModelCatalogResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.StreamingClientResponse<Aria_Daemon_V1_ListModelCatalogResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
         /// Call the "CheckAssistant" method.
@@ -774,6 +812,39 @@ extension Aria_Daemon_V1_ChatService {
             try await self.client.unary(
                 request: request,
                 descriptor: Aria_Daemon_V1_ChatService.Method.ListModels.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "ListModelCatalog" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Unix socket only. Sends one group per assistant as it finishes, then
+        /// > closes. A source failure leaves the other groups available.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_ListModelCatalogRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_ListModelCatalogRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_ListModelCatalogResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func listModelCatalog<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_ListModelCatalogRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_ListModelCatalogRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ListModelCatalogResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.StreamingClientResponse<Aria_Daemon_V1_ListModelCatalogResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.serverStreaming(
+                request: request,
+                descriptor: Aria_Daemon_V1_ChatService.Method.ListModelCatalog.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -1384,6 +1455,34 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
         )
     }
 
+    /// Call the "ListModelCatalog" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Unix socket only. Sends one group per assistant as it finishes, then
+    /// > closes. A source failure leaves the other groups available.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_ListModelCatalogRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func listModelCatalog<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_ListModelCatalogRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.StreamingClientResponse<Aria_Daemon_V1_ListModelCatalogResponse>) async throws -> Result
+    ) async throws -> Result where Result: Sendable {
+        try await self.listModelCatalog(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_ListModelCatalogRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_ListModelCatalogResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
     /// Call the "CheckAssistant" method.
     ///
     /// > Source IDL Documentation:
@@ -1913,6 +2012,38 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
             metadata: metadata
         )
         return try await self.listModels(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "ListModelCatalog" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Unix socket only. Sends one group per assistant as it finishes, then
+    /// > closes. A source failure leaves the other groups available.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func listModelCatalog<Result>(
+        _ message: Aria_Daemon_V1_ListModelCatalogRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.StreamingClientResponse<Aria_Daemon_V1_ListModelCatalogResponse>) async throws -> Result
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_ListModelCatalogRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.listModelCatalog(
             request: request,
             options: options,
             onResponse: handleResponse

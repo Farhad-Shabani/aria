@@ -51,6 +51,10 @@ struct PaletteModel: Equatable {
         didSet {
             guard query != oldValue else { return }
             matchWords()
+            if listing == .models {
+                modelSaveFailure = nil
+                matchModels()
+            }
             selectedIndex = restingIndex
             menuIndex = nil
             dictionaryNotice = nil
@@ -60,6 +64,7 @@ struct PaletteModel: Equatable {
     /// A running session pins its row first, where the selection starts.
     var isSystemTranscriptionRunning = false {
         didSet {
+            guard listing == nil else { return }
             selectedIndex = 0
             menuIndex = nil
         }
@@ -107,11 +112,24 @@ struct PaletteModel: Equatable {
     enum Listing: Equatable {
         case microphones
         case dictionary
+        case models
     }
 
     /// The one list the page holds in place of the commands and history.
     private(set) var listing: Listing?
     var isListingMicrophones: Bool { listing == .microphones }
+    private var catalog: ModelCatalog?
+    private var modelItems: [PaletteItem] = []
+    var catalogVisit: Visit? { listing == .models && page == .commands ? visit : nil }
+    private(set) var isLoadingModels = false
+    private(set) var modelDiscoveryFailure: String?
+    var areModelsUnavailable: Bool { modelDiscoveryFailure != nil && catalog?.isEmpty == true }
+
+    struct ModelSaveFailure: Equatable {
+        private let id = UUID()
+        let message = "Couldn’t confirm the model. Check Assistant settings."
+    }
+    var modelSaveFailure: ModelSaveFailure?
     private(set) var selectedIndex = 0 {
         didSet { if selectedIndex != oldValue { editFailure = nil } }
     }
@@ -174,7 +192,10 @@ struct PaletteModel: Equatable {
         followsPointer = false
         self.isSystemTranscriptionRunning = isSystemTranscriptionRunning
         page = .commands
+        listing = nil
+        clearModels()
         query = ""
+        selectedIndex = 0
         section = nil
         isConfirmingClear = false
         isConfirmingDiscard = false
@@ -183,7 +204,6 @@ struct PaletteModel: Equatable {
         editFailure = nil
         renaming = nil
         input = nil
-        listing = nil
         dictionaryNotice = nil
         dropThread()
         leaveChat()
@@ -223,7 +243,8 @@ struct PaletteModel: Equatable {
     }
 
     private mutating func matchWords() {
-        matchingWords = listing == .dictionary ? matching((dictionaryWords ?? []).map(PaletteCommand.word)) : []
+        matchingWords =
+            listing == .dictionary ? commandSearch.results(in: (dictionaryWords ?? []).map(PaletteCommand.word)) : []
     }
 
     /// A resting selection rests again after `change`. Any other stays on its
@@ -314,6 +335,61 @@ struct PaletteModel: Equatable {
         listing = .microphones
         query = ""
         selectedIndex = microphones.firstIndex(where: \.isChosen) ?? 0
+    }
+
+    mutating func listModels(selection: ModelCatalog.Selection?) {
+        visit.number += 1
+        listing = .models
+        catalog = ModelCatalog(selection: selection)
+        modelItems = []
+        isLoadingModels = true
+        modelDiscoveryFailure = nil
+        modelSaveFailure = nil
+        query = ""
+        selectedIndex = 0
+    }
+
+    private mutating func clearModels() {
+        catalog = nil
+        modelItems = []
+        isLoadingModels = false
+        modelDiscoveryFailure = nil
+        modelSaveFailure = nil
+    }
+
+    mutating func receive(_ group: ModelCatalog.Group, from visit: Visit) {
+        guard catalogVisit == visit else { return }
+        catalog?.receive(group)
+        refreshModels()
+    }
+
+    mutating func updateModels(_ selection: ModelCatalog.Selection) {
+        guard listing == .models else { return }
+        catalog?.update(selection)
+        refreshModels()
+    }
+
+    mutating func finishModels(from visit: Visit, failure: String? = nil) {
+        guard catalogVisit == visit else { return }
+        isLoadingModels = false
+        modelDiscoveryFailure = failure
+    }
+
+    private mutating func refreshModels() {
+        let previous = selected?.id
+        matchModels()
+        if let previous {
+            reselect(previous)
+        } else {
+            selectedIndex = restingIndex
+        }
+    }
+
+    private mutating func matchModels() {
+        guard let catalog else { return }
+        modelItems = catalog.choices(matching: query).map { .command(.model($0)) }
+        modelItems += commandSearch.results(in: catalog.notices.map(PaletteCommand.modelNotice)).map(
+            PaletteItem.command)
     }
 
     /// Lists your dictionary's words, the first selected.
@@ -421,45 +497,50 @@ struct PaletteModel: Equatable {
         return announcement
     }
 
+    var commandSearch: PaletteCommandSearch {
+        PaletteCommandSearch(query, allowsSlash: input == nil && listing == nil && section == nil)
+    }
+
+    var searchesHistory: Bool {
+        input == nil && listing == nil && !commandSearch.searchesCommandsOnly
+    }
+
     var commands: [PaletteCommand] {
         switch listing {
-        case .microphones: return matching(microphones)
+        case .microphones: return commandSearch.results(in: microphones)
+        case .models: return modelItems.compactMap(\.command)
         case .dictionary:
             return (unlistedWord.map { [.addWord($0)] } ?? []) + matchingWords
         case nil: break
         }
         guard input == nil else {
             let instructions = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            return matching(prompts) + (instructions.isEmpty ? [] : [.oneOff(instructions)])
+            return commandSearch.results(in: prompts) + (instructions.isEmpty ? [] : [.oneOff(instructions)])
         }
-        return matching(pageCommands, including: section == nil ? upgradeCommand : nil)
+        return commandSearch.results(in: pageCommands)
     }
 
     /// Every command the commands page offers with no prompt input, before search.
     private var pageCommands: [PaletteCommand] {
-        [isSystemTranscriptionRunning ? .liveTranscript : .newTranscription, .newDictation, .ask(assistantName)]
+        var commands: [PaletteCommand] =
+            [isSystemTranscriptionRunning ? .liveTranscript : .newTranscription, .newDictation, .ask(assistantName)]
             + prompts
-            + (canAddPrompt ? [.newPrompt] : []) + [.chooseMicrophone, .dictionary, .pairPhone, .setUp, .settings]
+            + (canAddPrompt ? [.newPrompt] : []) + [
+                .chooseMicrophone, .chooseAssistantModel, .dictionary, .pairPhone, .setUp, .settings,
+            ]
             + (setupSteps > 0 ? [.finishSetup] : [])
             + (keepsHistory ? HistorySection.allCases.map(PaletteCommand.history) + [.clearHistory] : [])
-    }
-
-    private func matching(_ commands: [PaletteCommand], including extra: PaletteCommand? = nil) -> [PaletteCommand] {
-        let needle = query.trimmingCharacters(in: .whitespaces)
-        guard !needle.isEmpty else { return commands }
-        func matches(_ command: PaletteCommand) -> Bool {
-            command.title.localizedStandardContains(needle)
-                || command.keywords.contains { $0.localizedStandardContains(needle) }
+        if let upgradeCommand, section == nil, !query.trimmingCharacters(in: .whitespaces).isEmpty {
+            commands.append(upgradeCommand)
         }
-        var results = commands.filter(matches)
-        if let extra, matches(extra) { results.append(extra) }
-        return results
+        return commands
     }
 
     /// With nothing typed, history entries take the commands' place: history
     /// loads page by page, so commands after it would never come into view.
     var items: [PaletteItem] {
-        guard input == nil, listing == nil else { return commands.map(PaletteItem.command) }
+        if listing == .models { return modelItems }
+        guard searchesHistory else { return commands.map(PaletteItem.command) }
         let entries = keepsHistory ? threaded(entries) : []
         guard section == nil else { return entries }
         let unsaved = matchingUnsaved.map(PaletteItem.unsaved)
@@ -479,15 +560,20 @@ struct PaletteModel: Equatable {
     }
 
     var unlistedWord: String? {
+        guard !commandSearch.searchesCommandsOnly else { return nil }
         let word = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard section == nil, listing != .microphones, !word.isEmpty, dictionary?.contains(word) != true
+        guard section == nil, listing != .microphones, listing != .models, !word.isEmpty,
+            dictionary?.contains(word) != true
         else { return nil }
         return word
     }
 
     /// Your dictionary's list rests past its Add row, which ⌘D does from any row.
     private var restingIndex: Int {
-        listing == .dictionary && unlistedWord != nil && items.count > 1 ? 1 : 0
+        if listing == .models, query.isEmpty {
+            return modelItems.firstIndex { $0.command?.isChosen == true } ?? 0
+        }
+        return listing == .dictionary && unlistedWord != nil && items.count > 1 ? 1 : 0
     }
 
     private func threaded(_ entries: [HistoryItem]) -> [PaletteItem] {
@@ -673,7 +759,7 @@ struct PaletteModel: Equatable {
 
     /// The pills pick a section while history shows and no prompt input does.
     var showsSectionPills: Bool {
-        keepsHistory && input == nil && listing == nil
+        keepsHistory && searchesHistory
     }
 
     /// Moves to the next section pill, or the previous one, wrapping round
@@ -804,10 +890,12 @@ struct PaletteModel: Equatable {
         }
         if let listing {
             self.listing = nil
+            if listing == .models { clearModels() }
             let command: PaletteCommand =
                 switch listing {
                 case .microphones: .chooseMicrophone
                 case .dictionary: .dictionary
+                case .models: .chooseAssistantModel
                 }
             let row = PaletteItem.command(command).id
             selectedIndex = items.firstIndex { $0.id == row } ?? 0

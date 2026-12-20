@@ -34,8 +34,9 @@ final class AssistantModels: ObservableObject {
             if self.loadID == loadID { isLoading = false }
         }
         do {
-            let choices = try await list(assistantID)
+            var choices = try await list(assistantID)
             guard !Task.isCancelled, self.loadID == loadID else { return }
+            ModelLabels.distinguish(in: &choices, name: \.name, id: { $0.id })
             self.choices = choices
         } catch {
             guard !Task.isCancelled, self.loadID == loadID else { return }

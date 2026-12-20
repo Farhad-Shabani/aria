@@ -168,7 +168,7 @@ extension Assistant.CommandLineApp {
 
 struct AssistantModel: Equatable, Sendable {
     let id: String
-    let name: String
+    var name: String
 }
 
 struct FoundModelServer: Equatable, Sendable {

@@ -739,6 +739,118 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.command(forNumber: 1)?.action, .runPrompt(id: prompts[0].id))
     }
 
+    func testSlashSearchPicksUpNewCommandsFromTheirTitlesAndKeywords() {
+        let prompt = PaletteCommand(
+            id: "prompt", title: "Write a summary", symbol: "text.bubble", number: nil, chord: nil,
+            action: .runPrompt(id: "prompt"))
+        let other = PaletteCommand(
+            id: "other", title: "Condense", symbol: "text.bubble", number: nil, chord: nil,
+            keywords: ["summary"], action: .runPrompt(id: "other"))
+        for query in ["summary", "/SUMMARY"] {
+            let search = PaletteCommandSearch(query, allowsSlash: true)
+            XCTAssertEqual(search.results(in: [prompt, other]), [other, prompt])
+        }
+    }
+
+    func testSlashBrowsesCommandsWithoutHistoryOrDictionaryActions() {
+        var model = openModel(history: [Self.entry(1, at: 100)])
+        let commands = model.commands
+        model.query = "/"
+        XCTAssertEqual(model.items, commands.map(PaletteItem.command))
+        XCTAssertFalse(model.showsSectionPills)
+        XCTAssertFalse(model.cycleSection(by: 1))
+        XCTAssertNil(addAction(model))
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.selected?.command?.action, .startDictation)
+        model.replace(entries: [Self.entry(2, at: 200)])
+        XCTAssertEqual(model.selected?.command?.action, .startDictation)
+        XCTAssertFalse(model.escape())
+        XCTAssertTrue(model.showsSectionPills)
+        XCTAssertEqual(model.selected?.entry?.id, 2)
+    }
+
+    func testSlashUsesTheSameCommandTitlesAndKeywordsAsPlainSearch() {
+        var model = openModel(history: [Self.entry(1, at: 100)])
+        model.assistantName = "Local Model"
+        for query in ["model", " mic", "MAC audio", "qr", "history", "sett", "vocabulary"] {
+            model.query = query
+            let plain = model.commands
+            XCTAssertFalse(plain.isEmpty)
+            model.query = "/" + query
+            XCTAssertEqual(model.items, plain.map(PaletteItem.command))
+            XCTAssertEqual(model.selected?.command, plain.first)
+        }
+        model.query = "/no such command"
+        XCTAssertNil(model.selected)
+        XCTAssertTrue(PaletteActions(model: model).all.isEmpty)
+    }
+
+    @MainActor
+    func testSlashKeepsTheFieldFocusedAndReturnRunsTheFilteredCommand() throws {
+        let app = AppDelegate()
+        let controller = app.palette
+        controller.model.reset(prompts: [], isSystemTranscriptionRunning: false)
+        controller.model.keepsHistory = true
+        controller.model.replace(entries: [Self.entry(1, at: 100)])
+        let host = NSHostingView(
+            rootView: PaletteCommandsPage(
+                controller: controller, systemTranscription: app.systemTranscriptionStatus, history: app.history,
+                unsaved: app.unsavedTranscripts, chats: app.chats, microphones: controller.microphones,
+                announce: { _ in }))
+        let window = NSWindow(
+            contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: PalettePanel.size),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        for text in ["/", "model"] {
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            host.layoutSubtreeIfNeeded()
+            XCTAssertTrue(window.firstResponder === editor)
+        }
+        XCTAssertEqual(editor.string, "/model")
+        XCTAssertEqual(controller.model.selected?.command?.action, .listModels)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(controller.model.listing, .models)
+        XCTAssertEqual(controller.model.query, "")
+    }
+
+    @MainActor
+    func testCommandSearchDoesNotSendTheSlashOrFilterTextToHistory() {
+        let app = AppDelegate()
+        let controller = app.palette
+        controller.model.reset(prompts: [], isSystemTranscriptionRunning: false)
+        controller.model.query = "report"
+        XCTAssertEqual(app.history.query, "report")
+        for query in ["/", "/m", "/model"] {
+            controller.model.query = query
+            XCTAssertEqual(app.history.query, "report")
+        }
+        controller.model.query = "model"
+        XCTAssertEqual(app.history.query, "model")
+        controller.model.query = "/microphone"
+        controller.chooseSelected()
+        XCTAssertTrue(controller.model.isListingMicrophones)
+        XCTAssertEqual(controller.model.query, "")
+        XCTAssertFalse(controller.model.escape())
+        XCTAssertEqual(app.history.query, "")
+    }
+
+    func testSlashIsLiteralInsideHistorySectionsAndPromptInstructions() {
+        let entry = Self.entry(1, at: 100)
+        var model = openModel(history: [entry])
+        model.show(section: .dictation)
+        model.query = "/settings"
+        XCTAssertEqual(model.items, [.entry(entry)])
+        model.show(section: nil)
+        model.attach(entry)
+        model.query = "/model"
+        XCTAssertEqual(model.selected?.command?.action, .runOneOff("/model"))
+    }
+
     func testTypingShowsMatchingCommandsBeforeMatchingDictations() {
         var model = openModel(history: [Self.entry(1, at: 100)])
 

@@ -423,6 +423,108 @@ public nonisolated struct Aria_Daemon_V1_ListAssistantModelsResponse: Sendable {
   public init() {}
 }
 
+public nonisolated struct Aria_Daemon_V1_ListModelCatalogRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Ignore unknown IDs and duplicates. Empty requests use the original
+  /// catalog set: Claude Code, Codex, Local Provider, and Antigravity.
+  public var supportedIds: [Aria_Daemon_V1_AssistantId] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_ListModelCatalogResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var assistant: Aria_Daemon_V1_Assistant {
+    get {_assistant ?? Aria_Daemon_V1_Assistant()}
+    set {_assistant = newValue}
+  }
+  /// Returns true if `assistant` has been explicitly set.
+  public var hasAssistant: Bool {self._assistant != nil}
+  /// Clears the value of `assistant`. Subsequent reads from it will return its default value.
+  public mutating func clearAssistant() {self._assistant = nil}
+
+  /// Used only when settings omit the assistant.
+  public var isFallbackAssistant: Bool = false
+
+  public var sources: [Aria_Daemon_V1_ModelCatalogSource] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _assistant: Aria_Daemon_V1_Assistant? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_ModelCatalogSource: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Absent for a command-line app. Otherwise the full provider endpoint.
+  public var endpoint: String {
+    get {_endpoint ?? String()}
+    set {_endpoint = newValue}
+  }
+  /// Returns true if `endpoint` has been explicitly set.
+  public var hasEndpoint: Bool {self._endpoint != nil}
+  /// Clears the value of `endpoint`. Subsequent reads from it will return its default value.
+  public mutating func clearEndpoint() {self._endpoint = nil}
+
+  public var models: [Aria_Daemon_V1_AssistantModel] = []
+
+  /// Absent for a successful listing, even when the list is empty.
+  public var failure: Aria_Daemon_V1_ErrorCode {
+    get {_failure ?? .unspecified}
+    set {_failure = newValue}
+  }
+  /// Returns true if `failure` has been explicitly set.
+  public var hasFailure: Bool {self._failure != nil}
+  /// Clears the value of `failure`. Subsequent reads from it will return its default value.
+  public mutating func clearFailure() {self._failure = nil}
+
+  public var savedAlias: Aria_Daemon_V1_ModelCatalogAlias {
+    get {_savedAlias ?? Aria_Daemon_V1_ModelCatalogAlias()}
+    set {_savedAlias = newValue}
+  }
+  /// Returns true if `savedAlias` has been explicitly set.
+  public var hasSavedAlias: Bool {self._savedAlias != nil}
+  /// Clears the value of `savedAlias`. Subsequent reads from it will return its default value.
+  public mutating func clearSavedAlias() {self._savedAlias = nil}
+
+  /// Other accepted spellings, so settings changes need no new probe.
+  public var otherAliases: Dictionary<String,String> = [:]
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _endpoint: String? = nil
+  fileprivate var _failure: Aria_Daemon_V1_ErrorCode? = nil
+  fileprivate var _savedAlias: Aria_Daemon_V1_ModelCatalogAlias? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_ModelCatalogAlias: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var savedID: String = String()
+
+  public var listedID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct Aria_Daemon_V1_CheckAssistantRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1640,6 +1742,169 @@ nonisolated extension Aria_Daemon_V1_ListAssistantModelsResponse: SwiftProtobuf.
 
   public static func ==(lhs: Aria_Daemon_V1_ListAssistantModelsResponse, rhs: Aria_Daemon_V1_ListAssistantModelsResponse) -> Bool {
     if lhs.models != rhs.models {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ListModelCatalogRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListModelCatalogRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}supported_ids\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedEnumField(value: &self.supportedIds) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.supportedIds.isEmpty {
+      try visitor.visitPackedEnumField(value: self.supportedIds, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ListModelCatalogRequest, rhs: Aria_Daemon_V1_ListModelCatalogRequest) -> Bool {
+    if lhs.supportedIds != rhs.supportedIds {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ListModelCatalogResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListModelCatalogResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}assistant\0\u{3}is_fallback_assistant\0\u{1}sources\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._assistant) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.isFallbackAssistant) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.sources) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._assistant {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if self.isFallbackAssistant != false {
+      try visitor.visitSingularBoolField(value: self.isFallbackAssistant, fieldNumber: 2)
+    }
+    if !self.sources.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.sources, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ListModelCatalogResponse, rhs: Aria_Daemon_V1_ListModelCatalogResponse) -> Bool {
+    if lhs._assistant != rhs._assistant {return false}
+    if lhs.isFallbackAssistant != rhs.isFallbackAssistant {return false}
+    if lhs.sources != rhs.sources {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ModelCatalogSource: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ModelCatalogSource"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}endpoint\0\u{1}models\0\u{1}failure\0\u{3}saved_alias\0\u{3}other_aliases\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self._endpoint) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.models) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self._failure) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._savedAlias) }()
+      case 5: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.otherAliases) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._endpoint {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 1)
+    } }()
+    if !self.models.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.models, fieldNumber: 2)
+    }
+    try { if let v = self._failure {
+      try visitor.visitSingularEnumField(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._savedAlias {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    if !self.otherAliases.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.otherAliases, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ModelCatalogSource, rhs: Aria_Daemon_V1_ModelCatalogSource) -> Bool {
+    if lhs._endpoint != rhs._endpoint {return false}
+    if lhs.models != rhs.models {return false}
+    if lhs._failure != rhs._failure {return false}
+    if lhs._savedAlias != rhs._savedAlias {return false}
+    if lhs.otherAliases != rhs.otherAliases {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ModelCatalogAlias: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ModelCatalogAlias"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}saved_id\0\u{3}listed_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.savedID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.listedID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.savedID.isEmpty {
+      try visitor.visitSingularStringField(value: self.savedID, fieldNumber: 1)
+    }
+    if !self.listedID.isEmpty {
+      try visitor.visitSingularStringField(value: self.listedID, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ModelCatalogAlias, rhs: Aria_Daemon_V1_ModelCatalogAlias) -> Bool {
+    if lhs.savedID != rhs.savedID {return false}
+    if lhs.listedID != rhs.listedID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

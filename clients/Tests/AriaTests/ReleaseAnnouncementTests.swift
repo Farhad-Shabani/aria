@@ -119,6 +119,8 @@ final class ReleaseAnnouncementTests: XCTestCase {
         let item = try XCTUnwrap(controller.model.headerAnnouncement)
         let action = PaletteCommand.Action.openSettings(.row(.speechModel))
         XCTAssertFalse(controller.model.commands.contains { $0.action == action })
+        controller.model.query = "/"
+        XCTAssertTrue(controller.model.commands.contains { $0.action == action })
         controller.model.query = "parakeet"
         XCTAssertNil(controller.model.headerAnnouncement)
         XCTAssertEqual(controller.model.commands.map(\.action), [action])

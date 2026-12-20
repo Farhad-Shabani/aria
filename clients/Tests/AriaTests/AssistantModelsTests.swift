@@ -8,6 +8,21 @@ final class AssistantModelsTests: XCTestCase {
         AssistantModel(id: id, name: id)
     }
 
+    func testMatchingModelNamesKeepTheirOwnIDsAndLeaveDefaultDistinctFromReset() async {
+        let models = AssistantModels { _ in
+            [
+                AssistantModel(id: "default", name: "Default"),
+                AssistantModel(id: "fast-v1", name: "Fast"),
+                AssistantModel(id: "fast-v2", name: "Fast"),
+                AssistantModel(id: "auto", name: "Assistant Default"),
+            ]
+        }
+        await models.load(.codex)
+        XCTAssertEqual(
+            models.choices.map(\.name), ["Default", "Fast (fast-v1)", "Fast (fast-v2)", "Assistant Default (auto)"])
+        XCTAssertEqual(models.choices.map(\.id), ["default", "fast-v1", "fast-v2", "auto"])
+    }
+
     func testChangingAssistantDiscardsTheOlderModelResponse() async {
         let started = expectation(description: "first list started")
         var finishFirst: CheckedContinuation<[AssistantModel], Never>?

@@ -5,14 +5,15 @@ use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
 use aria_primitives::cancel::CancelToken;
-use aria_provider::{Client, ModelCheck, ProviderError};
-use aria_settings::{LocalProvider, Quote};
+use aria_provider::{Client, ProviderError};
+use aria_settings::{LocalProvider, Quote, config::AssistantId, rpc::RpcErrorCode};
 use serde_json::{Value, json};
 
 use super::prompt_run::{SCHEMA, answer_text};
 use super::{
-    Assistant, AssistantError, AssistantKind, AssistantModel, AssistantStatus, ModelServer,
-    PromptRun, Session, SessionSpec, SignInError, SignInMethod, SignInProgress, StepSink, quoted,
+    Assistant, AssistantError, AssistantKind, AssistantModel, AssistantStatus, ModelGroup,
+    ModelServer, ModelSource, PromptRun, Session, SessionSpec, SignInError, SignInMethod,
+    SignInProgress, StepSink, quoted,
 };
 
 pub(super) const KIND: AssistantKind = AssistantKind::ModelServer(ModelServer {
@@ -53,18 +54,47 @@ fn find_model_servers_with(
     ports: &[NonZeroU16],
     cancel: &CancelToken,
 ) -> Result<Vec<FoundModelServer>, AssistantError> {
+    Ok(probe_servers(ports, None, cancel)?
+        .into_iter()
+        .filter_map(|(provider, result)| {
+            Some(FoundModelServer {
+                provider,
+                model_count: result.ok()?.len(),
+            })
+        })
+        .collect())
+}
+
+type ServerListing = (LocalProvider, Result<Vec<String>, ProviderError>);
+
+fn probe_servers(
+    ports: &[NonZeroU16],
+    configured: Option<&LocalProvider>,
+    cancel: &CancelToken,
+) -> Result<Vec<ServerListing>, AssistantError> {
     if cancel.is_cancelled() {
         return Err(AssistantError::Cancelled);
     }
     let deadline = Instant::now() + LIST_BUDGET;
     let found = std::thread::scope(|scope| {
-        let probes: Vec<_> = ports
+        let common = ports
             .iter()
-            .map(|&port| scope.spawn(move || probe(port, deadline)))
+            .map(|&port| LocalProvider::loopback(port))
+            .filter(|server| Some(server) != configured);
+        let probes: Vec<_> = configured
+            .cloned()
+            .into_iter()
+            .chain(common)
+            .map(|provider| {
+                scope.spawn(move || {
+                    let result = provider.client().models(deadline, cancel);
+                    (provider, result)
+                })
+            })
             .collect();
         probes
             .into_iter()
-            .filter_map(|probe| {
+            .map(|probe| {
                 probe
                     .join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -77,13 +107,86 @@ fn find_model_servers_with(
     Ok(found)
 }
 
-fn probe(port: NonZeroU16, deadline: Instant) -> Option<FoundModelServer> {
-    let provider = LocalProvider::loopback(port);
-    let models = provider.client().models(deadline).ok()?;
-    Some(FoundModelServer {
-        provider,
-        model_count: models.len(),
-    })
+fn local_models(ids: Vec<String>) -> Vec<AssistantModel> {
+    let mut seen = std::collections::HashSet::new();
+    ids.iter()
+        .filter(|id| {
+            !id.is_empty() && aria_settings::is_valid_model_id(id) && seen.insert(id.as_str())
+        })
+        .map(|id| AssistantModel {
+            name: id.clone(),
+            id: id.clone(),
+        })
+        .collect()
+}
+
+fn readiness(
+    endpoint: &str,
+    model: Option<&str>,
+    listing: Result<&[String], ProviderError>,
+) -> (AssistantStatus, Option<(String, String)>) {
+    let status = match (model, listing) {
+        (_, Err(error)) if error.is_unreachable() => AssistantStatus::Unreachable {
+            endpoint: endpoint.to_owned(),
+        },
+        (None, _) => AssistantStatus::ModelUnset { fix: NO_MODEL },
+        (Some(_), Err(error)) => AssistantStatus::Unchecked(AssistantError::Provider(error)),
+        (Some(model), Ok(ids)) => match Client::listed_model(ids, model) {
+            Some(listed) => {
+                let alias = (listed != model && aria_settings::is_valid_model_id(listed))
+                    .then(|| (model.to_owned(), listed.to_owned()));
+                return (AssistantStatus::Ready, alias);
+            }
+            None => AssistantStatus::ModelMissing {
+                model: model.to_owned(),
+            },
+        },
+    };
+    (status, None)
+}
+
+pub fn local_model_group(
+    configured: Option<&LocalProvider>,
+    model: Option<&str>,
+    cancel: &CancelToken,
+) -> Result<ModelGroup, AssistantError> {
+    let listings = probe_servers(&COMMON_PORTS, configured, cancel)?;
+    Ok(local_group(configured, model, listings))
+}
+
+fn local_group(
+    configured: Option<&LocalProvider>,
+    model: Option<&str>,
+    listings: Vec<ServerListing>,
+) -> ModelGroup {
+    let mut status = AssistantStatus::NotConfigured { fix: NO_ENDPOINT };
+    let mut sources = Vec::new();
+    for (provider, result) in listings {
+        let mut saved_alias = None;
+        if Some(&provider) == configured {
+            (status, saved_alias) = readiness(
+                provider.endpoint(),
+                model,
+                result.as_deref().map_err(|e| *e),
+            );
+        } else if result.is_err() {
+            continue;
+        }
+        sources.push(ModelSource {
+            server: Some(provider),
+            models: result.map(local_models).map_err(|error| match error {
+                ProviderError::Timeout => RpcErrorCode::AssistantTimeout,
+                ProviderError::Transport => RpcErrorCode::AssistantUnavailable,
+                _ => RpcErrorCode::AssistantFailed,
+            }),
+            saved_alias,
+        });
+    }
+    ModelGroup {
+        assistant_id: AssistantId::LocalModel,
+        status,
+        sources,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,47 +243,25 @@ impl<H: SessionHistory> Assistant for LocalAssistant<H> {
         Err(SignInError::Unsupported)
     }
 
-    fn models(&self, _cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
+    fn models(&self, cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
         let ids = self
             .client()?
-            .models(Instant::now() + LIST_BUDGET)
+            .models(Instant::now() + LIST_BUDGET, cancel)
             .map_err(|error| provider_error(error, LIST_BUDGET))?;
-        Ok(ids
-            .into_iter()
-            .map(|id| AssistantModel {
-                name: id.clone(),
-                id,
-            })
-            .filter(AssistantModel::is_valid)
-            .collect())
+        Ok(local_models(ids))
     }
 
-    fn check_ready(&self, _cancel: &CancelToken) -> AssistantStatus {
+    fn check_ready(&self, cancel: &CancelToken) -> AssistantStatus {
         let Some(client) = &self.client else {
             return AssistantStatus::NotConfigured { fix: NO_ENDPOINT };
         };
-        let deadline = Instant::now() + LIST_BUDGET;
-        let unreachable = || AssistantStatus::Unreachable {
-            endpoint: client.endpoint().to_owned(),
-        };
-        let Some(model) = &self.model else {
-            // A server that isn't running is the problem to fix first. Any
-            // answer, even an error, shows that it runs.
-            return match client.models(deadline) {
-                Err(error) if error.is_unreachable() => unreachable(),
-                _ => AssistantStatus::ModelUnset { fix: NO_MODEL },
-            };
-        };
-        match client.check(model, deadline) {
-            ModelCheck::Listed => AssistantStatus::Ready,
-            ModelCheck::NotListed => AssistantStatus::ModelMissing {
-                model: model.clone(),
-            },
-            ModelCheck::Unreachable(_) => unreachable(),
-            ModelCheck::Failed(error) => {
-                AssistantStatus::Unchecked(AssistantError::Provider(error))
-            }
-        }
+        let listing = client.models(Instant::now() + LIST_BUDGET, cancel);
+        readiness(
+            client.endpoint(),
+            self.model.as_deref(),
+            listing.as_deref().map_err(|e| *e),
+        )
+        .0
     }
 
     fn open(&self, spec: SessionSpec<'_>) -> LocalSession {
@@ -629,6 +710,51 @@ mod tests {
             .strip_prefix("http://127.0.0.1:")
             .unwrap();
         address.split('/').next().unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn catalog_keeps_server_identity_and_matches_aliases_only_on_the_configured_server() {
+        let (first, _) = serve(|_, _| listing(&["qwen:latest", "qwen:latest", "--bad"]));
+        let (second, _) = serve(|_, _| listing(&["qwen:latest"]));
+        let ports = [port_of(&second), port_of(&first)];
+        for common in [&ports[..], &ports[..1]] {
+            let listings = probe_servers(common, Some(&first), &CancelToken::never()).unwrap();
+            let group = local_group(Some(&first), Some("qwen"), listings);
+            assert!(matches!(group.status, AssistantStatus::Ready));
+            assert_eq!(group.sources.len(), 2);
+            for (source, server) in group.sources.iter().zip([&first, &second]) {
+                assert_eq!(source.server.as_ref(), Some(server));
+                let models = source.models.as_ref().unwrap();
+                assert_eq!(models.len(), 1);
+                assert_eq!(models[0].id, "qwen:latest");
+            }
+            assert_eq!(
+                group.sources[0].saved_alias,
+                Some(("qwen".into(), "qwen:latest".into()))
+            );
+            assert_eq!(group.sources[1].saved_alias, None);
+        }
+    }
+
+    #[test]
+    fn only_the_configured_servers_failure_survives_discovery() {
+        let server = |port| LocalProvider::loopback(NonZeroU16::new(port).unwrap());
+        let group = local_group(
+            Some(&server(1234)),
+            None,
+            vec![
+                (server(1234), Err(ProviderError::Transport)),
+                (server(8080), Err(ProviderError::Timeout)),
+                (server(11434), Ok(vec![])),
+            ],
+        );
+        assert!(matches!(group.status, AssistantStatus::Unreachable { .. }));
+        assert_eq!(group.sources.len(), 2);
+        assert_eq!(
+            group.sources[0].models,
+            Err(RpcErrorCode::AssistantUnavailable)
+        );
+        assert_eq!(group.sources[1].models, Ok(vec![]));
     }
 
     #[test]

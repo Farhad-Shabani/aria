@@ -13,10 +13,11 @@ use aria_assistant::chat::ChatConfig;
 use aria_assistant::chat::{
     Ask, AskCall, Assistant, AssistantError, AssistantModel, AssistantStatus, ChatChoice,
     ChatEventEmitter, ChatFolders, ChatReply, ChatRequest, ChatStage, ChatStageKind,
-    ChatSubscribers, ChatTarget, CliAssistant, DeliverCall, LocalAssistant, Projects, PromptCall,
-    PromptChoice, PromptInput, PromptInstructions, PromptRequest, PromptRun, Recalled, RenameError,
-    Session, SessionHistory, SessionKey, SessionSpec, SessionStore, SignInError, SignInMethod,
-    SignInProgress, Step, StepSink, Ticket, quoted, read_instructions, validate_offer,
+    ChatSubscribers, ChatTarget, CliAssistant, DeliverCall, LocalAssistant, ModelGroup,
+    ModelSource, Projects, PromptCall, PromptChoice, PromptInput, PromptInstructions,
+    PromptRequest, PromptRun, Recalled, RenameError, Session, SessionHistory, SessionKey,
+    SessionSpec, SessionStore, SignInError, SignInMethod, SignInProgress, Step, StepSink, Ticket,
+    quoted, read_instructions, validate_offer,
 };
 use aria_assistant::memory::MemoryConfig;
 use aria_assistant::memory::{DB_FILE, Store, load_profile_block};
@@ -236,6 +237,49 @@ impl ChatRuntime {
 
     fn cli(&self, id: AssistantId) -> Option<CliAssistant> {
         CliAssistant::for_id(id, &self.home, &self.codex_home)
+    }
+
+    pub(in crate::daemon) fn model_group(
+        &self,
+        assistant_id: AssistantId,
+        cancel: &CancelToken,
+    ) -> Result<ModelGroup, ChatError> {
+        if assistant_id == AssistantId::LocalModel {
+            #[cfg(test)]
+            if let Some(overrides) = &self.assistant_overrides {
+                return Ok((overrides.local_group)());
+            }
+            let settings = self
+                .settings
+                .snapshot()
+                .map_err(ChatError::Settings)?
+                .settings;
+            return Ok(aria_assistant::chat::local_model_group(
+                settings.provider_endpoint.as_ref(),
+                settings.model_id(assistant_id),
+                cancel,
+            )?);
+        }
+        let status = self.check_ready(assistant_id, cancel);
+        let sources = if matches!(status, AssistantStatus::Ready) && !cancel.is_cancelled() {
+            vec![ModelSource {
+                server: None,
+                models: self
+                    .models(assistant_id, cancel)
+                    .map_err(|error| RpcErrorCode::from(&ChatError::Assistant(error))),
+                saved_alias: None,
+            }]
+        } else {
+            Vec::new()
+        };
+        if cancel.is_cancelled() {
+            return Err(AssistantError::Cancelled.into());
+        }
+        Ok(ModelGroup {
+            assistant_id,
+            status,
+            sources,
+        })
     }
 
     /// Reads live settings with no history. Never call for an admitted job.
@@ -1396,6 +1440,7 @@ pub(super) mod tests {
     pub(in crate::daemon) struct AssistantOverrides {
         pub(super) execute: Box<ExecuteAssistant>,
         pub(in crate::daemon) models: Box<DiscoverModels>,
+        pub(in crate::daemon) local_group: Box<dyn Fn() -> ModelGroup + Send + Sync>,
         pub(in crate::daemon) ready: Box<CheckReady>,
         /// `None` types for real.
         pub(in crate::daemon) deliver: Option<Box<DeliverText>>,
@@ -1416,6 +1461,13 @@ pub(super) mod tests {
                 }),
                 models: Box::new(move |assistant_id, cancel| {
                     for_models(assistant_id).models(cancel)
+                }),
+                local_group: Box::new(|| ModelGroup {
+                    assistant_id: AssistantId::LocalModel,
+                    status: AssistantStatus::NotConfigured {
+                        fix: "choose a server",
+                    },
+                    sources: Vec::new(),
                 }),
                 ready: Box::new(move |assistant_id, cancel| {
                     assistant_factory(assistant_id).check_ready(cancel)

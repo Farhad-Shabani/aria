@@ -10,6 +10,9 @@ import "aria/daemon/v1/errors.proto";
 service ChatService {
   rpc ListAssistants(ListAssistantsRequest) returns (ListAssistantsResponse);
   rpc ListModels(ListAssistantModelsRequest) returns (ListAssistantModelsResponse);
+  // Unix socket only. Sends one group per assistant as it finishes, then
+  // closes. A source failure leaves the other groups available.
+  rpc ListModelCatalog(ListModelCatalogRequest) returns (stream ListModelCatalogResponse);
   // Check one assistant, as `ListAssistants` would. Starts no sign-in. An
   // assistant still signing in refuses with BUSY.
   rpc CheckAssistant(CheckAssistantRequest) returns (CheckAssistantResponse);
@@ -99,6 +102,35 @@ message ListAssistantModelsRequest {
 
 message ListAssistantModelsResponse {
   repeated AssistantModel models = 1;
+}
+
+message ListModelCatalogRequest {
+  // Ignore unknown IDs and duplicates. Empty requests use the original
+  // catalog set: Claude Code, Codex, Local Provider, and Antigravity.
+  repeated AssistantId supported_ids = 1;
+}
+
+message ListModelCatalogResponse {
+  Assistant assistant = 1;
+  // Used only when settings omit the assistant.
+  bool is_fallback_assistant = 2;
+  repeated ModelCatalogSource sources = 3;
+}
+
+message ModelCatalogSource {
+  // Absent for a command-line app. Otherwise the full provider endpoint.
+  optional string endpoint = 1;
+  repeated AssistantModel models = 2;
+  // Absent for a successful listing, even when the list is empty.
+  optional ErrorCode failure = 3;
+  ModelCatalogAlias saved_alias = 4;
+  // Other accepted spellings, so settings changes need no new probe.
+  map<string, string> other_aliases = 5;
+}
+
+message ModelCatalogAlias {
+  string saved_id = 1;
+  string listed_id = 2;
 }
 
 message CheckAssistantRequest {

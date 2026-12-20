@@ -11,7 +11,7 @@ mod cli_child;
 mod folders;
 mod local;
 mod models;
-pub use models::AssistantModel;
+pub use models::{AssistantModel, ModelGroup, ModelSource};
 mod process;
 mod projects;
 mod prompt_run;
@@ -41,7 +41,7 @@ pub(crate) use assistants::claude::extract_with_claude;
 pub use folders::{ChatFolders, RenameError, StartError};
 pub use local::{
     Ask, FoundModelServer, LocalAssistant, LocalSession, Recalled, SessionHistory,
-    find_model_servers,
+    find_model_servers, local_model_group,
 };
 pub use projects::{Ambiguous, DiscoverError, Focus, Mention, Project, Projects, ProjectsError};
 pub use prompt_run::{

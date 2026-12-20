@@ -37,10 +37,11 @@ final class AssistantEditsTests: XCTestCase {
     }
 
     func testModelIDsRejectOptionsWhitespaceAndOversizedValues() {
-        for modelID in ["", "provider/model-1.2:latest", "opus", "gpt-example"] {
+        for modelID in ["", "provider/model-1.2:latest", "opus", "gpt-example", "family\u{200D}v2"] {
             XCTAssertTrue(AssistantEdits.isValidModelID(modelID))
         }
-        for modelID in ["--help", "model name", "model\n", String(repeating: "a", count: 201)] {
+        let invalid = ["--help", "-\u{200D}a", "model name", "model\n", "a\u{85}b", "a\u{7F}b"]
+        for modelID in invalid + [String(repeating: "a", count: 201)] {
             XCTAssertFalse(AssistantEdits.isValidModelID(modelID))
         }
     }

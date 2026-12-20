@@ -2,7 +2,6 @@ import Foundation
 
 enum AssistantEdits {
     private static let maximumModelIDBytes = 200
-    private static let invalidModelCharacters = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
 
     static func modelID(in settings: Aria_Daemon_V1_Settings) -> String? {
         guard settings.hasAssistantID, settings.assistantID != .unspecified else { return nil }
@@ -21,8 +20,10 @@ enum AssistantEdits {
     }
 
     static func isValidModelID(_ modelID: String) -> Bool {
-        modelID.utf8.count <= maximumModelIDBytes && !modelID.hasPrefix("-")
-            && !modelID.unicodeScalars.contains { invalidModelCharacters.contains($0) }
+        modelID.utf8.count <= maximumModelIDBytes && modelID.unicodeScalars.first != "-"
+            && !modelID.unicodeScalars.contains {
+                $0.properties.isWhitespace || $0.properties.generalCategory == .control
+            }
     }
 }
 

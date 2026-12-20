@@ -224,8 +224,9 @@ struct PaletteActions {
             case .runPrompt, .runOneOff: "Run Prompt"
             case .openSettings, .openSetup, .newPrompt: "Open"
             case .clearHistory: "Clear…"
-            case .showHistory, .showPhonePairing, .listMicrophones: "Show"
+            case .showHistory, .showPhonePairing, .listMicrophones, .listModels: "Show"
             case .useMicrophone: "Use"
+            case .chooseModel: "Set as Default"
             case .addWord: "Add"
             case .listDictionary: "Show"
             case .listedWord: nil

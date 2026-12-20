@@ -121,6 +121,9 @@
   // Icons on a 16 pt grid.
   const P = 'fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"';
   const ICON = {
+    checkmark: `<g transform="scale(1.333)">${GLYPH.checkmark}</g>`,
+    sparkles: `<g transform="scale(1.333)">${GLYPH.sparkles}</g>`,
+    newPrompt: `<path ${P} d="M8 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8M6 10l.5-2L13 1.5l1.5 1.5L8 9.5z"/>`,
     search: `<circle ${P} cx="7" cy="7" r="4.6"/><path ${P} d="M10.4 10.4 14 14"/>`,
     mic: `<rect ${P} x="5.6" y="1.6" width="4.8" height="8" rx="2.4"/><path ${P} d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.2"/>`,
     waveform: `<path ${P} d="M2 8h.01M4.6 5.6v4.8M7.2 3v10M9.8 5v6M12.4 6.6v2.8M14.8 8h.01"/>`,
@@ -678,7 +681,7 @@
       const rows = HISTORY.filter((r) => r.text.toLowerCase().includes(query.toLowerCase()));
       let day = null;
       const list = rows.map((r, i) => `${r.day !== day ? `<div class="day">${(day = r.day)}</div>` : ""}${row(r.symbol, r.text, esc(r.detail), i === 0)}`).join("");
-      const field = query ? `<span>${esc(query)}</span><i class="caret"></i>` : '<span class="placeholder">Search commands and history</span>';
+      const field = query ? `<span>${esc(query)}</span><i class="caret"></i>` : '<span class="placeholder">Search</span>';
       const pills = `<span class="on">All</span>${SECTION_ICONS.map((name) => `<span>${icon(name)}</span>`).join("")}`;
       return `
       <div class="search">${icon("search")}${field}</div>
@@ -691,6 +694,33 @@
       <div class="head"><span class="back">‹</span><span class="name">Polish</span><span class="from">${icon("mic")}${esc(ENTRY)}</span></div>
       <div class="body">${esc(POLISHED)}</div>
       ${footer([["Copy", "⌘C"], ["Actions", "⌘K"], RULE, [`Type into ${esc(app)}`, "↩"]])}`,
+    commands: () => `
+      <div class="search">${icon("search")}<span>/</span><i class="caret"></i></div>
+      <div class="list">
+        ${row("waveform", "Transcribe System Audio", "", true)}
+        ${row("mic", "New Dictation", "")}
+        ${row("bubble", "Ask Claude Code", "")}
+        ${row("textBubble", "Polish", cap(1))}
+        ${row("textBubble", "Summarize", cap(2))}
+        ${row("textBubble", "Translate", cap(3))}
+        ${row("textBubble", "Shorten", cap(4))}
+        ${row("textBubble", "Draft a reply", cap(5))}
+        ${row("newPrompt", "New Prompt…", "")}
+        ${row("mic", "Choose Microphone…", "")}
+        ${row("sparkles", "Choose Assistant Model…", "")}
+      </div>
+      ${footer([["Start", "↩"]], '<span class="note">Esc to search everything</span>')}`,
+    models: () => `
+      <div class="search">${icon("search")}<span class="chip">${icon("sparkles")}Model</span><span class="placeholder">Search models or assistants</span></div>
+      <div class="list">
+        ${row("sparkles", "Assistant Default", "Claude Code")}
+        ${row("checkmark", "Sonnet", "Claude Code", true)}
+        ${row("sparkles", "Opus", "Claude Code")}
+        ${row("sparkles", "Assistant Default", "Codex")}
+        ${row("sparkles", "GPT-5.5", "Codex")}
+        ${row("sparkles", "qwen:latest", "Local Provider · 127.0.0.1:11434")}
+      </div>
+      ${footer([["Set as Default", "↩"]], '<span class="note">Assistant Settings…</span>')}`,
     prompts: () => `
       <div class="search">${icon("search")}<span class="chip">${icon("mic")}${esc(ENTRY)}</span><span class="placeholder">Search prompts</span></div>
       <div class="list">
