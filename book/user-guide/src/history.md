@@ -2,13 +2,10 @@
 
 # History
 
-History keeps your dictations, [transcripts](./transcribe-system-audio.md), and
-[chats](./chat.md), so you can find, reuse, or delete them. On a Mac, browse it
-in the [search bar](./search-bar.md). On Linux,
+Find, reuse, or delete dictations, [transcripts](./transcribe-system-audio.md),
+and [chats](./chat.md). **Aria stores this text on your computer.** On your
+Mac, open the [search bar](./search-bar.md). On Linux,
 [use a terminal](#use-a-terminal).
-
-**History stores your text on your computer.** You can turn it off or delete
-entries. [Privacy](./privacy.md) lists the other places your text can go.
 
 ## What history keeps {#saving}
 
@@ -19,9 +16,8 @@ history**, or run:
 aria settings set history.enabled off
 ```
 
-That stops Aria from saving new entries. Existing entries stay until you delete
-them or they expire. [Assistants such as Antigravity](./privacy.md#chats) can
-still save chats for follow-up questions.
+Existing entries stay until you delete them or they expire. Your assistant
+may still [save its own chats](./privacy.md#chats).
 
 | Kept | For |
 |---|---|
@@ -94,26 +90,17 @@ history doesn't list. Deletion isn't secure erasure and can't remove backups.
 
 ## Use a terminal
 
-Every command takes an entry's ID from `aria history list`:
+To find an entry's ID, run:
 
-| Command | Does |
-|---|---|
-| `aria history list` | Lists entries. Add `--section`, `--query TEXT`, or `--json` |
-| `aria history show 42` | Prints its text, or a long transcript's start and file path |
-| `aria history results 42` | Prints its prompt results |
-| `aria history rename 42 NAME` | Names it. Leave out `NAME` to clear it |
-| `aria history retry 42` | Transcribes its recording again |
-| `aria history delete 42` | Deletes it, its results, and its recording |
-| `aria history chat show NAME` | Prints a whole chat. Also `rename` and `delete` |
+```sh
+aria history list
+```
 
-To delete everything:
+**You can't undo clearing history.** To delete all entries, run:
 
 ```sh
 aria history clear
 ```
 
-`delete` and `clear` ask you to confirm. In a script, add `--yes`. To clear one
-section, add `--section` with `dictation`, `transcription`, or `chat`. Clearing
-can't be undone.
-
-Next, see what's in [the menu bar](./menu-bar.md).
+To clear one section, add `--section` with `dictation`, `transcription`, or
+`chat`. See [all history commands](./cli.md#history).

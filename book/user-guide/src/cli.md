@@ -137,7 +137,7 @@ inspect [Memory](./memory.md). Pass `--assistant` as `claude-code`, `codex`,
 | `aria ask --cancel TICKET` | Cancel a pending detached ask |
 | `aria assistant models` | List models an assistant offers (`--assistant`, `--json`) |
 | `aria assistant status` | Check whether an assistant is ready, exiting 1 if not (`--assistant`, `--json`) |
-| `aria assistant sign-in` | [Sign in](./chat.md#sign-in-to-your-assistant) with a browser (`--assistant`) or add `--device-code` for Codex only |
+| `aria assistant sign-in` | Sign in (`--assistant`, Codex: `--device-code`) |
 
 Options for `aria ask`:
 

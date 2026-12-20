@@ -2,14 +2,13 @@
 
 # Prompts
 
-Turn what you say into finished text where you're typing. Aria sends your words
-and the prompt's instructions to your [Chat assistant](./chat.md#before-you-start)
+Turn what you say into finished text where you're typing. Aria sends your
+words and instructions to your [Chat assistant](./chat.md#before-you-start)
 as text, never audio.
 
-**Claude Code, Codex, and Antigravity may send that text to cloud services.**
-See [Privacy](./privacy.md#prompts).
+**Your assistant may send that text to cloud services.** See
+[Privacy](./privacy.md#prompts).
 
-Say “tell Sam I'm running late”, and a Reply prompt types a friendly message.
 Prompt shortcuts need the Mac app open.
 
 <aria-pill-run script="prompt"></aria-pill-run>
@@ -26,8 +25,7 @@ On a Mac:
 3. Type the instructions under **Instructions**.
 4. Press **⌘↩** to save.
 
-A few plain lines are enough. For example, a Polish prompt set to **Rewrite
-them**:
+For example, to clean up a dictation, choose **Rewrite them** and enter:
 
 ```markdown
 Turn this into clean written text. Remove filler words and fix grammar.
@@ -38,8 +36,7 @@ Each prompt is a Markdown file in `~/.aria/prompts`, named after the prompt. To
 use an existing file, click **Choose…** in that form, or **+** in **Settings →
 Prompts**. You can have up to 16 prompts.
 
-Aria asks your assistant to turn off tools for reading files, searching the
-web, and running commands. For project help, use [Chat](./chat.md).
+For help with project files, use [Chat](./chat.md).
 
 ## Add a shortcut
 
@@ -91,55 +88,25 @@ The first nine prompts that are on get a number.
 
 ## Use a terminal
 
-Prompts run from a terminal on a Mac or Linux, with Aria's background service
-running:
+On a Mac or Linux, keep Aria's background service running. To add a prompt:
+
+```sh
+aria prompt add --name Polish --instructions "Turn this into clean text."
+```
+
+To try it:
 
 ```sh
 aria prompt run Polish --text "so um I think we ship on friday"
 ```
 
-The command prints the reply. Without `--text`, it reads text you pipe in.
-**Esc** or **Ctrl-C** cancels.
-
-| Add | To |
-|---|---|
-| `--entry ID` | Run it on a [history](./history.md) entry |
-| `--mode insert-or-copy` | Type or copy the reply, as a dictation does |
-| `--instructions TEXT` | Run your own instructions once, in place of a name |
-
-With `--entry`, the reply also goes under that entry, while **Save history** is
-on. Your own instructions run as **Write from them**.
-
-To add a prompt:
-
-```sh
-aria prompt add \
-  --name Polish \
-  --instructions "Turn this into clean written text."
-```
-
-Add `--kind compose` for **Write from them**, or `--file FILE` to use a file.
-Other commands take a prompt's ID or name:
-
-| Command | Does |
-|---|---|
-| `aria prompt list` | Lists prompts and their IDs. Add `--json` |
-| `aria prompt remove Polish` | Removes it. Its file stays |
-
-To turn a prompt off, run `aria settings set prompts.ID.enabled off`. See the
-[CLI reference](./cli.md#prompts) for all `aria prompt` subcommands.
+You should see the reply in your terminal. Without `--text`, Aria reads text
+you pipe in. See [all prompt commands](./cli.md#prompts).
 
 ## When it fails
 
-If a prompt fails, the status pill shows an error and nothing types in. A
-shortcut run keeps nothing in history, so say it again. Common causes:
+If a shortcut fails, Aria keeps nothing in history. Before you try again:
 
-- The prompt file moved. Its row in Settings shows **File not found**. Choose
-  the file again.
-- The prompt file is empty, larger than 16 KiB, or not text.
-- Your assistant isn't installed or signed in. Check it in **Settings → General
-  → Assistant** or with `aria assistant status`, and see
-  [Sign in to your assistant](./chat.md#sign-in-to-your-assistant).
-
-Next, let your assistant remember things across chats with
-[Memory](./memory.md).
+- If **Settings → Prompts** shows **File not found**, choose the file again.
+- Check that the file contains text and is no larger than 16 KiB.
+- Check that you've [signed in](./chat.md#sign-in-to-your-assistant).

@@ -74,19 +74,16 @@ stay on your computer.
 
 ## Chats
 
-Chats send your request to the assistant you chose.
+Aria sends your request to the assistant you choose.
 
 - **Cloud assistants:** Claude Code, Codex, and Antigravity may send your
-  request and project content to cloud services and keep their own records.
-  Aria uses each assistant's settings to limit file changes. These settings
-  don't prevent the assistant from sending files to its provider.
-- **Antigravity:** Aria gives `agy` its own home in `~/.aria/antigravity-home/`.
-  It saves chats in `~/.aria/antigravity/` to answer follow-up questions.
-  **Antigravity saves chats even with Aria's history
-  off.** Deleting a chat or clearing Aria's history leaves these files in place.
-- **Signing in:** Your assistant's command-line app signs in with its provider
-  and keeps the credentials. Claude Code and Antigravity open your browser.
-  For Codex, Aria shows the sign-in link or one-time code without saving it.
+  request and project files to cloud services. Read-only settings limit file
+  changes, not what your assistant can send.
+- **Antigravity:** Even with **Save history** off, Antigravity saves chats in
+  `~/.aria/antigravity/` for follow-up questions.
+- **Signing in:** Your assistant keeps your credentials. Aria doesn't save
+  sign-in links or one-time codes.
+
 - **Local Provider:** Sends your request to `provider.endpoint`, plus the chat
   so far when history is on. If `provider.endpoint` isn't set on a Mac, Settings
   picks the first server that answers on a common port. That server decides
@@ -103,11 +100,10 @@ Chats send your request to the assistant you chose.
 assistant, as [chats](#chats) do. Running a prompt on a history entry sends that
 entry's text, such as a whole transcript.
 
-- **What the assistant can use:** Aria starts each run without a project,
-  earlier chat, or Memory. Aria asks the assistant to turn off tools for
-  reading files, searching the web, and running commands.
-- **Antigravity:** Each prompt uses a temporary folder separate from
-  Antigravity's saved chats.
+- **Access:** Aria starts each prompt without your project, earlier chats, or
+  Memory. It asks your assistant to turn off tools for reading files,
+  searching the web, and running commands.
+
 - **History:** Aria doesn't save prompt recordings in history. With history on,
   Aria saves a result under its entry and deletes it with that entry.
 
