@@ -286,7 +286,7 @@ impl CachePreview {
 
 pub struct Cache {
     dir: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl Cache {
@@ -332,7 +332,7 @@ impl Cache {
         }
         Ok(Self {
             dir: dir.to_owned(),
-            _lock: lock,
+            lock,
         })
     }
 
@@ -457,6 +457,15 @@ impl Cache {
         let _ = pending.keep();
         drop(stale);
         Ok(())
+    }
+}
+
+impl Drop for Cache {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the locked descriptor open until exec.
+        if let Err(error) = self.lock.unlock() {
+            tracing::warn!(%error, "failed to unlock the speech cache");
+        }
     }
 }
 
@@ -765,11 +774,13 @@ mod tests {
 
     #[test]
     fn a_second_cache_on_the_same_folder_is_refused_until_the_first_drops() {
-        let harness = Harness::new();
-        let dir = harness.directory.path().join("cache");
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path().join("cache");
+        let first = Cache::open(&dir).unwrap();
+        let _inherited = first.lock.try_clone().unwrap();
 
         let busy = Cache::open(&dir);
-        drop(harness.cache);
+        drop(first);
 
         assert!(
             matches!(busy, Err(CacheError::Busy { .. })),
