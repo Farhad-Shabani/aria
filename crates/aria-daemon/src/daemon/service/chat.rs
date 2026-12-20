@@ -149,14 +149,15 @@ impl Stream for SignInEvents {
 impl wire::chat_service_server::ChatService for ChatRpc {
     async fn list_assistants(
         &self,
-        _request: Request<wire::ListAssistantsRequest>,
+        request: Request<wire::ListAssistantsRequest>,
     ) -> Result<Response<wire::ListAssistantsResponse>, Status> {
         const METHOD: &str = "ChatService/ListAssistants";
         let runtime = Arc::clone(&self.runtime);
         let cancellation = self.shutdown.child_token();
         let _cancel_on_drop = cancellation.clone().drop_guard();
         let cancel = CancelToken::from_fn(move || cancellation.is_cancelled());
-        let assistants = super::blocking(METHOD, move || runtime.assistants(&cancel)).await?;
+        let ids = request.into_inner().assistant_ids();
+        let assistants = super::blocking(METHOD, move || runtime.assistants(ids, &cancel)).await?;
         super::served(METHOD);
         Ok(Response::new(assistants.into()))
     }
@@ -929,7 +930,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn listed_assistants_carry_their_status_and_fix() {
+    async fn an_older_client_gets_only_the_assistants_it_knows_with_their_status_and_fix() {
         let directory = tempfile::tempdir().expect("test directory");
         let log = Arc::new(Mutex::new(Log::default()));
         let (mut runtime, _events) = runtime_with(directory.path(), logging_assistants(&log));
@@ -940,12 +941,13 @@ mod tests {
                 AssistantId::LocalModel => AssistantStatus::ModelMissing {
                     model: "qwen".to_owned(),
                 },
+                AssistantId::Antigravity => panic!("the client did not request this check"),
             });
         let harness = harness(runtime, DaemonLifetime::Persistent);
 
         let listed = harness
             .rpc
-            .list_assistants(tonic::Request::new(wire::ListAssistantsRequest {}))
+            .list_assistants(Request::new(wire::ListAssistantsRequest::default()))
             .await
             .expect("the list")
             .into_inner()
@@ -990,6 +992,39 @@ mod tests {
 
     type Checks = Arc<Mutex<Vec<AssistantId>>>;
 
+    #[tokio::test]
+    async fn a_newer_client_checks_only_shared_assistants_once_in_daemon_order() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let checked = Checks::default();
+        let (rpc, ()) = signing(directory.path(), |assistants| {
+            checking(assistants, &checked, |_| AssistantStatus::Ready);
+        });
+        let listed = rpc
+            .list_assistants(Request::new(wire::ListAssistantsRequest {
+                supported_ids: vec![4, 99, 2, 4],
+            }))
+            .await
+            .expect("unknown IDs are ignored")
+            .into_inner()
+            .assistants;
+
+        assert_eq!(
+            *checked.lock().unwrap(),
+            [AssistantId::Codex, AssistantId::Antigravity]
+        );
+        assert_eq!(listed.iter().map(|row| row.id).collect::<Vec<_>>(), [2, 4]);
+        let antigravity = &listed[1];
+        assert_eq!(antigravity.name, "Antigravity");
+        assert!(!antigravity.needs_model);
+        let Some(wire::assistant::Kind::CommandLineApp(app)) = &antigravity.kind else {
+            panic!("Antigravity uses the agy CLI");
+        };
+        assert_eq!(app.sign_in_methods, [wire::SignInMethod::Browser as i32]);
+        assert_eq!(app.browser(), wire::AssistantBrowserOpener::App);
+        assert_eq!(app.terminal.as_ref().unwrap().command, "agy login");
+        assert_eq!(app.status_command, "agy login --status");
+    }
+
     fn checking(
         assistants: &mut AssistantOverrides,
         checked: &Checks,
@@ -1008,7 +1043,9 @@ mod tests {
     fn codex_signed_out(assistant_id: AssistantId) -> AssistantStatus {
         match assistant_id {
             AssistantId::Codex => AssistantStatus::SignedOut { fix: "sign in" },
-            AssistantId::ClaudeCode | AssistantId::LocalModel => AssistantStatus::Ready,
+            AssistantId::ClaudeCode | AssistantId::LocalModel | AssistantId::Antigravity => {
+                AssistantStatus::Ready
+            }
         }
     }
 
@@ -1155,6 +1192,10 @@ mod tests {
             (wire::AssistantId::LocalModel as i32, browser),
             (
                 wire::AssistantId::ClaudeCode as i32,
+                wire::SignInMethod::DeviceCode as i32,
+            ),
+            (
+                wire::AssistantId::Antigravity as i32,
                 wire::SignInMethod::DeviceCode as i32,
             ),
         ] {
@@ -1762,6 +1803,7 @@ mod tests {
                 (AssistantId::ClaudeCode, AssistantReadiness::Ready),
                 (AssistantId::Codex, AssistantReadiness::SignedOut),
                 (AssistantId::LocalModel, AssistantReadiness::Ready),
+                (AssistantId::Antigravity, AssistantReadiness::Ready),
             ]
         );
         let before = before.expect("the check answers");

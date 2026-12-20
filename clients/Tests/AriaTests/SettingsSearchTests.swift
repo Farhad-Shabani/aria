@@ -13,6 +13,11 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertEqual(
             SettingsSearch.results(for: "silence"),
             [SettingsSearch.Result(pane: .dictation, rows: [.autoStop])])
+        for query in ["Antigravity", "agy"] {
+            XCTAssertEqual(
+                SettingsSearch.results(for: query),
+                [SettingsSearch.Result(pane: .general, rows: [.assistant])])
+        }
     }
 
     func testAPaneTitleMatchListsThatPaneWithNoRows() {

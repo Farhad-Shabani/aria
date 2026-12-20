@@ -11,6 +11,9 @@ publish              = false
 [lints]
 workspace = true
 
+[features]
+test-util = [  ]
+
 [dependencies]
 aria-kit        = { workspace = true }
 aria-platform   = { workspace = true, features = [ "sqlite" ] }

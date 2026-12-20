@@ -6,16 +6,25 @@ struct SettingsClient: SettingsTransport {
     func snapshot() async throws -> Aria_Daemon_V1_SettingsSnapshot {
         try await DaemonTransport.call { client, options in
             try await Aria_Daemon_V1_SettingsService.Client(wrapping: client)
-                .get(request: ClientRequest(message: .init()), options: options) { try $0.message }
+                .get(
+                    request: ClientRequest(
+                        message: .with {
+                            $0.supportedAssistantIds = Aria_Daemon_V1_AssistantId.supported
+                        }), options: options
+                ) { try $0.message }
         }
     }
 
     func update(
         _ request: Aria_Daemon_V1_UpdateSettingsRequest
     ) async throws -> Aria_Daemon_V1_UpdateSettingsResponse {
-        try await DaemonTransport.call { client, options in
+        let message = Aria_Daemon_V1_UpdateSettingsRequest.with {
+            $0 = request
+            $0.supportedAssistantIds = Aria_Daemon_V1_AssistantId.supported
+        }
+        return try await DaemonTransport.call { client, options in
             try await Aria_Daemon_V1_SettingsService.Client(wrapping: client)
-                .update(request: ClientRequest(message: request), options: options) { try $0.message }
+                .update(request: ClientRequest(message: message), options: options) { try $0.message }
         }
     }
 

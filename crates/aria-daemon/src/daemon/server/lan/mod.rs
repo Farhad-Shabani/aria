@@ -570,7 +570,7 @@ mod tests {
 
     async fn settings(channel: &Channel) -> tonic::Code {
         wire::settings_service_client::SettingsServiceClient::new(channel.clone())
-            .get(wire::GetSettingsRequest {})
+            .get(wire::GetSettingsRequest::default())
             .await
             .expect_err("the stand-in settings refuse every call")
             .code()

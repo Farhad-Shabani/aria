@@ -80,7 +80,10 @@ enum SettingsRow: CaseIterable, Identifiable {
         switch self {
         case .openAtLogin: ["Startup", "login items"]
         case .assistant:
-            ["chat", "Claude", "Codex", "model", "Local Provider", "model server", "Ollama", "port", "endpoint"]
+            [
+                "chat", "Claude", "Codex", "Antigravity", "agy", "model", "Local Provider", "model server", "Ollama",
+                "port", "endpoint",
+            ]
         case .showStatusPill: ["On Screen", "indicator"]
         case .showInlinePreview: ["On Screen", "cursor", "ghost"]
         case .showCaptions: ["On Screen", "subtitles", "transcript"]

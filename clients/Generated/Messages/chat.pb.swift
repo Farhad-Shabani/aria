@@ -159,6 +159,7 @@ public nonisolated enum Aria_Daemon_V1_AssistantId: SwiftProtobuf.Enum, Swift.Ca
   /// A model on the local provider, set by `provider.endpoint` and
   /// `[assistant.models] local-model`.
   case localModel // = 3
+  case antigravity // = 4
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -171,6 +172,7 @@ public nonisolated enum Aria_Daemon_V1_AssistantId: SwiftProtobuf.Enum, Swift.Ca
     case 1: self = .claudeCode
     case 2: self = .codex
     case 3: self = .localModel
+    case 4: self = .antigravity
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -181,6 +183,7 @@ public nonisolated enum Aria_Daemon_V1_AssistantId: SwiftProtobuf.Enum, Swift.Ca
     case .claudeCode: return 1
     case .codex: return 2
     case .localModel: return 3
+    case .antigravity: return 4
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -191,6 +194,7 @@ public nonisolated enum Aria_Daemon_V1_AssistantId: SwiftProtobuf.Enum, Swift.Ca
     .claudeCode,
     .codex,
     .localModel,
+    .antigravity,
   ]
 
 }
@@ -372,6 +376,11 @@ public nonisolated struct Aria_Daemon_V1_ListAssistantsRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
+
+  /// Older clients reject unknown IDs. Check and return only the IDs the
+  /// client knows, once each in daemon order. Ignore unknown IDs. An empty
+  /// list means Claude Code, Codex, and Local Provider.
+  public var supportedIds: [Aria_Daemon_V1_AssistantId] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1501,7 +1510,7 @@ nonisolated extension Aria_Daemon_V1_AssistantBrowserOpener: SwiftProtobuf._Prot
 }
 
 nonisolated extension Aria_Daemon_V1_AssistantId: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0ASSISTANT_ID_UNSPECIFIED\0\u{1}ASSISTANT_ID_CLAUDE_CODE\0\u{1}ASSISTANT_ID_CODEX\0\u{1}ASSISTANT_ID_LOCAL_MODEL\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0ASSISTANT_ID_UNSPECIFIED\0\u{1}ASSISTANT_ID_CLAUDE_CODE\0\u{1}ASSISTANT_ID_CODEX\0\u{1}ASSISTANT_ID_LOCAL_MODEL\0\u{1}ASSISTANT_ID_ANTIGRAVITY\0")
 }
 
 nonisolated extension Aria_Daemon_V1_AssistantStatus: SwiftProtobuf._ProtoNameProviding {
@@ -1518,18 +1527,29 @@ nonisolated extension Aria_Daemon_V1_ChatStep: SwiftProtobuf._ProtoNameProviding
 
 nonisolated extension Aria_Daemon_V1_ListAssistantsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ListAssistantsRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}supported_ids\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    // Load everything into unknown fields
-    while try decoder.nextFieldNumber() != nil {}
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedEnumField(value: &self.supportedIds) }()
+      default: break
+      }
+    }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.supportedIds.isEmpty {
+      try visitor.visitPackedEnumField(value: self.supportedIds, fieldNumber: 1)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Daemon_V1_ListAssistantsRequest, rhs: Aria_Daemon_V1_ListAssistantsRequest) -> Bool {
+    if lhs.supportedIds != rhs.supportedIds {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

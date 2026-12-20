@@ -1,157 +1,131 @@
-{{#title Chat with Claude Code, Codex, or a local model by voice - Aria User Guide}}
+{{#title Chat by voice or in a terminal - Aria User Guide}}
 
 # Chat
 
-Ask Claude Code, Codex, or a local model a question by voice. Your assistant can
-work in your project folder, so you can ask about your code.
-
-**Your request, and project files your assistant reads, may go to cloud
-services.** Only text goes, never audio. Your assistant keeps its own records of
-each chat. See [Privacy](./privacy.md#chats). To keep requests on your computer,
+Ask a question by voice or in a terminal. **Your assistant
+may send your question and project files to cloud services.** Aria sends your
+assistant text, never audio. Your assistant may [save chats](./privacy.md#chats)
+even with **Save history** off. To keep requests on your computer,
 [use a local model](#use-a-local-model).
 
 ## Before you start
 
-1. Install [Claude Code](https://code.claude.com/docs/en/setup) or the
-   [Codex CLI](https://learn.chatgpt.com/docs/codex/cli).
-2. Check that `claude` or `codex` runs in your terminal.
-3. [Choose it](#choose-an-assistant) in **Settings → General → Assistant** (or
-   via CLI on Linux).
-4. [Sign in to your assistant](#sign-in-to-your-assistant).
+Install one assistant. Check that its command runs in your terminal.
 
-If you installed it after Aria started,
-[restart Aria](./settings.md#apply-changes) so it can find the assistant.
+| Assistant | Command | `assistant.id` |
+|---|---|---|
+| [Claude Code](https://code.claude.com/docs/en/setup) | `claude` | `claude-code` |
+| [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) | `codex` | `codex` |
+| [Antigravity CLI](https://antigravity.google/download/#antigravity-cli) | `agy` | `antigravity` |
+
+If Aria was open, [restart Aria](./settings.md#apply-changes).
+[Choose your assistant](#choose-an-assistant), then
+[sign in](#sign-in-to-your-assistant).
 
 ## Ask by voice
 
-On a Mac, you can ask without a project.
+On your Mac, you can ask without a project.
 
 1. Hold the Aria key and tap **Shift**, then let go.
 2. Ask your question.
 3. Tap the Aria key to send.
 
-You should see the chat open in the search bar, with the reply arriving under
-your question. To cancel while your assistant thinks, tap the Aria key once
-more.
+The reply appears in the search bar. To cancel while you wait, tap the Aria
+key again.
 
 <aria-pill-run script="ask"></aria-pill-run>
 
-Once the reply arrives, your next ask continues the same chat. This works while
-the search bar shows the chat. Close the search bar, and the next ask starts a
-new chat.
-
 ## Continue a chat
 
-On a Mac:
+Ask again to continue. Close the search bar to start a new chat.
+To reopen a saved chat on your Mac:
 
-1. Open the search bar, select a chat under **Chat History**, and press **⌘↩**.
-2. After the reply arrives, type your follow-up or dictate it with the Aria key.
-3. Press **Return** to send it.
+1. Select it under **Chat History** in the search bar and press **⌘↩**.
+2. Type or dictate your question.
+3. Press **Return**.
 
-The follow-up goes to the same assistant, in the same folder. In the chat:
+The same assistant answers in the same folder.
 
 | Press | To |
 |---|---|
 | **↑** or **↓** | Select a question or reply |
 | **⇧↑** or **⇧↓** | Select more |
 | **⌘C** | Copy the selection |
-| **Return**, with nothing typed | Type the selection into the app you came from |
+| **Return**, with nothing typed | Type the selection in the previous app |
 | **⌘.** | Stop a reply |
 | **⌘E** | Rename the chat |
 
 ## Ask about an entry {#ask-about-an-entry-or-a-result}
 
-You can ask about a dictation, a transcript, or a prompt result. This starts a
-new chat that quotes it.
+Start a chat that quotes a dictation, transcript, or prompt result:
 
-1. In the search bar, select an entry and press **⌘↩**.
-2. Press **↑** or **↓** to choose its text or one of its prompt results.
-3. Type a question in the field at the bottom, then press **Return**.
+1. Select the entry in the search bar and press **⌘↩**.
+2. Press **↑** or **↓** to choose the text to quote.
+3. Type your question and press **Return**.
 
 ## Use a terminal {#ask-in-a-terminal}
 
-`aria ask` works on a Mac and on Linux. Open a terminal in a project you're
-comfortable sharing, then run:
+On a Mac or Linux, open a terminal in a project you're comfortable sharing:
 
 ```sh
 aria ask --project "$PWD" "What does this project do?"
 ```
 
-You should see the reply in your terminal. `--project` gives your assistant a
-folder to work in. Your assistant runs with read-only settings to limit file
-changes. It can still read files and send their content to its service.
+The reply appears in your terminal. Antigravity doesn't load project
+instructions automatically. Ask it to read the file by name.
 
-Leave out the question to speak it instead. Silence ends the recording. Press
-**Esc** or **Ctrl-C** to cancel.
+Omit the question to speak instead. Silence ends the recording. Press **Esc**
+or **Ctrl-C** to cancel.
 
-Each request continues the chat for that folder and assistant. This chat is
-separate from your chats in the search bar. To start fresh, add `--new`. To keep
-separate chats in one folder, add `--chat NAME`. See the
-[CLI reference](./cli.md#ask-and-assistants) for all `aria ask` options.
+Each folder and assistant has a chat separate from the search bar. Add `--new`
+to start fresh. See [all `aria ask` options](./cli.md#ask-and-assistants).
 
 ## Choose an assistant
 
-On a Mac, open **Settings → General → Assistant** to choose an **Assistant** and
-a **Model**. Claude Code is the default. A change applies to the next chat or
-prompt. If yours isn't installed, click **Open Install Page**, or switch to an
-installed one offered below it.
+On your Mac, choose your assistant in **Settings → General → Assistant**.
+Changes apply to the next chat or prompt. Claude Code is the default. If your
+assistant is missing, click **Open Install Page**.
 
-**Default** lets the assistant choose a model, and **Other…** takes a model ID.
-[Local Provider](#use-a-local-model) has no default, so it needs a model.
-
-To choose them in a terminal:
+In a terminal, choose an assistant by ID. For example:
 
 ```sh
-aria settings set assistant.id codex
-aria assistant models
-aria settings set assistant.models.codex "MODEL_ID"
+aria settings set assistant.id antigravity
 ```
-
-`assistant.id` takes `claude-code`, `codex`, or `local-model`. `aria assistant
-models` lists the model IDs your assistant offers. For one request only, add
-`--assistant codex` or `--model "MODEL_ID"`.
 
 ## Sign in to your assistant
 
-Your assistant's command-line app signs in with its provider and keeps its own
-credentials. Aria never asks for your password or API key.
+On your Mac, click **Sign In** in **Settings → General → Assistant**. Leave
+Settings open while you sign in.
 
-On a Mac:
+If Codex can't finish signing in, click **Cancel**, then **Use Device Code**
+and **Open Device Page**. Your ChatGPT account or workspace must allow device
+codes.
 
-1. Open **Settings → General → Assistant**.
-2. If your assistant isn't signed in, click **Sign In**.
-3. Finish signing in with your browser.
-
-Once signed in, your assistant's models appear under **Model**.
-
-If Codex can't finish in your browser, click **Cancel**, then **Use Device
-Code** and **Open Device Page**. Your ChatGPT account or workspace must allow
-device code sign-in.
-
-To sign in from a terminal, such as on Linux:
+In a terminal, check whether you need to sign in:
 
 ```sh
 aria assistant status
+```
+
+If you're signed out, run:
+
+```sh
 aria assistant sign-in
 ```
 
-For Claude Code, `claude` opens your browser. For Codex, Aria prints the sign-in
-page and opens it on your Mac. Over SSH, add `--device-code` for Codex. You
-should see that your assistant is signed in.
+Finish signing in through your browser. For Codex over SSH, add `--device-code`.
 
-**`codex login` signs out the Codex account you use now before it signs in.**
-If Aria can't sign your assistant in, run `claude auth login` or `codex login`.
+After sign-in, choose a **Model** in Settings. In a terminal, run
+`aria assistant models` to list model IDs. For Antigravity, set
+`assistant.models.antigravity` to the ID you want.
 
 ## Use a local model
 
-The **Local Provider** assistant sends your request to a model server on your
-computer, such as [Ollama](https://ollama.com). It can't read your project, and
-it remembers a chat only while **Save history** is on.
+**Local Provider** can't read project files. It remembers chats only with
+**Save history** on.
 
-**A cloud model sends your request off your computer.** Choose a model that runs
-on your computer.
-
-Download a model:
+**Cloud models send your request off your computer.** Download a model that
+runs locally. For example, with [Ollama](https://ollama.com):
 
 ```sh
 ollama pull qwen2.5:3b
@@ -177,6 +151,5 @@ local-model = "qwen2.5:3b"
 
 Then run `aria settings set assistant.id local-model`.
 
-If a chat can't start its assistant, see
-[Troubleshooting](./troubleshooting.md#chat-cant-start). Next, turn what you say
-into finished text with a [prompt](./prompts.md).
+If you can't start a chat, see
+[Troubleshooting](./troubleshooting.md#chat-cant-start).

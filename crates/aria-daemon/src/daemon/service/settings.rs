@@ -3,9 +3,11 @@
 use tokio::sync::watch;
 use tonic::{Request, Response, Status};
 
+use crate::ipc::protocol::supports_assistant;
 use crate::ipc::wire;
-use aria_settings::SettingsPatch;
-use aria_settings::SettingsStatus;
+use aria_settings::config::AssistantId;
+use aria_settings::rpc::{RpcErrorCode, RpcFailure};
+use aria_settings::{SettingsPatch, SettingsSnapshot, SettingsStatus, UpdateResult};
 
 use super::super::settings::SettingsHandle;
 use super::invalid_request;
@@ -27,15 +29,50 @@ impl SettingsRpc {
     }
 }
 
+fn require_support(method: &'static str, ids: &[i32], id: AssistantId) -> Result<(), Status> {
+    if supports_assistant(ids, id) {
+        return Ok(());
+    }
+    // Omitting the selection makes older clients send asks to their default.
+    Err(super::failed(
+        method,
+        RpcFailure::new(
+            RpcErrorCode::Unsupported,
+            format!(
+                "Update Aria to use the selected assistant, {}.",
+                id.display_name()
+            ),
+        ),
+    ))
+}
+
+fn project(
+    method: &'static str,
+    ids: &[i32],
+    snapshot: &mut SettingsSnapshot,
+) -> Result<(), Status> {
+    require_support(method, ids, snapshot.settings.resolve_assistant_id())?;
+    snapshot
+        .settings
+        .assistant_models
+        .retain(|&id, _| supports_assistant(ids, id));
+    Ok(())
+}
+
 #[tonic::async_trait]
 impl wire::settings_service_server::SettingsService for SettingsRpc {
     async fn get(
         &self,
-        _request: Request<wire::GetSettingsRequest>,
+        request: Request<wire::GetSettingsRequest>,
     ) -> Result<Response<wire::SettingsSnapshot>, Status> {
         const METHOD: &str = "SettingsService/Get";
         match self.settings.get().await {
-            Ok(snapshot) => {
+            Ok(mut snapshot) => {
+                project(
+                    METHOD,
+                    &request.get_ref().supported_assistant_ids,
+                    &mut snapshot,
+                )?;
                 super::served(METHOD);
                 Ok(Response::new((&snapshot).into()))
             }
@@ -48,10 +85,34 @@ impl wire::settings_service_server::SettingsService for SettingsRpc {
         request: Request<wire::UpdateSettingsRequest>,
     ) -> Result<Response<wire::UpdateSettingsResponse>, Status> {
         const METHOD: &str = "SettingsService/Update";
-        let (expected_revision, patch) = <(u64, SettingsPatch)>::try_from(request.into_inner())
+        let mut request = request.into_inner();
+        let ids = std::mem::take(&mut request.supported_assistant_ids);
+        let (expected_revision, patch) = <(u64, SettingsPatch)>::try_from(request)
             .map_err(|error| invalid_request(METHOD, &error))?;
+        // Check before writing. The revision check catches a concurrent change.
+        if !AssistantId::ALL
+            .iter()
+            .all(|&id| supports_assistant(&ids, id))
+        {
+            let mut current = self
+                .settings
+                .get()
+                .await
+                .map_err(|e| super::failed(METHOD, &e))?;
+            project(METHOD, &ids, &mut current)?;
+            if current.revision != expected_revision {
+                super::served(METHOD);
+                return Ok(Response::new(UpdateResult::Conflict(current).into()));
+            }
+            if let Some(id) = patch.assistant_id {
+                require_support(METHOD, &ids, id)?;
+            }
+        }
         match self.settings.update(expected_revision, patch).await {
-            Ok(update) => {
+            Ok(mut update) => {
+                let (UpdateResult::Updated { snapshot, .. } | UpdateResult::Conflict(snapshot)) =
+                    &mut update;
+                project(METHOD, &ids, snapshot)?;
                 super::served(METHOD);
                 Ok(Response::new(update.into()))
             }

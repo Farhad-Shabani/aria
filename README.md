@@ -36,7 +36,7 @@ On Linux, [install Aria](https://docs.ariavoice.dev/user-guide/quick-start.html#
 - **[Project vocabulary](https://docs.ariavoice.dev/user-guide/project-spellings.html#choose-a-folder):** Aria automatically uses your project’s spellings as you dictate.
 - **Dictate from your iPhone or Apple Watch** into an app on any paired Mac.
 - **Personalize dictation:** filter other voices, teach Aria your vocabulary, and set per-app rules.
-- **Ask your assistant** a question by voice, then ask a follow-up.
+- **Ask Claude Code, Codex, Antigravity, or a local model** a question by voice, then ask a follow-up.
 - **Rewrite** or translate your words with your own prompts.
 - **Open a saved dictation** and ask your assistant to summarize or rewrite it.
 - **Transcribe Mac audio** and see who said what.
@@ -58,7 +58,7 @@ app.
 - **Speech server:** If you choose a server, its operator can hear your audio.
 - **Assistants:** Your assistant receives chat and prompt text. It may send text and, for chats, project files to its provider.
 - **Memory:** If enabled, Memory sends chats matched to your voice, saved facts, and dictionary words to Claude Code.
-- **History:** Aria saves history locally by default and encrypts it on Mac.
+- **History:** Aria saves history locally by default and encrypts it on Mac. Turning off history doesn't stop [assistants from keeping their own records](https://docs.ariavoice.dev/user-guide/privacy.html#chats).
 
 Aria has no built-in analytics. [Read the privacy guide](https://docs.ariavoice.dev/user-guide/privacy.html).
 

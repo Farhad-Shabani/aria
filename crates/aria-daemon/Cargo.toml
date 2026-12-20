@@ -64,6 +64,7 @@ tracing-subscriber = { workspace = true }
 aria-stt = { workspace = true, features = [ "parakeet-mlx" ] }
 
 [dev-dependencies]
+aria-assistant = { workspace = true, features = [ "test-util" ] }
 aria-kit       = { workspace = true, features = [ "test-util" ] }
 aria-platform  = { workspace = true, features = [ "test-util" ] }
 aria-settings  = { workspace = true, features = [ "test-util" ] }

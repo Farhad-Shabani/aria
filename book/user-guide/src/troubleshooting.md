@@ -99,17 +99,29 @@ Kokoro, run `aria setup` again to download its files, or fix their paths, then
 
 ## Chat can't start
 
-- **Claude Code or Codex:** Check that `claude` or `codex` runs in your
-  terminal. If you installed it after Aria started,
-  [restart Aria](./settings.md#apply-changes). On a Mac, **Settings → General →
-  Assistant** flags a missing install or sign-in and rechecks when you return.
-  To sign in from there, see
-  [Sign in to your assistant](./chat.md#sign-in-to-your-assistant).
+- **Claude Code, Codex, or Antigravity:** Check that your
+  [assistant's command](./chat.md#before-you-start) runs in your terminal.
+  If Aria was open during installation,
+  [restart it](./settings.md#apply-changes).
+  Check whether you need to [sign in](./chat.md#sign-in-to-your-assistant).
 - **Local Provider:** Check that your model server is running. On a Mac,
   **Settings → General → Assistant** shows its port under **Model Server**.
   On Linux, check `provider.endpoint` in `~/.aria/settings.toml`.
 - **Voice vs. text:** Try [a typed request](./chat.md#ask-in-a-terminal) first.
   If typing works but speaking doesn't, check your microphone and speech model.
+
+## Your assistant can't sign in
+
+**`codex login` signs you out of your current Codex account first.** Check
+whether you're already signed in before you run it.
+
+In a terminal, try your assistant's own commands:
+
+| Assistant | Check sign-in | Sign in |
+|---|---|---|
+| Claude Code | `claude auth status` | `claude auth login` |
+| Codex | `codex login status` | `codex login` |
+| Antigravity | `agy login --status` | `agy login` |
 
 ## Transcription fails
 

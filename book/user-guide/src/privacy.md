@@ -74,14 +74,16 @@ stay on your computer.
 
 ## Chats
 
-Chats send your request to the assistant you chose.
+Aria sends your request to the assistant you choose.
 
-- **Cloud assistants:** Claude Code and Codex may send your request and project
-  content to cloud services, and keep their own records. Aria's read-only
-  settings limit file changes, not network access.
-- **Signing in:** Your assistant's command-line app signs in with its provider
-  and keeps the credentials. Aria passes its sign-in page or one-time code to
-  Settings or your terminal and doesn't save either.
+- **Cloud assistants:** Claude Code, Codex, and Antigravity may send your
+  request and project files to cloud services. Read-only settings limit file
+  changes, not what your assistant can send.
+- **Antigravity:** Even with **Save history** off, Antigravity saves chats in
+  `~/.aria/antigravity/` for follow-up questions.
+- **Signing in:** Your assistant keeps your credentials. Aria doesn't save
+  sign-in links or one-time codes.
+
 - **Local Provider:** Sends your request to `provider.endpoint`, plus the chat
   so far when history is on. If `provider.endpoint` isn't set on a Mac, Settings
   picks the first server that answers on a common port. That server decides
@@ -98,8 +100,10 @@ Chats send your request to the assistant you chose.
 assistant, as [chats](#chats) do. Running a prompt on a history entry sends that
 entry's text, such as a whole transcript.
 
-- **Isolation:** Each run starts with no project, earlier chat, memory, or
-  tools.
+- **Access:** Aria starts each prompt without your project, earlier chats, or
+  Memory. It asks your assistant to turn off tools for reading files,
+  searching the web, and running commands.
+
 - **History:** Aria doesn't save prompt recordings in history. With history on,
   Aria saves a result under its entry and deletes it with that entry.
 
@@ -124,7 +128,7 @@ download shows, such as your IP address and app version. To stop it, turn off
 
 | Data | On a Mac | On Linux |
 |---|---|---|
-| History, with its audio | Encrypted | Not encrypted |
+| Aria history, with its audio | Encrypted | Not encrypted |
 | Memory | Encrypted, except `profile.md` | Not encrypted |
 | Transcript files | Not encrypted | Not encrypted |
 | Pairing keys | In your Keychain | Unencrypted `.key` files |

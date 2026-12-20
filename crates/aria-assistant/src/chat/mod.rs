@@ -36,14 +36,13 @@ use aria_settings::event::EventEmitter;
 use aria_settings::rpc::RpcErrorCode;
 use aria_settings::{ChatKey, ChatName, PromptKind, Quote};
 
-pub use assistants::{CLAUDE_BINARY, CODEX_BINARY, ClaudeCodeAssistant, CodexAssistant};
-pub(crate) use assistants::{claude_without_tools, parse_claude};
+pub use assistants::CliAssistant;
+pub(crate) use assistants::claude::extract_with_claude;
 pub use folders::{ChatFolders, RenameError, StartError};
 pub use local::{
     Ask, FoundModelServer, LocalAssistant, LocalSession, Recalled, SessionHistory,
     find_model_servers,
 };
-pub(crate) use process::run_cli;
 pub use projects::{Ambiguous, DiscoverError, Focus, Mention, Project, Projects, ProjectsError};
 pub use prompt_run::{
     Instructions, InstructionsError, InstructionsTextError, PromptRun, read_instructions,
@@ -398,8 +397,6 @@ pub struct SessionSpec<'a> {
 pub trait Assistant: Send + Sync {
     type Session: Session;
 
-    const KIND: AssistantKind;
-
     fn models(&self, cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError>;
 
     /// Whether its command is installed and signed in. Spends no tokens.
@@ -436,8 +433,9 @@ pub enum AssistantKind {
 impl AssistantKind {
     pub fn of(assistant_id: AssistantId) -> &'static Self {
         match assistant_id {
-            AssistantId::ClaudeCode => &ClaudeCodeAssistant::KIND,
-            AssistantId::Codex => &CodexAssistant::KIND,
+            AssistantId::ClaudeCode => &assistants::claude::PROGRAM.kind,
+            AssistantId::Codex => &assistants::codex::PROGRAM.kind,
+            AssistantId::Antigravity => &assistants::antigravity::PROGRAM.kind,
             AssistantId::LocalModel => &local::KIND,
         }
     }
@@ -614,6 +612,9 @@ pub enum AssistantError {
 
     #[error("the assistant failed: {0}")]
     Failed(String),
+
+    #[error("the assistant could not complete the requested tool action")]
+    ToolRejected,
 
     #[error("{} isn't signed in; {fix}", assistant.display_name())]
     SignedOut {

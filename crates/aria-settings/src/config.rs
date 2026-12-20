@@ -68,10 +68,16 @@ pub enum AssistantId {
     Codex,
     /// A model on the local provider.
     LocalModel,
+    Antigravity,
 }
 
 impl AssistantId {
-    pub const ALL: &'static [Self] = &[Self::ClaudeCode, Self::Codex, Self::LocalModel];
+    pub const ALL: &'static [Self] = &[
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::LocalModel,
+        Self::Antigravity,
+    ];
     pub const DEFAULT: Self = Self::ClaudeCode;
 
     pub const fn name(self) -> &'static str {
@@ -79,6 +85,7 @@ impl AssistantId {
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
             Self::LocalModel => "local-model",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -87,6 +94,7 @@ impl AssistantId {
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
             Self::LocalModel => "Local Provider",
+            Self::Antigravity => "Antigravity",
         }
     }
 
@@ -94,7 +102,7 @@ impl AssistantId {
     pub const fn needs_model(self) -> bool {
         match self {
             Self::LocalModel => true,
-            Self::ClaudeCode | Self::Codex => false,
+            Self::ClaudeCode | Self::Codex | Self::Antigravity => false,
         }
     }
 }

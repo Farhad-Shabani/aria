@@ -82,7 +82,12 @@ service ChatService {
   rpc Deliver(DeliverRequest) returns (DeliverResponse);
 }
 
-message ListAssistantsRequest {}
+message ListAssistantsRequest {
+  // Older clients reject unknown IDs. Check and return only the IDs the
+  // client knows, once each in daemon order. Ignore unknown IDs. An empty
+  // list means Claude Code, Codex, and Local Provider.
+  repeated AssistantId supported_ids = 1;
+}
 
 message ListAssistantsResponse {
   repeated Assistant assistants = 1;
@@ -497,6 +502,7 @@ enum AssistantId {
   // A model on the local provider, set by `provider.endpoint` and
   // `[assistant.models] local-model`.
   ASSISTANT_ID_LOCAL_MODEL = 3;
+  ASSISTANT_ID_ANTIGRAVITY = 4;
 }
 
 enum AssistantStatus {

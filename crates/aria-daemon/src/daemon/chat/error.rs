@@ -130,6 +130,7 @@ impl From<&ChatError> for RpcErrorCode {
             ChatError::Assistant(
                 AssistantError::Run(_)
                 | AssistantError::RunDirectory(_)
+                | AssistantError::ToolRejected
                 | AssistantError::Failed(_)
                 | AssistantError::Malformed(_),
             ) => Self::AssistantFailed,

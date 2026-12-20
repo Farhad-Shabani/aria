@@ -2,14 +2,13 @@
 //! Model-reported confidence selects automatic acceptance, review, or rejection.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use aria_kit::cancel::CancelToken;
 use serde_json::{Map, Value};
 
 use super::store::{KINDS, STATUS_ACTIVE, STATUS_PENDING, Store, StoreError};
-use crate::chat::{AssistantError, claude_without_tools, parse_claude, run_cli};
+use crate::chat::{AssistantError, extract_with_claude};
 
 /// At or above this a fact goes straight into the profile.
 const AUTO_CONFIDENCE: f64 = 0.85;
@@ -58,29 +57,18 @@ impl ClaudeExtractor {
             workdir,
         }
     }
-
-    fn command(&self) -> Command {
-        let mut command = claude_without_tools();
-        command
-            .args(["-p", "--output-format", "stream-json", "--verbose"])
-            .args(["--system-prompt", &self.system_prompt])
-            .args(["--model", &self.model])
-            .current_dir(&self.workdir);
-        command
-    }
 }
 
 impl Extractor for ClaudeExtractor {
     fn extract(&self, message: &str, cancel: &CancelToken) -> Result<String, AssistantError> {
-        let output = run_cli(
-            &mut self.command(),
+        extract_with_claude(
+            &self.workdir,
+            &self.model,
+            &self.system_prompt,
             message,
-            |_line| {},
             cancel,
             EXTRACTION_TIMEOUT,
-        )?;
-        let reply = output.reply(parse_claude(&output.stdout))?;
-        Ok(reply.text)
+        )
     }
 }
 
@@ -618,50 +606,6 @@ mod tests {
         assert_eq!(
             build_system_prompt(home.path()),
             format!("Remember only names.\n\nKeep quotes.\n\n{OUTPUT_CONTRACT}")
-        );
-    }
-
-    #[test]
-    fn the_claude_command_runs_without_tools() {
-        let extractor = ClaudeExtractor::new(
-            "sonnet".to_owned(),
-            "rules".to_owned(),
-            PathBuf::from("/tmp"),
-        );
-        let command = extractor.command();
-        let args: Vec<String> = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            args.windows(2).any(|pair| pair == ["--tools", ""]),
-            "{args:?}"
-        );
-        assert!(args.contains(&"--restricted".to_owned()), "{args:?}");
-        assert!(args.contains(&"--strict-mcp-config".to_owned()), "{args:?}");
-        assert_eq!(command.get_current_dir(), Some(Path::new("/tmp")));
-    }
-
-    #[test]
-    fn the_claude_command_passes_its_prompt_and_model() {
-        let extractor = ClaudeExtractor::new(
-            "sonnet".to_owned(),
-            "rules".to_owned(),
-            PathBuf::from("/tmp"),
-        );
-        let args: Vec<String> = extractor
-            .command()
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--system-prompt", "rules"]),
-            "{args:?}"
-        );
-        assert!(
-            args.windows(2).any(|pair| pair == ["--model", "sonnet"]),
-            "{args:?}"
         );
     }
 }

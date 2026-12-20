@@ -28,7 +28,8 @@ final class ChatClientSignInTests: XCTestCase {
     private let unknown = Response()
 
     private func read(
-        _ messages: [Response], method: SignInMethod = .browser, endingWith error: (any Error)? = nil
+        _ messages: [Response], assistantID: Aria_Daemon_V1_AssistantId = .codex, method: SignInMethod = .browser,
+        endingWith error: (any Error)? = nil
     ) async throws -> (Assistant, [SignInProgress]) {
         let stream = AsyncThrowingStream<Response, any Error> { continuation in
             for message in messages { continuation.yield(message) }
@@ -36,7 +37,7 @@ final class ChatClientSignInTests: XCTestCase {
         }
         var progress: [SignInProgress] = []
         let assistant = try await ChatClient.readSignIn(
-            stream, assistantID: .codex, method: method, progress: { progress.append($0) })
+            stream, assistantID: assistantID, method: method, progress: { progress.append($0) })
         return (assistant, progress)
     }
 
@@ -66,6 +67,21 @@ final class ChatClientSignInTests: XCTestCase {
         let (checked, progress) = try await read([unknown, link, unknown, assistant(.codex), unknown])
         XCTAssertEqual(checked.id, .codex)
         XCTAssertEqual(progress.count, 1)
+    }
+
+    func testAntigravityOpensItsOwnBrowserAndFinishesWithoutALink() async throws {
+        let result = Response.with {
+            $0.assistant.id = .antigravity
+            $0.assistant.name = "Antigravity"
+            $0.assistant.status = .ready
+            $0.assistant.commandLineApp.browser = .app
+            $0.assistant.commandLineApp.signInMethods = [.browser]
+        }
+        let (checked, progress) = try await read([result], assistantID: .antigravity)
+        XCTAssertTrue(progress.isEmpty)
+        XCTAssertEqual(checked.status, .ready)
+        XCTAssertEqual(checked.commandLineApp?.browser, .app)
+        XCTAssertEqual(checked.commandLineApp?.signInMethods, [.browser])
     }
 
     func testDuplicateProgressIsInvalid() async {
