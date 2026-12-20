@@ -808,8 +808,9 @@ where
             let control = Arc::clone(control);
             board.token(move || control.should_stop())
         };
+        let mut applied_favored = names.favored();
         self.transcription
-            .favor(&names.favored(), &cancel)
+            .favor(&applied_favored, &cancel)
             .map_err(started)?;
         let operation = self
             .transcription
@@ -848,6 +849,7 @@ where
                 recording,
                 feed,
                 operation,
+                applied_favored,
                 published,
                 sinks,
                 &cancel,
@@ -906,6 +908,21 @@ where
                 .next_until(published.delivery.next_due(Instant::now(), sinks))
                 .map_err(|error| failed(error, &mut published))?
             {
+                if M::INCREMENTAL {
+                    let next_favored = published.ends.names.press.favored();
+                    if next_favored != applied_favored {
+                        self.transcription
+                            .favor(&next_favored, &cancel)
+                            .map_err(|error| {
+                                published
+                                    .delivery
+                                    .failure
+                                    .take()
+                                    .unwrap_or_else(|| started(error))
+                            })?;
+                        applied_favored = next_favored;
+                    }
+                }
                 act(event, &mut published, sinks)?;
                 published.publish_after_pause(
                     hearing.pause(DEFERRED_WAIT),
@@ -957,6 +974,7 @@ where
         recording: &mut RecordingReader,
         feed: TurnFeed<&mut V, VoiceprintTracker<'_, E, &mut G>>,
         operation: Operation<'_, T>,
+        applied_favored: FavoredWords,
         mut published: Published<'_, N>,
         sinks: &mut S,
         cancel: &CancelToken,
@@ -976,6 +994,12 @@ where
             .wait_elsewhere(|| false, || hear_to_end(feed, cancel, heard))
             .map_err(|error| hearing_failed(error, control, started_at))?;
         recording.fill().map_err(DictationError::Capture)?;
+        let next_favored = published.ends.names.press.favored();
+        if next_favored != applied_favored {
+            self.transcription
+                .favor(&next_favored, cancel)
+                .map_err(started)?;
+        }
         let decoded = self
             .filtered_complete(
                 recording,
@@ -3847,6 +3871,190 @@ mod tests {
                 "decode"
             ]
         );
+    }
+
+    struct ProjectFavoredNames {
+        calls: std::sync::atomic::AtomicUsize,
+        ready_after: usize,
+        matcher: Arc<VocabularyMatcher>,
+        project: Vec<String>,
+    }
+
+    impl PressNames for ProjectFavoredNames {
+        fn find(&mut self, _destination: Option<Destination>) {}
+
+        fn names(&mut self) -> Arc<VocabularyMatcher> {
+            Arc::clone(&self.matcher)
+        }
+
+        fn favored(&self) -> FavoredWords {
+            let call = self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            if call > self.ready_after {
+                self.matcher
+                    .favored()
+                    .with_project(self.project.iter().cloned())
+            } else {
+                self.matcher.favored()
+            }
+        }
+
+        fn project(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn readiness(&self) -> Option<VocabularyReadiness> {
+            None
+        }
+    }
+
+    struct RecordingFavorRecognizer {
+        log: Arc<Mutex<Vec<String>>>,
+        fail_on_project: bool,
+    }
+
+    impl Recognizer for RecordingFavorRecognizer {
+        fn validate_language(
+            &self,
+            _language: &Language,
+            _cancel: &CancelToken,
+        ) -> Result<(), TranscriptionError> {
+            Ok(())
+        }
+
+        fn recognize_with(
+            &self,
+            _samples: &[f32],
+            _language: &Language,
+            _cancel: &CancelToken,
+        ) -> Result<Hypothesis, TranscriptionError> {
+            self.log.lock().unwrap().push("decode".to_owned());
+            Ok(Hypothesis::new("hello world"))
+        }
+
+        fn favor(
+            &self,
+            words: &FavoredWords,
+            _cancel: &CancelToken,
+        ) -> Result<(), TranscriptionError> {
+            let personal: Vec<&str> = words.iter().collect();
+            let project: Vec<&str> = words.project_iter().collect();
+            self.log.lock().unwrap().push(format!(
+                "favor:{}|{}",
+                personal.join(","),
+                project.join(",")
+            ));
+            if self.fail_on_project && words.project_iter().next().is_some() {
+                return Err(TranscriptionError::Cancelled);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_streaming_press_refreshes_favored_project_phrases_mid_press_and_complete_skips_post_decode()
+     {
+        let (_directory, capture) = judged_capture();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sinks = CallLog::default();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::agreement(
+                Cadence::from_millis(500, 20_000),
+                RecordingFavorRecognizer {
+                    log: Arc::clone(&log),
+                    fail_on_project: false,
+                },
+            ),
+            (sinks.history(), sinks.cursor()),
+        );
+        let mut names = ProjectFavoredNames {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            ready_after: 1,
+            matcher: personal(&["Qwen"]),
+            project: vec!["cargo dot toml".to_owned()],
+        };
+
+        pipeline
+            .execute(
+                settings(DeliveryMode::Streaming, OutputMode::Insert),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(StopMode::Manual),
+                &DictationEventEmitter::unsubscribed(),
+                &mut names,
+            )
+            .unwrap();
+
+        let events = log.lock().unwrap();
+        assert_eq!(events.first().map(String::as_str), Some("favor:Qwen|"));
+        assert!(
+            events.iter().any(|e| e == "favor:Qwen|cargo dot toml"),
+            "{events:?}"
+        );
+
+        let (_directory, capture) = judged_capture();
+        let complete_log = Arc::new(Mutex::new(Vec::new()));
+        let sinks = CallLog::default();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::complete(RecordingFavorRecognizer {
+                log: Arc::clone(&complete_log),
+                fail_on_project: false,
+            }),
+            (sinks.history(), sinks.cursor()),
+        );
+        let mut names = ProjectFavoredNames {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            ready_after: 1,
+            matcher: personal(&["Qwen"]),
+            project: vec!["cargo dot toml".to_owned()],
+        };
+        pipeline
+            .execute(
+                settings(DeliveryMode::Complete, OutputMode::Insert),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(StopMode::Manual),
+                &DictationEventEmitter::unsubscribed(),
+                &mut names,
+            )
+            .unwrap();
+        assert_eq!(*complete_log.lock().unwrap(), ["favor:Qwen|", "decode"]);
+    }
+
+    #[test]
+    fn a_mid_press_favor_cancellation_stops_the_press() {
+        let (_directory, capture) = judged_capture();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sinks = CallLog::default();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::agreement(
+                Cadence::from_millis(500, 20_000),
+                RecordingFavorRecognizer {
+                    log: Arc::clone(&log),
+                    fail_on_project: true,
+                },
+            ),
+            (sinks.history(), sinks.cursor()),
+        );
+        let mut names = ProjectFavoredNames {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            ready_after: 1,
+            matcher: personal(&["Qwen"]),
+            project: vec!["cargo dot toml".to_owned()],
+        };
+
+        let result = pipeline.execute(
+            settings(DeliveryMode::Streaming, OutputMode::Insert),
+            PressAudio::Captured,
+            &ExecutionControl::for_test(StopMode::Manual),
+            &DictationEventEmitter::unsubscribed(),
+            &mut names,
+        );
+
+        assert!(matches!(result, Err(DictationError::Cancelled)));
     }
 
     #[test]
