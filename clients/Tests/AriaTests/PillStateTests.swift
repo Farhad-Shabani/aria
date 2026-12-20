@@ -35,7 +35,18 @@ final class PillStateTests: XCTestCase {
         XCTAssertNil(delivered.pill(for: .transcriptOnly))
         XCTAssertEqual(delivered.pill(for: .deliver), delivered)
         XCTAssertEqual(delivered.pill(for: .historyOnly), delivered)
-        XCTAssertEqual(PillState.failed("no speech").pill(for: .transcriptOnly), .failed("no speech"))
+        XCTAssertEqual(PillState.noSpeech.pill(for: .transcriptOnly), .noSpeech)
+        let failure = PillState.failed("couldn’t transcribe")
+        XCTAssertEqual(failure.pill(for: .transcriptOnly), failure)
+    }
+
+    func testSilenceEndsWithAQuietMarkInsteadOfRecordingRed() throws {
+        let event = StatusEvents.dictation(.failed) { $0.errorCode = .noSpeech }
+        let state = try XCTUnwrap(PillState(event))
+        XCTAssertEqual(state.label(), "no speech")
+        XCTAssertEqual(state.tint, OverlayStyle.quietTint)
+        XCTAssertNotEqual(state.tint, PillState.recording(since: epoch).tint)
+        XCTAssertEqual(state.motion, .still)
     }
 
     func testMotionPerState() {
@@ -181,7 +192,7 @@ final class PillStateTests: XCTestCase {
         XCTAssertNil(PillState.transcribing.life)
         XCTAssertNotNil(PillState.delivered(.copied, words: 3).life)
         XCTAssertNotNil(PillState.cancelled.life)
-        XCTAssertNotNil(PillState.failed("no speech").life)
+        XCTAssertNotNil(PillState.noSpeech.life)
     }
 
     func testAPromptsNameLeadsItsRunAndAChatNamesNoAssistant() {

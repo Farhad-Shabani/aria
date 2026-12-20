@@ -18,6 +18,7 @@ enum PillState: Equatable {
     case excluded(String?)
     /// Nothing that takes text had focus, so nothing was typed. Not a failure.
     case noTextField
+    case noSpeech
     /// A press that failed, in the words the person needs.
     case failed(String)
     /// A chat in flight: its step, such as `reading · +1`, and since when.
@@ -50,7 +51,7 @@ enum PillState: Equatable {
         case .cancelled: return .milliseconds(800)
         case .interrupted, .excluded, .noTextField, .undoRefused: return .seconds(2)
         // Long enough to read, and the next press clears it anyway.
-        case .failed, .noReply: return .seconds(5)
+        case .noSpeech, .failed, .noReply: return .seconds(5)
         }
     }
 
@@ -62,7 +63,7 @@ enum PillState: Equatable {
             return OverlayStyle.workingTint
         // Words that never reached the field get no success color.
         case .delivered(.inHistory, _), .delivered(.notTyped, _), .interrupted, .excluded, .noTextField,
-            .returnDropped, .undoRefused:
+            .noSpeech, .returnDropped, .undoRefused:
             return OverlayStyle.quietTint
         case .delivered, .replied, .undone:
             return OverlayStyle.doneTint
@@ -72,8 +73,8 @@ enum PillState: Equatable {
     var motion: Motion {
         switch self {
         case .asking, .delivering: return .breathe
-        case .recording, .transcribing, .delivered, .cancelled, .interrupted, .excluded, .noTextField, .failed,
-            .replied, .noReply, .returnDropped, .undone, .undoRefused:
+        case .recording, .transcribing, .delivered, .cancelled, .interrupted, .excluded, .noTextField, .noSpeech,
+            .failed, .replied, .noReply, .returnDropped, .undone, .undoRefused:
             return .still
         }
     }
@@ -115,6 +116,7 @@ enum PillState: Equatable {
         case .interrupted: return "stopped · focus moved"
         case .excluded(let app): return "off in \(app ?? "this app")"
         case .noTextField: return "no text field"
+        case .noSpeech: return "no speech"
         case .failed(let message): return message
         case .asking(let step, _): return step
         case .replied(let copied): return copied ? "copied" : "replied"

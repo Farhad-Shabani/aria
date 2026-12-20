@@ -246,6 +246,15 @@ private struct Mark: View {
             Glyph(name: "nosign", tint: state.tint)
         case .noTextField:
             Glyph(name: "character.cursor.ibeam", tint: state.tint)
+        case .noSpeech:
+            HStack(spacing: 2) {
+                Capsule().frame(width: 2)
+                Capsule().frame(width: 6)
+                Capsule().frame(width: 2)
+            }
+            .frame(height: 2)
+            .foregroundStyle(state.tint)
+            .accessibilityHidden(true)
         case .returnDropped:
             Glyph(name: "return", tint: state.tint)
         case .asking:

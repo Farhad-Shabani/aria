@@ -32,6 +32,7 @@ final class MenuBarStateTests: XCTestCase {
 
     func testAFailureNeedsThePerson() {
         XCTAssertEqual(state(pill: .failed("couldn’t dictate")), .attention)
+        XCTAssertEqual(state(pill: .noSpeech), .attention)
         XCTAssertEqual(state(pill: .noReply), .attention)
     }
 
