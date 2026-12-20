@@ -2660,7 +2660,7 @@ fn a_cap_cut_flushes_when_first_waiting_word_loses_timing() {
         &[ALPHA, BETA, GAMMA, delta, EPSILON],
         3.0,
         |words, timings| {
-            // A revision leaves the last confirmed word timed despite the invalid span.
+            // Changing "gamma" keeps the untimed decode from confirming it.
             words[2] = "gammer";
             timings[2] = TimedWord {
                 start: 1.85,

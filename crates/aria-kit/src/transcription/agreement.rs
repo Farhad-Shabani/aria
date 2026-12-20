@@ -825,9 +825,7 @@ impl AgreementState {
         )
     }
 
-    /// A cap must advance even without a pause. Keep the edge for the next
-    /// decode where timings allow it. Otherwise release the tail and cut
-    /// before any skipped speech, or at the end without timings.
+    /// The cut must advance the buffer even without a pause.
     fn cap_cut(
         &mut self,
         recording: &RecordingReader,
@@ -1195,8 +1193,8 @@ struct Agreement {
     /// `words_out` are then not known to repeat delivered text, so later
     /// decodes must anchor at the last delivered word or delivered audio.
     timing_recovery: bool,
-    /// `candidate` holds the waiting words a cut kept, already placed past
-    /// the delivered words, so `tail_range` does not strip them as repeats.
+    /// The cut already excluded delivered words. Checking again can drop
+    /// a genuine repeat.
     kept_waiting: bool,
     delivered: Delivered,
     /// Stream position the buffer opens at.
@@ -1920,7 +1918,7 @@ impl Agreement {
             let split = if first_decode {
                 self.before_clipped_tail(words, loudness)?
             } else {
-                // A third prediction may still be due. Release only what the last two shared.
+                // The latest predictions can agree before the full history does.
                 let shared = *self.confirmation.prefixes.first()?;
                 (self.words_out + shared).saturating_sub(start)
             };
@@ -1947,9 +1945,8 @@ impl Agreement {
 
     fn before_clipped_tail(&self, words: &[Word], loudness: &Loudness) -> Option<usize> {
         let last = words.last()?.span.as_ref()?;
-        // A break after the last word separates it from speech at the cap.
-        // Without one the decoder can name a fragment with several words
-        // at the same instant. Let the next window hear that group whole.
+        // The decoder can turn one clipped word into several words
+        // with the same timestamp.
         let past = FrameGrid::new(self.start).past(last.end);
         if (past..loudness.frames()).any(|frame| !loudness.is_speech(frame)) {
             return None;
