@@ -303,6 +303,155 @@ fn cancellation_does_not_deliver_a_queued_preview() {
     ));
 }
 
+#[test]
+fn provisional_trailing_words_wait_for_revision_and_flush_on_finish() {
+    let batches = vec![loud_batch(), loud_batch(), loud_batch(), loud_batch()];
+    let (mut recording, pace) = paced(batches);
+    let mut answers = VecDeque::from([
+        Hypothesis::new("open Ross dash").with_provisional_from(1),
+        Hypothesis::new("open Ross dash tool").with_provisional_from(1),
+        Hypothesis::new("open Rust dash toolchain dot toml"),
+        Hypothesis::new("open Rust dash toolchain dot toml"),
+    ]);
+    let result = run(
+        AgreementState::new(cadence(2_000), WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        move |_| answers.pop_front().expect("script covers every decode"),
+        |_| {},
+    );
+    assert_eq!(result.transcript(), "open Rust dash toolchain dot toml");
+    assert_eq!(result.segments[0], "open");
+
+    let batches = vec![loud_batch(), loud_batch()];
+    let (mut recording, pace) = paced(batches);
+    let mut answers = VecDeque::from([
+        Hypothesis::new("edit in full").with_provisional_from(1),
+        Hypothesis::new("edit in full").with_provisional_from(1),
+    ]);
+    let result = run(
+        AgreementState::new(cadence(2_000), WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        move |_| answers.pop_front().expect("script covers every decode"),
+        |_| {},
+    );
+    assert_eq!(result.transcript(), "edit in full");
+    assert_eq!(result.segments, vec!["edit", "in full"]);
+}
+
+#[test]
+fn a_closing_decode_can_replace_a_provisional_phrase_but_not_drop_it_or_its_opening() {
+    let phrase = "please open the file row dash index dot jay ess";
+    for (closing, expected) in [
+        (
+            "please open the file rho-index.js",
+            "please open the file rho-index.js",
+        ),
+        ("please open the file", phrase),
+        ("please open the file row", phrase),
+        ("rho-index.js", phrase),
+    ] {
+        let (mut recording, pace) = paced(vec![loud_batch(); 2]);
+        let mut answers = VecDeque::from([
+            Hypothesis::new(phrase).with_provisional_from(4),
+            Hypothesis::new(closing),
+        ]);
+        let result = run(
+            AgreementState::new(cadence(2_000), WindowOpening::Anywhere),
+            &mut recording,
+            Some(&pace),
+            |_| answers.pop_front().unwrap(),
+            |_| {},
+        );
+        assert_eq!(result.transcript(), expected, "{closing}");
+        assert_eq!(result.segments.join(" "), expected);
+    }
+}
+
+#[test]
+fn resolved_decodes_finalize_across_compound_splits_and_provisional_marks_survive_them() {
+    let mut agreement = Agreement::default();
+    let word = |text: &str, start: u64, end: u64| Word::new(text, Some(start..end));
+
+    let prefix = vec![
+        word("open", 0, 3_000),
+        word("the", 3_000, 6_000),
+        word("file", 6_000, 9_000),
+    ];
+    agreement.agree(prefix.clone(), None);
+    let (confirmed, _) = agreement.agree(prefix, None);
+    assert_eq!(confirmed.unwrap().text, "open the file");
+
+    let provisional_waiting = Decoded::new(
+        vec![
+            word("open", 0, 3_000),
+            word("the", 3_000, 6_000),
+            word("file", 6_000, 9_000),
+            word("name", 9_000, 12_000),
+        ],
+        Some(3),
+    );
+    assert!(
+        agreement
+            .agree_decoded(provisional_waiting, None)
+            .0
+            .is_none()
+    );
+
+    let resolved_compound = Decoded::new(
+        vec![
+            word("open", 0, 3_000),
+            word("the", 3_000, 6_000),
+            word("filename", 6_000, 12_000),
+            word("here", 12_000, 15_000),
+        ],
+        None,
+    );
+    let (confirmed, _) = agreement.agree_decoded(resolved_compound, None);
+    assert_eq!(
+        confirmed
+            .expect("stale provisional mark must not trap")
+            .text,
+        "name"
+    );
+
+    let mut agreement = Agreement::default();
+    let prefix = vec![
+        word("open", 0, 3_000),
+        word("the", 3_000, 6_000),
+        word("file", 6_000, 9_000),
+    ];
+    agreement.agree(prefix.clone(), None);
+    agreement.agree(prefix, None);
+    let settled_waiting = Decoded::new(
+        vec![
+            word("open", 0, 3_000),
+            word("the", 3_000, 6_000),
+            word("file", 6_000, 9_000),
+            word("name", 9_000, 12_000),
+        ],
+        None,
+    );
+    assert!(agreement.agree_decoded(settled_waiting, None).0.is_none());
+
+    let provisional_compound = Decoded::new(
+        vec![
+            word("open", 0, 3_000),
+            word("the", 3_000, 6_000),
+            word("filename", 6_000, 12_000),
+        ],
+        Some(2),
+    );
+    assert!(
+        agreement
+            .agree_decoded(provisional_compound, None)
+            .0
+            .is_none(),
+        "provisional mark on compound word must survive split_compound"
+    );
+}
+
 /// A decoder that answers from a script, one answer per decode.
 fn scripted(answers: &[&str]) -> impl FnMut(&[f32]) -> Hypothesis {
     let mut script: VecDeque<String> = answers.iter().map(|answer| answer.to_string()).collect();

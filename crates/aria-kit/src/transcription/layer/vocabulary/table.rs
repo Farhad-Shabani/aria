@@ -9,7 +9,9 @@ use std::sync::{Arc, Weak};
 use crate::cancel::CancelToken;
 
 use super::personal::{PersonalRules, Respellings};
-use super::{MatchError, Origin, Term, first_word, has_symbol, matching_forms};
+use super::{
+    MatchError, Origin, Term, first_word, has_symbol, matching_forms, spells_without_symbol,
+};
 
 /// How many sources one table can tell apart.
 pub const SLOTS: usize = 64;
@@ -294,8 +296,7 @@ const PATH_BYTES: usize = 2 * (size_of::<(Arc<str>, Holders)>() + 1);
 
 pub(super) enum Settled<'a> {
     Spelled(&'a str),
-    // Only a symbol shows that words are a name, so a name without one
-    // keeps the speaker's casing.
+    // Ordinary words without a symbol or non-English part keep the speaker's casing.
     Heard,
     // No name wins a form two names share.
     Shared,
@@ -635,7 +636,10 @@ impl NameTable {
         }
         Some(if shared {
             Settled::Shared
-        } else if origin == Origin::Written && !has_symbol(canonical) {
+        } else if origin == Origin::Written
+            && !has_symbol(canonical)
+            && !spells_without_symbol(canonical)
+        {
             Settled::Heard
         } else {
             Settled::Spelled(canonical)
@@ -1045,8 +1049,7 @@ fn forms_of(canonical: &str, respellings: &Respellings) -> Vec<(String, Origin)>
     let symbolic = has_symbol(canonical);
     let mut forms = Vec::new();
     for (index, form) in matching_forms(canonical).enumerate() {
-        // A pair already corrects a name without a symbol, and such a name
-        // types as heard.
+        // Respellings apply only to names with a symbol. Personal pairs handle plain words.
         if symbolic {
             forms.extend(
                 respellings

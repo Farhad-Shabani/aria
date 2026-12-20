@@ -372,7 +372,7 @@ dependencies = [
 [[package]]
 name = "aria-parakeet"
 version = "0.1.0"
-source = "git+https://github.com/Farhad-Shabani/parakeet-rs?rev=062907876c3b8739b64f929813086ad647e7a742#062907876c3b8739b64f929813086ad647e7a742"
+source = "git+https://github.com/Farhad-Shabani/parakeet-rs?rev=af5d3f776b52cc66973354505fc4e30047067e13#af5d3f776b52cc66973354505fc4e30047067e13"
 dependencies = [
  "eyre",
  "hound",

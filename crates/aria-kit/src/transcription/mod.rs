@@ -118,9 +118,11 @@ pub trait Recognizer: Send + Sync + 'static {
         Ok(None)
     }
 
-    /// Applies `words` to subsequent decodes until replaced. All callers of one
-    /// recognizer share this state. The default implementation ignores `words`,
-    /// so wrapper recognizers must forward this call.
+    /// Applies `words` to subsequent decodes until replaced. Personal words
+    /// (`FavoredWords::iter`) apply directly. Project entries
+    /// (`FavoredWords::project_iter`) are symbol-free spoken phrases for gated
+    /// boosting. All callers of one recognizer share this state. The default
+    /// implementation ignores `words`, so wrapper recognizers must forward it.
     fn favor(&self, words: &FavoredWords, cancel: &CancelToken) -> Result<(), TranscriptionError> {
         let _ = (words, cancel);
         Ok(())
@@ -310,6 +312,7 @@ impl TimedWord {
 pub struct Hypothesis {
     text: String,
     words: Vec<TimedWord>,
+    provisional_from: Option<usize>,
 }
 
 impl Hypothesis {
@@ -317,6 +320,7 @@ impl Hypothesis {
         Self {
             text: text.into().trim().to_owned(),
             words: Vec::new(),
+            provisional_from: None,
         }
     }
 
@@ -330,6 +334,17 @@ impl Hypothesis {
         hypothesis
     }
 
+    /// Marks words from `word_index` onward as provisional, so streaming
+    /// agreement waits for a later decode or end-of-stream before finalizing
+    /// them. Ignored when past the hypothesis's word count.
+    #[must_use]
+    pub fn with_provisional_from(mut self, word_index: usize) -> Self {
+        if word_index < self.text.split_whitespace().count() {
+            self.provisional_from = Some(word_index);
+        }
+        self
+    }
+
     pub fn as_str(&self) -> &str {
         &self.text
     }
@@ -337,6 +352,10 @@ impl Hypothesis {
     /// Empty when the text has no aligned timings.
     pub fn words(&self) -> &[TimedWord] {
         &self.words
+    }
+
+    pub fn provisional_from(&self) -> Option<usize> {
+        self.provisional_from
     }
 
     pub fn into_text(self) -> String {
@@ -385,6 +404,7 @@ impl std::fmt::Debug for Hypothesis {
             .debug_struct("Hypothesis")
             .field("bytes", &self.text.len())
             .field("timed_words", &self.words.len())
+            .field("provisional_from", &self.provisional_from)
             .finish()
     }
 }
@@ -699,7 +719,7 @@ impl<T, M: Mode, L: Layer> Transcription<T, M, L> {
 }
 
 impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
-    /// Applies `words` to later operations until replaced.
+    /// Applies `words` to subsequent decodes until replaced.
     pub fn favor(
         &self,
         words: &FavoredWords,
