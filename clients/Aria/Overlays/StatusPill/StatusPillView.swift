@@ -261,6 +261,7 @@ private struct Mark: View {
         case .preparingAsk:
             ProgressView()
                 .controlSize(.small)
+                .tint(state.tint)
                 .accessibilityHidden(true)
         case .asking:
             // The symbol Mac apps use for work an AI model is doing.

@@ -292,6 +292,7 @@ final class PressControllerTests: XCTestCase {
             await waitUntil { status.controller.askFailure != nil }
             let notice = try XCTUnwrap(status.controller.askFailure)
             XCTAssertEqual(status.shown?.label, "check chat")
+            XCTAssertEqual(status.shown?.state.tint, OverlayStyle.ink)
             XCTAssertEqual(status.announcements, [notice.message])
             XCTAssertEqual(chats.shown?.asks.last?.state, .failed(notice.message, announce: false))
             XCTAssertFalse(notice.message.contains("again"))

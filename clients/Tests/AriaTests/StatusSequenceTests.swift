@@ -75,6 +75,7 @@ final class StatusSequenceTests: XCTestCase {
         let status = StatusHarness()
         status.controller.askFeedback(.preparing)
         XCTAssertEqual(status.shown?.label, "starting ask")
+        XCTAssertEqual(status.shown?.state.tint, OverlayStyle.workingTint)
         status.receive(Events.dictation(.recording))
         XCTAssertEqual(status.shown?.state, .recording(since: status.clock.now))
         status.receive(Events.dictation(.cancelled))
