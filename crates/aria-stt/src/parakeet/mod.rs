@@ -121,35 +121,7 @@ pub struct Parakeet {
 struct ParakeetModel {
     decoder: Box<ParakeetTDT>,
     hotwords: AppliedHotwords,
-    language: AppliedLanguage,
-}
-
-struct AppliedLanguage {
-    applied: Language,
-}
-
-impl Default for AppliedLanguage {
-    fn default() -> Self {
-        Self {
-            applied: Language::Automatic,
-        }
-    }
-}
-
-impl AppliedLanguage {
-    // Skip unchanged languages because `set_target_lang` scans the full model vocabulary.
-    fn apply<E>(
-        &mut self,
-        language: &Language,
-        set: impl FnOnce(&str) -> Result<(), E>,
-    ) -> Result<(), E> {
-        if &self.applied == language {
-            return Ok(());
-        }
-        set(language.as_str())?;
-        self.applied = language.clone();
-        Ok(())
-    }
+    language: Language,
 }
 
 #[derive(Default)]
@@ -252,7 +224,7 @@ impl Engine for Parakeet {
             model: Mutex::new(ParakeetModel {
                 decoder: Box::new(model),
                 hotwords: AppliedHotwords::default(),
-                language: AppliedLanguage::default(),
+                language: Language::Automatic,
             }),
             languages,
         })
@@ -291,18 +263,18 @@ impl Recognizer for Parakeet {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         check_cancelled(cancel)?;
-        let ParakeetModel {
-            decoder,
-            language: applied,
-            ..
-        } = &mut *model;
-        applied
-            .apply(language, |code| decoder.set_target_lang(code))
-            .map_err(|_| TranscriptionError::UnsupportedLanguage {
-                backend: BACKEND,
-                language: language.as_str().to_owned(),
-            })?;
-        let (text, tokens) = decode_window(decoder, samples)?;
+        // Skip unchanged languages because `set_target_lang` scans the full model vocabulary.
+        if model.language != *language {
+            model
+                .decoder
+                .set_target_lang(language.as_str())
+                .map_err(|_| TranscriptionError::UnsupportedLanguage {
+                    backend: BACKEND,
+                    language: language.as_str().to_owned(),
+                })?;
+            model.language = language.clone();
+        }
+        let (text, tokens) = decode_window(&mut model.decoder, samples)?;
         check_cancelled(cancel)?;
         let words = word_timings(tokens.iter().map(|token| {
             let timing = TimedWord {
@@ -364,12 +336,9 @@ fn supported_language(available: &[&str], language: &Language) -> Result<(), Tra
     let Language::Specific(code) = language else {
         return Ok(());
     };
-    if code
-        .as_str()
-        .split('-')
-        .next()
-        .is_some_and(|primary| available.contains(&primary))
-    {
+    if code.as_str().split('-').next().is_some_and(|primary| {
+        primary != Language::Automatic.as_str() && available.contains(&primary)
+    }) {
         return Ok(());
     }
     Err(TranscriptionError::UnsupportedLanguage {
@@ -412,6 +381,7 @@ mod tests {
         let en_us = Language::Specific(LanguageCode::new("en-US").expect("valid code"));
         let ru = Language::Specific(LanguageCode::new("ru").expect("valid code"));
         let ja = Language::Specific(LanguageCode::new("ja").expect("valid code"));
+        let auto_us = Language::Specific(LanguageCode::new("auto-US").expect("valid code"));
 
         assert!(supported_language(&multilingual, &Language::Automatic).is_ok());
         assert!(supported_language(&multilingual, &en_us).is_ok());
@@ -421,55 +391,17 @@ mod tests {
             Err(TranscriptionError::UnsupportedLanguage { backend, language })
                 if backend == BACKEND && language == "ja"
         ));
+        assert!(matches!(
+            supported_language(&multilingual, &auto_us),
+            Err(TranscriptionError::UnsupportedLanguage { backend, language })
+                if backend == BACKEND && language == "auto-us"
+        ));
         assert!(supported_language(&english_only, &en_us).is_ok());
         assert!(matches!(
             supported_language(&english_only, &ru),
             Err(TranscriptionError::UnsupportedLanguage { backend, language })
                 if backend == BACKEND && language == "ru"
         ));
-    }
-
-    #[test]
-    fn language_reaches_the_model_only_when_it_changes() {
-        let mut applied = AppliedLanguage::default();
-        let mut calls = Vec::new();
-        let english = Language::Specific(LanguageCode::english());
-        let russian = Language::Specific(LanguageCode::new("ru").expect("valid code"));
-
-        applied
-            .apply::<()>(&Language::Automatic, |code| {
-                calls.push(code.to_owned());
-                Ok(())
-            })
-            .unwrap();
-        applied
-            .apply::<()>(&english, |code| {
-                calls.push(code.to_owned());
-                Ok(())
-            })
-            .unwrap();
-        applied
-            .apply::<()>(&english, |code| {
-                calls.push(code.to_owned());
-                Ok(())
-            })
-            .unwrap();
-        let failed = applied.apply(&russian, |_| Err("unsupported"));
-        assert!(failed.is_err());
-        applied
-            .apply::<()>(&russian, |code| {
-                calls.push(code.to_owned());
-                Ok(())
-            })
-            .unwrap();
-        applied
-            .apply::<()>(&Language::Automatic, |code| {
-                calls.push(code.to_owned());
-                Ok(())
-            })
-            .unwrap();
-
-        assert_eq!(calls, vec!["en", "ru", "auto"]);
     }
 
     #[test]
