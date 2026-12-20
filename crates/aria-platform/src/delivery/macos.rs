@@ -72,6 +72,7 @@ pub enum MacOsDeliveryTarget {
         destination: InsertionTarget,
         anchoring: RefCell<Anchoring>,
         submission: Cell<Submission>,
+        initial_caret: Caret,
     },
     ApplicationOrClipboard(InsertionTarget),
     Clipboard,
@@ -94,7 +95,11 @@ impl MacOsDeliveryTarget {
         }
     }
 
-    fn submitting(destination: InsertionTarget, anchoring: Anchoring) -> Self {
+    fn submitting(
+        destination: InsertionTarget,
+        anchoring: Anchoring,
+        initial_caret: Caret,
+    ) -> Self {
         let submission = if anchoring.is_unavailable() {
             Submission::Unbound
         } else {
@@ -104,6 +109,7 @@ impl MacOsDeliveryTarget {
             destination,
             anchoring: RefCell::new(anchoring),
             submission: Cell::new(submission),
+            initial_caret,
         }
     }
 }
@@ -489,14 +495,21 @@ impl TextDelivery for MacOsTextDelivery {
                 let process = insertable(observe())?;
                 let destination = InsertionTarget::choose(process);
                 let mut anchoring = Anchoring::Pending;
-                let (_, focus, pinned) = read_in_pin(&destination);
-                let focus = if pinned {
-                    focus
+                let (caret, focus, pinned) = read_in_pin(&destination);
+                let (caret, focus) = if pinned {
+                    (caret, focus)
                 } else {
-                    Err(caret::Refusal::Unreadable("focus left the pinned terminal"))
+                    (
+                        Caret::default(),
+                        Err(caret::Refusal::Unreadable("focus left the pinned terminal")),
+                    )
                 };
                 anchoring.start(focus, &destination.field);
-                Ok(MacOsDeliveryTarget::submitting(destination, anchoring))
+                Ok(MacOsDeliveryTarget::submitting(
+                    destination,
+                    anchoring,
+                    caret,
+                ))
             }),
             // The same question, but a refusal costs nothing here: the
             // clipboard is still a destination, so the press goes ahead.
@@ -542,6 +555,7 @@ impl TextDelivery for MacOsTextDelivery {
             destination,
             anchoring,
             submission,
+            ..
         } = prepared
         else {
             return Ok(Finished::Typed);
@@ -730,6 +744,15 @@ impl TextDelivery for MacOsTextDelivery {
                 autoreleasepool(|_| caret::read(destination.process).0)
             }
             MacOsDeliveryTarget::Clipboard => Caret::default(),
+        }
+    }
+
+    fn prepared_caret(&self, prepared: &Self::Prepared) -> Option<Caret> {
+        match prepared {
+            MacOsDeliveryTarget::ApplicationAndSubmit { initial_caret, .. } => Some(*initial_caret),
+            MacOsDeliveryTarget::Application { .. }
+            | MacOsDeliveryTarget::ApplicationOrClipboard(_)
+            | MacOsDeliveryTarget::Clipboard => None,
         }
     }
 
@@ -1296,7 +1319,8 @@ mod tests {
     #[test]
     fn a_field_unread_at_the_start_sends_no_return() {
         let delivery = MacOsTextDelivery::new(TEST_TIMEOUT).unwrap();
-        let target = MacOsDeliveryTarget::submitting(keys(), Anchoring::Unavailable);
+        let target =
+            MacOsDeliveryTarget::submitting(keys(), Anchoring::Unavailable, Caret::default());
 
         assert!(matches!(
             delivery.finish(&target, || false),
@@ -1332,7 +1356,7 @@ mod tests {
     #[test]
     fn a_refused_return_stays_owed() {
         let delivery = MacOsTextDelivery::new(TEST_TIMEOUT).unwrap();
-        let target = MacOsDeliveryTarget::submitting(keys(), Anchoring::Pending);
+        let target = MacOsDeliveryTarget::submitting(keys(), Anchoring::Pending, Caret::default());
 
         assert!(delivery.finish(&target, || false).is_err());
         assert!(!matches!(

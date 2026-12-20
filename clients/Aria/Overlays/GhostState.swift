@@ -153,6 +153,11 @@ struct GhostState {
         fades.contains { now - $0.start < $0.duration }
     }
 
+    func remainingExpiry(now: TimeInterval) -> TimeInterval? {
+        guard let updatedAt else { return nil }
+        return max(0, Self.expiry - (now - updatedAt))
+    }
+
     mutating func expire(now: TimeInterval) {
         guard let updatedAt, now - updatedAt >= Self.expiry else { return }
         clear()

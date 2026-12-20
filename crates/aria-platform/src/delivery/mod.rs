@@ -225,6 +225,11 @@ pub trait TextDelivery: Send + Sync + 'static {
         Caret::default()
     }
 
+    /// The caret already captured by `prepare`, without reading the field again.
+    fn prepared_caret(&self, _prepared: &Self::Prepared) -> Option<Caret> {
+        None
+    }
+
     /// After `CaretMoved`: moves typing to the caret the person put elsewhere
     /// in the same field, and returns the text beside it. `None` where typing
     /// goes on as before. Refuses with `TextSelected` while text is selected.
