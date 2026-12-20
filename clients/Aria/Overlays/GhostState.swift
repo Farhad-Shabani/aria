@@ -17,6 +17,10 @@ struct GhostState {
     private(set) var text = ""
     private(set) var typedScalars = 0
     private(set) var placement: Aria_Daemon_V1_Placement?
+    private var recordingID: UInt64?
+    private(set) var isNotes = false
+    private var spacing = Spacing()
+    var tracking: CGFloat { spacing.tracking }
     var reducesMotion = false {
         didSet {
             if reducesMotion { fades.removeAll() }
@@ -53,15 +57,27 @@ struct GhostState {
         return true
     }
 
-    mutating func apply(_ snapshot: Aria_Daemon_V1_GhostSnapshot?, now: TimeInterval) {
+    mutating func apply(
+        _ snapshot: Aria_Daemon_V1_GhostSnapshot?, now: TimeInterval,
+        inNotes: @autoclosure () -> Bool = false, measuringWith advance: (String) -> CGFloat? = { _ in nil }
+    ) {
         guard isEnabled, let snapshot, !snapshot.text.isEmpty, snapshot.hasPlacement else {
             clear()
             return
         }
         let nextText = Self.prefixWithinScalarLimit(snapshot.text)
         let typed = Self.snapToGraphemeBoundary(Int(snapshot.typedScalars), in: nextText)
+        let keepsPlacement = placement == snapshot.placement && typed >= typedScalars
+        if recordingID != snapshot.recordingID {
+            spacing = Spacing()
+            recordingID = snapshot.recordingID
+            // Focus can change mid-fade before the daemon clears the preview.
+            isNotes = inNotes()
+        } else if !keepsPlacement {
+            updateSpacing(at: snapshot.placement, typed: typed, measuringWith: advance)
+        }
         if !reducesMotion {
-            updateFades(nextText: nextText, typed: typed, nextPlacement: snapshot.placement, now: now)
+            updateFades(nextText: nextText, typed: typed, keepsPlacement: keepsPlacement, now: now)
         }
         text = nextText
         typedScalars = typed
@@ -69,17 +85,64 @@ struct GhostState {
         updatedAt = now
     }
 
+    private mutating func updateSpacing(
+        at next: Aria_Daemon_V1_Placement, typed: Int, measuringWith advance: (String) -> CGFloat?
+    ) {
+        // The daemon drops the typed prefix when it reads a fresh caret position.
+        guard let previous = placement, typedScalars > 0, typed == 0,
+            previous.hasField, next.hasField, previous.field == next.field,
+            previous.fontName == next.fontName, previous.fontSize == next.fontSize,
+            previous.caret.y == next.caret.y, previous.caret.height == next.caret.height,
+            next.caret.x > previous.caret.x
+        else {
+            spacing = Spacing()
+            return
+        }
+        let posted = String(text.unicodeScalars.prefix(typedScalars))
+        guard !posted.contains(where: { $0.isNewline || $0 == "\t" }), let width = advance(posted) else {
+            spacing = Spacing()
+            return
+        }
+        let distance = next.caret.x - previous.caret.x
+        spacing.observe(distance: distance, width: width, letters: posted.count)
+    }
+
+    private struct Spacing {
+        private static let requiredSamples = 5
+        private var samples = 0
+        private var drift: CGFloat = 0
+        private var letters = 0
+        var tracking: CGFloat { samples == Self.requiredSamples ? drift / CGFloat(letters) : 0 }
+
+        mutating func observe(distance: CGFloat, width: CGFloat, letters: Int) {
+            let error = distance - width
+            // Rounding both caret positions can shift the measured distance by a point.
+            if samples == Self.requiredSamples {
+                if abs(error - tracking * CGFloat(letters)) <= 1 { return }
+                self = Spacing()
+            }
+            // Large jumps can mean a dropped snapshot rather than wider text.
+            guard abs(error) > 0.5, abs(error) <= width * 0.15 else {
+                self = Spacing()
+                return
+            }
+            if samples > 0, error.sign != drift.sign { self = Spacing() }
+            samples += 1
+            drift += error
+            self.letters += letters
+        }
+    }
+
     private mutating func updateFades(
         nextText: String,
         typed: Int,
-        nextPlacement: Aria_Daemon_V1_Placement,
+        keepsPlacement: Bool,
         now: TimeInterval
     ) {
         fades.removeAll { now - $0.start >= $0.duration }
         let nextCount = nextText.unicodeScalars.count
         let sameAnchor =
-            placement == nextPlacement
-            && typed >= typedScalars
+            keepsPlacement
             && text.unicodeScalars.prefix(typed).elementsEqual(nextText.unicodeScalars.prefix(typed))
         let newUntyped = Self.characters(fromScalarOffset: typed, in: nextText)
         let seen: Int
@@ -167,6 +230,9 @@ struct GhostState {
         text = ""
         typedScalars = 0
         placement = nil
+        recordingID = nil
+        isNotes = false
+        spacing = Spacing()
         updatedAt = nil
         fades = []
     }

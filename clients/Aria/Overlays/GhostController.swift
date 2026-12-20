@@ -31,7 +31,11 @@ final class GhostController {
             guard let self else { return }
             let now = ProcessInfo.processInfo.systemUptime
             state.reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            state.apply(snapshot, now: now)
+            state.apply(
+                snapshot, now: now,
+                inNotes: NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Notes",
+                measuringWith: panel.advance
+            )
             scheduleExpiry()
             render()
         }
@@ -77,7 +81,7 @@ final class GhostController {
             panel.hide()
             return
         }
-        panel.show(state.inkRuns(now: now), at: placement)
+        panel.show(state.inkRuns(now: now), at: placement, isNotes: state.isNotes, tracking: state.tracking)
         if state.isFading(now: now) {
             fading = Task { [weak self] in
                 try? await Task.sleep(for: Self.redrawInterval)
@@ -93,27 +97,27 @@ final class GhostController {
 /// typing keeps going to the field below.
 @MainActor
 private final class GhostPanel {
-    /// Font size as a fraction of caret height, for apps that report no font.
-    private static let caretToFontSize = 0.83
-
-    private struct StyledPlacement {
+    private struct StyleKey: Equatable {
         let placement: Aria_Daemon_V1_Placement
         let screens: [CGRect]
-        let styledText: GhostText
+        let isNotes: Bool
     }
 
     private var panel: NSPanel?
-    private var styled: StyledPlacement?
+    private var cached: (key: StyleKey, style: GhostText)?
     private let text = GhostTextView()
 
-    func show(_ runs: [GhostState.InkRun], at placement: Aria_Daemon_V1_Placement) {
-        let screens = NSScreen.screens.map(\.frame)
-        guard let style = self.style(for: placement, screens: screens) else {
+    func advance(of text: String) -> CGFloat? {
+        cached?.style.advance(of: text)
+    }
+
+    func show(_ runs: [GhostState.InkRun], at placement: Aria_Daemon_V1_Placement, isNotes: Bool, tracking: CGFloat) {
+        guard let style = style(for: placement, isNotes: isNotes) else {
             hide()
             return
         }
-        text.content = style.styledText.attributedString(for: runs)
-        let layout = style.styledText.layout
+        text.content = style.attributedString(for: runs, tracking: tracking)
+        let layout = style.layout
         let windowFrame = layout.windowFrame
         text.drawRect = layout.drawRect
         let panel = self.panel ?? CaretPanel(content: text)
@@ -128,55 +132,18 @@ private final class GhostPanel {
         }
     }
 
-    private func style(
-        for placement: Aria_Daemon_V1_Placement,
-        screens: [CGRect]
-    ) -> StyledPlacement? {
-        if let styled,
-            styled.placement == placement,
-            styled.screens == screens
-        {
-            return styled
-        }
-        guard let primary = screens.first else { return nil }
-        let caret = Self.rect(placement.caret)
-        guard GhostLayout.isValidCaret(caret) else { return nil }
-        let font = Self.font(placement, caretHeight: caret.size.height)
-        guard
-            let layout = GhostLayout(
-                caret: caret,
-                field: placement.hasField ? Self.rect(placement.field) : nil,
-                primaryScreenHeight: primary.height,
-                screens: screens,
-                ascender: font.ascender,
-                descender: font.descender
-            )
-        else { return nil }
-        let next = StyledPlacement(
-            placement: placement,
-            screens: screens,
-            styledText: GhostText(font: font, layout: layout)
-        )
-        self.styled = next
-        return next
+    private func style(for placement: Aria_Daemon_V1_Placement, isNotes: Bool) -> GhostText? {
+        let screens = NSScreen.screens.map(\.frame)
+        let key = StyleKey(placement: placement, screens: screens, isNotes: isNotes)
+        if let cached, cached.key == key { return cached.style }
+        guard let style = GhostText(placement: placement, screens: screens, isNotes: isNotes) else { return nil }
+        cached = (key, style)
+        return style
     }
 
     /// Instant, never faded: a lingering ghost reads as text that landed.
     func hide() {
         panel?.orderOut(nil)
-    }
-
-    private static func font(_ placement: Aria_Daemon_V1_Placement, caretHeight: CGFloat) -> NSFont {
-        if placement.fontSize.isFinite, placement.fontSize > 0,
-            let font = NSFont(name: placement.fontName, size: placement.fontSize)
-        {
-            return font
-        }
-        return .systemFont(ofSize: caretHeight * caretToFontSize)
-    }
-
-    private static func rect(_ rect: Aria_Daemon_V1_Rect) -> CGRect {
-        CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
     }
 }
 
