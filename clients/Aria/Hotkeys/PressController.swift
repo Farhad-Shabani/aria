@@ -46,7 +46,7 @@ final class PressController {
     init(events: DaemonEvents, operation: Operation, effects: Effects = .live) {
         self.operation = operation
         self.effects = effects
-        // Ask hands off to Chats. Only a prompt holds the shortcut until its ticket ends.
+        // Chats tracks Ask tickets. Only prompts need this subscription.
         guard case .prompt = operation else { return }
         events.onChat { [weak self] chat in
             guard let self else { return }
@@ -68,7 +68,7 @@ final class PressController {
         switch operation {
         case .ask(let chats, let target, let show, let feedback):
             pressNumber += 1
-            // The chat on screen at press time is the one the person asks into.
+            // The user can switch chats before the recording task starts.
             guard let target = target() else {
                 gesture.abandon()
                 feedback(.failed(.refused(.busy)))

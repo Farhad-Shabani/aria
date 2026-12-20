@@ -3,7 +3,7 @@ import AppKit
 /// A borderless one-line field that takes the keys, with its text selected, as soon as it is in a
 /// window.
 final class FocusingTextField: NSTextField {
-    // Ghost text sits above the empty field until dictation inserts its first words.
+    // Ghost text overlaps the placeholder until dictation inserts the first words.
     var hint: String? {
         didSet { if !isDictating { placeholderString = hint } }
     }

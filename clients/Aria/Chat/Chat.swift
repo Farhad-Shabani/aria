@@ -267,7 +267,7 @@ struct ChatAsk: Identifiable, Equatable {
     mutating func apply(_ event: Aria_Daemon_V1_ChatEvent?) {
         guard isRunning, !lostWhileSending else { return }
         guard let event else {
-            // Until the call answers, the question might not have been accepted at all.
+            // The daemon can still refuse the question after the stream disconnects.
             if ticket == nil { lostWhileSending = true } else { state = .lost }
             return
         }

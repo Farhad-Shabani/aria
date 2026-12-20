@@ -165,7 +165,7 @@ private final class KeyPanel: NSPanel {
         super.sendEvent(event)
     }
 
-    // As a menu bar app, Aria can have no Edit menu.
+    // A menu bar app may have no Edit menu to handle these shortcuts.
     private static func editAction(for event: NSEvent) -> Selector? {
         guard event.modifierFlags.intersection(PaletteKey.chordModifiers) == .command else { return nil }
         return switch event.charactersIgnoringModifiers?.lowercased() {

@@ -58,8 +58,7 @@ struct PressPill {
                 self.recording = nil
                 return .reset
             }
-            // A fresh subscription never replays an opening. Even the same
-            // number now names a different recording, possibly on a new daemon.
+            // Reconnecting doesn't replay recording starts. A restarted daemon can reuse IDs.
             self.recording?.source = recording.isAsk ? .ask : .interruptedBeforeCall
             return nil
         }

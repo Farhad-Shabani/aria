@@ -735,8 +735,7 @@ impl ChatRuntime {
         Ok(renamed)
     }
 
-    /// Reading the focus file and scanning the roots touches the disk,
-    /// so callers run this off the reactor.
+    /// Run this off the async runtime because project discovery reads from disk.
     pub(in crate::daemon) fn resolve_target(&self) -> Result<ChatTarget, ResolveError> {
         let settings = self.cache.effective();
         let assistant_id = aria_settings::Settings::from_file(&settings)

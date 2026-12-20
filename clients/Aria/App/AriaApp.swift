@@ -162,7 +162,7 @@ struct AriaApp: App {
         let settings = appDelegate.settings
         Task {
             await health.openSettingsFile()
-            // A failed open reports inside Settings, so bring it up.
+            // Settings shows the error if the file won't open.
             if health.openFailure != nil { settings.request() }
         }
     }
