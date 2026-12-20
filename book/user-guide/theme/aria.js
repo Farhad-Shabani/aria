@@ -98,6 +98,8 @@
   const GLYPH = {
     checkmark: `<path ${S} d="M2.6 6.4 5 8.8l4.5-5.4"/>`,
     xmark: `<path ${S} d="M3.2 3.2l5.6 5.6M8.8 3.2 3.2 8.8"/>`,
+    undo: `<path ${S} d="M4.6 1.6 2 4.2l2.6 2.6M2 4.2h5a3 3 0 0 1 0 6H4"/>`,
+    alignLeft: `<path ${S} d="M1.8 2.1h8.4M1.8 4.7h5.6M1.8 7.3h8.4M1.8 9.9h5.6"/>`,
     clipboard: `<rect ${S} x="2.2" y="3.4" width="5.6" height="7" rx="1"/><path ${S} d="M4.6 1.6h4.2a1 1 0 0 1 1 1v5.8"/>`,
     history: `<path ${S} d="M2.4 6a3.8 3.8 0 1 0 1.1-2.7"/><path ${S} d="M2.2 1.9v1.8H4M6 4v2.2l1.5 1"/>`,
     notTyped: `<path ${S} d="M1.8 3h6M1.8 6h3.6M1.8 9h2.4M7.4 7.2l3 3M10.4 7.2l-3 3"/>`,
@@ -157,6 +159,8 @@
     history: { tint: TINT.quiet, mark: "history", detail: (a) => `saved to history · ${words(a.words)}` },
     "not-typed": { tint: TINT.quiet, mark: "notTyped", detail: (a) => `not typed · ${words(a.words)}` },
     canceled: { tint: TINT.alert, mark: "xmark", detail: () => "canceled" },
+    undone: { tint: TINT.done, mark: "undo", detail: () => "undone" },
+    "undo-refused": { tint: TINT.quiet, mark: "alignLeft", detail: () => "couldn’t undo" },
     interrupted: { tint: TINT.quiet, mark: "hand", detail: () => "stopped · focus moved" },
     excluded: { tint: TINT.quiet, mark: "nosign", detail: (a) => `off in ${a.appName || "this app"}` },
     "no-field": { tint: TINT.quiet, mark: "ibeam", detail: () => "no text field" },

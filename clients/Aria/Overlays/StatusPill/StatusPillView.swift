@@ -234,6 +234,12 @@ private struct Mark: View {
             Glyph(name: "checkmark", tint: state.tint)
         case .cancelled:
             Glyph(name: "xmark", tint: state.tint)
+        case .undone:
+            Glyph(name: "arrow.uturn.backward", tint: state.tint)
+                .accessibilityHidden(true)
+        case .undoRefused:
+            Glyph(name: "text.alignleft", tint: state.tint)
+                .accessibilityHidden(true)
         case .interrupted:
             Glyph(name: "hand.raised", tint: state.tint)
         case .excluded:

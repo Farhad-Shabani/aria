@@ -45,6 +45,17 @@ On a Mac, press **Esc** to cancel a dictation from the Aria key or
 while you speak it. Nothing more types in, and text already typed stays. The app
 you're in doesn't receive that **Esc**.
 
+To remove the words Aria has typed, **hold Esc for 0.6 seconds** while dictating.
+Aria cancels as soon as you press **Esc**. Release it sooner to keep the words.
+
+Undo works in the original native Mac text field or a pinned tmux pane, with the
+cursor right after the words. If you edit the text, leave the target, or finish
+dictating, Aria leaves the words in place.
+
+After a hold, the [status pill](./status-pill.md) shows **undone** or
+**couldn't undo**. In web editors and terminals without a pinned tmux pane, holding
+**Esc** cancels dictation and leaves the words in place.
+
 ## Output and delivery
 
 On a Mac, **Settings → Dictation** sets when and how your words arrive:

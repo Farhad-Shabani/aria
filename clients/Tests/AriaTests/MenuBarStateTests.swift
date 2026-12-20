@@ -27,6 +27,7 @@ final class MenuBarStateTests: XCTestCase {
         XCTAssertEqual(state(pill: .delivered(.inserted, words: 3)), .done)
         XCTAssertEqual(state(pill: .delivered(.copied, words: 3)), .done)
         XCTAssertEqual(state(pill: .replied(copied: false)), .done)
+        XCTAssertEqual(state(pill: .undone), .done)
     }
 
     func testAFailureNeedsThePerson() {
@@ -37,6 +38,7 @@ final class MenuBarStateTests: XCTestCase {
     func testIdleIsReady() {
         XCTAssertEqual(state(), .ready)
         XCTAssertEqual(state(pill: .cancelled), .ready)
+        XCTAssertEqual(state(pill: .undoRefused), .ready)
         XCTAssertEqual(state(pill: .interrupted), .ready)
         XCTAssertEqual(state(pill: .excluded("Slack")), .ready)
     }

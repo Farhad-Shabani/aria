@@ -248,6 +248,13 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
   /// The recording turned too quiet, or audible again after. A recording
   /// audible from the start sends none. Recording carries on either way.
   case loudness // = 14
+
+  /// After CANCELLED, subscribers get one undo result if the press typed
+  /// words. UNDONE means Aria removed the entire insertion.
+  case undone // = 15
+
+  /// Aria couldn't safely undo the insertion after CANCELLED and left it in place.
+  case undoRefused // = 16
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -271,6 +278,8 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
     case 12: self = .capturing
     case 13: self = .vocabulary
     case 14: self = .loudness
+    case 15: self = .undone
+    case 16: self = .undoRefused
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -292,6 +301,8 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
     case .capturing: return 12
     case .vocabulary: return 13
     case .loudness: return 14
+    case .undone: return 15
+    case .undoRefused: return 16
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -313,6 +324,8 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
     .capturing,
     .vocabulary,
     .loudness,
+    .undone,
+    .undoRefused,
   ]
 
 }
@@ -739,9 +752,8 @@ public nonisolated struct Aria_Daemon_V1_DictationEvent: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  /// Set on DICTATION_STAGE_RECORDING: what `Stop` takes. Set on
-  /// DICTATION_STAGE_CAPTURING, DICTATION_STAGE_VOCABULARY and
-  /// DICTATION_STAGE_LOUDNESS: the recording the event is about.
+  /// RECORDING gives the ID that `Stop` takes. CAPTURING, VOCABULARY,
+  /// LOUDNESS, UNDONE and UNDO_REFUSED identify the same recording.
   public var recordingID: UInt64 = 0
 
   /// Set on DICTATION_STAGE_RECORDING: how the press delivers. A request to
@@ -1008,7 +1020,7 @@ nonisolated extension Aria_Daemon_V1_Loudness: SwiftProtobuf._ProtoNameProviding
 }
 
 nonisolated extension Aria_Daemon_V1_DictationStage: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0DICTATION_STAGE_UNSPECIFIED\0\u{1}DICTATION_STAGE_RECORDING\0\u{1}DICTATION_STAGE_TRANSCRIBING\0\u{1}DICTATION_STAGE_DELIVERING\0\u{1}DICTATION_STAGE_DELIVERED\0\u{1}DICTATION_STAGE_CANCELLED\0\u{1}DICTATION_STAGE_FAILED\0\u{1}DICTATION_STAGE_SEGMENT_TRANSCRIBED\0\u{1}DICTATION_STAGE_SEGMENT_DELIVERED\0\u{1}DICTATION_STAGE_SPEAKER_CHANGED\0\u{1}DICTATION_STAGE_SEGMENT_QUEUED\0\u{1}DICTATION_STAGE_RETURN_DROPPED\0\u{1}DICTATION_STAGE_CAPTURING\0\u{1}DICTATION_STAGE_VOCABULARY\0\u{1}DICTATION_STAGE_LOUDNESS\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0DICTATION_STAGE_UNSPECIFIED\0\u{1}DICTATION_STAGE_RECORDING\0\u{1}DICTATION_STAGE_TRANSCRIBING\0\u{1}DICTATION_STAGE_DELIVERING\0\u{1}DICTATION_STAGE_DELIVERED\0\u{1}DICTATION_STAGE_CANCELLED\0\u{1}DICTATION_STAGE_FAILED\0\u{1}DICTATION_STAGE_SEGMENT_TRANSCRIBED\0\u{1}DICTATION_STAGE_SEGMENT_DELIVERED\0\u{1}DICTATION_STAGE_SPEAKER_CHANGED\0\u{1}DICTATION_STAGE_SEGMENT_QUEUED\0\u{1}DICTATION_STAGE_RETURN_DROPPED\0\u{1}DICTATION_STAGE_CAPTURING\0\u{1}DICTATION_STAGE_VOCABULARY\0\u{1}DICTATION_STAGE_LOUDNESS\0\u{1}DICTATION_STAGE_UNDONE\0\u{1}DICTATION_STAGE_UNDO_REFUSED\0")
 }
 
 nonisolated extension Aria_Daemon_V1_DeliveryOutcome: SwiftProtobuf._ProtoNameProviding {

@@ -13,11 +13,10 @@ struct PressPill {
     /// the chat, so the press reports it.
     private(set) var askRecording: RunID?
     private var heard = HeardSpeaker()
-    /// The recording the daemon opened last. Only its opening event names it.
     private var lastRecording: UInt64?
     /// The app in front when that recording opened: where its words go.
     private var startApp = StartApp(bundleID: nil)
-    /// That recording's route, which also only its opening event names.
+    /// That recording's route, which only its opening event names.
     private var route = Aria_Daemon_V1_TranscriptRoute.unspecified
 
     var voice: HeardSpeaker.Voice? { heard.voice }
@@ -40,6 +39,9 @@ struct PressPill {
             // A new daemon numbers its recordings from 1 again.
             askRecording = nil
             return .reset
+        }
+        if event.stage == .undone || event.stage == .undoRefused {
+            return .show(event.stage == .undone ? .undone : .undoRefused, run: .recording(event.recordingID))
         }
         if event.stage == .recording {
             lastRecording = event.recordingID
@@ -107,8 +109,8 @@ extension PillState {
         // Names the microphone, the state of the project names, or the
         // loudness of a press already recording.
         case .capturing, .vocabulary, .loudness: return nil
-        // Follows the terminal stage, whose pill it keeps.
-        case .returnDropped: return nil
+        // These depend on which press owns the pill.
+        case .returnDropped, .undone, .undoRefused: return nil
         case .unspecified, .UNRECOGNIZED: return nil
         }
     }
