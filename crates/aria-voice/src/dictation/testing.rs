@@ -507,6 +507,10 @@ impl TextDelivery for PacedDelivery {
         self.caret
     }
 
+    fn prepared_caret(&self, _prepared: &()) -> Option<Caret> {
+        Some(self.caret)
+    }
+
     fn placement(&self, prepared: &()) -> Option<Placement> {
         if !self.can_reuse_placement(prepared) {
             return None;

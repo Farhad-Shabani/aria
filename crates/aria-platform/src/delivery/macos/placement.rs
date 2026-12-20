@@ -31,26 +31,30 @@ pub(super) fn read(
     deadline: Instant,
 ) -> Option<Placement> {
     measure(field, caret, deadline, |caret_rect, field_rect, info| {
-        let before_font = info.before.and_then(font_of);
-        let at_caret_font = if info.line_break_height.is_some() || before_font.is_none() {
-            attributed(field, caret, deadline)
-                .as_deref()
-                .and_then(attributes::attr_string)
-                .and_then(font_of)
-        } else {
-            None
-        };
+        let before_font = info
+            .before
+            .and_then(font_of)
+            .filter(|font| fits_caret(font, caret_rect.height));
+        let at_caret_font =
+            if matches!(info.preceding, Preceding::LineBreak { .. }) || before_font.is_none() {
+                attributed(field, caret, deadline)
+                    .as_deref()
+                    .and_then(attributes::attr_string)
+                    .and_then(font_of)
+            } else {
+                None
+            };
         let font = choose_font(
             before_font,
             at_caret_font,
-            info.line_break_height,
+            info.preceding,
             caret_rect.height,
         );
         let field_rect = field_rect.map(|rect| {
-            let left = if caret == 0 || info.line_break_height.is_some() {
+            let left = if caret == 0 || matches!(info.preceding, Preceding::LineBreak { .. }) {
                 Some(caret_rect.x)
             } else {
-                line_start_x(field, caret, caret_rect.x, deadline)
+                line_start_x(field, caret, caret_rect, deadline)
             };
             match left {
                 Some(left) => trim_left(rect, left, caret_rect.x),
@@ -69,9 +73,15 @@ pub(super) fn caret(field: &ax::UiElement, offset: cf::Index, deadline: Instant)
     measure(field, offset, deadline, |caret, _, _| caret)
 }
 
+#[derive(Clone, Copy)]
+enum Preceding {
+    Text,
+    LineBreak { height: Option<f64> },
+}
+
 struct Measured<'a> {
     before: Option<&'a cf::AttrString>,
-    line_break_height: Option<f64>,
+    preceding: Preceding,
 }
 
 fn measure<T>(
@@ -100,20 +110,17 @@ fn measure<T>(
                 Previous::Character(rect)
             }
         });
-    let line_break_height = match previous {
-        Some(Previous::LineBreak { rect, .. }) if plausible(&rect) => Some(rect.height),
-        _ if before_breaks_line => Some(0.0),
-        _ => None,
+    let preceding = if before_breaks_line {
+        let height = match previous {
+            Some(Previous::LineBreak { rect, .. }) if plausible(&rect) => Some(rect.height),
+            _ => None,
+        };
+        Preceding::LineBreak { height }
+    } else {
+        Preceding::Text
     };
     let caret_rect = choose_caret(at_caret, previous, frame)?;
-    Some(measured(
-        caret_rect,
-        frame,
-        Measured {
-            before,
-            line_break_height,
-        },
-    ))
+    Some(measured(caret_rect, frame, Measured { before, preceding }))
 }
 
 /// The character before the caret, as the app measures it.
@@ -186,20 +193,42 @@ fn fits_caret(font: &Font, caret_height: f64) -> bool {
 fn choose_font(
     before: Option<Font>,
     at_caret: Option<Font>,
-    line_break_height: Option<f64>,
+    preceding: Preceding,
     caret_height: f64,
 ) -> Option<Font> {
     let before = before.filter(|font| fits_caret(font, caret_height));
     let at_caret = at_caret.filter(|font| fits_caret(font, caret_height));
-    if let Some(break_height) = line_break_height {
-        if at_caret.is_some() {
-            return at_caret;
+    match preceding {
+        Preceding::LineBreak { height } => {
+            if at_caret.is_some() {
+                return at_caret;
+            }
+            height
+                .is_some_and(|break_height| {
+                    (break_height - caret_height).abs() <= LINE_HEIGHT_TOLERANCE
+                })
+                .then_some(before)
+                .flatten()
         }
-        return ((break_height - caret_height).abs() <= LINE_HEIGHT_TOLERANCE)
-            .then_some(before)
-            .flatten();
+        Preceding::Text => before.or(at_caret),
     }
-    before.or(at_caret)
+}
+
+fn line_range_for_caret(range: cf::Range, caret: cf::Index) -> Option<(cf::Index, cf::Index)> {
+    if range.loc < 0 || range.len < 0 || range.loc > caret {
+        return None;
+    }
+    let end = range.loc.checked_add(range.len)?;
+    if caret > end {
+        return None;
+    }
+    Some((range.loc, if range.len > 0 { 1 } else { 0 }))
+}
+
+fn same_line(first: Rect, caret: Rect) -> bool {
+    let first_mid = first.y + first.height / 2.0;
+    let caret_mid = caret.y + caret.height / 2.0;
+    (first_mid - caret_mid).abs() < first.height.max(caret.height) / 2.0
 }
 
 fn trim_left(field: Rect, line_left: f64, caret_x: f64) -> Rect {
@@ -275,27 +304,27 @@ fn frame(field: &ax::UiElement, deadline: Instant) -> Option<Rect> {
 fn line_start_x(
     field: &ax::UiElement,
     caret: cf::Index,
-    caret_x: f64,
+    caret_rect: Rect,
     deadline: Instant,
 ) -> Option<f64> {
     element::limit(field, deadline).ok()?;
     let index = cf::Number::from_i64(caret as i64);
     let line = element::parameterized(field, ax::param_attr::line_for_index(), &index)?;
     let line_number = line.try_as_number()?.to_i64()?;
+    if line_number < 0 {
+        return None;
+    }
     element::limit(field, deadline).ok()?;
     let line_param = cf::Number::from_i64(line_number);
     let range_value = element::parameterized(field, ax::param_attr::range_for_line(), &line_param)?;
     let range = element::ax_value(&range_value)?.cf_range()?;
-    if range.loc < 0 {
-        return None;
+    let (loc, len) = line_range_for_caret(range, caret)?;
+    if loc == caret {
+        return Some(caret_rect.x);
     }
-    if range.loc == caret {
-        return Some(caret_x);
-    }
-    let len = if range.len > 0 { 1 } else { 0 };
-    bounds(field, range.loc, len, deadline)
-        .filter(plausible)
-        .map(|rect| rect.x)
+    bounds(field, loc, len, deadline)
+        .filter(|first| plausible(first) && same_line(*first, caret_rect))
+        .map(|first| first.x)
 }
 
 fn bounds(
@@ -581,24 +610,87 @@ mod tests {
         };
         // Beginning of document (no character before caret): use the character at the caret.
         assert_eq!(
-            choose_font(None, Some(body.clone()), None, 17.0),
+            choose_font(None, Some(body.clone()), Preceding::Text, 17.0),
+            Some(body.clone())
+        );
+        // Oversized previous-character font falls back to the caret font.
+        assert_eq!(
+            choose_font(
+                Some(title.clone()),
+                Some(body.clone()),
+                Preceding::Text,
+                16.0
+            ),
             Some(body.clone())
         );
         // Heading line break (26pt) into empty body line (17pt): do not reuse heading font.
         assert_eq!(
-            choose_font(Some(title.clone()), None, Some(26.0), 17.0),
+            choose_font(
+                Some(title.clone()),
+                None,
+                Preceding::LineBreak { height: Some(26.0) },
+                17.0
+            ),
+            None
+        );
+        // Line break with unknown height never reuses the previous line's font.
+        assert_eq!(
+            choose_font(
+                Some(body.clone()),
+                None,
+                Preceding::LineBreak { height: None },
+                17.0
+            ),
             None
         );
         // Heading line break into existing body text: prefer the body font at the caret.
         assert_eq!(
-            choose_font(Some(title), Some(body.clone()), Some(26.0), 17.0),
+            choose_font(
+                Some(title),
+                Some(body.clone()),
+                Preceding::LineBreak { height: Some(26.0) },
+                17.0
+            ),
             Some(body.clone())
         );
         // Same-height line break onto an empty body line keeps the body font.
         assert_eq!(
-            choose_font(Some(body.clone()), None, Some(17.0), 17.0),
+            choose_font(
+                Some(body.clone()),
+                None,
+                Preceding::LineBreak { height: Some(17.0) },
+                17.0
+            ),
             Some(body)
         );
+    }
+
+    #[test]
+    fn line_start_rejects_out_of_range_or_other_line_measurements() {
+        assert_eq!(
+            line_range_for_caret(cf::Range { loc: 10, len: 5 }, 12),
+            Some((10, 1))
+        );
+        assert_eq!(
+            line_range_for_caret(cf::Range { loc: 10, len: 0 }, 10),
+            Some((10, 0))
+        );
+        for bad in [
+            cf::Range { loc: -1, len: 5 },
+            cf::Range { loc: 10, len: -1 },
+            cf::Range { loc: 15, len: 5 },
+            cf::Range { loc: 0, len: 5 },
+            cf::Range {
+                loc: cf::Index::MAX,
+                len: 1,
+            },
+        ] {
+            assert_eq!(line_range_for_caret(bad, 12), None, "{bad:?}");
+        }
+
+        let caret = rect(200.0, 70.0, 0.0, 16.0);
+        assert!(same_line(rect(120.0, 70.0, 8.0, 16.0), caret));
+        assert!(!same_line(rect(120.0, 50.0, 8.0, 16.0), caret));
     }
 
     #[test]

@@ -4649,27 +4649,33 @@ mod tests {
 
     #[test]
     fn streaming_ghost_spaces_after_typed_or_existing_words() {
-        let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
-        let mut sinks =
-            paced_sinks(|log| PacedDelivery::new(log).with_caret(Caret::between("hello", "")));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        for output in [OutputMode::Insert, OutputMode::InsertAndSubmit] {
+            let (events, ghosts) = ghost_events();
+            let control = ExecutionControl::for_test(StopMode::Manual);
+            let mut sinks =
+                paced_sinks(|log| PacedDelivery::new(log).with_caret(Caret::between("hello", "")));
+            let mut published = start_stream(output, &mut sinks, &control, &events);
 
-        // Before the first segment, existing text before the caret needs a space.
-        published.delivery.provisional("world", &sinks);
-        publish_corrected(&mut published, heard("world"), "world", &mut sinks).unwrap();
-        published.delivery.provisional("", &sinks);
-        run_paced(&mut published, &mut sinks);
+            // Before the first segment, existing text before the caret needs a space.
+            published.delivery.provisional("world", &sinks);
+            publish_corrected(&mut published, heard("world"), "world", &mut sinks).unwrap();
+            published.delivery.provisional("", &sinks);
+            run_paced(&mut published, &mut sinks);
 
-        // After the pacer empties its backlog, the next preview still leads with a space.
-        published.delivery.provisional("again", &sinks);
-        drop(published);
-        drop(events);
+            // After the pacer empties its backlog, the next preview still leads with a space.
+            published.delivery.provisional("again", &sinks);
+            drop(published);
+            drop(events);
 
-        let ghosts: Vec<_> = ghosts.iter().collect();
-        assert_eq!(ghosts.first().unwrap().text.as_ref(), " world");
-        assert_eq!(ghosts.last().unwrap().text.as_ref(), " again");
-        assert_eq!(ghosts.last().unwrap().typed_scalars, 0);
+            let ghosts: Vec<_> = ghosts.iter().collect();
+            assert_eq!(
+                ghosts.first().unwrap().text.as_ref(),
+                " world",
+                "{output:?}"
+            );
+            assert_eq!(ghosts.last().unwrap().text.as_ref(), " again", "{output:?}");
+            assert_eq!(ghosts.last().unwrap().typed_scalars, 0, "{output:?}");
+        }
     }
 
     #[test]

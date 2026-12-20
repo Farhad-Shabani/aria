@@ -164,7 +164,7 @@ impl Insertion {
 
     pub(super) fn backlog(&self) -> Option<String> {
         self.pace.as_ref()?;
-        let mut caret = self.preview_caret();
+        let mut caret = self.projected_caret();
         Some(
             self.words(None, self.is_following())
                 .map(|word| caret.insert_with(word.text, word.spacing))
@@ -172,7 +172,7 @@ impl Insertion {
         )
     }
 
-    pub(super) fn preview_caret(&self) -> Caret {
+    pub(super) fn projected_caret(&self) -> Caret {
         match self.position {
             Position::Unread(caret) | Position::Followed(caret) | Position::AfterText(caret) => {
                 caret
@@ -221,7 +221,7 @@ impl Insertion {
         let unit = pace.unit;
         if unit == Unit::Words
             && let Some(limit) = due
-            && self.caret().is_none()
+            && self.confirmed_caret().is_none()
             && limit < self.next_post_letters(pace)
         {
             return Ok(None);
@@ -230,7 +230,7 @@ impl Insertion {
             let moved = insertion.is_following();
             target.policy.confirm_front(delivery)?;
             let mut caret = insertion
-                .caret()
+                .confirmed_caret()
                 .unwrap_or_else(|| delivery.caret(&target.prepared));
             let before_caret = caret;
             let letters = if moved { None } else { due };
@@ -334,7 +334,7 @@ impl Insertion {
             }
             target.policy.confirm_front(delivery)?;
             let mut caret = insertion
-                .caret()
+                .confirmed_caret()
                 .unwrap_or_else(|| delivery.caret(&target.prepared));
             let (text, layout) = target.watching.type_words(words, &mut caret);
             let outcome = target.watching.write(
@@ -441,7 +441,7 @@ impl Insertion {
         matches!(self.position, Position::Followed(_))
     }
 
-    fn caret(&self) -> Option<Caret> {
+    fn confirmed_caret(&self) -> Option<Caret> {
         match self.position {
             Position::Unread(_) => None,
             Position::Followed(caret) | Position::AfterText(caret) => Some(caret),
@@ -449,7 +449,7 @@ impl Insertion {
     }
 
     fn projected(&self) -> Caret {
-        let mut caret = self.preview_caret();
+        let mut caret = self.projected_caret();
         for word in self.words(None, self.is_following()) {
             let _ = caret.insert_with(word.text, word.spacing);
         }
@@ -521,7 +521,7 @@ impl Insertion {
         let Some(first) = self.words(None, self.is_following()).next() else {
             return 1;
         };
-        let mut caret = self.preview_caret();
+        let mut caret = self.projected_caret();
         let spaced = caret.insert_with(
             first.text,
             Spacing {

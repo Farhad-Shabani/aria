@@ -238,7 +238,9 @@ impl<D: TextDelivery> Session<D> {
             // A Return taken during this read could land in a different field of the same app.
             delivery.caret(&target.prepared)
         } else {
-            Caret::default()
+            delivery
+                .prepared_caret(&target.prepared)
+                .unwrap_or_default()
         };
         let armed = settings
             .return_sends
@@ -681,7 +683,7 @@ where
             .session
             .as_ref()
             .filter(|session| session.is_streaming())?;
-        Some(session.insertion.preview_caret())
+        Some(session.insertion.projected_caret())
     }
 
     fn placement(&self) -> Option<Placement> {
