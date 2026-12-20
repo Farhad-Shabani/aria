@@ -4,13 +4,60 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use aria_kit::cancel::CancelToken;
 use aria_primitives::private_fs::prepare_directory;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::assistants::{Reply, Tools, provider_failure};
-use super::process::Output;
-use super::{AssistantError, Step, prompt_run};
+use super::{Login, Program, Reply, Run, Tools, browser_app, provider_failure, run_directory};
+use crate::chat::{
+    AssistantError, AssistantModel, SessionSpec, Step, models, process::Output, prompt_run,
+};
+pub(in crate::chat) static PROGRAM: Program = Program {
+    kind: browser_app(
+        "https://antigravity.google/download/#antigravity-cli",
+        "agy login",
+        "agy login --status",
+    ),
+    binary: "agy",
+    login: Login::Browser(&["login"]),
+    status_args: &["login", "--status"],
+    sign_in_fix: "run `agy login` in Terminal",
+    signed_out: |stdout, stderr| {
+        stdout.is_empty()
+            && stderr.trim_ascii() == b"Error: not signed in; run 'antigravity login' to sign in"
+    },
+    extra_variable: |name| {
+        cfg!(target_os = "linux")
+            && matches!(
+                name,
+                "DBUS_SESSION_BUS_ADDRESS" | "XDG_RUNTIME_DIR" | "DISPLAY" | "WAYLAND_DISPLAY"
+            )
+    },
+};
+
+pub(super) fn models(
+    mut command: Command,
+    cancel: &CancelToken,
+) -> Result<Vec<AssistantModel>, AssistantError> {
+    command.arg("models");
+    models::discover(command, "", parse_models, cancel)
+}
+
+fn parse_models(stdout: &str) -> Result<Vec<AssistantModel>, AssistantError> {
+    stdout
+        .lines()
+        .map(|line| {
+            let (id, name) = line.split_once('\t').ok_or_else(|| {
+                AssistantError::Malformed("expected a tab-separated agy model".to_owned())
+            })?;
+            Ok(AssistantModel {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            })
+        })
+        .collect()
+}
 
 const READ_TOOLS: &[(&str, Step)] = &[
     ("read_file", Step::Reading),
@@ -78,17 +125,39 @@ fn permission(tools: Tools) -> &'static str {
     }
 }
 
+pub(super) enum Mode<'a> {
+    Chat(SessionSpec<'a>),
+    Prompt {
+        directory: &'a Path,
+        model: Option<&'a str>,
+    },
+}
+
 // A checkout used as cwd or --add-dir can start hooks and MCP servers.
 // Keep the project-specific agent in the run, never in the shared home.
-pub(super) fn configure(
-    command: &mut Command,
-    run: &Path,
+pub(super) fn run(
+    turn: Run<'_>,
+    binary: &Path,
     user_home: &Path,
-    project: Option<&Path>,
-    model: Option<&str>,
-    resume: Option<&str>,
-) -> Result<(), AssistantError> {
-    let run = run.canonicalize().map_err(AssistantError::RunDirectory)?;
+    mode: Mode<'_>,
+) -> Result<Reply, AssistantError> {
+    let mut command = PROGRAM.command(binary);
+    let chat_dir;
+    let (directory, project, model, resume) = match mode {
+        Mode::Chat(spec) => {
+            chat_dir = run_directory("aria-chat-")?;
+            (
+                chat_dir.path(),
+                Some(spec.workdir),
+                spec.model_id,
+                spec.resume,
+            )
+        }
+        Mode::Prompt { directory, model } => (directory, None, model, None),
+    };
+    let run = directory
+        .canonicalize()
+        .map_err(AssistantError::RunDirectory)?;
     let work = run.join("work");
     let tmp = run.join("tmp");
     let agents = work.join(".agents/agents");
@@ -166,7 +235,7 @@ pub(super) fn configure(
     if let Some(model) = model {
         command.args(["--model", model]);
     }
-    Ok(())
+    turn.execute(command, |output| parse(output, mode, resume))
 }
 
 #[derive(Deserialize)]
@@ -239,11 +308,7 @@ fn malformed() -> AssistantError {
     AssistantError::Malformed("invalid Antigravity turn".into())
 }
 
-pub(super) fn parse(
-    output: &Output,
-    tools: Tools,
-    resume: Option<&str>,
-) -> Result<Reply, AssistantError> {
+fn parse(output: &Output, tools: Tools, resume: Option<&str>) -> Result<Reply, AssistantError> {
     let mut events = output
         .stdout
         .lines()
@@ -339,7 +404,6 @@ mod tests {
     use std::time::Duration;
 
     use anyhow::{Result, ensure};
-    use aria_kit::cancel::CancelToken;
     use aria_settings::PromptKind;
     use aria_settings::config::AssistantId;
 
@@ -607,5 +671,14 @@ EVENTS"#,
             "prompt isolation failed"
         );
         Ok(())
+    }
+
+    #[test]
+    fn antigravity_lists_models_without_a_heading() {
+        let models = parse_models("gemini-a\tGemini A\nother\tOther\n").unwrap();
+        assert_eq!(models[0].id, "gemini-a");
+        assert_eq!(models[1].name, "Other");
+        let error = parse_models("account-secret\n").unwrap_err();
+        assert!(!error.to_string().contains("account-secret"));
     }
 }

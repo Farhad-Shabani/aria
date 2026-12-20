@@ -6,7 +6,6 @@
 
 mod config;
 pub use config::ChatConfig;
-mod antigravity;
 mod assistants;
 mod cli_child;
 mod folders;
@@ -38,13 +37,12 @@ use aria_settings::rpc::RpcErrorCode;
 use aria_settings::{ChatKey, ChatName, PromptKind, Quote};
 
 pub use assistants::CliAssistant;
-pub(crate) use assistants::{claude_without_tools, parse_claude};
+pub(crate) use assistants::claude::extract_with_claude;
 pub use folders::{ChatFolders, RenameError, StartError};
 pub use local::{
     Ask, FoundModelServer, LocalAssistant, LocalSession, Recalled, SessionHistory,
     find_model_servers,
 };
-pub(crate) use process::run_cli;
 pub use projects::{Ambiguous, DiscoverError, Focus, Mention, Project, Projects, ProjectsError};
 pub use prompt_run::{
     Instructions, InstructionsError, InstructionsTextError, PromptRun, read_instructions,
@@ -435,9 +433,9 @@ pub enum AssistantKind {
 impl AssistantKind {
     pub fn of(assistant_id: AssistantId) -> &'static Self {
         match assistant_id {
-            AssistantId::ClaudeCode => &assistants::CLAUDE,
-            AssistantId::Codex => &assistants::CODEX,
-            AssistantId::Antigravity => &assistants::ANTIGRAVITY,
+            AssistantId::ClaudeCode => &assistants::claude::PROGRAM.kind,
+            AssistantId::Codex => &assistants::codex::PROGRAM.kind,
+            AssistantId::Antigravity => &assistants::antigravity::PROGRAM.kind,
             AssistantId::LocalModel => &local::KIND,
         }
     }
