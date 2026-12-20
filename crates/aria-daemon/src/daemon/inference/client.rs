@@ -340,7 +340,7 @@ struct ResponseValidator {
     engine: String,
     finalized: String,
     retained_from: u64,
-    read_to: u64,
+    decoded_to: u64,
     claim: Option<Claim>,
 }
 
@@ -362,7 +362,7 @@ impl ResponseValidator {
             engine: engine.into(),
             finalized: String::new(),
             retained_from: 0,
-            read_to: 0,
+            decoded_to: 0,
             claim: None,
         }
     }
@@ -377,9 +377,9 @@ impl ResponseValidator {
             Event::Update {
                 update,
                 retained_from,
-                read_to,
+                decoded_to,
                 completed,
-            } => self.check_update(update, retained_from, read_to, completed, sent),
+            } => self.check_update(update, retained_from, decoded_to, completed, sent),
             Event::Complete(transcript) => self.check_complete(transcript, uploaded),
         }
     }
@@ -388,11 +388,15 @@ impl ResponseValidator {
         &mut self,
         update: TranscriptUpdate,
         retained_from: u64,
-        read_to: u64,
+        decoded_to: u64,
         completed: Option<Completion>,
         sent: u64,
     ) -> Result<Accepted, RemoteClientError> {
-        valid(self.retained_from <= retained_from && self.read_to <= read_to && read_to <= sent)?;
+        valid(
+            self.retained_from <= retained_from
+                && self.decoded_to <= decoded_to
+                && decoded_to <= sent,
+        )?;
         let unchecked_from = if self.claim.is_some() {
             self.finalized.len()
         } else {
@@ -400,11 +404,9 @@ impl ResponseValidator {
         };
         match &update {
             TranscriptUpdate::Finalized(segment) => {
-                valid(
-                    segment
-                        .span()
-                        .is_none_or(|span| span.start >= self.retained_from && span.end <= read_to),
-                )?;
+                valid(segment.span().is_none_or(|span| {
+                    span.start >= self.retained_from && span.end <= decoded_to
+                }))?;
                 self.append(segment.as_str())?;
             }
             TranscriptUpdate::Provisional { .. } => {
@@ -412,14 +414,14 @@ impl ResponseValidator {
             }
         }
         self.retained_from = retained_from;
-        self.read_to = read_to;
+        self.decoded_to = decoded_to;
         if let Some(transcript) = completed {
             self.claim(transcript)?;
         }
         let event = Event::Update {
             update,
             retained_from,
-            read_to,
+            decoded_to,
             completed: None,
         };
         match &mut self.claim {
@@ -563,7 +565,7 @@ impl Session {
     }
 
     /// The next update the operation exposes. The device reader is filled at
-    /// least through the server's read position, so local VAD and history
+    /// least through the server's decoded position, so local VAD and history
     /// cover the audio the server judged.
     fn step(
         &mut self,
@@ -580,7 +582,7 @@ impl Session {
                 Event::Update {
                     update,
                     retained_from,
-                    read_to,
+                    decoded_to,
                     completed,
                 } => {
                     recording
@@ -590,7 +592,7 @@ impl Session {
                         recording.fill().map_err(TranscriptionError::Capture)?;
                     } else {
                         recording
-                            .fill_through(read_to)
+                            .fill_through(decoded_to)
                             .map_err(TranscriptionError::Capture)?;
                     }
                     let completed = completed
@@ -599,7 +601,7 @@ impl Session {
                     return Ok(OperationStep::Update {
                         update,
                         retained_from,
-                        read_to,
+                        decoded_to,
                         completed,
                     });
                 }
@@ -609,7 +611,7 @@ impl Session {
                     return Ok(OperationStep::Complete {
                         transcript: aria_voice::stt::Transcript::new(transcript.text)?,
                         retained_from: end,
-                        read_to: end,
+                        decoded_to: end,
                     });
                 }
             }
@@ -1259,14 +1261,14 @@ mod tests {
             &mut self,
             update: TranscriptUpdate,
             retained_from: u64,
-            read_to: u64,
+            decoded_to: u64,
             completed: Option<Completion>,
             sent: u64,
         ) -> Result<Option<Event>, RemoteClientError> {
             let event = Event::Update {
                 update,
                 retained_from,
-                read_to,
+                decoded_to,
                 completed,
             };
             Ok(match self.accept(event, sent, false)? {
@@ -1363,12 +1365,12 @@ mod tests {
     }
 
     #[test]
-    fn responses_reject_regressing_unread_or_released_positions() {
+    fn responses_reject_regressing_undecoded_or_released_positions() {
         let mut responses = ResponseValidator::new("whisper");
         responses
             .update(finalized("hello", 0..10), 5, 10, None, 20)
             .unwrap();
-        for (retained_from, read_to, span) in [
+        for (retained_from, decoded_to, span) in [
             (5, 9, 5..9),
             (4, 10, 5..10),
             (5, 10, 4..10),
@@ -1377,7 +1379,13 @@ mod tests {
         ] {
             assert!(
                 responses
-                    .update(finalized("world", span), retained_from, read_to, None, 20)
+                    .update(
+                        finalized("world", span),
+                        retained_from,
+                        decoded_to,
+                        None,
+                        20
+                    )
                     .is_err()
             );
         }

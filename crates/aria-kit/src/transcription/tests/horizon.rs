@@ -288,7 +288,7 @@ fn a_pull_ending_at_a_horizon_clears_the_preview_after_its_words() {
 }
 
 #[test]
-fn a_skip_counts_as_read() {
+fn a_skip_advances_decoded_to_only_through_the_skipped_audio() {
     let transcription = streamed(Levels::default());
     let (mut recording, pace) = crate::audio::testing::paced(vec![vec![0; 8_000]; 2]);
     let mut operation = transcription.start(&Language::Automatic).unwrap();
@@ -296,7 +296,8 @@ fn a_skip_counts_as_read() {
 
     assert!(operation.skip_before(&mut recording, 12_000).unwrap());
 
-    assert_eq!(operation.read_to(), 16_000);
+    assert_eq!(recording.held_to(), 16_000);
+    assert_eq!(operation.decoded_to(), 12_000);
 }
 
 #[test]

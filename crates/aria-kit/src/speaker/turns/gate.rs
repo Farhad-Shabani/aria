@@ -53,8 +53,7 @@ pub struct Gate {
 struct Provisional {
     text: String,
     source_window: Option<Range<u64>>,
-    /// How far the decoder had read when it wrote the text.
-    read_to: u64,
+    decoded_to: u64,
 }
 
 /// A segment let out, and the voice it was heard in.
@@ -126,11 +125,11 @@ impl Gate {
     }
 
     /// The decoder's latest provisional text replaces the last.
-    pub fn propose(&mut self, text: String, source_window: Option<Range<u64>>, read_to: u64) {
+    pub fn propose(&mut self, text: String, source_window: Option<Range<u64>>, decoded_to: u64) {
         self.provisional = Some(Provisional {
             text,
             source_window,
-            read_to,
+            decoded_to,
         });
     }
 
@@ -252,13 +251,13 @@ impl Gate {
     /// The held words and the provisional text after them, while every one of them
     /// sits in the owner's speech so far.
     fn owner_preview(&self, timeline: &Timeline, provisional: &Provisional) -> Option<String> {
-        let read_to = provisional.read_to;
-        if timeline.is_broken() || timeline.reached < read_to {
+        let decoded_to = provisional.decoded_to;
+        if timeline.is_broken() || timeline.reached < decoded_to {
             return None;
         }
-        let fallback = self.from..read_to;
+        let fallback = self.from..decoded_to;
         let source = provisional.source_window.as_ref().unwrap_or(&fallback);
-        if source.start < self.from || source.start > source.end || source.end > read_to {
+        if source.start < self.from || source.start > source.end || source.end > decoded_to {
             return None;
         }
         let provisional_owner = provisional.text.is_empty() || timeline.admitted_so_far(source);

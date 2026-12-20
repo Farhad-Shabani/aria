@@ -409,7 +409,7 @@ pub struct Operation<'a, T, L = ()> {
     /// Whether a step has run. Until one has, the operation can still skip
     /// audio at the recording's start.
     stepped: bool,
-    read_to: u64,
+    decoded_to: u64,
     transcript: Option<Transcript>,
     layers: &'a L,
     output: Option<layer::Output>,
@@ -459,13 +459,13 @@ pub enum OperationStep {
     Update {
         update: TranscriptUpdate,
         retained_from: u64,
-        read_to: u64,
+        decoded_to: u64,
         completed: Option<Transcript>,
     },
     Complete {
         transcript: Transcript,
         retained_from: u64,
-        read_to: u64,
+        decoded_to: u64,
     },
 }
 
@@ -476,14 +476,14 @@ pub struct OperationSource {
     served_by: &'static str,
     next: Box<OperationCallback>,
     retained_from: u64,
-    read_to: u64,
+    decoded_to: u64,
     completed: Option<Transcript>,
     finished: bool,
 }
 
 impl OperationSource {
     /// `served_by` names the engine that runs the operation.
-    /// `next(reader, previews)` must fill `reader` through each `read_to`,
+    /// `next(reader, previews)` must fill `reader` through each `decoded_to`,
     /// and fully before `Complete`.
     pub fn new(
         served_by: &'static str,
@@ -495,7 +495,7 @@ impl OperationSource {
             served_by,
             next: Box::new(next),
             retained_from: 0,
-            read_to: 0,
+            decoded_to: 0,
             completed: None,
             finished: false,
         }
@@ -516,11 +516,11 @@ impl OperationSource {
                 OperationStep::Update {
                     mut update,
                     retained_from,
-                    read_to,
+                    decoded_to,
                     completed,
                 } => {
                     self.retained_from = retained_from;
-                    self.read_to = read_to;
+                    self.decoded_to = decoded_to;
                     if let Some(transcript) = completed {
                         self.completed = Some(transcript);
                     }
@@ -537,10 +537,10 @@ impl OperationSource {
                 OperationStep::Complete {
                     transcript,
                     retained_from,
-                    read_to,
+                    decoded_to,
                 } => {
                     self.retained_from = retained_from;
-                    self.read_to = read_to;
+                    self.decoded_to = decoded_to;
                     self.finished = true;
                     return Ok(Some(ChunkStep {
                         update: None,
@@ -739,7 +739,7 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
             strategy,
             ordinals: Ordinals::default(),
             stepped: false,
-            read_to: 0,
+            decoded_to: 0,
             transcript: None,
             layers: &self.layers,
             output: self.layers.enabled().then(layer::Output::default),
@@ -796,11 +796,10 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
         self.transcript.as_ref()
     }
 
-    /// How far audio had been read for decoding when the latest update was
-    /// produced, or a skip passed. A local strategy reads the caller's
-    /// recording; a delegated one reports where the recognizer read to.
-    pub fn read_to(&self) -> u64 {
-        self.read_to
+    /// Exclusive sample position decoded or skipped so far. Emitted spans and
+    /// source windows end at or before it.
+    pub fn decoded_to(&self) -> u64 {
+        self.decoded_to
     }
 
     /// The engine a delegated operation runs on. Local plans name none.
@@ -860,7 +859,10 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
             .map_err(TranscriptionError::Capture)?;
         check_cancelled(&self.cancel)?;
         // The recording may have ended short of `at`.
-        let at = at.clamp(recording.held_from(), recording.held_to());
+        let at = at.clamp(
+            recording.held_from().max(self.decoded_to),
+            recording.held_to(),
+        );
         match &mut self.strategy {
             Strategy::Agreement(state) => state.skip_before(at),
             Strategy::Native(state) => state.skip_before(at),
@@ -868,7 +870,7 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
             Strategy::WholeRecording | Strategy::Delegated(_) => {}
         }
         recording.release_before(at);
-        self.read_to = recording.held_to();
+        self.decoded_to = at;
         Ok(true)
     }
 
@@ -963,14 +965,14 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
         pull: Pull,
     ) -> Result<Option<Pulled<TranscriptUpdate>>, TranscriptionError> {
         self.stepped = true;
-        let update = self.decode_step(recording, pull);
-        self.read_to = match &self.strategy {
-            Strategy::Delegated(source) => source.read_to,
-            Strategy::WholeRecording | Strategy::Agreement(_) | Strategy::Native(_) => {
-                recording.held_to()
-            }
+        let update = self.decode_step(recording, pull)?;
+        self.decoded_to = match &self.strategy {
+            Strategy::WholeRecording => recording.held_to(),
+            Strategy::Agreement(state) => state.decoded_to(),
+            Strategy::Native(state) => state.decoded_to(),
+            Strategy::Delegated(source) => source.decoded_to,
         };
-        update
+        Ok(update)
     }
 
     fn decode_step(
@@ -1571,7 +1573,7 @@ mod operation_source_tests {
                         source_window: None,
                     },
                     retained_from: 0,
-                    read_to: 20,
+                    decoded_to: 20,
                     completed: None,
                 },
                 OperationStep::Update {
@@ -1580,13 +1582,13 @@ mod operation_source_tests {
                         Some(10..30),
                     )?),
                     retained_from: 10,
-                    read_to: 30,
+                    decoded_to: 30,
                     completed: Some(Transcript::new("hello world")?),
                 },
                 OperationStep::Complete {
                     transcript: Transcript::new("hello world")?,
                     retained_from: 30,
-                    read_to: 40,
+                    decoded_to: 40,
                 },
             ]);
             Ok(Some(OperationSource::new("remote", move |recording, _| {
@@ -1612,7 +1614,7 @@ mod operation_source_tests {
         ));
         assert!(operation.completed().is_none());
         assert_eq!(recording.held_to(), 40);
-        assert_eq!(operation.read_to(), 20);
+        assert_eq!(operation.decoded_to(), 20);
         let Some(TranscriptUpdate::Finalized(segment)) =
             operation.next_update(&mut recording).unwrap()
         else {
@@ -1620,11 +1622,11 @@ mod operation_source_tests {
         };
         assert_eq!(segment.span(), Some(10..30));
         assert_eq!(operation.retained_from(), 10);
-        assert_eq!(operation.read_to(), 30);
+        assert_eq!(operation.decoded_to(), 30);
         assert_eq!(operation.completed().unwrap().as_str(), "hello world");
         assert!(operation.next_update(&mut recording).unwrap().is_none());
         assert_eq!(operation.retained_from(), 30);
-        assert_eq!(operation.read_to(), 40);
+        assert_eq!(operation.decoded_to(), 40);
         assert_eq!(
             operation.finish(&mut recording).unwrap().as_str(),
             "hello world"
@@ -1717,7 +1719,7 @@ mod operation_source_tests {
             Ok(OperationStep::Complete {
                 transcript: Transcript::new("must not escape")?,
                 retained_from: 0,
-                read_to: 0,
+                decoded_to: 0,
             })
         });
         let mut recording = RecordingReader::from_samples(&[]);
@@ -2425,6 +2427,36 @@ mod coordinator_tests {
             operation.finish(&mut recording),
             Err(TranscriptionError::NoSpeech)
         ));
+    }
+
+    #[test]
+    fn an_agreement_stream_capped_behind_capture_reports_decoded_to_below_held_to() {
+        let transcription =
+            Transcription::agreement(Cadence::from_millis(100, 500), Windows::default());
+        let mut recording = RecordingReader::from_samples(&[0.5; 24_000]);
+        let mut operation = transcription.start(&Language::Automatic).unwrap();
+
+        assert!(operation.next_update(&mut recording).unwrap().is_some());
+
+        assert_eq!(recording.held_to(), 24_000);
+        assert_eq!(operation.decoded_to(), 8_000);
+    }
+
+    #[test]
+    fn a_native_stream_reports_decoded_to_as_fed_and_reaches_the_end_on_finish() {
+        let mut recording = recorded(&[1, 2, 3, 4, 5]);
+        let transcription = Transcription::stream(Stream::Native, Chunked);
+        let mut operation = transcription.start(&Language::Automatic).unwrap();
+
+        assert!(operation.next_update(&mut recording).unwrap().is_some());
+        assert_eq!(recording.held_to(), 5);
+        assert_eq!(operation.decoded_to(), 2);
+
+        assert!(operation.next_update(&mut recording).unwrap().is_some());
+        assert_eq!(operation.decoded_to(), 4);
+
+        assert!(operation.next_update(&mut recording).unwrap().is_some());
+        assert_eq!(operation.decoded_to(), 5);
     }
 
     #[test]

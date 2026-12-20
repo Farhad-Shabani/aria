@@ -528,7 +528,7 @@ mod tests {
                         source_window: None,
                     },
                     retained_from: 0,
-                    read_to: 0,
+                    decoded_to: 0,
                     completed: None,
                 })
                 .unwrap();
@@ -568,7 +568,7 @@ mod tests {
                     source_window: None,
                 },
                 retained_from: 0,
-                read_to: 0,
+                decoded_to: 0,
                 completed: None,
             })
             .unwrap();
@@ -621,7 +621,7 @@ mod tests {
                     source_window: None,
                 },
                 retained_from: 0,
-                read_to: 0,
+                decoded_to: 0,
                 completed: None,
             })
             .unwrap();

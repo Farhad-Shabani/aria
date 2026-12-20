@@ -116,7 +116,7 @@ pub(crate) fn hear<T: Recognizer>(
             Ok(None) | Err(TranscriptionError::Capture(_)) => break,
             Err(source) => return Err(transcribing(source)),
         };
-        feed.hear_through(operation.read_to());
+        feed.hear_through(operation.decoded_to());
         gate.hold(heard);
         kept.take(gate.decide(feed.timeline().unwrap_or(&untracked), Some(feed.speech())));
     }

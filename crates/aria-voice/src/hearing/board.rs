@@ -50,10 +50,9 @@ struct Walk {
 }
 
 pub(super) struct Decoded {
-    /// `None` when the decoder only skipped audio, which moves where it
-    /// has read.
+    /// `None` when the decoder only skipped audio, advancing `decoded_to`.
     pub(super) update: Option<HeardUpdate>,
-    pub(super) read_to: u64,
+    pub(super) decoded_to: u64,
     /// The earliest audio a later segment can come from.
     pub(super) retained_from: u64,
 }
@@ -368,7 +367,7 @@ mod tests {
                 text: String::new(),
                 source_window: None,
             }),
-            read_to: 0,
+            decoded_to: 0,
             retained_from: 0,
         }
     }

@@ -79,7 +79,7 @@ fn heard<T: Recognizer, L: Layer>(
     let window = span
         .clone()
         .or_else(|| segment.source_window())
-        .unwrap_or(0..operation.read_to());
+        .unwrap_or(0..operation.decoded_to());
     recording.release_before(operation.retained_from());
     HeardUpdate::Finalized(Heard {
         segment,

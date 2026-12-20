@@ -220,9 +220,9 @@ fn held_speech_before(speech: &SpeechMap, at: u64) -> bool {
     speech.speech_before(at) > 0
 }
 
-/// The decoder must have read into the silence, and the map must have
-/// scored all it read.
-fn paused(speech: Option<&SpeechMap>, read_to: u64, words: Words, wait: Duration) -> Pause {
+/// Requires decoding to reach the silence window and the speech map to cover
+/// `decoded_to`.
+fn paused(speech: Option<&SpeechMap>, decoded_to: u64, words: Words, wait: Duration) -> Pause {
     if words == Words::Waiting {
         return Pause::NotYet;
     }
@@ -233,7 +233,8 @@ fn paused(speech: Option<&SpeechMap>, read_to: u64, words: Words, wait: Duration
     let Some(silent_from) = reached.checked_sub(canonical_samples(wait)) else {
         return Pause::NotYet;
     };
-    if (silent_from..=reached).contains(&read_to) && speech.speech(&(silent_from..reached)) == 0 {
+    if (silent_from..=reached).contains(&decoded_to) && speech.speech(&(silent_from..reached)) == 0
+    {
         Pause::Heard
     } else {
         Pause::NotYet
@@ -254,8 +255,8 @@ pub(crate) struct Hearing<'scope> {
     turns: Option<TurnThread<'scope>>,
     gate: Gate,
     events: VecDeque<Event>,
-    /// Whether speech was heard by where the decoder has read. Words
-    /// finalized before it were decoded from silence.
+    /// Whether speech was heard before `decoded_to`. Words finalized before it
+    /// were decoded from silence.
     spoken: bool,
     unspoken: usize,
     trusted: Vec<String>,
@@ -265,7 +266,7 @@ pub(crate) struct Hearing<'scope> {
     done: bool,
     /// The earliest audio the decoder may still send a segment from.
     retained_from: u64,
-    read_to: u64,
+    decoded_to: u64,
 }
 
 impl<'scope> Hearing<'scope> {
@@ -343,7 +344,7 @@ impl<'scope> Hearing<'scope> {
             shown: None,
             done: false,
             retained_from: from,
-            read_to: from,
+            decoded_to: from,
         })
     }
 
@@ -369,10 +370,10 @@ impl<'scope> Hearing<'scope> {
             match self.board.next_wake(deadline) {
                 Wake::Decoded(decoded) => {
                     if let Some(update) = decoded.update {
-                        self.take(update, decoded.read_to)?;
+                        self.take(update, decoded.decoded_to)?;
                     }
                     self.retained_from = decoded.retained_from;
-                    self.read_to = decoded.read_to;
+                    self.decoded_to = decoded.decoded_to;
                 }
                 Wake::Snapshot => {}
                 Wake::DecoderDone => self.done = true,
@@ -409,7 +410,12 @@ impl<'scope> Hearing<'scope> {
     pub(crate) fn pause(&self, wait: Duration) -> Pause {
         let snapshot = self.turns.as_ref().map(|_| self.board.snapshot());
         let speech = snapshot.as_ref().map(|snapshot| &*snapshot.speech);
-        paused(speech, self.read_to, words(&self.gate, &self.events), wait)
+        paused(
+            speech,
+            self.decoded_to,
+            words(&self.gate, &self.events),
+            wait,
+        )
     }
 
     /// The longest the recording has gone without speech, as far as the
@@ -487,19 +493,18 @@ impl<'scope> Hearing<'scope> {
         })
     }
 
-    fn take(&mut self, update: HeardUpdate, read_to: u64) -> Result<(), HearingError> {
-        // The owner's words are decided against turns heard at least as far
-        // as the decoder read, so provisional text is never judged on stale turns.
-        // Names never wait.
+    fn take(&mut self, update: HeardUpdate, decoded_to: u64) -> Result<(), HearingError> {
+        // Owner words wait for turns through `decoded_to`, so previews are
+        // never judged on stale turns. Names never wait.
         if self.gate.admission() == Admission::OwnerOnly
             && let Some(turns) = &self.turns
         {
             turns
-                .heard_through(read_to)
+                .heard_through(decoded_to)
                 .map_err(HearingError::Tracking)?;
         }
         if !self.spoken {
-            self.spoken = self.spoken_by(read_to)?;
+            self.spoken = self.spoken_by(decoded_to)?;
         }
         match update {
             HeardUpdate::Finalized(_) if !self.spoken => self.unspoken += 1,
@@ -514,21 +519,19 @@ impl<'scope> Hearing<'scope> {
             HeardUpdate::Provisional {
                 text,
                 source_window,
-            } => self.gate.propose(text, source_window, read_to),
+            } => self.gate.propose(text, source_window, decoded_to),
         }
         Ok(())
     }
 
-    /// Whether the recording held speech by `read_to`. Without a detector
-    /// every recording counts as speech.
-    fn spoken_by(&self, read_to: u64) -> Result<bool, HearingError> {
+    fn spoken_by(&self, decoded_to: u64) -> Result<bool, HearingError> {
         let Some(turns) = &self.turns else {
             return Ok(true);
         };
         let speech = turns
-            .speech_through(read_to)
+            .speech_through(decoded_to)
             .map_err(HearingError::Tracking)?;
-        Ok(held_speech_before(&speech, read_to))
+        Ok(held_speech_before(&speech, decoded_to))
     }
 
     /// Without a tracker, an empty timeline names nobody.
@@ -615,14 +618,14 @@ mod tests {
             OperationSource::new("stalling", move |_, _| {
                 step += 1;
                 if step == 1 {
-                    // Read up to the word's end: its turn is not stable there.
+                    // Decoded up to the word's end: its turn is not stable there.
                     let word = SECOND..3 * SECOND / 2;
                     let hello = TranscriptSegment::new("hello", Some(word.clone()))?
                         .with_word_spans(vec![word.clone()])?;
                     return Ok(OperationStep::Update {
                         update: TranscriptUpdate::Finalized(hello),
                         retained_from: 0,
-                        read_to: word.end,
+                        decoded_to: word.end,
                         completed: None,
                     });
                 }
@@ -630,7 +633,7 @@ mod tests {
                 Ok(OperationStep::Complete {
                     transcript: Transcript::new("hello")?,
                     retained_from: 0,
-                    read_to: 3 * SECOND,
+                    decoded_to: 3 * SECOND,
                 })
             })
         })
@@ -712,6 +715,106 @@ mod tests {
     fn a_decoder_behind_the_pause_keeps_words_held() {
         let map = speech(&[true, false, false]);
         assert_eq!(paused(Some(&map), SECOND, Words::Out, WAIT), Pause::NotYet);
+    }
+
+    #[test]
+    fn a_pause_ahead_of_a_capped_decoder_keeps_words_held() {
+        use aria_kit::transcription::{Cadence, Hypothesis, TimedWord};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::dictation::testing::Hypotheses;
+
+        let (release_next, wait_next) = channel();
+        let wait_next = Mutex::new(Some(wait_next));
+        let calls = AtomicUsize::new(0);
+        let recognizer = Hypotheses(move |_window: &[f32]| {
+            let call = calls.fetch_add(1, Ordering::Relaxed);
+            if call == 0 {
+                return Ok(Hypothesis::with_words(
+                    "aria",
+                    vec![TimedWord {
+                        start: 0.1,
+                        end: 0.5,
+                    }],
+                ));
+            }
+            if call == 1
+                && let Some(wait) = wait_next.lock().unwrap().take()
+            {
+                let _ = wait.recv();
+            }
+            Ok(Hypothesis::with_words(
+                "hyphen kit",
+                vec![
+                    TimedWord {
+                        start: 0.1,
+                        end: 0.4,
+                    },
+                    TimedWord {
+                        start: 0.45,
+                        end: 0.7,
+                    },
+                ],
+            ))
+        });
+
+        let mut samples = vec![0.5; 2 * SECOND as usize];
+        samples.extend(vec![0.0; 2 * SECOND as usize]);
+        let mut recording = RecordingReader::from_samples(&samples);
+        let speech = SpeechDetector::new(Loud, recording.held_from());
+        let feed = TurnFeed::start(
+            &mut recording,
+            speech,
+            None::<VoiceprintTracker<'_, Voice, LevelSegmenter>>,
+        );
+        let board = Board::new();
+        let cancel = board.token(|| false);
+        let transcription = Transcription::agreement(Cadence::from_millis(500, 1_000), recognizer);
+        let operation = transcription
+            .start_with(&Language::Automatic, &cancel)
+            .unwrap();
+
+        std::thread::scope(|scope| {
+            let decoding = Decoding {
+                operation,
+                recording: &mut recording,
+                previews: false,
+            };
+            let mut hearing = Hearing::start(
+                scope,
+                decoding,
+                Some(feed),
+                Admission::Everyone,
+                &board,
+                &cancel,
+            )
+            .unwrap();
+            // Drop before `hearing` on panic so the decoder unblocks before joining.
+            let release_next = release_next;
+
+            let mut released_aria = false;
+            loop {
+                match hearing.next().unwrap() {
+                    Some(Event::Released(released))
+                        if released.heard.segment.as_str() == "aria" =>
+                    {
+                        released_aria = true;
+                    }
+                    Some(_) => {}
+                    None => panic!("decoder finished before being unblocked"),
+                }
+                if released_aria && board.snapshot().speech.reached() == 4 * SECOND {
+                    break;
+                }
+            }
+
+            assert_eq!(hearing.pause(WAIT), Pause::NotYet);
+
+            let _ = release_next.send(());
+            while hearing.next().unwrap().is_some() {}
+            assert_eq!(hearing.pause(WAIT), Pause::Heard);
+            hearing.finish().unwrap();
+        });
     }
 
     #[test]
@@ -816,13 +919,13 @@ mod tests {
                                 .with_word_spans(vec![span.clone()])?,
                         ),
                         retained_from: 0,
-                        read_to: span.end,
+                        decoded_to: span.end,
                         completed: None,
                     },
                     None => OperationStep::Complete {
                         transcript: Transcript::new("done")?,
                         retained_from: 0,
-                        read_to: end,
+                        decoded_to: end,
                     },
                 })
             })
