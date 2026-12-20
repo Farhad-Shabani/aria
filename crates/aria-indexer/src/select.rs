@@ -3,7 +3,7 @@ use std::path::Component;
 
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::layer::vocabulary::{
-    Term, is_english_or_plural, matching_forms, spells_without_symbol, spoken_tokens,
+    Term, matching_forms, spells_without_symbol, spoken_tokens,
 };
 
 use super::scan::{MAX_SOURCE_BYTES, MAX_TERMS, SELECTED_TERMS};
@@ -239,9 +239,6 @@ fn is_selectable_content_term(term: &str) -> bool {
     if term.contains(['.', '-', '_']) {
         return eligible(term);
     }
-    if term.bytes().all(|b| b.is_ascii_lowercase()) && content::is_generic_word(term) {
-        return false;
-    }
     spells_without_symbol(term)
 }
 
@@ -279,11 +276,6 @@ fn build_boost_phrases(
         let Some(phrase) = spoken_phrase(term, aliases) else {
             continue;
         };
-        if !phrase.contains(' ')
-            && (content::is_generic_word(&phrase) || is_english_or_plural(&phrase))
-        {
-            continue;
-        }
         if seen.insert(phrase.clone()) {
             phrases.push(phrase);
             if phrases.len() == MAX_BOOST_PHRASES {
@@ -379,6 +371,15 @@ mod tests {
             .iter()
             .map(|term| term.canonical.as_str())
             .collect()
+    }
+
+    fn documented(repo: &str, text: &str) -> Vec<String> {
+        let cancel = CancelToken::never();
+        let mut scan = content::ContentScan::default();
+        for path in ["guide.md", "reference.md"] {
+            scan.ingest(std::path::Path::new(path), text, &cancel);
+        }
+        scan.finish(repo, &cancel).unwrap().terms
     }
 
     #[test]
@@ -522,13 +523,10 @@ mod tests {
         let mut names = generated(SELECTED_TERMS);
         names.push("Parakeet-RS".to_owned());
         let sources = [source("one", &names)];
-        let content: Vec<String> = vec![
-            "Kokoro".into(),
-            "parakeet-rs".into(),
-            "SileroVad".into(),
-            "SileroVAD".into(),
-            "app".into(),
-        ];
+        let content = documented(
+            "fixture",
+            "Use `Kokoro`, parakeet-rs, SileroVad and SileroVAD in the `app`.",
+        );
         let selected = terms(&sources, &HashMap::new(), &content, &CancelToken::never()).unwrap();
         assert_eq!(selected.terms.len(), SELECTED_TERMS);
         let kept = canonicals(&selected);
@@ -607,13 +605,10 @@ mod tests {
             source("LICENSE-APACHE", &["LICENSE-APACHE"]),
             source("icon-dark.svg", &["icon-dark.svg"]),
         ];
-        let content: Vec<String> = vec![
-            "Kokoro".into(),
-            "parakeet-rs".into(),
-            "Config".into(),
-            "SpeakingRate".into(),
-            "app".into(),
-        ];
+        let content = documented(
+            "fixture",
+            "# Config\nSet SpeakingRate for `Kokoro` and parakeet-rs in the `app`.",
+        );
         let selected = terms(&sources, &HashMap::new(), &content, &CancelToken::never()).unwrap();
         assert_eq!(
             selected.boost_phrases,
@@ -626,5 +621,13 @@ mod tests {
                 "deep dot rs",
             ]
         );
+    }
+
+    #[test]
+    fn the_project_name_can_also_be_a_common_software_term() {
+        let content = documented("cli", "See `cli` and `api`.");
+        let selected = terms(&[], &HashMap::new(), &content, &CancelToken::never()).unwrap();
+        assert_eq!(canonicals(&selected), ["cli"]);
+        assert_eq!(selected.boost_phrases, ["cli"]);
     }
 }

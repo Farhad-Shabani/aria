@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 
 use aria_kit::cancel::CancelToken;
-use aria_kit::transcription::layer::vocabulary::is_english_or_plural;
 
 pub(crate) const MAX_FILE_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
@@ -32,33 +31,6 @@ const SKIP_DIRS: &[&str] = &[
 const DOC_EXTENSIONS: &[&str] = &["adoc", "asc", "md", "mdx", "rst", "txt"];
 
 const SAMPLE_DIRS: &[&str] = &["example", "examples", "sample", "samples"];
-
-// Lowercase and sorted for binary search.
-const GENERIC_SOFTWARE_WORDS: &[&str] = &[
-    "aarch64", "amd64", "api", "app", "arg", "args", "arm64", "ascii", "auth", "base64",
-    "baseline", "buf", "build", "byte", "bytes", "cache", "callback", "cargo", "cfg", "check",
-    "cli", "client", "cmd", "code", "config", "const", "context", "count", "cpu", "ctx", "data",
-    "debug", "decode", "decoded", "decoder", "default", "dep", "deps", "desktop", "dev", "dict",
-    "dir", "doc", "docs", "download", "encode", "encoder", "env", "err", "error", "errors",
-    "example", "examples", "feature", "file", "files", "flag", "flags", "fmt", "folder", "func",
-    "gpu", "handler", "hash", "header", "host", "html", "http", "https", "id", "impl", "index",
-    "info", "init", "input", "item", "json", "key", "keys", "len", "lib", "line", "linux", "list",
-    "load", "local", "lock", "log", "logs", "macos", "main", "map", "max", "meta", "min", "mod",
-    "mode", "model", "msg", "name", "names", "new", "node", "num", "opt", "opts", "out", "output",
-    "package", "param", "params", "parse", "parser", "path", "paths", "pkg", "port", "prefix",
-    "proto", "ptr", "query", "read", "reader", "readme", "ref", "refs", "repo", "req", "request",
-    "res", "response", "result", "root", "run", "runner", "runtime", "schema", "script", "sdk",
-    "server", "service", "session", "set", "setting", "settings", "size", "slice", "source",
-    "spec", "src", "state", "status", "std", "store", "str", "stream", "string", "struct",
-    "suffix", "sync", "tag", "target", "task", "temp", "test", "tests", "text", "time", "timeout",
-    "tmp", "token", "tokens", "toml", "tool", "type", "types", "uid", "uri", "url", "urls", "user",
-    "utf", "utf8", "util", "utils", "val", "value", "values", "var", "vars", "ver", "version",
-    "warn", "wav", "web", "window", "word", "words", "write", "writer", "xml", "yaml", "yml",
-];
-
-pub(crate) fn is_generic_word(lower: &str) -> bool {
-    GENERIC_SOFTWARE_WORDS.binary_search(&lower).is_ok()
-}
 
 pub(crate) fn is_safe_config_dotfolder(name: &str) -> bool {
     SAFE_CONFIG_DOTFOLDERS.contains(&name)
@@ -352,7 +324,7 @@ impl ContentScan {
             if files < 2 || self.entry_names.contains(&lower) {
                 continue;
             }
-            let path_support = self.stems.contains(&lower);
+            let path_support = lower == repo_lower || self.stems.contains(&lower);
             if !keep_word(&term, &ev, path_support) {
                 continue;
             }
@@ -371,24 +343,7 @@ impl ContentScan {
                 cat_score += 2;
             }
 
-            let mut score = 3 * cat_score + 9 * i32::from(ev.declared && ev.in_example);
-
-            let is_generic = is_generic_word(&lower);
-            let plain = term.bytes().all(|b| b.is_ascii_alphabetic())
-                && (term.bytes().all(|b| b.is_ascii_lowercase()) || is_title_case(&term));
-            let known_english = plain && is_english_or_plural(&term);
-            let is_repo = is_title_case(&term) && lower == repo_lower;
-            let documented_technical = !term.bytes().all(|b| b.is_ascii_lowercase())
-                && ev.doc_files >= 2
-                && (ev.mid_sentence_files >= 2 || ev.backtick_files >= 1);
-            let protected = is_repo || documented_technical;
-
-            if is_generic && term.bytes().all(|b| b.is_ascii_lowercase()) {
-                score -= 12;
-            }
-            if known_english && !protected {
-                score -= 9;
-            }
+            let score = cat_score + 3 * i32::from(ev.declared && ev.in_example);
 
             let item = (-score, -(files as i32), term);
             if is_ident {
@@ -474,26 +429,19 @@ fn is_candidate_shape(token: &str) -> bool {
 }
 
 fn keep_word(term: &str, ev: &Evidence, path_support: bool) -> bool {
+    if term.bytes().all(|b| b.is_ascii_lowercase()) || term.bytes().all(|b| b.is_ascii_uppercase())
+    {
+        return path_support || ev.declared || (ev.backtick_files > 0 && ev.code_files > 0);
+    }
     if has_structure(term) {
         return true;
     }
-    let known = is_english_or_plural(term);
-    if term.bytes().all(|b| b.is_ascii_lowercase()) {
-        return ev.backtick_files >= 2
-            || (ev.backtick_files >= 1 && (path_support || (!known && ev.code_files >= 1)));
-    }
-    if !known {
-        return (ev.doc_files >= 1
-            && (path_support
-                || ev.code_files >= 1
-                || ev.mid_sentence_files >= 2
-                || ev.backtick_files >= 1))
-            || (ev.code_files >= 2 && ev.declared);
-    }
-    ev.doc_files >= 2
-        && (ev.call_site_files >= 2
-            || ev.backtick_files >= 2
-            || (ev.mid_sentence_files >= 2 && (path_support || ev.code_files >= 1)))
+    (ev.doc_files >= 1
+        && (path_support
+            || ev.code_files >= 1
+            || ev.mid_sentence_files >= 2
+            || ev.backtick_files >= 1))
+        || (ev.code_files >= 2 && ev.declared)
 }
 
 fn strip_urls_and_emails(line: &str) -> String {
@@ -819,12 +767,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generic_software_words_are_sorted_for_binary_search() {
-        assert!(GENERIC_SOFTWARE_WORDS.is_sorted());
-        assert!(GENERIC_SOFTWARE_WORDS.iter().all(|word| {
-            word.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        }));
+    fn repeated_prose_alone_does_not_make_a_word_a_project_identifier() {
+        let cancel = CancelToken::never();
+        let mut scan = ContentScan::default();
+        for path in ["a.md", "b.md"] {
+            scan.ingest(Path::new(path), "Use `tokio`, `serde`, and `API`.", &cancel);
+        }
+        scan.ingest(Path::new("lib.rs"), "use tokio::runtime;", &cancel);
+        let outcome = scan.finish("fixture", &cancel).unwrap();
+        assert_eq!(outcome.terms, ["tokio"]);
     }
 
     #[test]
