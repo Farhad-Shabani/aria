@@ -804,13 +804,15 @@ impl AgreementState {
         )
     }
 
-    /// The buffer must go whether or not the speaker paused. The unconfirmed
-    /// tail goes out, and the cut lands a little before the last delivered
-    /// word or the skipped speech, whichever comes first. A later cut would
-    /// lose short words the model missed in between. Without timings the cut
-    /// lands at the end: an earlier one would re-decode words just typed.
-    /// Skipped speech too near the opening to cut before is ignored, or the
-    /// words heard after it would be lost.
+    /// The buffer must go whether or not the speaker paused. When this
+    /// buffer has already delivered timed words and can cut before them
+    /// (and before any waiting word or skipped speech) past its opening,
+    /// the unconfirmed tail waits for the next buffer instead of going out
+    /// clipped at the cap. Otherwise the unconfirmed tail goes out, and
+    /// the cut lands a little before the last delivered word or the
+    /// skipped speech, whichever comes first — or at the end without
+    /// timings. Skipped speech too near the opening to cut before is
+    /// ignored, or the words heard after it would be lost.
     fn cap_cut(
         &mut self,
         recording: &RecordingReader,
@@ -822,11 +824,36 @@ impl AgreementState {
         let skipped = self
             .skipped_speech(loudness)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer.start());
-        let tail = self.buffer.agreement.take_tail(skipped);
-        let tail = self.commit(ordinals, tail);
-        let cut = self
-            .cut_before(skipped)
-            .map_or(available, |through| through.min(available));
+        let cut_at_delivered = (!self.untimed && !self.buffer.agreement.delivered.own().is_empty())
+            .then(|| self.buffer.agreement.delivered.through())
+            .flatten()
+            .and_then(|through| {
+                let mut cut = through.saturating_sub(CUT_OVERLAP_SAMPLES);
+                if let Some(at) = skipped {
+                    cut = cut.min(at.saturating_sub(CUT_OVERLAP_SAMPLES));
+                }
+                if let Some(span) = self
+                    .buffer
+                    .agreement
+                    .waiting()
+                    .first()
+                    .and_then(|word| word.span.as_ref())
+                {
+                    cut = cut.min(span.start);
+                }
+                (cut > self.buffer.start()).then_some(cut.min(available))
+            });
+        let (tail, cut, keep_waiting) = match cut_at_delivered {
+            Some(cut) => (None, cut, true),
+            None => {
+                let tail = self.buffer.agreement.take_tail(skipped);
+                let tail = self.commit(ordinals, tail);
+                let cut = self
+                    .cut_before(skipped)
+                    .map_or(available, |through| through.min(available));
+                (tail, cut, false)
+            }
+        };
         // A pause nobody has broken since the last pause cut is still the
         // same pause, cap or no cap. Its level follows the room, so noise
         // that creeps up over many caps stays the pause.
@@ -838,7 +865,13 @@ impl AgreementState {
             BufferPause::None | BufferPause::BrokenAt(_) => None,
         };
         let lookback = self.lookback_before(cut, recording, loudness);
-        let agreement = self.buffer.agreement.next_buffer(cut, lookback);
+        let agreement = if keep_waiting {
+            self.buffer
+                .agreement
+                .next_buffer_keeping_waiting(cut, lookback)
+        } else {
+            self.buffer.agreement.next_buffer(cut, lookback)
+        };
         self.buffer = Buffer {
             pause_level,
             reheard_skipped: skipped,

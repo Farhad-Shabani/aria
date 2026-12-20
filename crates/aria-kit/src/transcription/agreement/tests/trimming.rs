@@ -2363,3 +2363,123 @@ fn a_spelling_equivalent_delivered_word_retimes_without_triggering_skipped_speec
     assert_eq!(cuts, 0);
     assert_eq!(run.transcript(), "1 world");
 }
+
+#[test]
+fn a_cap_cut_defers_unconfirmed_edge_words_when_buffer_has_delivered() {
+    const SPOKEN: [Spoken; 6] = [
+        ("is", 8_000, 0.0, 0.4),
+        ("sunny", 7_500, 0.45, 0.9),
+        ("with", 7_000, 0.95, 1.35),
+        ("a", 6_800, 1.4, 1.65),
+        ("light", 6_500, 1.7, 2.1),
+        ("breeze", 6_000, 2.15, 2.6),
+    ];
+    let cadence = Cadence::from_millis(500, 2_000);
+    let audio = spoken_audio(&SPOKEN, 3.2);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut cap_cut_seen = false;
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (mut words, mut timings) = whole_words(&SPOKEN, window);
+            if window.len() == sample_at(2.0) && words.first() == Some(&"is") {
+                words.push("afternoon.");
+                timings.push(TimedWord {
+                    start: 1.7,
+                    end: 1.98,
+                });
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |state| {
+            if state.decoded_end == sample_at(2.0) as u64 && state.buffer.start() > 0 {
+                cap_cut_seen = true;
+            }
+        },
+    );
+
+    assert!(cap_cut_seen);
+    assert_eq!(run.transcript(), "is sunny with a light breeze");
+}
+
+#[test]
+fn a_cap_cut_flushes_when_nothing_delivered_in_buffer_even_if_carried_word_retimes() {
+    const SPOKEN: [Spoken; 7] = [
+        ("alpha", 8_000, 0.0, 0.5),
+        ("beta", 7_500, 0.6, 1.1),
+        ("gamma", 7_000, 1.2, 1.8),
+        ("delta", 6_500, 2.0, 2.5),
+        ("epsilon", 6_000, 2.6, 3.1),
+        ("zeta", 5_500, 3.2, 3.7),
+        ("eta", 5_000, 3.8, 4.3),
+    ];
+    let audio = spoken_audio(&SPOKEN, 4.5);
+    let samples: Vec<f32> = audio
+        .iter()
+        .map(|&sample| f32::from(sample) / crate::audio::PCM_SCALE)
+        .collect();
+    let mut recording = RecordingReader::from_samples(&samples);
+    let mut calls = 0;
+
+    let run = run(
+        AgreementState::new(Cadence::from_millis(500, 2_000), WindowOpening::Anywhere),
+        &mut recording,
+        None,
+        |window| {
+            calls += 1;
+            let (words, mut timings) = whole_words(&SPOKEN, window);
+            if calls == 2
+                && let Some(index) = words.iter().position(|&word| word == "gamma")
+            {
+                timings[index].end += 0.15;
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |_| {},
+    );
+
+    assert_eq!(calls, 3);
+    assert_eq!(run.transcript(), "alpha beta gamma delta epsilon zeta eta");
+}
+
+#[test]
+fn a_cap_cut_clamps_before_a_waiting_word_when_last_delivered_word_is_timed_late() {
+    const SPOKEN: [Spoken; 5] = [
+        ("alpha", 8_000, 0.0, 0.4),
+        ("beta", 7_500, 0.45, 0.85),
+        ("gamma", 7_000, 0.9, 1.3),
+        ("delta", 6_500, 1.4, 1.85),
+        ("epsilon", 6_000, 1.95, 2.4),
+    ];
+    let cadence = Cadence::from_millis(500, 2_000);
+    let audio = spoken_audio(&SPOKEN, 3.0);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut cut_at_cap = None;
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (words, mut timings) = whole_words(&SPOKEN, window);
+            if window.len() == sample_at(2.0)
+                && let Some(index) = words.iter().position(|&word| word == "gamma")
+            {
+                timings[index].end = 1.9;
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |state| {
+            if state.decoded_end == sample_at(2.0) as u64 {
+                cut_at_cap = Some(state.buffer.start());
+            }
+        },
+    );
+
+    let cut = cut_at_cap.expect("buffer hits cap at 2.0 s");
+    assert!(cut > 0 && cut <= sample_at(1.4) as u64);
+    assert_eq!(run.transcript(), "alpha beta gamma delta epsilon");
+}
