@@ -146,6 +146,11 @@ download shows, such as your IP address and app version. To stop it, turn off
   or full, unsaved transcripts wait in `~/.aria/unsaved` until you save or
   discard them.
 - **Project vocabulary and voice profiles:**
-  [Project vocabulary](./project-spellings.md) keeps names in memory only, never
-  on disk. A voice profile can identify you and stays in your home folder, so
-  backups such as Time Machine include it.
+  [Project vocabulary](./project-spellings.md) reads project names and readable
+  text files up to 128 KiB by default. Aria skips `.gitignore` matches within
+  each project or repository. It excludes binary data, `.env*` files, common
+  key filenames and text with private key headers from term extraction.
+  These filters can't identify every secret. The index stays in memory, but
+  recognized names can reach cleanup and appear in saved history. A voice
+  profile can identify you and stays in your home folder, so backups such as
+  Time Machine include it.

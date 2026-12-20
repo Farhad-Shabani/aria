@@ -108,7 +108,7 @@ pub const MODEL: &[ModelDownload] = &[
     },
 ];
 
-/// A word finalizes when two decodes of the growing buffer agree on it.
+/// Agreement across two decodes doesn't finalize a disputed project spelling.
 /// The twenty-second cap bounds re-decode cost.
 pub const CADENCE: Cadence = Cadence::from_millis(500, 20000);
 
