@@ -2,18 +2,28 @@ import Foundation
 import GRPCCore
 import GRPCProtobuf
 
-struct ModelLabels {
+enum ModelLabels {
     static let assistantDefault = "Assistant Default"
 
-    private var counts: [String: Int] = [:]
+    static func distinguish<Row>(
+        in rows: inout [Row], from start: Int = 0, name: WritableKeyPath<Row, String>, id: (Row) -> String?
+    ) {
+        let indices = start..<rows.count
+        let hasDisplayNames = rows[indices].contains { row in
+            guard let modelID = id(row) else { return false }
+            return row[keyPath: name] != modelID
+        }
+        guard hasDisplayNames else { return }
 
-    init(_ names: some Sequence<String>) {
-        for name in names { counts[name, default: 0] += 1 }
-    }
-
-    func disambiguated(_ name: String, id: String) -> String? {
-        guard counts[name, default: 0] > 1 || name == Self.assistantDefault else { return nil }
-        return "\(name) (\(id))"
+        var counts = [String: Int]()
+        for row in rows[indices] { counts[row[keyPath: name], default: 0] += 1 }
+        for index in indices {
+            let title = rows[index][keyPath: name]
+            guard counts[title, default: 0] > 1 || title == assistantDefault, let modelID = id(rows[index]) else {
+                continue
+            }
+            rows[index][keyPath: name] = "\(title) (\(modelID))"
+        }
     }
 }
 
@@ -217,18 +227,7 @@ struct ModelCatalog: Equatable {
                         id: target, name: listed, source: server == nil ? label : "\(label) · Not listed",
                         isChosen: isActive))
             }
-            distinguishNames(from: start)
-        }
-    }
-
-    private mutating func distinguishNames(from start: Int) {
-        guard rows[start...].contains(where: { $0.modelID != nil && $0.name != $0.modelID }) else { return }
-        let labels = ModelLabels(rows[start...].lazy.map(\.name))
-        for index in start..<rows.count {
-            let row = rows[index]
-            if let id = row.modelID, let title = labels.disambiguated(row.name, id: id) {
-                rows[index].name = title
-            }
+            ModelLabels.distinguish(in: &rows, from: start, name: \.name, id: \.modelID)
         }
     }
 }

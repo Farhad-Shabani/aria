@@ -36,15 +36,7 @@ final class AssistantModels: ObservableObject {
         do {
             var choices = try await list(assistantID)
             guard !Task.isCancelled, self.loadID == loadID else { return }
-            if choices.contains(where: { $0.name != $0.id }) {
-                let labels = ModelLabels(choices.lazy.map(\.name))
-                for index in choices.indices {
-                    let choice = choices[index]
-                    if let title = labels.disambiguated(choice.name, id: choice.id) {
-                        choices[index] = AssistantModel(id: choice.id, name: title)
-                    }
-                }
-            }
+            ModelLabels.distinguish(in: &choices, name: \.name, id: { $0.id })
             self.choices = choices
         } catch {
             guard !Task.isCancelled, self.loadID == loadID else { return }
