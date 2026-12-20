@@ -7,10 +7,11 @@ Available on Mac.
 While you dictate or ask, a small pill at the bottom of the screen shows what's
 happening. Its color tells the state:
 
-- **Red:** recording, canceled, or failed.
+- **Red:** recording.
 - **Amber:** working.
 - **Mint:** done.
 - **Gray:** stopped short, such as with no text field.
+- **White exclamation point:** something went wrong.
 
 ## While you dictate
 
@@ -40,7 +41,7 @@ happening. Its color tells the state:
 | <aria-pill state="canceled"></aria-pill> | You canceled the dictation. |
 | <aria-pill state="undone"></aria-pill> | You [held **Esc**](./macos.md#cancel-with-esc) and removed what Aria typed. |
 | <aria-pill state="undo-refused"></aria-pill> | You held **Esc**, but Aria couldn't remove the text. |
-| <aria-pill state="failed" message="no speech"></aria-pill> | Something went wrong. The pill says what. |
+| <aria-pill state="no-speech"></aria-pill> | Aria didn't hear any speech. |
 
 ## When you ask
 
