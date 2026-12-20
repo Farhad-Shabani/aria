@@ -11,6 +11,7 @@ pub(super) struct Opening {
     pub(super) first_said: Option<usize>,
     /// Each one-to-one expected word said again, with the decode word saying it.
     pub(super) pairs: Vec<(usize, usize)>,
+    pub(super) last_matched_end: Option<u64>,
     /// `unlike_next[at]`: how many words differ between `next` and the
     /// opening of the decode from word `at`. Decode words past it are free.
     pub(super) unlike_next: Vec<usize>,
@@ -131,12 +132,17 @@ impl Opening {
 
         let mut pairs = Vec::new();
         let mut first_said = None;
+        let mut last_matched_end = None;
         let (mut row, mut column) = (rows, words);
         while row > 0 {
             let here = cost[row][column];
+            let at_end = row == rows;
             if column > 0 && here == add(cost[row - 1][column - 1], paired(row - 1, column - 1)) {
                 row -= 1;
                 column -= 1;
+                if at_end && spellings.same[row][column] {
+                    last_matched_end = decode[column].span.as_ref().map(|span| span.end);
+                }
                 pairs.push((row, column));
                 first_said = Some(column);
             } else if row == 1 && clipped && (here == cost[0][column] || fragments == Some(column))
@@ -145,6 +151,9 @@ impl Opening {
             } else if let Some(s) = spellings_at(row, column)
                 .find(|s| here == add(cost[s.expected.start][s.decode.start], s.cost()))
             {
+                if at_end && !s.revised && s.decode.end > 0 {
+                    last_matched_end = decode[s.decode.end - 1].span.as_ref().map(|span| span.end);
+                }
                 row = s.expected.start;
                 column = s.decode.start;
                 first_said = Some(column);
@@ -160,6 +169,7 @@ impl Opening {
             revised: cost[rows][words][0],
             first_said,
             pairs,
+            last_matched_end,
             unlike_next: after,
         }
     }

@@ -22,18 +22,20 @@ pub(super) struct Expected<'a> {
 }
 
 impl Expected<'_> {
-    pub(super) fn retiming(&self, pairs: &[(usize, usize)]) -> Retiming {
+    pub(super) fn retiming(&self, pairs: &[(usize, usize)], last_end: Option<u64>) -> Retiming {
         Retiming {
             pairs: pairs
                 .iter()
                 .map(|&(was, said)| (self.offset + was, said))
                 .collect(),
+            last_end,
         }
     }
 }
 
 pub(super) struct Retiming {
     pairs: Vec<(usize, usize)>,
+    last_end: Option<u64>,
 }
 
 impl Delivered {
@@ -117,6 +119,22 @@ impl Delivered {
             if delivered + 1 == self.words.len() {
                 self.through = Some(span.end);
             }
+        }
+        if let Some(end) = retiming.last_end {
+            self.through = Some(end);
+        }
+    }
+
+    pub(super) fn retime_last(&mut self, word: &Word) {
+        let Some(last) = self.words.last_mut() else {
+            return;
+        };
+        if lcp(std::slice::from_ref(last), std::slice::from_ref(word)) == 0 {
+            return;
+        }
+        if let Some(span) = &word.span {
+            last.span = Some(span.clone());
+            self.through = Some(span.end);
         }
     }
 
