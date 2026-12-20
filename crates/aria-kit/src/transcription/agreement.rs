@@ -822,26 +822,21 @@ impl AgreementState {
         opened_in: BufferPause,
         first_decode: bool,
     ) -> Option<TranscriptSegment> {
-        let available = self.decoded_end;
         let skipped = self
             .skipped_speech(loudness)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer.start());
-        let deferred = self.deferred_cap_cut(first_decode, loudness, skipped);
-        let keep_waiting = deferred.is_some();
-        let (tail, cut) = match deferred {
-            Some((prefix, cut)) => {
-                let tail = self.buffer.agreement.deliver(prefix);
-                (self.commit(ordinals, tail), cut.min(available))
-            }
-            None => {
-                let tail = self.buffer.agreement.take_tail(skipped);
-                let tail = self.commit(ordinals, tail);
-                let cut = self
-                    .cut_before(skipped)
-                    .map_or(available, |through| through.min(available));
-                (tail, cut)
-            }
+        let agreement = &mut self.buffer.agreement;
+        let (tail, deferred_cut) = if !self.untimed
+            && let Some((prefix, cut)) = agreement.deferred_cap_cut(first_decode, loudness, skipped)
+        {
+            (agreement.deliver(prefix), Some(cut))
+        } else {
+            (agreement.take_tail(skipped), None)
         };
+        let tail = self.commit(ordinals, tail);
+        let cut = deferred_cut
+            .or_else(|| self.cut_before(skipped))
+            .unwrap_or(self.decoded_end);
         // A pause nobody has broken since the last pause cut is still the
         // same pause, cap or no cap. Its level follows the room, so noise
         // that creeps up over many caps stays the pause.
@@ -853,7 +848,7 @@ impl AgreementState {
             BufferPause::None | BufferPause::BrokenAt(_) => None,
         };
         let lookback = self.lookback_before(cut, recording, loudness);
-        let agreement = if keep_waiting {
+        let agreement = if deferred_cut.is_some() {
             self.buffer
                 .agreement
                 .next_buffer_keeping_waiting(cut, lookback)
@@ -867,39 +862,6 @@ impl AgreementState {
             agreement,
         };
         tail
-    }
-
-    fn deferred_cap_cut(
-        &self,
-        first_decode: bool,
-        loudness: &Loudness,
-        skipped: Option<u64>,
-    ) -> Option<(std::ops::Range<usize>, u64)> {
-        if self.untimed {
-            return None;
-        }
-        let agreement = &self.buffer.agreement;
-        let (prefix, through) = if !agreement.delivered.own().is_empty() {
-            (
-                agreement.words_out..agreement.words_out,
-                agreement.delivered.through()?,
-            )
-        } else {
-            let prefix = agreement.cap_prefix(first_decode, loudness, skipped)?;
-            let through = agreement.candidate[prefix.clone()]
-                .last()?
-                .span
-                .as_ref()?
-                .end;
-            (prefix, through)
-        };
-        let mut cut = skipped
-            .map_or(through, |at| at.min(through))
-            .saturating_sub(CUT_OVERLAP_SAMPLES);
-        if let Some(word) = agreement.candidate.get(prefix.end) {
-            cut = cut.min(word.span.as_ref()?.start);
-        }
-        (cut > self.buffer.start()).then_some((prefix, cut))
     }
 
     /// Where a cut lands so the next buffer hears the last delivered word
@@ -1278,14 +1240,12 @@ impl Agreement {
     /// than hearing them afresh.
     fn next_buffer_keeping_waiting(&mut self, start: u64, lookback: u64) -> Self {
         let mut waiting = std::mem::take(&mut self.candidate);
-        let words_out = std::mem::take(&mut self.words_out);
-        let kept_waiting = !self.timing_recovery && words_out > 0;
-        waiting.drain(..words_out);
-        let waiting_words = self.waiting_words;
+        let kept_waiting = !self.timing_recovery && self.words_out > 0;
+        waiting.drain(..std::mem::take(&mut self.words_out));
         Self {
             kept_waiting,
             candidate: waiting,
-            waiting_words,
+            waiting_words: self.waiting_words,
             ..self.next_buffer(start, lookback)
         }
     }
@@ -1793,9 +1753,8 @@ impl Agreement {
     }
 
     fn deliver(&mut self, range: std::ops::Range<usize>) -> Option<TranscriptSegment> {
-        let through = range.end.max(range.start);
-        self.confirmation.released(through - self.words_out);
-        self.words_out = through;
+        self.confirmation.released(range.end - self.words_out);
+        self.words_out = range.end;
         if range.is_empty() {
             return None;
         }
@@ -1834,26 +1793,38 @@ impl Agreement {
         !self.tail_range(None).is_empty()
     }
 
-    fn cap_prefix(
+    fn deferred_cap_cut(
         &self,
         first_decode: bool,
         loudness: &Loudness,
         skipped: Option<u64>,
-    ) -> Option<std::ops::Range<usize>> {
-        let tail = self.tail_range(skipped);
-        let words = &self.candidate[tail.clone()];
-        let split = if first_decode {
-            self.before_clipped_tail(words, loudness)?
+    ) -> Option<(std::ops::Range<usize>, u64)> {
+        let (prefix, through) = if self.delivered.own().is_empty() {
+            let tail = self.tail_range(skipped);
+            let start = tail.start;
+            let words = &self.candidate[tail];
+            let split = if first_decode {
+                self.before_clipped_tail(words, loudness)?
+            } else {
+                // A third prediction may still be due. Release only what the last two shared.
+                let shared = *self.confirmation.prefixes.first()?;
+                (self.words_out + shared).saturating_sub(start)
+            };
+            let end = before_split_number(words, 0, split);
+            if end == 0 || end >= words.len() {
+                return None;
+            }
+            (start..start + end, words[end - 1].span.as_ref()?.end)
         } else {
-            // Three or more predictions may be required. At a forced cut
-            // use only what the last two decodes actually agreed on.
-            let shared = *self.confirmation.prefixes.first()?;
-            (self.words_out + shared)
-                .saturating_sub(tail.start)
-                .min(words.len())
+            (self.words_out..self.words_out, self.delivered.through()?)
         };
-        let end = before_split_number(words, 0, split);
-        (end > 0 && end < words.len()).then_some(tail.start..tail.start + end)
+        let mut cut = skipped
+            .map_or(through, |at| at.min(through))
+            .saturating_sub(CUT_OVERLAP_SAMPLES);
+        if let Some(word) = self.candidate.get(prefix.end) {
+            cut = cut.min(word.span.as_ref()?.start);
+        }
+        (cut > self.start).then_some((prefix, cut))
     }
 
     fn before_clipped_tail(&self, words: &[Word], loudness: &Loudness) -> Option<usize> {
@@ -1903,8 +1874,7 @@ impl Agreement {
     /// Delivers the words no second decode confirmed — up to `skipped`,
     /// where speech the decode missed begins, when there is such a place.
     fn take_tail(&mut self, skipped: Option<u64>) -> Option<TranscriptSegment> {
-        let range = self.tail_range(skipped);
-        self.deliver(range)
+        self.deliver(self.tail_range(skipped))
     }
 
     fn take_end(&mut self, at: u64) -> Option<TranscriptSegment> {
