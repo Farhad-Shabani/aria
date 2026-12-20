@@ -39,7 +39,12 @@ impl Client {
     }
 
     /// The IDs of the models the server lists. Spends no tokens.
-    pub fn models(&self, deadline: Instant) -> Result<Vec<String>, ProviderError> {
+    pub fn models(
+        &self,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, ProviderError> {
+        check_budget(deadline, cancel)?;
         let mut response = agent(deadline)
             .get(&self.listing)
             .header("Accept", "application/json")
@@ -52,7 +57,7 @@ impl Client {
             response.body_mut().as_reader(),
             MAX_MODEL_LIST_BYTES,
             deadline,
-            &CancelToken::never(),
+            cancel,
         )?;
         let listed: ModelList =
             serde_json::from_slice(&body).map_err(|_| ProviderError::InvalidResponse)?;
@@ -64,13 +69,29 @@ impl Client {
             .collect())
     }
 
+    pub fn implicit_model_id(id: &str) -> Option<&str> {
+        // Ollama lists "llama3.2:latest" and serves it as "llama3.2".
+        id.strip_suffix(":latest")
+            .filter(|base| !base.is_empty() && !base.contains(':'))
+    }
+
+    pub fn listed_model<'a>(ids: &'a [String], model: &str) -> Option<&'a str> {
+        let mut alias = None;
+        for id in ids {
+            if id == model {
+                return Some(id);
+            }
+            if Self::implicit_model_id(id) == Some(model) {
+                alias = Some(id.as_str());
+            }
+        }
+        alias
+    }
+
     /// Whether the server lists `model`. Spends no tokens.
     pub fn check(&self, model: &str, deadline: Instant) -> ModelCheck {
-        // Ollama lists "llama3.2:latest" and serves it as "llama3.2".
-        let latest = format!("{model}:latest");
-        let serves = |id: &str| id == model || (!model.contains(':') && id == latest);
-        match self.models(deadline) {
-            Ok(ids) if ids.iter().any(|id| serves(id)) => ModelCheck::Listed,
+        match self.models(deadline, &CancelToken::never()) {
+            Ok(ids) if Self::listed_model(&ids, model).is_some() => ModelCheck::Listed,
             Ok(_) => ModelCheck::NotListed,
             Err(error) if error.is_unreachable() => ModelCheck::Unreachable(error),
             Err(error) => ModelCheck::Failed(error),
@@ -211,6 +232,17 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    #[test]
+    fn exact_model_wins_over_the_implicit_latest_tag() {
+        let ids = ["org/model:latest".to_owned(), "org/model".to_owned()];
+        assert_eq!(Client::listed_model(&ids, "org/model"), Some("org/model"));
+        assert_eq!(
+            Client::listed_model(&ids[..1], "org/model"),
+            Some("org/model:latest")
+        );
+        assert_eq!(Client::listed_model(&ids, "org/model:v2"), None);
+    }
 
     fn answer_once(response: String) -> (Client, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

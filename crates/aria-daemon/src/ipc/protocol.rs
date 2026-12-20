@@ -11,8 +11,8 @@ use crate::daemon::{
 use aria_assistant::chat::{
     AskCall, AssistantKind, AssistantModel, AssistantReadiness, AssistantStatus, BrowserOpener,
     ChatChoice, ChatReply, ChatStage, ChatStageKind, ChatTarget, CheckedAssistant, CommandLineApp,
-    DeliverCall, FoundModelServer, Instructions, PendingAsk, PromptCall, PromptChoice, PromptInput,
-    SignInMethod, SignInProgress, Step, Ticket,
+    DeliverCall, FoundModelServer, Instructions, ModelGroup, ModelSource, PendingAsk, PromptCall,
+    PromptChoice, PromptInput, SignInMethod, SignInProgress, Step, Ticket,
 };
 use aria_assistant::prompts::{NewSource, PromptContents, PromptDraft, PromptSource};
 use aria_kit::audio::{
@@ -3164,10 +3164,22 @@ impl wire::ListAssistantsRequest {
     }
 
     pub(crate) fn assistant_ids(self) -> impl Iterator<Item = AssistantId> {
-        AssistantId::ALL
-            .iter()
-            .copied()
-            .filter(move |&id| supports_assistant(&self.supported_ids, id))
+        shared_assistants(self.supported_ids, &[])
+    }
+}
+
+fn shared_assistants(
+    ids: Vec<i32>,
+    additional_defaults: &'static [AssistantId],
+) -> impl Iterator<Item = AssistantId> {
+    AssistantId::ALL.iter().copied().filter(move |&id| {
+        supports_assistant(&ids, id) || (ids.is_empty() && additional_defaults.contains(&id))
+    })
+}
+
+impl wire::ListModelCatalogRequest {
+    pub(crate) fn assistant_ids(self) -> impl Iterator<Item = AssistantId> {
+        shared_assistants(self.supported_ids, &[AssistantId::Antigravity])
     }
 }
 
@@ -3253,6 +3265,57 @@ impl From<(AssistantId, AssistantStatus)> for wire::Assistant {
                     })
                 }
             }),
+        }
+    }
+}
+
+impl From<ModelGroup> for wire::ListModelCatalogResponse {
+    fn from(group: ModelGroup) -> Self {
+        Self {
+            assistant: Some((group.assistant_id, group.status).into()),
+            is_fallback_assistant: group.assistant_id == AssistantId::DEFAULT,
+            sources: group.sources.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<ModelSource> for wire::ModelCatalogSource {
+    fn from(source: ModelSource) -> Self {
+        let mut other_aliases = std::collections::HashMap::new();
+        if source.server.is_some()
+            && let Ok(models) = &source.models
+        {
+            for model in models {
+                if let Some(alias) = aria_provider::Client::implicit_model_id(&model.id)
+                    && source
+                        .saved_alias
+                        .as_ref()
+                        .is_none_or(|(saved, _)| saved != alias)
+                {
+                    other_aliases.insert(alias.to_owned(), model.id.clone());
+                }
+            }
+            if !other_aliases.is_empty() {
+                for model in models {
+                    other_aliases.remove(&model.id);
+                }
+            }
+        }
+        let (models, failure) = match source.models {
+            Ok(models) => (models.into_iter().map(Into::into).collect(), None),
+            Err(code) => (Vec::new(), Some(error_code_to_wire(code))),
+        };
+        Self {
+            endpoint: source.server.map(|server| server.endpoint().to_owned()),
+            models,
+            failure,
+            other_aliases,
+            saved_alias: source
+                .saved_alias
+                .map(|(saved_id, listed_id)| wire::ModelCatalogAlias {
+                    saved_id,
+                    listed_id,
+                }),
         }
     }
 }

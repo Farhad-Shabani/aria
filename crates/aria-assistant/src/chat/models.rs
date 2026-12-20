@@ -6,7 +6,19 @@ use aria_kit::cancel::CancelToken;
 use serde::{Deserialize, Serialize};
 
 use super::{AssistantError, process::run_cli};
-use aria_settings::is_valid_model_id;
+use aria_settings::{LocalProvider, config::AssistantId, is_valid_model_id, rpc::RpcErrorCode};
+
+pub struct ModelGroup {
+    pub assistant_id: AssistantId,
+    pub status: super::AssistantStatus,
+    pub sources: Vec<ModelSource>,
+}
+
+pub struct ModelSource {
+    pub server: Option<LocalProvider>,
+    pub models: Result<Vec<AssistantModel>, RpcErrorCode>,
+    pub saved_alias: Option<(String, String)>,
+}
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 

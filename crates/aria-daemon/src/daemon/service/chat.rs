@@ -129,13 +129,13 @@ impl Drop for SignInPermit {
     }
 }
 
-pub(in crate::daemon) struct SignInEvents {
-    events: mpsc::Receiver<Result<wire::SignInAssistantResponse, Status>>,
+pub(in crate::daemon) struct ChatStream<T> {
+    events: mpsc::Receiver<Result<T, Status>>,
     _cancel_on_drop: DropGuard,
 }
 
-impl Stream for SignInEvents {
-    type Item = Result<wire::SignInAssistantResponse, Status>;
+impl<T> Stream for ChatStream<T> {
+    type Item = Result<T, Status>;
 
     fn poll_next(
         mut self: Pin<&mut Self>,
@@ -160,6 +160,36 @@ impl wire::chat_service_server::ChatService for ChatRpc {
         let assistants = super::blocking(METHOD, move || runtime.assistants(ids, &cancel)).await?;
         super::served(METHOD);
         Ok(Response::new(assistants.into()))
+    }
+
+    type ListModelCatalogStream = ChatStream<wire::ListModelCatalogResponse>;
+
+    async fn list_model_catalog(
+        &self,
+        mut request: Request<wire::ListModelCatalogRequest>,
+    ) -> Result<Response<Self::ListModelCatalogStream>, Status> {
+        const METHOD: &str = "ChatService/ListModelCatalog";
+        let activity = Arc::new(ActivityGuard::take(&mut request));
+        let cancellation = self.shutdown.child_token();
+        let (events, receiver) = mpsc::channel(AssistantId::ALL.len());
+        for id in request.into_inner().assistant_ids() {
+            let activity = Arc::clone(&activity);
+            let runtime = Arc::clone(&self.runtime);
+            let events = events.clone();
+            let cancellation = cancellation.clone();
+            self.jobs.spawn(async move {
+                let _activity = activity;
+                let cancel = CancelToken::from_fn(move || cancellation.is_cancelled());
+                let group = super::blocking(METHOD, move || runtime.model_group(id, &cancel))
+                    .await
+                    .and_then(|group| group.map_err(|error| super::failed(METHOD, &error)));
+                let _ = events.send(group.map(Into::into)).await;
+            });
+        }
+        Ok(Response::new(ChatStream {
+            events: receiver,
+            _cancel_on_drop: cancellation.drop_guard(),
+        }))
     }
 
     async fn list_models(
@@ -224,7 +254,7 @@ impl wire::chat_service_server::ChatService for ChatRpc {
         Ok(Response::new(servers.into()))
     }
 
-    type SignInStream = SignInEvents;
+    type SignInStream = ChatStream<wire::SignInAssistantResponse>;
 
     async fn sign_in(
         &self,
@@ -249,7 +279,7 @@ impl wire::chat_service_server::ChatService for ChatRpc {
             .ok_or_else(|| super::failed(METHOD, &ChatError::SignInRunning))?;
 
         let (events, receiver) = mpsc::channel(SIGN_IN_EVENTS);
-        let stream = SignInEvents {
+        let stream = ChatStream {
             events: receiver,
             _cancel_on_drop: cancellation.clone().drop_guard(),
         };
@@ -871,6 +901,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn model_catalog_lists_independent_groups_and_preserves_discovery_failures() {
+        use aria_assistant::chat::{AssistantModel, ModelGroup, ModelSource};
+        let directory = tempfile::tempdir().unwrap();
+        let (mut runtime, _events) =
+            runtime_with(directory.path(), logging_assistants(&Arc::default()));
+        let overrides = runtime.assistant_overrides.as_mut().unwrap();
+        overrides.ready = Box::new(|id, _| match id {
+            AssistantId::ClaudeCode => AssistantStatus::SignedOut { fix: "sign in" },
+            _ => AssistantStatus::Ready,
+        });
+        overrides.models = Box::new(|id, _| match id {
+            AssistantId::Codex => Err(AssistantError::Timeout(Duration::from_secs(30))),
+            AssistantId::Antigravity => Ok(vec![AssistantModel {
+                id: "gemini".into(),
+                name: "Gemini".into(),
+            }]),
+            _ => panic!("unexpected CLI discovery for {id:?}"),
+        });
+        overrides.local_group = Box::new(|| ModelGroup {
+            assistant_id: AssistantId::LocalModel,
+            status: AssistantStatus::Ready,
+            sources: vec![ModelSource {
+                server: Some(aria_settings::LocalProvider::loopback(
+                    11434.try_into().unwrap(),
+                )),
+                models: Ok(["qwen:latest", "llama:latest", "exact", "exact:latest"]
+                    .into_iter()
+                    .map(|id| AssistantModel {
+                        id: id.into(),
+                        name: id.into(),
+                    })
+                    .collect()),
+                saved_alias: Some(("qwen".into(), "qwen:latest".into())),
+            }],
+        });
+        let harness = harness(runtime, DaemonLifetime::Persistent);
+        let mut stream = harness
+            .rpc
+            .list_model_catalog(Request::new(wire::ListModelCatalogRequest::default()))
+            .await
+            .unwrap()
+            .into_inner();
+        let mut groups = std::collections::HashMap::new();
+        while let Some(message) = stream.next().await {
+            let group = message.unwrap();
+            let id = group.assistant.as_ref().unwrap().id();
+            assert!(groups.insert(id, group).is_none());
+        }
+        assert_eq!(groups.len(), AssistantId::ALL.len());
+        let claude = &groups[&wire::AssistantId::ClaudeCode];
+        assert!(claude.is_fallback_assistant && claude.sources.is_empty());
+        assert_eq!(
+            claude.assistant.as_ref().unwrap().status(),
+            wire::AssistantStatus::SignedOut
+        );
+        let failed = &groups[&wire::AssistantId::Codex].sources[0];
+        assert_eq!(
+            failed.failure,
+            Some(wire::ErrorCode::AssistantTimeout as i32)
+        );
+        let antigravity = &groups[&wire::AssistantId::Antigravity].sources[0];
+        assert_eq!(antigravity.models[0].id, "gemini");
+        assert!(antigravity.endpoint.is_none());
+        let local = &groups[&wire::AssistantId::LocalModel].sources[0];
+        assert_eq!(
+            local.endpoint.as_deref(),
+            Some("http://127.0.0.1:11434/v1/chat/completions")
+        );
+        assert_eq!(local.models[0].id, "qwen:latest");
+        assert_eq!(local.saved_alias.as_ref().unwrap().saved_id, "qwen");
+        assert_eq!(local.other_aliases.len(), 1);
+        assert_eq!(local.other_aliases["llama"], "llama:latest");
+        harness.stop().await;
+    }
+
+    #[tokio::test]
+    async fn dropping_the_model_catalog_cancels_slow_groups_after_a_fast_result() {
+        let directory = tempfile::tempdir().unwrap();
+        let (harness, mut started) = discovering(directory.path());
+        let mut stream = harness
+            .rpc
+            .list_model_catalog(Request::new(wire::ListModelCatalogRequest::default()))
+            .await
+            .unwrap()
+            .into_inner();
+        let first = stream.next().await.unwrap().unwrap();
+        assert_eq!(first.assistant.unwrap().id(), wire::AssistantId::LocalModel);
+        let token = started.recv().await.unwrap();
+        assert!(!token.is_cancelled());
+        drop(stream);
+        assert!(token.is_cancelled());
+        harness.stop().await;
+    }
+
+    #[tokio::test]
+    async fn catalog_filters_before_discovery_and_shutdown_cancels_the_stream() {
+        let directory = tempfile::tempdir().unwrap();
+        let (harness, mut started) = discovering(directory.path());
+        let codex = wire::AssistantId::Codex as i32;
+        let mut stream = harness
+            .rpc
+            .list_model_catalog(Request::new(wire::ListModelCatalogRequest {
+                supported_ids: vec![codex, 99, codex],
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        let token = started.recv().await.unwrap();
+        harness.shutdown.cancel();
+        assert!(token.is_cancelled());
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Cancelled);
+        assert!(stream.next().await.is_none());
+        harness.stop().await;
+    }
+
+    #[tokio::test]
     async fn a_dropped_request_cancels_model_discovery() {
         let directory = tempfile::tempdir().expect("test directory");
         let (
@@ -1141,7 +1288,9 @@ mod tests {
         ))))
     }
 
-    fn refusal(signed_in: Result<Response<SignInEvents>, Status>) -> RpcErrorCode {
+    fn refusal(
+        signed_in: Result<Response<ChatStream<wire::SignInAssistantResponse>>, Status>,
+    ) -> RpcErrorCode {
         match signed_in {
             Ok(_) => panic!("the sign-in was admitted"),
             Err(status) => code(&status),
@@ -1149,7 +1298,7 @@ mod tests {
     }
 
     async fn drained(
-        signed_in: Result<Response<SignInEvents>, Status>,
+        signed_in: Result<Response<ChatStream<wire::SignInAssistantResponse>>, Status>,
     ) -> Vec<Result<Event, RpcErrorCode>> {
         signed_in
             .expect("the sign-in is admitted")
