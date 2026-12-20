@@ -292,6 +292,8 @@ struct Registry {
     /// One matcher per served set of the current table, so a press reading
     /// the same names twice gets the same matcher.
     views: HashMap<Holders, Arc<VocabularyMatcher>>,
+    // Cleared whenever slots, boost phrases, or personal rules change.
+    favored_views: HashMap<Holders, FavoredWords>,
     memory: Memory,
 }
 
@@ -404,11 +406,17 @@ impl Registry {
         Ok((retired, removed))
     }
 
+    fn set_dictionary(&mut self, state: DictionaryState) {
+        self.dictionary = state;
+        self.favored_views.clear();
+    }
+
     /// Takes `slot` out of the table's live slots at once, copying nothing.
     /// Its names stay until it is cleared.
     fn retire(&mut self, slot: Slot, removed: &mut Removed) {
         self.table = self.table.retired(slot);
         self.slots[slot.index()] = SlotUse::Retired;
+        self.favored_views.clear();
         self.retire_views(self.table.watch(), removed);
     }
 
@@ -450,6 +458,7 @@ impl Registry {
     fn install(&mut self, table: NameTable, removed: &mut Removed) {
         let old = std::mem::replace(&mut self.table, table);
         self.memory.replaced(&old, &self.table, self.table_revision);
+        self.favored_views.clear();
         self.retire_views(old.watch(), removed);
         removed._tables.push(old);
         for slot in Slot::all() {
@@ -544,6 +553,67 @@ impl Registry {
                 .entry(served)
                 .or_insert_with(|| Arc::new(table.matcher(served))),
         ))
+    }
+
+    fn favored_for(&mut self, project: Option<&Project>) -> FavoredWords {
+        let personal = match self.dictionary {
+            DictionaryState::Current => self.personal.favored(),
+            DictionaryState::Changed | DictionaryState::Unconfirmed => FavoredWords::default(),
+        };
+        let Some(project) = project else {
+            return personal;
+        };
+        let mut served = Holders::NONE;
+        for part in project.parts() {
+            if let Some(Entry {
+                live: Some(live), ..
+            }) = self.entries.get(part)
+            {
+                served = served.with(live.slot);
+            }
+        }
+        if served.is_empty() {
+            return personal;
+        }
+        if let Some(cached) = self.favored_views.get(&served) {
+            return cached.clone();
+        }
+        let project_phrases = self.project_boost_phrases(project, served);
+        let favored = if project_phrases.is_empty() {
+            personal
+        } else {
+            personal.with_project(project_phrases)
+        };
+        self.favored_views.insert(served, favored.clone());
+        favored
+    }
+
+    fn project_boost_phrases(&self, project: &Project, served: Holders) -> Vec<String> {
+        let part_lists: Vec<&[String]> = project
+            .parts()
+            .filter_map(|part| {
+                let live = self.entries.get(part)?.live.as_ref()?;
+                Some(live.names.boost_phrases())
+            })
+            .collect();
+        let max_len = part_lists.iter().map(|list| list.len()).max().unwrap_or(0);
+        let mut phrases = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        // Interleave across parts so one large member repo cannot starve the rest of a group.
+        for index in 0..max_len {
+            for list in &part_lists {
+                if let Some(phrase) = list.get(index)
+                    && (part_lists.len() == 1 || !self.table.is_shared_form(phrase, served))
+                    && seen.insert(phrase.as_str())
+                {
+                    phrases.push(phrase.clone());
+                    if phrases.len() >= select::MAX_BOOST_PHRASES {
+                        return phrases;
+                    }
+                }
+            }
+        }
+        phrases
     }
 
     /// A part whose scan failed is settled, with no names, until a later
@@ -799,6 +869,7 @@ impl Runtime {
                 clear_failed: None,
                 slots: std::array::from_fn(|_| SlotUse::Free),
                 views: HashMap::new(),
+                favored_views: HashMap::new(),
                 memory: Memory::new(personal.estimated_bytes()),
             }),
             requests,
@@ -961,23 +1032,20 @@ impl Runtime {
             })
     }
 
-    /// The names of `folder`'s project, else personal words only, as
-    /// [`Self::names`] gives them.
-    pub fn folder_names(
+    pub fn folder_vocabulary(
         &self,
         folder: Option<&Directory>,
         cancel: &CancelToken,
-    ) -> Arc<VocabularyMatcher> {
+    ) -> (Arc<VocabularyMatcher>, FavoredWords) {
         let project = folder.and_then(|folder| self.project_in(folder, cancel));
-        self.names(project.as_ref())
+        (
+            self.names(project.as_ref()),
+            self.favored_for(project.as_ref()),
+        )
     }
 
-    pub fn favored(&self) -> FavoredWords {
-        let registry = self.registry();
-        match registry.dictionary {
-            DictionaryState::Current => registry.personal.favored(),
-            DictionaryState::Changed | DictionaryState::Unconfirmed => FavoredWords::default(),
-        }
+    pub fn favored_for(&self, project: Option<&Project>) -> FavoredWords {
+        self.registry().favored_for(project)
     }
 
     /// Personal words only, with no project.
@@ -1023,7 +1091,7 @@ impl Runtime {
     /// Queues the personal rules' rebuild, for a change to their sources.
     pub fn rebuild_personal(&self) {
         let mut registry = self.registry();
-        registry.dictionary = DictionaryState::Changed;
+        registry.set_dictionary(DictionaryState::Changed);
         let queued = self.enqueue(&mut registry, None, None, Refresh::Now, None);
         drop(registry);
         if let Err(error) = queued.and_then(|()| self.wake()) {
@@ -1218,6 +1286,7 @@ impl Runtime {
             .entries
             .get(root)
             .map_or_else(Instant::now, |entry| entry.used);
+        registry.favored_views.clear();
         let replaced = registry.entries.insert(
             root.clone(),
             Entry {
@@ -1720,6 +1789,7 @@ pub(crate) mod tests {
                     }],
                 }],
                 folders: HashMap::from([("aria-kit".into(), 1), ("tools".into(), 1)]),
+                content_terms: Vec::new(),
                 coverage: Coverage {
                     entries: 1,
                     ignore_bytes: 8,
@@ -2203,6 +2273,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_retry_uses_the_saved_project_for_both_spelling_and_recognition() {
+        let root = tempfile::tempdir().unwrap();
+        let selected = project(root.path(), "project");
+        std::fs::write(selected.as_path().join("Cargo.toml"), "").unwrap();
+        let (runtime, mut worker) = local_runtime(root.path());
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let cancel = CancelToken::never();
+        let (names, favored) = runtime.folder_vocabulary(Some(&selected), &cancel);
+        assert_eq!(
+            names.correct("cargo dot toml").as_deref(),
+            Some("Cargo.toml")
+        );
+        assert!(
+            favored
+                .project_iter()
+                .any(|phrase| phrase == "cargo dot toml")
+        );
+
+        let (names, favored) = runtime.folder_vocabulary(None, &cancel);
+        assert_eq!(names.correct("cargo dot toml"), None);
+        assert_eq!(favored.project_iter().next(), None);
+    }
+
+    #[test]
     fn a_rejected_dictionary_keeps_spellings_but_stops_favoring_words_on_every_press() {
         use std::fmt::Write;
 
@@ -2227,7 +2321,7 @@ pub(crate) mod tests {
             assert!(worker.refresh_personal().is_err());
             assert_eq!(personal.favored().iter().next(), None);
             assert_eq!(named.favored().iter().next(), None);
-            assert_eq!(runtime.favored().iter().next(), None);
+            assert_eq!(runtime.favored_for(None).iter().next(), None);
             assert_eq!(
                 named.names().correct("vex sixteen").as_deref(),
                 Some("vex16")
@@ -2702,13 +2796,18 @@ pub(crate) mod tests {
                 }],
             })
             .collect();
+        let folders = HashMap::new();
+        let discovered = super::super::names::Discovered {
+            sources: &sources,
+            folders: &folders,
+            content_terms: &[],
+            completeness: Completeness::Whole,
+        };
         ProjectNames::select::<std::convert::Infallible>(
             &std::fs::File::open("/").unwrap(),
             Path::new("/"),
             &aria_platform::volume::Mounts::load().unwrap(),
-            &sources,
-            &HashMap::new(),
-            Completeness::Whole,
+            &discovered,
             &CancelToken::never(),
         )
         .unwrap()
@@ -3960,7 +4059,7 @@ pub(crate) mod tests {
         drop(thread);
         refreshed.unwrap();
         assert_eq!(removed.unwrap(), RemoveWordOutcome::Removed);
-        assert!(!runtime.favored().iter().any(|word| word == "db2"));
+        assert!(!runtime.favored_for(None).iter().any(|word| word == "db2"));
         assert_eq!(personal.correct("vexy").as_deref(), Some("db2"));
         assert!(named.term_count() > 0);
         assert_eq!(personal.correct("vex sixteen"), None);
@@ -4235,6 +4334,44 @@ pub(crate) mod tests {
 
         // Every part lists `notes.txt`, so the group counts it once.
         assert_eq!(group, each - 2);
+    }
+
+    #[test]
+    fn a_group_boosts_shared_names_but_not_ambiguous_spoken_forms() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = fixture(temporary.path());
+        for (member, manifest, source) in [
+            (&fixture.alpha, "Cargo.toml", "NetProbe.rs"),
+            (&fixture.beta, "cargo.toml", "Netprobe.rs"),
+        ] {
+            std::fs::write(member.as_path().join(manifest), "").unwrap();
+            std::fs::write(member.as_path().join(source), "").unwrap();
+        }
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        ready_fixture(
+            &runtime,
+            &mut worker,
+            &[&fixture.alpha, &fixture.beta, &fixture.group],
+        );
+        for member in [&fixture.alpha, &fixture.beta] {
+            let favored = runtime.favored_for(Some(&found(&runtime, member)));
+            assert!(
+                favored
+                    .project_iter()
+                    .any(|phrase| phrase == "cargo dot toml")
+            );
+        }
+
+        let group = found(&runtime, &fixture.group);
+        let matcher = runtime.names(Some(&group));
+        let favored = runtime.favored_for(Some(&group));
+        let phrases: Vec<_> = favored.project_iter().collect();
+        for ambiguous in ["cargo dot toml", "netprobe dot rs"] {
+            assert_eq!(matcher.correct(ambiguous), None);
+            assert!(!phrases.contains(&ambiguous));
+        }
+        assert!(phrases.contains(&"net probe dot rs"));
+        assert_eq!(phrases.iter().filter(|&&p| p == "notes dot txt").count(), 1);
     }
 
     /// While the table lags new personal rules, a press keeps the names it

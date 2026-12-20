@@ -15,8 +15,6 @@ use aria_kit::transcription::layer::vocabulary::{MatchError, Term};
 
 use super::{Completeness, Coverage, Source, branches, discover, select};
 
-/// The names one project gives: the terms its scan keeps, and the path
-/// names its folders and git branches give.
 #[derive(Clone)]
 pub(crate) struct ProjectNames {
     lists: Arc<Lists>,
@@ -24,12 +22,11 @@ pub(crate) struct ProjectNames {
     completeness: Completeness,
 }
 
-/// The names a project's matchers compile from, held once however many
-/// copies of its `ProjectNames` there are.
 #[derive(PartialEq, Eq)]
 pub(crate) struct Lists {
     terms: Box<[Term]>,
     path_names: Box<[String]>,
+    boost_phrases: Box<[String]>,
 }
 
 impl Lists {
@@ -43,6 +40,12 @@ impl Lists {
                 .sum::<usize>()
             + std::mem::size_of_val(&*self.path_names)
             + self.path_names.iter().map(String::capacity).sum::<usize>()
+            + std::mem::size_of_val(&*self.boost_phrases)
+            + self
+                .boost_phrases
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>()
     }
 }
 
@@ -58,6 +61,13 @@ pub(crate) enum ScanError<E> {
     RootChanged,
     #[error("the project's root could not be opened")]
     Unreadable(#[source] io::Error),
+}
+
+pub(crate) struct Discovered<'a> {
+    pub(crate) sources: &'a [Source],
+    pub(crate) folders: &'a HashMap<String, usize>,
+    pub(crate) content_terms: &'a [String],
+    pub(crate) completeness: Completeness,
 }
 
 impl ProjectNames {
@@ -83,15 +93,13 @@ impl ProjectNames {
             tracing::warn!("vocabulary root changed after discovery");
             return Err(ScanError::RootChanged);
         }
-        let names = Self::select(
-            &folder,
-            root.as_path(),
-            mounts,
-            &discovery.sources,
-            &discovery.folders,
-            discovery.coverage.completeness,
-            cancel,
-        )?;
+        let discovered = Discovered {
+            sources: &discovery.sources,
+            folders: &discovery.folders,
+            content_terms: &discovery.content_terms,
+            completeness: discovery.coverage.completeness,
+        };
+        let names = Self::select(&folder, root.as_path(), mounts, &discovered, cancel)?;
         Ok((names, discovery.coverage))
     }
 
@@ -99,21 +107,25 @@ impl ProjectNames {
         root: &File,
         path: &Path,
         mounts: &Mounts,
-        sources: &[Source],
-        folders: &HashMap<String, usize>,
-        completeness: Completeness,
+        discovered: &Discovered<'_>,
         cancel: &CancelToken,
     ) -> Result<Self, ScanError<E>> {
-        let selection = select::terms(sources, folders, cancel)?;
+        let selection = select::terms(
+            discovered.sources,
+            discovered.folders,
+            discovered.content_terms,
+            cancel,
+        )?;
         let mut path_names = selection.folder_names;
         path_names.extend(branches::path_names(root, path, mounts, cancel)?);
         Ok(Self {
             lists: Arc::new(Lists {
                 terms: selection.terms.into(),
                 path_names: path_names.into(),
+                boost_phrases: selection.boost_phrases.into(),
             }),
             found: selection.found,
-            completeness,
+            completeness: discovered.completeness,
         })
     }
 
@@ -130,11 +142,15 @@ impl ProjectNames {
     }
 
     pub(crate) fn gives_same_names(&self, other: &Self) -> bool {
-        self.lists == other.lists
+        self.lists.terms == other.lists.terms && self.lists.path_names == other.lists.path_names
     }
 
     pub(crate) fn lists(&self) -> &Arc<Lists> {
         &self.lists
+    }
+
+    pub(crate) fn boost_phrases(&self) -> &[String] {
+        &self.lists.boost_phrases
     }
 
     /// Names that passed the keep rules, before the cap.

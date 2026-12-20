@@ -43,6 +43,8 @@ pub struct Discovery {
     /// The name of every folder the walk reached that can be a path name,
     /// at its shallowest depth, whether or not the name is a term.
     pub folders: HashMap<String, usize>,
+    /// Project terms extracted from readable text files, ranked highest-priority first.
+    pub content_terms: Vec<String>,
     pub coverage: Coverage,
 }
 
@@ -53,6 +55,8 @@ pub struct Coverage {
     pub symlinks: usize,
     pub unsupported: usize,
     pub ignore_bytes: usize,
+    pub content_files: usize,
+    pub content_bytes: usize,
     /// Nested repos the walk skipped: folders holding a `.git` folder or
     /// file, as a vendored repo, a linked worktree or a submodule.
     pub repos: usize,

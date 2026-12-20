@@ -142,8 +142,7 @@ where
         cleanup: &Cleanup,
         cancel: &CancelToken,
     ) -> Result<Transcribed, DictationError> {
-        let vocabulary = self.vocabulary.folder_names(project, cancel);
-        let favored = self.vocabulary.favored();
+        let (vocabulary, favored) = self.vocabulary.folder_vocabulary(project, cancel);
         self.suspended(|| {
             self.pipeline.transcribe(
                 recording,
@@ -905,10 +904,9 @@ pub(super) fn transcribe_retry(
 ) -> Result<Transcribed, DictationError> {
     let rewrites = Rewrites::from_home(&setup.home);
     let (transcription, engine) = retry_transcription(&setup.home, target, cancel)?;
-    let names = setup
+    let (names, favored) = setup
         .vocabulary
-        .folder_names(settings.project.folder(), cancel);
-    let favored = setup.vocabulary.favored();
+        .folder_vocabulary(settings.project.folder(), cancel);
     let (diarizer, segmenter) = if settings.own_voice_only {
         speaker::tracking_models(&setup.speaker)
     } else {

@@ -1656,6 +1656,30 @@ mod tests {
     }
 
     #[test]
+    fn dictionary_spelling_wins_for_project_terms_without_symbols() {
+        let matcher = compile(
+            &["tokio", "tokio.rs", "KokoroTts"],
+            PersonalRules::new(
+                vec!["Tokio".into(), "Tokio.rs".into(), "KokoroTTS".into()],
+                vec![],
+            ),
+        );
+        assert_eq!(matcher.correct("use Tokio here"), None);
+        assert_eq!(
+            matcher.correct("use tokio in Tokio.rs").as_deref(),
+            Some("use Tokio in tokio.rs")
+        );
+        assert_eq!(
+            streamed(
+                &[("run kokoro", None), ("tts with tokio", None)],
+                &matcher,
+                Writing::Commands
+            ),
+            "run KokoroTTS with Tokio"
+        );
+    }
+
+    #[test]
     fn spoken_tokens_splits_camel_case_collapses_separators_and_keeps_unicode() {
         assert_eq!(spoken_tokens("Cargo.toml."), ["cargo", "dot", "toml"]);
         assert_eq!(spoken_tokens("dash."), ["dash"]);

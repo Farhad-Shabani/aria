@@ -3,6 +3,7 @@ pub use status::{Activity, Failure, List, Parts, Status};
 pub(crate) mod branches;
 pub mod catalog;
 pub mod collection;
+pub(crate) mod content;
 pub mod dictionary;
 pub mod discover;
 #[cfg(test)]

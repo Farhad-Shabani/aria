@@ -221,14 +221,16 @@ impl<C: Collector> Worker<C> {
     /// and rules that found no room, are read again on their own, since no
     /// save may come to bring them back.
     pub(super) fn refresh_personal(&mut self) -> Result<(), Error> {
-        self.runtime.registry().dictionary = DictionaryState::Unconfirmed;
+        self.runtime
+            .registry()
+            .set_dictionary(DictionaryState::Unconfirmed);
         let stamp = self.sources.stamp();
         let result = self.compile_personal();
         self.stamp = Some(stamp);
         if result.is_ok() {
             let mut registry = self.runtime.registry();
             if matches!(registry.dictionary, DictionaryState::Unconfirmed) {
-                registry.dictionary = DictionaryState::Current;
+                registry.set_dictionary(DictionaryState::Current);
             }
         }
         self.retry = match result {

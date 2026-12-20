@@ -572,6 +572,15 @@ impl NameTable {
         self.core.index.get(first).map(AsRef::as_ref)
     }
 
+    pub fn is_shared_form(&self, form: &str, served: Holders) -> bool {
+        matches!(
+            first_word(form)
+                .and_then(|first| self.bucket(first.as_ref()))
+                .and_then(|bucket| self.settle(bucket, form, served)),
+            Some(Settled::Shared)
+        )
+    }
+
     pub(super) fn names_a_path(&self, word: &str, served: Holders) -> bool {
         self.core
             .paths
@@ -634,16 +643,21 @@ impl NameTable {
         if origin != Origin::Written && self.core.personal.types_otherwise(form, canonical) {
             shared = true;
         }
-        Some(if shared {
-            Settled::Shared
-        } else if origin == Origin::Written
-            && !has_symbol(canonical)
-            && !spells_without_symbol(canonical)
-        {
-            Settled::Heard
-        } else {
-            Settled::Spelled(canonical)
-        })
+        if shared {
+            return Some(Settled::Shared);
+        }
+        if has_symbol(canonical) {
+            return Some(Settled::Spelled(canonical));
+        }
+        if origin == Origin::Written && !spells_without_symbol(canonical) {
+            return Some(Settled::Heard);
+        }
+        let spelling = self
+            .core
+            .personal
+            .listed_spelling(canonical)
+            .unwrap_or(canonical);
+        Some(Settled::Spelled(spelling))
     }
 
     /// Whether `said` begins a longer form that types a name for `served`.
