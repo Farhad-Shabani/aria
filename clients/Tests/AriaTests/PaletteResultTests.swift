@@ -91,5 +91,14 @@ final class PaletteResultTests: XCTestCase {
         result.apply(working)
 
         XCTAssertEqual(result.state, .running("Thinking…"))
+
+        working.step = .skill
+        working.skill = "reviewPR"
+        result.apply(working)
+        XCTAssertEqual(result.state, .running("Using reviewPR…"))
+
+        working.skill = ""
+        result.apply(working)
+        XCTAssertEqual(result.state, .running("Using a skill…"))
     }
 }

@@ -82,7 +82,7 @@ struct PaletteResult: Equatable {
         guard isRunning else { return }
         switch event.stage {
         case .working:
-            state = .running(PendingAsk.title(of: event.step, skill: event.skill))
+            state = .running(event.step.title(skill: event.skill))
         case .replied:
             state = .replied(event.text)
         case .failed:

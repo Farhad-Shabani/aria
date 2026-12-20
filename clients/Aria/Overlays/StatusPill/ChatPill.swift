@@ -1,17 +1,23 @@
 import Foundation
 
 struct ChatPill: Equatable {
+    private struct PendingAsk: Equatable {
+        let step: Aria_Daemon_V1_ChatStep
+        let skill: String
+        let since: Date
+    }
+
     private var asks: [UInt64: PendingAsk] = [:]
 
     var count: Int { asks.count }
 
     var fallback: (state: PillState, run: RunID)? {
-        guard let oldest = asks.min(by: { $0.key < $1.key })?.value else { return nil }
-        var step = oldest.stepLabel
+        guard let (ticket, oldest) = asks.min(by: { $0.key < $1.key }) else { return nil }
+        var step = oldest.step.label(skill: oldest.skill)
         if count > 1 {
             step += " · +\(count - 1)"
         }
-        return (.asking(step, since: oldest.since), .ticket(oldest.ticket))
+        return (.asking(step, since: oldest.since), .ticket(ticket))
     }
 
     /// Drops an ask that something else shows from here on.
@@ -27,12 +33,8 @@ struct ChatPill: Equatable {
         }
         switch event.stage {
         case .working:
-            var ask =
-                asks[event.ticket]
-                ?? PendingAsk(ticket: event.ticket, step: .thinking, skill: "", since: now)
-            ask.step = event.step
-            ask.skill = event.skill
-            asks[event.ticket] = ask
+            asks[event.ticket] = PendingAsk(
+                step: event.step, skill: event.skill, since: asks[event.ticket]?.since ?? now)
         case .replied, .failed: asks[event.ticket] = nil
         default: break
         }

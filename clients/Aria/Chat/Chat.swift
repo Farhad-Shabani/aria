@@ -279,7 +279,7 @@ struct ChatAsk: Identifiable, Equatable {
         guard isRunning else { return }
         switch event.stage {
         case .working:
-            state = .running(PendingAsk.title(of: event.step, skill: event.skill))
+            state = .running(event.step.title(skill: event.skill))
         case .replied:
             state = .replied(event.text)
             entryID = event.hasHistoryEntryID ? event.historyEntryID : nil
@@ -293,7 +293,7 @@ struct ChatAsk: Identifiable, Equatable {
     /// The step a listed ask has reached is unknown until its next event.
     private static func step(of ask: Aria_Daemon_V1_PendingAsk) -> String {
         guard ask.running else { return starting }
-        return PendingAsk.title(of: .unspecified, skill: "")
+        return Aria_Daemon_V1_ChatStep.unspecified.title(skill: "")
     }
 
     static func message(for code: Aria_Daemon_V1_ErrorCode) -> String {
