@@ -21,8 +21,8 @@ enum PaletteItem: Identifiable, Equatable {
     /// Read aloud when the selection moves, since focus stays in the field.
     var spokenTitle: String {
         switch self {
-        case .command(let command) where command.isChosen: "\(command.title), chosen"
-        case .command(let command): command.title
+        case .command(let command):
+            command.title + (command.detail.map { ", \($0)" } ?? "") + (command.isChosen ? ", chosen" : "")
         case .entry(let entry) where entry.resultCount > 0:
             "\(entry.name), \(PromptResult.countLabel(entry.resultCount))"
         case .entry(let entry): entry.name

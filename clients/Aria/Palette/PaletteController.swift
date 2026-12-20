@@ -15,6 +15,8 @@ final class PaletteController: ObservableObject {
     @Published var deletion: HistoryItem?
     /// The chat waiting on its delete to be confirmed.
     @Published var chatDeletion: ChatKey?
+    @Published var changingServer: ModelChoice?
+    @Published private(set) var isSavingModel = false
     /// Where Return types text: the app in front when the palette opened.
     private(set) var frontApp: NSRunningApplication?
     private(set) lazy var chord = ChordBinding { [weak self] in self?.press() }
@@ -47,6 +49,7 @@ final class PaletteController: ObservableObject {
     private var chordChange: AnyCancellable?
     private var historySettingChange: AnyCancellable?
     private var assistantChange: AnyCancellable?
+    private var modelChange: AnyCancellable?
     private var systemTranscriptionChange: AnyCancellable?
     private var transcriptFileChange: AnyCancellable?
     private var visitChange: AnyCancellable?
@@ -154,6 +157,7 @@ final class PaletteController: ObservableObject {
         // The model owns what the list is narrowed to. History only follows.
         filterChange =
             $model
+            .filter(\.searchesHistory)
             .map { ($0.query, $0.section) }
             .removeDuplicates(by: ==)
             .sink { [weak self] query, section in self?.history.filter(query: query, section: section) }
@@ -185,6 +189,13 @@ final class PaletteController: ObservableObject {
         assistantChange = settings.$assistantName
             .removeDuplicates()
             .sink { [weak self] name in self?.model.assistantName = name }
+        modelChange = settings.$snapshot
+            .compactMap { [weak settings] _ in settings?.confirmed.map(ModelCatalog.Selection.init) }
+            .removeDuplicates()
+            .sink { [weak self] selection in
+                guard let self, model.listing == .models else { return }
+                model.updateModels(selection)
+            }
         microphonesChange = Publishers.CombineLatest(
             microphones.$list, settings.$snapshot.compactMap { $0?.microphone }
         )
@@ -276,6 +287,17 @@ final class PaletteController: ObservableObject {
             model.show(.phonePairing)
         case .listMicrophones:
             model.listMicrophones()
+        case .listModels:
+            model.listModels(selection: settings?.confirmed.map(ModelCatalog.Selection.init))
+        case .chooseModel(let choice):
+            guard !isSavingModel else { return }
+            if choice.isChosen {
+                close()
+            } else if let endpoint = choice.endpoint, endpoint != settings?.confirmed?.providerEndpoint {
+                changingServer = choice
+            } else {
+                saveModel(choice)
+            }
         case .addWord(let word):
             editDictionary { try await VocabularyClient.add(word) }
         case .listDictionary:
@@ -288,6 +310,37 @@ final class PaletteController: ObservableObject {
             guard let settings, let snapshot = settings.snapshot else { return }
             SettingsEditor(snapshot: snapshot, settings: settings).set(\.microphone, to: id)
             close()
+        }
+    }
+
+    func loadModels(from visit: PaletteModel.Visit) async {
+        do {
+            try await ChatClient.listModelCatalog { [weak self] group in
+                guard !Task.isCancelled else { return }
+                self?.model.receive(group, from: visit)
+            }
+            model.finishModels(from: visit)
+        } catch {
+            guard !Task.isCancelled else { return }
+            log.error("Model catalog failed: \(String(describing: error), privacy: .private)")
+            model.finishModels(
+                from: visit, failure: "Couldn’t load all models. Open Assistant settings to try again.")
+        }
+    }
+
+    func saveModel(_ choice: ModelChoice, changeServer: Bool = false) {
+        guard let visit = model.catalogVisit, !isSavingModel else { return }
+        model.modelSaveFailure = nil
+        isSavingModel = true
+        Task {
+            defer { isSavingModel = false }
+            let saved = await settings?.setDefaultModel(choice, changeServer: changeServer)
+            guard model.catalogVisit == visit, panel.isVisible else { return }
+            if saved == true {
+                close()
+            } else {
+                model.modelSaveFailure = .init()
+            }
         }
     }
 
@@ -807,6 +860,7 @@ final class PaletteController: ObservableObject {
         model.closeMenu()
         deletion = nil
         chatDeletion = nil
+        changingServer = nil
         chats.close()
         panel.hide(returningTo: returningFocus ? frontApp : nil)
         history.close()

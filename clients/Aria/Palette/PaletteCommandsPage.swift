@@ -31,6 +31,20 @@ struct PaletteCommandsPage: View {
             commandList
                 .confirmingDeletion(of: $controller.deletion, perform: controller.delete)
                 .confirmingDeletion(of: $controller.chatDeletion, perform: controller.deleteChat)
+                .confirmationDialog(
+                    "Change Model Server?",
+                    isPresented: Binding(
+                        get: { controller.changingServer != nil }, set: { if !$0 { controller.changingServer = nil } }),
+                    titleVisibility: .visible, presenting: controller.changingServer
+                ) { choice in
+                    Button("Change Server") { controller.saveModel(choice, changeServer: true) }
+                    Button("Cancel", role: .cancel) {}
+                } message: { choice in
+                    Text(
+                        "Use \(choice.name) on \(choice.source)? The new server also handles text cleanup "
+                            + "and receives earlier messages when you resume a local chat. "
+                            + "It may send this text off your Mac.")
+                }
         } bottom: {
             PaletteFooter {
                 footerNote
@@ -76,6 +90,12 @@ struct PaletteCommandsPage: View {
         .onChange(of: controller.model.dictionaryNotice) { _, notice in
             if let notice { announce(notice.message) }
         }
+        .onChange(of: controller.model.modelDiscoveryFailure) { _, failure in
+            if let failure { announce(failure) }
+        }
+        .onChange(of: controller.model.modelSaveFailure) { _, failure in
+            if let failure { announce(failure.message) }
+        }
         .onChange(of: unsaved.listFailure) { _, failure in
             if let failure { announce(failure) }
         }
@@ -89,6 +109,11 @@ struct PaletteCommandsPage: View {
         .announcingStopFailure(of: systemTranscription)
         .task(id: controller.model.isListingMicrophones) {
             if controller.model.isListingMicrophones { await microphones.run() }
+        }
+        .task(id: controller.model.catalogVisit) {
+            if let visit = controller.model.catalogVisit, controller.model.isLoadingModels {
+                await controller.loadModels(from: visit)
+            }
         }
     }
 
@@ -104,6 +129,9 @@ struct PaletteCommandsPage: View {
                     .accessibilityLabel("Prompt input: \(input.name)")
             } else if controller.model.isListingMicrophones {
                 PaletteTag(title: SettingsRow.microphone.title, symbol: PaletteCommand.chooseMicrophone.symbol)
+                    .help("Esc shows everything again.")
+            } else if controller.model.listing == .models {
+                PaletteTag(title: "Model", symbol: PaletteCommand.chooseAssistantModel.symbol)
                     .help("Esc shows everything again.")
             } else if controller.model.listing == .dictionary {
                 PaletteTag(title: "Dictionary", symbol: PaletteCommand.dictionary.symbol)
@@ -152,8 +180,12 @@ struct PaletteCommandsPage: View {
                 .padding(PaletteBarMetrics.listInset)
             }
             .overlay {
-                if controller.model.items.isEmpty && !history.isLoading {
-                    if controller.model.input != nil && controller.model.query.isEmpty {
+                if controller.model.items.isEmpty && (!controller.model.searchesHistory || !history.isLoading) {
+                    if controller.model.isLoadingModels {
+                        ProgressView("Loading models…")
+                    } else if controller.model.areModelsUnavailable {
+                        ContentUnavailableView("Models Unavailable", systemImage: "sparkles")
+                    } else if controller.model.input != nil && controller.model.query.isEmpty {
                         ContentUnavailableView("No Prompts", systemImage: "text.bubble")
                     } else {
                         ContentUnavailableView("No Matches", systemImage: "magnifyingglass")
@@ -170,11 +202,11 @@ struct PaletteCommandsPage: View {
     }
 
     private var placeholder: String {
+        if controller.model.listing == .models { return "Search models or assistants" }
         if controller.model.isListingMicrophones { return "Search microphones" }
         if controller.model.listing == .dictionary { return "Search your dictionary" }
         if controller.model.input != nil { return "Search prompts" }
-        if controller.model.section != nil { return "Search" }
-        return controller.model.keepsHistory ? "Search commands and history" : "Search commands"
+        return "Search"
     }
 
     @ViewBuilder
@@ -258,7 +290,18 @@ struct PaletteCommandsPage: View {
 
     @ViewBuilder
     private var footerNote: some View {
-        if controller.model.isListingMicrophones {
+        if controller.model.listing == .models {
+            if controller.isSavingModel {
+                PaletteFooterProgress("Saving…")
+            } else if let failure = controller.model.modelSaveFailure?.message ?? controller.model.modelDiscoveryFailure
+            {
+                NoticeText(notice: failure)
+            } else if controller.model.isLoadingModels && !controller.model.items.isEmpty {
+                PaletteFooterProgress("Loading models…")
+            }
+            Button("Assistant Settings…") { controller.showSettings(.row(.assistant)) }
+                .buttonStyle(.link)
+        } else if controller.model.isListingMicrophones {
             microphoneNote
         } else if controller.model.listing == .dictionary {
             dictionaryNote
@@ -276,6 +319,8 @@ struct PaletteCommandsPage: View {
             DictionaryNoticeText(notice: notice)
         } else if let failure = chats.lastStop?.failure {
             NoticeText(notice: failure)
+        } else if controller.model.commandSearch.searchesCommandsOnly {
+            Text("Esc to search everything")
         } else if let failure = unsaved.listFailure {
             // Unsaved transcripts appear when history is off, so this outranks it.
             NoticeText(notice: failure)

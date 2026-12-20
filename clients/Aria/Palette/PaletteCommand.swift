@@ -11,6 +11,8 @@ struct PaletteCommand: Equatable, Identifiable {
         case openSetup
         case showPhonePairing
         case listMicrophones
+        case listModels
+        case chooseModel(ModelChoice)
         /// A choice `Microphones.choices` lists, by the id the setting stores.
         case useMicrophone(id: String)
         case showHistory(HistorySection)
@@ -37,6 +39,7 @@ struct PaletteCommand: Equatable, Identifiable {
     var keywords: [String] = []
     /// The choice the setting holds now. Its row shows a checkmark.
     var isChosen = false
+    var detail: String?
     let action: Action
 
     static let liveTranscript = PaletteCommand(
@@ -101,6 +104,19 @@ struct PaletteCommand: Equatable, Identifiable {
     static let chooseMicrophone = PaletteCommand(
         id: "choose-microphone", title: "Choose Microphone…", symbol: "mic", number: nil, chord: nil,
         keywords: ["microphone", "input", "airpods"], action: .listMicrophones)
+    static let chooseAssistantModel = PaletteCommand(
+        id: "choose-assistant-model", title: "Choose Assistant Model…", symbol: "sparkles", number: nil, chord: nil,
+        keywords: ["model", "models", "provider"], action: .listModels)
+    static func model(_ choice: ModelChoice) -> PaletteCommand {
+        PaletteCommand(
+            id: choice.rowID, title: choice.name, symbol: choice.isChosen ? "checkmark" : "sparkles",
+            number: nil, chord: nil, isChosen: choice.isChosen, detail: choice.source, action: .chooseModel(choice))
+    }
+    static func modelNotice(_ notice: ModelCatalog.Notice) -> PaletteCommand {
+        PaletteCommand(
+            id: "model-notice-\(notice.source)", title: notice.source, symbol: "gearshape", number: nil, chord: nil,
+            keywords: [notice.status], detail: notice.status, action: .openSettings(.row(.assistant)))
+    }
     static func microphone(_ choice: Microphones.Choice, isChosen: Bool) -> PaletteCommand {
         PaletteCommand(
             id: "microphone-\(choice.id)", title: choice.title, symbol: isChosen ? "checkmark" : "mic", number: nil,
