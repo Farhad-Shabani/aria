@@ -33,7 +33,17 @@ final class PressController {
         var runPrompt: (_ text: String, _ promptID: String, _ application: String?) async throws -> UInt64
 
         static var live: Self {
-            .init(transcribe: PressClient.transcribe, runPrompt: ChatClient.runPrompt)
+            .init(
+                transcribe: { projectDirectory, onRecording in
+                    let outcome = try await DictationClient.start(
+                        stop: .manual, projectDirectory: projectDirectory, timeout: DictationClient.pressTimeout,
+                        escapeCancels: true, onRecording: onRecording)
+                    switch outcome {
+                    case .heard(let transcript): return transcript
+                    case .stopAccepted: return nil
+                    }
+                },
+                runPrompt: ChatClient.runPrompt)
         }
     }
 
