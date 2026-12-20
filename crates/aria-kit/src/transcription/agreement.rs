@@ -805,14 +805,16 @@ impl AgreementState {
     }
 
     /// The buffer must go whether or not the speaker paused. When this
-    /// buffer has already delivered timed words and can cut before them
-    /// (and before any waiting word or skipped speech) past its opening,
-    /// the unconfirmed tail waits for the next buffer instead of going out
-    /// clipped at the cap. Otherwise the unconfirmed tail goes out, and
-    /// the cut lands a little before the last delivered word or the
-    /// skipped speech, whichever comes first — or at the end without
-    /// timings. Skipped speech too near the opening to cut before is
-    /// ignored, or the words heard after it would be lost.
+    /// buffer has delivered timed words and a cut lands past its opening —
+    /// a little before the last delivered word's end, any skipped speech,
+    /// and the first waiting word's start — the unconfirmed tail waits for
+    /// the next buffer instead of going out clipped at the cap. Otherwise
+    /// the unconfirmed tail goes out, and the cut lands a little before the
+    /// last delivered word or the skipped speech, whichever comes first. A
+    /// later cut would lose short words the model missed in between.
+    /// Without timings the cut lands at the end: an earlier one would
+    /// re-decode words just typed. Skipped speech too near the opening to
+    /// cut before is ignored, or the words heard after it would be lost.
     fn cap_cut(
         &mut self,
         recording: &RecordingReader,
