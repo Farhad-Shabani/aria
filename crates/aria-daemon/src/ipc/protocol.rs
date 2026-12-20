@@ -838,6 +838,7 @@ impl From<AssistantId> for wire::AssistantId {
             AssistantId::ClaudeCode => Self::ClaudeCode,
             AssistantId::Codex => Self::Codex,
             AssistantId::LocalModel => Self::LocalModel,
+            AssistantId::Antigravity => Self::Antigravity,
         }
     }
 }
@@ -882,6 +883,7 @@ impl WireEnum for wire::AssistantId {
             Self::ClaudeCode => Some(AssistantId::ClaudeCode),
             Self::Codex => Some(AssistantId::Codex),
             Self::LocalModel => Some(AssistantId::LocalModel),
+            Self::Antigravity => Some(AssistantId::Antigravity),
             Self::Unspecified => None,
         }
     }
@@ -3135,6 +3137,31 @@ impl TryFrom<wire::SettingsSnapshot> for SettingsSnapshot {
     }
 }
 
+impl wire::ListAssistantsRequest {
+    pub(super) fn all() -> Self {
+        Self {
+            supported_ids: AssistantId::ALL
+                .iter()
+                .map(|&id| wire::AssistantId::from(id) as i32)
+                .collect(),
+        }
+    }
+
+    pub(crate) fn assistant_ids(self) -> impl Iterator<Item = AssistantId> {
+        AssistantId::ALL.iter().copied().filter(move |&id| {
+            if self.supported_ids.is_empty() {
+                matches!(
+                    id,
+                    AssistantId::ClaudeCode | AssistantId::Codex | AssistantId::LocalModel
+                )
+            } else {
+                self.supported_ids
+                    .contains(&(wire::AssistantId::from(id) as i32))
+            }
+        })
+    }
+}
+
 impl From<Vec<(AssistantId, AssistantStatus)>> for wire::ListAssistantsResponse {
     fn from(assistants: Vec<(AssistantId, AssistantStatus)>) -> Self {
         Self {
@@ -4738,6 +4765,7 @@ mod tests {
                 assistant_models: [
                     (AssistantId::ClaudeCode, "claude-example".to_owned()),
                     (AssistantId::Codex, "codex-example".to_owned()),
+                    (AssistantId::Antigravity, "agy-example".to_owned()),
                 ]
                 .into(),
                 ..Default::default()
@@ -4782,11 +4810,8 @@ mod tests {
 
     #[test]
     fn chat_assistant_settings_preserve_presence_and_reject_unknown_values() {
-        for assistant_id in [
-            None,
-            Some(AssistantId::ClaudeCode),
-            Some(AssistantId::Codex),
-        ] {
+        for assistant_id in std::iter::once(None).chain(AssistantId::ALL.iter().copied().map(Some))
+        {
             let patch = SettingsPatch {
                 assistant_id,
                 ..Default::default()

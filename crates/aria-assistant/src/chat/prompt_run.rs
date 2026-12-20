@@ -17,7 +17,7 @@ use aria_settings::PromptKind;
 const REWRITE_FRAME: &str = include_str!("../../../../prompts/rewrite.md");
 const COMPOSE_FRAME: &str = include_str!("../../../../prompts/compose.md");
 
-/// What both CLIs hold the final answer to. Emptiness is checked after
+/// What the CLIs hold the final answer to. Emptiness is checked after
 /// parsing.
 pub(crate) const SCHEMA: &str = r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}"#;
 

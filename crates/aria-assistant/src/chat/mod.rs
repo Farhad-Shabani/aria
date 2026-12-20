@@ -6,6 +6,7 @@
 
 mod config;
 pub use config::ChatConfig;
+mod antigravity;
 mod assistants;
 mod cli_child;
 mod folders;
@@ -36,7 +37,7 @@ use aria_settings::event::EventEmitter;
 use aria_settings::rpc::RpcErrorCode;
 use aria_settings::{ChatKey, ChatName, PromptKind, Quote};
 
-pub use assistants::{CLAUDE_BINARY, CODEX_BINARY, ClaudeCodeAssistant, CodexAssistant};
+pub use assistants::CliAssistant;
 pub(crate) use assistants::{claude_without_tools, parse_claude};
 pub use folders::{ChatFolders, RenameError, StartError};
 pub use local::{
@@ -398,8 +399,6 @@ pub struct SessionSpec<'a> {
 pub trait Assistant: Send + Sync {
     type Session: Session;
 
-    const KIND: AssistantKind;
-
     fn models(&self, cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError>;
 
     /// Whether its command is installed and signed in. Spends no tokens.
@@ -436,8 +435,9 @@ pub enum AssistantKind {
 impl AssistantKind {
     pub fn of(assistant_id: AssistantId) -> &'static Self {
         match assistant_id {
-            AssistantId::ClaudeCode => &ClaudeCodeAssistant::KIND,
-            AssistantId::Codex => &CodexAssistant::KIND,
+            AssistantId::ClaudeCode => &assistants::CLAUDE,
+            AssistantId::Codex => &assistants::CODEX,
+            AssistantId::Antigravity => &assistants::ANTIGRAVITY,
             AssistantId::LocalModel => &local::KIND,
         }
     }
@@ -614,6 +614,9 @@ pub enum AssistantError {
 
     #[error("the assistant failed: {0}")]
     Failed(String),
+
+    #[error("the assistant could not complete the requested tool action")]
+    ToolRejected,
 
     #[error("{} isn't signed in; {fix}", assistant.display_name())]
     SignedOut {

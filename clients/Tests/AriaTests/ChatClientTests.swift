@@ -25,6 +25,16 @@ final class ChatClientTests: XCTestCase {
             ])
     }
 
+    func testThePickerRequestsAntigravityAndAcceptsAnOlderDaemonsShorterList() throws {
+        let supported = ChatClient.listAssistantsRequest.supportedIds
+        XCTAssertTrue(supported.contains(.antigravity))
+        XCTAssertFalse(supported.contains(.unspecified))
+        let older = [assistant(.claudeCode, name: "Claude Code"), assistant(.codex, name: "Codex")]
+        let current = older + [assistant(.antigravity, name: "Antigravity")]
+        XCTAssertEqual(try ChatClient.assistants(from: older).map(\.id), [.claudeCode, .codex])
+        XCTAssertEqual(try ChatClient.assistants(from: current).map(\.id), [.claudeCode, .codex, .antigravity])
+    }
+
     func testTheLocalAssistantsStatusesComeThrough() throws {
         let statuses: [(Aria_Daemon_V1_AssistantStatus, Assistant.Status)] = [
             (.notConfigured, .notConfigured), (.unreachable, .unreachable), (.modelMissing, .modelMissing),

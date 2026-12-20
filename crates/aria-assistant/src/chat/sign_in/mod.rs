@@ -8,7 +8,7 @@ use aria_settings::config::AssistantId;
 
 use super::cli_child::CliError;
 
-pub(super) mod claude;
+pub(super) mod browser;
 pub(super) mod codex;
 mod link;
 
@@ -44,7 +44,7 @@ impl fmt::Debug for SignInProgress {
 pub fn validate_offer(offer: &SignInProgress, assistant_id: AssistantId) -> bool {
     match assistant_id {
         AssistantId::Codex => codex::validate_offer(offer),
-        AssistantId::ClaudeCode | AssistantId::LocalModel => false,
+        AssistantId::ClaudeCode | AssistantId::Antigravity | AssistantId::LocalModel => false,
     }
 }
 

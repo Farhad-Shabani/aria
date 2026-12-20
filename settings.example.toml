@@ -79,7 +79,7 @@ keep_audio = false
 # device = "cpu"
 
 [assistant]
-# Who answers `aria ask`: claude-code, codex, or local-model. `--assistant` overrides it for one request.
+# Who answers `aria ask`: claude-code, codex, local-model, or antigravity. `--assistant` overrides it for one request.
 id = "claude-code"
 # Where the assistant works. Absent means the caller's directory.
 # workdir = "~/src"
@@ -93,6 +93,7 @@ timeout_secs = 300.0
 [assistant.models]
 # claude-code = "sonnet"
 # local-model = "MODEL_ID"
+# antigravity = "MODEL_ID"
 
 [memory]
 # Remembers facts you state while asking, and shows them to the assistant in later chats.

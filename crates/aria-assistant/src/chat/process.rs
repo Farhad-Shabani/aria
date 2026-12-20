@@ -27,7 +27,7 @@ impl Output {
     }
 
     /// The failure a run reports when its output holds no better reason.
-    fn failure(&self) -> AssistantError {
+    pub(super) fn failure(&self) -> AssistantError {
         AssistantError::Failed(format!("exited with {}", self.status))
     }
 }

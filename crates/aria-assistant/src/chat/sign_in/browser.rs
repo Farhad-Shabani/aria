@@ -1,4 +1,4 @@
-//! `claude auth login` opens the browser itself and takes the callback.
+//! The CLI opens the browser itself and takes the callback.
 //!
 //! Its output may hold a backup link. Aria can't verify the callback that
 //! link must name, so it offers none and drains the output unread.
@@ -13,6 +13,7 @@ use crate::chat::cli_child::{self, Capture, Input};
 
 pub(in crate::chat) fn sign_in(
     mut command: Command,
+    args: &[&str],
     method: SignInMethod,
     timeout: Duration,
     cancel: &CancelToken,
@@ -22,9 +23,7 @@ pub(in crate::chat) fn sign_in(
     }
     let deadline = Instant::now() + timeout;
     let directory = sign_in_directory()?;
-    command
-        .args(["auth", "login"])
-        .current_dir(directory.path());
+    command.args(args).current_dir(directory.path());
     // Stdin stays open and unwritten: a closed one can end the CLI's wait
     // for the browser, and Aria never types a code for the user.
     let exited = cli_child::run(
@@ -55,7 +54,13 @@ mod tests {
     }
 
     fn sign_in_with(command: Command, method: SignInMethod) -> Result<(), SignInError> {
-        sign_in(command, method, PATIENCE, &CancelToken::never())
+        sign_in(
+            command,
+            &["auth", "login"],
+            method,
+            PATIENCE,
+            &CancelToken::never(),
+        )
     }
 
     #[test]

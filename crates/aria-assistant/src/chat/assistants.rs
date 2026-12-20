@@ -1,7 +1,7 @@
 //! Assistants backed by one non-interactive CLI run per turn. The CLI keeps
 //! the chat on disk. The session keeps only the id that continues it.
 //!
-//! Every run is limited to its [`Tools`]. Neither CLI runs hooks or starts
+//! Every run is limited to its [`Tools`]. No CLI runs hooks or starts
 //! MCP servers, the user's or the checkout's: a turn may land in a repo
 //! nobody has vetted, and an MCP server runs outside the sandbox. Codex
 //! keeps the rest of the user's config, so its provider, endpoints and
@@ -12,15 +12,17 @@
 //! Codex prompt run keeps the AGENTS.md files out.
 
 use std::borrow::Cow;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
 use aria_primitives::error_chain;
+use aria_settings::config::AssistantId;
 use serde::Deserialize;
 
+use super::antigravity;
 use super::cli_child::{self, Capture, CliError, Exited, Input};
 use super::process::run_cli;
 use super::prompt_run::{self, PromptRun};
@@ -31,8 +33,9 @@ use super::{
     StepSink, TerminalSignIn,
 };
 
-pub const CLAUDE_BINARY: &str = "claude";
-pub const CODEX_BINARY: &str = "codex";
+const CLAUDE_BINARY: &str = "claude";
+const CODEX_BINARY: &str = "codex";
+const AGY_BINARY: &str = "agy";
 
 // What a CLI needs to find its config, sign in, and reach its API. Anything
 // else in the daemon's environment, such as an unrelated token, stays out.
@@ -44,7 +47,6 @@ const NESTING_VARIABLES: &[&str] = &["CLAUDECODE", "CLAUDE_CODE"];
 
 const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
-// Both status commands answer in well under a second.
 const READY_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
 // Codex has no single switch for "no tools", so these are deny-lists: a
@@ -108,154 +110,137 @@ fn confine_claude(command: &mut Command, tools: Tools) {
     command.args(["--restricted", "--strict-mcp-config", "--tools", allowed]);
 }
 
-/// A chat turn is `claude -p --output-format stream-json`, prompt on
-/// stdin. One JSON line per message as the turn runs; the last is the
-/// envelope with the reply and the session id to `--resume` from.
-pub struct ClaudeCodeAssistant {
-    binary: PathBuf,
-}
-
-impl ClaudeCodeAssistant {
-    pub fn new(binary: PathBuf) -> Self {
-        Self { binary }
-    }
-}
-
-impl Assistant for ClaudeCodeAssistant {
-    type Session = CliSession;
-
-    const KIND: AssistantKind = AssistantKind::CommandLineApp(CommandLineApp {
-        install_url: "https://code.claude.com/docs/en/setup",
+const fn browser_app(
+    install_url: &'static str,
+    login: &'static str,
+    status_command: &'static str,
+) -> AssistantKind {
+    AssistantKind::CommandLineApp(CommandLineApp {
+        install_url,
         sign_in_methods: &[SignInMethod::Browser],
         browser: BrowserOpener::App,
         exclusive: false,
         permission: None,
         terminal: TerminalSignIn {
-            command: "claude auth login",
+            command: login,
             replaces: false,
         },
-        status_command: "claude auth status",
-    });
-
-    fn sign_in(
-        &self,
-        method: SignInMethod,
-        cancel: &CancelToken,
-        _progress: &mut dyn FnMut(SignInProgress),
-    ) -> Result<(), SignInError> {
-        sign_in::claude::sign_in(
-            Cli::Claude.command(&self.binary),
-            method,
-            SIGN_IN_TIMEOUT,
-            cancel,
-        )
-    }
-
-    fn models(&self, cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
-        let mut command = Cli::Claude.command(&self.binary);
-        command.arg("-p");
-        confine_claude(&mut command, Tools::Off);
-        command
-            .args(["--no-session-persistence", "--input-format", "stream-json"])
-            .args(["--output-format", "stream-json", "--verbose"])
-            .env_remove("CLAUDE_CODE_ENTRYPOINT");
-        super::models::discover(
-            command,
-            "{\"type\":\"control_request\",\"request_id\":\"aria-model-list\",\"request\":{\"subtype\":\"initialize\",\"hooks\":{}}}\n",
-            super::models::parse_claude,
-            cancel,
-        )
-    }
-
-    fn check_ready(&self, cancel: &CancelToken) -> AssistantStatus {
-        Cli::Claude.check_ready(&self.binary, cancel)
-    }
-
-    fn open(&self, spec: SessionSpec<'_>) -> Self::Session {
-        CliSession::new(Cli::Claude, self.binary.clone(), spec)
-    }
-
-    fn run_prompt(
-        &self,
-        request: &PromptRun<'_>,
-        cancel: &CancelToken,
-        timeout: Duration,
-    ) -> Result<String, AssistantError> {
-        let run = run_directory("aria-prompt-")?;
-        let mut command = claude_prompt_command(&self.binary, run.path(), request.model_id);
-        let output = run_cli(&mut command, &request.prompt(), |_| {}, cancel, timeout)?;
-        output.reply(parse_claude_prompt(&output.stdout))
-    }
+        status_command,
+    })
 }
 
-/// `codex exec --json`, prompt on stdin. The reply is the last
-/// `agent_message` item; the thread id comes first and is what
-/// `codex exec resume` continues. The thread lives in the user's own Codex
-/// home, so a later turn can resume it.
-pub struct CodexAssistant {
+pub(super) const CLAUDE: AssistantKind = browser_app(
+    "https://code.claude.com/docs/en/setup",
+    "claude auth login",
+    "claude auth status",
+);
+pub(super) const ANTIGRAVITY: AssistantKind = browser_app(
+    "https://antigravity.google/download/#antigravity-cli",
+    "agy login",
+    "agy login --status",
+);
+pub(super) const CODEX: AssistantKind = AssistantKind::CommandLineApp(CommandLineApp {
+    install_url: "https://learn.chatgpt.com/docs/codex/cli",
+    sign_in_methods: &[SignInMethod::Browser, SignInMethod::DeviceCode],
+    browser: BrowserOpener::Client,
+    exclusive: true,
+    permission: Some(
+        "turn on device code sign-in in your ChatGPT security settings, or ask your \
+             workspace administrator",
+    ),
+    terminal: TerminalSignIn {
+        command: "codex login",
+        replaces: true,
+    },
+    status_command: "codex login status",
+});
+
+#[derive(Clone)]
+pub struct CliAssistant {
     binary: PathBuf,
-    /// The user's own Codex home, whose login and config a prompt run
-    /// borrows.
-    user_home: PathBuf,
+    cli: Cli,
 }
 
-impl CodexAssistant {
-    pub fn new(binary: PathBuf, user_home: PathBuf) -> Self {
-        Self { binary, user_home }
+impl CliAssistant {
+    pub fn for_id(id: AssistantId, home: &Path, codex_home: &Path) -> Option<Self> {
+        let cli = match id {
+            AssistantId::ClaudeCode => Cli::Claude,
+            AssistantId::Codex => Cli::Codex(codex_home.into()),
+            AssistantId::Antigravity => Cli::Antigravity(home.into()),
+            AssistantId::LocalModel => return None,
+        };
+        Some(Self {
+            binary: cli.binary_name().into(),
+            cli,
+        })
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn with_binary(mut self, binary: PathBuf) -> Self {
+        self.binary = binary;
+        self
     }
 }
 
-impl Assistant for CodexAssistant {
+impl Assistant for CliAssistant {
     type Session = CliSession;
 
-    const KIND: AssistantKind = AssistantKind::CommandLineApp(CommandLineApp {
-        install_url: "https://learn.chatgpt.com/docs/codex/cli",
-        sign_in_methods: &[SignInMethod::Browser, SignInMethod::DeviceCode],
-        browser: BrowserOpener::Client,
-        exclusive: true,
-        permission: Some(
-            "turn on device code sign-in in your ChatGPT security settings, or ask your \
-             workspace administrator",
-        ),
-        terminal: TerminalSignIn {
-            command: "codex login",
-            replaces: true,
-        },
-        status_command: "codex login status",
-    });
-
-    // Uses the daemon's CODEX_HOME, not self.user_home.
     fn sign_in(
         &self,
         method: SignInMethod,
         cancel: &CancelToken,
         progress: &mut dyn FnMut(SignInProgress),
     ) -> Result<(), SignInError> {
-        sign_in::codex::sign_in(
-            Cli::Codex.command(&self.binary),
-            method,
-            SIGN_IN_TIMEOUT,
-            cancel,
-            progress,
-        )
+        let command = self
+            .cli
+            .account_command(&self.binary)
+            .map_err(|_| SignInError::Failed)?;
+        let args: &[&str] = match self.cli {
+            Cli::Claude => &["auth", "login"],
+            Cli::Antigravity(_) => &["login"],
+            Cli::Codex(_) => {
+                return sign_in::codex::sign_in(command, method, SIGN_IN_TIMEOUT, cancel, progress);
+            }
+        };
+        sign_in::browser::sign_in(command, args, method, SIGN_IN_TIMEOUT, cancel)
     }
 
     fn models(&self, cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
-        let mut command = Cli::Codex.command(&self.binary);
-        command.args(["debug", "models"]);
-        super::models::discover(command, "", super::models::parse_codex, cancel)
+        let mut command = self.cli.account_command(&self.binary)?;
+        match self.cli {
+            Cli::Claude => {
+                command.arg("-p");
+                confine_claude(&mut command, Tools::Off);
+                command
+                    .args(["--no-session-persistence", "--input-format", "stream-json"])
+                    .args(["--output-format", "stream-json", "--verbose"])
+                    .env_remove("CLAUDE_CODE_ENTRYPOINT");
+                super::models::discover(
+                    command,
+                    "{\"type\":\"control_request\",\"request_id\":\"aria-model-list\",\"request\":{\"subtype\":\"initialize\",\"hooks\":{}}}\n",
+                    super::models::parse_claude,
+                    cancel,
+                )
+            }
+            Cli::Codex(_) => {
+                command.args(["debug", "models"]);
+                super::models::discover(command, "", super::models::parse_codex, cancel)
+            }
+            Cli::Antigravity(_) => {
+                command.arg("models");
+                super::models::discover(command, "", super::models::parse_antigravity, cancel)
+            }
+        }
     }
 
     fn check_ready(&self, cancel: &CancelToken) -> AssistantStatus {
-        Cli::Codex.check_ready(&self.binary, cancel)
+        self.cli.check_ready(&self.binary, cancel)
     }
 
     fn open(&self, spec: SessionSpec<'_>) -> Self::Session {
-        CliSession::new(Cli::Codex, self.binary.clone(), spec)
+        CliSession::new(self.cli.clone(), self.binary.clone(), spec)
     }
 
-    /// Codex reads its output schema from a file, so the run directory
-    /// holds one, beside a Codex home of the run's own.
     fn run_prompt(
         &self,
         request: &PromptRun<'_>,
@@ -263,13 +248,37 @@ impl Assistant for CodexAssistant {
         timeout: Duration,
     ) -> Result<String, AssistantError> {
         let run = run_directory("aria-prompt-")?;
-        let schema = run.path().join("schema.json");
-        std::fs::write(&schema, prompt_run::SCHEMA).map_err(AssistantError::RunDirectory)?;
-        let home = codex_home_for(run.path(), &self.user_home)?;
-        let exec = codex_exec(&self.binary, run.path(), Some(&home), Tools::Off, cancel)?;
-        let mut command = codex_prompt_command(exec, run.path(), &schema, request.model_id);
-        let output = run_cli(&mut command, &request.prompt(), |_| {}, cancel, timeout)?;
-        output.reply(parse_codex_prompt(&output.stdout))
+        let mut command = match &self.cli {
+            Cli::Claude => claude_prompt_command(&self.binary, run.path(), request.model_id),
+            Cli::Codex(user_home) => {
+                let schema = run.path().join("schema.json");
+                std::fs::write(&schema, prompt_run::SCHEMA)
+                    .map_err(AssistantError::RunDirectory)?;
+                let home = codex_home_for(run.path(), user_home)?;
+                let exec = codex_exec(&self.binary, run.path(), Some(&home), Tools::Off, cancel)?;
+                codex_prompt_command(exec, run.path(), &schema, request.model_id)
+            }
+            Cli::Antigravity(home) => {
+                let mut command = self.cli.command(&self.binary);
+                antigravity::configure(
+                    &mut command,
+                    run.path(),
+                    home,
+                    None,
+                    request.model_id,
+                    None,
+                )?;
+                command
+            }
+        };
+        let prompt = request.prompt();
+        let input = self.cli.input(&prompt);
+        let output = run_cli(&mut command, &input, |_| {}, cancel, timeout)?;
+        output.reply(match self.cli {
+            Cli::Claude => parse_claude_prompt(&output.stdout),
+            Cli::Codex(_) => parse_codex_prompt(&output.stdout),
+            Cli::Antigravity(_) => antigravity::parse(&output, Tools::Off, None).map(|r| r.text),
+        })
     }
 }
 
@@ -312,7 +321,7 @@ fn codex_exec(
     cancel: &CancelToken,
 ) -> Result<Command, AssistantError> {
     let codex = || {
-        let mut command = Cli::Codex.command(binary);
+        let mut command = command_with(binary, std::env::vars_os(), codex_variable);
         command.current_dir(workdir);
         if let Some(home) = home {
             command.env("CODEX_HOME", home);
@@ -402,35 +411,69 @@ struct ClaudeAuthStatus {
     auth_method: String,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Cli {
     Claude,
-    Codex,
+    Codex(PathBuf),
+    Antigravity(PathBuf),
+}
+
+fn codex_variable(name: &str) -> bool {
+    CODEX_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+fn command_with(
+    binary: &Path,
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+    extra: fn(&str) -> bool,
+) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .env_clear()
+        .envs(environment.into_iter().filter(|(name, _)| {
+            name.to_str()
+                .is_some_and(|name| SHARED_VARIABLES.contains(&name) || extra(name))
+        }));
+    command
 }
 
 impl Cli {
-    fn command(self, binary: &Path) -> Command {
-        self.command_with(binary, std::env::vars_os())
+    fn binary_name(&self) -> &'static str {
+        match self {
+            Self::Claude => CLAUDE_BINARY,
+            Self::Codex(_) => CODEX_BINARY,
+            Self::Antigravity(_) => AGY_BINARY,
+        }
     }
 
-    fn command_with(
-        self,
-        binary: &Path,
-        environment: impl IntoIterator<Item = (OsString, OsString)>,
-    ) -> Command {
-        let mut command = Command::new(binary);
-        command
-            .env_clear()
-            .envs(environment.into_iter().filter(|(name, _)| self.needs(name)));
-        command
+    fn input<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        match self {
+            Self::Antigravity(_) => Cow::Owned(antigravity::user_event(text)),
+            Self::Claude | Self::Codex(_) => Cow::Borrowed(text),
+        }
     }
 
-    fn check_ready(self, binary: &Path, cancel: &CancelToken) -> AssistantStatus {
+    fn command(&self, binary: &Path) -> Command {
+        command_with(binary, std::env::vars_os(), self.extra_variable())
+    }
+
+    fn account_command(&self, binary: &Path) -> Result<Command, AssistantError> {
+        let mut command = self.command(binary);
+        if let Self::Antigravity(user_home) = self {
+            command.env(
+                "HOME",
+                antigravity::account_home(user_home).map_err(AssistantError::RunDirectory)?,
+            );
+        }
+        Ok(command)
+    }
+
+    fn check_ready(&self, binary: &Path, cancel: &CancelToken) -> AssistantStatus {
         self.check_ready_within(binary, READY_CHECK_TIMEOUT, cancel)
     }
 
     fn check_ready_within(
-        self,
+        &self,
         binary: &Path,
         timeout: Duration,
         cancel: &CancelToken,
@@ -439,7 +482,10 @@ impl Cli {
             Ok(directory) => directory,
             Err(error) => return AssistantStatus::Unchecked(error),
         };
-        let mut command = self.command(binary);
+        let mut command = match self.account_command(binary) {
+            Ok(command) => command,
+            Err(error) => return AssistantStatus::Unchecked(error),
+        };
         command
             .args(self.status_args())
             .current_dir(directory.path());
@@ -458,9 +504,9 @@ impl Cli {
         }
     }
 
-    /// Both CLIs also exit 1 when they can't read their credentials, so
+    /// CLIs also exit 1 when they can't read their credentials, so
     /// only exit 1 with the exact signed-out answer is a sign-out.
-    fn status_from(self, exited: &Exited) -> AssistantStatus {
+    fn status_from(&self, exited: &Exited) -> AssistantStatus {
         match (exited.output_complete, exited.status.code()) {
             (true, Some(0)) => AssistantStatus::Ready,
             (true, Some(1)) if self.says_signed_out(&exited.stdout, &exited.stderr) => {
@@ -472,7 +518,7 @@ impl Cli {
         }
     }
 
-    fn says_signed_out(self, stdout: &[u8], stderr: &[u8]) -> bool {
+    fn says_signed_out(&self, stdout: &[u8], stderr: &[u8]) -> bool {
         match self {
             Self::Claude => {
                 let Ok(stdout) = str::from_utf8(stdout) else {
@@ -483,37 +529,53 @@ impl Cli {
                     && serde_json::from_str::<ClaudeAuthStatus>(stdout)
                         .is_ok_and(|status| !status.logged_in && status.auth_method == "none")
             }
-            Self::Codex => stdout.is_empty() && stderr.trim_ascii() == b"Not logged in",
+            Self::Codex(_) => stdout.is_empty() && stderr.trim_ascii() == b"Not logged in",
+            Self::Antigravity(_) => {
+                stdout.is_empty()
+                    && stderr.trim_ascii()
+                        == b"Error: not signed in; run 'antigravity login' to sign in"
+            }
         }
     }
 
-    fn status_args(self) -> [&'static str; 2] {
+    fn status_args(&self) -> [&'static str; 2] {
         match self {
             Self::Claude => ["auth", "status"],
-            Self::Codex => ["login", "status"],
+            Self::Codex(_) => ["login", "status"],
+            Self::Antigravity(_) => ["login", "--status"],
         }
     }
 
-    fn sign_in_fix(self) -> &'static str {
+    fn sign_in_fix(&self) -> &'static str {
         match self {
             Self::Claude => "run `claude` in Terminal, then type `/login`",
-            Self::Codex => "run `codex login` in Terminal",
+            Self::Codex(_) => "run `codex login` in Terminal",
+            Self::Antigravity(_) => "run `agy login` in Terminal",
         }
     }
 
-    fn needs(self, variable: &OsStr) -> bool {
-        let Some(variable) = variable.to_str() else {
-            return false;
-        };
-        let prefixes = match self {
+    fn extra_variable(&self) -> fn(&str) -> bool {
+        match self {
             // Inherited from a Claude Code session, these make the CLI
             // refuse to nest.
-            Self::Claude if NESTING_VARIABLES.contains(&variable) => return false,
-            Self::Claude => CLAUDE_PREFIXES,
-            Self::Codex => CODEX_PREFIXES,
-        };
-        SHARED_VARIABLES.contains(&variable)
-            || prefixes.iter().any(|prefix| variable.starts_with(prefix))
+            Self::Claude => |name| {
+                !NESTING_VARIABLES.contains(&name)
+                    && CLAUDE_PREFIXES
+                        .iter()
+                        .any(|prefix| name.starts_with(prefix))
+            },
+            Self::Codex(_) => codex_variable,
+            Self::Antigravity(_) => |name| {
+                cfg!(target_os = "linux")
+                    && matches!(
+                        name,
+                        "DBUS_SESSION_BUS_ADDRESS"
+                            | "XDG_RUNTIME_DIR"
+                            | "DISPLAY"
+                            | "WAYLAND_DISPLAY"
+                    )
+            },
+        }
     }
 }
 
@@ -539,8 +601,11 @@ impl CliSession {
     }
 
     /// A Codex turn asks Codex for its MCP servers before it runs.
-    fn command(&self, cancel: &CancelToken) -> Result<Command, AssistantError> {
-        let mut command = match self.cli {
+    fn command(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(Command, Option<tempfile::TempDir>), AssistantError> {
+        let mut command = match &self.cli {
             Cli::Claude => {
                 let mut command = Cli::Claude.command(&self.binary);
                 command.args(["-p", "--output-format", "stream-json", "--verbose"]);
@@ -553,7 +618,7 @@ impl CliSession {
                 }
                 command
             }
-            Cli::Codex => {
+            Cli::Codex(_) => {
                 let mut command =
                     codex_exec(&self.binary, &self.workdir, None, Tools::Reading, cancel)?;
                 match &self.resume {
@@ -568,9 +633,22 @@ impl CliSession {
                 command.args(["--skip-git-repo-check", "--json", "-"]);
                 command
             }
+            Cli::Antigravity(home) => {
+                let run = run_directory("aria-chat-")?;
+                let mut command = self.cli.command(&self.binary);
+                antigravity::configure(
+                    &mut command,
+                    run.path(),
+                    home,
+                    Some(&self.workdir),
+                    self.model_id.as_deref(),
+                    self.resume.as_deref(),
+                )?;
+                return Ok((command, Some(run)));
+            }
         };
         command.current_dir(&self.workdir);
-        Ok(command)
+        Ok((command, None))
     }
 }
 
@@ -582,18 +660,24 @@ impl Session for CliSession {
         cancel: &CancelToken,
         timeout: Duration,
     ) -> Result<String, AssistantError> {
-        let cli = self.cli;
+        let cli = &self.cli;
         let mut warned = false;
+        let (mut command, _run) = self.command(cancel)?;
+        let input = cli.input(text);
         let output = run_cli(
-            &mut self.command(cancel)?,
-            text,
+            &mut command,
+            &input,
             |line: &str| match step(cli, line) {
                 Ok(Some(step)) => steps.step(step),
                 // One format drift is worth one line in the log, not one
                 // per line of output, and never a failed chat.
                 Err(Unparsed { column }) if !warned => {
                     warned = true;
-                    tracing::warn!(column, assistant = ?cli, "an assistant line was not understood");
+                    tracing::warn!(
+                        assistant = cli.binary_name(),
+                        column,
+                        "an assistant line was not understood"
+                    );
                 }
                 Ok(None) | Err(_) => {}
             },
@@ -602,7 +686,10 @@ impl Session for CliSession {
         )?;
         let parsed = match self.cli {
             Cli::Claude => parse_claude(&output.stdout),
-            Cli::Codex => parse_codex(&output.stdout, self.resume.as_deref()),
+            Cli::Codex(_) => parse_codex(&output.stdout, self.resume.as_deref()),
+            Cli::Antigravity(_) => {
+                antigravity::parse(&output, Tools::Reading, self.resume.as_deref())
+            }
         };
         let reply = output.reply(parsed)?;
         self.resume = Some(reply.session_id);
@@ -617,10 +704,10 @@ impl Session for CliSession {
 #[derive(Debug)]
 pub(crate) struct Reply {
     pub(crate) text: String,
-    session_id: String,
+    pub(super) session_id: String,
 }
 
-fn provider_failure() -> AssistantError {
+pub(super) fn provider_failure() -> AssistantError {
     AssistantError::Failed("the provider reported an error".to_owned())
 }
 
@@ -815,13 +902,14 @@ struct Unparsed {
 
 /// What one line of the stream says the assistant moved on to, if anything.
 /// A line that is not an event is an error for the caller to log.
-fn step(cli: Cli, line: &str) -> Result<Option<Step>, Unparsed> {
+fn step(cli: &Cli, line: &str) -> Result<Option<Step>, Unparsed> {
     if line.trim().is_empty() {
         return Ok(None);
     }
     match cli {
         Cli::Claude => claude_step(line),
-        Cli::Codex => codex_step(line),
+        Cli::Codex(_) => codex_step(line),
+        Cli::Antigravity(_) => antigravity::step(line),
     }
     .map_err(|error| Unparsed {
         column: error.column(),
@@ -895,6 +983,7 @@ fn codex_step(line: &str) -> Result<Option<Step>, serde_json::Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::path::Path;
 
     use super::*;
@@ -902,17 +991,28 @@ mod tests {
         PATIENCE, detach_a_pipe_holder, fake_executable, stop_the_pipe_holder,
     };
 
+    const TEST_CODEX: Cli = Cli::Codex(PathBuf::new());
+    const TEST_AGY: Cli = Cli::Antigravity(PathBuf::new());
+
     #[test]
     fn each_command_line_app_names_the_status_command_its_check_runs() {
-        for (cli, binary, kind) in [
-            (Cli::Claude, CLAUDE_BINARY, &ClaudeCodeAssistant::KIND),
-            (Cli::Codex, CODEX_BINARY, &CodexAssistant::KIND),
-        ] {
-            let app = kind.command_line_app().expect("a CLI assistant has an app");
+        for &id in AssistantId::ALL {
+            let dir = Path::new("/test");
+            let Some(assistant) = CliAssistant::for_id(id, dir, dir) else {
+                assert!(AssistantKind::of(id).command_line_app().is_none());
+                continue;
+            };
+            let app = AssistantKind::of(id)
+                .command_line_app()
+                .expect("a CLI assistant has an app");
 
             assert_eq!(
                 app.status_command,
-                format!("{binary} {}", cli.status_args().join(" "))
+                format!(
+                    "{} {}",
+                    assistant.binary.display(),
+                    assistant.cli.status_args().join(" ")
+                )
             );
         }
     }
@@ -952,19 +1052,19 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("missing-assistant");
         let cancel = CancelToken::never();
-        let results = [
-            ClaudeCodeAssistant::new(binary.clone()).models(&cancel),
-            CodexAssistant::new(binary.clone(), directory.path().into()).models(&cancel),
-        ];
-        for result in results {
+        for assistant in AssistantId::ALL
+            .iter()
+            .filter_map(|&id| CliAssistant::for_id(id, directory.path(), directory.path()))
+        {
+            let result = assistant.with_binary(binary.clone()).models(&cancel);
             assert!(
                 matches!(result, Err(AssistantError::Missing { binary: path }) if path == binary)
             );
         }
     }
 
-    fn status_cli(directory: &Path, cli: Cli, body: &str) -> PathBuf {
-        let name = format!("{cli:?}-{}", directory.read_dir().unwrap().count());
+    fn status_cli(directory: &Path, cli: &Cli, body: &str) -> PathBuf {
+        let name = format!("status-{}", directory.read_dir().unwrap().count());
         let args = cli.status_args().join(" ");
         fake_executable(
             directory,
@@ -1026,23 +1126,39 @@ mod tests {
             ),
             (Cli::Claude, claude_says(SIGNED_OUT, "", 2), "unchecked"),
             (
-                Cli::Codex,
+                TEST_CODEX,
                 "echo 'Not logged in' >&2; exit 1".to_owned(),
                 "signed out",
             ),
             (
-                Cli::Codex,
+                TEST_CODEX,
                 "echo secret; echo 'Not logged in' >&2; exit 1".to_owned(),
                 "unchecked",
             ),
             (
-                Cli::Codex,
+                TEST_CODEX,
                 "echo 'Not logged in.' >&2; exit 1".to_owned(),
                 "unchecked",
             ),
+            (
+                Cli::Antigravity(directory.path().into()),
+                "echo \"Error: not signed in; run 'antigravity login' to sign in\" >&2; exit 1"
+                    .to_owned(),
+                "signed out",
+            ),
+            (
+                Cli::Antigravity(directory.path().into()),
+                "echo secret >&2; exit 1".to_owned(),
+                "unchecked",
+            ),
+            (
+                Cli::Antigravity(directory.path().into()),
+                "echo 'Signed in as secret'; exit 0".to_owned(),
+                "ready",
+            ),
         ];
         for (cli, body, expected) in cases {
-            let status = cli.check_ready(&status_cli(directory.path(), cli, &body), &never);
+            let status = cli.check_ready(&status_cli(directory.path(), &cli, &body), &never);
 
             let found = match &status {
                 AssistantStatus::Ready => "ready",
@@ -1063,8 +1179,8 @@ mod tests {
     fn a_status_check_that_cannot_finish_is_unchecked_or_not_installed() {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("missing");
-        let slow = status_cli(directory.path(), Cli::Codex, "sleep 30");
-        let flooding = status_cli(directory.path(), Cli::Codex, "yes secret");
+        let slow = status_cli(directory.path(), &TEST_CODEX, "sleep 30");
+        let flooding = status_cli(directory.path(), &TEST_CODEX, "yes secret");
         let never = CancelToken::never();
         let cancelled = CancelToken::new();
         cancelled.cancel();
@@ -1074,14 +1190,14 @@ mod tests {
             AssistantStatus::NotInstalled { binary } if binary == missing
         ));
         assert!(matches!(
-            Cli::Codex.check_ready(&slow, &cancelled),
+            TEST_CODEX.check_ready(&slow, &cancelled),
             AssistantStatus::Unchecked(AssistantError::Cancelled)
         ));
         assert!(matches!(
-            Cli::Codex.check_ready_within(&slow, Duration::from_millis(200), &never),
+            TEST_CODEX.check_ready_within(&slow, Duration::from_millis(200), &never),
             AssistantStatus::Unchecked(AssistantError::Timeout(_))
         ));
-        let flooded = Cli::Codex.check_ready(&flooding, &never);
+        let flooded = TEST_CODEX.check_ready(&flooding, &never);
         assert!(
             matches!(&flooded, AssistantStatus::Unchecked(AssistantError::Failed(message)) if !message.contains("secret")),
             "{flooded:?}"
@@ -1096,10 +1212,10 @@ mod tests {
                 "echo 'Not logged in' >&2\nexec {redirect}>/dev/null\n{}\nexit {code}",
                 detach_a_pipe_holder(directory.path())
             );
-            let codex = status_cli(directory.path(), Cli::Codex, &body);
+            let codex = status_cli(directory.path(), &TEST_CODEX, &body);
             let started = Instant::now();
 
-            let status = Cli::Codex.check_ready(&codex, &CancelToken::never());
+            let status = TEST_CODEX.check_ready(&codex, &CancelToken::never());
 
             stop_the_pipe_holder(directory.path());
             assert!(
@@ -1119,11 +1235,11 @@ mod tests {
         let log = directory.path().join("cwd");
         let codex = status_cli(
             directory.path(),
-            Cli::Codex,
+            &TEST_CODEX,
             &format!("pwd > '{}'", log.display()),
         );
 
-        let status = Cli::Codex.check_ready(&codex, &CancelToken::never());
+        let status = TEST_CODEX.check_ready(&codex, &CancelToken::never());
 
         assert!(matches!(status, AssistantStatus::Ready), "{status:?}");
         let cwd = std::fs::read_to_string(&log).unwrap();
@@ -1156,10 +1272,11 @@ mod tests {
             ("CLAUDECODE", OsStr::new("1")),
         ]
         .map(|(name, value)| (OsString::from(name), value.to_owned()));
-        let command = Cli::Claude.command_with(&claude, environment);
+        let command = command_with(&claude, environment, Cli::Claude.extra_variable());
 
-        sign_in::claude::sign_in(
+        sign_in::browser::sign_in(
             command,
+            &["auth", "login"],
             SignInMethod::Browser,
             PATIENCE,
             &CancelToken::never(),
@@ -1180,23 +1297,30 @@ mod tests {
     }
 
     #[test]
-    fn claude_signs_in_without_offering_anything() {
+    fn browser_sign_in_offers_no_links_or_codes() {
         let directory = tempfile::tempdir().unwrap();
-        let claude = fake_executable(
-            directory.path(),
-            "claude",
-            "[ \"$*\" = 'auth login' ] || exit 9\necho https://claude.ai/oauth/authorize?code=true",
-        );
-        let mut offered = 0;
+        for (cli, name, args) in [
+            (Cli::Claude, "claude", "auth login"),
+            (Cli::Antigravity(directory.path().into()), "agy", "login"),
+        ] {
+            let binary = fake_executable(
+                directory.path(),
+                name,
+                &format!(
+                    "[ \"$*\" = '{args}' ] || exit 9\necho https://example.com/authorize?code=true"
+                ),
+            );
+            let mut offered = 0;
 
-        let signed_in = ClaudeCodeAssistant::new(claude).sign_in(
-            SignInMethod::Browser,
-            &CancelToken::never(),
-            &mut |_| offered += 1,
-        );
+            let signed_in = CliAssistant { binary, cli }.sign_in(
+                SignInMethod::Browser,
+                &CancelToken::never(),
+                &mut |_| offered += 1,
+            );
 
-        assert!(signed_in.is_ok(), "{signed_in:?}");
-        assert_eq!(offered, 0);
+            assert!(signed_in.is_ok(), "{signed_in:?}");
+            assert_eq!(offered, 0);
+        }
     }
 
     fn argv(command: &Command) -> Vec<String> {
@@ -1220,11 +1344,18 @@ mod tests {
 
     #[test]
     fn each_cli_gets_only_what_it_needs_from_the_environment() {
+        let receives = |cli: Cli, name: &str| {
+            let env = [(OsString::from(name), OsString::from("value"))];
+            let command = command_with(Path::new(cli.binary_name()), env, cli.extra_variable());
+            command
+                .get_envs()
+                .any(|(key, value)| key == name && value.is_some())
+        };
         for name in ["PATH", "HOME", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"] {
-            assert!(Cli::Claude.needs(OsStr::new(name)), "{name}");
+            assert!(receives(Cli::Claude, name), "{name}");
         }
         for name in ["PATH", "HOME", "OPENAI_API_KEY", "CODEX_HOME"] {
-            assert!(Cli::Codex.needs(OsStr::new(name)), "{name}");
+            assert!(receives(TEST_CODEX, name), "{name}");
         }
         for name in [
             "GITHUB_TOKEN",
@@ -1234,10 +1365,11 @@ mod tests {
             "CLAUDECODE",
             "CLAUDE_CODE",
         ] {
-            assert!(!Cli::Claude.needs(OsStr::new(name)), "{name}");
+            assert!(!receives(Cli::Claude, name), "{name}");
         }
         for name in ["GITHUB_TOKEN", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY"] {
-            assert!(!Cli::Codex.needs(OsStr::new(name)), "{name}");
+            assert!(!receives(TEST_CODEX, name), "{name}");
+            assert!(!receives(TEST_AGY, name), "{name}");
         }
     }
 
@@ -1246,7 +1378,8 @@ mod tests {
         let fresh = argv(
             &session(Cli::Claude, None, None)
                 .command(&CancelToken::never())
-                .unwrap(),
+                .unwrap()
+                .0,
         );
         assert!(!fresh.contains(&"--model".to_owned()), "{fresh:?}");
         assert!(!fresh.contains(&"--resume".to_owned()), "{fresh:?}");
@@ -1255,7 +1388,8 @@ mod tests {
         let resumed = argv(
             &session(Cli::Claude, Some("s-1"), Some("opus"))
                 .command(&CancelToken::never())
-                .unwrap(),
+                .unwrap()
+                .0,
         );
         assert!(resumed.ends_with(&[
             "--model".into(),
@@ -1329,19 +1463,22 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
                 vec!["exec", "--ignore-rules", "resume", "t-1", "--model", "mini"],
             ),
         ] {
-            CodexAssistant::new(codex.clone(), directory.path().into())
-                .open(SessionSpec {
-                    workdir: directory.path(),
-                    model_id,
-                    resume,
-                })
-                .prompt(
-                    "hi",
-                    &mut IgnoredSteps,
-                    &CancelToken::never(),
-                    Duration::from_secs(10),
-                )
-                .unwrap();
+            CliAssistant {
+                binary: codex.clone(),
+                cli: TEST_CODEX,
+            }
+            .open(SessionSpec {
+                workdir: directory.path(),
+                model_id,
+                resume,
+            })
+            .prompt(
+                "hi",
+                &mut IgnoredSteps,
+                &CancelToken::never(),
+                Duration::from_secs(10),
+            )
+            .unwrap();
 
             let (settings, subcommand) = exec_log(directory.path());
             assert!(
@@ -1377,18 +1514,21 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
         let directory = tempfile::tempdir().unwrap();
         let codex = fake_codex(directory.path(), "not json");
 
-        let chatted = CodexAssistant::new(codex, directory.path().into())
-            .open(SessionSpec {
-                workdir: directory.path(),
-                model_id: None,
-                resume: None,
-            })
-            .prompt(
-                "hi",
-                &mut IgnoredSteps,
-                &CancelToken::never(),
-                Duration::from_secs(10),
-            );
+        let chatted = CliAssistant {
+            binary: codex,
+            cli: TEST_CODEX,
+        }
+        .open(SessionSpec {
+            workdir: directory.path(),
+            model_id: None,
+            resume: None,
+        })
+        .prompt(
+            "hi",
+            &mut IgnoredSteps,
+            &CancelToken::never(),
+            Duration::from_secs(10),
+        );
 
         assert!(
             matches!(chatted, Err(AssistantError::Malformed(_))),
@@ -1407,7 +1547,11 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
         }
         let codex = fake_codex(directory.path(), r#"[{"name":"node_repl"}]"#);
 
-        let reply = CodexAssistant::new(codex, user_home).run_prompt(
+        let reply = CliAssistant {
+            binary: codex,
+            cli: Cli::Codex(user_home),
+        }
+        .run_prompt(
             &PromptRun {
                 model_id: None,
                 kind: aria_settings::PromptKind::Rewrite,
@@ -1465,7 +1609,7 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
             let args = argv(&exec);
             let settings = &args[..args.iter().position(|arg| arg == "exec").unwrap()];
             let run = |subcommand: &[&str]| {
-                let mut command = Cli::Codex.command(Path::new(CODEX_BINARY));
+                let mut command = TEST_CODEX.command(Path::new(CODEX_BINARY));
                 command
                     .args(settings)
                     .args(subcommand)
@@ -1578,7 +1722,7 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
             format!(
                 "{:?}",
                 step(
-                    Cli::Claude,
+                    &Cli::Claude,
                     &format!(r#"{{"type":"assistant","message":{{"content":{bare}}}}}"#),
                 )
                 .unwrap_err()
@@ -1586,7 +1730,7 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
             format!(
                 "{:?}",
                 step(
-                    Cli::Codex,
+                    &TEST_CODEX,
                     &format!(r#"{{"type":"item.started","item":{bare}}}"#),
                 )
                 .unwrap_err()
@@ -1639,9 +1783,9 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
             (String::new(), None),
         ];
         for (line, expected) in cases {
-            assert_eq!(step(Cli::Claude, &line).expect("json"), expected, "{line}");
+            assert_eq!(step(&Cli::Claude, &line).expect("json"), expected, "{line}");
         }
-        assert!(step(Cli::Claude, "not json").is_err());
+        assert!(step(&Cli::Claude, "not json").is_err());
     }
 
     #[test]
@@ -1670,9 +1814,9 @@ echo '{{"type":"turn.completed","usage":{{}}}}'
             (r#"{"type":"turn.started"}"#, None),
         ];
         for (line, expected) in cases {
-            assert_eq!(step(Cli::Codex, line).expect("json"), expected, "{line}");
+            assert_eq!(step(&TEST_CODEX, line).expect("json"), expected, "{line}");
         }
-        assert!(step(Cli::Codex, "{").is_err());
+        assert!(step(&TEST_CODEX, "{").is_err());
     }
 
     #[test]

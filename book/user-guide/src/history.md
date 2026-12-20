@@ -19,8 +19,9 @@ history**, or run:
 aria settings set history.enabled off
 ```
 
-That stops new saves. Existing entries stay until you delete them or they
-expire.
+That stops Aria from saving new entries. Existing entries stay until you delete
+them or they expire. [Assistants such as Antigravity](./privacy.md#chats) can
+still save chats for follow-up questions.
 
 | Kept | For |
 |---|---|

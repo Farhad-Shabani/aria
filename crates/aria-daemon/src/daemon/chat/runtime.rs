@@ -11,13 +11,12 @@ use super::control::JobControl;
 use super::error::{ChatError, ResolveError};
 use aria_assistant::chat::ChatConfig;
 use aria_assistant::chat::{
-    Ask, AskCall, Assistant, AssistantError, AssistantModel, AssistantStatus, CLAUDE_BINARY,
-    CODEX_BINARY, ChatChoice, ChatEventEmitter, ChatFolders, ChatReply, ChatRequest, ChatStage,
-    ChatStageKind, ChatSubscribers, ChatTarget, ClaudeCodeAssistant, CodexAssistant, DeliverCall,
-    LocalAssistant, Projects, PromptCall, PromptChoice, PromptInput, PromptInstructions,
-    PromptRequest, PromptRun, Recalled, RenameError, Session, SessionHistory, SessionKey,
-    SessionSpec, SessionStore, SignInError, SignInMethod, SignInProgress, Step, StepSink, Ticket,
-    quoted, read_instructions, validate_offer,
+    Ask, AskCall, Assistant, AssistantError, AssistantModel, AssistantStatus, ChatChoice,
+    ChatEventEmitter, ChatFolders, ChatReply, ChatRequest, ChatStage, ChatStageKind,
+    ChatSubscribers, ChatTarget, CliAssistant, DeliverCall, LocalAssistant, Projects, PromptCall,
+    PromptChoice, PromptInput, PromptInstructions, PromptRequest, PromptRun, Recalled, RenameError,
+    Session, SessionHistory, SessionKey, SessionSpec, SessionStore, SignInError, SignInMethod,
+    SignInProgress, Step, StepSink, Ticket, quoted, read_instructions, validate_offer,
 };
 use aria_assistant::memory::MemoryConfig;
 use aria_assistant::memory::{DB_FILE, Store, load_profile_block};
@@ -229,19 +228,14 @@ impl ChatRuntime {
         if let Some(overrides) = &self.assistant_overrides {
             return (overrides.models)(assistant_id, cancel);
         }
-        match assistant_id {
-            AssistantId::ClaudeCode => Self::claude().models(cancel),
-            AssistantId::Codex => self.codex().models(cancel),
-            AssistantId::LocalModel => self.local().models(cancel),
+        match self.cli(assistant_id) {
+            Some(cli) => cli.models(cancel),
+            None => self.local().models(cancel),
         }
     }
 
-    fn claude() -> ClaudeCodeAssistant {
-        ClaudeCodeAssistant::new(CLAUDE_BINARY.into())
-    }
-
-    fn codex(&self) -> CodexAssistant {
-        CodexAssistant::new(CODEX_BINARY.into(), self.codex_home.clone())
+    fn cli(&self, id: AssistantId) -> Option<CliAssistant> {
+        CliAssistant::for_id(id, &self.home, &self.codex_home)
     }
 
     /// Reads live settings with no history. Never call for an admitted job.
@@ -273,11 +267,10 @@ impl ChatRuntime {
 
     pub(in crate::daemon) fn assistants(
         &self,
+        ids: impl Iterator<Item = AssistantId>,
         cancel: &CancelToken,
     ) -> Vec<(AssistantId, AssistantStatus)> {
-        AssistantId::ALL
-            .iter()
-            .map(|&assistant_id| (assistant_id, self.check_ready(assistant_id, cancel)))
+        ids.map(|assistant_id| (assistant_id, self.check_ready(assistant_id, cancel)))
             .collect()
     }
 
@@ -290,10 +283,9 @@ impl ChatRuntime {
         if let Some(overrides) = &self.assistant_overrides {
             return (overrides.ready)(assistant_id, cancel);
         }
-        match assistant_id {
-            AssistantId::ClaudeCode => Self::claude().check_ready(cancel),
-            AssistantId::Codex => self.codex().check_ready(cancel),
-            AssistantId::LocalModel => self.local().check_ready(cancel),
+        match self.cli(assistant_id) {
+            Some(cli) => cli.check_ready(cancel),
+            None => self.local().check_ready(cancel),
         }
     }
 
@@ -364,10 +356,9 @@ impl ChatRuntime {
         if let Some(overrides) = &self.assistant_overrides {
             return (overrides.sign_in)(assistant_id, method, cancel, progress);
         }
-        match assistant_id {
-            AssistantId::ClaudeCode => Self::claude().sign_in(method, cancel, progress),
-            AssistantId::Codex => self.codex().sign_in(method, cancel, progress),
-            AssistantId::LocalModel => self.local().sign_in(method, cancel, progress),
+        match self.cli(assistant_id) {
+            Some(cli) => cli.sign_in(method, cancel, progress),
+            None => self.local().sign_in(method, cancel, progress),
         }
     }
 
@@ -495,10 +486,9 @@ impl ChatRuntime {
             (overrides.execute)(self, ticket, job, control);
             return;
         }
-        match job.assistant_id() {
-            AssistantId::ClaudeCode => self.execute_with(|_| Self::claude(), ticket, job, control),
-            AssistantId::Codex => self.execute_with(|_| self.codex(), ticket, job, control),
-            AssistantId::LocalModel => {
+        match self.cli(job.assistant_id()) {
+            Some(cli) => self.execute_with(|_| cli, ticket, job, control),
+            None => {
                 let provider = job.provider().cloned();
                 self.execute_with(
                     |history| {
@@ -1449,11 +1439,6 @@ pub(super) mod tests {
 
     impl Assistant for FakeAssistant {
         type Session = FakeSession;
-
-        const KIND: aria_assistant::chat::AssistantKind =
-            aria_assistant::chat::AssistantKind::ModelServer(aria_assistant::chat::ModelServer {
-                setup_url: "https://example.com/setup",
-            });
 
         fn sign_in(
             &self,
@@ -2840,11 +2825,6 @@ pub(super) mod tests {
     impl Assistant for ServerWithout {
         type Session = FailingSession;
 
-        const KIND: aria_assistant::chat::AssistantKind =
-            aria_assistant::chat::AssistantKind::ModelServer(aria_assistant::chat::ModelServer {
-                setup_url: "https://example.com/setup",
-            });
-
         fn sign_in(
             &self,
             _method: SignInMethod,
@@ -2884,11 +2864,6 @@ pub(super) mod tests {
 
     impl Assistant for FailingAssistant {
         type Session = FailingSession;
-
-        const KIND: aria_assistant::chat::AssistantKind =
-            aria_assistant::chat::AssistantKind::ModelServer(aria_assistant::chat::ModelServer {
-                setup_url: "https://example.com/setup",
-            });
 
         fn sign_in(
             &self,
@@ -3596,9 +3571,7 @@ pub(super) mod tests {
             2,
             request("two", elsewhere.path(), false),
         );
-        let (failing, failing_events) = runtime_with(work, |_assistant_id| {
-            ClaudeCodeAssistant::new("/nonexistent/claude".into())
-        });
+        let (failing, failing_events) = runtime_with(work, missing_cli);
 
         let outcome = run(&failing, &failing_events, 3, request("three", work, true));
 
@@ -3666,8 +3639,10 @@ esac
         assert!(written.status.success());
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         let home = work.join(".codex");
-        let (runtime, events) = runtime_with(work, move |_| {
-            CodexAssistant::new(binary.clone(), home.clone())
+        let (runtime, events) = runtime_with(work, move |id| {
+            CliAssistant::for_id(id, &home, &home)
+                .unwrap()
+                .with_binary(binary.clone())
         });
         let mut ask = request("two", work, false);
         ask.assistant_id = AssistantId::Codex;
@@ -3938,13 +3913,17 @@ esac
         );
     }
 
+    fn missing_cli(id: AssistantId) -> CliAssistant {
+        CliAssistant::for_id(id, Path::new("/nonexistent"), Path::new("/nonexistent"))
+            .unwrap()
+            .with_binary("/nonexistent/claude".into())
+    }
+
     #[test]
     fn a_missing_binary_is_reported_as_unavailable_with_its_reason() {
         let directory = tempfile::tempdir().expect("test directory");
         let work = directory.path();
-        let (runtime, events) = runtime_with(work, |_assistant_id| {
-            ClaudeCodeAssistant::new("/nonexistent/claude".into())
-        });
+        let (runtime, events) = runtime_with(work, missing_cli);
 
         let outcome = run(&runtime, &events, 1, request("hi", work, false));
 
@@ -3966,11 +3945,6 @@ esac
 
     impl Assistant for ParkedAssistant {
         type Session = ParkedSession;
-
-        const KIND: aria_assistant::chat::AssistantKind =
-            aria_assistant::chat::AssistantKind::ModelServer(aria_assistant::chat::ModelServer {
-                setup_url: "https://example.com/setup",
-            });
 
         fn sign_in(
             &self,

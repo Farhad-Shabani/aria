@@ -126,8 +126,8 @@ Browse, search, retry, and delete [history](./history.md). Pass `--section` as
 ## Assistants, prompts, and memory
 
 Ask an assistant in [Chat](./chat.md), manage [Prompts](./prompts.md), and
-inspect [Memory](./memory.md). Pass `--assistant` as `claude-code`, `codex`, or
-`local-model`.
+inspect [Memory](./memory.md). Pass `--assistant` as `claude-code`, `codex`,
+`antigravity`, or `local-model`.
 
 ### Ask and assistants
 
@@ -137,7 +137,7 @@ inspect [Memory](./memory.md). Pass `--assistant` as `claude-code`, `codex`, or
 | `aria ask --cancel TICKET` | Cancel a pending detached ask |
 | `aria assistant models` | List models an assistant offers (`--assistant`, `--json`) |
 | `aria assistant status` | Check whether an assistant is ready, exiting 1 if not (`--assistant`, `--json`) |
-| `aria assistant sign-in` | Sign in to an assistant (`--assistant`, `--device-code`) |
+| `aria assistant sign-in` | [Sign in](./chat.md#sign-in-to-your-assistant) with a browser (`--assistant`) or add `--device-code` for Codex only |
 
 Options for `aria ask`:
 

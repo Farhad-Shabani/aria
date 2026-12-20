@@ -15,7 +15,6 @@ use super::{
     PromptRun, Session, SessionSpec, SignInError, SignInMethod, SignInProgress, StepSink, quoted,
 };
 
-/// Named apart from the impl, whose history type a lookup can't name.
 pub(super) const KIND: AssistantKind = AssistantKind::ModelServer(ModelServer {
     setup_url: "https://docs.ariavoice.dev/user-guide/chat.html#use-a-local-model",
 });
@@ -131,8 +130,6 @@ impl<H: SessionHistory> LocalAssistant<H> {
 
 impl<H: SessionHistory> Assistant for LocalAssistant<H> {
     type Session = LocalSession;
-
-    const KIND: AssistantKind = KIND;
 
     fn sign_in(
         &self,

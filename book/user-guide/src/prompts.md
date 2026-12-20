@@ -2,15 +2,15 @@
 
 # Prompts
 
-A prompt turns what you say into finished text, typed where you were. Say “tell
-Sam I'm running late”, and a Reply prompt types a friendly message.
+Turn what you say into finished text where you're typing. Aria sends your words
+and the prompt's instructions to your [Chat assistant](./chat.md#before-you-start)
+as text, never audio.
 
-Prompts use the assistant you set up for [Chat](./chat.md#before-you-start).
-Prompt shortcuts need the Mac app open.
-
-**What you say and the prompt's instructions go to your assistant. Claude Code
-and Codex may send them to cloud services.** Only text goes, never your audio.
+**Claude Code, Codex, and Antigravity may send that text to cloud services.**
 See [Privacy](./privacy.md#prompts).
+
+Say “tell Sam I'm running late”, and a Reply prompt types a friendly message.
+Prompt shortcuts need the Mac app open.
 
 <aria-pill-run script="prompt"></aria-pill-run>
 
@@ -38,8 +38,8 @@ Each prompt is a Markdown file in `~/.aria/prompts`, named after the prompt. To
 use an existing file, click **Choose…** in that form, or **+** in **Settings →
 Prompts**. You can have up to 16 prompts.
 
-Prompts run without your assistant's tools, so they can't read files, search the
-web, or run commands. For project help, use [Chat](./chat.md).
+Aria asks your assistant to turn off tools for reading files, searching the
+web, and running commands. For project help, use [Chat](./chat.md).
 
 ## Add a shortcut
 

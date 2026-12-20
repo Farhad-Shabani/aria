@@ -464,7 +464,7 @@ impl DaemonClient {
         let mut chat = wire::chat_service_client::ChatServiceClient::new(self.channel.clone());
         let response = self.call(
             ASSISTANT_QUERY_TIMEOUT,
-            wire::ListAssistantsRequest {},
+            wire::ListAssistantsRequest::all(),
             |request| chat.list_assistants(request),
         )?;
         Ok(response.try_into()?)

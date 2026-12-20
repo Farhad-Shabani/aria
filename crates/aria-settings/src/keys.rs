@@ -184,8 +184,8 @@ keys! {
         "Absent means setup's download for that engine.";
     SystemTranscriptionDevice: "transcription.device", Live, Mac, [], Kind::Choice(&["cpu", "gpu"]), None,
         "cpu or gpu. parakeet only.";
-    AssistantId: "assistant.id", Live, Mac, [], Kind::Choice(&["claude-code", "codex", "local-model"]), Some("claude-code"),
-        "Who answers `aria ask`: claude-code, codex, or local-model.";
+    AssistantId: "assistant.id", Live, Mac, [], Kind::Choice(&["claude-code", "codex", "local-model", "antigravity"]), Some("claude-code"),
+        "Who answers `aria ask`: claude-code, codex, local-model, or antigravity.";
     AssistantModels: "assistant.models", Live, Mac, [], Kind::Models, None,
         "The model each assistant uses. A missing assistant uses its own default.";
     AssistantWorkdir: "assistant.workdir", Live, Mac, [], Kind::Path, None,

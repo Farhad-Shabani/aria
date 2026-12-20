@@ -457,6 +457,18 @@ mod tests {
     fn a_report_names_the_state_then_what_to_do_next() {
         for (assistant_id, status, fix, expected) in [
             (
+                AssistantId::Antigravity,
+                AssistantReadiness::Unchecked,
+                None,
+                "Aria couldn't check Antigravity; to check it yourself, run `agy login --status`",
+            ),
+            (
+                AssistantId::Antigravity,
+                AssistantReadiness::SignedOut,
+                None,
+                "Antigravity isn't signed in; run `aria assistant sign-in --assistant antigravity`",
+            ),
+            (
                 AssistantId::Codex,
                 AssistantReadiness::SignedOut,
                 Some("run `codex login` in Terminal"),
@@ -560,6 +572,7 @@ mod tests {
         for (assistant_id, method) in [
             (codex, SignInMethod::DeviceCode),
             (AssistantId::ClaudeCode, browser),
+            (AssistantId::Antigravity, browser),
         ] {
             let failure = left(assistant_id, AssistantReadiness::SignedOut, None, method)
                 .expect_err("a signed-out assistant fails the command");

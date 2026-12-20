@@ -53,6 +53,21 @@ pub(super) fn discover(
     Ok(models)
 }
 
+pub(super) fn parse_antigravity(stdout: &str) -> Result<Vec<AssistantModel>, AssistantError> {
+    stdout
+        .lines()
+        .map(|line| {
+            let (id, name) = line.split_once('\t').ok_or_else(|| {
+                AssistantError::Malformed("expected a tab-separated agy model".to_owned())
+            })?;
+            Ok(AssistantModel {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            })
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 struct CodexModels {
     models: Vec<CodexModel>,
@@ -157,6 +172,15 @@ mod tests {
             &CancelToken::never(),
         );
         assert!(matches!(result, Err(AssistantError::Malformed(_))));
+    }
+
+    #[test]
+    fn antigravity_lists_models_without_a_heading() {
+        let models = parse_antigravity("gemini-a\tGemini A\nother\tOther\n").unwrap();
+        assert_eq!(models[0].id, "gemini-a");
+        assert_eq!(models[1].name, "Other");
+        let error = parse_antigravity("account-secret\n").unwrap_err();
+        assert!(!error.to_string().contains("account-secret"));
     }
 
     #[test]

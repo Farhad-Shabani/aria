@@ -26,6 +26,14 @@ final class AssistantEditsTests: XCTestCase {
         AssistantEdits.setModelID("codex-later", for: .codex, in: &pending)
         XCTAssertEqual(pending.assistantModels.count, 2)
         XCTAssertEqual(pending.assistantModels.first { $0.assistantID == .codex }?.modelID, "codex-later")
+        pending.assistantID = .antigravity
+        pending.apply(to: &snapshot)
+        XCTAssertEqual(AssistantEdits.modelID(in: snapshot), "", "the new assistant starts with its own default")
+        AssistantEdits.setModelID("agy-choice", for: .antigravity, in: &pending)
+        pending.apply(to: &snapshot)
+        XCTAssertEqual(AssistantEdits.modelID(in: snapshot), "agy-choice")
+        snapshot.assistantID = .codex
+        XCTAssertEqual(AssistantEdits.modelID(in: snapshot), "codex-later")
     }
 
     func testModelIDsRejectOptionsWhitespaceAndOversizedValues() {
