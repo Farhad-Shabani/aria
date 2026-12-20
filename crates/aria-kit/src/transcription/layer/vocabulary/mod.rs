@@ -837,61 +837,52 @@ pub fn spells_without_symbol(name: &str) -> bool {
 /// Splits camel case into lowercase words. Repeated `.`, `-`, `_` or `/`
 /// between letters or digits count as one spoken symbol.
 pub fn spoken_tokens(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch.is_alphanumeric() {
-            let prev = i.checked_sub(1).map(|p| chars[p]);
-            let next = chars.get(i + 1).copied();
-            if let Some(prev_ch) = prev {
-                let camel_rise = prev_ch.is_lowercase()
-                    && ch.is_uppercase()
-                    && (current.chars().count() >= 2 || next.is_some_and(char::is_lowercase));
-                let acronym_end = prev_ch.is_uppercase()
-                    && ch.is_uppercase()
-                    && next.is_some_and(char::is_lowercase);
-                if (camel_rise || acronym_end) && !current.is_empty() {
-                    tokens.push(std::mem::take(&mut current));
+    spoken_token_spans(text)
+        .map(|(_, token)| token.chars().flat_map(char::to_lowercase).collect())
+        .collect()
+}
+
+pub fn spoken_token_spans(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        loop {
+            let (start, mut prev) = chars.next()?;
+            if !prev.is_alphanumeric() {
+                let name = match prev {
+                    '-' => Some(symbol_words::DASH),
+                    '/' => symbol_words::listed_names('/').into_iter().last(),
+                    '.' | '_' => symbol_words::word(prev),
+                    _ => None,
+                };
+                let Some(name) = name else { continue };
+                while chars.next_if(|&(_, c)| c == prev).is_some() {}
+                if let Some(&(end, next)) = chars.peek()
+                    && next.is_alphanumeric()
+                    && text[..start].ends_with(char::is_alphanumeric)
+                {
+                    return Some((start..end, name));
                 }
+                continue;
             }
-            for lower in ch.to_lowercase() {
-                current.push(lower);
+            while let Some(&(at, ch)) = chars.peek() {
+                if !ch.is_alphanumeric() {
+                    break;
+                }
+                if ch.is_uppercase() {
+                    let lower_follows = text[at + ch.len_utf8()..].starts_with(char::is_lowercase);
+                    if (prev.is_lowercase() && (at - start > prev.len_utf8() || lower_follows))
+                        || (prev.is_uppercase() && lower_follows)
+                    {
+                        break;
+                    }
+                }
+                chars.next();
+                prev = ch;
             }
-            i += 1;
-            continue;
+            let end = chars.peek().map_or(text.len(), |&(at, _)| at);
+            return Some((start..end, &text[start..end]));
         }
-        if !current.is_empty() {
-            tokens.push(std::mem::take(&mut current));
-        }
-        let spoken = match ch {
-            '-' => Some(symbol_words::DASH),
-            '/' => symbol_words::listed_names('/').into_iter().last(),
-            '.' | '_' => symbol_words::word(ch),
-            _ => None,
-        };
-        if let Some(word) = spoken {
-            let start = i;
-            while i < chars.len() && chars[i] == ch {
-                i += 1;
-            }
-            let prev_alnum = start
-                .checked_sub(1)
-                .is_some_and(|p| chars[p].is_alphanumeric());
-            let next_alnum = chars.get(i).is_some_and(|c| c.is_alphanumeric());
-            if prev_alnum && next_alnum {
-                tokens.push(word.to_owned());
-            }
-        } else {
-            i += 1;
-        }
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    tokens
+    })
 }
 
 fn push_part(part: &str, said: Said, words: &mut Vec<String>) {

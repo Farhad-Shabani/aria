@@ -2,7 +2,7 @@ use std::cell::LazyCell;
 use std::ops::Range;
 
 use aria_kit::transcription::TimedWord;
-use aria_kit::transcription::layer::vocabulary::spoken_tokens;
+use aria_kit::transcription::layer::vocabulary::{spoken_token_spans, spoken_tokens};
 
 const LETTER_THRESHOLD: f64 = 0.60;
 const PHONETIC_THRESHOLD: f64 = 0.65;
@@ -181,22 +181,15 @@ pub(super) fn apply(plain: Pass<'_>, boosted: Pass<'_>, phrases: &[Phrase]) -> O
         let mut replacement = &boosted_surface[bw_start..bw_end];
         let mut timings = &boosted.words[bw_start..bw_end];
         let spoken;
-        // Agreement can split a dotted extension after a finalized stem, but
-        // treats a hyphenated or underscored word as a revision of that stem.
+        // A matching prefix may already be final. Keep its word boundaries
+        // so the next decode can still deliver the corrected suffix.
         if pw_end - pw_start > replacement.len()
             && p_strs[closed.plain.start] == b_strs[closed.boosted.start]
-            && replacement.iter().any(|word| word.contains(['-', '_']))
+            && closed.boosted.len() > replacement.len()
         {
-            let tokens = &b_toks[closed.boosted.clone()];
-            if tokens.len() != pw_end - pw_start
-                || !p_toks[closed.plain.clone()]
-                    .iter()
-                    .map(|token| token.word_idx)
-                    .eq(pw_start..pw_end)
-            {
-                continue;
-            }
-            let Some(parts) = split_joined_name(replacement, tokens) else {
+            let Some(parts) =
+                split_joined_name(replacement, &p_toks[closed.plain.clone()], pw_start..pw_end)
+            else {
                 continue;
             };
             spoken = parts;
@@ -243,22 +236,41 @@ pub(super) fn apply(plain: Pass<'_>, boosted: Pass<'_>, phrases: &[Phrase]) -> O
     }
 }
 
-fn split_joined_name<'a>(words: &[&'a str], tokens: &'a [SurfaceToken]) -> Option<Vec<&'a str>> {
-    let mut parts = Vec::with_capacity(tokens.len());
+fn split_joined_name<'a>(
+    words: &[&'a str],
+    plain: &[SurfaceToken],
+    bounds: Range<usize>,
+) -> Option<Vec<&'a str>> {
+    let mut parts = Vec::with_capacity(bounds.len());
+    let mut plain = plain.iter().peekable();
     for &word in words {
-        let mut rest = word;
-        while let Some((before, after)) = rest.split_once(['-', '_']) {
-            if !before.ends_with(char::is_alphanumeric) || !after.starts_with(char::is_alphanumeric)
-            {
+        let mut tokens = spoken_token_spans(word).peekable();
+        let mut start = 0;
+        while let Some((span, token)) = tokens.next() {
+            let at = plain.next()?.word_idx;
+            if plain.peek().is_some_and(|next| next.word_idx == at) {
+                continue;
+            }
+            if at != bounds.start + parts.len() {
                 return None;
             }
-            parts.push(before);
-            parts.push(&tokens.get(parts.len())?.text);
-            rest = after;
+            let end = tokens.peek().map_or(word.len(), |(next, _)| next.start);
+            let part = &word[start..end];
+            if start == span.start && end == span.end && part != token {
+                if part.chars().count() != 1 {
+                    return None;
+                }
+                parts.push(token);
+            } else {
+                parts.push(part);
+            }
+            start = end;
         }
-        parts.push(rest);
+        if start != word.len() {
+            return None;
+        }
     }
-    (parts.len() == tokens.len()).then_some(parts)
+    (plain.next().is_none() && parts.len() == bounds.len()).then_some(parts)
 }
 
 fn trailing_provisional_word(
@@ -867,13 +879,13 @@ mod tests {
                 "Read cargo dot log before the release.",
                 "Read Cargo.lock before the release.",
                 &["cargo dot lock"][..],
-                "Read Cargo.lock before the release.",
+                "Read Cargo dot lock before the release.",
             ),
             (
                 "update cargo the tunnel today",
                 "update Cargo.toml today",
                 &["cargo dot toml"][..],
-                "update Cargo.toml today",
+                "update Cargo dot toml today",
             ),
             (
                 "pulling from payment_getaway_key before",
@@ -904,7 +916,12 @@ mod tests {
             "Read Cargo.lock before the release.",
             &["cargo dot lock"],
         );
-        assert_eq!(outcome.text, "Read Cargo.lock before the release.");
+        assert_eq!(outcome.text, "Read Cargo dot lock before the release.");
+        assert_eq!(
+            outcome.words,
+            splice(&outcome.text, &outcome.text, &[]).words
+        );
+        let outcome = splice("open gosty now", "open Ghostty now", &["ghostty"]);
         assert!(outcome.words[0].start < 10.0);
         assert!(outcome.words[1].start >= 100.0);
         assert!(outcome.words[2].start < 10.0);
@@ -1019,24 +1036,65 @@ mod tests {
 
     #[test]
     fn a_joined_name_leaves_its_suffix_after_a_finalized_spoken_prefix() {
-        for (plain, boosted, listed, expected) in [
+        use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
+
+        for (plain, name, listed, expected) in [
             (
                 "open aria dash kid now",
-                "open aria-kit now",
+                "aria-kit",
                 "aria dash kit",
                 "open aria dash kit now",
             ),
             (
-                "open aria underscore kid.",
-                "open aria_Kit.",
+                "open aria underscore kid now",
+                "aria_Kit",
                 "aria underscore kit",
-                "open aria underscore Kit.",
+                "open aria underscore Kit now",
+            ),
+            (
+                "open core dash lip dot rs now",
+                "core-lib.rs",
+                "core dash lib dot rs",
+                "open core dash lib dot rs now",
+            ),
+            (
+                "open core dash lip.rs now",
+                "core-lib.rs",
+                "core dash lib dot rs",
+                "open core dash lib.rs now",
+            ),
+            (
+                "open core slash lip now",
+                "core/lib",
+                "core slash lib",
+                "open core slash lib now",
+            ),
+            (
+                "open core dot lip now",
+                "core.lib",
+                "core dot lib",
+                "open core dot lib now",
+            ),
+            (
+                "open cargo dot log now",
+                "Cargo.lock",
+                "cargo dot lock",
+                "open Cargo dot lock now",
             ),
         ] {
-            let outcome = splice(plain, boosted, &[listed]);
+            let boosted = format!("open {name} now");
+            let outcome = splice(plain, &boosted, &[listed]);
             assert_eq!(outcome.text, expected);
             assert_eq!(outcome.words, splice(plain, plain, &[]).words);
+            let matcher = VocabularyMatcher::new([name]).unwrap();
+            assert_eq!(matcher.correct(&outcome.text), Some(boosted));
         }
+        let outcome = splice(
+            "open aria underscore kid.",
+            "open aria_Kit.",
+            &["aria underscore kit"],
+        );
+        assert_eq!(outcome.text, "open aria underscore Kit.");
     }
 
     #[test]
@@ -1046,7 +1104,7 @@ mod tests {
             "check Cargo.toml to lot",
             &["cargo dot toml"],
         );
-        assert_eq!(outcome.text, "check Cargo.toml a lot");
+        assert_eq!(outcome.text, "check Cargo dot toml a lot");
         assert_eq!(outcome.words.len(), outcome.text.split_whitespace().count());
 
         let outcome = splice(
@@ -1123,8 +1181,8 @@ mod tests {
             "Check Cargo.toml then Rust dash to",
             &["cargo dot toml", "rust dash toolchain dot toml"],
         );
-        assert_eq!(res.text, "Check Cargo.toml then Ross dash to the");
-        assert_eq!(res.provisional_from, Some(3));
+        assert_eq!(res.text, "Check Cargo dot toml then Ross dash to the");
+        assert_eq!(res.provisional_from, Some(5));
 
         let res = splice(
             "Check the deny rules now.",
@@ -1141,7 +1199,7 @@ mod tests {
         let plain = format!("{prefix} cargo dot log {suffix}");
         let boosted = format!("{prefix} Cargo.lock {suffix}");
         let outcome = splice(&plain, &boosted, &["cargo dot lock"]);
-        assert_eq!(outcome.text, boosted);
+        assert_eq!(outcome.text, format!("{prefix} Cargo dot lock {suffix}"));
         assert_eq!(outcome.words.len(), outcome.text.split_whitespace().count());
     }
 }
