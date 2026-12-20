@@ -50,7 +50,7 @@ happening. Its color tells the state:
 | <aria-pill state="asking" step="reading" glow clock="6"></aria-pill> | Thinking, reading, or searching. |
 | <aria-pill state="replied" glow></aria-pill> | Replied. If it says **copied**, the reply is on the clipboard. |
 | <aria-pill state="no-reply"></aria-pill> | No reply came back. |
-| <aria-pill state="failed" message="send unconfirmed"></aria-pill> | Check for a reply before asking again. |
+| <aria-pill state="failed" message="check chat"></aria-pill> | Check for a reply before asking again. |
 
 If Aria can't record or send your question, click Aria in the menu bar for help.
 

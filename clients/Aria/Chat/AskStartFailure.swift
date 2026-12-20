@@ -4,7 +4,7 @@ struct AskStartFailure: Equatable {
     private(set) var opensSettingsFile = false
 
     static let unconfirmed = Self(
-        label: "send unconfirmed",
+        label: "check chat",
         message: "Aria couldn’t confirm whether your question was sent. Check the chat for a reply.")
 }
 
