@@ -416,7 +416,11 @@ fn retention_holds(seed: u64, state: &AgreementState, last_retained: &mut u64) {
         "seed {seed}: retained_from moved backwards ({last_retained} -> {retained})"
     );
     *last_retained = retained;
-    if let Some(span) = state.pending_segment.as_ref().and_then(|tail| tail.span()) {
+    for span in state
+        .pending_segments
+        .iter()
+        .filter_map(TranscriptSegment::span)
+    {
         assert!(
             retained <= span.start,
             "seed {seed}: a pending segment's audio at {} was released at {retained}",

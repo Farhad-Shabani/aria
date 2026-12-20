@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use crate::audio::{RecordingReader, canonical_duration, canonical_samples};
@@ -126,9 +127,9 @@ pub struct AgreementState {
     /// Stream position the last decode reached.
     decoded_end: u64,
     transcript: Vec<String>,
-    /// A segment waiting for the next call, so a step carries one segment
-    /// even when a trim or an ending produces two.
-    pending_segment: Option<TranscriptSegment>,
+    /// Segments waiting for later calls, so a step carries one segment
+    /// even when a trim or an ending produces more than one.
+    pending_segments: VecDeque<TranscriptSegment>,
     pending_preview: Option<(String, std::ops::Range<u64>)>,
     finished: bool,
     /// The engine times no words, so a lookback can't be split off. Every
@@ -250,7 +251,7 @@ impl AgreementState {
             buffer: Buffer::new(0, cadence),
             decoded_end: 0,
             transcript: Vec::new(),
-            pending_segment: None,
+            pending_segments: VecDeque::new(),
             pending_preview: None,
             finished: false,
             untimed: false,
@@ -260,7 +261,7 @@ impl AgreementState {
     /// Whether a skip is allowed: only while nothing was decoded since
     /// reading last started, so a skip loses no heard word.
     pub(super) fn skips(&self) -> bool {
-        !self.finished && self.decoded_end == self.read_from && self.pending_segment.is_none()
+        !self.finished && self.decoded_end == self.read_from && self.pending_segments.is_empty()
     }
 
     /// Starts afresh at `at`, past the speech heard so far, as a buffer
@@ -280,9 +281,9 @@ impl AgreementState {
     /// lookback decode may time before the buffer.
     pub(super) fn retained_from(&self) -> u64 {
         let pending = self
-            .pending_segment
-            .as_ref()
-            .and_then(TranscriptSegment::source_window)
+            .pending_segments
+            .iter()
+            .filter_map(TranscriptSegment::source_window)
             .map(|span| span.start);
         let waiting = self
             .buffer
@@ -363,7 +364,7 @@ impl AgreementState {
         if previews {
             check_cancelled(cancel)?;
         }
-        if let Some(segment) = self.pending_segment.take() {
+        if let Some(segment) = self.pending_segments.pop_front() {
             return Ok(Some(Pulled::Update(ChunkStep {
                 update: Some(TranscriptUpdate::Finalized(segment)),
                 transcript: None,
@@ -546,13 +547,12 @@ impl AgreementState {
         } else {
             let tail =
                 self.trim_when_due(recording, ordinals, &loudness, pause, available, standing);
-            self.one_at_a_time(confirmed, tail)
+            self.release_segments(confirmed.into_iter().chain(tail))
                 .map(|segment| ChunkStep {
                     update: Some(TranscriptUpdate::Finalized(segment)),
                     transcript: None,
                 })
         };
-        // A step hands out one segment and parks any second for the next call.
         let released = step.as_ref().and_then(|step| match &step.update {
             Some(TranscriptUpdate::Finalized(segment)) => Some(segment),
             _ => None,
@@ -563,7 +563,7 @@ impl AgreementState {
             behind,
             heard_count,
             skipped_in_window,
-            [released, self.pending_segment.as_ref()],
+            released.into_iter().chain(self.pending_segments.iter()),
             standing == Standing::Settled,
         );
         Ok(step)
@@ -867,20 +867,14 @@ impl AgreementState {
         )
     }
 
-    /// A step carries one segment. When it produced two, the second waits
-    /// for the next call.
-    fn one_at_a_time(
+    fn release_segments(
         &mut self,
-        first: Option<TranscriptSegment>,
-        second: Option<TranscriptSegment>,
+        segments: impl IntoIterator<Item = TranscriptSegment>,
     ) -> Option<TranscriptSegment> {
-        match (first, second) {
-            (Some(first), Some(second)) => {
-                self.pending_segment = Some(second);
-                Some(first)
-            }
-            (first, second) => first.or(second),
-        }
+        let mut iter = segments.into_iter();
+        let first = iter.next();
+        self.pending_segments.extend(iter);
+        first
     }
 
     /// The speech heard ended, and every decode of it is done: sends out
@@ -924,7 +918,7 @@ impl AgreementState {
         self.finished = true;
         Ok(Some(ChunkStep {
             update: self
-                .one_at_a_time(committed, tail)
+                .release_segments(committed.into_iter().chain(tail))
                 .map(TranscriptUpdate::Finalized),
             transcript,
         }))
@@ -1827,13 +1821,13 @@ fn timed<T>(work: impl FnOnce() -> T) -> (T, Option<u128>) {
     (work(), None)
 }
 
-fn log_step(
+fn log_step<'a>(
     decoded: u64,
     decode_ms: Option<u128>,
     behind: u64,
     heard: usize,
     skipped: Option<u64>,
-    released: [Option<&TranscriptSegment>; 2],
+    released: impl IntoIterator<Item = &'a TranscriptSegment>,
     settled: bool,
 ) {
     let millis = |samples: u64| canonical_duration(samples).as_millis();
@@ -1845,7 +1839,6 @@ fn log_step(
         skipped_ms = skipped.map(millis),
         words = released
             .into_iter()
-            .flatten()
             .map(|segment| segment.as_str().split_whitespace().count())
             .sum::<usize>(),
         settled,
