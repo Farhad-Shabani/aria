@@ -124,7 +124,18 @@ pub enum BareKey {
     Escape,
 }
 
-/// What became of a bare key the listener asked about.
+/// Input observed on the tap that cannot be swallowed, reported so an active
+/// dictation undo can run or step aside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TapNotice {
+    EscapeHeld,
+    EscapeReleased,
+    Edit,
+    Other,
+    Reset,
+}
+
+/// What became of an input the listener asked about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Taken {
     /// Nothing took it, so it reaches the app.

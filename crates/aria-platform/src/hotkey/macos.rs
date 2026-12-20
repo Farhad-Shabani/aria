@@ -9,7 +9,7 @@
 //! shared state needs interior mutability but no synchronization. Shutdown
 //! and health checks happen between 100 ms run-loop slices.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,15 +20,15 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, CFString};
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventTapCallBack, CGEventTapLocation, CGEventTapOptions,
-    CGEventTapPlacement, CGEventTapProxy, CGEventType, CGPreflightListenEventAccess,
-    CGPreflightPostEventAccess,
+    CGEvent, CGEventField, CGEventSource, CGEventSourceStateID, CGEventTapCallBack,
+    CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventTimestamp,
+    CGEventType, CGPreflightListenEventAccess, CGPreflightPostEventAccess,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUserDefaults};
 
 use super::{
     AriaKey, BareKey, HotkeyState, KeyEvent, KeyRemap, ListenerEvent, Modifiers, Press,
-    PressDetector, Taken, TapRefusal,
+    PressDetector, Taken, TapNotice, TapRefusal,
 };
 use crate::accessibility::{self, Checked, Trust};
 use crate::delivery::RETURN_VIRTUAL_KEY;
@@ -60,6 +60,7 @@ const RETURN_KEY_CODE: i64 = RETURN_VIRTUAL_KEY as i64;
 const KEYPAD_ENTER_KEY_CODE: i64 = 0x4C;
 /// kVK_Escape
 const ESCAPE_KEY_CODE: i64 = 0x35;
+const ESCAPE_HOLD: Duration = Duration::from_millis(600);
 
 /// The key code of the key down and up macOS sends after Fn comes up alone.
 /// They run the action set in "Press fn key to".
@@ -136,11 +137,10 @@ enum KeyPhase {
     Up,
 }
 
-/// What the tap does with a Return or Escape key event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyHandling {
     /// Ask whether the key is taken, and swallow it if so.
-    Ask(BareKey),
+    Ask,
     /// Swallow it: it repeats a taken key.
     Swallow,
     /// Swallow the taken key's release, which ends it.
@@ -179,30 +179,59 @@ fn voids_the_press(key_code: i64, synthetic: bool, taken: Taken) -> bool {
 
 /// Only the person's own key ends a dictation: the Return delivery posts
 /// must reach the app.
-fn key_handling(
-    phase: KeyPhase,
-    bare: Option<BareKey>,
-    synthetic: bool,
-    swallowing: bool,
-) -> KeyHandling {
+fn key_handling(phase: KeyPhase, synthetic: bool, swallowing: bool) -> KeyHandling {
     if synthetic {
         return KeyHandling::Pass;
     }
-    match (phase, bare, swallowing) {
-        (KeyPhase::Down, Some(key), _) => KeyHandling::Ask(key),
-        (KeyPhase::Repeat, _, true) => KeyHandling::Swallow,
-        (KeyPhase::Up, _, true) => KeyHandling::End,
+    match (phase, swallowing) {
+        (KeyPhase::Down, false) => KeyHandling::Ask,
+        (KeyPhase::Down | KeyPhase::Repeat, true) => KeyHandling::Swallow,
+        (KeyPhase::Up, true) => KeyHandling::End,
         _ => KeyHandling::Pass,
     }
 }
 
+fn passed_input(code: i64, flags: u64) -> TapNotice {
+    if edits_text(code, flags) {
+        TapNotice::Edit
+    } else {
+        TapNotice::Other
+    }
+}
+
+fn edits_text(code: i64, flags: u64) -> bool {
+    const DELETE: i64 = 0x33;
+    const FORWARD_DELETE: i64 = 0x75;
+    const Z: i64 = 0x06;
+    const X: i64 = 0x07;
+    const V: i64 = 0x09;
+    match code {
+        DELETE | FORWARD_DELETE | RETURN_KEY_CODE | KEYPAD_ENTER_KEY_CODE => true,
+        _ if flags & COMMAND != 0 => matches!(code, Z | X | V),
+        // Control-D/H/K/W/Y edit in Cocoa text fields or a shell.
+        _ if flags & CONTROL != 0 => matches!(code, Z | X | V | 0x02 | 0x04 | 0x28 | 0x0D | 0x10),
+        // The main typing block, keypad operators and digits, and JIS punctuation.
+        _ => {
+            matches!(code, 0x00..=0x32 | 0x41 | 0x43 | 0x45 | 0x4B | 0x4E | 0x51..=0x59 | 0x5B..=0x5F)
+        }
+    }
+}
+
 pub struct MacOsHotkeyListener;
+
+#[derive(Clone, Copy)]
+struct EscapePress {
+    down: CGEventTimestamp,
+    deadline: Option<Instant>,
+}
 
 /// Shared between `listen` and the tap callbacks, same thread only — the
 /// callbacks run inside the run-loop slices `listen` drives.
 struct TapState<'a> {
     key: AriaKey,
     take: &'a dyn Fn(BareKey) -> Taken,
+    observe: &'a dyn Fn(TapNotice),
+    escape: Cell<Option<EscapePress>>,
     /// The key codes of the taken keys still down: their repeats and
     /// releases are swallowed too, and no other key's.
     taken_keys: RefCell<Vec<i64>>,
@@ -214,10 +243,16 @@ struct TapState<'a> {
 }
 
 impl<'a> TapState<'a> {
-    fn new(key: AriaKey, take: &'a dyn Fn(BareKey) -> Taken) -> Self {
+    fn new(
+        key: AriaKey,
+        take: &'a dyn Fn(BareKey) -> Taken,
+        observe: &'a dyn Fn(TapNotice),
+    ) -> Self {
         Self {
             key,
             take,
+            observe,
+            escape: Cell::new(None),
             taken_keys: RefCell::new(Vec::new()),
             detector: RefCell::new(PressDetector::new()),
             taps: RefCell::new(Vec::new()),
@@ -225,32 +260,55 @@ impl<'a> TapState<'a> {
         }
     }
 
-    /// What becomes of a Return, keypad Enter or Escape key event. A taken
-    /// key's repeats and release are swallowed with it.
     fn handle(&self, event_type: CGEventType, event: &CGEvent) -> Taken {
         let key_code =
             CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode);
-        let flags = CGEvent::flags(Some(event)).0;
         let synthetic =
             CGEvent::integer_value_field(Some(event), CGEventField::EventSourceUnixProcessID) != 0;
-        let bare = bare_key(self.key, key_code, flags);
         let swallowing = self.taken_keys.borrow().contains(&key_code);
-        match key_handling(key_phase(event_type, event), bare, synthetic, swallowing) {
-            KeyHandling::Ask(key) => {
-                let taken = (self.take)(key);
-                if taken != Taken::No && !swallowing {
-                    self.taken_keys.borrow_mut().push(key_code);
+        let phase = key_phase(event_type, event);
+        match key_handling(phase, synthetic, swallowing) {
+            KeyHandling::Ask => {
+                let flags = CGEvent::flags(Some(event)).0;
+                if let Some(bare) = bare_key(self.key, key_code, flags) {
+                    let taken = (self.take)(bare);
+                    if taken != Taken::No {
+                        self.taken_keys.borrow_mut().push(key_code);
+                        if key_code == ESCAPE_KEY_CODE {
+                            self.escape.set(Some(EscapePress {
+                                down: CGEvent::timestamp(Some(event)),
+                                deadline: Some(Instant::now() + ESCAPE_HOLD),
+                            }));
+                        }
+                        return taken;
+                    }
                 }
-                taken
+                (self.observe)(passed_input(key_code, flags));
+                Taken::No
             }
             KeyHandling::Swallow => Taken::KeepingPress,
             KeyHandling::End => {
+                if key_code == ESCAPE_KEY_CODE
+                    && let Some(press) = self.escape.take()
+                {
+                    let held = CGEvent::timestamp(Some(event)).saturating_sub(press.down);
+                    (self.observe)(if Duration::from_nanos(held) >= ESCAPE_HOLD {
+                        TapNotice::EscapeHeld
+                    } else {
+                        TapNotice::EscapeReleased
+                    });
+                }
                 self.taken_keys
                     .borrow_mut()
                     .retain(|taken| *taken != key_code);
                 Taken::KeepingPress
             }
-            KeyHandling::Pass => Taken::No,
+            KeyHandling::Pass => {
+                if phase == KeyPhase::Repeat && !synthetic {
+                    (self.observe)(passed_input(key_code, CGEvent::flags(Some(event)).0));
+                }
+                Taken::No
+            }
         }
     }
 
@@ -260,13 +318,39 @@ impl<'a> TapState<'a> {
     }
 
     fn tick(&self) {
-        let press = self.detector.borrow_mut().tick(Instant::now());
+        let now = Instant::now();
+        self.check_escape(now, || {
+            CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, ESCAPE_KEY_CODE as u16)
+        });
+        let press = self.detector.borrow_mut().tick(now);
         self.presses.borrow_mut().extend(press);
+    }
+
+    fn check_escape(&self, now: Instant, is_down: impl FnOnce() -> bool) {
+        let Some(press) = self
+            .escape
+            .get()
+            .filter(|press| press.deadline.is_some_and(|deadline| now >= deadline))
+        else {
+            return;
+        };
+        if is_down() {
+            self.escape.set(None);
+            (self.observe)(TapNotice::EscapeHeld);
+        } else {
+            // The release can be queued behind this tick. Its timestamp decides the hold.
+            self.escape.set(Some(EscapePress {
+                deadline: None,
+                ..press
+            }));
+        }
     }
 
     fn reset(&self) {
         // A taken key's release may be among the lost events.
         self.taken_keys.borrow_mut().clear();
+        self.escape.set(None);
+        (self.observe)(TapNotice::Reset);
         let press = self.detector.borrow_mut().reset();
         self.presses.borrow_mut().extend(press);
     }
@@ -286,7 +370,14 @@ impl<'a> TapState<'a> {
     /// How long the next run-loop slice may last: a pending hold cuts it
     /// short so the hold starts on time.
     fn slice_seconds(&self) -> f64 {
-        let Some(deadline) = self.detector.borrow().hold_deadline() else {
+        let Some(deadline) = self
+            .detector
+            .borrow()
+            .hold_deadline()
+            .into_iter()
+            .chain(self.escape.get().and_then(|press| press.deadline))
+            .min()
+        else {
             return RUN_LOOP_SLICE_SECONDS;
         };
         deadline
@@ -333,17 +424,18 @@ impl MacOsHotkeyListener {
         remap_of(&modifier_remaps(), key)
     }
 
-    /// `take` runs inside the tap callback for each bare Return or Escape
-    /// the person presses. Its answer says whether the key is swallowed, and
-    /// whether it voids the Aria key's press.
-    /// It must not block: every key event waits on it.
+    /// `take` and `observe` run inside the tap callbacks. `take` decides
+    /// whether a bare Return or Escape is swallowed and whether it voids the
+    /// Aria key's press; `observe` sees unswallowed input and Escape hold
+    /// outcomes. Every key event waits on them, so keep both bounded.
     pub fn listen(
         key: AriaKey,
         take: impl Fn(BareKey) -> Taken,
+        observe: impl Fn(TapNotice),
         events: impl Fn(ListenerEvent),
         should_stop: impl Fn() -> bool,
     ) {
-        let state = TapState::new(key, &take);
+        let state = TapState::new(key, &take, &observe);
         loop {
             if should_stop() {
                 return;
@@ -758,6 +850,7 @@ unsafe extern "C-unwind" fn listener_callback(
             }
         }
         CGEventType::LeftMouseDown | CGEventType::RightMouseDown | CGEventType::OtherMouseDown => {
+            (state.observe)(TapNotice::Other);
             state.feed(KeyEvent::MouseDown);
         }
         _ => {}
@@ -793,10 +886,7 @@ unsafe extern "C-unwind" fn blocker_callback(
                 CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode);
             let taken = match key_code {
                 GLOBE_KEY_CODE if state.key == AriaKey::Fn => Taken::KeepingPress,
-                RETURN_KEY_CODE | KEYPAD_ENTER_KEY_CODE | ESCAPE_KEY_CODE => {
-                    state.handle(event_type, event)
-                }
-                _ => Taken::No,
+                _ => state.handle(event_type, event),
             };
             let synthetic =
                 CGEvent::integer_value_field(Some(event), CGEventField::EventSourceUnixProcessID)
@@ -962,89 +1052,40 @@ mod tests {
     }
 
     #[test]
-    fn key_handling_follows_the_phase_the_key_and_whether_it_is_taken() {
-        let ret = Some(BareKey::Return);
-        let esc = Some(BareKey::Escape);
-        let rows = [
-            (
-                "a bare Return going down is asked",
-                KeyPhase::Down,
-                ret,
-                false,
-                false,
-                KeyHandling::Ask(BareKey::Return),
-            ),
-            (
-                "a bare Escape going down is asked",
-                KeyPhase::Down,
-                esc,
-                false,
-                false,
-                KeyHandling::Ask(BareKey::Escape),
-            ),
-            (
-                "a key that is not bare passes",
-                KeyPhase::Down,
-                None,
-                false,
-                false,
-                KeyHandling::Pass,
-            ),
-            (
-                "a synthetic Return passes",
-                KeyPhase::Down,
-                ret,
-                true,
-                false,
-                KeyHandling::Pass,
-            ),
-            (
-                "a synthetic Escape passes",
-                KeyPhase::Down,
-                esc,
-                true,
-                false,
-                KeyHandling::Pass,
-            ),
-            (
-                "a taken key's repeat is swallowed",
-                KeyPhase::Repeat,
-                ret,
-                false,
-                true,
-                KeyHandling::Swallow,
-            ),
-            (
-                "a taken key's release ends it",
-                KeyPhase::Up,
-                ret,
-                false,
-                true,
-                KeyHandling::End,
-            ),
-            (
-                "an untaken key's repeat passes",
-                KeyPhase::Repeat,
-                ret,
-                false,
-                false,
-                KeyHandling::Pass,
-            ),
-            (
-                "an untaken key's release passes",
-                KeyPhase::Up,
-                ret,
-                false,
-                false,
-                KeyHandling::Pass,
-            ),
-        ];
-        for (why, phase, bare, synthetic, swallowing, expected) in rows {
-            assert_eq!(
-                key_handling(phase, bare, synthetic, swallowing),
-                expected,
-                "{why}"
-            );
+    fn only_distinct_hardware_presses_can_trigger_undo() {
+        use KeyHandling::{Ask, End, Pass, Swallow};
+        use KeyPhase::{Down, Repeat, Up};
+        for phase in [Down, Repeat, Up] {
+            assert_eq!(key_handling(phase, true, false), Pass);
+            assert_eq!(key_handling(phase, true, true), Pass);
+        }
+        assert_eq!(key_handling(Down, false, false), Ask);
+        assert_eq!(key_handling(Down, false, true), Swallow);
+        assert_eq!(key_handling(Repeat, false, true), Swallow);
+        assert_eq!(key_handling(Up, false, true), End);
+        assert_eq!(key_handling(Repeat, false, false), Pass);
+        assert_eq!(key_handling(Up, false, false), Pass);
+    }
+
+    #[test]
+    fn typing_and_edit_commands_void_undo_but_saving_and_copying_do_not() {
+        for (code, flags) in [
+            (0, 0),
+            (0, SHIFT),
+            (0, OPTION),
+            (0x33, 0),
+            (0x75, OPTION),
+            (RETURN_KEY_CODE, SHIFT),
+            (KEYPAD_ENTER_KEY_CODE, 0),
+            (0x09, COMMAND),
+            (0x07, COMMAND),
+            (0x06, COMMAND),
+            (0x06, COMMAND | SHIFT),
+        ] {
+            assert_eq!(passed_input(code, flags), TapNotice::Edit);
+        }
+        for (code, flags) in [(0x01, COMMAND), (0x08, COMMAND), (0x7B, 0)] {
+            assert_eq!(passed_input(code, flags), TapNotice::Other);
         }
     }
 
@@ -1064,8 +1105,18 @@ mod tests {
     /// Feeds `state` one hardware key event with no modifier; true when
     /// the tap swallows it.
     fn swallowed(state: &TapState<'_>, key_code: i64, down: bool) -> bool {
+        swallowed_at(state, key_code, down, 1_000_000_000)
+    }
+
+    fn swallowed_at(
+        state: &TapState<'_>,
+        key_code: i64,
+        down: bool,
+        timestamp: CGEventTimestamp,
+    ) -> bool {
         let event =
             CGEvent::new_keyboard_event(None, key_code as u16, down).expect("keyboard event");
+        CGEvent::set_timestamp(Some(&event), timestamp);
         CGEvent::set_flags(Some(&event), objc2_core_graphics::CGEventFlags(0));
         CGEvent::set_integer_value_field(Some(&event), CGEventField::EventSourceUnixProcessID, 0);
         let event_type = if down {
@@ -1077,9 +1128,21 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_typing_reaches_the_router_as_edit_or_other_without_swallowing() {
+        let notices = RefCell::new(Vec::new());
+        let take = |_| panic!("ordinary keys do not ask to be swallowed");
+        let observe = |notice| notices.borrow_mut().push(notice);
+        let state = TapState::new(AriaKey::Fn, &take, &observe);
+        assert!(!swallowed(&state, 0, true));
+        assert!(!swallowed(&state, 0x7B, true));
+        assert_eq!(*notices.borrow(), [TapNotice::Edit, TapNotice::Other]);
+    }
+
+    #[test]
     fn each_taken_key_is_swallowed_until_its_own_release() {
         let take = |_| Taken::KeepingPress;
-        let state = TapState::new(AriaKey::RightOption, &take);
+        let observe = |_| {};
+        let state = TapState::new(AriaKey::RightOption, &take, &observe);
 
         assert!(swallowed(&state, RETURN_KEY_CODE, true), "Return is taken");
         assert!(swallowed(&state, ESCAPE_KEY_CODE, true), "then Escape");
@@ -1094,16 +1157,110 @@ mod tests {
     #[test]
     fn a_key_nothing_takes_reaches_the_app() {
         let take = |_| Taken::No;
-        let state = TapState::new(AriaKey::RightOption, &take);
+        let observe = |_| {};
+        let state = TapState::new(AriaKey::RightOption, &take, &observe);
 
         assert!(!swallowed(&state, ESCAPE_KEY_CODE, true));
         assert!(!swallowed(&state, ESCAPE_KEY_CODE, false));
     }
 
     #[test]
+    fn holding_one_taken_escape_fires_once_at_six_hundred_ms() {
+        let held = Cell::new(0);
+        let take = |_| Taken::VoidingPress;
+        let observe = |notice| {
+            if notice == TapNotice::EscapeHeld {
+                held.set(held.get() + 1);
+            }
+        };
+        let state = TapState::new(AriaKey::RightOption, &take, &observe);
+        assert!(swallowed(&state, ESCAPE_KEY_CODE, true));
+        let start = state.escape.get().unwrap().deadline.unwrap() - ESCAPE_HOLD;
+        state.check_escape(start + Duration::from_millis(599), || {
+            panic!("before threshold")
+        });
+        assert_eq!(held.get(), 0);
+        assert!(swallowed(&state, ESCAPE_KEY_CODE, true));
+        state.check_escape(start + Duration::from_millis(600), || true);
+        assert_eq!(held.get(), 1);
+        assert!(swallowed_at(&state, ESCAPE_KEY_CODE, false, 1_700_000_000));
+        state.check_escape(start + Duration::from_secs(2), || true);
+        assert_eq!(held.get(), 1);
+    }
+
+    #[test]
+    fn a_release_queued_past_the_deadline_uses_its_hardware_timestamp() {
+        for (up, expected) in [
+            (1_599_999_999, TapNotice::EscapeReleased),
+            (1_600_000_000, TapNotice::EscapeHeld),
+        ] {
+            let taken = RefCell::new(Vec::new());
+            let notices = RefCell::new(Vec::new());
+            let take = |key| {
+                taken.borrow_mut().push(key);
+                Taken::VoidingPress
+            };
+            let observe = |notice| notices.borrow_mut().push(notice);
+            let state = TapState::new(AriaKey::Fn, &take, &observe);
+            assert!(swallowed(&state, ESCAPE_KEY_CODE, true));
+            let late = state.escape.get().unwrap().deadline.unwrap() + Duration::from_millis(5);
+            state.check_escape(late, || false);
+            state.check_escape(late, || panic!("the pending release owns the decision"));
+            assert_eq!(*taken.borrow(), [BareKey::Escape]);
+            assert!(notices.borrow().is_empty());
+            assert!(swallowed_at(&state, ESCAPE_KEY_CODE, false, up));
+            assert_eq!(*notices.borrow(), [expected]);
+        }
+    }
+
+    #[test]
+    fn releasing_escape_early_leaves_the_next_tap_to_the_app() {
+        let cancelled = Cell::new(false);
+        let released = Cell::new(false);
+        let take = |key| match key {
+            BareKey::Escape if !cancelled.replace(true) => Taken::VoidingPress,
+            _ => Taken::No,
+        };
+        let observe = |notice| match notice {
+            TapNotice::EscapeHeld => panic!("a tap must not undo"),
+            TapNotice::EscapeReleased => released.set(true),
+            _ => {}
+        };
+        let state = TapState::new(AriaKey::RightOption, &take, &observe);
+        assert!(swallowed(&state, ESCAPE_KEY_CODE, true));
+        assert!(cancelled.get());
+        assert!(swallowed(&state, ESCAPE_KEY_CODE, false));
+        assert!(released.get());
+        assert!(!swallowed(&state, ESCAPE_KEY_CODE, true));
+        assert!(!swallowed(&state, ESCAPE_KEY_CODE, false));
+        state.check_escape(Instant::now() + ESCAPE_HOLD, || true);
+    }
+
+    #[test]
+    fn a_lost_escape_release_cannot_fire_after_the_tap_resets() {
+        let taken = RefCell::new(Vec::new());
+        let notices = RefCell::new(Vec::new());
+        let take = |key| {
+            taken.borrow_mut().push(key);
+            Taken::VoidingPress
+        };
+        let observe = |notice| notices.borrow_mut().push(notice);
+        let state = TapState::new(AriaKey::Fn, &take, &observe);
+        assert!(swallowed(&state, ESCAPE_KEY_CODE, true));
+        state.reset();
+        state.check_escape(Instant::now() + ESCAPE_HOLD, || true);
+        assert_eq!(*taken.borrow(), [BareKey::Escape]);
+        assert_eq!(*notices.borrow(), [TapNotice::Reset]);
+    }
+
+    #[test]
     fn only_the_taken_keys_release_is_swallowed() {
-        let take = |_| Taken::KeepingPress;
-        let state = TapState::new(AriaKey::RightOption, &take);
+        let take = |key| match key {
+            BareKey::Return => Taken::KeepingPress,
+            BareKey::Escape => Taken::No,
+        };
+        let observe = |_| {};
+        let state = TapState::new(AriaKey::RightOption, &take, &observe);
 
         assert!(
             swallowed(&state, RETURN_KEY_CODE, true),

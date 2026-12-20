@@ -1,5 +1,5 @@
 //! The Aria key as a trigger, owned by a persistent daemon. The listener
-//! turns keys into presses and bare keys; the key router decides what
+//! turns keys into presses and tap notices; the key router decides what
 //! each one means.
 
 mod router;
@@ -10,7 +10,7 @@ use super::subscriptions::Subscriptions;
 use super::tasks::Supervised;
 use crate::ipc::HOTKEY_HEALTH_SERVICE;
 use aria_platform::hotkey::{
-    AriaKey, BareKey, HotkeyState, ListenerEvent, PlatformHotkeyListener, Taken,
+    AriaKey, BareKey, HotkeyState, ListenerEvent, PlatformHotkeyListener, Taken, TapNotice,
 };
 use router::{Hold, KeyRouter};
 use std::sync::Arc;
@@ -20,11 +20,16 @@ use tonic_health::ServingStatus;
 use tonic_health::server::HealthReporter;
 
 /// The blocking platform listener; tests swap in a fake.
-type Listener = fn(AriaKey, &dyn Fn(BareKey) -> Taken, &dyn Fn(ListenerEvent), &dyn Fn() -> bool);
+type Listener = fn(
+    AriaKey,
+    &dyn Fn(BareKey) -> Taken,
+    &dyn Fn(TapNotice),
+    &dyn Fn(ListenerEvent),
+    &dyn Fn() -> bool,
+);
 
 pub(super) struct HotkeyTrigger {
     key: watch::Receiver<AriaKey>,
-    /// Shared with the listener thread, which asks it about each bare key.
     router: Arc<KeyRouter>,
     health: HealthReporter,
     /// None until a listener reports, and after one fails.
@@ -46,6 +51,7 @@ impl Supervised for HotkeyTrigger {
         if exit == HotkeyExit::Failed {
             self.publish(None).await;
         }
+        self.router.drain().await;
     }
 }
 
@@ -64,8 +70,8 @@ impl HotkeyTrigger {
             router: Arc::new(KeyRouter::new(dictation, chat, runtime, subscriptions)),
             health,
             state,
-            listener: |key, take, events, should_stop| {
-                PlatformHotkeyListener::listen(key, take, events, should_stop);
+            listener: |key, take, observe, events, should_stop| {
+                PlatformHotkeyListener::listen(key, take, observe, events, should_stop);
             },
         }
     }
@@ -108,14 +114,15 @@ impl HotkeyTrigger {
         let listener = self.listener;
         let router = Arc::clone(&self.router);
         let mut listener = tokio::task::spawn_blocking(move || {
-            let take = |key| router.take(key);
             let events = |event| {
                 if events.try_send(event).is_err() {
                     tracing::warn!(trigger = "hotkey", ?event, "hotkey event dropped");
                 }
             };
+            let take = |key| router.take_bare(key);
+            let observe = |notice| router.observe(notice);
             let should_stop = || stop.is_cancelled() || rearm.has_changed().unwrap_or(true);
-            listener(current, &take, &events, &should_stop);
+            listener(current, &take, &observe, &events, &should_stop);
         });
 
         // Dropped with this listener, which cancels a hold it can no longer
@@ -302,7 +309,7 @@ mod tests {
         let trigger = trigger(
             watch,
             Arc::new(Subscriptions::new()),
-            |key, _take, _events, should_stop| {
+            |key, _take, _observe, _events, should_stop| {
                 ARMED.lock().expect("armed keys").push(key);
                 park_until(should_stop);
             },
@@ -332,7 +339,7 @@ mod tests {
         let trigger = trigger(
             watch,
             subscriptions,
-            |_key, _take, events, should_stop| {
+            |_key, _take, _observe, events, should_stop| {
                 events(ListenerEvent::Press(Press::Combo(Combo::Shift)));
                 park_until(should_stop);
             },
@@ -399,7 +406,7 @@ mod tests {
             router: Arc::new(KeyRouter::new(handle, chat, dictation, subscriptions)),
             health,
             state: watch::channel(None).0,
-            listener: |_key, _take, events, should_stop| {
+            listener: |_key, _take, _observe, events, should_stop| {
                 events(ListenerEvent::Press(Press::Tap));
                 park_until(should_stop);
             },
@@ -428,7 +435,7 @@ mod tests {
         let mut trigger = trigger(
             watch,
             subscriptions,
-            |_key, _take, events, should_stop| {
+            |_key, _take, _observe, events, should_stop| {
                 events(ListenerEvent::Armed);
                 // Queued behind Armed, so its arrival means Armed was handled.
                 events(ListenerEvent::Press(Press::Combo(Combo::Shift)));
@@ -461,7 +468,7 @@ mod tests {
         let mut trigger = trigger(
             watch,
             Arc::new(Subscriptions::new()),
-            |_key, _take, events, _should_stop| {
+            |_key, _take, _observe, events, _should_stop| {
                 events(ListenerEvent::Armed);
                 panic!("the listener fails after arming");
             },
@@ -492,7 +499,7 @@ mod tests {
         let mut trigger = trigger(
             watch,
             subscriptions,
-            |_key, _take, events, should_stop| {
+            |_key, _take, _observe, events, should_stop| {
                 events(ListenerEvent::TapRefused(TapRefusal::for_test(false, true)));
                 events(ListenerEvent::TapRefused(TapRefusal::for_test(
                     false, false,

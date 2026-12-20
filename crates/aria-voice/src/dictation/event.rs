@@ -71,6 +71,12 @@ pub enum DictationStage {
     SegmentQueued,
     /// Aria skipped a held or automatic Return. Follows the terminal stage.
     ReturnDropped,
+    Undone {
+        id: RecordingId,
+    },
+    UndoRefused {
+        id: RecordingId,
+    },
 }
 
 /// What records a recording.
@@ -176,6 +182,8 @@ impl DictationStage {
             Self::SegmentDelivered => "segment delivered",
             Self::SegmentQueued => "segment queued",
             Self::ReturnDropped => "return dropped",
+            Self::Undone { .. } => "undone",
+            Self::UndoRefused { .. } => "undo refused",
             Self::SpeakerChanged(..) => "voice heard",
         }
     }

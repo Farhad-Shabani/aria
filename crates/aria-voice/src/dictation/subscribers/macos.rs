@@ -100,6 +100,8 @@ impl Cue {
             | DictationStage::SpeakerChanged(..)
             // The overlay shows it; the stop cue already played.
             | DictationStage::ReturnDropped
+            | DictationStage::Undone { .. }
+            | DictationStage::UndoRefused { .. }
             | DictationStage::Cancelled => None,
         }
     }

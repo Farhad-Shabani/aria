@@ -35,6 +35,7 @@ use aria_voice::microphone::Gate;
 use aria_voice::stt::Language;
 use std::path::Path;
 use std::sync::Arc;
+use tokio_util::task::TaskTracker;
 use tonic_health::server::HealthReporter;
 
 const CALL_EVENT_THREAD: &str = "aria-dictation-call";
@@ -91,6 +92,7 @@ pub(in crate::daemon) struct DictationRuntime {
     history: Arc<HistoryStore>,
     microphone: Arc<Gate>,
     retry: Lazy<RetrySetup, ConfigError>,
+    undo_removals: TaskTracker,
 }
 
 pub(super) struct RetrySetup {
@@ -201,6 +203,7 @@ impl DictationRuntime {
                     })
                 },
             ))),
+            undo_removals: TaskTracker::new(),
         }
     }
 
@@ -219,6 +222,7 @@ impl DictationRuntime {
                     aria_kit::audio::CaptureError::SourceGone,
                 ))
             }))),
+            undo_removals: TaskTracker::new(),
         }
     }
 
@@ -296,6 +300,7 @@ impl DictationRuntime {
             }),
             history,
             microphone: Arc::clone(&microphone),
+            undo_removals: TaskTracker::new(),
         };
         let follower =
             EngineFollower::new(slot, parts, microphone, cache, context.home.clone(), health);
@@ -313,6 +318,41 @@ impl DictationRuntime {
     /// The dictation holding the microphone, as a key sees it.
     pub(in crate::daemon) fn active_dictation(&self) -> Option<ActiveDictation> {
         self.microphone.active_dictation()
+    }
+
+    fn active_undo(&self) -> Option<Arc<aria_voice::dictation::Undo>> {
+        self.ready()?.coordinator.active_undo()
+    }
+
+    pub(in crate::daemon) fn request_undo(&self) {
+        if let Some(undo) = self.active_undo()
+            && let Some(removal) = undo.request_undo()
+        {
+            self.undo_removals.spawn_blocking(move || removal.run());
+        }
+    }
+
+    pub(in crate::daemon) fn discard_undo(&self) {
+        if let Some(undo) = self.active_undo() {
+            undo.discard();
+        }
+    }
+
+    pub(in crate::daemon) fn edited_during_undo(&self) {
+        if let Some(undo) = self.active_undo() {
+            undo.edited();
+        }
+    }
+
+    pub(in crate::daemon) fn interrupt_undo(&self) {
+        if let Some(undo) = self.active_undo() {
+            undo.interrupt();
+        }
+    }
+
+    pub(in crate::daemon) async fn drain_undo(&self) {
+        self.undo_removals.close();
+        self.undo_removals.wait().await;
     }
 
     /// Ends the named recording and lets it finish transcribing. Returns false
@@ -338,10 +378,8 @@ impl DictationRuntime {
             let DictationEvent::Stage(stage) = event else {
                 return daemon.emit(event);
             };
-            // Some callers reject unknown progress stages, or end on the
-            // terminal one. Voice feedback, queued segments, vocabulary
-            // readiness, loudness and a dropped Return reach the overlay
-            // subscription instead.
+            // Some callers reject unknown progress stages or stop reading
+            // at the terminal stage. Only subscribers get overlay updates.
             if !matches!(
                 stage,
                 DictationStage::SpeakerChanged(_)
@@ -350,6 +388,8 @@ impl DictationRuntime {
                     | DictationStage::Loudness { .. }
                     | DictationStage::SegmentQueued
                     | DictationStage::ReturnDropped
+                    | DictationStage::Undone { .. }
+                    | DictationStage::UndoRefused { .. }
             ) && let Some(sink) = sink.upgrade()
             {
                 daemon.emit(stage.clone());
@@ -924,45 +964,55 @@ mod event_tests {
         drop(operation);
     }
 
-    #[test]
-    fn overlay_stages_reach_subscribers_without_changing_call_progress() {
+    #[tokio::test]
+    async fn overlay_stages_reach_subscribers_without_changing_call_progress() {
+        use tokio_stream::StreamExt;
+
         let (_directory, mut runtime) = detached_runtime();
-        let (broadcast, received) = channel();
-        runtime.emitter = EventEmitter::forwarded_by(move |event: DictationEvent| {
-            broadcast.send(event).unwrap();
-        });
-        let (call, progress) = channel();
-        let events = runtime.emitter_for_call(move |stage| call.send(stage).unwrap());
-        let operation = runtime.operation_emitter(Some(&events));
-        let voice = DictationStage::SpeakerChanged(aria_voice::dictation::HeardSpeaker::KeptOut);
-        let capturing = DictationStage::Capturing {
-            id: aria_voice::dictation::RecordingId(1),
-            microphone: aria_voice::dictation::CapturedMicrophone::Prerecorded,
-        };
-        let vocabulary = DictationStage::Vocabulary {
-            id: aria_voice::dictation::RecordingId(1),
-            readiness: aria_voice::dictation::VocabularyReadiness::Ready,
-        };
-        operation.emit(capturing.clone());
-        operation.emit(vocabulary.clone());
-        operation.emit(voice.clone());
-        operation.emit(DictationStage::SegmentQueued);
-        operation.emit(DictationStage::Transcribing);
-        assert_eq!(received.recv().unwrap(), DictationEvent::Stage(capturing));
-        assert_eq!(received.recv().unwrap(), DictationEvent::Stage(vocabulary));
-        assert_eq!(received.recv().unwrap(), DictationEvent::Stage(voice));
-        assert_eq!(
-            received.recv().unwrap(),
-            DictationEvent::Stage(DictationStage::SegmentQueued)
-        );
-        assert_eq!(
-            received.recv().unwrap(),
-            DictationEvent::Stage(DictationStage::Transcribing)
-        );
-        assert_eq!(
-            progress.recv_timeout(Duration::from_secs(2)).unwrap(),
-            DictationStage::Transcribing
-        );
+        let subscriptions = Arc::new(Subscriptions::new());
+        let mut stream = subscriptions.subscribe().unwrap();
+        runtime.emitter = forward_events(subscriptions, |_| {});
+        let id = RecordingId(1);
+        let timeout = Duration::from_secs(2);
+        for result in [
+            DictationStage::Undone { id },
+            DictationStage::UndoRefused { id },
+        ] {
+            let (call, progress) = channel();
+            let events = runtime.emitter_for_call(move |stage| call.send(stage).unwrap());
+            let operation = runtime.operation_emitter(Some(&events));
+            for stage in [
+                DictationStage::Capturing {
+                    id,
+                    microphone: aria_voice::dictation::CapturedMicrophone::Prerecorded,
+                },
+                DictationStage::Vocabulary {
+                    id,
+                    readiness: aria_voice::dictation::VocabularyReadiness::Ready,
+                },
+                DictationStage::SpeakerChanged(aria_voice::dictation::HeardSpeaker::KeptOut),
+                DictationStage::SegmentQueued,
+                DictationStage::Transcribing,
+                DictationStage::Cancelled,
+                result,
+            ] {
+                operation.emit(stage.clone());
+                let received = tokio::time::timeout(timeout, stream.next()).await.unwrap();
+                assert_eq!(
+                    received.unwrap().unwrap(),
+                    crate::ipc::wire::Event::from(stage)
+                );
+            }
+            drop(operation);
+            drop(events);
+            for expected in [DictationStage::Transcribing, DictationStage::Cancelled] {
+                assert_eq!(progress.recv_timeout(timeout).unwrap(), expected);
+            }
+            assert!(matches!(
+                progress.recv_timeout(timeout),
+                Err(RecvTimeoutError::Disconnected)
+            ));
+        }
     }
 
     #[test]
@@ -1307,6 +1357,7 @@ mod history_tests {
                     history,
                     microphone,
                     retry: Lazy::new(|| Err(ConfigError::WakeRequiresMicrophone)),
+                    undo_removals: TaskTracker::new(),
                 },
             }
         }
@@ -1728,5 +1779,35 @@ mod history_tests {
             check_retry(&CancelToken::never(), Deadline::after(Duration::ZERO)),
             Err(HistoryError::Timeout)
         ));
+    }
+
+    #[tokio::test]
+    async fn drain_undo_waits_for_an_in_flight_removal() {
+        let directory = tempfile::TempDir::new().expect("the test directory should be created");
+        let runtime = DictationRuntime::detached(Arc::new(
+            SettingsStore::open(directory.path().join("settings.toml"))
+                .expect("the settings store should open"),
+        ));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        runtime.undo_removals.spawn_blocking(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("removal should start");
+
+        let mut draining = std::pin::pin!(runtime.drain_undo());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut draining)
+                .await
+                .is_err(),
+            "drain_undo must wait while a removal is still running"
+        );
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(2), draining)
+            .await
+            .expect("drain_undo should finish once the removal completes");
     }
 }

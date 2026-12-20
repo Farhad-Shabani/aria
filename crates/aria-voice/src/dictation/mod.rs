@@ -26,6 +26,7 @@ pub mod subscribers;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 mod transcripts;
+mod undo;
 
 pub use aria_platform::delivery::OutputMode;
 pub use cursor::Cursor;
@@ -52,6 +53,7 @@ pub use transcripts::{
     Backlog, Delivered, DeliveryOutcome, Held, Paced, ReturnOffer, TranscriptSink, Utterance,
     word_count,
 };
+pub use undo::Undo;
 
 /// Names one recording for as long as the daemon that took it runs. What
 /// `Stop` names.

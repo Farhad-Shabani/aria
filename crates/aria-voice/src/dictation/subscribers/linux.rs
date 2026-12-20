@@ -48,6 +48,8 @@ impl LinuxFeedback {
             | DictationStage::SegmentQueued
             | DictationStage::SpeakerChanged(..)
             | DictationStage::ReturnDropped
+            | DictationStage::Undone { .. }
+            | DictationStage::UndoRefused { .. }
             | DictationStage::Cancelled => {}
         }
     }

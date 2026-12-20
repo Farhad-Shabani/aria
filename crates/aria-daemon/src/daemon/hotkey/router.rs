@@ -12,7 +12,7 @@ use super::super::dictation::{
 use super::super::operation::CallError;
 use super::super::subscriptions::Subscriptions;
 use aria_platform::delivery::frontmost_process;
-use aria_platform::hotkey::{BareKey, Combo, Press, Taken};
+use aria_platform::hotkey::{BareKey, Combo, Press, Taken, TapNotice};
 use aria_voice::dictation::{
     ActiveDictation, DictationError, DictationOutcome, DictationRequest, DictationStage,
     EscapeRule, StopMode,
@@ -137,6 +137,10 @@ impl KeyRouter {
         }
     }
 
+    pub(super) async fn drain(&self) {
+        self.runtime.drain_undo().await;
+    }
+
     /// Does what `press` means. `hold` is the hold in progress, owned by
     /// the listener it came from.
     pub(super) fn press(&self, press: Press, hold: &mut Option<Hold>) {
@@ -162,9 +166,16 @@ impl KeyRouter {
         }
     }
 
-    /// What becomes of a bare key the person pressed. Runs inside the
-    /// hotkey tap, which every keystroke waits on.
-    pub(super) fn take(&self, key: BareKey) -> Taken {
+    pub(super) fn observe(&self, notice: TapNotice) {
+        match notice {
+            TapNotice::EscapeHeld => self.runtime.request_undo(),
+            TapNotice::Reset => self.runtime.discard_undo(),
+            TapNotice::Edit => self.runtime.edited_during_undo(),
+            TapNotice::EscapeReleased | TapNotice::Other => self.runtime.interrupt_undo(),
+        }
+    }
+
+    pub(super) fn take_bare(&self, key: BareKey) -> Taken {
         let dictation = self.runtime.active_dictation();
         match key {
             // The press goes on: a taken Return stops the recording by itself.

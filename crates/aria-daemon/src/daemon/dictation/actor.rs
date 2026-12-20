@@ -184,6 +184,7 @@ impl DictationActor {
         while let Some(finished) = self.jobs.join_next().await {
             observe(finished);
         }
+        self.runtime.drain_undo().await;
     }
 }
 

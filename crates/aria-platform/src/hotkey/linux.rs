@@ -22,7 +22,7 @@ use rustix::time::{ClockId, clock_gettime};
 
 use super::{
     AriaKey, BareKey, HotkeyState, KeyEvent, KeyRemap, ListenerEvent, Modifiers, Press,
-    PressDetector, Taken,
+    PressDetector, Taken, TapNotice,
 };
 
 #[cfg(not(target_pointer_width = "64"))]
@@ -120,11 +120,12 @@ impl LinuxHotkeyListener {
         }
     }
 
-    /// Devices are only read, so every key reaches the app and `take` is
-    /// never asked.
+    /// Devices are only read, so every key reaches the app and `take` and
+    /// `observe` are never called.
     pub fn listen(
         key: AriaKey,
         _take: impl Fn(BareKey) -> Taken,
+        _observe: impl Fn(TapNotice),
         events: impl Fn(ListenerEvent),
         should_stop: impl Fn() -> bool,
     ) {
