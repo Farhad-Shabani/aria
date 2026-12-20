@@ -26,6 +26,58 @@ use super::number_words::{
 use super::symbol_words::{MAX_NAME_WORDS, is_symbol, leading_name};
 use super::vocabulary::{VocabularyMatcher, built_in};
 
+pub(super) fn claim_written_names(
+    text: &str,
+    vocabulary: &VocabularyMatcher,
+    phrases: &[Range<usize>],
+    claimed: &mut Claimed<'_>,
+) {
+    let candidate = |word: &Word<'_>| {
+        word.claim.is_none()
+            && opens_a_known_name(
+                text[word.span.clone()].trim_start_matches(|c: char| !c.is_alphanumeric()),
+            )
+    };
+    let Some(first) = claimed.words().iter().position(candidate) else {
+        return;
+    };
+    let words = claimed.take_words();
+    let scan = Scan::new(text, &words, vocabulary, phrases, false);
+    let mut from = 0;
+    for index in first..words.len() {
+        if !scan.opens_a_known_name(index) {
+            continue;
+        }
+        let start = words[index].span.start;
+        if index + 1 == words.len() {
+            if scan.ends_bare() {
+                claimed.defer_at(start);
+            }
+            break;
+        }
+        let Some(digits) = scan.following(index) else {
+            continue;
+        };
+        if !is_in_digits(digits) || scan.written_unit_to(index + 1).is_some() {
+            continue;
+        }
+        match scan.name_at(index, NameNumber::Digits(digits)) {
+            Name::Known { typed, .. } => {
+                if typed.end == words.len() && scan.ends_bare() {
+                    claimed.defer_at(start);
+                }
+                claimed.extend(words[from..index].iter().cloned());
+                let span = start..words[typed.end - 1].span.end;
+                claimed.push(Word::claimed(span, Cow::Owned(typed.text)));
+                from = typed.end;
+            }
+            Name::MayJoin => claimed.defer_at(start),
+            Name::Apart => {}
+        }
+    }
+    claimed.extend(words.into_iter().skip(from));
+}
+
 /// Claims each run of number words that has one clear written form as
 /// digits: "two point five" → `2.5`, "twenty fifteen" → `2015`, "nine five
 /// five" → `955`, "two point four point zero" → `2.4.0`. Other runs stay
@@ -78,7 +130,11 @@ pub(super) fn claim(
             }
         }
         if scan.opens_a_known_name(index) {
-            let name = scan.name_at(index);
+            let name = scan
+                .number_after_capital(index)
+                .map_or(Name::Apart, |written| {
+                    scan.name_at(index, NameNumber::English(written))
+                });
             if scan.ends_bare() && scan.may_go_on_after_capital(index, &name) {
                 claimed.defer_at(words[index].span.start);
             }
@@ -167,6 +223,11 @@ fn is_in_digits(typed: &str) -> bool {
 struct Written {
     end: usize,
     text: String,
+}
+
+enum NameNumber<'a> {
+    Digits(&'a str),
+    English(Written),
 }
 
 enum Name {
@@ -351,27 +412,27 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
     ///
     /// The two read across one space, as the spoken form of a dictionary
     /// word does. So a word the dictionary lists is typed its way first.
-    fn name_at(&self, index: usize) -> Name {
-        let Some(written) = self.number_after_capital(index) else {
-            return Name::Apart;
+    fn name_at(&self, index: usize, input: NameNumber<'_>) -> Name {
+        let (end, written) = match &input {
+            NameNumber::Digits(digits) => (index + 2, *digits),
+            NameNumber::English(written) => (written.end, written.text.as_str()),
         };
-        let last = written.end - 1;
+        let last = end - 1;
         let trail = self.part(last).map_or("", |part| part.trail);
-        let number = written.text.strip_suffix(trail).unwrap_or(&written.text);
+        let number = written.strip_suffix(trail).unwrap_or(written);
         let one_space_apart = (index..last)
             .all(|at| &self.text[self.words[at].span.end..self.words[at + 1].span.start] == " ");
         let letter = self.heard(index).unwrap_or_default();
         let known = is_known_name(letter, number);
-        if !(known || may_open_a_version(letter, number))
-            || !one_space_apart
-            || self.overlaps_phrase(index, last)
-        {
+        let version =
+            || matches!(input, NameNumber::English(_)) && may_open_a_version(letter, number);
+        if !(known || version()) || !one_space_apart || self.overlaps_phrase(index, last) {
             return Name::Apart;
         }
         let spells_on =
             |at: usize| self.following(at - 1).is_some() && self.heard(at).is_some_and(is_capital);
-        if spells_on(written.end) && self.heard(written.end) != Some("I") {
-            let to_the_end = self.ends_bare() && (written.end..self.words.len()).all(spells_on);
+        if spells_on(end) && self.heard(end) != Some("I") {
+            let to_the_end = self.ends_bare() && (end..self.words.len()).all(spells_on);
             return match to_the_end && known {
                 true => Name::MayJoin,
                 false => Name::Apart,
@@ -385,14 +446,11 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
                 .is_some_and(|run| matches!(self.spelling(&run), Spelling::LoneDigit { .. }));
             let typed = match lone_digit {
                 true => self.words[index + 1].typed(self.text),
-                false => &written.text,
+                false => written,
             };
             let said = format!("{} {typed}", self.words[index].typed(self.text));
             return Name::Known {
-                typed: Written {
-                    end: written.end,
-                    text: said,
-                },
+                typed: Written { end, text: said },
                 name,
             };
         }
@@ -400,7 +458,7 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
         let listed = self.vocabulary.spelling_of_name(&written_name);
         Name::Known {
             typed: Written {
-                end: written.end,
+                end,
                 text: format!("{lead}{}{trail}", listed.unwrap_or(&written_name)),
             },
             name,
@@ -414,17 +472,7 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
             return None;
         }
         match self.run_from(start) {
-            None => {
-                let digits = self.heard(start).filter(|digits| is_in_digits(digits))?;
-                if self.written_measured_to(start).is_some() {
-                    return None;
-                }
-                let end = start + 1;
-                Some(Written {
-                    end,
-                    text: self.punctuated(start, digits, end),
-                })
-            }
+            None => self.written_digits(start),
             Some(run) if self.spoken_measured_to(&run).is_some() => None,
             Some(run) => match self.spelling(&run) {
                 Spelling::Written {
@@ -438,6 +486,18 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
                 _ => None,
             },
         }
+    }
+
+    fn written_digits(&self, start: usize) -> Option<Written> {
+        let digits = self.heard(start).filter(|digits| is_in_digits(digits))?;
+        if self.written_measured_to(start).is_some() {
+            return None;
+        }
+        let end = start + 1;
+        Some(Written {
+            end,
+            text: self.punctuated(start, digits, end),
+        })
     }
 
     /// Whether the word at `index` is in a built-in word said there. One a
@@ -475,6 +535,13 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
     /// spelling doesn't hold that: a unit's sign, as in "10%", "4 %" or "4
     /// °C", or the unit or meridiem said next.
     fn measured_to(&self, last: usize, is_a_time: bool) -> Option<usize> {
+        self.written_unit_to(last).or_else(|| {
+            self.is_measured_by_next(last, is_a_time)
+                .then_some(last + 2)
+        })
+    }
+
+    fn written_unit_to(&self, last: usize) -> Option<usize> {
         let trail = self.part(last)?.trail;
         if trail.starts_with(unit::is_sign) {
             return Some(last + 1);
@@ -484,7 +551,11 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
                 let span = self.words[last].span.end..self.words[last + 1].span.start;
                 next.lead.starts_with(unit::is_sign) && !self.text[span].contains('\n')
             });
-        (sign_next || self.is_measured_by_next(last, is_a_time)).then_some(last + 2)
+        let short_unit = || {
+            self.following(last).is_some()
+                && self.heard(last + 1).is_some_and(unit::is_short_for_a_unit)
+        };
+        (sign_next || short_unit()).then_some(last + 2)
     }
 
     /// "times" counts how often, as a unit counts. "am" is also a verb, so
@@ -496,10 +567,7 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
         };
         let meridiem =
             || Meridiem::parse(heard).is_some_and(|(_, form)| form != Form::AlsoAVerb || is_a_time);
-        unit::names_a_unit(next)
-            || unit::is_short_for_a_unit(heard)
-            || next == "times"
-            || meridiem()
+        unit::names_a_unit(next) || next == "times" || meridiem()
     }
 
     /// The number words from `start` on that read on from each other, with
@@ -837,7 +905,7 @@ mod tests {
     use rstest::rstest;
 
     use super::super::super::{SentenceBoundary, Sources};
-    use super::super::correction::Preceding;
+    use super::super::correction::{CorrectionMode, Preceding};
     use super::super::corrector::tests::{listing, streamed};
     use super::super::deferred::DeferredWords;
     use super::super::{VocabularyMatcher, Writing};
@@ -1096,6 +1164,21 @@ mod tests {
     }
 
     #[rstest]
+    #[case::automatic("auto")]
+    #[case::german("de")]
+    fn written_versions_keep_the_listed_case(#[case] language: &str) {
+        let corrected = listing(&["V1.2"]).correct_spoken_in(
+            "install V 1.2",
+            Writing::Commands,
+            &language.parse().unwrap(),
+        );
+        assert_eq!(
+            corrected.map(|text| text.text).as_deref(),
+            Some("install V1.2")
+        );
+    }
+
+    #[rstest]
     #[case::said_with_point("V1.2", "install V one point two", "install V1.2")]
     #[case::written_fraction("V1.2", "install V one .2", "install V1.2")]
     #[case::said_with_dot("V1.2.3", "install V one dot two dot three", "install V1.2.3")]
@@ -1119,9 +1202,9 @@ mod tests {
             text,
             Sources::default(),
             SentenceBoundary::Unknown,
-            |_| Preceding::Start,
+            &CorrectionMode::ENGLISH_COMMANDS,
             &VocabularyMatcher::default(),
-            Writing::Commands,
+            |_| Preceding::Start,
         );
         assert_eq!(undeferred.text, text);
     }

@@ -7,8 +7,8 @@ use super::super::sentences::{
     HeardBoundary, Punctuated, SentenceBoundary, SentenceEnds, without_owed_mark,
 };
 use super::super::spacing::{Attachment, Caret, Ending, Lead, Spacing};
-use super::super::{Sources, TranscriptSegment};
-use super::correction::{PhraseEdges, Preceding};
+use super::super::{Language, Sources, TranscriptSegment};
+use super::correction::{CorrectionMode, PhraseEdges, Preceding};
 use super::deferred::{DeferredWords, Undeferred};
 use super::{Corrected, VocabularyMatcher, Writing};
 #[cfg(feature = "latency-bench")]
@@ -33,7 +33,7 @@ use crate::marks;
 /// ```
 pub struct SegmentCorrector<'a> {
     vocabulary: Vocabulary<'a>,
-    writing: Writing,
+    mode: CorrectionMode,
     mark_timing: MarkTiming,
     words: DeferredWords,
     after_symbol: bool,
@@ -61,7 +61,7 @@ impl<'a> SegmentCorrector<'a> {
     fn new_with(vocabulary: &'a VocabularyMatcher, mark_timing: MarkTiming) -> Self {
         Self {
             vocabulary: Vocabulary::Borrowed(vocabulary),
-            writing: Writing::default(),
+            mode: CorrectionMode::ENGLISH_COMMANDS,
             mark_timing,
             words: DeferredWords::default(),
             after_symbol: false,
@@ -72,7 +72,14 @@ impl<'a> SegmentCorrector<'a> {
     }
 
     pub fn with_writing(mut self, writing: Writing) -> Self {
-        self.writing = writing;
+        self.mode.writing = writing;
+        self
+    }
+
+    /// Corrects text heard in `language`, as
+    /// [`VocabularyMatcher::correct_spoken_in`] does. English by default.
+    pub fn with_language(mut self, language: Language) -> Self {
+        self.mode.language = language;
         self
     }
 
@@ -138,9 +145,9 @@ impl<'a> SegmentCorrector<'a> {
             segment,
             sources,
             boundary_before,
-            |ended_before| preceding(text, sentences, ended_before, after_symbol),
+            &self.mode,
             &self.vocabulary,
-            self.writing,
+            |ended_before| preceding(text, sentences, ended_before, after_symbol),
         );
         let typed = self.correct(undeferred);
         #[cfg(feature = "latency-bench")]
@@ -260,7 +267,8 @@ impl<'a> SegmentCorrector<'a> {
         let (corrected, after_symbol) = self.vocabulary.correct_spoken_after_with_phrases(
             &text,
             before,
-            self.writing,
+            self.mode.writing,
+            &self.mode.language,
             phrase_edges,
         );
         let corrected = corrected.unwrap_or(Corrected {
@@ -573,6 +581,38 @@ pub(super) mod tests {
         }
         assert_eq!(prose.finish().text, "and/or");
         assert_eq!(commands.finish().text, "and /or");
+    }
+
+    #[rstest]
+    #[case::priority("auto", "Fehler P", "0", "Fehler P0")]
+    #[case::german_preposition("de-DE", "P 1", "am Montag", "P1 am Montag")]
+    #[case::version("de", "installiere V", "2.4", "installiere v2.4")]
+    #[case::unit_after_digits("auto", "P 4", "GB", "P 4 GB")]
+    #[case::spoken_word("nl", "P", "zero", "P zero")]
+    fn written_names_across_segments(
+        #[case] language: &str,
+        #[case] first: &str,
+        #[case] second: &str,
+        #[case] expected: &str,
+    ) {
+        let vocabulary = VocabularyMatcher::default();
+        let mut corrector =
+            SegmentCorrector::new(&vocabulary).with_language(language.parse().unwrap());
+        for part in [first, second] {
+            let _ = corrector.push(part, &HeardBoundary::Unknown);
+        }
+        assert_eq!(corrector.finish().text, expected);
+    }
+
+    #[rstest]
+    #[case::dutch("nl")]
+    #[case::detected("auto")]
+    fn a_language_other_than_english_holds_no_english_number_word(#[case] language: &str) {
+        let vocabulary = VocabularyMatcher::default();
+        let mut corrector =
+            SegmentCorrector::new(&vocabulary).with_language(language.parse().unwrap());
+        assert_eq!(typed(&mut corrector, "dat is ten", None), "dat is ten");
+        assert!(!corrector.is_holding());
     }
 
     #[test]
@@ -1114,6 +1154,7 @@ pub(super) mod tests {
                 "for id and kubernets",
                 Preceding::Text("set x='id then ask"),
                 Writing::Commands,
+                &Language::ENGLISH,
             )
             .unwrap();
         assert_eq!(next.text, "for ID and Kubernetes");

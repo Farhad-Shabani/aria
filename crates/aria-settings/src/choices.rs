@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use aria_kit::synthesis::SpeakingRate;
-use aria_kit::transcription::{Language, LanguageCode};
+use aria_kit::transcription::Language;
 
 use super::{ApplicationOverrides, Choices, Chord, Prompts};
 use super::{LlmCleanupTarget, LocalProvider, SettingsError, is_valid_model_id};
@@ -30,9 +30,9 @@ pub struct Settings {
     pub own_voice_only: bool,
     /// Lets the cleanups below run.
     pub cleanup_enabled: bool,
-    /// Drops fillers and doubled words, while cleanup is on.
+    /// Drops fillers and doubled words with cleanup on and English selected.
     pub cleanup_fillers: bool,
-    /// Applies a spoken self-correction, while cleanup is on.
+    /// Applies a spoken self-correction with cleanup on and English selected.
     pub cleanup_backtrack: bool,
     /// Runs the local model, while cleanup is on and one is set.
     pub cleanup_llm_enabled: bool,
@@ -156,7 +156,7 @@ impl Default for Settings {
             ask_shortcut: Some(Shortcut::Combo(Combo::Shift)),
             prompt_list_shortcut: Some(Shortcut::Combo(Combo::Command)),
             phone_submits: true,
-            stt_language: Language::Specific(LanguageCode::english()),
+            stt_language: Language::ENGLISH,
             tts_rate: SpeakingRate::standard(),
             provider_endpoint: None,
         }

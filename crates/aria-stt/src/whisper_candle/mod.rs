@@ -11,7 +11,7 @@
 //! let transcription = Transcription::complete(WhisperCandle::load("model")?)
 //!     .with(RemoveHesitations)
 //!     .with(VocabularyMatcher::new(["aria-stt", "Cargo.toml"])?);
-//! let session = Session::microphone(&transcription, &Language::Automatic)?;
+//! let session = Session::microphone(&transcription, &Language::ENGLISH)?;
 //!
 //! // ... the speaker talks ...
 //!

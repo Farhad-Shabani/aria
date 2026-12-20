@@ -21,7 +21,7 @@ struct DictationSettings: View {
                     .settingsRow(.output)
                 Toggle(isOn: editor.binding(\.cleanupEnabled, \.cleanupEnabled)) {
                     Text(SettingsRow.cleanUpText.title)
-                    Text("Removes filler words like “um” and repeated words.")
+                    Text("When Language is set to English, Aria removes fillers like “um” and repeated words.")
                 }
                 .settingsRow(.cleanUpText)
             } header: {

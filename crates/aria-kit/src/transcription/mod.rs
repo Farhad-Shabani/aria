@@ -29,6 +29,7 @@ pub use sentences::{
 };
 pub use spacing::{Attachment, Caret, Ending, Lead, Spacing};
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use crate::audio::{CANONICAL_SAMPLE_RATE, CaptureError, RecordingReader};
@@ -742,7 +743,7 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
             decoded_to: 0,
             transcript: None,
             layers: &self.layers,
-            output: self.layers.enabled().then(layer::Output::default),
+            output: layer::active(&self.layers, language).then(layer::Output::default),
         })
     }
 
@@ -941,13 +942,13 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
             };
             let finished = update.is_none() || self.transcript.is_some();
             if let Some(update) = update {
-                output.push(update, self.layers, &self.cancel)?;
+                output.push(update, self.layers, self.language, &self.cancel)?;
             }
             if finished {
                 // Completion includes queued segments; process that tail before exposing it.
                 output.retained_from = Some(self.strategy_retained_from());
                 while let Some(Pulled::Update(update)) = self.next_raw_step(recording, pull)? {
-                    output.push(update, self.layers, &self.cancel)?;
+                    output.push(update, self.layers, self.language, &self.cancel)?;
                 }
                 self.transcript = if output.text.is_empty() {
                     None
@@ -1323,10 +1324,34 @@ pub enum Language {
 impl Language {
     const AUTOMATIC: &str = "auto";
 
+    pub const ENGLISH: Self = Self::Specific(LanguageCode(Cow::Borrowed(LanguageCode::ENGLISH)));
+
     pub fn as_str(&self) -> &str {
         match self {
             Self::Automatic => Self::AUTOMATIC,
             Self::Specific(code) => code.as_str(),
+        }
+    }
+
+    /// Whether this names English, in any region. `Automatic` names no
+    /// language, so layers that read English words skip it.
+    pub fn is_english(&self) -> bool {
+        self.matches(LanguageCode::ENGLISH)
+    }
+
+    fn matches(&self, code: &str) -> bool {
+        if code.eq_ignore_ascii_case(Self::AUTOMATIC) {
+            return matches!(self, Self::Automatic);
+        }
+        match self {
+            Self::Automatic => false,
+            Self::Specific(language) => {
+                let tag = language.as_str();
+                tag.eq_ignore_ascii_case(code)
+                    || tag
+                        .split_once('-')
+                        .is_some_and(|(primary, _)| primary.eq_ignore_ascii_case(code))
+            }
         }
     }
 }
@@ -1344,11 +1369,13 @@ impl std::str::FromStr for Language {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LanguageCode(String);
+pub struct LanguageCode(Cow<'static, str>);
 
 impl LanguageCode {
+    const ENGLISH: &str = "en";
+
     pub fn english() -> Self {
-        Self("en".to_owned())
+        Self(Cow::Borrowed(Self::ENGLISH))
     }
 
     pub fn new(value: impl Into<String>) -> Result<Self, LanguageCodeError> {
@@ -1373,7 +1400,7 @@ impl LanguageCode {
         if !valid_primary || !valid_subtags {
             return Err(LanguageCodeError::Malformed(value.to_owned()));
         }
-        Ok(Self(value.to_ascii_lowercase()))
+        Ok(Self(Cow::Owned(value.to_ascii_lowercase())))
     }
 
     pub fn as_str(&self) -> &str {
@@ -1517,16 +1544,15 @@ pub fn validate_model_directory(
 // Accept automatic detection and English, regional variants included; reject
 // other explicit languages.
 pub fn english_only(backend: &'static str, language: &Language) -> Result<(), TranscriptionError> {
-    let Language::Specific(code) = language else {
-        return Ok(());
-    };
-    if code.as_str().split('-').next() == Some(LanguageCode::english().as_str()) {
-        return Ok(());
+    match language {
+        Language::Specific(code) if !language.is_english() => {
+            Err(TranscriptionError::UnsupportedLanguage {
+                backend,
+                language: code.as_str().to_owned(),
+            })
+        }
+        _ => Ok(()),
     }
-    Err(TranscriptionError::UnsupportedLanguage {
-        backend,
-        language: code.as_str().to_owned(),
-    })
 }
 
 #[cfg(test)]
@@ -1998,7 +2024,7 @@ mod language_tests {
     #[test]
     fn detection_and_english_are_accepted() {
         assert!(english_only(BACKEND, &Language::Automatic).is_ok());
-        assert!(english_only(BACKEND, &Language::Specific(LanguageCode::english())).is_ok());
+        assert!(english_only(BACKEND, &Language::ENGLISH).is_ok());
 
         let regional = LanguageCode::new("en-GB").expect("en-GB is a valid code");
         assert!(english_only(BACKEND, &Language::Specific(regional)).is_ok());
@@ -2634,13 +2660,28 @@ mod coordinator_tests {
                     },
                 ]))
                 .with(layer::RemoveHesitations);
-            let mut operation = transcription.start(&Language::Automatic).unwrap();
+            let mut operation = transcription.start(&Language::ENGLISH).unwrap();
 
             let segment = operation.next_finalized(&mut recording).unwrap().unwrap();
 
             assert_eq!(segment.word_spans().is_some(), text == "hello there");
             assert_eq!(segment.as_str(), operation.completed().unwrap().as_str());
             assert_eq!(segment.source_window(), Some(0..16_000));
+        }
+    }
+
+    #[test]
+    fn an_english_layer_leaves_text_heard_in_another_language() {
+        let transcription = Transcription::complete(FakeRecognizer::answering("um hello"))
+            .with(layer::RemoveHesitations);
+        for (language, typed) in [
+            (Language::ENGLISH, "hello"),
+            (Language::Automatic, "um hello"),
+            ("de".parse().unwrap(), "um hello"),
+        ] {
+            let mut recording = RecordingReader::from_samples(&[0.5; 16_000]);
+            let transcript = transcription.transcribe(&mut recording, &language).unwrap();
+            assert_eq!(transcript.as_str(), typed, "{language:?}");
         }
     }
 

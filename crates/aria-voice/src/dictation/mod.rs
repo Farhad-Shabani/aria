@@ -218,6 +218,7 @@ impl DictationSettings {
             cleanup: &self.cleanup,
             vocabulary,
             writing: self.writing(),
+            language: &self.stt_language,
         }
     }
 }

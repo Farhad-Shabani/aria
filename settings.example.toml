@@ -42,7 +42,7 @@ timeout_secs = 660.0
 # Text cleanup. `enabled` is the app's Clean up text switch. Off, nothing below runs.
 [dictation.cleanup]
 enabled = false
-# Drops "um", "uh" and repeated words before delivery.
+# Drops "um", "uh" and repeated words before delivery. English only.
 fillers = true
 # Applies a spoken self-correction while delivery is complete:
 # "meet at 3, actually 4" becomes "meet at 4". English only.

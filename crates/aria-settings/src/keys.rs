@@ -163,7 +163,7 @@ keys! {
     DictationCleanupEnabled: "dictation.cleanup.enabled", Live, Mac, [], Kind::Bool, Some("false"),
         "Runs the cleanups this table turns on. Off, none of them runs.";
     DictationCleanupFillers: "dictation.cleanup.fillers", Live, Mac, [], Kind::Bool, Some("true"),
-        "Drops \"um\", \"uh\" and repeated words before delivery.";
+        "Drops \"um\", \"uh\" and repeated words before delivery. English only.";
     DictationCleanupBacktrack: "dictation.cleanup.backtrack", Live, Mac, [], Kind::Bool, Some("true"),
         "Applies a spoken self-correction while delivery is complete. English only.";
     DictationCleanupLlmEnabled: "dictation.cleanup.llm.enabled", Live, Mac, [], Kind::Bool, Some("true"),

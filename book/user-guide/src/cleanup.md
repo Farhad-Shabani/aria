@@ -2,12 +2,18 @@
 
 # Text cleanup
 
-Aria writes numbers, dates, and symbols the way you'd type them. Turn on **Clean
-up text** to also drop “um” and apply corrections you say aloud.
+Choose **English** in **Settings → Recognition → Language** to format spoken
+numbers, dates, and symbols. Aria's built-in rules don't send your text to a
+server.
+
+With **Automatic** or another language, Aria skips the English rules even
+when you speak English. It still uses your
+[project vocabulary](./project-spellings.md) and joins spelled letters.
+If the transcript says `P 0`, Aria types `P0`. It leaves `P zero` alone.
 
 ## Spoken formatting
 
-Spoken formatting is always on:
+These examples work in **English** even when **Clean up text** is off:
 
 | Say | Typed |
 |---|---|
@@ -18,7 +24,6 @@ Spoken formatting is always on:
 | “V two point four” | `v2.4` |
 | “P zero” | `P0` |
 | “four K” | `4K` |
-| “T L D R” | `TLDR` |
 | “user underscore id” | `user_id` |
 | “press dot rs” | `press.rs` |
 | “git commit hyphen hyphen amend” | `git commit --amend` |
@@ -30,12 +35,10 @@ Safari, the slash joins the words around it. “and forward slash or” types
 `and/or`. In other apps, such as a terminal, it keeps the space before it. “run
 forward slash review” types `run /review`.
 
-For your own names and terms, see [Project vocabulary](./project-spellings.md).
-
 ## Clean up text
 
-To drop “um”, “uh”, and repeated words, turn on **Settings → Dictation → Clean
-up text**, or run:
+To drop “um”, “uh”, and repeated words in English, turn on **Settings →
+Dictation → Clean up text**, or run:
 
 ```sh
 aria settings set dictation.cleanup.enabled on
@@ -59,8 +62,8 @@ backtrack = false   # keeps spoken corrections as you said them
 
 ## Use a local model
 
-A language model can also fix punctuation, capitals, and harder corrections. It
-runs in a server on your Mac, and your text goes only to that server.
+A local model can fix punctuation and capitalization even with **Automatic**
+selected. Aria sends your text to the model server on your Mac.
 
 **A cloud model sends your text off your Mac.** With
 [Ollama](https://ollama.com) installed, download a model that runs on your Mac,

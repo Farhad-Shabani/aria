@@ -134,10 +134,10 @@ message Settings {
   bool return_sends = 25;
   // Runs the cleanups turned on below. Off, none of them runs.
   bool cleanup_enabled = 22;
-  // Drops "um", "uh" and repeated words before delivery, while cleanup is on.
+  // With cleanup on and English selected, drops "um", "uh" and repeated words.
   bool cleanup_fillers = 23;
-  // Applies a spoken self-correction while cleanup is on. Takes effect only
-  // with delivery after recording stops.
+  // With cleanup on and English selected, applies a spoken self-correction
+  // when delivery waits for recording to stop.
   bool cleanup_backtrack = 20;
   // Runs the local model set in the settings file, while cleanup is on.
   bool cleanup_llm_enabled = 24;

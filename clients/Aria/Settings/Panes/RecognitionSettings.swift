@@ -13,6 +13,8 @@ struct RecognitionSettings: View {
             Section {
                 language(editor)
                     .settingsRow(.language)
+            } footer: {
+                Text(DictationEdits.languageFooter)
             }
             VoiceSection(
                 voices: voices, setup: setup, download: download,

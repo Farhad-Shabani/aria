@@ -493,14 +493,14 @@ public nonisolated struct Aria_Daemon_V1_Settings: @unchecked Sendable {
     set {_uniqueStorage()._cleanupEnabled = newValue}
   }
 
-  /// Drops "um", "uh" and repeated words before delivery, while cleanup is on.
+  /// With cleanup on and English selected, drops "um", "uh" and repeated words.
   public var cleanupFillers: Bool {
     get {_storage._cleanupFillers}
     set {_uniqueStorage()._cleanupFillers = newValue}
   }
 
-  /// Applies a spoken self-correction while cleanup is on. Takes effect only
-  /// with delivery after recording stops.
+  /// With cleanup on and English selected, applies a spoken self-correction
+  /// when delivery waits for recording to stop.
   public var cleanupBacktrack: Bool {
     get {_storage._cleanupBacktrack}
     set {_uniqueStorage()._cleanupBacktrack = newValue}

@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn an_english_only_model_refuses_other_languages_and_a_multilingual_one_takes_any() {
         let french = Language::Specific(LanguageCode::new("fr").expect("fr is a valid code"));
-        let english = Language::Specific(LanguageCode::english());
+        let english = Language::ENGLISH;
 
         assert!(supported_language(true, &french).is_ok());
         assert!(supported_language(false, &english).is_ok());

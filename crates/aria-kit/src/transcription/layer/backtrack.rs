@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use crate::cancel::CancelToken;
 
+use super::super::Language;
 use super::{Layer, TranscriptionError};
 
 const ONE_WORD_CUE: &str = "actually";
@@ -20,6 +21,10 @@ impl Layer for Backtrack {
             *text = corrected;
         }
         Ok(())
+    }
+
+    fn understands(&self, language: &Language) -> bool {
+        language.is_english()
     }
 }
 

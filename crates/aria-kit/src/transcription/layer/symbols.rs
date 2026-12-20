@@ -1284,7 +1284,7 @@ fn is_joinable(word: &str) -> bool {
 mod tests {
     use rstest::rstest;
 
-    use super::super::super::Attachment;
+    use super::super::super::{Attachment, Language};
     use super::super::correction::Preceding;
     use super::super::corrector::tests::{listing, streamed};
     use super::super::vocabulary::PersonalRules;
@@ -1684,7 +1684,7 @@ mod tests {
         #[case] typed: &str,
     ) {
         let corrected = VocabularyMatcher::default()
-            .correct_spoken_after(heard, before, Writing::Commands)
+            .correct_spoken_after(heard, before, Writing::Commands, &Language::ENGLISH)
             .unwrap();
         assert_eq!(
             (corrected.text.as_str(), corrected.attachment),
@@ -1698,6 +1698,7 @@ mod tests {
             "dot env",
             Preceding::Text(""),
             Writing::Commands,
+            &Language::ENGLISH,
         );
         assert_eq!(
             corrected.map(|corrected| corrected.text).as_deref(),
@@ -1711,6 +1712,7 @@ mod tests {
             "dot env",
             Preceding::SentenceEnd,
             Writing::Commands,
+            &Language::ENGLISH,
         );
         assert_eq!(corrected, None);
     }
@@ -1722,6 +1724,7 @@ mod tests {
                 "forward slash conf",
                 Preceding::SentenceEnd,
                 Writing::Commands,
+                &Language::ENGLISH,
             )
             .unwrap();
         assert_eq!(
@@ -1791,6 +1794,7 @@ mod tests {
                 Preceding::Text(before)
             },
             Writing::Commands,
+            &Language::ENGLISH,
         );
         assert_eq!(
             corrected.as_ref().map(|corrected| (
@@ -1805,7 +1809,12 @@ mod tests {
     fn a_term_never_reads_across_the_word_typed_before() {
         let vocabulary = VocabularyMatcher::new(["New York"]).unwrap();
         assert_eq!(
-            vocabulary.correct_spoken_after("york", Preceding::Text("new"), Writing::Commands),
+            vocabulary.correct_spoken_after(
+                "york",
+                Preceding::Text("new"),
+                Writing::Commands,
+                &Language::ENGLISH
+            ),
             None
         );
     }

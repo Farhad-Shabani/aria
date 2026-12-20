@@ -20,7 +20,8 @@ of audio. It accepts up to about 37 hours.
 
 ## Choose a language
 
-`transcribe_file` detects the language. To set it, read the file into a
+`transcribe_file` uses `Language::Automatic`. To choose a language, read the
+file into a
 [`RecordingReader`](https://docs.rs/aria-kit/latest/aria_kit/audio/struct.RecordingReader.html)
 and pass a
 [`Language`](https://docs.rs/aria-kit/latest/aria_kit/transcription/enum.Language.html)
@@ -71,9 +72,18 @@ Now “aria dash stt” comes out as `aria-stt`, and “cargo dot toml” as
 | Layer | Does |
 |---|---|
 | [`RemoveHesitations`](https://docs.rs/aria-kit/latest/aria_kit/transcription/layer/struct.RemoveHesitations.html) | Drops English fillers, such as “um” and “uh” |
-| [`RemoveRepeats`](https://docs.rs/aria-kit/latest/aria_kit/transcription/layer/struct.RemoveRepeats.html) | Drops consecutive repeats. Add after `RemoveHesitations` |
+| [`RemoveRepeats`](https://docs.rs/aria-kit/latest/aria_kit/transcription/layer/struct.RemoveRepeats.html) | Drops consecutive repeats in English. Add after `RemoveHesitations` |
 | [`Backtrack`](https://docs.rs/aria-kit/latest/aria_kit/transcription/layer/struct.Backtrack.html) | Applies English self-corrections: “at 3, actually 4” → “at 4” |
 | `VocabularyMatcher` | Writes your names, as you list them |
+
+Layers use the language you pass, not the one the model detects.
+`transcribe_file` skips English-only layers even with an English-only model.
+To run them, pass `&Language::ENGLISH` to `transcribe`.
+
+Use [`Layer::only`](https://docs.rs/aria-kit/latest/aria_kit/transcription/layer/trait.Layer.html#method.only)
+to narrow the languages a layer supports. For example,
+`.with(vocabulary.only(["en", "de"]))` limits your vocabulary to English and
+German. Include `"auto"` to use it with `transcribe_file`.
 
 A matcher doesn't train or prompt the model. With
 [`Transcription::streaming`](https://docs.rs/aria-kit/latest/aria_kit/transcription/struct.Transcription.html),

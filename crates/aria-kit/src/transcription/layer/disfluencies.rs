@@ -1,3 +1,4 @@
+use super::super::Language;
 use crate::cancel::CancelToken;
 
 use super::letter_words::{is_capital, is_spelled_letter};
@@ -8,6 +9,7 @@ const FILLERS: &[&str] = &[
     "um", "umm", "uh", "uhh", "uhm", "er", "erm", "ah", "ahh", "hmm", "hm", "mm", "mhm",
 ];
 
+/// Drops English fillers, such as "um" and "uh".
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RemoveHesitations;
 
@@ -17,6 +19,10 @@ impl Layer for RemoveHesitations {
             FILLERS.contains(&squeezed(&word.core()).as_str())
         });
         Ok(())
+    }
+
+    fn understands(&self, language: &Language) -> bool {
+        language.is_english()
     }
 }
 
@@ -50,6 +56,10 @@ impl Layer for RemoveRepeats {
                 })
         });
         Ok(())
+    }
+
+    fn understands(&self, language: &Language) -> bool {
+        language.is_english()
     }
 }
 

@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use crate::cancel::CancelToken;
 
-use super::super::Attachment;
+use super::super::{Attachment, Language};
 use super::claim::{Claimed, Place};
 use super::{Layer, TranscriptionError, VocabularyMatcher, check_cancelled, check_size, numbers};
 use super::{built_in_words, letters, symbols};
@@ -29,7 +29,7 @@ impl Layer for JoinSymbols {
                     after_symbol: false,
                     phrases: &[],
                 };
-                claim_each(&[Step::Symbols], text, reading, claimed);
+                claim_each([Step::Symbols], text, reading, claimed);
             },
             &|bytes| {
                 check_cancelled(cancel)?;
@@ -40,6 +40,10 @@ impl Layer for JoinSymbols {
             *text = corrected;
         }
         Ok(())
+    }
+
+    fn understands(&self, language: &Language) -> bool {
+        Step::Symbols.understands(language)
     }
 }
 
@@ -52,6 +56,18 @@ pub enum Writing {
     Commands,
     /// A document or chat. "and forward slash or" → `and/or`.
     Prose,
+}
+
+pub(super) struct CorrectionMode {
+    pub(super) writing: Writing,
+    pub(super) language: Language,
+}
+
+impl CorrectionMode {
+    pub(super) const ENGLISH_COMMANDS: Self = Self {
+        writing: Writing::Commands,
+        language: Language::ENGLISH,
+    };
 }
 
 /// Dictated text as corrected.
@@ -75,6 +91,7 @@ pub(super) enum Step {
     Letters,
     /// Spoken numbers, written as digits.
     Numbers,
+    WrittenNames,
     /// Built-in words, in the words the letters and numbers left: "sixty
     /// eight K" types `68 K`, not `60 8K`.
     BuiltInWords,
@@ -153,16 +170,18 @@ impl PhraseEdges {
 }
 
 /// The steps of [`VocabularyMatcher::correct_spoken`], in order.
-const SPOKEN: [Step; 5] = [
+const SPOKEN: [Step; 6] = [
     Step::Forms,
     Step::Letters,
     Step::Numbers,
+    Step::WrittenNames,
     Step::BuiltInWords,
     Step::Symbols,
 ];
 
 // Only the steps before the first join claim when the deferred words are
-// found, so a step that defers as it claims must come before it.
+// found, so a step that defers as it claims must come before it. Leaving
+// out the steps a language doesn't understand keeps that order.
 const _: () = {
     let mut index = 0;
     let mut joined = false;
@@ -176,14 +195,33 @@ const _: () = {
     }
 };
 
+fn steps(language: &Language) -> impl Iterator<Item = Step> + '_ {
+    SPOKEN
+        .into_iter()
+        .filter(move |step| step.understands(language))
+}
+
 impl Step {
+    /// Whether the step can read words heard in `language`. Numbers,
+    /// built-in words and symbols are said in English words, which another
+    /// language may use for something else, as Dutch "ten" means "at".
+    fn understands(self, language: &Language) -> bool {
+        match self {
+            Self::Forms | Self::Letters => true,
+            // English reads these names in the number pass so a spoken
+            // symbol can still turn "P 2 forward slash four" into `P 2/4`.
+            Self::WrittenNames => !language.is_english(),
+            Self::Numbers | Self::BuiltInWords | Self::Symbols => language.is_english(),
+        }
+    }
+
     /// Defers more words, given where the cut now falls.
     fn defer(self, text: &str, reading: JoinContext<'_>, claimed: &mut Claimed<'_>) {
         match self {
             Self::Forms => reading
                 .vocabulary
                 .defer_waiting_forms(text, reading.typed_len, claimed),
-            Self::Letters | Self::Numbers => {}
+            Self::Letters | Self::Numbers | Self::WrittenNames => {}
             Self::BuiltInWords => built_in_words::defer(text, reading.typed_len, claimed),
             Self::Symbols => symbols::defer(text, reading, claimed),
         }
@@ -194,7 +232,7 @@ impl Step {
     const fn defers_as_it_claims(self) -> bool {
         match self {
             Self::Forms | Self::BuiltInWords | Self::Symbols => false,
-            Self::Letters | Self::Numbers => true,
+            Self::Letters | Self::Numbers | Self::WrittenNames => true,
         }
     }
 
@@ -202,14 +240,18 @@ impl Step {
     /// still undo.
     const fn joins(self) -> bool {
         match self {
-            Self::Forms | Self::Letters | Self::Numbers | Self::BuiltInWords => false,
+            Self::Forms
+            | Self::Letters
+            | Self::Numbers
+            | Self::WrittenNames
+            | Self::BuiltInWords => false,
             Self::Symbols => true,
         }
     }
 }
 
 fn claim_each<'a>(
-    steps: &[Step],
+    steps: impl IntoIterator<Item = Step>,
     text: &str,
     reading: JoinContext<'a>,
     claimed: &mut Claimed<'a>,
@@ -229,6 +271,9 @@ fn claim_each<'a>(
                     claimed,
                     after_typed_symbol,
                 );
+            }
+            Step::WrittenNames => {
+                numbers::claim_written_names(text, reading.vocabulary, reading.phrases, claimed);
             }
             Step::BuiltInWords => {
                 built_in_words::claim(text, reading.phrases, claimed, |heard| {
@@ -277,22 +322,41 @@ impl<'a> Preceding<'a> {
 }
 
 impl VocabularyMatcher {
-    /// Corrects a dictation's whole `text` in one pass: terms, spoken forms,
-    /// spelled acronyms, numbers, built-in words, symbols, then personal
-    /// rules on what nothing claimed.
+    /// Corrects a dictation's whole `text`, heard in English, in one pass:
+    /// terms, spoken forms, spelled acronyms, numbers, built-in words,
+    /// symbols, then personal rules on what nothing claimed.
     pub fn correct_spoken(&self, text: &str, writing: Writing) -> Option<Corrected> {
-        self.correct_spoken_after(text, Preceding::Start, writing)
+        self.correct_spoken_in(text, writing, &Language::ENGLISH)
     }
 
-    /// Like [`Self::correct_spoken`], for text typed after `before`.
+    /// Like [`Self::correct_spoken`], for text heard in `language`. Every
+    /// language joins names like `P 0` and `V 2.4` when the recognizer writes
+    /// digits. Only English reads number words, built-in words and symbol names.
+    pub fn correct_spoken_in(
+        &self,
+        text: &str,
+        writing: Writing,
+        language: &Language,
+    ) -> Option<Corrected> {
+        self.correct_spoken_after(text, Preceding::Start, writing, language)
+    }
+
+    /// Like [`Self::correct_spoken_in`], for text typed after `before`.
     pub(super) fn correct_spoken_after(
         &self,
         text: &str,
         before: Preceding<'_>,
         writing: Writing,
+        language: &Language,
     ) -> Option<Corrected> {
-        self.correct_spoken_after_with_phrases(text, before, writing, PhraseEdges::default())
-            .0
+        self.correct_spoken_after_with_phrases(
+            text,
+            before,
+            writing,
+            language,
+            PhraseEdges::default(),
+        )
+        .0
     }
 
     pub(super) fn correct_spoken_after_with_phrases(
@@ -300,6 +364,7 @@ impl VocabularyMatcher {
         text: &str,
         before: Preceding<'_>,
         writing: Writing,
+        language: &Language,
         edges: PhraseEdges,
     ) -> (Option<Corrected>, bool) {
         let (typed, _) = before.read();
@@ -317,7 +382,7 @@ impl VocabularyMatcher {
             }
         };
         let Some(typed) = typed else {
-            let (result, ends_on_symbol) = self.spoken(text, 0, before, writing, edges);
+            let (result, ends_on_symbol) = self.spoken(text, 0, before, writing, language, edges);
             return (
                 result.map(|(text, apart)| Corrected {
                     attachment: attachment(&apart, lead, &text),
@@ -330,7 +395,8 @@ impl VocabularyMatcher {
         // it as it would any word. Whether a space still follows it says
         // whether one did.
         let read = format!("{typed} {text}");
-        let (spoken, ends_on_symbol) = self.spoken(&read, typed.len(), before, writing, edges);
+        let (spoken, ends_on_symbol) =
+            self.spoken(&read, typed.len(), before, writing, language, edges);
         let (corrected, apart) = spoken.unwrap_or((read, Vec::new()));
         let after = &corrected[typed.len()..];
         let (after, attachment) = match after.strip_prefix(' ') {
@@ -344,8 +410,8 @@ impl VocabularyMatcher {
         (corrected, ends_on_symbol)
     }
 
-    /// `text` corrected by every step, after its first `typed_len` bytes,
-    /// a word already typed.
+    /// `text`, heard in `language`, corrected by every step that reads it,
+    /// after its first `typed_len` bytes, a word already typed.
     ///
     /// Also returns the start of each claim that begins with a symbol
     /// joined only to the next word, as `--verbose`.
@@ -355,6 +421,7 @@ impl VocabularyMatcher {
         typed_len: usize,
         before: Preceding<'_>,
         writing: Writing,
+        language: &Language,
         edges: PhraseEdges,
     ) -> (Option<(String, Vec<usize>)>, bool) {
         let mut result = (Vec::new(), false);
@@ -368,7 +435,7 @@ impl VocabularyMatcher {
                 typed_len,
                 phrases: &phrases,
             };
-            result = claim_each(&SPOKEN, text, reading, claimed);
+            result = claim_each(steps(language), text, reading, claimed);
         });
         (corrected.map(|text| (text, result.0)), result.1)
     }
@@ -391,15 +458,15 @@ impl VocabularyMatcher {
         text: &str,
         before: Preceding<'_>,
         max_words: usize,
-        writing: Writing,
+        mode: &CorrectionMode,
         edges: PhraseEdges,
     ) -> usize {
         let (typed, _) = before.read();
         let Some(typed) = typed else {
-            return self.deferred_from(text, 0, before, max_words, writing, edges);
+            return self.deferred_from(text, 0, before, max_words, mode, edges);
         };
         let read = format!("{typed} {text}");
-        let from = self.deferred_from(&read, typed.len(), before, max_words, writing, edges);
+        let from = self.deferred_from(&read, typed.len(), before, max_words, mode, edges);
         from.saturating_sub(typed.len() + 1)
     }
 
@@ -411,21 +478,21 @@ impl VocabularyMatcher {
         typed_len: usize,
         before: Preceding<'_>,
         max_words: usize,
-        writing: Writing,
+        mode: &CorrectionMode,
         edges: PhraseEdges,
     ) -> usize {
-        let unjoined = &SPOKEN[..SPOKEN.iter().take_while(|step| !step.joins()).count()];
+        let unjoined = || steps(&mode.language).take_while(|step| !step.joins());
         let phrases = edges.spans(text, typed_len, self);
         let reading = JoinContext {
             vocabulary: self,
-            writing,
+            writing: mode.writing,
             place: before.read().1,
             after_symbol: matches!(before, Preceding::AfterSymbol(_)),
             typed_len,
             phrases: &phrases,
         };
         let mut claimed = self.claimed_spoken(text, typed_len, |claimed| {
-            claim_each(unjoined, text, reading, claimed);
+            claim_each(unjoined(), text, reading, claimed);
         });
         // Outside the loop: where a name starts doesn't move with the cut.
         super::vocabulary::defer_unclosed_assignment(text, typed_len, max_words, &mut claimed);
@@ -437,7 +504,7 @@ impl VocabularyMatcher {
             let before = text[..from].trim_end();
             if typed_len < before.len() && before.len() < text.len() {
                 let ended = self.claimed_spoken(before, typed_len, |claimed| {
-                    claim_each(unjoined, before, reading, claimed);
+                    claim_each(unjoined(), before, reading, claimed);
                 });
                 // Held words that open on a dot join a number typed before
                 // them. So a number they leave as it is types now: `2026`
@@ -464,7 +531,7 @@ impl VocabularyMatcher {
                     claimed.defer_at(ended.deferred_from());
                 }
             }
-            for step in SPOKEN {
+            for step in steps(&mode.language) {
                 step.defer(text, reading, &mut claimed);
             }
             let to = claimed.deferred_from();
@@ -479,6 +546,7 @@ impl VocabularyMatcher {
 mod tests {
     use rstest::rstest;
 
+    use super::super::super::Language;
     use super::super::corrector::tests::{listing, streamed};
     use super::super::vocabulary::PersonalRules;
     use super::super::{VocabularyMatcher, Writing};
@@ -583,6 +651,50 @@ mod tests {
         #[case] typed: &str,
     ) {
         assert_eq!(corrected(heard, terms, learned), typed);
+    }
+
+    #[rstest]
+    #[case::number_words_in_dutch("ten slotte", "nl", "ten slotte")]
+    #[case::symbol_names_in_german("user underscore id", "de", "user underscore id")]
+    #[case::built_in_word_in_german("vier four K", "de", "vier four K")]
+    #[case::spelled_acronym_in_german("sag T L D R", "de", "sag TLDR")]
+    #[case::learned_pair_in_german("öffne arya", "de", "öffne aria")]
+    #[case::number_words_in_regional_english("ten slotte", "en-GB", "10 slotte")]
+    #[case::number_words_when_detected("ten slotte", "auto", "ten slotte")]
+    #[case::written_priority("Fehler P 0", "de", "Fehler P0")]
+    #[case::german_preposition("P 1 am Montag", "de", "P1 am Montag")]
+    #[case::english_time("P 1 am Monday", "en", "P 1 am Monday")]
+    #[case::english_measures(
+        "P 1 million, Q 2 times, P 3 dollars",
+        "auto",
+        "P1 million, Q2 times, P3 dollars"
+    )]
+    #[case::written_units("P 1 GB, P 2%, Q 3 °C", "de", "P 1 GB, P 2%, Q 3 °C")]
+    #[case::written_version("installeer (V 2.4)", "auto", "installeer (v2.4)")]
+    #[case::unlisted_number("P 5 en Q 04", "nl", "P 5 en Q 04")]
+    #[case::written_rating("V 8.5/10", "auto", "V 8.5/10")]
+    #[case::only_digits(
+        "P zero, V two point four, Q 1",
+        "auto",
+        "P zero, V two point four, Q1"
+    )]
+    #[case::spelled_acronym_when_detected("sag T L D R", "auto", "sag TLDR")]
+    fn only_english_gets_the_english_steps(
+        #[case] heard: &str,
+        #[case] language: &str,
+        #[case] typed: &str,
+    ) {
+        let learned = [("arya".to_owned(), "aria".to_owned())].into();
+        let vocabulary =
+            VocabularyMatcher::compile(&[], PersonalRules::new(Vec::new(), learned)).unwrap();
+        let language: Language = language.parse().unwrap();
+        let corrected = vocabulary.correct_spoken_in(heard, Writing::Commands, &language);
+        assert_eq!(
+            corrected
+                .as_ref()
+                .map_or(heard, |corrected| corrected.text.as_str()),
+            typed
+        );
     }
 
     #[test]
