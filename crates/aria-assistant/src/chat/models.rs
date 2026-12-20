@@ -46,7 +46,7 @@ pub(super) fn discover(
 ) -> Result<Vec<AssistantModel>, AssistantError> {
     let directory = tempfile::tempdir().map_err(AssistantError::RunDirectory)?;
     command.current_dir(directory.path());
-    let output = run_cli(&mut command, input, |_| {}, cancel, DISCOVERY_TIMEOUT)?;
+    let output = run_cli(&mut command, input, None, cancel, DISCOVERY_TIMEOUT)?;
     if !output.status.success() {
         return output.reply(Err(AssistantError::Malformed(
             "model discovery did not finish".to_owned(),

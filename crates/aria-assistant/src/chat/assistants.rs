@@ -27,7 +27,7 @@ use aria_primitives::error_chain;
 use aria_settings::config::AssistantId;
 
 use super::cli_child::{self, Capture, CliError, Exited, Input};
-use super::process::{Output, run_cli};
+use super::process::{LineListener, Output, run_cli};
 use super::prompt_run::PromptRun;
 use super::sign_in::{self, SIGN_IN_TIMEOUT};
 use super::{
@@ -186,25 +186,18 @@ impl Assistant for CliAssistant {
         timeout: Duration,
     ) -> Result<String, AssistantError> {
         let directory = run_directory("aria-prompt-")?;
-        let run = Run {
-            program: self.cli.program(),
-            input: request.prompt().into(),
-            steps: None,
-            cancel,
-            timeout,
-            preparation: Duration::ZERO,
-        };
+        let run = Run::new(request.prompt(), cancel, timeout);
         let path = directory.path();
         let model = request.model_id;
         match &self.cli {
             Cli::Claude(_) => run.execute(
                 claude::prompt_command(&self.binary, path, model),
-                claude::step,
+                None,
                 |output| claude::parse_prompt(&output.stdout),
             ),
             Cli::Codex(home) => run.execute(
                 codex::prompt_command(&self.binary, path, home, model, cancel)?,
-                |line| codex::step(line, home),
+                None,
                 |output| codex::parse_prompt(&output.stdout),
             ),
             Cli::Antigravity(home) => antigravity::run(
@@ -329,14 +322,7 @@ impl Session for CliSession {
         timeout: Duration,
     ) -> Result<String, AssistantError> {
         let CliAssistant { cli, binary } = &self.assistant;
-        let run = Run {
-            program: cli.program(),
-            input: text.into(),
-            steps: Some(steps),
-            cancel,
-            timeout,
-            preparation: Duration::ZERO,
-        };
+        let run = Run::new(text, cancel, timeout);
         let resume = self.resume.as_deref();
         let spec = SessionSpec {
             workdir: &self.workdir,
@@ -344,14 +330,16 @@ impl Session for CliSession {
             resume,
         };
         let reply = match cli {
-            Cli::Claude(home) => claude::run_chat(run, binary, home, spec),
+            Cli::Claude(home) => claude::run_chat(run, binary, home, spec, steps),
             Cli::Codex(home) => run.execute(
                 codex::chat_command(binary, spec, cancel)?,
-                |line| codex::step(line, home),
+                Some(&mut progress(&codex::PROGRAM, steps, |line| {
+                    codex::step(line, home)
+                })),
                 |output| codex::parse_chat(&output.stdout, resume),
             ),
             Cli::Antigravity(home) => {
-                antigravity::run(run, binary, home, antigravity::Mode::Chat(spec))
+                antigravity::run(run, binary, home, antigravity::Mode::Chat { spec, steps })
             }
         }?;
         self.resume = Some(reply.session_id);
@@ -364,15 +352,22 @@ impl Session for CliSession {
 }
 
 struct Run<'a> {
-    program: &'static Program,
     input: Cow<'a, str>,
-    steps: Option<&'a mut dyn StepSink>,
     cancel: &'a CancelToken,
     timeout: Duration,
     preparation: Duration,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(input: impl Into<Cow<'a, str>>, cancel: &'a CancelToken, timeout: Duration) -> Self {
+        Self {
+            input: input.into(),
+            cancel,
+            timeout,
+            preparation: Duration::ZERO,
+        }
+    }
+
     fn prepare<T>(
         &mut self,
         prepare: impl FnOnce(Duration, &CancelToken) -> T,
@@ -387,44 +382,43 @@ impl Run<'_> {
     }
 
     fn execute<T>(
-        mut self,
+        self,
         mut command: Command,
-        decode: impl Fn(&str) -> Result<Option<Step>, serde_json::Error> + Send,
+        on_line: Option<LineListener<'_>>,
         parse: impl FnOnce(&Output) -> Result<T, AssistantError>,
     ) -> Result<T, AssistantError> {
-        let mut warned = false;
         let remaining = self
             .timeout
             .checked_sub(self.preparation)
             .ok_or(AssistantError::Timeout(self.timeout))?;
-        let output = run_cli(
-            &mut command,
-            &self.input,
-            move |line| {
-                let Some(steps) = &mut self.steps else { return };
-                match step(&decode, line) {
-                    Ok(Some(step)) => steps.step(step),
-                    // One format drift is worth one line in the log, not one
-                    // per line of output, and never a failed chat.
-                    Err(Unparsed { column }) if !warned => {
-                        warned = true;
-                        tracing::warn!(
-                            assistant = self.program.binary,
-                            column,
-                            "an assistant line was not understood"
-                        );
-                    }
-                    Ok(None) | Err(_) => {}
-                }
+        let output = run_cli(&mut command, &self.input, on_line, self.cancel, remaining).map_err(
+            |error| match error {
+                AssistantError::Timeout(_) => AssistantError::Timeout(self.timeout),
+                other => other,
             },
-            self.cancel,
-            remaining,
-        )
-        .map_err(|error| match error {
-            AssistantError::Timeout(_) => AssistantError::Timeout(self.timeout),
-            other => other,
-        })?;
+        )?;
         output.reply(parse(&output))
+    }
+}
+
+fn progress<'a>(
+    program: &'static Program,
+    steps: &'a mut dyn StepSink,
+    decode: impl Fn(&str) -> Result<Option<Step>, serde_json::Error> + Send + 'a,
+) -> impl FnMut(&str) + Send + 'a {
+    let mut warned = false;
+    move |line| match step(&decode, line) {
+        Ok(Some(step)) => steps.step(step),
+        // A format change warrants one warning per chat turn, not a failed chat.
+        Err(Unparsed { column }) if !warned => {
+            warned = true;
+            tracing::warn!(
+                assistant = program.binary,
+                column,
+                "an assistant line was not understood"
+            );
+        }
+        Ok(None) | Err(_) => {}
     }
 }
 

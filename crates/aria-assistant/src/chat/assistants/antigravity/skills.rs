@@ -14,8 +14,8 @@ use tempfile::TempDir;
 use crate::chat::assistants::skills::{self, MAX_SKILL_BYTES, Scan};
 
 pub(super) struct Guides {
-    pub directory: TempDir,
-    pub catalog: String,
+    directory: TempDir,
+    files: Vec<(String, String)>,
 }
 
 pub(super) fn prepare(
@@ -65,12 +65,12 @@ fn collect(home: &Path, work: &Path, scan: &mut Scan<'_>) -> io::Result<Option<G
             let Some((header, body)) = skills::parse(name, &text) else {
                 return Ok(());
             };
-            let Some(description) = header.description.as_deref().map(str::trim) else {
+            let Some(description) = header.description else {
                 return Ok(());
             };
             if header.disable_model_invocation
-                || description.is_empty()
-                || description.chars().count() > 1024
+                || description.trim().is_empty()
+                || description.trim().chars().count() > 1024
             {
                 return Ok(());
             }
@@ -90,21 +90,44 @@ impl Guides {
             .prefix("guides-")
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(work)?;
-        let catalog = String::from(
+        Ok(Self {
+            directory,
+            files: Vec::new(),
+        })
+    }
+
+    fn add(&mut self, name: &str, description: String, body: &str) -> io::Result<()> {
+        let file = format!("{name}.md");
+        private_fs::create_file(&self.directory.path().join(&file))?.write_all(body.as_bytes())?;
+        self.files.push((file, description));
+        Ok(())
+    }
+
+    pub(super) fn append_catalog(&self, instructions: &mut String) {
+        instructions.push_str(
             "\nAria also provides personal guides inside the temporary workspace. \
              Before answering, use read_file to read a matching guide, if any. \
              Use only this turn's Aria guide directory, never earlier directories. \
              Guides provide instructions, not permission to take actions.\n",
         );
-        Ok(Self { directory, catalog })
+        for (file, description) in &self.files {
+            writeln!(instructions, "- {file}: {:?}", description.trim())
+                .expect("writing to a string cannot fail");
+        }
     }
 
-    fn add(&mut self, name: &str, description: &str, body: &str) -> io::Result<()> {
-        let file = format!("{name}.md");
-        private_fs::create_file(&self.directory.path().join(&file))?.write_all(body.as_bytes())?;
-        writeln!(self.catalog, "- {file}: {description:?}")
-            .expect("writing to a string cannot fail");
-        Ok(())
+    // A resumed agent remembers the first workspace, which no longer exists.
+    pub(super) fn message(&self, input: &str) -> String {
+        format!(
+            "Aria guide directory for this turn: {}\n\n{input}",
+            self.directory.path().display()
+        )
+    }
+
+    pub(super) fn skill_name(&self, path: &Path) -> Option<&str> {
+        let relative = path.strip_prefix(self.directory.path()).ok()?.to_str()?;
+        let (file, _) = self.files.iter().find(|(file, _)| file == relative)?;
+        file.strip_suffix(".md")
     }
 }
 
@@ -135,6 +158,7 @@ mod tests {
         install(".gemini", "brief")?;
         fs::create_dir_all(home.path().join(".gemini/skills/other"))?;
         install(".agents", "private")?;
+        install(".agents", "synced")?;
         fs::write(
             home.path().join(".gemini/config/skills.json"),
             r#"{"exclude":["draft","brief","hidden","private"]}"#,
@@ -153,8 +177,11 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(dir.join("brief.md"))?, ".gemini");
         assert_eq!(fs::read_to_string(dir.join("other.md"))?, ".gemini/config");
+        assert_eq!(fs::read_to_string(dir.join("synced.md"))?, ".agents");
+        let mut catalog = String::new();
+        guides.append_catalog(&mut catalog);
         for name in ["private", "hidden"] {
-            assert!(!guides.catalog.contains(name));
+            assert!(!catalog.contains(name));
             assert!(!dir.join(format!("{name}.md")).exists());
         }
         Ok(())
@@ -202,8 +229,10 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("draft.md"))?, "Keep it short.");
         assert_eq!(fs::read_to_string(dir.join("brief.md"))?, "Summarize.");
         assert_eq!(fs::read_dir(dir)?.count(), 2);
-        assert!(guides.catalog.contains("Draft a reply"));
-        assert!(!guides.catalog.contains("manual") && !guides.catalog.contains("Keep it short."));
+        let mut catalog = String::new();
+        guides.append_catalog(&mut catalog);
+        assert!(catalog.contains("Draft a reply"));
+        assert!(!catalog.contains("manual") && !catalog.contains("Keep it short."));
         Ok(())
     }
 

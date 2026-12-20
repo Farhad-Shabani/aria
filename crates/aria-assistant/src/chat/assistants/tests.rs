@@ -448,15 +448,12 @@ fn process_timeout_reports_the_whole_turn_budget() {
     let directory = tempfile::tempdir().unwrap();
     let cli = fake_executable(directory.path(), "slow", "sleep 30");
     let timeout = Duration::from_secs(10);
+    let cancel = CancelToken::never();
     let run = Run {
-        program: &claude::PROGRAM,
-        input: "".into(),
-        steps: None,
-        cancel: &CancelToken::never(),
-        timeout,
         preparation: timeout - Duration::from_millis(100),
+        ..Run::new("", &cancel, timeout)
     };
-    let result = run.execute(Command::new(cli), claude::step, |_| Ok(()));
+    let result = run.execute(Command::new(cli), None, |_| Ok(()));
     assert!(matches!(result, Err(AssistantError::Timeout(limit)) if limit == timeout));
 }
 

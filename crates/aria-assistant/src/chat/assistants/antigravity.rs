@@ -11,9 +11,12 @@ use aria_primitives::private_fs::{create_file, prepare_directory};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Login, Program, Reply, Run, Tools, browser_app, provider_failure, run_directory};
+use super::{
+    Login, Program, Reply, Run, Tools, browser_app, progress, provider_failure, run_directory,
+};
 use crate::chat::{
-    AssistantError, AssistantModel, SessionSpec, Step, models, process::Output, prompt_run,
+    AssistantError, AssistantModel, SessionSpec, Step, StepSink, models, process::Output,
+    prompt_run,
 };
 pub(in crate::chat) static PROGRAM: Program = Program {
     kind: browser_app(
@@ -128,7 +131,10 @@ fn permission(tools: Tools) -> &'static str {
 }
 
 pub(super) enum Mode<'a> {
-    Chat(SessionSpec<'a>),
+    Chat {
+        spec: SessionSpec<'a>,
+        steps: &'a mut dyn StepSink,
+    },
     Prompt {
         directory: &'a Path,
         model: Option<&'a str>,
@@ -145,17 +151,18 @@ pub(super) fn run(
 ) -> Result<Reply, AssistantError> {
     let mut command = PROGRAM.command(binary);
     let chat_dir;
-    let (directory, project, model, resume) = match mode {
-        Mode::Chat(spec) => {
+    let (directory, project, model, resume, steps) = match mode {
+        Mode::Chat { spec, steps } => {
             chat_dir = run_directory("aria-chat-")?;
             (
                 chat_dir.path(),
                 Some(spec.workdir),
                 spec.model_id,
                 spec.resume,
+                Some(steps),
             )
         }
-        Mode::Prompt { directory, model } => (directory, None, model, None),
+        Mode::Prompt { directory, model } => (directory, None, model, None, None),
     };
     let run = directory
         .canonicalize()
@@ -206,7 +213,7 @@ pub(super) fn run(
         instructions.push_str("the project directory: ");
         instructions.push_str(&json!(path).to_string());
         if let Some(guides) = &guides {
-            instructions.push_str(&guides.catalog);
+            guides.append_catalog(&mut instructions);
         }
         if let Some(id) = resume {
             command.args(["--conversation", id]);
@@ -249,25 +256,16 @@ pub(super) fn run(
     if let Some(model) = model {
         command.args(["--model", model]);
     }
-    // A resumed agent remembers the first workspace, which no longer exists.
-    let message;
-    let text = if let Some(guides) = &guides {
-        message = format!(
-            "Aria guide directory for this turn: {}\n\n{}",
-            guides.directory.path().display(),
-            turn.input
-        );
-        &message
-    } else {
-        turn.input.as_ref()
-    };
-    turn.input = user_event(text).into();
-    let guide_dir = guides.as_ref().map(|guides| guides.directory.path());
-    turn.execute(
-        command,
-        |line| step(line, guide_dir),
-        |output| parse(output, mode, resume),
-    )
+    let message = guides.as_ref().map(|guides| guides.message(&turn.input));
+    turn.input = user_event(message.as_deref().unwrap_or(&turn.input)).into();
+    let parse_reply = |output: &Output| parse(output, mode, resume);
+    match steps {
+        Some(steps) => {
+            let mut report = progress(&PROGRAM, steps, |line| step(line, guides.as_ref()));
+            turn.execute(command, Some(&mut report), parse_reply)
+        }
+        None => turn.execute(command, None, parse_reply),
+    }
 }
 
 #[derive(Deserialize)]
@@ -299,7 +297,7 @@ struct ToolInfo {
 }
 
 impl Update {
-    fn skill_read(&self, guide_dir: &Path) -> Option<Step> {
+    fn skill_read(&self, guides: &skills::Guides) -> Option<Step> {
         if self.step_type != "tool"
             || self.state != "DONE"
             || self.tool_name.as_deref() != Some("read_file")
@@ -307,14 +305,11 @@ impl Update {
             return None;
         }
         let info = self.tool_info.as_ref()?;
-        let parameters = info.parameters.as_ref()?.as_object()?;
-        let file = Path::new(parameters.get("Path")?.as_str()?);
-        // Project files and paths remembered from a previous turn aren't this turn's guides.
-        if info.error.is_some() || file.parent()? != guide_dir || file.extension()? != "md" {
+        if info.error.is_some() {
             return None;
         }
-        let name = file.file_stem()?.to_str()?;
-        super::skills::valid_name(name).then(|| Step::skill(name))
+        let path = info.parameters.as_ref()?.get("Path")?.as_str()?;
+        guides.skill_name(Path::new(path)).map(Step::skill)
     }
 
     fn activity(&self) -> Option<Step> {
@@ -346,15 +341,15 @@ struct End {
     denied_actions: Option<Vec<serde::de::IgnoredAny>>,
 }
 
-fn step(line: &str, guide_dir: Option<&Path>) -> Result<Option<Step>, serde_json::Error> {
+fn step(line: &str, guides: Option<&skills::Guides>) -> Result<Option<Step>, serde_json::Error> {
     #[derive(Deserialize)]
     struct Line {
         step_update: Option<Update>,
     }
     let line: Line = serde_json::from_str(line)?;
     Ok(line.step_update.and_then(|update| {
-        guide_dir
-            .and_then(|dir| update.skill_read(dir))
+        guides
+            .and_then(|guides| update.skill_read(guides))
             .or_else(|| update.activity())
     }))
 }
@@ -464,9 +459,7 @@ mod tests {
 
     use super::*;
     use crate::chat::cli_child::testing::fake_executable;
-    use crate::chat::{
-        Assistant, AssistantStatus, CliAssistant, PromptRun, Session, SessionSpec, StepSink,
-    };
+    use crate::chat::{Assistant, AssistantStatus, CliAssistant, PromptRun, Session, SessionSpec};
 
     #[derive(Default)]
     struct Steps(Vec<Step>);
@@ -477,28 +470,54 @@ mod tests {
     }
 
     #[test]
-    fn only_a_successful_read_from_the_current_guide_directory_names_a_skill() {
-        let dir = Some(Path::new("/work/guides-now"));
-        let draft = "/work/guides-now/draft.md";
-        let read = |path: &str, state: &str, error: Option<&str>, directory: Option<&Path>| {
-            let event = json!({"step_update":{
-                "step_type":"tool","state":state,"tool_name":"read_file",
-                "tool_info":{"parameters":{"Path":path},"error":error}
-            }});
-            step(&event.to_string(), directory).unwrap()
-        };
-        assert_eq!(read(draft, "DONE", None, dir), Some(Step::skill("draft")));
+    fn only_a_successful_read_of_a_staged_guide_names_a_skill() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let work = tempfile::tempdir()?;
+        let source = home.path().join(".agents/skills/draft");
+        fs::create_dir_all(&source)?;
+        fs::write(
+            source.join("SKILL.md"),
+            "---\ndescription: Draft a reply\n---\nBe brief.",
+        )?;
+        let guides = skills::prepare(
+            home.path(),
+            work.path(),
+            Duration::from_secs(1),
+            &CancelToken::never(),
+        );
+        let dir = fs::read_dir(work.path())?.next().unwrap()?.path();
+        let draft = &dir.join("draft.md");
+        let read =
+            |path: &Path, state: &str, error: Option<&str>, guides: Option<&skills::Guides>| {
+                let event = json!({"step_update":{
+                    "step_type":"tool","state":state,"tool_name":"read_file",
+                    "tool_info":{"parameters":{"Path":path},"error":error}
+                }});
+                step(&event.to_string(), guides).unwrap()
+            };
+        let current = guides.as_ref();
+        assert_eq!(
+            read(draft, "DONE", None, current),
+            Some(Step::skill("draft"))
+        );
         for ordinary in [
-            read(draft, "ACTIVE", None, dir),
-            read(draft, "ERROR", None, dir),
-            read(draft, "DONE", Some("unreadable"), dir),
+            read(draft, "ACTIVE", None, current),
+            read(draft, "ERROR", None, current),
+            read(draft, "DONE", Some("unreadable"), current),
             read(draft, "DONE", None, None),
-            read("/work/guides-old/draft.md", "DONE", None, dir),
-            read("/project/draft.md", "DONE", None, dir),
-            read("/work/guides-now/sub/draft.md", "DONE", None, dir),
+            read(
+                Path::new("/work/guides-old/draft.md"),
+                "DONE",
+                None,
+                current,
+            ),
+            read(Path::new("/project/draft.md"), "DONE", None, current),
+            read(&dir.join("sub/draft.md"), "DONE", None, current),
+            read(&dir.join("unstaged.md"), "DONE", None, current),
         ] {
             assert_eq!(ordinary, Some(Step::Reading));
         }
+        Ok(())
     }
 
     #[test]

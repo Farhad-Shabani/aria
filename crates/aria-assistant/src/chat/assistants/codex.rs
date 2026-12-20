@@ -174,7 +174,7 @@ fn exec_command(
 
     let mut listing = codex();
     listing.args(["mcp", "list", "--json"]);
-    let output = run_cli(&mut listing, "", |_| {}, cancel, MCP_LIST_TIMEOUT)?;
+    let output = run_cli(&mut listing, "", None, cancel, MCP_LIST_TIMEOUT)?;
     if !output.status.success() {
         return output.reply(Err(AssistantError::Malformed(
             "the MCP server list did not finish".to_owned(),
@@ -351,8 +351,8 @@ pub(super) fn step(line: &str, home: &Path) -> Result<Option<Step>, serde_json::
     })
 }
 
-// Codex has no skill event. A directory listing or a preview of the header
-// is discovery, so recognize only a successful single-file read with a matching name.
+// Codex reports command results, not skill calls. Match the returned instructions
+// to a single skill path without guessing which shell or reader produced them.
 fn skill_read(line: &str, home: &Path) -> Option<Step> {
     #[derive(Deserialize)]
     struct Completed {
@@ -368,44 +368,24 @@ fn skill_read(line: &str, home: &Path) -> Option<Step> {
     let Completed { item } = serde_json::from_str(line).ok()?;
     if item.status != "completed"
         || item.exit_code != 0
-        || item
-            .command
-            .contains(['\n', ';', '|', '&', '<', '>', '`', '$'])
         || item.aggregated_output.len() as u64 > skills::MAX_SKILL_BYTES
     {
         return None;
     }
-    let argv = shlex::split(&item.command)?;
-    let argv = match argv.as_slice() {
-        [shell, flag, script]
-            if matches!(flag.as_str(), "-lc" | "-c")
-                && matches!(
-                    Path::new(shell).file_name()?.to_str()?,
-                    "sh" | "bash" | "zsh"
-                ) =>
-        {
-            shlex::split(script)?
-        }
-        _ => argv,
-    };
-    let [program, file] = argv.as_slice() else {
-        return None;
-    };
-    let file = Path::new(file);
-    if !matches!(program.as_str(), "cat" | "/bin/cat" | "/usr/bin/cat")
-        || !file.is_absolute()
-        || !file.ends_with("SKILL.md")
+    let (folder, tail) = item.command.split_once("/SKILL.md")?;
+    if folder.contains(['\n', ';', '|', '&', '<', '>', '`', '$'])
+        || !tail.trim_matches([' ', '\'', '"']).is_empty()
     {
         return None;
     }
-    let folder = file.parent()?;
-    let root = folder.parent()?;
-    let owner = root.parent()?;
-    if !root.ends_with("skills") || !(owner.ends_with(".agents") || owner == home) {
-        return None;
-    }
-    let name = folder.file_name()?.to_str()?;
-    if !skills::valid_name(name) {
+    let (owner, name) = folder.rsplit_once("/skills/")?;
+    let in_codex_home = home.is_absolute()
+        && home.to_str().is_some_and(|path| {
+            owner
+                .strip_suffix(path)
+                .is_some_and(|prefix| prefix.ends_with([' ', '\'', '"']))
+        });
+    if !(owner.ends_with("/.agents") || in_codex_home) || !skills::valid_name(name) {
         return None;
     }
     let (header, _) = skills::parse(name, &item.aggregated_output)?;
@@ -645,7 +625,7 @@ mod tests {
                     .args(subcommand)
                     .current_dir(workdir.path());
                 let output =
-                    run_cli(&mut command, "", |_| {}, &never, Duration::from_secs(60)).unwrap();
+                    run_cli(&mut command, "", None, &never, Duration::from_secs(60)).unwrap();
                 assert!(output.status.success(), "{}", output.status);
                 serde_json::from_str::<Vec<serde_json::Value>>(&output.stdout).unwrap()
             };
@@ -717,19 +697,42 @@ mod tests {
         };
         let text = "---\nname: draft\ndescription: Write a message\n---\nKeep it short.";
         let command = "/bin/zsh -lc 'cat /user/.agents/skills/draft/SKILL.md'";
-        for cmd in [command, r#"cat "/codex home/skills/draft/SKILL.md""#] {
+        for cmd in [
+            command,
+            r#"cat "/codex home/skills/draft/SKILL.md""#,
+            r#"/usr/bin/fish -c 'sed -n "1,200p" "/user/.agents/skills/draft/SKILL.md"'"#,
+            "less -F /user/.agents/skills/draft/SKILL.md",
+        ] {
             assert_eq!(read(cmd, "completed", 0, text), Some(Step::skill("draft")));
         }
+        let synced = "/user/.agents/skills/synced/SKILL.md";
+        assert_eq!(
+            read(
+                &format!("cat {synced}"),
+                "completed",
+                0,
+                &text.replace("draft", "synced")
+            ),
+            Some(Step::skill("synced"))
+        );
         for cmd in [
             "cat /project/draft/SKILL.md",
             "cat /user/.agents/skills/other/SKILL.md",
-            "echo /user/.agents/skills/draft/SKILL.md",
-            "head -n 6 /user/.agents/skills/draft/SKILL.md",
+            "cat /user/.agents/skills/draft/SKILL.md.bak",
+            "cat /other/codex home/skills/draft/SKILL.md",
+            "cat /tmp/other && echo /user/.agents/skills/draft/SKILL.md",
             "cat /user/.agents/skills/draft/SKILL.md && ls",
             "cat /user/.agents/skills/draft/SKILL.md|/other/.agents/skills/draft/SKILL.md",
         ] {
             assert_eq!(read(cmd, "completed", 0, text), None, "{cmd}");
         }
+        let path = "/user/.agents/skills/draft/SKILL.md";
+        assert_eq!(read(&format!("echo {path}"), "completed", 0, path), None);
+        let header = text.lines().take(4).collect::<Vec<_>>().join("\n");
+        assert_eq!(
+            read(&format!("head -n 4 {path}"), "completed", 0, &header),
+            None
+        );
         assert_eq!(read(command, "failed", 0, text), None);
         assert_eq!(read(command, "completed", 1, text), None);
         assert_eq!(read(command, "completed", 0, "not instructions"), None);

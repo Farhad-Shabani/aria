@@ -8,8 +8,10 @@ use std::time::Duration;
 use aria_kit::cancel::CancelToken;
 use serde::Deserialize;
 
-use super::{Login, Program, Reply, Run, Tools, browser_app, provider_failure};
-use crate::chat::{AssistantError, AssistantModel, SessionSpec, Step, models, prompt_run};
+use super::{Login, Program, Reply, Run, Tools, browser_app, progress, provider_failure};
+use crate::chat::{
+    AssistantError, AssistantModel, SessionSpec, Step, StepSink, models, prompt_run,
+};
 
 pub(in crate::chat) static PROGRAM: Program = Program {
     kind: browser_app(
@@ -61,17 +63,9 @@ pub(crate) fn extract_with_claude(
     cancel: &CancelToken,
     timeout: Duration,
 ) -> Result<String, AssistantError> {
-    let run = Run {
-        program: &PROGRAM,
-        input: message.into(),
-        steps: None,
-        cancel,
-        timeout,
-        preparation: Duration::ZERO,
-    };
-    run.execute(
+    Run::new(message, cancel, timeout).execute(
         extraction_command(workdir, model, system_prompt),
-        step,
+        None,
         |output| parse_claude(&output.stdout).map(|reply| reply.text),
     )
 }
@@ -105,6 +99,7 @@ pub(super) fn run_chat(
     binary: &Path,
     home: &Path,
     spec: SessionSpec<'_>,
+    steps: &mut dyn StepSink,
 ) -> Result<Reply, AssistantError> {
     let mut command = chat_command(binary, spec);
     if std::env::home_dir().as_deref() != Some(home) {
@@ -112,7 +107,11 @@ pub(super) fn run_chat(
     }
     command.env("HOME", home);
     let _skills = run.prepare(|timeout, cancel| skills::attach(&mut command, timeout, cancel))?;
-    run.execute(command, step, |output| parse_claude(&output.stdout))
+    run.execute(
+        command,
+        Some(&mut progress(&PROGRAM, steps, step)),
+        |output| parse_claude(&output.stdout),
+    )
 }
 
 fn chat_command(binary: &Path, spec: SessionSpec<'_>) -> Command {

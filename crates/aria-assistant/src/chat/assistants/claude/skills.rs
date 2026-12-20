@@ -64,9 +64,13 @@ fn prepare(
     let Some(config) = scan.local(config)? else {
         return Ok(None);
     };
-    if !trusted_directory(&config) || scan.local(&config.join("skills"))?.is_none() {
+    if !trusted_directory(&config) {
         return Ok(None);
     }
+    let Some(root) = scan.local(&config.join("skills"))? else {
+        return Ok(None);
+    };
+    let synced = root.join("synced");
     let mut visibility = BTreeMap::new();
     for directory in [&config, &workdir.join(".claude")] {
         for filename in ["settings.json", "settings.local.json"] {
@@ -81,7 +85,10 @@ fn prepare(
     }
 
     let mut snapshot = None;
-    scan.visit(&config.join("skills"), |name, path| {
+    scan.visit(&root, |name, path| {
+        if name == "synced" || path.starts_with(&synced) {
+            return Ok(());
+        }
         let limit = visibility.get(name).copied().unwrap_or(Visibility::On);
         if limit == Visibility::Off {
             return Ok(());
@@ -471,6 +478,11 @@ mod tests {
         fs::create_dir(skills.join("link")).unwrap();
         symlink(skills.join("manual/SKILL.md"), skills.join("link/SKILL.md")).unwrap();
         write(
+            &skills.join("synced/private/SKILL.md"),
+            "Not a local skill.",
+        );
+        symlink(skills.join("synced/private"), skills.join("indirect")).unwrap();
+        write(
             &home.join("project/.claude/skills/project/SKILL.md"),
             "Project",
         );
@@ -577,7 +589,7 @@ printf '{"type":"result","is_error":false,"result":"%s","session_id":"turn"}\n' 
         let output = run_cli(
             &mut command,
             "{\"type\":\"control_request\",\"request_id\":\"skills\",\"request\":{\"subtype\":\"initialize\",\"hooks\":{}}}\n",
-            |_| {},
+            None,
             &cancel,
             Duration::from_secs(20),
         )

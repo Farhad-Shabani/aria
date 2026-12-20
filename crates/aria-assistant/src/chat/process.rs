@@ -32,12 +32,14 @@ impl Output {
     }
 }
 
+pub(super) type LineListener<'a> = &'a mut (dyn FnMut(&str) + Send + 'a);
+
 /// Hands each stdout line to `on_line` as it lands. Bytes that are not UTF-8
 /// reach `on_line` and the output as replacement characters.
-pub(crate) fn run_cli(
+pub(super) fn run_cli(
     command: &mut Command,
     stdin_text: &str,
-    on_line: impl FnMut(&str) + Send,
+    on_line: Option<LineListener<'_>>,
     cancel: &CancelToken,
     timeout: Duration,
 ) -> Result<Output, AssistantError> {
@@ -47,25 +49,32 @@ pub(crate) fn run_cli(
         stdout: Capture::FailAbove(MAX_OUTPUT_BYTES),
         stderr: Capture::KeepHead(0),
     };
-    let mut lines = Lines {
-        pending: Vec::new(),
-        on_line,
-    };
-    let output =
-        process::run_with_listener(command, stdin_text.as_bytes(), bounds, cancel, |bytes| {
+    let input = stdin_text.as_bytes();
+    let output = if let Some(on_line) = on_line {
+        let mut lines = Lines {
+            pending: Vec::new(),
+            on_line,
+        };
+        let result = process::run_with_listener(command, input, bounds, cancel, |bytes| {
             lines.push(bytes);
-        })
-        .map_err(|error| match error {
-            RunError::Spawn(source) if source.kind() == std::io::ErrorKind::NotFound => {
-                AssistantError::Missing {
-                    binary: binary.into(),
-                }
+        });
+        if result.is_ok() {
+            lines.finish();
+        }
+        result
+    } else {
+        process::run(command, input, bounds, cancel)
+    }
+    .map_err(|error| match error {
+        RunError::Spawn(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            AssistantError::Missing {
+                binary: binary.into(),
             }
-            RunError::TimedOut(timeout) => AssistantError::Timeout(timeout),
-            RunError::Cancelled => AssistantError::Cancelled,
-            error => AssistantError::Run(error),
-        })?;
-    lines.finish();
+        }
+        RunError::TimedOut(timeout) => AssistantError::Timeout(timeout),
+        RunError::Cancelled => AssistantError::Cancelled,
+        error => AssistantError::Run(error),
+    })?;
     Ok(Output {
         status: output.status,
         stdout: text(output.stdout),
@@ -126,7 +135,7 @@ mod tests {
     #[test]
     fn a_missing_binary_is_named() {
         let mut command = Command::new("/nonexistent/aria-assistant");
-        let error = run_cli(&mut command, "hi", |_| {}, &CancelToken::never(), PATIENCE)
+        let error = run_cli(&mut command, "hi", None, &CancelToken::never(), PATIENCE)
             .expect_err("the spawn should fail");
 
         assert!(
@@ -143,7 +152,7 @@ mod tests {
         let output = run_cli(
             &mut command,
             "",
-            |line| seen.push(line.to_owned()),
+            Some(&mut |line| seen.push(line.to_owned())),
             &CancelToken::never(),
             PATIENCE,
         )
@@ -159,7 +168,7 @@ mod tests {
         let mut command = sh("yes");
         let started = Instant::now();
 
-        let error = run_cli(&mut command, "", |_| {}, &CancelToken::never(), PATIENCE)
+        let error = run_cli(&mut command, "", None, &CancelToken::never(), PATIENCE)
             .expect_err("the output is too large");
 
         assert!(
@@ -178,7 +187,7 @@ mod tests {
         let error = run_cli(
             &mut command,
             "",
-            |_| lines += 1,
+            Some(&mut |_| lines += 1),
             &CancelToken::never(),
             PATIENCE,
         )
@@ -199,7 +208,7 @@ mod tests {
         run_cli(
             &mut command,
             "",
-            |line: &str| seen.push(line.to_owned()),
+            Some(&mut |line| seen.push(line.to_owned())),
             &CancelToken::never(),
             PATIENCE,
         )
@@ -211,7 +220,7 @@ mod tests {
     #[test]
     fn a_failure_names_the_exit_and_quotes_neither_pipe() {
         let mut command = sh("echo secret-out; echo secret-err >&2; exit 3");
-        let output = run_cli(&mut command, "", |_| {}, &CancelToken::never(), PATIENCE)
+        let output = run_cli(&mut command, "", None, &CancelToken::never(), PATIENCE)
             .expect("the run should end");
 
         let error = output
@@ -232,7 +241,7 @@ mod tests {
         let error = run_cli(
             &mut command,
             "",
-            |_| {},
+            None,
             &CancelToken::never(),
             Duration::from_millis(200),
         )
@@ -257,7 +266,7 @@ mod tests {
         let started = Instant::now();
 
         let error =
-            run_cli(&mut command, "", |_| {}, &cancel, PATIENCE).expect_err("the run is cancelled");
+            run_cli(&mut command, "", None, &cancel, PATIENCE).expect_err("the run is cancelled");
 
         canceller.join().expect("the canceller finishes");
         assert!(matches!(error, AssistantError::Cancelled), "{error:?}");

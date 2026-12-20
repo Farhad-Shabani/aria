@@ -72,7 +72,6 @@ impl<'a> Scan<'a> {
         if !trusted_directory(&root) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let synced = root.join("synced");
         for entry in fs::read_dir(root)? {
             self.check()?;
             self.remaining = self
@@ -89,10 +88,7 @@ impl<'a> Scan<'a> {
                 continue;
             };
             let file = directory.join("SKILL.md");
-            if !directory.starts_with(&synced)
-                && trusted_directory(&directory)
-                && !self.mounts.is_mount_point(&file)
-            {
+            if trusted_directory(&directory) && !self.mounts.is_mount_point(&file) {
                 visit(name, &file)?;
             }
         }
@@ -127,7 +123,6 @@ pub(super) fn read_file(path: &Path, limit: u64) -> io::Result<String> {
 pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
-        && name != "synced"
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
