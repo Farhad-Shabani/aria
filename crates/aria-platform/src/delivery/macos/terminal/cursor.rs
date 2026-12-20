@@ -424,12 +424,13 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires tmux with show-options -F and run-shell -C"]
-    fn the_native_lease_ends_on_focus_loss_and_expires_without_a_restore_client() {
-        let test = TestServer::start();
-        let run = |args: &[&str]| test.run(args);
-        let attach = || {
+    fn deadline() -> Instant {
+        Instant::now() + Duration::from_secs(2)
+    }
+
+    impl TestServer {
+        fn with_client() -> (Self, ChildProcess) {
+            let test = Self::start();
             let mut command = Command::new(&test.tmux);
             command
                 .env_clear()
@@ -440,111 +441,160 @@ mod tests {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             let client = ChildProcess::spawn(&mut command).unwrap();
-            run(&["wait-for", "attached"]);
-            client
-        };
-        let client = attach();
-        let server: i32 = run(&["display", "-p", "#{pid}"]).trim().parse().unwrap();
-        let deadline = || Instant::now() + Duration::from_secs(2);
-        let show = |server, cancel: &CancelToken| {
-            let pid = run(&["display", "-p", "#{client_pid}"])
-                .trim()
-                .parse()
-                .unwrap();
+            test.run(&["wait-for", "attached"]);
+            (test, client)
+        }
+
+        fn cursor_target(&self) -> Target {
+            let ids = self.run(&["display", "-p", "#{pid} #{client_pid}"]);
+            let (server, client) = ids.trim().split_once(' ').unwrap();
             Target {
                 client: Client {
-                    pid,
-                    tmux: test.tmux.clone(),
+                    pid: client.parse().unwrap(),
+                    tmux: self.tmux.clone(),
                 },
-                socket: test.socket.clone(),
-                server,
+                socket: self.socket.clone(),
+                server: server.parse().unwrap(),
                 pane: "%0".into(),
             }
-            .acquire(deadline(), cancel)
-        };
-        let colour = || run(&["show", "-pv", "-t", "%0", "cursor-colour"]);
-        let cancel = CancelToken::new();
-        run(&["set", "-w", "cursor-colour", "green"]);
-        assert!(show(server + 1, &cancel).is_none());
-        let mut first = show(server, &cancel).unwrap();
-        let expired = first.restore(&first.timer.as_ref().unwrap().owner);
-        assert!(first.track(true, deadline(), &cancel));
-        run(&["if-shell", "-F", "1", &expired]);
-        assert_eq!(colour(), "#ff3b30\n");
-        first.timer.as_mut().unwrap().expire();
-        assert_eq!(colour(), "");
-        assert!(first.track(true, deadline(), &cancel));
-        assert_eq!(run(&["display", "-p", "#{cursor_colour}"]), "#ff3b30\n");
-        run(&["set", "-pu", "cursor-colour"]);
-        assert!(!first.track(true, deadline(), &cancel));
-        assert_eq!(colour(), "");
-        drop(first);
-        let mut first = show(server, &cancel).unwrap();
-        run(&["copy-mode"]);
-        assert!(first.track(false, deadline(), &cancel));
-        assert_eq!(colour(), "");
-        run(&["send-keys", "-X", "cancel"]);
-        assert!(first.track(true, deadline(), &cancel));
-        assert_eq!(colour(), "#ff3b30\n");
-        let mut next = show(server, &cancel).unwrap();
-        assert!(!first.track(true, deadline(), &cancel));
-        drop(first);
-        assert_eq!(colour(), "#ff3b30\n");
-        run(&["split-window", "/bin/cat", "-u"]);
-        assert_eq!(run(&["display", "-p", "#{cursor_colour}"]), "green\n");
-        assert!(next.track(true, deadline(), &cancel));
-        assert_eq!(colour(), "");
-        drop(next);
-        assert!(show(server, &cancel).is_none());
-        run(&["select-pane", "-t", "%0"]);
-        run(&["set", "-p", "cursor-colour", ""]);
-        let mut cursor = show(server, &cancel).unwrap();
-        run(&["new-window", "/bin/cat", "-u"]);
+        }
+
+        fn pane_colour(&self) -> String {
+            self.run(&["show", "-pv", "-t", "%0", "cursor-colour"])
+        }
+    }
+
+    #[test]
+    #[ignore = "requires tmux with show-options -F and run-shell -C"]
+    fn only_the_current_timer_restores_the_colour_before_recording_resumes() {
+        let (test, _client) = TestServer::with_client();
+        let cancel = CancelToken::never();
+        test.run(&["set", "-w", "cursor-colour", "green"]);
+        let mut cursor = test.cursor_target().acquire(deadline(), &cancel).unwrap();
+        let expired = cursor.restore(&cursor.timer.as_ref().unwrap().owner);
         assert!(cursor.track(true, deadline(), &cancel));
-        assert_eq!(colour(), "\n");
+        test.run(&["if-shell", "-F", "1", &expired]);
+        assert_eq!(test.pane_colour(), "#ff3b30\n");
+        cursor.timer.as_mut().unwrap().expire();
+        assert_eq!(test.pane_colour(), "");
+        assert!(cursor.track(true, deadline(), &cancel));
+        assert_eq!(
+            test.run(&["display", "-p", "#{cursor_colour}"]),
+            "#ff3b30\n"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires tmux with show-options -F and run-shell -C"]
+    fn the_cursor_resumes_after_copy_mode_but_yields_to_a_new_recording() {
+        let (test, _client) = TestServer::with_client();
+        let cancel = CancelToken::never();
+        let mut first = test.cursor_target().acquire(deadline(), &cancel).unwrap();
+        test.run(&["copy-mode"]);
+        assert!(first.track(false, deadline(), &cancel));
+        assert_eq!(test.pane_colour(), "");
+        test.run(&["send-keys", "-X", "cancel"]);
+        assert!(first.track(true, deadline(), &cancel));
+        assert_eq!(test.pane_colour(), "#ff3b30\n");
+        let _next = test.cursor_target().acquire(deadline(), &cancel).unwrap();
+        assert!(!first.track(true, deadline(), &cancel));
+        drop(first);
+        assert_eq!(test.pane_colour(), "#ff3b30\n");
+    }
+
+    #[test]
+    #[ignore = "requires tmux with show-options -F and run-shell -C"]
+    fn only_the_original_servers_active_pane_can_show_red() {
+        let (test, _client) = TestServer::with_client();
+        let cancel = CancelToken::never();
+        test.run(&["set", "-w", "cursor-colour", "green"]);
+        let mut wrong_server = test.cursor_target();
+        wrong_server.server += 1;
+        assert!(wrong_server.acquire(deadline(), &cancel).is_none());
+        let mut cursor = test.cursor_target().acquire(deadline(), &cancel).unwrap();
+        test.run(&["split-window", "/bin/cat", "-u"]);
+        assert_eq!(test.run(&["display", "-p", "#{cursor_colour}"]), "green\n");
+        assert!(cursor.track(true, deadline(), &cancel));
+        assert_eq!(test.pane_colour(), "");
         drop(cursor);
-        run(&["select-window", "-t", "@0"]);
-        run(&["set", "-p", "cursor-colour", "default"]);
-        let mut cursor = show(server, &cancel).unwrap();
+        assert!(test.cursor_target().acquire(deadline(), &cancel).is_none());
+
+        test.run(&["select-pane", "-t", "%0"]);
+        test.run(&["set", "-p", "cursor-colour", ""]);
+        let mut cursor = test.cursor_target().acquire(deadline(), &cancel).unwrap();
+        test.run(&["new-window", "/bin/cat", "-u"]);
+        assert!(cursor.track(true, deadline(), &cancel));
+        assert_eq!(test.pane_colour(), "\n");
+    }
+
+    #[test]
+    #[ignore = "requires tmux with show-options -F and run-shell -C"]
+    fn cancellation_restores_the_pane_setting_and_prevents_reacquisition() {
+        let (test, _client) = TestServer::with_client();
+        let cancel = CancelToken::new();
+        test.run(&["set", "-p", "cursor-colour", "default"]);
+        let mut cursor = test.cursor_target().acquire(deadline(), &cancel).unwrap();
         cancel.cancel();
         assert!(!cursor.track(true, deadline(), &cancel));
         drop(cursor);
-        assert_eq!(colour(), "default\n");
-        assert!(show(server, &cancel).is_none());
+        assert_eq!(test.pane_colour(), "default\n");
+        assert!(test.cursor_target().acquire(deadline(), &cancel).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires tmux with show-options -F and run-shell -C"]
+    fn manual_colour_changes_win_even_when_they_match_the_original_setting() {
+        let (test, _client) = TestServer::with_client();
         let cancel = CancelToken::never();
-        let mut reset = show(server, &cancel).unwrap();
-        run(&["set", "-p", "cursor-colour", "default"]);
+        test.run(&["set", "-w", "cursor-colour", "green"]);
+        let mut inherited = test.cursor_target().acquire(deadline(), &cancel).unwrap();
+        test.run(&["set", "-pu", "cursor-colour"]);
+        assert!(!inherited.track(true, deadline(), &cancel));
+        assert_eq!(test.pane_colour(), "");
+        drop(inherited);
+
+        test.run(&["set", "-p", "cursor-colour", "default"]);
+        let mut reset = test.cursor_target().acquire(deadline(), &cancel).unwrap();
+        test.run(&["set", "-p", "cursor-colour", "default"]);
         reset.timer.as_mut().unwrap().expire();
         assert!(!reset.track(true, deadline(), &cancel));
         drop(reset);
-        assert_eq!(colour(), "default\n");
-        let mut cursor = show(server, &cancel).unwrap();
-        run(&["set", "-p", "cursor-colour", "yellow"]);
+        assert_eq!(test.pane_colour(), "default\n");
+
+        let mut cursor = test.cursor_target().acquire(deadline(), &cancel).unwrap();
+        test.run(&["set", "-p", "cursor-colour", "yellow"]);
         assert!(!cursor.track(true, deadline(), &cancel));
         drop(cursor);
-        assert_eq!(colour(), "yellow\n");
+        assert_eq!(test.pane_colour(), "yellow\n");
 
-        let mut paused = show(server, &cancel).unwrap();
+        let mut paused = test.cursor_target().acquire(deadline(), &cancel).unwrap();
         assert!(paused.track(false, deadline(), &cancel));
-        run(&["set", "-p", "cursor-colour", "blue"]);
+        test.run(&["set", "-p", "cursor-colour", "blue"]);
         assert!(!paused.track(true, deadline(), &cancel));
         drop(paused);
-        assert_eq!(colour(), "blue\n");
-        run(&["set", "-p", "cursor-colour", "yellow"]);
+        assert_eq!(test.pane_colour(), "blue\n");
+    }
 
-        let mut abandoned = show(server, &cancel).unwrap();
-        run(&["detach-client", "-s", "0"]);
-        drop(client);
-        abandoned.target.socket = test.socket.with_file_name("gone");
-        drop(abandoned);
-        assert_eq!(colour(), "yellow\n");
-        assert_eq!(run(&["display", "-p", "#{@aria-recording-cursor}"]), "\n");
-        let _client = attach();
-        let mut abandoned = show(server, &cancel).unwrap();
-        assert_eq!(colour(), "#ff3b30\n");
-        abandoned.target.socket = test.socket.with_file_name("gone");
-        drop(abandoned);
-        assert_eq!(colour(), "yellow\n");
-        assert_eq!(run(&["display", "-p", "#{@aria-recording-cursor}"]), "\n");
+    #[test]
+    #[ignore = "requires tmux with show-options -F and run-shell -C"]
+    fn expiry_restores_the_colour_without_a_restore_client_even_after_detach() {
+        for detach in [true, false] {
+            let (test, client) = TestServer::with_client();
+            let cancel = CancelToken::never();
+            test.run(&["set", "-p", "cursor-colour", "yellow"]);
+            let mut abandoned = test.cursor_target().acquire(deadline(), &cancel).unwrap();
+            assert_eq!(test.pane_colour(), "#ff3b30\n");
+            if detach {
+                test.run(&["detach-client", "-s", "0"]);
+                drop(client);
+            }
+            abandoned.target.socket = test.socket.with_file_name("gone");
+            drop(abandoned);
+            assert_eq!(test.pane_colour(), "yellow\n");
+            assert_eq!(
+                test.run(&["display", "-p", "#{@aria-recording-cursor}"]),
+                "\n"
+            );
+        }
     }
 }
