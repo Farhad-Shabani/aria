@@ -71,6 +71,212 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertEqual(status.announcements, [])
     }
 
+    func testAskPreparationHandsOffToTheRecordingAndKeepsItsOutcome() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        XCTAssertEqual(status.shown?.label, "starting ask")
+        status.receive(Events.dictation(.recording))
+        XCTAssertEqual(status.shown?.state, .recording(since: status.clock.now))
+        status.receive(Events.dictation(.cancelled))
+        status.controller.askFeedback(.ended)
+        XCTAssertEqual(status.shown?.state, .cancelled)
+    }
+
+    func testAnAskThatNeverRecordsRevealsTheWorkingChatAgain() {
+        let status = StatusHarness()
+        status.receive(Events.chat(.working, ticket: 1))
+        status.controller.askFeedback(.preparing)
+        status.controller.askFeedback(.ended)
+        XCTAssertEqual(status.shown?.label, "thinking")
+    }
+
+    func testTheRecordingCallTakesOverWhenTheStreamMissesTheAsk() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.receive(nil as Aria_Daemon_V1_DictationEvent?)
+        status.controller.noteAsk(.recording(5))
+        XCTAssertEqual(status.shown?.state, .recording(since: status.clock.now))
+        XCTAssertEqual(status.shown?.glows, true)
+        status.receive(nil as Aria_Daemon_V1_DictationEvent?)
+        XCTAssertEqual(status.shown?.glows, true)
+        status.controller.askFeedback(.ended)
+        XCTAssertNil(status.shown)
+    }
+
+    func testTheCallAndStreamShareOneAskRecordingAcrossDisconnects() {
+        for callFirst in [true, false] {
+            let status = StatusHarness()
+            status.controller.askFeedback(.preparing)
+            let start = status.clock.now
+            let opening = Events.dictation(.recording, recording: 5) { $0.route = .transcriptOnly }
+            if callFirst {
+                status.controller.noteAsk(.recording(5))
+                status.clock.advance(by: 1)
+                status.receive(opening)
+            } else {
+                status.receive(opening)
+                status.clock.advance(by: 1)
+                status.controller.noteAsk(.recording(5))
+            }
+            XCTAssertEqual(status.shown?.state, .recording(since: start))
+            XCTAssertEqual(status.shown?.glows, true)
+
+            status.receive(nil as Aria_Daemon_V1_DictationEvent?)
+            XCTAssertEqual(status.controller.live, .recording(since: start))
+            XCTAssertEqual(status.shown?.glows, true)
+            status.controller.askFeedback(.ended)
+            XCTAssertNil(status.shown)
+        }
+    }
+
+    func testTheStreamCanDisconnectBeforeTheCallNamesTheRecording() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        let start = status.clock.now
+        status.receive(Events.dictation(.recording, recording: 5) { $0.route = .transcriptOnly })
+        status.receive(nil as Aria_Daemon_V1_DictationEvent?)
+        XCTAssertEqual(status.controller.live, .recording(since: start))
+
+        status.clock.advance(by: 1)
+        status.controller.noteAsk(.recording(5))
+        XCTAssertEqual(status.shown?.state, .recording(since: start))
+        XCTAssertEqual(status.shown?.glows, true)
+        status.controller.askFeedback(.failed(.unavailable))
+        XCTAssertEqual(status.shown?.label, "background service off")
+    }
+
+    func testANewDaemonCanReuseTheActiveAsksRecordingID() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.controller.noteAsk(.recording(5))
+        status.receive(nil as Aria_Daemon_V1_DictationEvent?)
+        status.clock.advance(by: 1)
+        status.receive(Events.dictation(.recording, recording: 5) { $0.route = .deliver })
+        status.controller.askFeedback(.ended)
+        XCTAssertEqual(status.shown?.state, .recording(since: status.clock.now))
+        XCTAssertEqual(status.shown?.glows, false)
+        status.receive(Events.delivered(recording: 0, outcome: .inserted, words: 3))
+        XCTAssertEqual(status.shown?.state, .delivered(.inserted, words: 3))
+    }
+
+    func testALateCallCannotTakeOverANewerRecording() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.receive(Events.dictation(.recording, recording: 5))
+        status.receive(nil as Aria_Daemon_V1_DictationEvent?)
+        status.clock.advance(by: 1)
+        status.receive(Events.dictation(.recording, recording: 5))
+        status.controller.noteAsk(.recording(5))
+        status.controller.askFeedback(.failed(.unavailable))
+        XCTAssertEqual(status.shown?.state, .recording(since: status.clock.now))
+        XCTAssertEqual(status.shown?.glows, false)
+    }
+
+    func testAnUnrelatedRecordingNeverBelongsToTheShortcut() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.receive(Events.dictation(.recording, recording: 7) { $0.route = .transcriptOnly })
+        let recording = status.shown
+        status.controller.noteAsk(.recording(5))
+        XCTAssertEqual(status.shown, recording)
+        status.receive(nil as Aria_Daemon_V1_DictationEvent?)
+        XCTAssertNil(status.shown)
+    }
+
+    func testReconnectingMidAskKeepsTheTranscriptOutOfTheDeliveryPill() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.controller.noteAsk(.recording(5))
+        status.receive(nil as Aria_Daemon_V1_DictationEvent?)
+        status.receive(Events.dictation(.transcribing, recording: 5))
+        XCTAssertEqual(status.shown?.glows, true)
+        status.receive(Events.delivered(recording: 5, outcome: .inserted, words: 3))
+        XCTAssertNil(status.shown)
+    }
+
+    func testALateAskRecordingIDDoesNotReplaceTranscription() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.receive(Events.dictation(.recording))
+        status.receive(Events.dictation(.transcribing))
+        status.controller.noteAsk(.recording(1))
+        status.controller.askFeedback(.ended)
+        XCTAssertEqual(status.shown?.state, .transcribing)
+        XCTAssertEqual(status.shown?.glows, true)
+    }
+
+    func testALateAskRecordingIDKeepsTheCancellationAndItsExpiry() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.receive(Events.dictation(.recording))
+        status.receive(Events.dictation(.cancelled, recording: 0))
+        status.clock.advance(by: 0.6)
+        status.controller.noteAsk(.recording(1))
+        status.controller.askFeedback(.ended)
+        XCTAssertEqual(status.shown?.state, .cancelled)
+        status.clock.advance(by: 0.3)
+        XCTAssertNil(status.shown)
+    }
+
+    func testAnAskThatCannotStartLeavesAnotherRecordingVisible() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording, recording: 7))
+        let recording = status.shown
+        status.controller.askFeedback(.preparing)
+        XCTAssertEqual(status.shown, recording)
+        status.controller.askFeedback(.failed(.refused(.invalidRequest)))
+        XCTAssertNotNil(status.controller.askFailure)
+        status.clock.advance(by: 6)
+        XCTAssertEqual(status.shown, recording)
+        XCTAssertEqual(status.controller.live?.isRecording, true)
+    }
+
+    func testAnOfflineAskKeepsItsNoticeThroughReconnectsUntilItExpires() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.failed(.unavailable))
+        status.clock.advance(by: 2)
+        status.receive(nil as Aria_Daemon_V1_DictationEvent?)
+        XCTAssertEqual(status.shown?.label, "background service off")
+        status.clock.advance(by: 3.1)
+        XCTAssertNil(status.shown)
+    }
+
+    func testAnExcludedAppExplainsWhereToTurnAriaBackOn() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.receive(Events.dictation(.failed) { $0.errorCode = .applicationExcluded })
+        status.controller.askFeedback(.failed(.refused(.applicationExcluded)))
+        XCTAssertEqual(status.shown?.label, "off in this app")
+        XCTAssertEqual(status.controller.askFailure?.message.contains("Settings > Apps"), true)
+    }
+
+    func testAnAskFailureKeepsItsRecoveryInTheMenuUntilTheNextAsk() throws {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.controller.askFeedback(.failed(.refused(.invalidRequest)))
+        XCTAssertEqual(status.shown?.label, "chat folder unavailable")
+        status.clock.advance(by: 6)
+        XCTAssertNil(status.shown)
+        let notice = try XCTUnwrap(status.controller.askFailure)
+        XCTAssertTrue(notice.opensSettingsFile)
+        XCTAssertTrue(notice.message.contains("assistant.workdir"))
+        XCTAssertTrue(notice.message.contains("assistant.project_roots"))
+        XCTAssertEqual(status.announcements, [notice.message])
+        status.controller.askFeedback(.preparing)
+        XCTAssertNil(status.controller.askFailure)
+    }
+
+    func testAskReportsAnOfflineServiceEvenWithThePillOff() {
+        let status = StatusHarness()
+        status.isEnabled = false
+        status.controller.askFeedback(.failed(.unavailable))
+        XCTAssertNil(status.shown)
+        XCTAssertEqual(status.controller.askFailure?.message, DaemonFailure.offlineMessage)
+        XCTAssertEqual(status.controller.askFailure?.opensSettingsFile, false)
+        status.controller.dismissAskFailure()
+        XCTAssertNil(status.controller.askFailure)
+    }
+
     func testAChatReplyReplacesARecordingThatDoesNotComeBack() {
         let status = StatusHarness()
         status.receive(Events.chat(.working, ticket: 1))

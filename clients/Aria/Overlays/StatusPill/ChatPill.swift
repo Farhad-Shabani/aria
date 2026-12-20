@@ -73,8 +73,7 @@ extension Aria_Daemon_V1_ErrorCode {
     /// What a failed chat says when the person can fix the cause.
     fileprivate var askMessage: String? {
         switch self {
-        case .assistantSignedOut: return "assistant signed out"
-        case .assistantUnavailable: return "assistant not installed"
+        case .assistantSignedOut, .assistantUnavailable: return AskStartFailure(.refused(self)).label
         case .promptUnreadable: return PillState.unreadablePrompt
         case .promptMissing: return "prompt not found"
         default: return nil

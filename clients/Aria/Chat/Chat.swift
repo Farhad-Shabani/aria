@@ -137,9 +137,9 @@ struct Chat: Identifiable, Equatable {
         asks.removeAll { $0.id == .pending(ticket) }
     }
 
-    mutating func fail(_ id: ChatAsk.ID, _ message: String) {
+    mutating func fail(_ id: ChatAsk.ID, _ message: String, announce: Bool) {
         guard let index = asks.firstIndex(where: { $0.id == id }) else { return }
-        asks[index].fail(message)
+        asks[index].fail(message, announce: announce)
     }
 
     /// `nil` is the stream going away, and every running ask's reply with it.
@@ -171,7 +171,7 @@ struct ChatAsk: Identifiable, Equatable {
         /// What the assistant is doing, such as “Thinking…”.
         case running(String)
         case replied(String)
-        case failed(String)
+        case failed(String, announce: Bool = true)
         /// The event stream went away while it ran, so its reply didn't come here.
         case lost
 
@@ -179,14 +179,14 @@ struct ChatAsk: Identifiable, Equatable {
         var announcement: String? {
             switch self {
             case .replied: "Reply ready"
-            case .failed(let message): message
+            case .failed(let message, let announce): announce ? message : nil
             case .lost: ChatAsk.lost
             case .running: nil
             }
         }
     }
 
-    static let lost = "Aria lost track of this question. Ask again."
+    static let lost = "Aria lost track of this question. Check the chat for a reply."
     /// The daemon's limit on a quote, in UTF-8 bytes.
     static let quoteLimit = 128 * 1024
     private static let starting = "Starting…"
@@ -203,6 +203,7 @@ struct ChatAsk: Identifiable, Equatable {
     /// The history entry whose text this ask quoted, when it started a chat here.
     private(set) var quotedEntry: UInt64?
     private var follow = ChatFollow()
+    private var lostWhileSending = false
 
     init(live number: Int, question: String, from entry: UInt64? = nil, created: Date = .now) {
         id = .live(number)
@@ -247,6 +248,8 @@ struct ChatAsk: Identifiable, Equatable {
 
     mutating func started(ticket: UInt64) {
         for event in follow.started(ticket: ticket) { take(event) }
+        if lostWhileSending && isRunning { state = .lost }
+        lostWhileSending = false
     }
 
     mutating func goesOn(_ ask: Aria_Daemon_V1_PendingAsk) {
@@ -255,15 +258,17 @@ struct ChatAsk: Identifiable, Equatable {
     }
 
     /// A lost ask fails too, since the failure is the answer the stream couldn't bring.
-    mutating func fail(_ message: String) {
+    mutating func fail(_ message: String, announce: Bool) {
         guard isRunning || isLost else { return }
-        state = .failed(message)
+        lostWhileSending = false
+        state = .failed(message, announce: announce)
     }
 
     mutating func apply(_ event: Aria_Daemon_V1_ChatEvent?) {
-        guard isRunning else { return }
+        guard isRunning, !lostWhileSending else { return }
         guard let event else {
-            state = .lost
+            // Until the call answers, the question might not have been accepted at all.
+            if ticket == nil { lostWhileSending = true } else { state = .lost }
             return
         }
         guard follow.admits(event) else { return }

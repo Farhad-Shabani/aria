@@ -78,10 +78,8 @@ final class PromptHotkeys: ObservableObject {
                     operation: .prompt(
                         id: id,
                         canRun: { [weak self] in self?.canRun(id) ?? false },
-                        refused: { [weak self] run, failure in self?.refuse(id, run: run, failure) })
-                ) { [weak self] started in
-                    self?.note(started, prompt: id)
-                }
+                        refused: { [weak self] run, failure in self?.refuse(id, run: run, failure) }),
+                    started: { [weak self] in self?.note($0, prompt: id) })
             controllers[id] = controller
             controller.chord.bind(plan.chords[id])
         }

@@ -44,6 +44,13 @@ happening. Its color tells the state:
 
 ## When you ask
 
+The pill says **starting ask** while Aria gets ready to record. If Aria
+can't record or send your question, click Aria in the menu bar to see
+what to do next.
+
+If you see **send unconfirmed**, your assistant may already have your
+question. Check the chat for a reply before you ask again.
+
 | The pill | What it means |
 |---|---|
 | <aria-pill state="recording" glow clock="3"></aria-pill> | The mint glow means it's an ask, not a dictation. |

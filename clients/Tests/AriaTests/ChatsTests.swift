@@ -107,7 +107,7 @@ final class ChatsTests: XCTestCase {
 
     private func starting(_ harness: Harness) async -> Chats {
         let chats = Chats(effects: harness.effects)
-        chats.startNew("When is lunch?", at: Self.target, ownVoice: true)
+        chats.startNew("When is lunch?", at: Self.target, input: .typed)
         await waitUntil { harness.starts.count == 1 }
         return chats
     }
@@ -129,7 +129,7 @@ final class ChatsTests: XCTestCase {
 
     private func started(_ harness: Harness) async -> Chats {
         let chats = Chats(effects: harness.effects)
-        chats.startNew("When is lunch?", at: Self.target, ownVoice: true)
+        chats.startNew("When is lunch?", at: Self.target, input: .typed)
         await waitUntil { harness.starts.count == 1 }
         harness.starts[0].resume(returning: Self.named(7))
         await waitUntil { chats.shown?.asks.first?.ticket == 7 }
@@ -140,7 +140,7 @@ final class ChatsTests: XCTestCase {
         let harness = Harness()
         let chats = Chats(effects: harness.effects)
 
-        chats.startNew("When is lunch?", at: Self.target, ownVoice: true)
+        chats.startNew("When is lunch?", at: Self.target, input: .spoken(ownVoice: true, failed: { _ in XCTFail() }))
 
         XCTAssertNil(chats.shown?.key, "the daemon names it")
         XCTAssertEqual(chats.shown?.asks.map(\.question), ["When is lunch?"])
@@ -163,7 +163,8 @@ final class ChatsTests: XCTestCase {
         harness.starts[0].resume(throwing: DaemonFailure.invalidResponse)
 
         await waitUntil { chats.shown?.isReplying == false }
-        XCTAssertEqual(chats.shown?.asks.map(\.state), [.failed(ChatAsk.failed)])
+        XCTAssertEqual(chats.shown?.asks.map(\.state), [.failed(AskStartFailure.unconfirmed.message)])
+        XCTAssertEqual(chats.shown?.asks.first?.state.announcement, AskStartFailure.unconfirmed.message)
         XCTAssertNil(chats.shown?.key)
         XCTAssertFalse(chats.send("And dinner?"))
         XCTAssertEqual(AskTarget(shown: chats.shown), .new)
@@ -205,9 +206,27 @@ final class ChatsTests: XCTestCase {
 
         chats.apply(nil)
 
-        XCTAssertEqual(chats.shown?.asks.map(\.state), [.replied("Noon."), .lost])
+        XCTAssertEqual(chats.shown?.isReplying, true)
+        XCTAssertNil(chats.shown?.asks.last?.state.announcement)
         await waitUntil { harness.tickets.count == 1 }
         harness.tickets[0].resume(returning: 8)
+        await waitUntil { chats.shown?.asks.last?.ticket == 8 }
+        XCTAssertEqual(chats.shown?.asks.map(\.state), [.replied("Noon."), .lost])
+    }
+
+    func testARefusalAfterStreamLossProducesOnlyTheSpokenNotice() async {
+        let harness = Harness()
+        let chats = Chats(effects: harness.effects)
+        var notices: [AskStartFailure] = []
+        chats.startNew("Lunch?", at: Self.target, input: .spoken(ownVoice: false, failed: { notices.append($0) }))
+        await waitUntil { harness.starts.count == 1 }
+        chats.apply(nil)
+        XCTAssertNil(chats.shown?.asks.first?.state.announcement)
+        harness.starts[0].resume(throwing: DaemonFailure.refused(.busy))
+        await waitUntil { !notices.isEmpty }
+        XCTAssertEqual(notices, [AskStartFailure(.refused(.busy))])
+        XCTAssertNil(chats.shown?.asks.first?.state.announcement)
+        XCTAssertEqual(chats.shown?.isReplying, false)
     }
 
     func testOpeningShowsTheAsksTheDaemonStillRunsAfterTheSavedOnes() async {

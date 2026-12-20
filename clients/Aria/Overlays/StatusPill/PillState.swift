@@ -21,6 +21,7 @@ enum PillState: Equatable {
     case noSpeech
     /// A press that failed, in the words the person needs.
     case failed(String)
+    case preparingAsk
     /// A chat in flight: its step, such as `reading · +1`, and since when.
     case asking(String, since: Date)
     case replied(copied: Bool)
@@ -41,7 +42,7 @@ enum PillState: Equatable {
     /// life of its own: the next event ends it.
     var life: Duration? {
         switch self {
-        case .recording, .transcribing, .delivering, .asking: return nil
+        case .recording, .transcribing, .delivering, .preparingAsk, .asking: return nil
         // Words that missed the field leave the user something to do, so
         // their notice stays to be read.
         case .delivered(.copied, _), .delivered(.inHistory, _), .delivered(.notTyped, _),
@@ -61,7 +62,7 @@ enum PillState: Equatable {
             return OverlayStyle.recordingTint
         case .failed:
             return OverlayStyle.ink
-        case .transcribing, .delivering, .asking:
+        case .transcribing, .delivering, .preparingAsk, .asking:
             return OverlayStyle.workingTint
         case .delivered(.inHistory, _), .delivered(.notTyped, _), .cancelled, .interrupted, .excluded,
             .noTextField, .noSpeech, .noReply, .returnDropped, .undoRefused:
@@ -110,6 +111,7 @@ enum PillState: Equatable {
         case .noTextField: return "no text field"
         case .noSpeech: return "no speech"
         case .failed(let message): return message
+        case .preparingAsk: return "starting ask"
         case .asking(let step, _): return step
         case .replied(let copied): return copied ? "copied" : "replied"
         case .noReply: return "no reply"

@@ -4,13 +4,14 @@ use aria_assistant::chat::{
     AssistantError, InstructionsError, ProjectsError, RecordError, SignInError, StartError,
 };
 use aria_platform::delivery::DeliveryError;
+use aria_primitives::private_fs::PrivateDirectoryError;
 use aria_provider::ProviderError;
 use aria_settings::rpc::RpcErrorCode;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
     #[error("failed to read settings")]
-    Settings(#[source] aria_settings::StoreError),
+    Settings(#[source] aria_settings::SettingsError),
 
     #[error("failed to read the known projects")]
     Projects(#[source] ProjectsError),
@@ -18,18 +19,20 @@ pub enum ResolveError {
     #[error("failed to resolve the assistant's working directory")]
     Directory(#[source] std::io::Error),
 
-    #[error(
-        "no project is in focus and assistant.workdir is unset; ask from a project once, \
-         or set assistant.workdir"
-    )]
-    NoTarget,
+    #[error("failed to prepare the working directory for general chats")]
+    GeneralDirectory(#[source] PrivateDirectoryError),
 }
 
 impl From<&ResolveError> for RpcErrorCode {
     fn from(error: &ResolveError) -> Self {
         match error {
-            ResolveError::Projects(_) | ResolveError::Settings(_) => Self::Internal,
-            ResolveError::NoTarget | ResolveError::Directory(_) => Self::InvalidRequest,
+            ResolveError::Projects(ProjectsError::Focus(_)) | ResolveError::GeneralDirectory(_) => {
+                Self::Internal
+            }
+            ResolveError::Settings(_) => Self::SettingsInvalid,
+            ResolveError::Projects(ProjectsError::Discover(_)) | ResolveError::Directory(_) => {
+                Self::InvalidRequest
+            }
         }
     }
 }

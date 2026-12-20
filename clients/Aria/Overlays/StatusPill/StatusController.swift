@@ -10,6 +10,7 @@ final class StatusController: ObservableObject {
 
     /// What the pill would show, for the menu bar, even with the pill turned off.
     @Published private(set) var live: PillState?
+    @Published private(set) var askFailure: AskStartFailure?
 
     private let events: DaemonEvents
     private let effects: Effects
@@ -69,8 +70,11 @@ final class StatusController: ObservableObject {
             event, foreground: picker.foreground, now: effects.now(), frontmostApp: effects.frontmostApp)
         // An event can change the press's microphone or voice with nothing
         // new in front.
-        if event != nil { render() }
-        if let change { apply(change) }
+        if let change {
+            apply(change)
+        } else {
+            render()
+        }
     }
 
     /// From the event stream, which sends nil whenever it carries nothing.
@@ -125,9 +129,39 @@ final class StatusController: ObservableObject {
         if let change = ChatPill.delivered(outcome) { apply(change) }
     }
 
+    func askFeedback(_ feedback: PressController.AskFeedback) {
+        switch feedback {
+        case .preparing:
+            dismissAskFailure()
+            apply(.askNotice(.preparingAsk, recording: nil))
+        case .ended:
+            let run = press.endAsk(foreground: picker.foreground)
+            if run != nil || picker.foreground?.state == .preparingAsk {
+                apply(.clear(ifRun: run))
+            }
+        case .failed(let failure):
+            report(AskStartFailure(failure), recording: press.endAsk(foreground: picker.foreground))
+        case .submissionFailed(let notice):
+            report(notice, recording: nil)
+        }
+    }
+
+    private func report(_ notice: AskStartFailure, recording: RunID?) {
+        askFailure = notice
+        apply(.askNotice(.failed(notice.label), recording: recording))
+        effects.announce(notice.message)
+    }
+
+    func dismissAskFailure() {
+        if askFailure != nil { askFailure = nil }
+    }
+
     func noteAsk(_ run: RunID) {
-        guard press.noteAsk(run) else { return }
-        render()
+        if let change = press.noteAsk(run, foreground: picker.foreground, now: effects.now()) {
+            apply(change)
+        } else {
+            render()
+        }
     }
 }
 

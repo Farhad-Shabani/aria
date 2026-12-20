@@ -50,7 +50,9 @@ service ChatService {
   // running or waiting refuses with BUSY. Served only on the unix socket.
   rpc RenameChat(RenameChatRequest) returns (RenameChatResponse);
   // Where an ask goes, for a client with no working directory of its own.
-  // Answers with the focused project, else the configured one.
+  // Uses the focused project, then the configured working directory, then a
+  // private folder for general chats. Unreadable project roots, conflicting
+  // project names, or a missing working directory return INVALID_REQUEST.
   rpc Resolve(ResolveChatTargetRequest) returns (ResolveChatTargetResponse);
   // Run a stored prompt, or instructions for one run, on text or a history
   // entry. With an output mode, type the result into the app the request

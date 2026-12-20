@@ -552,7 +552,9 @@ extension Aria_Daemon_V1_ChatService {
         /// > Source IDL Documentation:
         /// >
         /// > Where an ask goes, for a client with no working directory of its own.
-        /// > Answers with the focused project, else the configured one.
+        /// > Uses the focused project, then the configured working directory, then a
+        /// > private folder for general chats. Unreadable project roots, conflicting
+        /// > project names, or a missing working directory return INVALID_REQUEST.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_ResolveChatTargetRequest` message.
@@ -1109,7 +1111,9 @@ extension Aria_Daemon_V1_ChatService {
         /// > Source IDL Documentation:
         /// >
         /// > Where an ask goes, for a client with no working directory of its own.
-        /// > Answers with the focused project, else the configured one.
+        /// > Uses the focused project, then the configured working directory, then a
+        /// > private folder for general chats. Unreadable project roots, conflicting
+        /// > project names, or a missing working directory return INVALID_REQUEST.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_ResolveChatTargetRequest` message.
@@ -1665,7 +1669,9 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
     /// > Source IDL Documentation:
     /// >
     /// > Where an ask goes, for a client with no working directory of its own.
-    /// > Answers with the focused project, else the configured one.
+    /// > Uses the focused project, then the configured working directory, then a
+    /// > private folder for general chats. Unreadable project roots, conflicting
+    /// > project names, or a missing working directory return INVALID_REQUEST.
     ///
     /// - Parameters:
     ///   - request: A request containing a single `Aria_Daemon_V1_ResolveChatTargetRequest` message.
@@ -2234,7 +2240,9 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
     /// > Source IDL Documentation:
     /// >
     /// > Where an ask goes, for a client with no working directory of its own.
-    /// > Answers with the focused project, else the configured one.
+    /// > Uses the focused project, then the configured working directory, then a
+    /// > private folder for general chats. Unreadable project roots, conflicting
+    /// > project names, or a missing working directory return INVALID_REQUEST.
     ///
     /// - Parameters:
     ///   - message: request message to send.

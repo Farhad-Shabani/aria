@@ -246,7 +246,7 @@ private struct PaletteReplyView: View {
         case .replied(let reply):
             // Equatable on its text, so another ask's step changing doesn't parse the Markdown again.
             PaletteReplyText(reply: reply).equatable()
-        case .failed(let message):
+        case .failed(let message, _):
             NoticeText(notice: message)
         case .lost:
             NoticeText(notice: ChatAsk.lost)
@@ -258,7 +258,7 @@ private struct PaletteReplyView: View {
             switch ask.state {
             case .running(let step): step
             case .replied(let reply): reply
-            case .failed(let message): message
+            case .failed(let message, _): message
             case .lost: ChatAsk.lost
             }
         return "\(assistantName.map { "\($0) replied" } ?? "Reply"): \(text)"

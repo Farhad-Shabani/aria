@@ -7,6 +7,21 @@ private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "
 /// on in the daemon while its chat is closed, and shows again when the chat reopens.
 @MainActor
 final class Chats: ObservableObject {
+    enum Input {
+        case typed
+        case spoken(ownVoice: Bool, failed: @MainActor (AskStartFailure) -> Void)
+
+        var ownVoice: Bool {
+            if case .spoken(let ownVoice, _) = self { return ownVoice }
+            return false
+        }
+
+        var tapCancels: Bool {
+            if case .spoken = self { return true }
+            return false
+        }
+    }
+
     struct Effects {
         /// The folder and assistant a chat started from the palette runs with.
         var resolve: () async throws -> ChatTarget
@@ -65,19 +80,19 @@ final class Chats: ObservableObject {
     /// Shows the new chat at once. The chat takes its key from the daemon's reply.
     func startNew(
         _ question: String, quoting quote: String? = nil, from entry: UInt64? = nil, at target: ChatTarget,
-        ownVoice: Bool
+        input: Input
     ) {
         show(makeChat(key: nil, folder: target.workdir, quote: quote))
         let id = append(question, from: entry)
         Task {
             do {
-                let started = try await effects.start(question, quote, target, ownVoice)
+                let started = try await effects.start(question, quote, target, input.ownVoice)
                 update(id) { chat in
                     chat.named(started.chat, by: id)
                     chat.started(id, ticket: started.ticket)
                 }
             } catch {
-                fail(id, error)
+                submissionFailed(id, input: input, error: error)
             }
         }
     }
@@ -92,17 +107,18 @@ final class Chats: ObservableObject {
         } catch {
             guard !Task.isCancelled else { return }
             show(makeChat(key: nil, folder: nil, quote: quote))
-            fail(append(question, from: entry), error)
+            let id = append(question, from: entry)
+            update(id) { $0.fail(id, Self.message(for: error), announce: true) }
             return
         }
         guard !Task.isCancelled else { return }
-        startNew(question, quoting: quote, from: entry, at: target, ownVoice: false)
+        startNew(question, quoting: quote, from: entry, at: target, input: .typed)
     }
 
     /// A spoken follow-up. The chat may have closed during recording, so it opens again.
-    func followUp(_ question: String, in chat: ChatKey, folder: String?, ownVoice: Bool) {
+    func followUp(_ question: String, in chat: ChatKey, folder: String?, input: Input) {
         open(chat, folder: folder)
-        ask(question, ownVoice: ownVoice, tapCancels: true)
+        ask(question, in: chat, input: input)
     }
 
     var takesFollowUp: Bool {
@@ -115,8 +131,8 @@ final class Chats: ObservableObject {
     }
 
     func send(_ text: String) -> Bool {
-        guard canSend(text) else { return false }
-        ask(Self.question(text), ownVoice: false, tapCancels: false)
+        guard canSend(text), let key = shown?.key else { return false }
+        ask(Self.question(text), in: key, input: .typed)
         return true
     }
 
@@ -267,16 +283,15 @@ final class Chats: ObservableObject {
         if let stop = lastStop, find(stop.chat)?.isReplying != true { lastStop = nil }
     }
 
-    private func ask(_ question: String, ownVoice: Bool, tapCancels: Bool) {
-        guard let key = shown?.key else { return }
+    private func ask(_ question: String, in key: ChatKey, input: Input) {
         let folder = shown?.folder
         let id = append(question)
         Task {
             do {
-                let ticket = try await effects.ask(question, key, folder, ownVoice, tapCancels)
+                let ticket = try await effects.ask(question, key, folder, input.ownVoice, input.tapCancels)
                 update(id) { $0.started(id, ticket: ticket) }
             } catch {
-                fail(id, error)
+                submissionFailed(id, input: input, error: error)
             }
         }
     }
@@ -287,8 +302,16 @@ final class Chats: ObservableObject {
         return .live(asked)
     }
 
-    private func fail(_ id: ChatAsk.ID, _ error: Error) {
-        update(id) { $0.fail(id, Self.message(for: error)) }
+    private func submissionFailed(_ id: ChatAsk.ID, input: Input, error: Error) {
+        let failure = error as? DaemonFailure ?? .other
+        let notice = failure.tookNoEffect ? AskStartFailure(failure) : .unconfirmed
+        switch input {
+        case .typed:
+            update(id) { $0.fail(id, notice.message, announce: true) }
+        case .spoken(_, let failed):
+            update(id) { $0.fail(id, notice.message, announce: false) }
+            failed(notice)
+        }
     }
 
     private func changeShown(_ change: (inout Chat) -> Void) {

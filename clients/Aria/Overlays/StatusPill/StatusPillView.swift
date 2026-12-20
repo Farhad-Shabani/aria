@@ -258,6 +258,10 @@ private struct Mark: View {
             .accessibilityHidden(true)
         case .returnDropped:
             Glyph(name: "return", tint: state.tint)
+        case .preparingAsk:
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityHidden(true)
         case .asking:
             // The symbol Mac apps use for work an AI model is doing.
             let sparkles = Glyph(name: "sparkles", tint: state.tint)

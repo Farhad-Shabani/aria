@@ -24,7 +24,10 @@ If you installed it after Aria started,
 
 ## Ask by voice
 
-On a Mac:
+On a Mac, you can ask without a project. Aria uses a separate folder for
+general questions unless you set `assistant.workdir` or Aria remembers a
+project. If you named a project in a question with `aria ask` in Terminal,
+Aria uses that project first, as long as it can still find it.
 
 1. Hold the Aria key and tap **Shift**, then let go.
 2. Ask your question.

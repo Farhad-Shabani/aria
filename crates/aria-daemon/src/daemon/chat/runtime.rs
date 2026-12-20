@@ -28,6 +28,7 @@ use aria_platform::delivery::{
     TargetPolicy, TextDelivery,
 };
 use aria_primitives::error_chain;
+use aria_primitives::private_fs::{PrivateDirectoryError, prepare_directory};
 use aria_provider::ProviderError;
 use aria_settings::config::AssistantId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
@@ -734,30 +735,20 @@ impl ChatRuntime {
         Ok(renamed)
     }
 
-    /// Where a chat goes for a caller with no working directory: the
-    /// project in focus, else the one the settings pin. Reading the focus
-    /// file and scanning the roots touches the disk, so callers run it off
-    /// the reactor.
+    /// Reading the focus file and scanning the roots touches the disk,
+    /// so callers run this off the reactor.
     pub(in crate::daemon) fn resolve_target(&self) -> Result<ChatTarget, ResolveError> {
-        let snapshot = self.settings.snapshot().map_err(ResolveError::Settings)?;
-        let assistant_id = snapshot.settings.resolve_assistant_id();
-        let config = self.chat_config();
+        let settings = self.cache.effective();
+        let assistant_id = aria_settings::Settings::from_file(&settings)
+            .map_err(ResolveError::Settings)?
+            .resolve_assistant_id();
+        let config = load_chat(&settings);
         let projects = Projects::load_with(&self.home, &config).map_err(ResolveError::Projects)?;
-        let workdir = match projects.focused() {
-            Some(project) => project.path.clone(),
-            None => config.workdir.ok_or(ResolveError::NoTarget)?,
+        let focused = projects.focused().map(|project| &project.path);
+        let workdir = match focused.or(config.workdir.as_ref()) {
+            Some(path) => resolve_directory(path).map_err(ResolveError::Directory)?,
+            None => general_directory(&self.home).map_err(ResolveError::GeneralDirectory)?,
         };
-        let workdir = workdir.canonicalize().map_err(ResolveError::Directory)?;
-        if !workdir
-            .metadata()
-            .map_err(ResolveError::Directory)?
-            .is_dir()
-        {
-            return Err(ResolveError::Directory(std::io::Error::new(
-                std::io::ErrorKind::NotADirectory,
-                "the assistant's working directory is not a directory",
-            )));
-        }
         Ok(ChatTarget {
             workdir,
             assistant_id,
@@ -1317,6 +1308,28 @@ impl HeldQuotes {
     fn quotes(&self) -> MutexGuard<'_, HashMap<ChatKey, Quote>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn resolve_directory(path: &Path) -> std::io::Result<PathBuf> {
+    let workdir = path.canonicalize()?;
+    if !workdir.metadata()?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "the assistant's working directory is not a directory",
+        ));
+    }
+    Ok(workdir)
+}
+
+fn general_directory(home: &Path) -> Result<PathBuf, PrivateDirectoryError> {
+    let mut path = home
+        .canonicalize()
+        .map_err(PrivateDirectoryError::Inspect)?;
+    path.push(".aria");
+    prepare_directory(&path)?;
+    path.push("general");
+    prepare_directory(&path)?;
+    Ok(path)
 }
 
 fn require_directory(workdir: &Path) -> Result<(), ChatError> {
@@ -3768,7 +3781,10 @@ esac
         let repo = repo.canonicalize().expect("the repo resolves");
         std::fs::write(
             home.path().join(".aria/settings.toml"),
-            format!("[assistant]\nproject_roots = ['{}']\n", roots.display()),
+            format!(
+                "[assistant]\nproject_roots = ['{}']\nworkdir = '~'\n",
+                roots.display()
+            ),
         )
         .expect("the settings file");
         if focused {
@@ -3782,7 +3798,7 @@ esac
     }
 
     #[test]
-    fn resolving_takes_the_project_in_focus() {
+    fn resolving_takes_the_project_in_focus_over_the_configured_directory() {
         let (home, repo) = home_with_project(true);
         let (runtime, _events) = runtime_with(
             home.path(),
@@ -3802,7 +3818,10 @@ esac
         std::fs::create_dir(&pinned).expect("the pinned directory");
         std::fs::write(
             home.path().join(".aria/settings.toml"),
-            format!("[assistant]\nworkdir = '{}'\n", pinned.display()),
+            format!(
+                "[assistant]\nid = 'codex'\nworkdir = '{}'\n",
+                pinned.display()
+            ),
         )
         .expect("the settings file");
         let (runtime, _events) = runtime_with(
@@ -3815,6 +3834,7 @@ esac
             .expect("the configured directory resolves");
 
         assert_eq!(target.workdir, pinned.canonicalize().unwrap());
+        assert_eq!(target.assistant_id, AssistantId::Codex);
     }
 
     #[test]
@@ -3837,19 +3857,72 @@ esac
     }
 
     #[test]
-    fn resolving_with_nothing_to_go_on_says_so() {
+    fn resolving_without_a_project_reuses_a_private_folder_for_new_chats() {
         let home = tempfile::tempdir().expect("a temp home");
-        std::fs::create_dir(home.path().join(".aria")).expect("the aria directory");
-        let (runtime, _events) = runtime_with(
-            home.path(),
-            logging_assistants(&Arc::new(Mutex::new(Log::default()))),
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let target = runtime.resolve_target().expect("a general chat target");
+        let folder = home.path().canonicalize().unwrap().join(".aria/general");
+        assert_eq!(target.workdir, folder);
+        assert_eq!(
+            folder.metadata().unwrap().permissions().mode() & 0o777,
+            0o700
         );
+        assert_eq!(runtime.resolve_target().unwrap(), target);
 
-        let error = runtime
-            .resolve_target()
-            .expect_err("nothing names a target");
+        let job = runtime
+            .prepare_ask(AskCall {
+                assistant_id: target.assistant_id,
+                chat: ChatChoice::Start {
+                    workdir: target.workdir,
+                    quote: None,
+                },
+                ..call("hello", &folder)
+            })
+            .expect("a new chat starts");
+        let chat = job.chat().unwrap();
+        replied(run(&runtime, &events, 1, job));
+        assert_eq!(runtime.folder(&chat, None).unwrap(), folder);
+    }
 
-        assert!(matches!(error, ResolveError::NoTarget), "{error:?}");
+    #[test]
+    fn resolving_refuses_a_link_in_place_of_the_general_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        std::os::unix::fs::symlink(home.path(), home.path().join(".aria/general")).unwrap();
+
+        let error = runtime.resolve_target().unwrap_err();
+
+        assert_eq!(RpcErrorCode::from(&error), RpcErrorCode::Internal);
+        assert!(matches!(error, ResolveError::GeneralDirectory(_)));
+    }
+
+    #[test]
+    fn resolving_does_not_substitute_a_general_folder_for_a_bad_project_root() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".aria")).unwrap();
+        std::fs::write(
+            home.path().join(".aria/settings.toml"),
+            "[assistant]\nproject_roots = ['~/missing']\n",
+        )
+        .unwrap();
+        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+
+        let error = runtime.resolve_target().unwrap_err();
+
+        assert_eq!(RpcErrorCode::from(&error), RpcErrorCode::InvalidRequest);
+        assert!(matches!(error, ResolveError::Projects(_)));
+    }
+
+    #[test]
+    fn resolving_reports_conflicting_project_names_even_with_a_configured_folder() {
+        let (home, repo) = home_with_project(false);
+        std::fs::create_dir_all(repo.with_file_name("Wri-t").join(".git")).unwrap();
+        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+
+        let error = runtime.resolve_target().unwrap_err();
+
+        assert_eq!(RpcErrorCode::from(&error), RpcErrorCode::InvalidRequest);
+        assert!(matches!(error, ResolveError::Projects(_)));
     }
 
     #[test]
