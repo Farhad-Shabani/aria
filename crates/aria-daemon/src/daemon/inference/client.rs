@@ -565,7 +565,7 @@ impl Session {
     }
 
     /// The next update the operation exposes. The device reader is filled at
-    /// least through the server's read position, so local VAD and history
+    /// least through the server's decoded position, so local VAD and history
     /// cover the audio the server judged.
     fn step(
         &mut self,
@@ -1365,7 +1365,7 @@ mod tests {
     }
 
     #[test]
-    fn responses_reject_regressing_unread_or_released_positions() {
+    fn responses_reject_regressing_undecoded_or_released_positions() {
         let mut responses = ResponseValidator::new("whisper");
         responses
             .update(finalized("hello", 0..10), 5, 10, None, 20)

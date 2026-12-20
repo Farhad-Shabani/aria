@@ -77,8 +77,8 @@ message InferenceResponse {
 
 message InferenceUpdate {
   uint64 retained_from_sample = 1;
-  // Exclusive sample position decoded so far; every word from audio before
-  // it is already in an update. Required even when zero.
+  // Exclusive canonical sample position decoded so far; emitted spans and
+  // source windows end at or before it. Required even when zero.
   optional uint64 decoded_to_sample = 5;
 
   oneof body {
