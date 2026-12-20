@@ -145,12 +145,10 @@ download shows, such as your IP address and app version. To stop it, turn off
   never expire, and deleting a history entry deletes its file. With history off
   or full, unsaved transcripts wait in `~/.aria/unsaved` until you save or
   discard them.
-- **Project vocabulary and voice profiles:**
-  [Project vocabulary](./project-spellings.md) reads project names and readable
-  text files up to 128 KiB by default. Aria skips `.gitignore` matches within
-  each project or repository. It excludes binary data, `.env*` files, common
-  key filenames and text with private key headers from term extraction.
-  These filters can't identify every secret. The index stays in memory, but
-  recognized names can reach cleanup and appear in saved history. A voice
-  profile can identify you and stays in your home folder, so backups such as
-  Time Machine include it.
+- **[Project vocabulary](./project-spellings.md):** By default, Aria reads
+  text files in your project. It skips `.gitignore` matches, `.env*` files
+  and common key files, but it can't detect every secret. The word list
+  stays in memory. Names you dictate can appear in saved history or go to
+  [text cleanup](#text-cleanup-with-a-local-model).
+- **Voice profiles:** A voice profile can identify you. It stays in your home
+  folder, so backups such as Time Machine include it.

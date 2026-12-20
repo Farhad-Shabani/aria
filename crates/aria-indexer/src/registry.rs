@@ -292,7 +292,7 @@ struct Registry {
     /// One matcher per served set of the current table, so a press reading
     /// the same names twice gets the same matcher.
     views: HashMap<Holders, Arc<VocabularyMatcher>>,
-    // Cleared whenever slots, boost phrases, or personal rules change.
+    // The key doesn't track changes to phrases or personal rules.
     favored_views: HashMap<Holders, FavoredWords>,
     memory: Memory,
 }
@@ -599,7 +599,7 @@ impl Registry {
         let max_len = part_lists.iter().map(|list| list.len()).max().unwrap_or(0);
         let mut phrases = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        // Interleave across parts so one large member repo cannot starve the rest of a group.
+        // One large repository could otherwise fill the whole list.
         for index in 0..max_len {
             for list in &part_lists {
                 if let Some(phrase) = list.get(index)

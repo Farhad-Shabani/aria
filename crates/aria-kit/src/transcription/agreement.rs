@@ -1249,7 +1249,6 @@ impl Decoded {
         &self.words
     }
 
-    // Shifts `provisional_from` across the split and keeps it past `delivered_prefix`.
     fn replace_split(
         &mut self,
         index: usize,
@@ -1989,7 +1988,6 @@ impl Agreement {
 
     fn take_cap_tail(&mut self, skipped: Option<u64>) -> (Option<TranscriptSegment>, Option<u64>) {
         let mut range = self.tail_range(skipped);
-        // Only keep a tail we can hear again while still advancing the buffer.
         let waiting_from = self.candidate.provisional_from.and_then(|from| {
             let end = from.clamp(range.start, range.end);
             let span = self.candidate.words.get(end)?.span.as_ref()?;

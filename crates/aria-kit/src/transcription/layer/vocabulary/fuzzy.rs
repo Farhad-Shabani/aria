@@ -565,10 +565,7 @@ fn in_a_written_name(before: &str, after: &str) -> bool {
             && after.next().is_some_and(char::is_alphanumeric))
 }
 
-/// Python's `difflib.SequenceMatcher.ratio`: twice the elements in the
-/// matching blocks over both lengths, the blocks found longest-first and
-/// earliest-first, as difflib finds them. The thresholds were tuned
-/// against that number, so it is that number.
+// The thresholds depend on choosing the longest match first, then the earliest.
 fn ratio<E>(a: &[char], b: &[char], check: &impl Fn(usize) -> Result<(), E>) -> Result<f64, E> {
     if a.is_empty() && b.is_empty() {
         return Ok(1.0);

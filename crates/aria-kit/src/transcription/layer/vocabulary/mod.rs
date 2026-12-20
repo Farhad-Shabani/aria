@@ -789,7 +789,7 @@ fn aliases(canonical: &str) -> Vec<String> {
             }
         }
     }
-    // Recognizers also emit mixed forms with either the stem or trailing `.ext` written literally.
+    // A recognizer can spell out the stem but write the extension, or vice versa.
     if let Some((stem, ext)) = canonical.rsplit_once('.')
         && !stem.is_empty()
         && !ext.is_empty()
@@ -820,7 +820,6 @@ fn has_symbol(name: &str) -> bool {
     name.chars().any(symbol_words::is_symbol)
 }
 
-/// Whether a symbol-less name carries a non-English part and can be respelled safely.
 pub fn spells_without_symbol(name: &str) -> bool {
     if name.chars().count() < 3
         || !name.chars().all(char::is_alphanumeric)
@@ -835,8 +834,8 @@ pub fn spells_without_symbol(name: &str) -> bool {
     })
 }
 
-/// Expands `text` into lowercase spoken tokens, splitting CamelCase rises and
-/// turning `.`, `-`, `_`, `/` flanked by alphanumerics into spoken words.
+/// Splits camel case into lowercase words. Repeated `.`, `-`, `_` or `/`
+/// between letters or digits count as one spoken symbol.
 pub fn spoken_tokens(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut tokens = Vec::new();

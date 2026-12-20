@@ -118,11 +118,8 @@ pub trait Recognizer: Send + Sync + 'static {
         Ok(None)
     }
 
-    /// Applies `words` to subsequent decodes until replaced. Personal words
-    /// (`FavoredWords::iter`) apply directly. Project entries
-    /// (`FavoredWords::project_iter`) are symbol-free spoken phrases for gated
-    /// boosting. All callers of one recognizer share this state. The default
-    /// implementation ignores `words`, so wrapper recognizers must forward it.
+    /// All callers share the recognizer's word lists until someone replaces them.
+    /// Wrappers must forward this call because the default ignores it.
     fn favor(&self, words: &FavoredWords, cancel: &CancelToken) -> Result<(), TranscriptionError> {
         let _ = (words, cancel);
         Ok(())
@@ -334,9 +331,8 @@ impl Hypothesis {
         hypothesis
     }
 
-    /// Marks words from `word_index` onward as provisional, so streaming
-    /// agreement waits for a later decode or end-of-stream before finalizing
-    /// them. Ignored when past the hypothesis's word count.
+    /// Agreement alone can't finalize words from `word_index` onward.
+    /// An out-of-range index leaves the hypothesis unchanged.
     #[must_use]
     pub fn with_provisional_from(mut self, word_index: usize) -> Self {
         if word_index < self.text.split_whitespace().count() {
@@ -719,7 +715,7 @@ impl<T, M: Mode, L: Layer> Transcription<T, M, L> {
 }
 
 impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
-    /// Applies `words` to subsequent decodes until replaced.
+    /// [`Recognizer::favor`] affects later decodes until the lists change.
     pub fn favor(
         &self,
         words: &FavoredWords,

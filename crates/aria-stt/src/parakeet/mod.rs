@@ -9,7 +9,6 @@
 //!     .with(VocabularyMatcher::new(["aria-stt", "Cargo.toml"])?);
 //! let mut session = Session::microphone(&transcription, &Language::ENGLISH)?;
 //!
-//! // Finalized words arrive as you speak and are never revised.
 //! while let Some(words) = session.next_finalized()? {
 //!     print!("{}", words.as_str());
 //! }
@@ -108,13 +107,11 @@ pub const MODEL: &[ModelDownload] = &[
     },
 ];
 
-/// Agreement across two decodes doesn't finalize a disputed project spelling.
-/// The twenty-second cap bounds re-decode cost.
 pub const CADENCE: Cadence = Cadence::from_millis(500, 20000);
 
 // Higher values cause long lists to substitute similar-sounding ordinary words.
 const FAVOR_STRENGTH: f32 = 1.0;
-// The verified second pass discards unverified edits, so it can push harder.
+// Project names get more weight because each replacement must pass verification.
 const PROJECT_FAVOR_STRENGTH: f32 = 1.5;
 const MAX_FAVORED_WORDS: usize = 1_000;
 const MAX_PROJECT_PHRASES: usize = 200;
@@ -122,7 +119,7 @@ const MAX_PROJECT_PHRASES: usize = 200;
 pub struct Parakeet {
     model: Mutex<ParakeetModel>,
     languages: Vec<&'static str>,
-    // Stashed separately so `favor` never stalls the delivery thread waiting on ONNX inference.
+    // Sharing the model lock would block delivery during inference.
     pending_favored: Mutex<Option<FavoredWords>>,
 }
 
@@ -154,8 +151,7 @@ impl AppliedHotwords {
             if total > cap {
                 return Vec::new();
             }
-            // Partial windows can complete symbol-joined names before the speaker
-            // says the suffix, so leave them to spelling correction.
+            // A written filename can make the model predict its suffix too early.
             if word.chars().any(char::is_alphanumeric)
                 && word
                     .chars()
@@ -167,7 +163,7 @@ impl AppliedHotwords {
         phrases
     }
 
-    // Skip unchanged lists because `build_hotwords` scans the full model vocabulary.
+    // Rebuilding an unchanged list would scan the whole model vocabulary.
     fn changed(stored: &[String], phrases: &[&str]) -> bool {
         !stored
             .iter()
@@ -359,7 +355,6 @@ impl Recognizer for Parakeet {
             .personal_hotwords
             .as_ref()
             .map(|hw| (hw, FAVOR_STRENGTH));
-        // Token timestamp mode keeps text identical to an untimed decode.
         let mode = Some(TimestampMode::Tokens);
         let Some(boost) = hotwords.project_boost.as_ref() else {
             let plain = decoder
@@ -405,9 +400,9 @@ impl Recognizer for Parakeet {
         Ok(hypothesis)
     }
 
-    /// Ignores phrases with punctuation, and clears personal or project
-    /// boosting when that list exceeds its cap. Applied before the next decode
-    /// without blocking on an in-flight decode.
+    /// Queues both lists without waiting for inference. Each list has its own
+    /// limit. Even ignored phrases with punctuation count toward it. Exceeding
+    /// the limit disables the whole list.
     fn favor(&self, words: &FavoredWords, cancel: &CancelToken) -> Result<(), TranscriptionError> {
         check_cancelled(cancel)?;
         *self

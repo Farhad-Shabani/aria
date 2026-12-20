@@ -296,7 +296,7 @@ const PATH_BYTES: usize = 2 * (size_of::<(Arc<str>, Holders)>() + 1);
 
 pub(super) enum Settled<'a> {
     Spelled(&'a str),
-    // Ordinary words without a symbol or non-English part keep the speaker's casing.
+    // Keep the recognizer's casing for ordinary words.
     Heard,
     // No name wins a form two names share.
     Shared,
@@ -1063,7 +1063,7 @@ fn forms_of(canonical: &str, respellings: &Respellings) -> Vec<(String, Origin)>
     let symbolic = has_symbol(canonical);
     let mut forms = Vec::new();
     for (index, form) in matching_forms(canonical).enumerate() {
-        // Respellings apply only to names with a symbol. Personal pairs handle plain words.
+        // Personal pairs already handle plain words.
         if symbolic {
             forms.extend(
                 respellings

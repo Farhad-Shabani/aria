@@ -34,8 +34,6 @@ pub(crate) struct Selection {
     pub(crate) found: usize,
 }
 
-/// A file or folder name is kept only with a symbol and when short, with at
-/// most one short number: `vex16.rs`, not `icon-1024-dark.png`.
 pub(crate) fn eligible(name: &str) -> bool {
     if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
         return false;
@@ -85,10 +83,8 @@ fn spoken_words(part: &str) -> Vec<&str> {
     words
 }
 
-/// Keeps eligible file, folder, and content terms that share no spoken form,
-/// shallow names first, up to the cap. Builds collision-free boost phrases
-/// from non-colliding candidates before capping. Folder names come from
-/// `folders` alone at their shallowest depth, whatever their files are named.
+/// Check for conflicting spellings before applying the limit. A name below
+/// the cutoff can make a higher-ranked name ambiguous.
 pub(crate) fn terms(
     sources: &[Source],
     folders: &HashMap<String, usize>,
@@ -261,7 +257,7 @@ fn spoken_phrase(canonical: &str, aliases: &HashMap<String, &str>) -> Option<Str
     if aliases.get(&preferred).copied() == Some(canonical) {
         return Some(preferred);
     }
-    // spoken_tokens collapses symbol runs; the matcher speaks each symbol.
+    // `spoken_tokens` collapses repeated symbols. The matcher keeps each one.
     matching_forms(canonical)
         .find(|form| form.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' '))
 }

@@ -130,7 +130,6 @@ pub(super) fn apply(plain: Pass<'_>, boosted: Pass<'_>, phrases: &[Phrase]) -> O
         ) else {
             continue;
         };
-        // Reject boosted-only insertions so hallucinated phrases can't slip in.
         if i_start < cursor.plain_tok || i_start >= i_end {
             continue;
         }
@@ -482,8 +481,8 @@ fn passes_similarity(plain: &[SurfaceToken], boosted: &[SurfaceToken]) -> bool {
         return whole > 0.0;
     }
 
-    // One boosted timestamp can span neighboring speech. A strictly better
-    // match without an outer word is evidence that it belongs outside the name.
+    // A timestamp can cover extra speech. A better match without an outer
+    // word suggests that word belongs outside the name.
     let after_first = plain.partition_point(|t| t.word_idx == first);
     let before_last = plain.partition_point(|t| t.word_idx < last);
     score(&plain[after_first..]) <= whole && score(&plain[..before_last]) <= whole

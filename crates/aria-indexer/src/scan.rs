@@ -43,7 +43,7 @@ pub struct Discovery {
     /// The name of every folder the walk reached that can be a path name,
     /// at its shallowest depth, whether or not the name is a term.
     pub folders: HashMap<String, usize>,
-    /// Project terms extracted from readable text files, ranked highest-priority first.
+    /// Highest priority first.
     pub content_terms: Vec<String>,
     pub coverage: Coverage,
 }

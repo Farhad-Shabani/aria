@@ -348,7 +348,7 @@ impl ContentScan {
             }
             let files = ev.doc_files + ev.code_files;
             let lower = term.to_ascii_lowercase();
-            // Skip basenames so capitalized doc mentions cannot collide with and evict real paths.
+            // A different spelling in prose could disqualify a file's own name.
             if files < 2 || self.entry_names.contains(&lower) {
                 continue;
             }

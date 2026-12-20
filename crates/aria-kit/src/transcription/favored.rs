@@ -1,10 +1,7 @@
 use std::sync::Arc;
 
-/// Words a recognizer favors during decoding.
-///
-/// Personal entries (`iter`) apply directly. Project entries (`project_iter`)
-/// are symbol-free spoken phrases for gated boosting. Clones share storage,
-/// and equality compares both lists in order.
+/// `iter` yields only personal words. Use `project_iter` for project phrases.
+/// Order matters in both lists when comparing them for equality.
 #[derive(Clone, Default, Eq)]
 pub struct FavoredWords {
     personal: Arc<[String]>,

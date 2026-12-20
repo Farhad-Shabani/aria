@@ -60,12 +60,11 @@ impl<E: Extractor> Collector for LocalCollector<E> {
     }
 }
 
-/// Lists file and folder names and extracts terms from readable text files
-/// breadth-first until `deadline`. A limit, the deadline, or an unreadable
-/// folder shortens the result and marks it partial. Cancellation, a failing
-/// extractor, a `home` it can't identify, or a missing or replaced selected
-/// folder fails it. It never reads `home`, a volume root or a network volume,
-/// so selecting one fails it too.
+/// Reads names and text files breadth-first. The deadline, exhausted scan
+/// budgets and unreadable subfolders can leave a partial result.
+/// Cancellation, extractor errors, an unknown `home` or a missing or
+/// replaced root fail the scan. The scan excludes `home`, volume roots
+/// and network volumes.
 pub fn scan<E: Extractor>(
     selected: &Path,
     extractor: &mut E,
