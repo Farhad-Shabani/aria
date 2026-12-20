@@ -1,11 +1,18 @@
+#[cfg(feature = "test-util")]
+use std::sync::{Arc, Mutex};
+
 use super::UndoOutcome;
+
+#[cfg(feature = "test-util")]
+struct TestInsertion {
+    field: Arc<Mutex<String>>,
+    text: String,
+}
 
 #[derive(Clone, Default)]
 pub struct DictationUndo {
     #[cfg(feature = "test-util")]
-    test_field: std::sync::Arc<
-        std::sync::Mutex<Option<(std::sync::Arc<std::sync::Mutex<String>>, String)>>,
-    >,
+    test_field: Arc<Mutex<Option<TestInsertion>>>,
 }
 
 impl std::fmt::Debug for DictationUndo {
@@ -28,7 +35,7 @@ impl DictationUndo {
     pub fn undo(&self) -> UndoOutcome {
         #[cfg(feature = "test-util")]
         {
-            let Some((field, text)) = self
+            let Some(insertion) = self
                 .test_field
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -36,8 +43,11 @@ impl DictationUndo {
             else {
                 return UndoOutcome::Refused;
             };
-            let mut value = field.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(prefix) = value.strip_suffix(&text) else {
+            let mut value = insertion
+                .field
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(prefix) = value.strip_suffix(&insertion.text) else {
                 return UndoOutcome::Refused;
             };
             let prefix = prefix.to_owned();
@@ -51,14 +61,13 @@ impl DictationUndo {
     }
 
     #[cfg(feature = "test-util")]
-    pub fn record_test_insertion(
-        &self,
-        field: std::sync::Arc<std::sync::Mutex<String>>,
-        text: &str,
-    ) {
+    pub fn record_test_insertion(&self, field: Arc<Mutex<String>>, text: &str) {
         *self
             .test_field
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some((field, text.to_owned()));
+            .unwrap_or_else(|error| error.into_inner()) = Some(TestInsertion {
+            field,
+            text: text.to_owned(),
+        });
     }
 }
