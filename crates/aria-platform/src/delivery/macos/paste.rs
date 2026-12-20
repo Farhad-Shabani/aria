@@ -279,12 +279,15 @@ impl Front {
 
 impl Paste {
     pub(super) fn recording_cursor(&self) -> impl FnMut(bool, &CancelToken) -> bool + use<> {
-        let mut pane = match self {
+        let mut pending = match self {
             Self::Ghostty(_) => None,
-            Self::Tmux(pane) => Some(pane.clone()),
+            Self::Tmux(pane) => Some(pane.clone().into_cursor_target()),
         };
         let mut cursor: Option<Cursor> = None;
         move |in_front, cancel| {
+            if cancel.is_cancelled() {
+                return false;
+            }
             let deadline = Instant::now() + CURSOR_BUDGET;
             if let Some(Cursor { focus, lease }) = &mut cursor {
                 let focused = in_front
@@ -296,12 +299,14 @@ impl Paste {
                     };
                 return lease.track(focused, deadline, cancel);
             }
-            if !in_front {
-                return pane.is_some();
-            }
-            cursor = pane
-                .take()
-                .and_then(|pane| pane.recording_cursor(deadline, cancel));
+            let Some((focus, target)) = pending.take_if(|(focus, target)| {
+                in_front && focus.check_pane(target, deadline, cancel).is_ok()
+            }) else {
+                return pending.is_some();
+            };
+            cursor = target
+                .acquire(deadline, cancel)
+                .map(|lease| Cursor { focus, lease });
             cursor.is_some()
         }
     }

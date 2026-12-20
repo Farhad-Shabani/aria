@@ -16,7 +16,7 @@ use super::super::terminal::{
 use super::super::{Undelivered, time_left};
 use super::focus::{self, LOOKUP_TIMEOUT, Lookup};
 use super::scripting::{self, CORE_SUITE, GET_DATA, code};
-use super::{Cursor, PaneFocus, PinnedTab, key_window};
+use super::{PaneFocus, PinnedTab, key_window};
 use crate::delivery::DeliveryError;
 
 /// A terminal that can name its focused tab's tty but can't paste from a
@@ -311,22 +311,14 @@ impl Pane {
             .pane_folder(&self.socket, self.server, &self.pane, deadline, cancel)
     }
 
-    pub(super) fn recording_cursor(
-        self,
-        deadline: Instant,
-        cancel: &CancelToken,
-    ) -> Option<Cursor> {
+    pub(super) fn into_cursor_target(self) -> (PaneFocus, Target) {
         let target = Target {
             client: self.client,
             socket: self.socket,
             server: self.server,
             pane: self.pane,
         };
-        self.focus.check_pane(&target, deadline, cancel).ok()?;
-        Some(Cursor {
-            focus: self.focus,
-            lease: target.acquire(deadline, cancel)?,
-        })
+        (self.focus, target)
     }
 
     pub(in crate::delivery::macos) fn paste(
@@ -506,6 +498,18 @@ mod tests {
 
     use super::*;
     use crate::delivery::macos::{Input, Route, terminal::TestServer};
+
+    #[test]
+    fn missing_initial_terminal_focus_keeps_the_pinned_pane_eligible() {
+        let mut pane = Pane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2);
+        pane.focus.process = u32::MAX;
+        let mut refresh = super::super::Paste::Tmux(pane).recording_cursor();
+        let cancel = CancelToken::new();
+        assert!(refresh(true, &cancel));
+        assert!(refresh(false, &cancel));
+        cancel.cancel();
+        assert!(!refresh(true, &cancel));
+    }
 
     #[test]
     #[ignore = "requires tmux and a pseudo-terminal"]
