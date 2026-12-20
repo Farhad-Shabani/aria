@@ -143,9 +143,9 @@ pub(super) enum Paste {
     Tmux(tmux::Pane),
 }
 
-struct Cursor {
-    focus: PaneFocus,
-    lease: Lease,
+enum Cursor {
+    Pending(PaneFocus, Target),
+    Active(PaneFocus, Lease),
 }
 
 const CURSOR_BUDGET: Duration = Duration::from_millis(250);
@@ -279,17 +279,16 @@ impl Front {
 
 impl Paste {
     pub(super) fn recording_cursor(&self) -> impl FnMut(bool, &CancelToken) -> bool + use<> {
-        let mut pending = match self {
+        let mut cursor = match self {
             Self::Ghostty(_) => None,
-            Self::Tmux(pane) => Some(pane.clone().into_cursor_target()),
+            Self::Tmux(pane) => Some(pane.clone().into_cursor()),
         };
-        let mut cursor: Option<Cursor> = None;
         move |in_front, cancel| {
             if cancel.is_cancelled() {
                 return false;
             }
             let deadline = Instant::now() + CURSOR_BUDGET;
-            if let Some(Cursor { focus, lease }) = &mut cursor {
+            if let Some(Cursor::Active(focus, lease)) = &mut cursor {
                 let focused = in_front
                     && match focus.check_pane(&lease.target, deadline, cancel) {
                         Ok(()) => true,
@@ -299,14 +298,16 @@ impl Paste {
                     };
                 return lease.track(focused, deadline, cancel);
             }
-            let Some((focus, target)) = pending.take_if(|(focus, target)| {
-                in_front && focus.check_pane(target, deadline, cancel).is_ok()
-            }) else {
-                return pending.is_some();
+            let Some(Cursor::Pending(focus, target)) = cursor.take() else {
+                return false;
             };
+            if !in_front || focus.check_pane(&target, deadline, cancel).is_err() {
+                cursor = Some(Cursor::Pending(focus, target));
+                return true;
+            }
             cursor = target
                 .acquire(deadline, cancel)
-                .map(|lease| Cursor { focus, lease });
+                .map(|lease| Cursor::Active(focus, lease));
             cursor.is_some()
         }
     }

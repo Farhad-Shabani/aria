@@ -16,7 +16,7 @@ use super::super::terminal::{
 use super::super::{Undelivered, time_left};
 use super::focus::{self, LOOKUP_TIMEOUT, Lookup};
 use super::scripting::{self, CORE_SUITE, GET_DATA, code};
-use super::{PaneFocus, PinnedTab, key_window};
+use super::{Cursor, PaneFocus, PinnedTab, key_window};
 use crate::delivery::DeliveryError;
 
 /// A terminal that can name its focused tab's tty but can't paste from a
@@ -311,14 +311,14 @@ impl Pane {
             .pane_folder(&self.socket, self.server, &self.pane, deadline, cancel)
     }
 
-    pub(super) fn into_cursor_target(self) -> (PaneFocus, Target) {
+    pub(super) fn into_cursor(self) -> Cursor {
         let target = Target {
             client: self.client,
             socket: self.socket,
             server: self.server,
             pane: self.pane,
         };
-        (self.focus, target)
+        Cursor::Pending(self.focus, target)
     }
 
     pub(in crate::delivery::macos) fn paste(
