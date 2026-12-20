@@ -35,9 +35,9 @@ key again.
 
 <aria-pill-run script="ask"></aria-pill-run>
 
-Claude Code can use your personal skills automatically. For example, if you
-have a drafting skill, say “Draft a reply to Sam.” Skills can't run commands
-or edit files in **Ask**.
+Claude Code, Codex, and Antigravity can use personal skills automatically.
+If you have a drafting skill, try “Draft a reply to Sam.”
+Skills don't give your assistant permission to edit files.
 
 ## Continue a chat
 

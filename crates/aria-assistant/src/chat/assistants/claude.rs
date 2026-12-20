@@ -3,7 +3,7 @@ mod skills;
 use std::borrow::Cow;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aria_kit::cancel::CancelToken;
 use serde::Deserialize;
@@ -63,7 +63,7 @@ pub(crate) fn extract_with_claude(
 ) -> Result<String, AssistantError> {
     let run = Run {
         cli: &Cli::Claude,
-        text: message,
+        input: message.into(),
         steps: None,
         cancel,
         timeout,
@@ -104,15 +104,7 @@ pub(super) fn run_chat(
     spec: SessionSpec<'_>,
 ) -> Result<Reply, AssistantError> {
     let mut command = chat_command(binary, spec);
-    let started = Instant::now();
-    let _skills = skills::attach(&mut command, run.timeout, run.cancel);
-    if run.cancel.is_cancelled() {
-        return Err(AssistantError::Cancelled);
-    }
-    run.timeout = run
-        .timeout
-        .checked_sub(started.elapsed())
-        .ok_or(AssistantError::Timeout(run.timeout))?;
+    let _skills = run.prepare(|timeout, cancel| skills::attach(&mut command, timeout, cancel))?;
     run.execute(command, |output| parse_claude(&output.stdout))
 }
 

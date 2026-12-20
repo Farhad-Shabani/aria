@@ -7,13 +7,14 @@
 //! keeps the rest of the user's config, so its provider, endpoints and
 //! credential store still apply.
 //!
-//! Claude chat gets personal skill instructions without their tool grants.
+//! Claude and Antigravity chats get personal skill instructions without tool grants.
 //! Codex chat reads AGENTS.md from the user's Codex home and the checkout.
 //! A Codex prompt run keeps the AGENTS.md files out.
 
 pub(super) mod antigravity;
 pub(super) mod claude;
 pub(super) mod codex;
+mod skills;
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -187,7 +188,7 @@ impl Assistant for CliAssistant {
         let directory = run_directory("aria-prompt-")?;
         let run = Run {
             cli: &self.cli,
-            text: &request.prompt(),
+            input: request.prompt().into(),
             steps: None,
             cancel,
             timeout,
@@ -242,13 +243,6 @@ impl Cli {
             Self::Claude => &claude::PROGRAM,
             Self::Codex(_) => &codex::PROGRAM,
             Self::Antigravity(_) => &antigravity::PROGRAM,
-        }
-    }
-
-    fn input<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        match self {
-            Self::Antigravity(_) => Cow::Owned(antigravity::user_event(text)),
-            Self::Claude | Self::Codex(_) => Cow::Borrowed(text),
         }
     }
 
@@ -334,7 +328,7 @@ impl Session for CliSession {
         let CliAssistant { cli, binary } = &self.assistant;
         let run = Run {
             cli,
-            text,
+            input: text.into(),
             steps: Some(steps),
             cancel,
             timeout,
@@ -365,23 +359,38 @@ impl Session for CliSession {
 
 struct Run<'a> {
     cli: &'a Cli,
-    text: &'a str,
+    input: Cow<'a, str>,
     steps: Option<&'a mut dyn StepSink>,
     cancel: &'a CancelToken,
     timeout: Duration,
 }
 
 impl Run<'_> {
+    fn prepare<T>(
+        &mut self,
+        prepare: impl FnOnce(Duration, &CancelToken) -> T,
+    ) -> Result<T, AssistantError> {
+        let started = Instant::now();
+        let prepared = prepare(self.timeout, self.cancel);
+        if self.cancel.is_cancelled() {
+            return Err(AssistantError::Cancelled);
+        }
+        self.timeout = self
+            .timeout
+            .checked_sub(started.elapsed())
+            .ok_or(AssistantError::Timeout(self.timeout))?;
+        Ok(prepared)
+    }
+
     fn execute<T>(
         mut self,
         mut command: Command,
         parse: impl FnOnce(&Output) -> Result<T, AssistantError>,
     ) -> Result<T, AssistantError> {
         let mut warned = false;
-        let input = self.cli.input(self.text);
         let output = run_cli(
             &mut command,
-            &input,
+            &self.input,
             |line| {
                 let Some(steps) = &mut self.steps else { return };
                 match step(self.cli, line) {

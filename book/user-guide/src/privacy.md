@@ -79,9 +79,9 @@ Aria sends your request to the assistant you choose.
 - **Cloud assistants:** Claude Code, Codex, and Antigravity may send your
   request and project files to cloud services. Read-only settings limit file
   changes, not what your assistant can send.
-- **Personal skills:** Claude Code may send skill names, descriptions, and
-  instructions it uses to its service. Aria removes its temporary copies
-  when the request ends. Claude Code may keep its own copies.
+- **Personal skills:** Your assistant may send skill names, descriptions, and
+  instructions to its service. Aria removes its temporary copies after each
+  request. Your assistant may keep its own copies.
 - **Antigravity:** Even with **Save history** off, Antigravity saves chats in
   `~/.aria/antigravity/` for follow-up questions.
 - **Signing in:** Your assistant keeps your credentials. Aria doesn't save

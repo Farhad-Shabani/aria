@@ -1,21 +1,22 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
 use aria_primitives::private_fs;
-use rustix::fs::{Mode, OFlags};
 use serde::Deserialize;
 use tempfile::TempDir;
 
-const MAX_ENTRIES: usize = 256;
-const MAX_SKILL_BYTES: u64 = 64 * 1024;
+use crate::chat::assistants::skills::{
+    self, ArgumentHint, MAX_SKILL_BYTES, PREPARATION_LIMIT, read_file, trusted_directory,
+    valid_name,
+};
+
 const MAX_SETTINGS_BYTES: u64 = 512 * 1024;
-const PREPARATION_LIMIT: Duration = Duration::from_secs(1);
 
 // Restricted Claude skips personal skills. Only attach a complete, private
 // snapshot: a plugin can otherwise start hooks and servers of its own.
@@ -71,8 +72,6 @@ fn prepare(
         return Ok(None);
     }
     trusted_directory(config)?;
-    let skills = trusted_directory(&skills)?;
-    let synced = skills.join("synced");
     let mut visibility = BTreeMap::new();
     for directory in [config, &workdir.join(".claude")] {
         for filename in ["settings.json", "settings.local.json"] {
@@ -84,45 +83,26 @@ fn prepare(
     }
 
     let mut snapshot = None;
-    for (index, entry) in fs::read_dir(&skills)?.enumerate() {
-        if stopped() || index >= MAX_ENTRIES {
-            return Ok(None);
-        }
-        let entry = entry?;
-        let filename = entry.file_name();
-        let Some(name) = filename.to_str().filter(|name| valid_name(name)) else {
-            continue;
-        };
+    skills::scan([skills], deadline, cancel, |name, path| {
         let limit = visibility.get(name).copied().unwrap_or(Visibility::On);
         if limit == Visibility::Off {
-            continue;
+            return Ok(());
         }
-        let Ok(directory) = trusted_directory(&entry.path()) else {
-            continue;
-        };
-        // Dotfile managers commonly link each skill folder. Never follow a
-        // link at SKILL.md or copy anything else from the linked directory.
-        if directory.starts_with(&synced) {
-            continue;
-        }
-        let Ok(text) = read_file(&directory.join("SKILL.md"), MAX_SKILL_BYTES) else {
-            continue;
+        let Ok(text) = read_file(path, MAX_SKILL_BYTES) else {
+            return Ok(());
         };
         let Some(instructions) = instructions(name, &text, limit) else {
-            continue;
+            return Ok(());
         };
-        if stopped() {
-            return Ok(None);
-        }
         let plugin = match &snapshot {
             Some(plugin) => plugin,
             None => snapshot.insert(create_plugin()?),
         };
         let target = plugin.path().join("skills").join(name);
         fs::create_dir(&target)?;
-        private_fs::create_file(&target.join("SKILL.md"))?.write_all(instructions.as_bytes())?;
-    }
-    Ok(snapshot.filter(|_| !stopped()))
+        private_fs::create_file(&target.join("SKILL.md"))?.write_all(instructions.as_bytes())
+    })?;
+    Ok(snapshot)
 }
 
 fn create_plugin() -> io::Result<TempDir> {
@@ -135,34 +115,6 @@ fn create_plugin() -> io::Result<TempDir> {
     private_fs::create_file(&manifest.join("plugin.json"))?.write_all(br#"{"name":"aria"}"#)?;
     fs::create_dir(plugin.path().join("skills"))?;
     Ok(plugin)
-}
-
-fn trusted_directory(path: &Path) -> io::Result<PathBuf> {
-    let path = path.canonicalize()?;
-    let metadata = path.symlink_metadata()?;
-    if !metadata.is_dir() || !trusted(&metadata) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(path)
-}
-
-fn trusted(metadata: &fs::Metadata) -> bool {
-    metadata.uid() == rustix::process::getuid().as_raw() && metadata.mode() & 0o022 == 0
-}
-
-fn read_file(path: &Path, limit: u64) -> io::Result<String> {
-    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    let file = File::from(rustix::fs::open(path, flags, Mode::empty())?);
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || !trusted(&metadata) || metadata.len() > limit {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut text = String::new();
-    file.take(limit + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > limit {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(text)
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -228,63 +180,9 @@ fn restrict(visibility: &mut BTreeMap<String, Visibility>, path: &Path) -> io::R
     Ok(())
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name != "synced"
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct Header {
-    name: Option<String>,
-    description: Option<String>,
-    argument_hint: Option<ArgumentHint>,
-    #[serde(default)]
-    disable_model_invocation: bool,
-    user_invocable: Option<bool>,
-    #[serde(rename = "allowed-tools")]
-    _discarded: Option<serde::de::IgnoredAny>,
-}
-
-// An unquoted hint such as [topic] is a list in YAML.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ArgumentHint {
-    Text(String),
-    List(Vec<String>),
-}
-
-fn split_header(text: &str) -> Option<(Header, &str)> {
-    let mut lines = text.split_inclusive('\n');
-    let first = lines.next()?;
-    if first.trim_end() != "---" {
-        return Some((Header::default(), text));
-    }
-    let mut end = first.len();
-    for line in lines {
-        if line.trim_end() == "---" {
-            let header = serde_saphyr::from_str(&text[first.len()..end]).ok()?;
-            return Some((header, &text[end + line.len()..]));
-        }
-        end += line.len();
-    }
-    None
-}
-
 fn instructions(name: &str, text: &str, limit: Visibility) -> Option<String> {
-    let (header, body) = split_header(text.trim_start_matches('\u{feff}'))?;
-    if header
-        .name
-        .as_deref()
-        .is_some_and(|declared| declared != name)
-        || body.trim().is_empty()
-        || text.contains("!`")
-        || text.contains("```!")
-    {
+    let (header, body) = skills::parse(name, text)?;
+    if header.disable_slash_command.is_some() {
         return None;
     }
     let manual = header.disable_model_invocation || limit == Visibility::UserInvocableOnly;
@@ -326,7 +224,7 @@ fn instructions(name: &str, text: &str, limit: Visibility) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{MetadataExt, symlink};
 
     use super::super::{PROGRAM, chat_command};
     use super::*;

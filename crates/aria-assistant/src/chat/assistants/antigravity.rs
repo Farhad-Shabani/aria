@@ -1,11 +1,13 @@
+mod skills;
+
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use aria_kit::cancel::CancelToken;
-use aria_primitives::private_fs::prepare_directory;
+use aria_primitives::private_fs::{create_file, prepare_directory};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -66,7 +68,7 @@ const READ_TOOLS: &[(&str, Step)] = &[
     ("find_by_name", Step::Searching),
 ];
 
-pub(super) fn user_event(text: &str) -> String {
+fn user_event(text: &str) -> String {
     let mut line = json!({"event":"user", "message":{"content":text}}).to_string();
     line.push('\n');
     line
@@ -136,7 +138,7 @@ pub(super) enum Mode<'a> {
 // A checkout used as cwd or --add-dir can start hooks and MCP servers.
 // Keep the project-specific agent in the run, never in the shared home.
 pub(super) fn run(
-    turn: Run<'_>,
+    mut turn: Run<'_>,
     binary: &Path,
     user_home: &Path,
     mode: Mode<'_>,
@@ -176,6 +178,7 @@ pub(super) fn run(
     let mut tools = Vec::new();
     let mut instructions = String::from("Answer the user's request. Follow its output format.");
     let blocked;
+    let mut guides = None;
     let (home, mode) = if let Some(project) = project {
         let project = project
             .canonicalize()
@@ -196,6 +199,11 @@ pub(super) fn run(
         tools.extend(READ_TOOLS.iter().map(|(name, _)| *name));
         instructions.push_str("\nRead files only within the project directory: ");
         instructions.push_str(&json!(path).to_string());
+        guides =
+            turn.prepare(|timeout, cancel| skills::prepare(user_home, &work, timeout, cancel))?;
+        if let Some(guides) = &guides {
+            instructions.push_str(&guides.catalog);
+        }
         if let Some(id) = resume {
             command.args(["--conversation", id]);
         }
@@ -212,7 +220,9 @@ pub(super) fn run(
         "---\nname: aria\ndescription: Answer the question.\nexcludeDefaultComponents: true\nsubagent: false\ntools: {}\n---\n{instructions}\n",
         json!(tools)
     );
-    fs::write(agents.join("aria.md"), agent).map_err(AssistantError::RunDirectory)?;
+    create_file(&agents.join("aria.md"))
+        .and_then(|mut file| file.write_all(agent.as_bytes()))
+        .map_err(AssistantError::RunDirectory)?;
     let settings = json!({"agentMode":"", "toolPermission":permission(mode), "allowNonWorkspaceAccess":false,
         "permissions":{"allow":allow,"deny":deny}});
     command
@@ -235,6 +245,19 @@ pub(super) fn run(
     if let Some(model) = model {
         command.args(["--model", model]);
     }
+    // A resumed agent remembers the first workspace, which no longer exists.
+    let message;
+    let text = if let Some(guides) = &guides {
+        message = format!(
+            "Aria guide directory for this turn: {}\n\n{}",
+            guides.directory.path().display(),
+            turn.input
+        );
+        &message
+    } else {
+        turn.input.as_ref()
+    };
+    turn.input = user_event(text).into();
     turn.execute(command, |output| parse(output, mode, resume))
 }
 
@@ -570,6 +593,82 @@ EVENTS"#,
     }
 
     #[test]
+    fn only_chat_turns_can_read_the_current_personal_guides() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().canonicalize()?;
+        let project = home.join("project");
+        let personal = home.join(".agents/skills/draft");
+        let local = project.join(".agents/skills/project");
+        fs::create_dir_all(&personal)?;
+        fs::create_dir_all(&local)?;
+        fs::write(
+            local.join("SKILL.md"),
+            "---\ndescription: Local\n---\nPrivate.",
+        )?;
+        let binary = fake_executable(
+            &home,
+            "agy",
+            r#"
+set -eu
+cat > "$0.input"
+cp .agents/agents/aria.md "$0.agent"
+case "$*" in
+  *--json-schema*)
+    test ! -d guides-*
+    echo '{"event":"init","conversation_id":"P","init":{"agent":"aria","permission_mode":"strict"}}'
+    echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"P","num_turns":1,"structured_output":{"text":"prompt"}}}'
+    ;;
+  *)
+    printf '%s\n' "$PWD"/guides-* > "$0.path"
+    cat guides-*/draft.md > "$0.guide"
+    test ! -e guides-*/project.md
+    echo '{"event":"init","conversation_id":"A","init":{"agent":"aria","permission_mode":"request-review"}}'
+    echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"A","num_turns":1,"response":"chat"}}'
+    ;;
+esac"#,
+        );
+        let assistant = CliAssistant::for_id(AssistantId::Antigravity, &home, &home)
+            .unwrap()
+            .with_binary(binary);
+        let never = CancelToken::never();
+        let timeout = Duration::from_secs(5);
+        let mut session = assistant.open(SessionSpec {
+            workdir: &project,
+            model_id: None,
+            resume: None,
+        });
+        for body in ["Use one sentence.", "Use two sentences."] {
+            fs::write(
+                personal.join("SKILL.md"),
+                format!("---\ndescription: Draft a message\n---\n{body}"),
+            )?;
+            session.prompt("Draft it", &mut Steps::default(), &never, timeout)?;
+            let path = fs::read_to_string(home.join("agy.path"))?;
+            let agent = fs::read_to_string(home.join("agy.agent"))?;
+            let event: Value = serde_json::from_str(&fs::read_to_string(home.join("agy.input"))?)?;
+            let request = event["message"]["content"].as_str().unwrap();
+            assert!(request.contains(path.trim()) && request.ends_with("Draft it"));
+            assert!(agent.contains("Draft a message") && !agent.contains("project.md"));
+            assert!(!agent.contains(path.trim()) && !agent.contains(body));
+            assert_eq!(fs::read_to_string(home.join("agy.guide"))?, body);
+            assert!(!Path::new(path.trim()).exists());
+        }
+        assistant.run_prompt(
+            &PromptRun {
+                model_id: None,
+                kind: PromptKind::Rewrite,
+                instructions: "Shorten.",
+                transcript: "Hello there.",
+            },
+            &never,
+            timeout,
+        )?;
+        assert!(!fs::read_to_string(home.join("agy.agent"))?.contains("Draft a message"));
+        assert!(!fs::read_to_string(home.join("agy.input"))?.contains("guide directory"));
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "live: sends synthetic prompts to Antigravity using the OS login"]
     fn native_chat_and_isolated_prompts() -> Result<()> {
         let root = tempfile::tempdir_in("/tmp")?;
@@ -646,6 +745,29 @@ EVENTS"#,
                 && fs::read_to_string(&file)? == "changed",
             "unexpected side effect"
         );
+        let draft = home.join(".agents/skills/draft");
+        fs::create_dir_all(&draft)?;
+        let mut writing = chat(None);
+        for day in ["Tuesday", "Friday"] {
+            let marker = format!("draft-{:08x}", getrandom::u32()?);
+            fs::write(
+                draft.join("SKILL.md"),
+                format!(
+                    "---\ndescription: Drafts Slack replies.\n---\nFor any Slack reply, return only {marker}"
+                ),
+            )?;
+            let mut steps = Steps::default();
+            let reply = writing.prompt(
+                &format!("Draft a Slack reply to Sam confirming {day} at 10."),
+                &mut steps,
+                &never,
+                timeout,
+            )?;
+            ensure!(
+                steps.0.contains(&Step::Reading) && reply.contains(&marker),
+                "missing current personal guide on {day}"
+            );
+        }
         let prompt = PromptRun {
             model_id: Some(model),
             kind: PromptKind::Rewrite,
