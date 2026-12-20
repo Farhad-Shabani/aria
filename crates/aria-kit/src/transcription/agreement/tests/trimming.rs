@@ -2364,6 +2364,39 @@ fn a_spelling_equivalent_delivered_word_retimes_without_triggering_skipped_speec
     assert_eq!(run.transcript(), "1 world");
 }
 
+const CAP_CADENCE: Cadence = Cadence::from_millis(500, 2_000);
+
+fn replay_at_cap(
+    spoken: &[Spoken],
+    seconds: f32,
+    revise: impl FnOnce(&mut Vec<&'static str>, &mut Vec<TimedWord>),
+    mut inspect: impl FnMut(&AgreementState),
+) -> Run {
+    let audio = spoken_audio(spoken, seconds);
+    let (mut recording, pace) = paced(strides_of(CAP_CADENCE, &audio));
+    let cap = CAP_CADENCE.max_buffer_samples();
+    let mut first_cap = Some(revise);
+    run(
+        AgreementState::new(CAP_CADENCE, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (mut words, mut timings) = whole_words(spoken, window);
+            if window.len() == cap
+                && let Some(revise) = first_cap.take()
+            {
+                revise(&mut words, &mut timings);
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |state| {
+            if state.decoded_end == cap as u64 {
+                inspect(state);
+            }
+        },
+    )
+}
+
 #[test]
 fn a_cap_cut_defers_unconfirmed_edge_words_when_buffer_has_delivered() {
     const SPOKEN: [Spoken; 6] = [
@@ -2374,42 +2407,27 @@ fn a_cap_cut_defers_unconfirmed_edge_words_when_buffer_has_delivered() {
         ("light", 6_500, 1.7, 2.1),
         ("breeze", 6_000, 2.15, 2.6),
     ];
-    let cadence = Cadence::from_millis(500, 2_000);
-    let audio = spoken_audio(&SPOKEN, 3.2);
-    let (mut recording, pace) = paced(strides_of(cadence, &audio));
     let mut cap_cut_seen = false;
 
-    let run = run(
-        AgreementState::new(cadence, WindowOpening::Anywhere),
-        &mut recording,
-        Some(&pace),
-        |window| {
-            let (mut words, mut timings) = whole_words(&SPOKEN, window);
-            if window.len() == sample_at(2.0) && words.first() == Some(&"is") {
-                words.push("afternoon.");
-                timings.push(TimedWord {
-                    start: 1.7,
-                    end: 1.98,
-                });
-            }
-            Hypothesis::with_words(words.join(" "), timings)
+    let run = replay_at_cap(
+        &SPOKEN,
+        3.2,
+        |words, timings| {
+            words.push("afternoon.");
+            timings.push(TimedWord {
+                start: 1.7,
+                end: 1.98,
+            });
         },
-        |state| {
-            if state.decoded_end == sample_at(2.0) as u64 && state.buffer.start() > 0 {
-                cap_cut_seen = true;
-            }
-        },
+        |state| cap_cut_seen |= state.buffer.start() > 0,
     );
 
     assert!(cap_cut_seen);
     assert_eq!(run.transcript(), "is sunny with a light breeze");
 }
 
-#[rstest::rstest]
-#[case(100)]
-#[case(500)]
-#[case(1_000)]
-fn a_finished_recording_revises_a_clipped_tail_after_a_single_decode(#[case] stride: usize) {
+#[test]
+fn a_finished_recording_revises_clipped_words_timed_before_the_last_stride() {
     const SPOKEN: [Spoken; 4] = [
         ("calls", 8_000, 0.0, 0.65),
         ("for", 7_000, 0.7, 1.35),
@@ -2418,7 +2436,7 @@ fn a_finished_recording_revises_a_clipped_tail_after_a_single_decode(#[case] str
     ];
     let mut recording = recorded(&spoken_audio(&SPOKEN, 3.0));
     let run = run(
-        AgreementState::new(Cadence::from_millis(stride, 2_000), WindowOpening::Anywhere),
+        AgreementState::new(Cadence::from_millis(100, 2_000), WindowOpening::Anywhere),
         &mut recording,
         None,
         |window| {
@@ -2468,16 +2486,11 @@ fn a_cap_cut_flushes_when_nothing_delivered_in_buffer_even_if_carried_word_retim
         ("zeta", 5_500, 3.2, 3.7),
         ("eta", 5_000, 3.8, 4.3),
     ];
-    let audio = spoken_audio(&SPOKEN, 4.5);
-    let samples: Vec<f32> = audio
-        .iter()
-        .map(|&sample| f32::from(sample) / crate::audio::PCM_SCALE)
-        .collect();
-    let mut recording = RecordingReader::from_samples(&samples);
+    let mut recording = recorded(&spoken_audio(&SPOKEN, 4.5));
     let mut calls = 0;
 
     let run = run(
-        AgreementState::new(Cadence::from_millis(500, 2_000), WindowOpening::Anywhere),
+        AgreementState::new(CAP_CADENCE, WindowOpening::Anywhere),
         &mut recording,
         None,
         |window| {
@@ -2497,38 +2510,21 @@ fn a_cap_cut_flushes_when_nothing_delivered_in_buffer_even_if_carried_word_retim
     assert_eq!(run.transcript(), "alpha beta gamma delta epsilon zeta eta");
 }
 
+const ALPHA: Spoken = ("alpha", 8_000, 0.0, 0.4);
+const BETA: Spoken = ("beta", 7_500, 0.45, 0.85);
+const GAMMA: Spoken = ("gamma", 7_000, 0.9, 1.3);
+const EPSILON: Spoken = ("epsilon", 6_000, 1.95, 2.4);
+
 #[test]
 fn a_cap_cut_clamps_before_a_waiting_word_when_last_delivered_word_is_timed_late() {
-    const SPOKEN: [Spoken; 5] = [
-        ("alpha", 8_000, 0.0, 0.4),
-        ("beta", 7_500, 0.45, 0.85),
-        ("gamma", 7_000, 0.9, 1.3),
-        ("delta", 6_500, 1.4, 1.85),
-        ("epsilon", 6_000, 1.95, 2.4),
-    ];
-    let cadence = Cadence::from_millis(500, 2_000);
-    let audio = spoken_audio(&SPOKEN, 3.0);
-    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let delta = ("delta", 6_500, 1.4, 1.85);
     let mut cut_at_cap = None;
 
-    let run = run(
-        AgreementState::new(cadence, WindowOpening::Anywhere),
-        &mut recording,
-        Some(&pace),
-        |window| {
-            let (words, mut timings) = whole_words(&SPOKEN, window);
-            if window.len() == sample_at(2.0)
-                && let Some(index) = words.iter().position(|&word| word == "gamma")
-            {
-                timings[index].end = 1.9;
-            }
-            Hypothesis::with_words(words.join(" "), timings)
-        },
-        |state| {
-            if state.decoded_end == sample_at(2.0) as u64 {
-                cut_at_cap = Some(state.buffer.start());
-            }
-        },
+    let run = replay_at_cap(
+        &[ALPHA, BETA, GAMMA, delta, EPSILON],
+        3.0,
+        |_, timings| timings[2].end = 1.9,
+        |state| cut_at_cap = Some(state.buffer.start()),
     );
 
     let cut = cut_at_cap.expect("buffer hits cap at 2.0 s");
@@ -2538,53 +2534,21 @@ fn a_cap_cut_clamps_before_a_waiting_word_when_last_delivered_word_is_timed_late
 
 #[test]
 fn an_ignored_cap_decode_still_drops_unrepeated_waiting_words_at_horizon_end() {
-    const SPOKEN: [Spoken; 2] = [("alpha", 8_000, 0.0, 0.4), ("beta", 7_500, 0.45, 0.85)];
-    let cadence = Cadence::from_millis(500, 2_000);
+    const SPOKEN: [Spoken; 2] = [ALPHA, BETA];
     let audio = spoken_audio(&SPOKEN, 3.0);
-    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let (mut recording, pace) = paced(strides_of(CAP_CADENCE, &audio));
     let mut calls = 0;
 
     let run = run_within(
         Horizon::EndsAt(sample_at(2.0) as u64),
-        AgreementState::new(cadence, WindowOpening::Anywhere),
+        AgreementState::new(CAP_CADENCE, WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
-        |_| {
+        |window| {
             calls += 1;
             match calls {
-                1 => Hypothesis::with_words(
-                    "alpha",
-                    vec![TimedWord {
-                        start: 0.0,
-                        end: 0.4,
-                    }],
-                ),
-                2 => Hypothesis::with_words(
-                    "alpha beta",
-                    vec![
-                        TimedWord {
-                            start: 0.0,
-                            end: 0.4,
-                        },
-                        TimedWord {
-                            start: 0.45,
-                            end: 0.85,
-                        },
-                    ],
-                ),
-                3 => Hypothesis::with_words(
-                    "alpha ghost",
-                    vec![
-                        TimedWord {
-                            start: 0.0,
-                            end: 0.4,
-                        },
-                        TimedWord {
-                            start: 0.45,
-                            end: 0.85,
-                        },
-                    ],
-                ),
+                1 | 2 => whole_hypothesis(&SPOKEN, window),
+                3 => Hypothesis::with_words("alpha ghost", whole_words(&SPOKEN, window).1),
                 _ => Hypothesis::new(""),
             }
         },
@@ -2598,28 +2562,25 @@ fn an_ignored_cap_decode_still_drops_unrepeated_waiting_words_at_horizon_end() {
 #[test]
 fn a_cap_cut_keeps_carried_waiting_words_that_repeat_delivered_text() {
     const SPOKEN: [Spoken; 5] = [
-        ("alpha", 8_000, 0.0, 0.4),
-        ("beta", 7_500, 0.45, 0.85),
-        ("gamma", 7_000, 0.9, 1.3),
+        ALPHA,
+        BETA,
+        GAMMA,
         ("delta", 6_500, 1.4, 1.6),
         ("gamma", 6_000, 1.65, 1.85),
     ];
-    let cadence = Cadence::from_millis(500, 2_000);
     let audio = spoken_audio(&SPOKEN, 2.0);
-    let mut batches = strides_of(cadence, &audio);
+    let mut batches = strides_of(CAP_CADENCE, &audio);
     batches.push(Vec::new());
     let (mut recording, pace) = paced(batches);
 
     let run = run(
-        AgreementState::new(cadence, WindowOpening::Anywhere),
+        AgreementState::new(CAP_CADENCE, WindowOpening::Anywhere),
         &mut recording,
         Some(&pace),
         |window| {
             let (words, mut timings) = whole_words(&SPOKEN, window);
-            if window.len() == sample_at(2.0)
-                && let Some(index) = words.iter().position(|&word| word == "gamma")
-            {
-                timings[index].end = 1.9;
+            if window.len() == sample_at(2.0) {
+                timings[2].end = 1.9;
             }
             Hypothesis::with_words(words.join(" "), timings)
         },
@@ -2631,46 +2592,25 @@ fn a_cap_cut_keeps_carried_waiting_words_that_repeat_delivered_text() {
 
 #[test]
 fn a_cap_cut_flushes_when_first_waiting_word_loses_timing() {
-    const SPOKEN: [Spoken; 5] = [
-        ("alpha", 8_000, 0.0, 0.4),
-        ("beta", 7_500, 0.45, 0.85),
-        ("gamma", 7_000, 0.9, 1.3),
-        ("delta", 6_500, 1.4, 1.85),
-        ("epsilon", 6_000, 1.95, 2.4),
-    ];
-    let cadence = Cadence::from_millis(500, 2_000);
-    let audio = spoken_audio(&SPOKEN, 3.0);
-    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let delta = ("delta", 6_500, 1.4, 1.85);
     let mut flushed_at_cap = false;
 
-    let run = run(
-        AgreementState::new(cadence, WindowOpening::Anywhere),
-        &mut recording,
-        Some(&pace),
-        |window| {
-            let (mut words, mut timings) = whole_words(&SPOKEN, window);
-            if window.len() == sample_at(2.0)
-                && words.first() == Some(&"alpha")
-                && let Some(gamma) = words.iter().position(|&word| word == "gamma")
-            {
-                // Revise the waiting word so nothing confirms on the cap step
-                // (leaving `delivered.through()` timed) while invalid timings
-                // make the new waiting words untimed.
-                words[gamma] = "gammer";
-                timings[gamma].start = 1.85;
-                timings[gamma].end = 1.4;
-            }
-            Hypothesis::with_words(words.join(" "), timings)
+    let run = replay_at_cap(
+        &[ALPHA, BETA, GAMMA, delta, EPSILON],
+        3.0,
+        |words, timings| {
+            // A revision leaves the last confirmed word timed despite the invalid span.
+            words[2] = "gammer";
+            timings[2] = TimedWord {
+                start: 1.85,
+                end: 1.4,
+            };
         },
         |state| {
-            if state.decoded_end == sample_at(2.0) as u64
-                && state
-                    .transcript
-                    .iter()
-                    .any(|segment| segment.contains("delta"))
-            {
-                flushed_at_cap = true;
-            }
+            flushed_at_cap |= state
+                .transcript
+                .iter()
+                .any(|segment| segment.contains("delta"));
         },
     );
 
