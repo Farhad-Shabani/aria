@@ -213,7 +213,7 @@ mod tests {
     use rstest::rstest;
 
     use super::super::super::{SentenceBoundary, Sources};
-    use super::super::correction::Preceding;
+    use super::super::correction::{CorrectionMode, Preceding};
     use super::super::corrector::tests::listing;
     use super::super::deferred::DeferredWords;
     use super::super::{VocabularyMatcher, Writing};
@@ -318,9 +318,9 @@ mod tests {
             text,
             Sources::default(),
             SentenceBoundary::Unknown,
-            |_| Preceding::Start,
+            &CorrectionMode::ENGLISH_COMMANDS,
             &VocabularyMatcher::default(),
-            Writing::Commands,
+            |_| Preceding::Start,
         );
         assert_eq!(undeferred.text, text);
     }
@@ -332,9 +332,9 @@ mod tests {
             "2",
             Sources::default(),
             SentenceBoundary::Unknown,
-            |_| Preceding::Text("E"),
+            &CorrectionMode::ENGLISH_COMMANDS,
             &VocabularyMatcher::default(),
-            Writing::Commands,
+            |_| Preceding::Text("E"),
         );
         assert_eq!(undeferred.text, "2");
     }

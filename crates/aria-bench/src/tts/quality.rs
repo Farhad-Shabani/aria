@@ -13,9 +13,7 @@ use aria_kit::cancel::CancelToken;
 use aria_kit::primitives::error_chain;
 use aria_kit::synthesis::{SpeakingRate, SpeechText, Voice};
 use aria_voice::config::SttDevice;
-use aria_voice::stt::{
-    Language, LanguageCode, Recognizer, Transcript, Transcription, TranscriptionError, Whole,
-};
+use aria_voice::stt::{Language, Recognizer, Transcript, Transcription, TranscriptionError, Whole};
 
 use super::backends::Loaded;
 use super::latency;
@@ -62,7 +60,7 @@ impl Judge {
 
     /// What the judge hears in a finished recording.
     fn hear(&self, mut recording: RecordingReader) -> Result<String, TranscriptionError> {
-        let language = Language::Specific(LanguageCode::english());
+        let language = Language::ENGLISH;
         let cancel = CancelToken::from_fn({
             let started = Instant::now();
             move || started.elapsed() > JUDGE_CEILING

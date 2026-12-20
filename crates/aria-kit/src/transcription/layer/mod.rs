@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 
 use crate::cancel::CancelToken;
 
-use super::{TranscriptUpdate, TranscriptionError, check_cancelled};
+use super::{Language, TranscriptUpdate, TranscriptionError, check_cancelled};
 
 mod backtrack;
 pub use backtrack::Backtrack;
@@ -45,6 +45,40 @@ pub enum Error {
 pub trait Layer: Send + Sync {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError>;
 
+    fn only<const N: usize>(self, languages: [&str; N]) -> impl Layer
+    where
+        Self: Sized,
+    {
+        Only {
+            layer: self,
+            languages: languages.map(str::trim),
+        }
+    }
+
+    /// Applies the layer to text heard in `language`, and leaves the text
+    /// as it is in a language the layer doesn't
+    /// [understand](Self::understands). A
+    /// [`Transcription`](super::Transcription) calls this with the language
+    /// each operation runs in.
+    fn apply_in(
+        &self,
+        text: &mut String,
+        language: &Language,
+        cancel: &CancelToken,
+    ) -> Result<(), TranscriptionError> {
+        if self.understands(language) {
+            self.apply(text, cancel)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the layer can rewrite text heard in `language`. Every
+    /// language by default. A layer that matches English words, as "um" or
+    /// "scratch that", understands only [`Language::is_english`].
+    fn understands(&self, _language: &Language) -> bool {
+        true
+    }
+
     fn enabled(&self) -> bool {
         true
     }
@@ -53,6 +87,43 @@ pub trait Layer: Send + Sync {
     /// model while the user still speaks. Returns at once; any work runs
     /// on its own.
     fn prepare(&self) {}
+}
+
+struct Only<'a, L, const N: usize> {
+    layer: L,
+    languages: [&'a str; N],
+}
+
+impl<L: Layer, const N: usize> Layer for Only<'_, L, N> {
+    fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        self.apply_in(text, &Language::Automatic, cancel)
+    }
+
+    fn apply_in(
+        &self,
+        text: &mut String,
+        language: &Language,
+        cancel: &CancelToken,
+    ) -> Result<(), TranscriptionError> {
+        if active(self, language) {
+            self.layer.apply_in(text, language, cancel)?;
+        }
+        Ok(())
+    }
+
+    fn understands(&self, language: &Language) -> bool {
+        self.languages.iter().any(|code| language.matches(code)) && self.layer.understands(language)
+    }
+
+    fn enabled(&self) -> bool {
+        N != 0 && self.layer.enabled()
+    }
+
+    fn prepare(&self) {
+        if self.enabled() {
+            self.layer.prepare();
+        }
+    }
 }
 
 pub struct Layered<L, I> {
@@ -68,8 +139,22 @@ impl<L: Layer, I: Layer> Layered<L, I> {
 
 impl<L: Layer, I: Layer> Layer for Layered<L, I> {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
-        apply(&self.inner, text, cancel)?;
-        apply(&self.layer, text, cancel)
+        checked(&self.inner, text, None, cancel)?;
+        checked(&self.layer, text, None, cancel)
+    }
+
+    fn apply_in(
+        &self,
+        text: &mut String,
+        language: &Language,
+        cancel: &CancelToken,
+    ) -> Result<(), TranscriptionError> {
+        checked(&self.inner, text, Some(language), cancel)?;
+        checked(&self.layer, text, Some(language), cancel)
+    }
+
+    fn understands(&self, language: &Language) -> bool {
+        active(&self.inner, language) || active(&self.layer, language)
     }
 
     fn enabled(&self) -> bool {
@@ -87,6 +172,10 @@ impl Layer for () {
         Ok(())
     }
 
+    fn understands(&self, _: &Language) -> bool {
+        false
+    }
+
     fn enabled(&self) -> bool {
         false
     }
@@ -95,9 +184,25 @@ impl Layer for () {
 impl<L: Layer> Layer for Option<L> {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
         if let Some(layer) = self {
-            apply(layer, text, cancel)?;
+            checked(layer, text, None, cancel)?;
         }
         Ok(())
+    }
+
+    fn apply_in(
+        &self,
+        text: &mut String,
+        language: &Language,
+        cancel: &CancelToken,
+    ) -> Result<(), TranscriptionError> {
+        if let Some(layer) = self {
+            checked(layer, text, Some(language), cancel)?;
+        }
+        Ok(())
+    }
+
+    fn understands(&self, language: &Language) -> bool {
+        self.as_ref().is_some_and(|layer| active(layer, language))
     }
 
     fn enabled(&self) -> bool {
@@ -114,6 +219,19 @@ impl<L: Layer> Layer for Option<L> {
 impl<L: Layer> Layer for &L {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
         (**self).apply(text, cancel)
+    }
+
+    fn apply_in(
+        &self,
+        text: &mut String,
+        language: &Language,
+        cancel: &CancelToken,
+    ) -> Result<(), TranscriptionError> {
+        (**self).apply_in(text, language, cancel)
+    }
+
+    fn understands(&self, language: &Language) -> bool {
+        (**self).understands(language)
     }
 
     fn enabled(&self) -> bool {
@@ -137,17 +255,29 @@ impl Layer for VocabularyMatcher {
     }
 }
 
-fn apply<L: Layer>(
+pub(super) fn active<L: Layer>(layer: &L, language: &Language) -> bool {
+    layer.enabled() && layer.understands(language)
+}
+
+fn checked<L: Layer>(
     layer: &L,
     text: &mut String,
+    language: Option<&Language>,
     cancel: &CancelToken,
 ) -> Result<(), TranscriptionError> {
     check_cancelled(cancel)?;
-    if !layer.enabled() {
+    let applies = match language {
+        Some(language) => active(layer, language),
+        None => layer.enabled(),
+    };
+    if !applies {
         return Ok(());
     }
     check_size(text.len())?;
-    layer.apply(text, cancel)?;
+    match language {
+        Some(language) => layer.apply_in(text, language, cancel)?,
+        None => layer.apply(text, cancel)?,
+    }
     check_cancelled(cancel)?;
     check_size(text.len())
 }
@@ -172,13 +302,14 @@ impl Output {
         &mut self,
         mut update: TranscriptUpdate,
         layers: &L,
+        language: &Language,
         cancel: &CancelToken,
     ) -> Result<(), TranscriptionError> {
         if let TranscriptUpdate::Finalized(segment) = &mut update {
             // Matching stays within one segment. A phrase split across
             // segments would need bounded holdback.
             let mut text = segment.as_str().to_owned();
-            apply(layers, &mut text, cancel)?;
+            checked(layers, &mut text, Some(language), cancel)?;
             segment.rewrite(text.trim().to_owned());
             if segment.as_str().is_empty() {
                 return Ok(());

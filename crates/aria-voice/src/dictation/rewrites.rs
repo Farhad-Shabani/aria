@@ -11,7 +11,7 @@ use aria_kit::transcription::{Attachment, Writing, check_cancelled};
 use aria_settings::LlmCleanupTarget;
 
 use super::{LlmCleanup, LlmCleanupError, llm};
-use crate::stt::{Transcript, TranscriptionError};
+use crate::stt::{Language, Transcript, TranscriptionError};
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 
 /// The cleanups one dictation runs, read as it was admitted.
@@ -83,12 +83,13 @@ impl<L: Layer> Rewrites<L> {
         &self,
         text: &mut String,
         cleanup: &Cleanup,
+        language: &Language,
         cancel: &CancelToken,
     ) -> Result<(), TranscriptionError> {
         check_cancelled(cancel)?;
         if cleanup.enabled && cleanup.fillers {
-            RemoveHesitations.apply(text, cancel)?;
-            RemoveRepeats.apply(text, cancel)?;
+            RemoveHesitations.apply_in(text, language, cancel)?;
+            RemoveRepeats.apply_in(text, language, cancel)?;
         }
         Ok(())
     }
@@ -104,14 +105,15 @@ impl<L: Layer> Rewrites<L> {
             cleanup,
             vocabulary,
             writing,
+            language,
         } = correction;
         let mut text = transcript.into_text();
         if cleanup.enabled && cleanup.backtrack {
-            Backtrack.apply(&mut text, cancel)?;
+            Backtrack.apply_in(&mut text, language, cancel)?;
         }
-        self.clean(&mut text, cleanup, cancel)?;
+        self.clean(&mut text, cleanup, language, cancel)?;
         let mut attachment = Attachment::default();
-        if let Some(corrected) = spoken(vocabulary).correct_spoken(&text, writing) {
+        if let Some(corrected) = spoken(vocabulary).correct_spoken_in(&text, writing, language) {
             text = corrected.text;
             attachment = corrected.attachment;
         }
@@ -135,7 +137,7 @@ impl<L: Layer> Rewrites<L> {
                         attachment,
                     });
                 }
-                layers.apply(&mut text, cancel)
+                layers.apply_in(&mut text, language, cancel)
             }
             Err(error) => Err(error.into()),
         };
@@ -240,6 +242,7 @@ pub(crate) struct CorrectionSettings<'a> {
     pub(crate) cleanup: &'a Cleanup,
     pub(crate) vocabulary: Option<&'a VocabularyMatcher>,
     pub(crate) writing: Writing,
+    pub(crate) language: &'a Language,
 }
 
 /// The vocabulary a press corrects with. A press with none still writes
@@ -270,6 +273,7 @@ mod tests {
                     cleanup: &Cleanup::default(),
                     vocabulary,
                     writing: Writing::Commands,
+                    language: &Language::ENGLISH,
                 },
                 &CancelToken::never(),
             )
@@ -286,6 +290,7 @@ mod tests {
                     cleanup,
                     vocabulary: None,
                     writing: Writing::Commands,
+                    language: &Language::ENGLISH,
                 },
                 &CancelToken::never(),
             )
@@ -428,6 +433,7 @@ mod tests {
                         },
                         vocabulary: None,
                         writing: Writing::Commands,
+                        language: &Language::ENGLISH,
                     },
                     &CancelToken::never(),
                 )
@@ -482,6 +488,7 @@ mod tests {
                         },
                         vocabulary: None,
                         writing: Writing::Commands,
+                        language: &Language::ENGLISH,
                     },
                     &CancelToken::never(),
                 )
@@ -511,7 +518,8 @@ mod tests {
                         CorrectionSettings {
                             cleanup: &BACKTRACK,
                             vocabulary: None,
-                            writing: Writing::Commands
+                            writing: Writing::Commands,
+                            language: &Language::ENGLISH,
                         },
                         &CancelToken::never()
                     )
@@ -529,7 +537,8 @@ mod tests {
                 CorrectionSettings {
                     cleanup: &BACKTRACK,
                     vocabulary: None,
-                    writing: Writing::Commands
+                    writing: Writing::Commands,
+                    language: &Language::ENGLISH,
                 },
                 &cancel
             ),
@@ -561,6 +570,7 @@ mod tests {
                         cleanup: &BACKTRACK,
                         vocabulary: None,
                         writing: Writing::Commands,
+                        language: &Language::ENGLISH,
                     },
                     &CancelToken::never(),
                 )
@@ -588,12 +598,34 @@ mod tests {
                         },
                         vocabulary: None,
                         writing: Writing::Commands,
+                        language: &Language::ENGLISH,
                     },
                     &CancelToken::never(),
                 )
                 .unwrap();
 
             assert_eq!(transcript.transcript.as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn only_english_gets_the_english_cleanups() {
+        let heard = "Er sagt, die die kommen um 3, actually 4";
+        for (language, expected) in [("de", heard), ("auto", heard), ("en", "Sagt, die kommen 4")] {
+            let language: Language = language.parse().unwrap();
+            let transcript = Rewrites::new()
+                .finish(
+                    Transcript::new(heard).unwrap(),
+                    CorrectionSettings {
+                        cleanup: &BACKTRACK,
+                        vocabulary: None,
+                        writing: Writing::Commands,
+                        language: &language,
+                    },
+                    &CancelToken::never(),
+                )
+                .unwrap();
+            assert_eq!(transcript.transcript.as_str(), expected, "{language:?}");
         }
     }
 
@@ -611,6 +643,7 @@ mod tests {
                 },
                 vocabulary: None,
                 writing: Writing::Commands,
+                language: &Language::ENGLISH,
             },
             &CancelToken::never(),
         );

@@ -14,6 +14,8 @@ final class DownloadedModelsTests: XCTestCase {
         model.label = "\(id) label"
         model.files = files
         model.sizeBytes = bytes
+        if files == .complete { model.storedBytes = bytes }
+        if files == .partial { model.storedBytes = 0 }
         model.usedBy = usedBy
         return model
     }
@@ -39,6 +41,19 @@ final class DownloadedModelsTests: XCTestCase {
         XCTAssertEqual(models.total, 2_500_000_000 + 875_000_000 + 354_000_000 + 27_000_000)
     }
 
+    func testAnExternalModelCountsOnlyManagedFilesAndDoesNotAddLegacyBytesTwice() {
+        var inspection = Self.mac()
+        var external = Self.model("custom", files: .external, bytes: 800)
+        external.legacyBytes = 2_000
+        external.storedBytes = 2_800
+        var linked = Self.model("linked", bytes: 800)
+        linked.clearStoredBytes()
+        inspection.models = [external, linked]
+        let models = DownloadedModels(inspection)
+        XCTAssertEqual(models.models.map(\.id), ["custom"])
+        XCTAssertEqual(models.total, 2_800)
+    }
+
     func testAModelSaysWhatUsesIt() {
         let models = DownloadedModels(Self.mac())
         let model = { (id: String) in models.models.first { $0.id == id } }
@@ -54,8 +69,10 @@ final class DownloadedModelsTests: XCTestCase {
     func testAnEarlierVersionStillOnYourMacCountsUntilTheNewOneReplacesIt() {
         var absent = Self.model("parakeet", files: .absent, bytes: 802_000_000, usedBy: [.stt])
         absent.legacyBytes = 2_550_000_000
+        absent.storedBytes = absent.legacyBytes
         var partial = Self.model("kokoro", files: .partial, bytes: 354_000_000)
         partial.legacyBytes = 300_000_000
+        partial.storedBytes = partial.legacyBytes
         var inspection = Aria_Setup_V1_Inspection()
         inspection.models = [partial, Self.model("whisper", bytes: 875_000_000), absent]
 

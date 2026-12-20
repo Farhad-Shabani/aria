@@ -10,7 +10,8 @@
 //! let transcription = Transcription::complete(ParakeetMlx::load("interpreter", "model")?)
 //!     .with(RemoveHesitations)
 //!     .with(VocabularyMatcher::new(["aria-stt", "Cargo.toml"])?);
-//! let transcript: Transcript = transcription.transcribe_file("recording.wav")?;
+//! let mut recording = RecordingReader::from_wav_file("recording.wav")?;
+//! let transcript: Transcript = transcription.transcribe(&mut recording, &Language::ENGLISH)?;
 //! # Ok(())
 //! # }
 //! ```

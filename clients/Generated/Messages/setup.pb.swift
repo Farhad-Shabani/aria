@@ -692,9 +692,22 @@ public nonisolated struct Aria_Setup_V1_Model: Sendable {
   /// An older version can stand in until the user requests the current files.
   public var upgradeAvailable: Bool = false
 
+  /// Includes partial downloads and removable older files, even for an external
+  /// model. Absent means no managed files. An empty download counts as zero.
+  public var storedBytes: UInt64 {
+    get {_storedBytes ?? 0}
+    set {_storedBytes = newValue}
+  }
+  /// Returns true if `storedBytes` has been explicitly set.
+  public var hasStoredBytes: Bool {self._storedBytes != nil}
+  /// Clears the value of `storedBytes`. Subsequent reads from it will return its default value.
+  public mutating func clearStoredBytes() {self._storedBytes = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _storedBytes: UInt64? = nil
 }
 
 /// One thing a run still has to put in place.
@@ -1467,7 +1480,7 @@ nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Model"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{3}engine_id\0\u{3}size_bytes\0\u{3}download_by_default\0\u{1}files\0\u{3}used_by\0\u{1}label\0\u{3}legacy_bytes\0\u{3}upgrade_available\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{3}engine_id\0\u{3}size_bytes\0\u{3}download_by_default\0\u{1}files\0\u{3}used_by\0\u{1}label\0\u{3}legacy_bytes\0\u{3}upgrade_available\0\u{3}stored_bytes\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1485,12 +1498,17 @@ nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf.
       case 8: try { try decoder.decodeSingularStringField(value: &self.label) }()
       case 9: try { try decoder.decodeSingularUInt64Field(value: &self.legacyBytes) }()
       case 10: try { try decoder.decodeSingularBoolField(value: &self.upgradeAvailable) }()
+      case 11: try { try decoder.decodeSingularUInt64Field(value: &self._storedBytes) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.id.isEmpty {
       try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
     }
@@ -1521,6 +1539,9 @@ nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf.
     if self.upgradeAvailable != false {
       try visitor.visitSingularBoolField(value: self.upgradeAvailable, fieldNumber: 10)
     }
+    try { if let v = self._storedBytes {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 11)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1535,6 +1556,7 @@ nonisolated extension Aria_Setup_V1_Model: SwiftProtobuf.Message, SwiftProtobuf.
     if lhs.label != rhs.label {return false}
     if lhs.legacyBytes != rhs.legacyBytes {return false}
     if lhs.upgradeAvailable != rhs.upgradeAvailable {return false}
+    if lhs._storedBytes != rhs._storedBytes {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

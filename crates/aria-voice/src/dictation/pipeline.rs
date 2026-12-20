@@ -392,6 +392,7 @@ where
                 cleanup,
                 vocabulary,
                 writing: Writing::Commands,
+                language,
             },
             cancel,
         )?;
@@ -858,7 +859,7 @@ where
         let deliver = |published: &mut Published<'_, N>, sinks: &mut S, released: Released| {
             let Released { heard, speaker, .. } = released;
             let typed = self
-                .rewritten(&heard, published, &settings.cleanup, &cancel)
+                .rewritten(&heard, published, settings, &cancel)
                 .map_err(|error| {
                     published
                         .delivery
@@ -1007,7 +1008,7 @@ where
             }
             .cloned();
             let typed = self
-                .rewritten(&heard, &mut published, &settings.cleanup, cancel)
+                .rewritten(&heard, &mut published, settings, cancel)
                 .map_err(started)?;
             published.publish(heard, typed, speaker, sinks)?;
         }
@@ -1021,11 +1022,12 @@ where
         &self,
         heard: &Heard,
         published: &mut Published<'_, N>,
-        cleanup: &Cleanup,
+        settings: &DictationSettings,
         cancel: &CancelToken,
     ) -> Result<Option<Sourced>, TranscriptionError> {
         let mut text = heard.segment.as_str().to_owned();
-        self.rewrites.clean(&mut text, cleanup, cancel)?;
+        self.rewrites
+            .clean(&mut text, &settings.cleanup, &settings.stt_language, cancel)?;
         // Nothing fails after this check: the words `push` takes back would
         // be lost.
         check_cancelled(cancel)?;
@@ -1202,7 +1204,8 @@ impl<'a, N: PressNames> Published<'a, N> {
         } else {
             SegmentCorrector::keeping_marks(none)
         }
-        .with_writing(settings.writing());
+        .with_writing(settings.writing())
+        .with_language(settings.stt_language.clone());
         Self {
             ends: SegmentEnds::new(corrector, names),
             delivery: Delivery {
@@ -4284,6 +4287,31 @@ mod tests {
     }
 
     #[test]
+    fn streamed_cleanup_and_number_formatting_follow_the_press_language() {
+        for (language, expected) in [
+            ("auto", "um meet at twenty one for P0"),
+            ("de", "um meet at twenty one for P0"),
+            ("en", "meet at 21 for P0"),
+        ] {
+            let (_directory, capture) = judged_capture();
+            let log = CallLog::default();
+            let pipeline = DictationPipeline::new(
+                capture,
+                Transcription::stream(
+                    Stream::Native,
+                    Parts(&["um meet at twenty", "one for P", "0"]),
+                ),
+                (log.history(), log.cursor()),
+            );
+            let mut settings = with_cleanup(streaming(), true, false);
+            settings.stt_language = language.parse().unwrap();
+            let result = pipeline.run(settings).unwrap();
+            assert_eq!(result.text, expected, "{language}");
+            assert_eq!(delivered(&log.entries()), expected, "{language}");
+        }
+    }
+
+    #[test]
     fn completion_layers_are_ordered_optional_and_skip_streaming() {
         for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
             for enabled in [false, true] {
@@ -4368,7 +4396,7 @@ mod tests {
             pipeline
                 .transcribe(
                     &mut recording,
-                    &Language::Automatic,
+                    &Language::ENGLISH,
                     false,
                     None,
                     &FavoredWords::default(),
@@ -7103,8 +7131,7 @@ mod tests {
             checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0
         });
 
-        let rewritten =
-            pipeline.rewritten(&heard("one"), &mut published, &settings.cleanup, &cancel);
+        let rewritten = pipeline.rewritten(&heard("one"), &mut published, &settings, &cancel);
 
         assert!(rewritten.is_err());
         assert!(published.ends.is_deferring());

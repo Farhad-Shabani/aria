@@ -147,8 +147,8 @@ pub struct ModelState {
     /// Whether it is fetched when nobody answers.
     pub default: bool,
     pub files: ModelFiles,
-    /// Bytes in older files eligible for removal.
-    pub legacy_bytes: u64,
+    legacy_bytes: u64,
+    stored_bytes: Option<u64>,
     upgrade_available: bool,
     pub used_by: Vec<config::Section>,
     pub label: &'static str,
@@ -420,22 +420,26 @@ impl ModelState {
 /// Every model setup knows, in the order it offers them: what the speech
 /// engines want first, then what every install wants.
 fn model_states(home: &Path, file: &CheckedSettings) -> Result<Vec<ModelState>, SetupError> {
-    Ok(inspect_models(home, file).0)
+    Ok(inspect_models(home, file, |_, _| true)?.0)
 }
 
-pub(super) fn inspect_models(
+fn inspect_models(
     home: &Path,
     file: &CheckedSettings,
-) -> (Vec<ModelState>, Vec<PathBuf>) {
+    include: impl Fn(&str, Option<&str>) -> bool,
+) -> Result<(Vec<ModelState>, Vec<PathBuf>), SetupError> {
     let models_dir = aria_settings::config::models_dir(home);
     let loaded = config::loaded_models(file, home);
-    let loaded_paths: Vec<PathBuf> = loaded.iter().map(|model| model.path.clone()).collect();
+    let loaded_paths: Vec<_> = loaded
+        .iter()
+        .map(|model| fs::canonicalize(&model.path).unwrap_or_else(|_| model.path.clone()))
+        .collect();
     // Only the asset's own section counts. System transcription's custom moonshine
     // path does not change where dictation looks.
     let external = |asset: &Asset, engine: Option<&str>, section: config::Section| {
         let mut section = loaded.iter().filter(|model| model.section == section);
         let configured = section.clone().any(|model| model.engine == engine);
-        configured && !section.any(|model| assets::holds(&models_dir, asset, &model.path))
+        configured && !section.any(|model| assets::destination(&models_dir, asset, &model.path))
     };
     fn by_engine<B: Backend>(
         section: config::Section,
@@ -462,31 +466,41 @@ pub(super) fn inspect_models(
                 .iter()
                 .map(|asset| (asset, None, asset.title, config::Section::Speaker)),
         )
+        .filter(|(asset, engine, _, _)| include(asset.name, *engine))
         .map(|(asset, engine, label, section)| {
             let files = if external(asset, engine, section) {
                 ModelFiles::External
             } else {
                 ModelFiles::of(&models_dir, asset)
             };
-            let upgrade_available = files.needs_download()
-                && asset.name == backend::PARAKEET
-                && aria_voice::stt::parakeet_fp32_usable(home);
-            ModelState {
+            let upgrade_available = files.needs_download() && asset.name == backend::PARAKEET && {
+                let configured = loaded
+                    .iter()
+                    .find(|model| model.section == section && model.engine == engine)
+                    .map(|model| model.path.as_path());
+                aria_voice::stt::parakeet_fallback(home, configured).is_some()
+            };
+            let legacy_bytes = assets::legacy_bytes(&models_dir, asset, &loaded_paths)?;
+            Ok(ModelState {
                 name: asset.name,
                 title: asset.title,
                 engine,
                 bytes: asset.total_bytes(),
                 default: asset.default && !upgrade_available,
                 files,
-                legacy_bytes: assets::legacy_bytes(&models_dir, asset, &loaded_paths),
+                legacy_bytes: legacy_bytes.unwrap_or_default(),
+                stored_bytes: assets::total(
+                    legacy_bytes,
+                    assets::current_bytes(&models_dir, asset)?,
+                ),
                 upgrade_available,
-                used_by: models::users(&loaded, &models_dir, asset),
+                used_by: models::users(&loaded, &loaded_paths, &models_dir, asset),
                 label,
                 asset,
-            }
+            })
         })
-        .collect();
-    (states, loaded_paths)
+        .collect::<Result<_, SetupError>>()?;
+    Ok((states, loaded_paths))
 }
 
 impl Selections {
@@ -1511,9 +1525,11 @@ mod tests {
 
         let home = tempfile::tempdir().unwrap();
         let legacy = legacy_parakeet(home.path());
-        let vocab = legacy.join("vocab.txt");
-        fs::write(&vocab, b"").unwrap();
-        fs::set_permissions(&vocab, fs::Permissions::from_mode(0o644)).unwrap();
+        for name in aria_settings::config::model_folder::PARAKEET_FP32_FILES {
+            let path = legacy.join(name);
+            fs::write(&path, b"model").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
 
         let mut inspection = inspection(Existing {
             stt: Some("parakeet".to_owned()),
@@ -1531,18 +1547,41 @@ mod tests {
             .unwrap();
         assert!(upgrade.upgrade_available);
         assert!(!upgrade.default);
-        assert!(
-            stt_engine::downloads(&inspection.models, "parakeet")
-                .next()
-                .is_none()
-        );
+        assert!(!upgrade.requires_download());
+    }
+
+    #[test]
+    fn a_custom_parakeet_alias_never_offers_the_default_fallback() {
+        let home = tempfile::tempdir().unwrap();
+        let legacy = legacy_parakeet(home.path());
+        for name in aria_settings::config::model_folder::PARAKEET_FP32_FILES {
+            fs::write(legacy.join(name), b"model").unwrap();
+        }
+        let current = aria_settings::config::models_dir(home.path())
+            .join(aria_settings::config::model_folder::PARAKEET);
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join("vocab.txt"), b"vocab").unwrap();
+        let alias = home.path().join("alias");
+        std::os::unix::fs::symlink(current, &alias).unwrap();
+        let settings = aria_settings::testing::file(&format!(
+            "[stt]\nbackend = \"parakeet\"\nmodel = \"{}\"\n",
+            alias.display()
+        ));
+        let model = model_states(home.path(), &settings)
+            .unwrap()
+            .into_iter()
+            .find(|model| model.name == backend::PARAKEET)
+            .unwrap();
+        assert_eq!(model.files, ModelFiles::External);
+        assert!(!model.upgrade_available);
+        assert!(model.used_by.contains(&config::Section::Stt));
     }
 
     #[test]
     fn unusable_legacy_files_do_not_suppress_the_default_download() {
         let home = tempfile::tempdir().unwrap();
         let legacy = legacy_parakeet(home.path());
-        fs::write(legacy.join("encoder-model.onnx"), b"").unwrap();
+        fs::write(legacy.join("vocab.txt"), b"vocab").unwrap();
         let mut inspection = inspection(Existing {
             stt: Some("parakeet".to_owned()),
             ..configured()
@@ -1551,9 +1590,12 @@ mod tests {
 
         inspection.models = model_states(home.path(), &file).unwrap();
         assert!(inspection.missing().contains(&Missing::Model("parakeet")));
-        let model = stt_engine::downloads(&inspection.models, "parakeet")
-            .next()
+        let model = inspection
+            .models
+            .iter()
+            .find(|model| model.name == backend::PARAKEET)
             .unwrap();
+        assert!(model.requires_download());
         assert!(model.default);
     }
 

@@ -1,14 +1,14 @@
 //! Runtime engine selection over the speech-to-text contract in `aria-kit`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::config::{SttBackend, SttConfig, SttDevice, SystemTranscriptionEngine};
+use crate::config::{SttBackend, SttConfig, SystemTranscriptionEngine};
 
 use aria_settings::config::{model_folder, models_dir};
 use aria_stt::EngineConfig;
 use aria_stt::moonshine::MoonshineConfig;
 use aria_stt::nemotron::NemotronConfig;
-use aria_stt::parakeet::{Parakeet, ParakeetConfig};
+use aria_stt::parakeet::ParakeetConfig;
 // MLX runs hand-written Metal kernels, so this backend is wired up only on
 // Apple hardware.
 #[cfg(target_os = "macos")]
@@ -65,37 +65,27 @@ fn parakeet_default_files_present(primary: &Path) -> bool {
         .all(|file| primary.join(file.file_name).is_file())
 }
 
-pub fn parakeet_fp32_usable(home: &Path) -> bool {
-    let fp32 = models_dir(home).join(model_folder::PARAKEET_FP32);
-    Parakeet::check_from(&ParakeetConfig::new(fp32, SttDevice::Cpu)).is_ok()
-}
-
-pub fn resolve_parakeet_fallback(config: SttConfig, home: &Path) -> SttConfig {
-    let SttConfig::Parakeet {
-        model_directory,
-        device,
-    } = config
-    else {
-        return config;
-    };
+pub fn parakeet_fallback(home: &Path, configured: Option<&Path>) -> Option<PathBuf> {
     let models = models_dir(home);
     let primary = models.join(model_folder::PARAKEET);
-    if model_directory != primary || parakeet_default_files_present(&primary) {
-        return SttConfig::Parakeet {
-            model_directory,
-            device,
-        };
+    if configured.is_some_and(|path| path != primary) || parakeet_default_files_present(&primary) {
+        return None;
     }
-    if parakeet_fp32_usable(home) {
-        return SttConfig::Parakeet {
-            model_directory: models.join(model_folder::PARAKEET_FP32),
-            device,
-        };
+    let fp32 = models.join(model_folder::PARAKEET_FP32);
+    aria_kit::backend::validate_model_directory(fp32.clone(), model_folder::PARAKEET_FP32_FILES)
+        .ok()
+        .map(|_| fp32)
+}
+
+pub fn resolve_parakeet_fallback(mut config: SttConfig, home: &Path) -> SttConfig {
+    if let SttConfig::Parakeet {
+        model_directory, ..
+    } = &mut config
+        && let Some(legacy) = parakeet_fallback(home, Some(model_directory))
+    {
+        *model_directory = legacy;
     }
-    SttConfig::Parakeet {
-        model_directory,
-        device,
-    }
+    config
 }
 
 pub fn resolve_backend_fallback(backend: SttBackend, home: &Path) -> SttBackend {
@@ -310,20 +300,37 @@ mod tests {
         };
 
         assert_eq!(resolve(primary.clone()), primary);
-        assert!(!parakeet_fp32_usable(home.path()));
+        assert_eq!(parakeet_fallback(home.path(), None), None);
 
         fs::create_dir_all(&legacy).unwrap();
-        write_model_file(&legacy, "vocab.txt", 0o666);
-        assert!(!parakeet_fp32_usable(home.path()));
+        fs::set_permissions(&legacy, fs::Permissions::from_mode(0o755)).unwrap();
+        write_model_file(&legacy, "vocab.txt", SECURE_MODE);
+        assert_eq!(parakeet_fallback(home.path(), None), None);
         assert_eq!(resolve(primary.clone()), primary);
 
-        write_model_file(&legacy, "vocab.txt", SECURE_MODE);
-        assert!(parakeet_fp32_usable(home.path()));
+        for name in model_folder::PARAKEET_FP32_FILES {
+            write_model_file(&legacy, name, SECURE_MODE);
+        }
+        for name in model_folder::PARAKEET_FP32_FILES {
+            fs::remove_file(legacy.join(name)).unwrap();
+            assert_eq!(parakeet_fallback(home.path(), None), None, "missing {name}");
+            write_model_file(&legacy, name, 0o666);
+            assert_eq!(
+                parakeet_fallback(home.path(), None),
+                None,
+                "untrusted {name}"
+            );
+            write_model_file(&legacy, name, SECURE_MODE);
+        }
+        assert_eq!(parakeet_fallback(home.path(), None).as_ref(), Some(&legacy));
         assert_eq!(resolve(primary.clone()), legacy);
 
         fs::create_dir_all(&primary).unwrap();
         write_model_file(&primary, "vocab.txt", SECURE_MODE);
         assert_eq!(resolve(primary.clone()), legacy);
+        let alias = home.path().join("alias");
+        std::os::unix::fs::symlink(&primary, &alias).unwrap();
+        assert_eq!(resolve(alias.clone()), alias);
 
         for file in aria_stt::parakeet::MODEL {
             write_model_file(&primary, file.file_name, SECURE_MODE);

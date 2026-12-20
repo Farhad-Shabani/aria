@@ -256,6 +256,7 @@ impl From<&ModelState> for generated::Model {
             label: model.label.to_owned(),
             legacy_bytes: model.legacy_bytes,
             upgrade_available: model.upgrade_available,
+            stored_bytes: model.stored_bytes,
         }
     }
 }

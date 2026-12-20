@@ -2,6 +2,7 @@
 //! variables are cleared, and unattended mode suppresses sound, banners, and
 //! the Aria key, so no case reacts to the developer's keyboard.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 #[cfg(target_os = "macos")]
@@ -76,12 +77,19 @@ impl Sandbox {
 
     /// `settings` is the case's `settings.toml`.
     pub fn create(settings: &str) -> Result<Self, SandboxError> {
-        let home = tempfile::tempdir().map_err(SandboxError::CreateHome)?;
-        write_settings(home.path(), settings)?;
-        let sandbox = Self { home };
+        let sandbox = Self::create_without_keychain(settings)?;
         #[cfg(target_os = "macos")]
         create_login_keychain(sandbox.home_path())?;
         Ok(sandbox)
+    }
+
+    pub fn create_without_keychain(settings: &str) -> Result<Self, SandboxError> {
+        let home = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .map_err(SandboxError::CreateHome)?;
+        write_settings(home.path(), settings)?;
+        Ok(Self { home })
     }
 
     /// Where the daemon binds, which it does before loading its model.

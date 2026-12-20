@@ -27,33 +27,23 @@ final class PalettePanelTests: XCTestCase {
     }
 
     func testThePaletteTakesApplicationFocusForDictation() throws {
-        let previous = NSWorkspace.shared.frontmostApplication
-        let existing = Set(NSApp.windows.map(\.windowNumber))
-        let palette = PalettePanel(
-            events: DaemonEvents(), resignedKey: {}, pressed: { _ in false }, followsPointer: { _ in })
-        defer { palette.hide(returningTo: previous) }
-        palette.show(TextField("Ask a follow-up", text: .constant("")))
-        let window = try XCTUnwrap(
-            NSApp.windows.first { !existing.contains($0.windowNumber) && $0 is NSPanel && $0.isVisible })
+        let (_, window) = try show(TextField("Ask a follow-up", text: .constant("")))
         XCTAssertTrue(window.canBecomeKey)
         XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
     }
 
     func testDictationLeavesTheCaretClearUntilTheLastWordsLand() throws {
-        let previous = NSWorkspace.shared.frontmostApplication
-        let palette = PalettePanel(
-            events: DaemonEvents(), resignedKey: {}, pressed: { _ in false }, followsPointer: { _ in })
-        defer { palette.hide(returningTo: previous) }
         let field = FocusingTextField()
         field.setAccessibilityLabel("Follow-up")
-        palette.show(FollowUp(field: field))
-        wait(
-            for: [
-                XCTNSPredicateExpectation(
-                    predicate: NSPredicate { _, _ in
-                        field.window?.isKeyWindow == true && field.currentEditor() != nil
-                    }, object: nil)
-            ], timeout: 2)
+        let (palette, window) = try show(FollowUp(field: field))
+        window.contentView?.layoutSubtreeIfNeeded()
+        if !window.isKeyWindow {
+            let keyed = expectation(forNotification: NSWindow.didBecomeKeyNotification, object: window)
+            wait(for: [keyed], timeout: 2)
+        }
+        XCTAssertTrue(field.window === window)
+        XCTAssertTrue(window.isKeyWindow)
+        XCTAssertNotNil(field.currentEditor())
         XCTAssertEqual(field.placeholderString, "Ask a follow-up")
         let start = StatusEvents.dictation(.recording) { $0.route = .deliver }
         for end in [Aria_Daemon_V1_DictationStage.delivered, .failed, .cancelled, nil] {
@@ -74,6 +64,18 @@ final class PalettePanelTests: XCTestCase {
         editor.string = "And Friday?"
         palette.apply(StatusEvents.dictation(.delivered))
         XCTAssertEqual(editor.string, "And Friday?")
+    }
+
+    private func show(_ content: some View) throws -> (PalettePanel, NSWindow) {
+        let previous = NSWorkspace.shared.frontmostApplication
+        let existing = Set(NSApp.windows.map(\.windowNumber))
+        let palette = PalettePanel(
+            events: DaemonEvents(), resignedKey: {}, pressed: { _ in false }, followsPointer: { _ in })
+        addTeardownBlock { @MainActor in palette.hide(returningTo: previous) }
+        palette.show(content)
+        let window = try XCTUnwrap(
+            NSApp.windows.first { !existing.contains($0.windowNumber) && $0 is NSPanel && $0.isVisible })
+        return (palette, window)
     }
 
     private struct FollowUp: NSViewRepresentable {

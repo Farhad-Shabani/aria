@@ -526,33 +526,34 @@ mod tests {
     }
 
     #[test]
-    fn cleaned_drops_the_fillers_vocabulary_keeps() {
+    fn cleaned_drops_fillers_and_repeats_only_for_english() {
         let directory = tempfile::tempdir().unwrap();
         let audio = speech(directory.path());
         let said = "um so uh hello hello world";
 
         for delivery in [Delivery::Streaming, Delivery::Complete] {
-            let kept = presser(
-                Scripted::hearing(said),
-                delivery,
-                Cleanup::default(),
-                named(directory.path(), &["aria-kit"], &[]),
-            )
-            .press(&audio);
-            let cleaned = presser(
-                Scripted::hearing(said),
-                delivery,
-                CLEANED,
-                named(directory.path(), &["aria-kit"], &[]),
-            )
-            .press(&audio);
+            for (language, cleanup, expected) in [
+                (Language::ENGLISH, Cleanup::default(), said),
+                (Language::ENGLISH, CLEANED, "so hello world"),
+                (Language::Automatic, CLEANED, said),
+            ] {
+                let mut presser = Presser::load(
+                    Scripted::hearing(said),
+                    Some(plan().stream),
+                    language,
+                    delivery,
+                    cleanup,
+                    named(directory.path(), &["aria-kit"], &[]),
+                    None,
+                )
+                .unwrap();
 
-            assert_eq!(kept, (said.to_owned(), Outcome::Heard), "{delivery:?}");
-            assert_eq!(
-                cleaned,
-                ("so hello world".to_owned(), Outcome::Heard),
-                "{delivery:?}"
-            );
+                assert_eq!(
+                    presser.press(&audio),
+                    (expected.to_owned(), Outcome::Heard),
+                    "{delivery:?}"
+                );
+            }
         }
     }
 }

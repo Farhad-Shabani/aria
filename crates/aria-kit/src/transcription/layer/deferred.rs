@@ -1,8 +1,8 @@
 use super::super::Sources;
 use super::super::sentences::{SentenceBoundary, goes_on, without_closing_mark};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
-use super::correction::{PhraseEdges, Preceding};
-use super::{VocabularyMatcher, Writing, letters, symbols};
+use super::correction::{CorrectionMode, PhraseEdges, Preceding};
+use super::{VocabularyMatcher, letters, symbols};
 
 /// A segment that would defer more words than this types them, which bounds
 /// the delay. A step reads no join across more words than this, so a stream
@@ -86,9 +86,9 @@ impl DeferredWords {
         text: &str,
         sources: Sources,
         boundary_before: SentenceBoundary,
-        before: impl FnOnce(SentenceBoundary) -> Preceding<'t>,
+        mode: &CorrectionMode,
         vocabulary: &VocabularyMatcher,
-        writing: Writing,
+        before: impl FnOnce(SentenceBoundary) -> Preceding<'t>,
     ) -> Undeferred {
         // A segment with no words, as when it was all fillers, changes nothing deferred.
         if text.trim().is_empty() {
@@ -106,7 +106,7 @@ impl DeferredWords {
             unmarked,
             before,
             MAX_DEFERRED_WORDS,
-            writing,
+            mode,
             undeferred.phrase_edges,
         );
         let (rest, deferred) = undeferred.text.split_at(from);
@@ -244,6 +244,7 @@ mod tests {
     use rstest::rstest;
 
     use super::super::super::Attachment;
+    use super::super::Writing;
     use super::super::corrector::tests::{crowded, listing, names, streamed};
     use super::*;
 
@@ -258,16 +259,16 @@ mod tests {
             text,
             Sources::default(),
             boundary_before,
-            |_| Preceding::Start,
+            &CorrectionMode::ENGLISH_COMMANDS,
             vocabulary,
-            Writing::Commands,
+            |_| Preceding::Start,
         )
     }
 
     #[test]
     fn a_deferred_symbol_joins_the_word_typed_before_it() {
         let vocabulary = VocabularyMatcher::default();
-        let writing = Writing::Commands;
+        let mode = CorrectionMode::ENGLISH_COMMANDS;
         let mut words = DeferredWords::default();
         assert_eq!(
             words
@@ -275,9 +276,9 @@ mod tests {
                     "user underscore",
                     Sources::default(),
                     SentenceBoundary::Unknown,
-                    |_| Preceding::Start,
+                    &mode,
                     &vocabulary,
-                    writing
+                    |_| Preceding::Start,
                 )
                 .text,
             "user"
@@ -288,14 +289,14 @@ mod tests {
                 "id",
                 Sources::default(),
                 SentenceBoundary::Unknown,
-                |_| before,
+                &mode,
                 &vocabulary,
-                writing,
+                |_| before,
             )
             .text;
         assert_eq!(next, "underscore id");
         let corrected = vocabulary
-            .correct_spoken_after(&next, before, writing)
+            .correct_spoken_after(&next, before, mode.writing, &mode.language)
             .unwrap();
         assert_eq!(corrected.text, "_id");
         // Type it with no space after "user".
@@ -471,7 +472,7 @@ mod tests {
             without_closing_mark(heard),
             Preceding::Start,
             MAX_DEFERRED_WORDS,
-            Writing::Commands,
+            &CorrectionMode::ENGLISH_COMMANDS,
             PhraseEdges::default(),
         );
         assert_eq!(&heard[..from.min(heard.len())], typed);
@@ -555,7 +556,7 @@ mod tests {
             heard,
             Preceding::Start,
             MAX_DEFERRED_WORDS,
-            Writing::Commands,
+            &CorrectionMode::ENGLISH_COMMANDS,
             PhraseEdges::default(),
         );
         assert_eq!(&heard[..from], "x a dash b dash c dash ");
@@ -575,7 +576,7 @@ mod tests {
             heard,
             Preceding::Start,
             MAX_DEFERRED_WORDS,
-            Writing::Commands,
+            &CorrectionMode::ENGLISH_COMMANDS,
             PhraseEdges::default(),
         );
         assert_eq!(&heard[..from], typed);
@@ -624,7 +625,7 @@ mod tests {
                 forms,
                 Preceding::Start,
                 usize::MAX,
-                Writing::Commands,
+                &CorrectionMode::ENGLISH_COMMANDS,
                 PhraseEdges::default()
             ),
             "cd ".len()
@@ -633,7 +634,7 @@ mod tests {
             forms,
             Preceding::Start,
             2,
-            Writing::Commands,
+            &CorrectionMode::ENGLISH_COMMANDS,
             PhraseEdges::default(),
         );
         assert!(from > "cd ".len() && forms[from..].split_whitespace().count() > 2);

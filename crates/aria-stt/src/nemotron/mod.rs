@@ -13,7 +13,7 @@
 //! let transcription = Transcription::streaming(Nemotron::load("model")?)
 //!     .with(RemoveHesitations)
 //!     .with(VocabularyMatcher::new(["aria-stt", "Cargo.toml"])?);
-//! let mut session = Session::microphone(&transcription, &Language::Automatic)?;
+//! let mut session = Session::microphone(&transcription, &Language::ENGLISH)?;
 //!
 //! // Words arrive as you speak and are never revised.
 //! while let Some(words) = session.next_finalized()? {

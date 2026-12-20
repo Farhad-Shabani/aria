@@ -73,11 +73,94 @@ fn layers_apply_in_declaration_order() {
 
     assert_eq!(
         transcription
-            .transcribe(&mut recording, &Language::Automatic)
+            .transcribe(&mut recording, &Language::ENGLISH)
             .unwrap()
             .as_str(),
         "three"
     );
+}
+
+#[test]
+fn a_language_list_matches_base_codes_and_exact_regions_per_operation() {
+    let cases = [
+        ("en", "two"),
+        ("en-GB", "two"),
+        ("de-AT", "two"),
+        ("de-DE", "three"),
+        ("de-DE-1996", "two"),
+        ("fr-ca", "two"),
+        ("fr", "one"),
+        ("fr-FR", "one"),
+        ("eng", "one"),
+        ("auto", "one"),
+    ];
+    let transcription = Transcription::complete(Scripted::new(cases.iter().map(|_| "one")))
+        .with(Replace("one", "two").only(["en", "de", "fr-CA"]))
+        .with(Replace("two", "three").only(["de-DE"]));
+    for (code, expected) in cases {
+        let language = code.parse().unwrap();
+        let transcript = transcription
+            .transcribe(&mut recorded(&[1, 2]), &language)
+            .unwrap();
+        assert_eq!(transcript.as_str(), expected, "{code}");
+    }
+}
+
+#[test]
+fn a_language_list_narrows_each_layer_in_a_streamed_stack() {
+    let stack = Layered::new(
+        RemoveHesitations,
+        Replace("one", "two").only(["auto", "de", "nl"]),
+    );
+    let transcription = Transcription::agreement(
+        Cadence::from_millis(100, 20_000),
+        Scripted::new(["um one"; 4]),
+    )
+    .with(stack.only(["en", "de", "auto"]));
+    for (code, expected) in [
+        ("en", "one"),
+        ("de", "um two"),
+        ("auto", "um two"),
+        ("nl", "um one"),
+    ] {
+        let language = code.parse().unwrap();
+        let recording = recorded(&[1; 1600]);
+        let mut session = Session::over(&transcription, &language, recording).unwrap();
+        assert_eq!(
+            session.next_finalized().unwrap().unwrap().as_str(),
+            expected,
+            "{code}"
+        );
+        assert_eq!(session.finish().unwrap().as_str(), expected, "{code}");
+    }
+}
+
+#[test]
+fn a_language_list_cannot_enable_unsupported_languages() {
+    let transcription = Transcription::complete(Scripted::new(["um eins"; 2]))
+        .with(RemoveHesitations.only(["de"]))
+        .with(Replace("eins", "zwei").only([]));
+    for language in [Language::ENGLISH, "de".parse().unwrap()] {
+        let transcript = transcription
+            .transcribe(&mut recorded(&[1, 2]), &language)
+            .unwrap();
+        assert_eq!(transcript.as_str(), "um eins");
+    }
+}
+
+#[test]
+fn applying_a_restricted_layer_without_a_language_requires_auto() {
+    let mut text = "one".to_owned();
+    let cancel = CancelToken::never();
+    Replace("one", "two")
+        .only(["en"])
+        .apply(&mut text, &cancel)
+        .unwrap();
+    Replace("one", "three")
+        .only(["auto"])
+        .apply(&mut text, &cancel)
+        .unwrap();
+    assert_eq!(text, "three");
 }
 
 #[test]
@@ -88,12 +171,66 @@ fn an_absent_layer_leaves_the_text_raw() {
             .with(enabled.then_some(RemoveHesitations));
         assert_eq!(
             transcription
-                .transcribe(&mut recording, &Language::Automatic)
+                .transcribe(&mut recording, &Language::ENGLISH)
                 .unwrap()
                 .as_str(),
             if enabled { "Hello." } else { "Um, hello." }
         );
     }
+}
+
+#[test]
+fn skipped_layers_do_not_bound_raw_segments() {
+    let text = "x".repeat(MAX_TEXT_BYTES + 1);
+    let english = Layered::new((), Some(&RemoveHesitations));
+    for language in [Language::Automatic, "de".parse().unwrap()] {
+        assert!(!english.understands(&language));
+        let transcription = Transcription::complete(Scripted::new([&text])).with(&english);
+        let mut recording = recorded(&[1, 2]);
+        assert_eq!(
+            transcription
+                .transcribe(&mut recording, &language)
+                .unwrap()
+                .as_str(),
+            text
+        );
+    }
+    let transcription = Transcription::complete(Scripted::new([text])).with(english);
+    assert!(matches!(
+        transcription.transcribe(&mut recorded(&[1, 2]), &Language::ENGLISH),
+        Err(TranscriptionError::Processing(Error::TooLarge))
+    ));
+}
+
+#[test]
+fn direct_application_bounds_only_active_layers() {
+    let german = "de".parse().unwrap();
+    let cancel = CancelToken::never();
+    let mut text = "x".repeat(MAX_TEXT_BYTES + 1);
+    Some(RemoveHesitations)
+        .apply_in(&mut text, &german, &cancel)
+        .unwrap();
+    Layered::new((), RemoveHesitations)
+        .apply_in(&mut text, &german, &cancel)
+        .unwrap();
+    let restricted = Layered::new(Some(Expand(1).only(["en"])), RemoveHesitations);
+    restricted.apply_in(&mut text, &german, &cancel).unwrap();
+    assert!(matches!(
+        restricted.apply_in(&mut text, &Language::ENGLISH, &cancel),
+        Err(TranscriptionError::Processing(Error::TooLarge))
+    ));
+    assert_eq!(text.len(), MAX_TEXT_BYTES + 1);
+}
+
+#[test]
+fn automatic_runs_the_applicable_part_of_a_mixed_stack() {
+    let transcription = Transcription::complete(Scripted::new(["um one"]))
+        .with(Some(&RemoveHesitations))
+        .with(Replace("one", "two"));
+    let transcript = transcription
+        .transcribe(&mut recorded(&[1, 2]), &Language::Automatic)
+        .unwrap();
+    assert_eq!(transcript.as_str(), "um two");
 }
 
 #[test]
@@ -107,7 +244,7 @@ fn complete_and_streaming_sessions_apply_real_layers() {
     .with(&vocabulary);
     assert_eq!(
         transcription
-            .transcribe(&mut recording, &Language::Automatic)
+            .transcribe(&mut recording, &Language::ENGLISH)
             .unwrap()
             .as_str(),
         "Open Cargo.toml. They had had enough."
@@ -120,7 +257,7 @@ fn complete_and_streaming_sessions_apply_real_layers() {
     )
     .with(RemoveHesitations)
     .with(vocabulary);
-    let mut session = Session::over(&transcription, &Language::Automatic, recording).unwrap();
+    let mut session = Session::over(&transcription, &Language::ENGLISH, recording).unwrap();
     let segment = session.next_finalized().unwrap().unwrap();
     assert_eq!(segment.as_str(), "Open Cargo.toml.");
     assert!(session.next_finalized().unwrap().is_none());
@@ -186,7 +323,7 @@ fn native_layers_process_joined_words_and_flush_with_independent_opt_outs() {
             let transcription = Transcription::stream(Stream::Native, NativeScripted)
                 .with(hesitations.then_some(RemoveHesitations))
                 .with(vocabulary.then(|| VocabularyMatcher::new(["Cargo.toml"]).unwrap()));
-            let mut operation = transcription.start(&Language::Automatic).unwrap();
+            let mut operation = transcription.start(&Language::ENGLISH).unwrap();
             for text in expected
                 .iter()
                 .take(if drain_tail { expected.len() } else { 1 })
@@ -215,7 +352,7 @@ fn vocabulary_does_not_rewrite_across_finalized_segments() {
         Scripted::new(["cargo", "cargo dot toml"]),
     )
     .with(VocabularyMatcher::new(["Cargo.toml"]).unwrap());
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
+    let mut operation = transcription.start(&Language::ENGLISH).unwrap();
     first_stride(&mut operation, &mut recording, &mut capture);
     last_stride(&mut recording, capture);
     let first = operation.next_finalized(&mut recording).unwrap().unwrap();
@@ -233,7 +370,7 @@ fn removing_every_word_finishes_without_redecoding() {
     let mut recording = recorded(&[1, 2]);
     let transcription =
         Transcription::complete(Scripted::new(["Um, uh, hmm."])).with(RemoveHesitations);
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
+    let mut operation = transcription.start(&Language::ENGLISH).unwrap();
     assert!(operation.next_finalized(&mut recording).unwrap().is_none());
     assert!(operation.completed().is_none());
     assert!(matches!(
@@ -250,7 +387,7 @@ fn a_suppressed_streaming_segment_does_not_end_the_stream() {
         Scripted::new(["um", "um hello"]),
     )
     .with(RemoveHesitations);
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
+    let mut operation = transcription.start(&Language::ENGLISH).unwrap();
     assert!(matches!(
         first_stride(&mut operation, &mut recording, &mut capture),
         Some(TranscriptUpdate::Provisional { text, .. }) if text == "um"
@@ -276,7 +413,7 @@ fn completion_without_a_final_segment_keeps_processed_text() {
         Scripted::new(["um hello", "um hello", "um hello"]),
     )
     .with(RemoveHesitations);
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
+    let mut operation = transcription.start(&Language::ENGLISH).unwrap();
     capture.push(&[0.5; 1600]);
     operation.next_update(&mut recording).unwrap();
     capture.push(&[0.5; 1600]);
@@ -309,7 +446,7 @@ fn preparing_a_stack_prepares_every_layer_in_it() {
     let inner = CountPreparations(AtomicUsize::new(0));
     let outer = CountPreparations(AtomicUsize::new(0));
     let absent: Option<CountPreparations> = None;
-    Layered::new(Layered::new(&inner, absent), Some(&outer)).prepare();
+    Layered::new(Layered::new(&inner, absent), Some(&outer).only(["en"])).prepare();
     assert_eq!(inner.0.load(Ordering::Relaxed), 1);
     assert_eq!(outer.0.load(Ordering::Relaxed), 1);
 }
@@ -334,7 +471,7 @@ fn completion_includes_the_processed_tail_without_reapplying_layers() {
             Scripted::new(["alpha beta", "alpha beta gamma"]),
         )
         .with(&calls);
-        let mut operation = transcription.start(&Language::Automatic).unwrap();
+        let mut operation = transcription.start(&Language::ENGLISH).unwrap();
         assert!(matches!(
             first_stride(&mut operation, &mut recording, &mut capture),
             Some(TranscriptUpdate::Provisional { text, .. }) if text == "alpha beta"
@@ -385,7 +522,7 @@ fn processed_segments_keep_their_audio_spans_when_recording_is_released() {
     let (mut recording, mut capture) = Recording::open();
     let transcription = Transcription::agreement(Cadence::from_millis(100, 20_000), scripted)
         .with(RemoveHesitations);
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
+    let mut operation = transcription.start(&Language::ENGLISH).unwrap();
     first_stride(&mut operation, &mut recording, &mut capture);
     last_stride(&mut recording, capture);
     let first = operation.next_finalized(&mut recording).unwrap().unwrap();
@@ -429,7 +566,7 @@ fn cancellation_or_failure_in_the_tail_never_exposes_raw_completion() {
         .with(StopOnTail(cancel_on_tail));
         let cancel = CancelToken::new();
         let mut operation = transcription
-            .start_with(&Language::Automatic, &cancel)
+            .start_with(&Language::ENGLISH, &cancel)
             .unwrap();
         first_stride(&mut operation, &mut recording, &mut capture);
         last_stride(&mut recording, capture);
@@ -482,7 +619,7 @@ fn text_bounds_cover_each_segment_before_and_after_a_layer() {
         let mut recording = recorded(&[1, 2]);
         let transcription = Transcription::complete(Scripted::new(["x".repeat(input_bytes)]))
             .with(Expand(output_bytes));
-        let result = transcription.transcribe(&mut recording, &Language::Automatic);
+        let result = transcription.transcribe(&mut recording, &Language::ENGLISH);
         if input_bytes <= MAX_TEXT_BYTES && output_bytes <= MAX_TEXT_BYTES {
             assert_eq!(result.unwrap().as_str().len(), output_bytes);
         } else {
@@ -502,7 +639,7 @@ fn a_session_accumulates_past_the_segment_bound() {
         Scripted::new(["alpha", "alpha beta"]),
     )
     .with(Expand(MAX_TEXT_BYTES / 2));
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
+    let mut operation = transcription.start(&Language::ENGLISH).unwrap();
     first_stride(&mut operation, &mut recording, &mut capture);
     last_stride(&mut recording, capture);
     while operation.next_finalized(&mut recording).unwrap().is_some() {}

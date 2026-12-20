@@ -49,6 +49,10 @@ impl AtRest {
     /// Reads the storage key from the Keychain, creating it while none of
     /// `databases` is encrypted yet.
     pub fn load(databases: &[PathBuf]) -> Result<Self, AtRestError> {
+        #[cfg(all(feature = "secret", feature = "test-util"))]
+        if crate::secret::in_files_for_tests() {
+            return Ok(Self::for_tests());
+        }
         Self::find_or_create(databases, Self::find, Self::create)
     }
 
@@ -320,6 +324,19 @@ mod tests {
         haystack
             .windows(needle.len())
             .any(|window| window == needle)
+    }
+
+    #[cfg(all(feature = "secret", feature = "test-util"))]
+    #[test]
+    fn a_process_using_file_secrets_opens_databases_with_the_test_key() {
+        crate::secret::keep_in_files_for_tests();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("data.db");
+        write_secret(&open(&path, &AtRest::for_tests()).unwrap());
+
+        let key = AtRest::load(std::slice::from_ref(&path)).unwrap();
+
+        assert_eq!(read_secret(&open(&path, &key).unwrap()), SECRET);
     }
 
     #[test]

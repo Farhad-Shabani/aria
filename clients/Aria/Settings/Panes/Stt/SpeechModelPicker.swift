@@ -46,17 +46,8 @@ struct SpeechModelPicker: View {
         .onChange(of: shown) { confirmation = nil }
         .settingsRow(.speechModel)
 
-        if let upgrade = models.upgrade {
-            let engine = models.current
-            ModelDownloadRow(
-                id: upgrade.id, title: upgrade.title, detail: upgrade.detail, download: download,
-                isUpgrade: true,
-                downloaded: {
-                    await setup.refresh()
-                    let message = "\(upgrade.label) upgraded"
-                    NSAccessibility.announce(message)
-                    if !usesServer, models.current == engine, models.upgrade == nil { confirmation = message }
-                })
+        if let upgradeRow {
+            upgradeRow
         } else if let message = confirmation {
             Label {
                 Text(message)
@@ -72,6 +63,20 @@ struct SpeechModelPicker: View {
                 }
                 confirmation = nil
             }
+        }
+    }
+
+    var upgradeRow: ModelDownloadRow? {
+        guard !engineChange.isRunning, let upgrade = models.upgrade else { return nil }
+        let engine = models.current
+        return ModelDownloadRow(
+            id: upgrade.id, title: upgrade.title, detail: upgrade.detail, download: download,
+            upgradeLabel: upgrade.label
+        ) {
+            await setup.refresh()
+            let message = "\(upgrade.label) upgraded"
+            NSAccessibility.announce(message)
+            if !usesServer, models.current == engine, models.upgrade == nil { confirmation = message }
         }
     }
 

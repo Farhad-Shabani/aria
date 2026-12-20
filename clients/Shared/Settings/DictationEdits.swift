@@ -39,6 +39,9 @@ enum DictationEdits {
         return "\(seconds.formatted(.number.precision(.fractionLength(0...1)))) s"
     }
 
+    static let languageFooter =
+        "Only English uses the built-in rules for numbers, symbols, and filler words. Automatic skips them."
+
     static func languageChoices(including current: String) -> [String] {
         let standard = ["auto", "en"]
         if standard.contains(current) || current.isEmpty {

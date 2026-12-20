@@ -92,10 +92,15 @@ pub fn keep_in_files_for_tests() {
     IN_FILES.store(true, Ordering::Relaxed);
 }
 
+#[cfg(all(target_os = "macos", any(test, feature = "test-util")))]
+pub(crate) fn in_files_for_tests() -> bool {
+    IN_FILES.load(Ordering::Relaxed)
+}
+
 #[cfg(target_os = "macos")]
 fn platform_store(service: &'static str, account: &'static str, file: PathBuf) -> Store {
     #[cfg(any(test, feature = "test-util"))]
-    if IN_FILES.load(Ordering::Relaxed) {
+    if in_files_for_tests() {
         return Store::File(PrivateDocument::new(file, MAX_FILE_BYTES));
     }
     #[cfg(not(any(test, feature = "test-util")))]

@@ -16,7 +16,7 @@ struct ModelUpgrade: Equatable {
             detail = "Download \(size) to free about \(savings)."
         } else {
             savings = nil
-            title = "A model update is available"
+            title = "A model upgrade is available"
             detail = "Download \(size) for the latest version."
         }
     }

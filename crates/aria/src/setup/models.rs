@@ -1,7 +1,7 @@
 //! Lists the models setup downloads, and removes unused ones. A model
 //! settings.toml loads is never removed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::primitives::user_home;
 use aria_settings::CheckedSettings;
@@ -135,11 +135,11 @@ fn named(
     home: &Path,
     file: &CheckedSettings,
     name: &str,
-) -> Result<(ModelState, Vec<std::path::PathBuf>), SetupError> {
-    let (states, loaded_paths) = inspect_models(home, file);
+) -> Result<(ModelState, Vec<PathBuf>), SetupError> {
+    let (states, loaded_paths) = inspect_models(home, file, |id, _| id == name)?;
     let model = states
         .into_iter()
-        .find(|model| model.name == name)
+        .next()
         .ok_or_else(|| SetupError::UnknownModel {
             name: name.to_owned(),
         })?;
@@ -155,23 +155,31 @@ fn removed(home: &Path, file: &CheckedSettings, name: &str) -> Result<u64, Setup
         });
     }
     let models_dir = aria_settings::config::models_dir(home);
-    let freed = assets::remove(&models_dir, model.asset, &protected_legacy)?;
-    if freed == 0 {
-        return Err(SetupError::ModelNotInstalled { name: model.name });
-    }
-    Ok(freed)
+    assets::remove(&models_dir, model.asset, &protected_legacy)?
+        .ok_or(SetupError::ModelNotInstalled { name: model.name })
 }
 
 /// The section that loads one of the asset's files, if any does.
 pub(super) fn users(
     loaded: &[LoadedModel],
+    targets: &[PathBuf],
     models_dir: &Path,
     asset: &assets::Asset,
 ) -> Vec<Section> {
     let mut sections = Vec::new();
-    for model in loaded {
-        if assets::holds(models_dir, asset, &model.path) && !sections.contains(&model.section) {
-            sections.push(model.section);
+    for (relative, _) in asset.files() {
+        let file = models_dir.join(relative);
+        let target = std::cell::OnceCell::new();
+        for (model, path) in loaded.iter().zip(targets) {
+            if !sections.contains(&model.section)
+                && (file.starts_with(&model.path)
+                    || target
+                        .get_or_init(|| std::fs::canonicalize(&file).ok())
+                        .as_ref()
+                        .is_some_and(|file| file.starts_with(path)))
+            {
+                sections.push(model.section);
+            }
         }
     }
     sections
@@ -256,6 +264,93 @@ mod tests {
             model(home.path(), &file, "parakeet").files,
             ModelFiles::External
         );
+    }
+
+    #[test]
+    fn a_configured_alias_protects_current_files_when_legacy_files_remain() {
+        let (home, models) = home();
+        let current = models.join(aria_settings::config::model_folder::PARAKEET);
+        let legacy = models.join(aria_settings::config::model_folder::PARAKEET_FP32);
+        touch(&current.join("vocab.txt"));
+        touch(&legacy.join("vocab.txt"));
+        let alias = home.path().join("alias");
+        std::os::unix::fs::symlink(&current, &alias).unwrap();
+        let settings = file(&format!(
+            "[stt]\nbackend = \"parakeet\"\nmodel = \"{}\"\n",
+            alias.display()
+        ));
+        assert!(
+            model(home.path(), &settings, "parakeet")
+                .used_by
+                .contains(&Section::Stt)
+        );
+        assert!(matches!(
+            removed(home.path(), &settings, "parakeet"),
+            Err(SetupError::ModelInUse { .. })
+        ));
+        assert!(current.join("vocab.txt").exists());
+    }
+
+    #[test]
+    fn storage_counts_both_managed_versions_when_settings_load_an_external_model() {
+        let (home, models) = home();
+        for (relative, _) in assets::PARAKEET.files() {
+            touch(&models.join(relative));
+        }
+        touch(
+            &models
+                .join(aria_settings::config::model_folder::PARAKEET_FP32)
+                .join("vocab.txt"),
+        );
+        let settings = file("[stt]\nbackend = \"parakeet\"\nmodel = \"/elsewhere/tdt\"\n");
+        let (state, _) = named(home.path(), &settings, "parakeet").unwrap();
+        assert_eq!(state.files, ModelFiles::External);
+        assert!(state.stored_bytes.unwrap() > state.legacy_bytes);
+        assert_eq!(
+            state.stored_bytes,
+            Some(removed(home.path(), &settings, "parakeet").unwrap())
+        );
+    }
+
+    #[test]
+    fn an_empty_part_is_stored_and_can_be_removed_once() {
+        let (home, models) = home();
+        let part = models.join("moonshine/base/tokenizer.json.part");
+        fs::create_dir_all(part.parent().unwrap()).unwrap();
+        fs::write(&part, []).unwrap();
+        let settings = file("[stt]\nbackend = \"whisper\"\n");
+        let inspect = || named(home.path(), &settings, "moonshine").unwrap().0;
+        assert_eq!(inspect().stored_bytes, Some(0));
+        assert_eq!(removed(home.path(), &settings, "moonshine").unwrap(), 0);
+        assert!(!part.exists());
+        assert_eq!(inspect().stored_bytes, None);
+        assert!(matches!(
+            removed(home.path(), &settings, "moonshine"),
+            Err(SetupError::ModelNotInstalled { .. })
+        ));
+    }
+
+    #[test]
+    fn a_link_to_the_configured_external_model_never_authorizes_a_download() {
+        let (home, models) = home();
+        let external = home.path().join("external");
+        touch(&external.join("tokenizer.json"));
+        fs::create_dir_all(models.join("moonshine")).unwrap();
+        std::os::unix::fs::symlink(&external, models.join("moonshine/base")).unwrap();
+        fs::write(
+            aria_settings::default_path(home.path()),
+            format!(
+                "[stt]\nbackend = \"moonshine\"\nmodel = \"{}\"\n",
+                external.display()
+            ),
+        )
+        .unwrap();
+        let (result, events) = downloaded(home.path(), "moonshine");
+        assert!(matches!(
+            result,
+            Err(SetupError::ModelLoadedElsewhere { .. })
+        ));
+        assert!(events.is_empty());
     }
 
     #[test]
