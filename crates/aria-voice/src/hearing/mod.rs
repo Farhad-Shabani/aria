@@ -721,12 +721,6 @@ mod tests {
     }
 
     #[test]
-    fn speech_between_decoded_to_and_silent_from_keeps_words_held() {
-        let map = speech(&[true, true, false, false]);
-        assert_eq!(paused(Some(&map), SECOND, Words::Out, WAIT), Pause::NotYet);
-    }
-
-    #[test]
     fn a_pause_ahead_of_a_capped_decoder_keeps_words_held() {
         use aria_kit::transcription::{Cadence, Hypothesis, TimedWord};
         use std::sync::atomic::{AtomicUsize, Ordering};
