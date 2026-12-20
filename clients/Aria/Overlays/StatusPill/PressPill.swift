@@ -102,6 +102,7 @@ extension PillState {
             self = .interrupted
         case .failed where event.errorCode == .applicationExcluded: self = .excluded(frontApp())
         case .failed where event.errorCode == .noTextField: self = .noTextField
+        case .failed where event.errorCode == .noSpeech: self = .noSpeech
         case .failed: self = .failed(event.errorCode.dictationMessage)
         // A segment or a voice arrives while the speaker is still talking,
         // so it says nothing about the press.
@@ -180,7 +181,6 @@ extension Aria_Daemon_V1_ErrorCode {
     /// What a failed press says. The daemon logs a code; a person reads this.
     fileprivate var dictationMessage: String {
         switch self {
-        case .noSpeech: return "no speech"
         case .captureFailed: return "couldn’t record"
         case .transcriptionFailed: return "couldn’t transcribe"
         case .speechModelUnavailable: return "speech model unavailable"

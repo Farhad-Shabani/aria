@@ -18,6 +18,7 @@ enum PillState: Equatable {
     case excluded(String?)
     /// Nothing that takes text had focus, so nothing was typed. Not a failure.
     case noTextField
+    case noSpeech
     /// A press that failed, in the words the person needs.
     case failed(String)
     /// A chat in flight: its step, such as `reading · +1`, and since when.
@@ -50,31 +51,23 @@ enum PillState: Equatable {
         case .cancelled: return .milliseconds(800)
         case .interrupted, .excluded, .noTextField, .undoRefused: return .seconds(2)
         // Long enough to read, and the next press clears it anyway.
-        case .failed, .noReply: return .seconds(5)
+        case .noSpeech, .failed, .noReply: return .seconds(5)
         }
     }
 
     var tint: Color {
         switch self {
-        case .recording, .cancelled, .failed, .noReply:
-            return OverlayStyle.alertTint
+        case .recording:
+            return OverlayStyle.recordingTint
+        case .failed:
+            return OverlayStyle.ink
         case .transcribing, .delivering, .asking:
             return OverlayStyle.workingTint
-        // Words that never reached the field get no success color.
-        case .delivered(.inHistory, _), .delivered(.notTyped, _), .interrupted, .excluded, .noTextField,
-            .returnDropped, .undoRefused:
+        case .delivered(.inHistory, _), .delivered(.notTyped, _), .cancelled, .interrupted, .excluded,
+            .noTextField, .noSpeech, .noReply, .returnDropped, .undoRefused:
             return OverlayStyle.quietTint
         case .delivered, .replied, .undone:
             return OverlayStyle.doneTint
-        }
-    }
-
-    var motion: Motion {
-        switch self {
-        case .asking, .delivering: return .breathe
-        case .recording, .transcribing, .delivered, .cancelled, .interrupted, .excluded, .noTextField, .failed,
-            .replied, .noReply, .returnDropped, .undone, .undoRefused:
-            return .still
         }
     }
 
@@ -115,6 +108,7 @@ enum PillState: Equatable {
         case .interrupted: return "stopped · focus moved"
         case .excluded(let app): return "off in \(app ?? "this app")"
         case .noTextField: return "no text field"
+        case .noSpeech: return "no speech"
         case .failed(let message): return message
         case .asking(let step, _): return step
         case .replied(let copied): return copied ? "copied" : "replied"
@@ -168,23 +162,4 @@ enum DeliveryOutcome: Equatable {
     /// A press that asked only for its text, or a daemon too old to say.
     case unknown
 
-}
-
-enum Motion: Equatable {
-    case breathe
-    case still
-
-    var scale: CGFloat {
-        switch self {
-        case .breathe: return 1.25
-        case .still: return 1
-        }
-    }
-
-    var animation: Animation? {
-        switch self {
-        case .breathe: return .easeInOut(duration: 1.4).repeatForever()
-        case .still: return nil
-        }
-    }
 }

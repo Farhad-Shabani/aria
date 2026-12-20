@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The ribbon and the bar share one slot, so a press never jumps as the
+/// The ribbon and the typing line share one slot, so a press never jumps as the
 /// mic gives way to the machine. A glyph is its own size, as on the board.
 private let markWidth = RibbonTuning.width
 private let markHeight = RibbonTuning.height
@@ -196,16 +196,14 @@ private struct FloorGlow: View {
     }
 }
 
-/// The shape that carries the state. One slot, so nothing jumps as a press
-/// moves from speaking to typing: a ribbon that follows the voice and then
-/// flattens into a line, a bar that fills while text goes in, a glyph once
-/// it is over.
 private struct Mark: View {
     let state: PillState
     let level: LiveLevel
     let voice: VoiceEmphasis?
     let capturedOn: CapturedOn?
     let isTooQuiet: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         switch state {
@@ -223,7 +221,9 @@ private struct Mark: View {
                 Ribbon(state: state, level: level, voice: voice, isTooQuiet: isTooQuiet)
             }
         case .delivering:
-            Bar(tint: state.tint)
+            ProgressView()
+                .progressViewStyle(TypingStyle(tint: state.tint, shouldReduceMotion: reduceMotion))
+                .accessibilityHidden(true)
         case .delivered(.copied, _), .replied(copied: true):
             Glyph(name: "doc.on.clipboard", tint: state.tint)
         case .delivered(.inHistory, _):
@@ -234,6 +234,7 @@ private struct Mark: View {
             Glyph(name: "checkmark", tint: state.tint)
         case .cancelled:
             Glyph(name: "xmark", tint: state.tint)
+                .accessibilityHidden(true)
         case .undone:
             Glyph(name: "arrow.uturn.backward", tint: state.tint)
                 .accessibilityHidden(true)
@@ -246,44 +247,69 @@ private struct Mark: View {
             Glyph(name: "nosign", tint: state.tint)
         case .noTextField:
             Glyph(name: "character.cursor.ibeam", tint: state.tint)
+        case .noSpeech:
+            HStack(spacing: 2) {
+                Capsule().frame(width: 2)
+                Capsule().frame(width: 6)
+                Capsule().frame(width: 2)
+            }
+            .frame(height: 2)
+            .foregroundStyle(state.tint)
+            .accessibilityHidden(true)
         case .returnDropped:
             Glyph(name: "return", tint: state.tint)
         case .asking:
             // The symbol Mac apps use for work an AI model is doing.
-            Glyph(name: "sparkles", tint: state.tint)
-                .modifier(Breathing(motion: state.motion))
-        case .failed, .noReply:
-            // Keyed on the motion: a new motion is a new dot with its own
-            // loop, while a label change under the same motion keeps this one.
-            Circle()
-                .fill(state.tint)
-                .frame(width: 10, height: 10)
-                .modifier(Breathing(motion: state.motion))
-                .id(state.motion)
+            let sparkles = Glyph(name: "sparkles", tint: state.tint)
+            if reduceMotion {
+                sparkles
+            } else {
+                sparkles.phaseAnimator([false, true]) { glyph, expanded in
+                    glyph.scaleEffect(expanded ? 1.25 : 1)
+                } animation: { _ in
+                    .easeInOut(duration: 1.4)
+                }
+            }
+        case .noReply:
+            Glyph(name: "bubble.left", tint: state.tint, font: OverlayStyle.outlineGlyphFont)
+                .accessibilityHidden(true)
+        case .failed:
+            Glyph(name: "exclamationmark.circle", tint: state.tint, font: OverlayStyle.outlineGlyphFont)
+                .accessibilityHidden(true)
         }
     }
 }
 
-/// One bar in the ribbon's slot, filling left to right while text goes in.
-private struct Bar: View {
+struct TypingStyle: ProgressViewStyle {
     let tint: Color
+    let shouldReduceMotion: Bool
 
-    @State private var isRunning = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        TypingSweep(style: self)
+    }
 
-    var body: some View {
-        Capsule()
-            .fill(.white.opacity(0.18))
-            .frame(width: markWidth, height: 3)
-            .overlay(alignment: .leading) {
-                Capsule()
-                    .fill(tint)
-                    .frame(width: markWidth, height: 3)
-                    .scaleEffect(x: isRunning || reduceMotion ? 1 : 0.001, anchor: .leading)
+    func line(at elapsed: TimeInterval) -> some View {
+        let period = 1.6
+        let phase = shouldReduceMotion ? 0.5 : (elapsed / period + 0.5).truncatingRemainder(dividingBy: 1)
+        return Capsule()
+            .fill(tint.opacity(0.3))
+            .overlay {
+                LinearGradient(colors: [.clear, tint, .clear], startPoint: .leading, endPoint: .trailing)
+                    .offset(x: (phase * 2 - 1) * markWidth)
             }
             .clipShape(Capsule())
-            .animation(.easeOut(duration: 1.2).repeatForever(autoreverses: false), value: isRunning)
-            .onAppear { isRunning = !reduceMotion }
+            .frame(width: markWidth, height: 1.5)
+    }
+}
+
+private struct TypingSweep: View {
+    let style: TypingStyle
+    @State private var start = Date()
+
+    var body: some View {
+        TimelineView(.animation(paused: style.shouldReduceMotion)) { context in
+            style.line(at: context.date.timeIntervalSince(start))
+        }
     }
 }
 
@@ -316,25 +342,12 @@ private struct StartAppIcon: View {
 private struct Glyph: View {
     let name: String
     let tint: Color
+    var font: Font = OverlayStyle.glyphFont
 
     var body: some View {
         Image(systemName: name)
-            .font(OverlayStyle.glyphFont)
+            .font(font)
             .foregroundStyle(tint)
             .frame(width: markHeight, height: markHeight)
-    }
-}
-
-private struct Breathing: ViewModifier {
-    let motion: Motion
-
-    @State private var isSwelling = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(isSwelling ? motion.scale : 1)
-            .animation(motion.animation, value: isSwelling)
-            .onAppear { isSwelling = motion != .still && !reduceMotion }
     }
 }
