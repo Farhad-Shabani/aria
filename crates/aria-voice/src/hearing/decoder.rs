@@ -142,8 +142,6 @@ fn decode<T: Recognizer>(
     operation.finish(recording)
 }
 
-/// Puts an update on the board, or only where the operation has decoded
-/// to when it skipped audio.
 fn post<T: Recognizer>(
     board: &Board,
     operation: &Operation<'_, T>,

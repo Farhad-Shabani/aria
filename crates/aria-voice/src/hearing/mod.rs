@@ -220,8 +220,8 @@ fn held_speech_before(speech: &SpeechMap, at: u64) -> bool {
     speech.speech_before(at) > 0
 }
 
-/// The decoder must have decoded into the silence, and the map must have
-/// scored all it decoded.
+/// Requires decoding to reach the silence window and the speech map to cover
+/// `decoded_to`.
 fn paused(speech: Option<&SpeechMap>, decoded_to: u64, words: Words, wait: Duration) -> Pause {
     if words == Words::Waiting {
         return Pause::NotYet;
@@ -255,8 +255,8 @@ pub(crate) struct Hearing<'scope> {
     turns: Option<TurnThread<'scope>>,
     gate: Gate,
     events: VecDeque<Event>,
-    /// Whether speech was heard by where the decoder has decoded. Words
-    /// finalized before it were decoded from silence.
+    /// Whether speech was heard before `decoded_to`. Words finalized before it
+    /// were decoded from silence.
     spoken: bool,
     unspoken: usize,
     trusted: Vec<String>,
@@ -494,9 +494,8 @@ impl<'scope> Hearing<'scope> {
     }
 
     fn take(&mut self, update: HeardUpdate, decoded_to: u64) -> Result<(), HearingError> {
-        // The owner's words are decided against turns heard at least as far
-        // as the decoder decoded, so provisional text is never judged on stale turns.
-        // Names never wait.
+        // Owner words wait for turns through `decoded_to`, so previews are
+        // never judged on stale turns. Names never wait.
         if self.gate.admission() == Admission::OwnerOnly
             && let Some(turns) = &self.turns
         {
@@ -525,8 +524,6 @@ impl<'scope> Hearing<'scope> {
         Ok(())
     }
 
-    /// Whether the recording held speech by `decoded_to`. Without a detector
-    /// every recording counts as speech.
     fn spoken_by(&self, decoded_to: u64) -> Result<bool, HearingError> {
         let Some(turns) = &self.turns else {
             return Ok(true);

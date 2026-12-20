@@ -50,8 +50,7 @@ struct Walk {
 }
 
 pub(super) struct Decoded {
-    /// `None` when the decoder only skipped audio, which moves where it
-    /// has decoded to.
+    /// `None` when the decoder only skipped audio, advancing `decoded_to`.
     pub(super) update: Option<HeardUpdate>,
     pub(super) decoded_to: u64,
     /// The earliest audio a later segment can come from.

@@ -796,8 +796,8 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
         self.transcript.as_ref()
     }
 
-    /// Exclusive sample position decoded or skipped when the latest update
-    /// was produced. Emitted spans and source windows end at or before it.
+    /// Exclusive sample position decoded or skipped so far. Emitted spans and
+    /// source windows end at or before it.
     pub fn decoded_to(&self) -> u64 {
         self.decoded_to
     }

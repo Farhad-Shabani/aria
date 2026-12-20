@@ -53,7 +53,6 @@ pub struct Gate {
 struct Provisional {
     text: String,
     source_window: Option<Range<u64>>,
-    /// How far the decoder had decoded when it wrote the text.
     decoded_to: u64,
 }
 
