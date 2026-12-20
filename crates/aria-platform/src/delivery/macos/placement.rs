@@ -56,10 +56,7 @@ pub(super) fn read(
             } else {
                 line_start_x(field, caret, caret_rect, deadline)
             };
-            match left {
-                Some(left) => trim_left(rect, left, caret_rect.x),
-                None => rect,
-            }
+            left.map_or(rect, |left| trim_left(rect, left, caret_rect.x))
         });
         Placement {
             caret: caret_rect,

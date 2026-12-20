@@ -399,7 +399,7 @@ final class GhostLayoutTests: XCTestCase {
                     descender: font.descender
                 ))
             XCTAssertLessThan(layout.firstLineIndent, layout.frame.width, "caretX=\(caretX)")
-            let content = GhostText(font: font, layout: layout, ink: 0.4)
+            let content = GhostText(font: font, layout: layout)
                 .attributedString(for: [GhostState.InkRun(text: "world again", ink: 1)])
             let lines = layoutLines(content, size: layout.frame.size)
             XCTAssertEqual(lines.count, 2, "caretX=\(caretX)")
@@ -424,7 +424,7 @@ final class GhostLayoutTests: XCTestCase {
                 ascender: font.ascender,
                 descender: font.descender
             ))
-        let content = GhostText(font: font, layout: layout, ink: 0.4)
+        let content = GhostText(font: font, layout: layout)
             .attributedString(for: [GhostState.InkRun(text: " first\nsecond", ink: 1)])
         let lines = layoutLines(content, size: layout.frame.size)
         XCTAssertEqual(lines.count, 2)

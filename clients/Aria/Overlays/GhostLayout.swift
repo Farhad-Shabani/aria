@@ -33,12 +33,11 @@ struct GhostLayout: Equatable {
             && rect.size.height.isFinite && rect.size.height > 0
     }
 
-    static func screen(
+    private static func screen(
         for caret: CGRect,
         primaryScreenHeight: CGFloat,
         in screens: [CGRect]
     ) -> CGRect? {
-        guard isValidCaret(caret), primaryScreenHeight.isFinite else { return nil }
         let caretBottom = CaretCoordinates.appKitBottom(
             accessibilityTop: caret.origin.y,
             height: caret.size.height,
@@ -110,21 +109,20 @@ struct GhostLayout: Equatable {
 }
 
 struct GhostText {
+    /// How strongly the ghost shows against the app's own text.
+    private static let ink: CGFloat = 0.4
     private static let closingPunctuation: Set<Character> = [
         ".", ",", "!", "?", ":", ";", ")", "]", "}", "%", "”", "'", "’",
     ]
-    private static let lineBreaks: Set<Character> = ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"]
 
-    let font: NSFont
     let layout: GhostLayout
-    let ink: CGFloat
+    private let font: NSFont
     private let firstParagraph: NSParagraphStyle
     private let followingParagraph: NSParagraphStyle
 
-    init(font: NSFont, layout: GhostLayout, ink: CGFloat) {
+    init(font: NSFont, layout: GhostLayout) {
         self.font = font
         self.layout = layout
-        self.ink = ink
         firstParagraph = Self.paragraphStyle(
             lineHeight: layout.lineHeight, firstLineIndent: layout.firstLineIndent)
         followingParagraph = Self.paragraphStyle(lineHeight: layout.lineHeight, firstLineIndent: 0)
@@ -157,15 +155,15 @@ struct GhostText {
         // word when `firstLineHeadIndent` leaves too little room on line 1.
         if layout.firstLineIndent > 0, layout.lineCount > 1,
             let first = runs.first(where: { !$0.text.isEmpty })?.text.first,
-            !first.isWhitespace, !first.isNewline,
+            !first.isWhitespace,
             !Self.closingPunctuation.contains(first)
         {
             append("\u{200B}", color: .clear, paragraph: firstParagraph)
         }
         var inFirstParagraph = true
         for run in runs where !run.text.isEmpty {
-            let color = NSColor.labelColor.withAlphaComponent(ink * run.ink)
-            if inFirstParagraph, let split = run.text.firstIndex(where: { Self.lineBreaks.contains($0) }) {
+            let color = NSColor.labelColor.withAlphaComponent(Self.ink * run.ink)
+            if inFirstParagraph, let split = run.text.firstIndex(where: \.isNewline) {
                 let afterBreak = run.text.index(after: split)
                 append(String(run.text[..<afterBreak]), color: color, paragraph: firstParagraph)
                 inFirstParagraph = false

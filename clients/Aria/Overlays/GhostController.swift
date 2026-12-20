@@ -93,8 +93,6 @@ final class GhostController {
 /// typing keeps going to the field below.
 @MainActor
 private final class GhostPanel {
-    /// How strongly the ghost shows against the app's own text.
-    private static let ink = 0.4
     /// Font size as a fraction of caret height, for apps that report no font.
     private static let caretToFontSize = 0.83
 
@@ -157,7 +155,7 @@ private final class GhostPanel {
         let next = StyledPlacement(
             placement: placement,
             screens: screens,
-            styledText: GhostText(font: font, layout: layout, ink: Self.ink)
+            styledText: GhostText(font: font, layout: layout)
         )
         self.styled = next
         return next
