@@ -319,11 +319,12 @@ final class Chats: ObservableObject {
 
     private func submissionFailed(_ id: ChatAsk.ID, input: Input, error: Error) {
         let failure = error as? DaemonFailure ?? .other
-        let notice = failure.tookNoEffect ? AskStartFailure(failure) : .unconfirmed
         switch input {
         case .typed:
-            update(id) { $0.fail(id, notice.message, announce: true) }
+            let message = failure.tookNoEffect ? Self.message(for: failure) : ChatAsk.unconfirmed
+            update(id) { $0.fail(id, message, announce: true) }
         case .spoken(_, let failed):
+            let notice = failure.tookNoEffect ? AskStartFailure(failure) : .unconfirmed
             update(id) { $0.fail(id, notice.message, announce: false) }
             failed(notice)
         }

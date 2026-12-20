@@ -187,6 +187,7 @@ struct ChatAsk: Identifiable, Equatable {
     }
 
     static let lost = "Aria lost track of this question. Check the chat for a reply."
+    static let unconfirmed = "Aria couldn’t confirm whether your question was sent. Check the chat for a reply."
     /// The daemon's limit on a quote, in UTF-8 bytes.
     static let quoteLimit = 128 * 1024
     private static let starting = "Starting…"

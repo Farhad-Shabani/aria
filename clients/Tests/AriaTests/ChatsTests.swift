@@ -163,8 +163,8 @@ final class ChatsTests: XCTestCase {
         harness.starts[0].resume(throwing: DaemonFailure.invalidResponse)
 
         await waitUntil { chats.shown?.isReplying == false }
-        XCTAssertEqual(chats.shown?.asks.map(\.state), [.failed(AskStartFailure.unconfirmed.message)])
-        XCTAssertEqual(chats.shown?.asks.first?.state.announcement, AskStartFailure.unconfirmed.message)
+        XCTAssertEqual(chats.shown?.asks.map(\.state), [.failed(ChatAsk.unconfirmed)])
+        XCTAssertEqual(chats.shown?.asks.first?.state.announcement, ChatAsk.unconfirmed)
         XCTAssertNil(chats.shown?.key)
         XCTAssertFalse(chats.send("And dinner?"))
         XCTAssertEqual(AskTarget(shown: chats.shown), .new)
@@ -196,6 +196,19 @@ final class ChatsTests: XCTestCase {
         XCTAssertEqual(
             chats.shown?.asks.map(\.state),
             [.replied("Noon."), .failed("Aria is busy. Ask again in a moment.")])
+    }
+
+    func testARefusedTypedFollowUpReportsTheChatErrorWithoutFolderAdvice() async throws {
+        let harness = Harness()
+        let chats = opened(harness, keepsHistory: false)
+
+        XCTAssertTrue(chats.send("And dinner?"))
+        await waitUntil { !harness.tickets.isEmpty }
+        try XCTUnwrap(harness.tickets.first).resume(throwing: DaemonFailure.refused(.invalidRequest))
+
+        await waitUntil { chats.shown?.isReplying == false }
+        XCTAssertEqual(chats.shown?.asks.last?.state, .failed(ChatAsk.failed))
+        XCTAssertEqual(chats.shown?.asks.last?.state.announcement, ChatAsk.failed)
     }
 
     func testALostStreamLosesOnlyTheAsksStillRunning() async {

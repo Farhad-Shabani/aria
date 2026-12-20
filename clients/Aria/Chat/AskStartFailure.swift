@@ -3,9 +3,7 @@ struct AskStartFailure: Equatable {
     let message: String
     private(set) var opensSettingsFile = false
 
-    static let unconfirmed = Self(
-        label: "check chat",
-        message: "Aria couldn’t confirm whether your question was sent. Check the chat for a reply.")
+    static let unconfirmed = Self(label: "check chat", message: ChatAsk.unconfirmed)
 }
 
 extension AskStartFailure {
