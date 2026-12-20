@@ -2480,6 +2480,148 @@ fn a_cap_cut_clamps_before_a_waiting_word_when_last_delivered_word_is_timed_late
     );
 
     let cut = cut_at_cap.expect("buffer hits cap at 2.0 s");
-    assert!(cut > 0 && cut <= sample_at(1.4) as u64);
+    assert_eq!(cut, sample_at(1.4) as u64);
     assert_eq!(run.transcript(), "alpha beta gamma delta epsilon");
+}
+
+#[test]
+fn an_ignored_cap_decode_still_drops_unrepeated_waiting_words_at_horizon_end() {
+    const SPOKEN: [Spoken; 2] = [("alpha", 8_000, 0.0, 0.4), ("beta", 7_500, 0.45, 0.85)];
+    let cadence = Cadence::from_millis(500, 2_000);
+    let audio = spoken_audio(&SPOKEN, 3.0);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut calls = 0;
+
+    let run = run_within(
+        Horizon::EndsAt(sample_at(2.0) as u64),
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |_| {
+            calls += 1;
+            match calls {
+                1 => Hypothesis::with_words(
+                    "alpha",
+                    vec![TimedWord {
+                        start: 0.0,
+                        end: 0.4,
+                    }],
+                ),
+                2 => Hypothesis::with_words(
+                    "alpha beta",
+                    vec![
+                        TimedWord {
+                            start: 0.0,
+                            end: 0.4,
+                        },
+                        TimedWord {
+                            start: 0.45,
+                            end: 0.85,
+                        },
+                    ],
+                ),
+                3 => Hypothesis::with_words(
+                    "alpha ghost",
+                    vec![
+                        TimedWord {
+                            start: 0.0,
+                            end: 0.4,
+                        },
+                        TimedWord {
+                            start: 0.45,
+                            end: 0.85,
+                        },
+                    ],
+                ),
+                _ => Hypothesis::new(""),
+            }
+        },
+        |_| {},
+    );
+
+    assert_eq!(calls, 4);
+    assert_eq!(run.segments, ["alpha"]);
+}
+
+#[test]
+fn a_cap_cut_keeps_carried_waiting_words_that_repeat_delivered_text() {
+    const SPOKEN: [Spoken; 5] = [
+        ("alpha", 8_000, 0.0, 0.4),
+        ("beta", 7_500, 0.45, 0.85),
+        ("gamma", 7_000, 0.9, 1.3),
+        ("delta", 6_500, 1.4, 1.6),
+        ("gamma", 6_000, 1.65, 1.85),
+    ];
+    let cadence = Cadence::from_millis(500, 2_000);
+    let audio = spoken_audio(&SPOKEN, 2.0);
+    let mut batches = strides_of(cadence, &audio);
+    batches.push(Vec::new());
+    let (mut recording, pace) = paced(batches);
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (words, mut timings) = whole_words(&SPOKEN, window);
+            if window.len() == sample_at(2.0)
+                && let Some(index) = words.iter().position(|&word| word == "gamma")
+            {
+                timings[index].end = 1.9;
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |_| {},
+    );
+
+    assert_eq!(run.transcript(), "alpha beta gamma delta gamma");
+}
+
+#[test]
+fn a_cap_cut_flushes_when_first_waiting_word_loses_timing() {
+    const SPOKEN: [Spoken; 5] = [
+        ("alpha", 8_000, 0.0, 0.4),
+        ("beta", 7_500, 0.45, 0.85),
+        ("gamma", 7_000, 0.9, 1.3),
+        ("delta", 6_500, 1.4, 1.85),
+        ("epsilon", 6_000, 1.95, 2.4),
+    ];
+    let cadence = Cadence::from_millis(500, 2_000);
+    let audio = spoken_audio(&SPOKEN, 3.0);
+    let (mut recording, pace) = paced(strides_of(cadence, &audio));
+    let mut flushed_at_cap = false;
+
+    let run = run(
+        AgreementState::new(cadence, WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |window| {
+            let (mut words, mut timings) = whole_words(&SPOKEN, window);
+            if window.len() == sample_at(2.0)
+                && words.first() == Some(&"alpha")
+                && let Some(gamma) = words.iter().position(|&word| word == "gamma")
+            {
+                // Revise the waiting word so nothing confirms on the cap step
+                // (leaving `delivered.through()` timed) while invalid timings
+                // make the new waiting words untimed.
+                words[gamma] = "gammer";
+                timings[gamma].start = 1.85;
+                timings[gamma].end = 1.4;
+            }
+            Hypothesis::with_words(words.join(" "), timings)
+        },
+        |state| {
+            if state.decoded_end == sample_at(2.0) as u64
+                && state
+                    .transcript
+                    .iter()
+                    .any(|segment| segment.contains("delta"))
+            {
+                flushed_at_cap = true;
+            }
+        },
+    );
+
+    assert!(flushed_at_cap);
+    assert_eq!(run.transcript(), "alpha beta gammer delta epsilon");
 }

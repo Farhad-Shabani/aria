@@ -832,14 +832,8 @@ impl AgreementState {
                 if let Some(at) = skipped {
                     cut = cut.min(at.saturating_sub(CUT_OVERLAP_SAMPLES));
                 }
-                if let Some(span) = self
-                    .buffer
-                    .agreement
-                    .waiting()
-                    .first()
-                    .and_then(|word| word.span.as_ref())
-                {
-                    cut = cut.min(span.start);
+                if let Some(word) = self.buffer.agreement.waiting().first() {
+                    cut = cut.min(word.span.as_ref()?.start);
                 }
                 (cut > self.buffer.start()).then_some(cut.min(available))
             });
@@ -1195,6 +1189,9 @@ struct Agreement {
     /// `words_out` are then not known to repeat delivered text, so later
     /// decodes must anchor at the last delivered word or delivered audio.
     timing_recovery: bool,
+    /// `candidate` holds waiting words already placed past delivered text in
+    /// the prior buffer, so `tail_range` does not strip them as repeats.
+    carried_waiting: bool,
     delivered: Delivered,
     /// Stream position the buffer opens at.
     start: u64,
@@ -1253,9 +1250,14 @@ impl Agreement {
     /// than hearing them afresh.
     fn next_buffer_keeping_waiting(&mut self, start: u64, lookback: u64) -> Self {
         let mut waiting = std::mem::take(&mut self.candidate);
-        waiting.drain(..std::mem::take(&mut self.words_out));
+        let words_out = std::mem::take(&mut self.words_out);
+        let carried_waiting = (!self.timing_recovery && words_out > 0) || self.carried_waiting;
+        waiting.drain(..words_out);
+        let waiting_words = self.waiting_words;
         Self {
+            carried_waiting: carried_waiting && !waiting.is_empty(),
             candidate: waiting,
+            waiting_words,
             ..self.next_buffer(start, lookback)
         }
     }
@@ -1481,6 +1483,7 @@ impl Agreement {
             && skipped.is_none();
         self.candidate = current;
         self.words_out = deliverable.max(first_new);
+        self.carried_waiting = false;
         self.confirmation.released(self.words_out - first_new);
         let confirmed = self.deliver(first_new..deliverable);
         let standing = match skipped {
@@ -1804,7 +1807,7 @@ impl Agreement {
     fn tail_range(&self, skipped: Option<u64>) -> std::ops::Range<usize> {
         // Under timing recovery or before words go out, accept one repeated
         // word on drain without recovery checks, never moving before `words_out`.
-        let undelivered = if self.words_out > 0 && !self.timing_recovery {
+        let undelivered = if (self.words_out > 0 || self.carried_waiting) && !self.timing_recovery {
             self.words_out
         } else {
             self.delivered_prefix(&self.candidate, 1)
