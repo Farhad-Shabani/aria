@@ -3797,15 +3797,16 @@ esac
         (home, repo)
     }
 
+    fn resolve_target_in(home: &Path) -> Result<ChatTarget, ResolveError> {
+        let (runtime, _events) = runtime_with(home, logging_assistants(&Arc::default()));
+        runtime.resolve_target()
+    }
+
     #[test]
     fn resolving_takes_the_project_in_focus_over_the_configured_directory() {
         let (home, repo) = home_with_project(true);
-        let (runtime, _events) = runtime_with(
-            home.path(),
-            logging_assistants(&Arc::new(Mutex::new(Log::default()))),
-        );
 
-        let target = runtime.resolve_target().expect("the focus resolves");
+        let target = resolve_target_in(home.path()).expect("the focus resolves");
 
         assert_eq!(target.workdir, repo);
     }
@@ -3824,14 +3825,8 @@ esac
             ),
         )
         .expect("the settings file");
-        let (runtime, _events) = runtime_with(
-            home.path(),
-            logging_assistants(&Arc::new(Mutex::new(Log::default()))),
-        );
 
-        let target = runtime
-            .resolve_target()
-            .expect("the configured directory resolves");
+        let target = resolve_target_in(home.path()).expect("the configured directory resolves");
 
         assert_eq!(target.workdir, pinned.canonicalize().unwrap());
         assert_eq!(target.assistant_id, AssistantId::Codex);
@@ -3845,12 +3840,8 @@ esac
             "[assistant]\nworkdir = '~/.aria/settings.toml'\n",
         )
         .unwrap();
-        let (runtime, _events) = runtime_with(
-            home.path(),
-            logging_assistants(&Arc::new(Mutex::new(Log::default()))),
-        );
 
-        let error = runtime.resolve_target().unwrap_err();
+        let error = resolve_target_in(home.path()).unwrap_err();
 
         assert_eq!(RpcErrorCode::from(&error), RpcErrorCode::InvalidRequest);
         assert!(matches!(error, ResolveError::Directory(_)));
@@ -3905,9 +3896,8 @@ esac
             "[assistant]\nproject_roots = ['~/missing']\n",
         )
         .unwrap();
-        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
 
-        let error = runtime.resolve_target().unwrap_err();
+        let error = resolve_target_in(home.path()).unwrap_err();
 
         assert_eq!(RpcErrorCode::from(&error), RpcErrorCode::InvalidRequest);
         assert!(matches!(error, ResolveError::Projects(_)));
@@ -3917,9 +3907,8 @@ esac
     fn resolving_reports_conflicting_project_names_even_with_a_configured_folder() {
         let (home, repo) = home_with_project(false);
         std::fs::create_dir_all(repo.with_file_name("Wri-t").join(".git")).unwrap();
-        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
 
-        let error = runtime.resolve_target().unwrap_err();
+        let error = resolve_target_in(home.path()).unwrap_err();
 
         assert_eq!(RpcErrorCode::from(&error), RpcErrorCode::InvalidRequest);
         assert!(matches!(error, ResolveError::Projects(_)));

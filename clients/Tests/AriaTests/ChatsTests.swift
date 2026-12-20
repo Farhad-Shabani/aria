@@ -223,7 +223,7 @@ final class ChatsTests: XCTestCase {
         await waitUntil { harness.starts.count == 1 }
         chats.apply(nil)
         XCTAssertNil(chats.shown?.asks.first?.state.announcement)
-        harness.starts[0].resume(throwing: DaemonFailure.refused(.busy))
+        try XCTUnwrap(harness.starts.first).resume(throwing: DaemonFailure.refused(.busy))
         await waitUntil { !notices.isEmpty }
         XCTAssertEqual(notices, [AskStartFailure(.refused(.busy))])
         XCTAssertNil(chats.shown?.asks.first?.state.announcement)
