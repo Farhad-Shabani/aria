@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import Aria
@@ -46,13 +47,34 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(state.label(), "no speech")
         XCTAssertEqual(state.tint, OverlayStyle.quietTint)
         XCTAssertNotEqual(state.tint, PillState.recording(since: epoch).tint)
-        XCTAssertEqual(state.motion, .still)
     }
 
-    func testMotionPerState() {
-        XCTAssertEqual(PillState.recording(since: epoch).motion, .still)
-        XCTAssertEqual(PillState.transcribing.motion, .still)
-        XCTAssertEqual(PillState.asking("reading", since: epoch).motion, .breathe)
+    func testCanceledAndUnansweredPressesLookDifferentFromRecording() {
+        XCTAssertEqual(PillState.recording(since: epoch).tint, OverlayStyle.recordingTint)
+        XCTAssertEqual(PillState.cancelled.tint, OverlayStyle.quietTint)
+        XCTAssertEqual(PillState.noReply.tint, OverlayStyle.quietTint)
+        XCTAssertEqual(PillState.failed("couldn’t transcribe").tint, OverlayStyle.ink)
+    }
+
+    @MainActor
+    func testReduceMotionKeepsTheTypingHighlightCentered() throws {
+        func samples(shouldReduceMotion: Bool) throws -> (left: NSColor, center: NSColor, right: NSColor) {
+            let style = TypingStyle(tint: PillState.delivering.tint, shouldReduceMotion: shouldReduceMotion)
+            let renderer = ImageRenderer(content: style.line(at: 0.2).background(.black))
+            renderer.scale = 4
+            let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            func sample(_ x: Int) throws -> NSColor {
+                try XCTUnwrap(image.colorAt(x: x, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            }
+            return try (sample(image.pixelsWide / 4), sample(image.pixelsWide / 2), sample(image.pixelsWide * 3 / 4))
+        }
+        let still = try samples(shouldReduceMotion: true)
+        XCTAssertGreaterThan(still.center.redComponent, still.center.greenComponent)
+        XCTAssertGreaterThan(still.center.greenComponent, still.center.blueComponent)
+        XCTAssertGreaterThan(still.center.redComponent, still.left.redComponent)
+        XCTAssertGreaterThan(still.center.redComponent, still.right.redComponent)
+        let moving = try samples(shouldReduceMotion: false)
+        XCTAssertGreaterThan(moving.right.redComponent, moving.center.redComponent)
     }
 
     func testADeliveredPressNamesWhereItsTextWent() {

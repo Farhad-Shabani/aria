@@ -57,25 +57,17 @@ enum PillState: Equatable {
 
     var tint: Color {
         switch self {
-        case .recording, .cancelled, .failed, .noReply:
-            return OverlayStyle.alertTint
+        case .recording:
+            return OverlayStyle.recordingTint
+        case .failed:
+            return OverlayStyle.ink
         case .transcribing, .delivering, .asking:
             return OverlayStyle.workingTint
-        // Words that never reached the field get no success color.
-        case .delivered(.inHistory, _), .delivered(.notTyped, _), .interrupted, .excluded, .noTextField,
-            .noSpeech, .returnDropped, .undoRefused:
+        case .delivered(.inHistory, _), .delivered(.notTyped, _), .cancelled, .interrupted, .excluded,
+            .noTextField, .noSpeech, .noReply, .returnDropped, .undoRefused:
             return OverlayStyle.quietTint
         case .delivered, .replied, .undone:
             return OverlayStyle.doneTint
-        }
-    }
-
-    var motion: Motion {
-        switch self {
-        case .asking, .delivering: return .breathe
-        case .recording, .transcribing, .delivered, .cancelled, .interrupted, .excluded, .noTextField, .noSpeech,
-            .failed, .replied, .noReply, .returnDropped, .undone, .undoRefused:
-            return .still
         }
     }
 
@@ -170,23 +162,4 @@ enum DeliveryOutcome: Equatable {
     /// A press that asked only for its text, or a daemon too old to say.
     case unknown
 
-}
-
-enum Motion: Equatable {
-    case breathe
-    case still
-
-    var scale: CGFloat {
-        switch self {
-        case .breathe: return 1.25
-        case .still: return 1
-        }
-    }
-
-    var animation: Animation? {
-        switch self {
-        case .breathe: return .easeInOut(duration: 1.4).repeatForever()
-        case .still: return nil
-        }
-    }
 }

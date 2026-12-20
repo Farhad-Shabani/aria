@@ -9,6 +9,7 @@ enum OverlayStyle {
     static let labelFont = Font.system(size: 12, weight: .medium)
     static let captionFont = Font.system(size: 13, weight: .medium)
     static let glyphFont = Font.system(size: 10, weight: .bold)
+    static let outlineGlyphFont = Font.caption.weight(.medium)
     /// The waves while a voice's words are typed: brighter than recording's
     /// red, with a halo.
     static let typedVoiceTint = Color(red: 1.0, green: 0.50, blue: 0.54)
@@ -51,11 +52,9 @@ enum OverlayStyle {
     static let vocabularyReadyOpacity = 0.67
     static let vocabularyRimWidth: CGFloat = 1
 
-    /// Recording, and a press that ended without its result.
-    static let alertTint = Color(red: 0.88, green: 0.42, blue: 0.45)
+    static let recordingTint = Color(red: 0.88, green: 0.42, blue: 0.45)
     static let workingTint = Color(red: 0.90, green: 0.75, blue: 0.48)
     static let doneTint = BrandColor.glow.color
-    /// Stopped on purpose, not failed.
     static let quietTint = Color(white: 0.72)
 
     /// Room for the longest failure message; the capsule centres in it.
