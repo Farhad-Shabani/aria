@@ -322,9 +322,7 @@ impl Pane {
             server: self.server,
             pane: self.pane,
         };
-        if !self.focus.matches(&target, deadline, cancel) {
-            return None;
-        }
+        self.focus.check_pane(&target, deadline, cancel).ok()?;
         Some(Cursor {
             focus: self.focus,
             lease: target.acquire(deadline, cancel)?,

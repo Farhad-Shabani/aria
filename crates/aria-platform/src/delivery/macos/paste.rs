@@ -184,9 +184,14 @@ impl PaneFocus {
         Ok(())
     }
 
-    fn matches(&self, pane: &Target, deadline: Instant, cancel: &CancelToken) -> bool {
+    fn check_pane(
+        &self,
+        pane: &Target,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<(), focus::Lookup> {
         if cancel.is_cancelled() {
-            return false;
+            return Err(focus::Lookup::Unanswered("recording stopped"));
         }
         let until = || {
             if cancel.is_cancelled() {
@@ -195,10 +200,12 @@ impl PaneFocus {
                 deadline
             }
         };
-        self.check(&pane.client, until).is_ok()
-            && !cancel.is_cancelled()
-            && tmux::input_pane(&pane.client, &pane.socket, pane.server, deadline, cancel)
-                .is_ok_and(|current| current == pane.pane)
+        self.check(&pane.client, until)?;
+        let current = tmux::input_pane(&pane.client, &pane.socket, pane.server, deadline, cancel)?;
+        if current != pane.pane {
+            return Err(focus::Lookup::Elsewhere("another tmux pane has focus"));
+        }
+        Ok(())
     }
 }
 
@@ -271,17 +278,26 @@ impl Front {
 }
 
 impl Paste {
-    pub(super) fn recording_cursor(&self) -> impl FnMut(&CancelToken) -> bool + use<> {
+    pub(super) fn recording_cursor(&self) -> impl FnMut(bool, &CancelToken) -> bool + use<> {
         let mut pane = match self {
             Self::Ghostty(_) => None,
             Self::Tmux(pane) => Some(pane.clone()),
         };
         let mut cursor: Option<Cursor> = None;
-        move |cancel| {
+        move |in_front, cancel| {
             let deadline = Instant::now() + CURSOR_BUDGET;
             if let Some(Cursor { focus, lease }) = &mut cursor {
-                return focus.matches(&lease.target, deadline, cancel)
-                    && lease.renew(deadline, cancel);
+                let focused = in_front
+                    && match focus.check_pane(&lease.target, deadline, cancel) {
+                        Ok(()) => true,
+                        Err(focus::Lookup::Elsewhere(_)) => false,
+                        // A late answer must neither extend nor cut short the safety timer.
+                        Err(focus::Lookup::Unanswered(_)) => return !cancel.is_cancelled(),
+                    };
+                return lease.track(focused, deadline, cancel);
+            }
+            if !in_front {
+                return pane.is_some();
             }
             cursor = pane
                 .take()
