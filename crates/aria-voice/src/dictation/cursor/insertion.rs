@@ -18,8 +18,7 @@ pub(super) struct Insertion {
 }
 
 enum Position {
-    /// Holds the last caret read from the field as a projection for pacing and
-    /// the ghost. The first post still reads the field fresh.
+    /// Projection only; the first post still reads the field fresh.
     Unread(Caret),
     Followed(Caret),
     AfterText(Caret),

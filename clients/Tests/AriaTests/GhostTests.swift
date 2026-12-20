@@ -307,7 +307,6 @@ final class GhostLayoutTests: XCTestCase {
             caret: CGRect(x: 160, y: 100, width: 0, height: 20),
             field: CGRect(x: 100, y: 80, width: 300, height: 55)
         )
-        // 35pt remain below caret.minY: one full 20pt line, never a half-sliced second line.
         XCTAssertEqual(layout.lineCount, 1)
         XCTAssertEqual(layout.frame.height, 20)
     }
@@ -391,7 +390,7 @@ final class GhostLayoutTests: XCTestCase {
             XCTAssertEqual(lines.count, 2, "caretX=\(caretX)")
             XCTAssertEqual(lines[1].text, "world again", "caretX=\(caretX)")
             XCTAssertEqual(lines[1].used.minX, 0, accuracy: 0.5, "caretX=\(caretX)")
-            // Verify NSStringDrawing (used by GhostTextView.draw) also wraps onto 2 lines.
+            // NSStringDrawing (GhostTextView.draw) can diverge from NSLayoutManager at EOL.
             let drawn = content.boundingRect(
                 with: layout.frame.size,
                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]

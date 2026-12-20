@@ -19,10 +19,8 @@ const FIELD_MARGIN: f64 = 20.0;
 /// Caret heights at or past these come from apps that report placeholders.
 const MIN_CARET_HEIGHT: f64 = 2.0;
 const MAX_CARET_HEIGHT: f64 = 200.0;
-/// A font taller than this share of its caret overflows its line box.
 const MAX_FONT_TO_CARET: f64 = 1.25;
-/// Line-height delta above which a line break marks a style change (e.g.
-/// heading into body), so the previous line's font is not reused.
+// Larger line-height jumps across a line break signal a style change (e.g. heading to body).
 const LINE_HEIGHT_TOLERANCE: f64 = 2.0;
 
 pub(super) fn read(
@@ -605,12 +603,10 @@ mod tests {
             name: "Helvetica".to_owned(),
             size: 13.0,
         };
-        // Beginning of document (no character before caret): use the character at the caret.
         assert_eq!(
             choose_font(None, Some(body.clone()), Preceding::Text, 17.0),
             Some(body.clone())
         );
-        // Oversized previous-character font falls back to the caret font.
         assert_eq!(
             choose_font(
                 Some(title.clone()),
@@ -620,7 +616,6 @@ mod tests {
             ),
             Some(body.clone())
         );
-        // Heading line break (26pt) into empty body line (17pt): do not reuse heading font.
         assert_eq!(
             choose_font(
                 Some(title.clone()),
@@ -630,7 +625,6 @@ mod tests {
             ),
             None
         );
-        // Line break with unknown height never reuses the previous line's font.
         assert_eq!(
             choose_font(
                 Some(body.clone()),
@@ -640,7 +634,6 @@ mod tests {
             ),
             None
         );
-        // Heading line break into existing body text: prefer the body font at the caret.
         assert_eq!(
             choose_font(
                 Some(title),
@@ -650,7 +643,6 @@ mod tests {
             ),
             Some(body.clone())
         );
-        // Same-height line break onto an empty body line keeps the body font.
         assert_eq!(
             choose_font(
                 Some(body.clone()),
@@ -693,17 +685,14 @@ mod tests {
     #[test]
     fn field_left_edge_trims_to_the_lines_start_only_within_the_field() {
         let field = rect(100.0, 50.0, 400.0, 200.0);
-        // Notes-style 20pt left inset: line starts at 120, caret at 240.
         assert_eq!(
             trim_left(field, 120.0, 240.0),
             rect(120.0, 50.0, 380.0, 200.0)
         );
-        // Caret at BOL with inset trims to caret.x.
         assert_eq!(
             trim_left(field, 120.0, 120.0),
             rect(120.0, 50.0, 380.0, 200.0)
         );
-        // Stray or leftward measurements leave the field unchanged.
         assert_eq!(trim_left(field, 95.0, 120.0), field);
         assert_eq!(trim_left(field, 260.0, 240.0), field);
     }

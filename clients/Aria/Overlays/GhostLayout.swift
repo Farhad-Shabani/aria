@@ -109,7 +109,6 @@ struct GhostLayout: Equatable {
 }
 
 struct GhostText {
-    /// How strongly the ghost shows against the app's own text.
     private static let ink: CGFloat = 0.4
     private static let closingPunctuation: Set<Character> = [
         ".", ",", "!", "?", ":", ";", ")", "]", "}", "%", "”", "'", "’",

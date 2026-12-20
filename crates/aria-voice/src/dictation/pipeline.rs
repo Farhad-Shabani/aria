@@ -4656,13 +4656,11 @@ mod tests {
                 paced_sinks(|log| PacedDelivery::new(log).with_caret(Caret::between("hello", "")));
             let mut published = start_stream(output, &mut sinks, &control, &events);
 
-            // Before the first segment, existing text before the caret needs a space.
             published.delivery.provisional("world", &sinks);
             publish_corrected(&mut published, heard("world"), "world", &mut sinks).unwrap();
             published.delivery.provisional("", &sinks);
             run_paced(&mut published, &mut sinks);
 
-            // After the pacer empties its backlog, the next preview still leads with a space.
             published.delivery.provisional("again", &sinks);
             drop(published);
             drop(events);
