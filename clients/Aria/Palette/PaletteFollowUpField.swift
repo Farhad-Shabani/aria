@@ -19,12 +19,9 @@ struct PaletteFollowUpField: NSViewRepresentable {
     func updateNSView(_ field: FocusingTextField, context: Context) {
         context.coordinator.controller = controller
         field.isEnabled = isEnabled
-        field.placeholderString = placeholder
+        field.hint = placeholder
         if field.stringValue != controller.model.followUp { field.stringValue = controller.model.followUp }
-        guard isEnabled, field.currentEditor() == nil, let window = field.window else { return }
-        window.makeFirstResponder(field)
-        let end = (field.stringValue as NSString).length
-        field.currentEditor()?.selectedRange = NSRange(location: end, length: 0)
+        if isEnabled { field.restoreFocus() }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(controller: controller) }

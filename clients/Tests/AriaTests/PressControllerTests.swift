@@ -46,6 +46,22 @@ final class PressControllerTests: XCTestCase {
         XCTAssertTrue(condition(), file: file, line: line)
     }
 
+    func testAPalettePromptKeepsTheAppThatOpenedThePalette() async {
+        var destination: String?
+        var effects = Self.effects(hearing: "tidy this up") { _ in }
+        effects.runPrompt = { _, _, application in
+            destination = application
+            return 7
+        }
+        let controller = PressController(
+            events: DaemonEvents(),
+            operation: .prompt(id: "polish", canRun: { true }, refused: { _, _ in XCTFail() }),
+            effects: effects)
+        controller.press(in: "com.example.editor")
+        await waitUntil { destination != nil }
+        XCTAssertEqual(destination, "com.example.editor")
+    }
+
     func testAPromptRunTheDaemonTurnsDownIsReportedWithItsRecording() async {
         var refusals: [DaemonFailure] = []
         var runs: [RunID?] = []

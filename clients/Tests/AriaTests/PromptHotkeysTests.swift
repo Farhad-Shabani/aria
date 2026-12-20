@@ -34,7 +34,7 @@ final class PromptHotkeysTests: XCTestCase {
         // A press does nothing until the hotkeys have taken in the settings.
         let deadline = Date().addingTimeInterval(1)
         while Date() < deadline {
-            hotkeys.press("draft")
+            hotkeys.press("draft", in: nil)
             if hotkeys.isBusy("draft") { break }
             await Task.yield()
         }

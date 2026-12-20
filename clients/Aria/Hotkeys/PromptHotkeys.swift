@@ -50,8 +50,8 @@ final class PromptHotkeys: ObservableObject {
             }
     }
 
-    func press(_ id: String) {
-        controllers[id]?.press()
+    func press(_ id: String, in application: String?) {
+        controllers[id]?.press(in: application)
     }
 
     func isBusy(_ id: String) -> Bool {

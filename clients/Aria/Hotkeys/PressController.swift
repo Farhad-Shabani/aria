@@ -45,9 +45,6 @@ final class PressController {
     private let started: @MainActor (RunID) -> Void
     private(set) lazy var chord = ChordBinding { [weak self] in self?.press() }
     private var gesture = PressGesture()
-    /// The app in front at the first press: a prompt's result is typed only
-    /// there.
-    private var pressedIn: String?
     /// The recording the last press opened, which a refusal names.
     private var recording: RunID?
 
@@ -77,7 +74,7 @@ final class PressController {
         }
     }
 
-    func press() {
+    func press(in application: String? = nil) {
         guard gesture.press() == .record else { return }
         recording = nil
         switch operation {
@@ -92,8 +89,9 @@ final class PressController {
             feedback(.preparing)
             Task { await self.ask(target, in: chats, show: show, feedback: feedback) }
         case .prompt(let id, let canRun, let refused):
-            pressedIn = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            Task { await self.runPrompt(id: id, canRun: canRun, refused: refused) }
+            // NSWorkspace can still report Aria just after the palette closes.
+            let target = application ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            Task { await self.runPrompt(id: id, in: target, canRun: canRun, refused: refused) }
         }
     }
 
@@ -101,14 +99,15 @@ final class PressController {
 
     /// A prompt names no project, so the daemon picks the vocabulary.
     private func runPrompt(
-        id: String, canRun: @MainActor () -> Bool, refused: @MainActor (RunID?, DaemonFailure) -> Void
+        id: String, in application: String?, canRun: @MainActor () -> Bool,
+        refused: @MainActor (RunID?, DaemonFailure) -> Void
     ) async {
         guard canRun(), let heard = try? await record(projectDirectory: nil) else {
             gesture.abandon()
             return
         }
         do {
-            let ticket = try await effects.runPrompt(heard.text, id, pressedIn)
+            let ticket = try await effects.runPrompt(heard.text, id, application)
             started(.ticket(ticket))
             gesture.issued(ticket: ticket)
         } catch {

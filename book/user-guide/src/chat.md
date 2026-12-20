@@ -48,7 +48,8 @@ new chat.
 On a Mac:
 
 1. Open the search bar, select a chat under **Chat History**, and press **⌘↩**.
-2. Type a follow-up in the field at the bottom, then press **Return**.
+2. After the reply arrives, type in the field at the bottom or dictate with the Aria key.
+3. Press **Return** to send your follow-up.
 
 The follow-up goes to the same assistant, in the same folder. In the chat:
 
