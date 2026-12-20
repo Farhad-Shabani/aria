@@ -4,13 +4,17 @@
 
 Available on Mac.
 
-The search bar finds your past dictations, transcripts, and chats. From it, you
-can run a prompt on any of them, or start something new. To open it, hold the
-Aria key and tap **Command**.
+Use the search bar to find past dictations, transcripts, and chats. When you
+run a prompt on an entry, Aria sends its text to
+[your assistant](./privacy.md#prompts).
+
+To open the search bar, hold the Aria key and tap **Command**. You can
+[change this shortcut](./settings.md#change-a-shortcut).
 
 ## Search
 
-Type in the search field. Matching commands and entries show below.
+Start typing to see matching commands and history entries. Press **Esc** to go
+back a step or close the search bar.
 
 To show one kind of history, click its button under the search field:
 
@@ -47,13 +51,27 @@ instructions as a prompt.
 
 ## Run a command
 
-Type the start of a command and press **Return**. Commands include **New
-Dictation**, **Transcribe System Audio**, **New Prompt…**, **Dictionary…**,
-**Choose Microphone…**, **Pair Your iPhone**, and **Settings…**. To ask your
-assistant, choose **Ask** followed by its name.
+Type a command's name and press **Return**. To see only commands and prompts,
+start with `/`. For example, `/mic` finds **Choose Microphone…**.
 
-Press **Esc** to go back a step, or to close the search bar.
+<aria-window view="commands" label="Commands and prompts without history entries"></aria-window>
 
-To open the search bar with another key, see
-[Change a shortcut](./settings.md#change-a-shortcut). Next, find past work in
-[History](./history.md).
+## Choose an assistant model
+
+To change the model for new chats and prompts:
+
+1. Type “model” or “/model” and press **Return**.
+2. Find a model by name or by assistant.
+3. Select a model and press **Return**.
+
+<aria-window view="models" label="A checkmark shows the current model, Sonnet from Claude Code"></aria-window>
+
+To let the assistant pick the model, choose **Assistant Default**. Existing
+chats keep their assistant.
+
+If you choose **Change Server**, the new server also handles
+[text cleanup](./privacy.md#text-cleanup-with-a-local-model). It receives
+earlier messages when you resume a [local chat](./privacy.md#chats).
+**The server may send that text off your Mac.**
+
+Next, find past work in [History](./history.md).
