@@ -115,7 +115,7 @@ const MAX_FAVORED_WORDS: usize = 1_000;
 
 pub struct Parakeet {
     model: Mutex<ParakeetModel>,
-    available_languages: Vec<&'static str>,
+    languages: Vec<&'static str>,
 }
 
 struct ParakeetModel {
@@ -247,14 +247,14 @@ impl Engine for Parakeet {
         )
         .map_err(|source| load_error(BackendError::engine(source)))?;
         check_cancelled(cancel)?;
-        let available_languages = model.available_languages();
+        let languages = model.available_languages();
         Ok(Self {
             model: Mutex::new(ParakeetModel {
                 decoder: Box::new(model),
                 hotwords: AppliedHotwords::default(),
                 language: AppliedLanguage::default(),
             }),
-            available_languages,
+            languages,
         })
     }
 }
@@ -275,7 +275,7 @@ impl Recognizer for Parakeet {
         cancel: &CancelToken,
     ) -> Result<(), TranscriptionError> {
         check_cancelled(cancel)?;
-        supported_language(&self.available_languages, language)
+        supported_language(&self.languages, language)
     }
 
     fn recognize_with(
@@ -285,7 +285,7 @@ impl Recognizer for Parakeet {
         cancel: &CancelToken,
     ) -> Result<Hypothesis, TranscriptionError> {
         check_cancelled(cancel)?;
-        supported_language(&self.available_languages, language)?;
+        supported_language(&self.languages, language)?;
         let mut model = self
             .model
             .lock()
