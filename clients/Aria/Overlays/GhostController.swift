@@ -55,10 +55,12 @@ final class GhostController {
         expiry?.cancel()
         guard state.placement != nil else { return }
         expiry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(GhostState.expiry))
-            guard !Task.isCancelled, let self else { return }
-            state.expire(now: ProcessInfo.processInfo.systemUptime)
-            render()
+            while let self, let remaining = state.remainingExpiry(now: ProcessInfo.processInfo.systemUptime) {
+                try? await Task.sleep(for: .seconds(max(remaining, 0.001)))
+                guard !Task.isCancelled else { return }
+                state.expire(now: ProcessInfo.processInfo.systemUptime)
+                render()
+            }
         }
     }
 
@@ -94,9 +96,11 @@ private final class GhostPanel {
     private struct StyledPlacement {
         let placement: Aria_Daemon_V1_Placement
         let primaryScreenHeight: CGFloat
+        let screen: CGRect?
         let font: NSFont
         let layout: GhostLayout
-        let paragraph: NSParagraphStyle
+        let firstParagraph: NSParagraphStyle
+        let followingParagraph: NSParagraphStyle
     }
 
     private var panel: NSPanel?
@@ -104,27 +108,28 @@ private final class GhostPanel {
     private let text = GhostTextView()
 
     func show(_ runs: [GhostState.InkRun], at placement: Aria_Daemon_V1_Placement) {
-        guard let primary = NSScreen.screens.first else { return }
-        let style = self.style(for: placement, primaryScreenHeight: primary.frame.height)
-        let content = NSMutableAttributedString()
-        for run in runs {
-            content.append(
-                NSAttributedString(
-                    string: run.text,
-                    attributes: [
-                        .font: style.font,
-                        .foregroundColor: NSColor.labelColor.withAlphaComponent(Self.ink * run.ink),
-                        .paragraphStyle: style.paragraph,
-                        .baselineOffset: style.layout.baselineOffset,
-                    ]
-                ))
+        let screens = NSScreen.screens.map(\.frame)
+        guard let primary = screens.first,
+            let style = self.style(for: placement, primaryScreenHeight: primary.height, screens: screens)
+        else {
+            hide()
+            return
         }
-        text.content = content
+        text.content = GhostText.attributedString(
+            runs: runs,
+            font: style.font,
+            layout: style.layout,
+            firstParagraph: style.firstParagraph,
+            followingParagraph: style.followingParagraph,
+            ink: Self.ink
+        )
+        let windowFrame = style.layout.windowFrame
+        text.drawRect = style.layout.drawRect
         let panel = self.panel ?? CaretPanel(content: text)
         self.panel = panel
-        if panel.frame != style.layout.frame {
-            panel.setFrame(style.layout.frame, display: false)
-            text.frame = NSRect(origin: .zero, size: style.layout.frame.size)
+        if panel.frame != windowFrame {
+            panel.setFrame(windowFrame, display: false)
+            text.frame = NSRect(origin: .zero, size: windowFrame.size)
         }
         text.needsDisplay = true
         if !panel.isVisible {
@@ -134,34 +139,43 @@ private final class GhostPanel {
 
     private func style(
         for placement: Aria_Daemon_V1_Placement,
-        primaryScreenHeight: CGFloat
-    ) -> StyledPlacement {
+        primaryScreenHeight: CGFloat,
+        screens: [CGRect]
+    ) -> StyledPlacement? {
+        let caret = Self.rect(placement.caret)
+        let caretBottom = CaretCoordinates.appKitBottom(
+            accessibilityTop: caret.minY, height: caret.height, primaryScreenHeight: primaryScreenHeight)
+        let screen = screens.first { $0.contains(CGPoint(x: caret.minX, y: caretBottom)) }
         if let styled,
             styled.placement == placement,
-            styled.primaryScreenHeight == primaryScreenHeight
+            styled.primaryScreenHeight == primaryScreenHeight,
+            styled.screen == screen
         {
             return styled
         }
-        let caret = Self.rect(placement.caret)
+        guard caret.height.isFinite, caret.height > 0 else { return nil }
         let font = Self.font(placement, caretHeight: caret.height)
-        let layout = GhostLayout(
-            caret: caret,
-            field: placement.hasField ? Self.rect(placement.field) : nil,
-            primaryScreenHeight: primaryScreenHeight,
-            ascender: font.ascender,
-            descender: font.descender
-        )
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.firstLineHeadIndent = layout.firstLineIndent
-        paragraph.minimumLineHeight = layout.lineHeight
-        paragraph.maximumLineHeight = layout.lineHeight
-        paragraph.lineBreakMode = .byWordWrapping
+        guard
+            let layout = GhostLayout(
+                caret: caret,
+                field: placement.hasField ? Self.rect(placement.field) : nil,
+                primaryScreenHeight: primaryScreenHeight,
+                screen: screen,
+                ascender: font.ascender,
+                descender: font.descender
+            )
+        else { return nil }
+        let firstParagraph = GhostText.paragraphStyle(
+            lineHeight: layout.lineHeight, firstLineIndent: layout.firstLineIndent)
+        let followingParagraph = GhostText.paragraphStyle(lineHeight: layout.lineHeight, firstLineIndent: 0)
         let next = StyledPlacement(
             placement: placement,
             primaryScreenHeight: primaryScreenHeight,
+            screen: screen,
             font: font,
             layout: layout,
-            paragraph: paragraph
+            firstParagraph: firstParagraph,
+            followingParagraph: followingParagraph
         )
         self.styled = next
         return next
@@ -173,7 +187,9 @@ private final class GhostPanel {
     }
 
     private static func font(_ placement: Aria_Daemon_V1_Placement, caretHeight: CGFloat) -> NSFont {
-        if placement.fontSize > 0, let font = NSFont(name: placement.fontName, size: placement.fontSize) {
+        if placement.fontSize.isFinite, placement.fontSize > 0,
+            let font = NSFont(name: placement.fontName, size: placement.fontSize)
+        {
             return font
         }
         return .systemFont(ofSize: caretHeight * caretToFontSize)
@@ -187,10 +203,11 @@ private final class GhostPanel {
 /// Text drawn from the top-left with no insets, so the first line meets the caret exactly.
 private final class GhostTextView: NSView {
     var content = NSAttributedString()
+    var drawRect: CGRect = .zero
 
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        content.draw(with: bounds, options: [.usesLineFragmentOrigin])
+        content.draw(with: drawRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 }
