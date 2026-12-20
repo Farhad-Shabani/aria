@@ -86,7 +86,12 @@ fn measure<T>(
     measured: impl FnOnce(Rect, Option<Rect>, Measured<'_>) -> T,
 ) -> Option<T> {
     let frame = frame(field, deadline);
-    let at_caret = bounds(field, caret, 0, deadline);
+    let at_caret = match (caret, bounds(field, caret, 0, deadline), frame) {
+        (0, Some(rect), Some(frame)) => Some(first_caret(rect, frame, || {
+            element::field_length(field, deadline) == Ok(0)
+        })),
+        (_, reported, _) => reported,
+    };
     let before = (caret > 0)
         .then(|| attributed(field, caret - 1, deadline))
         .flatten();
@@ -270,8 +275,21 @@ fn below(at_caret: Rect, edge: Rect) -> bool {
     at_caret.y >= edge.y + edge.height / 2.0
 }
 
-/// AppKit text views, TextEdit among them, report a caret with no character
-/// before it one line above where it blinks. No caret sits above its field.
+// In an empty field, AppKit can report the caret's bottom at the top of the text.
+// In a nonempty field, scrolling can cause the same offset.
+fn first_caret(caret: Rect, field: Rect, empty: impl FnOnce() -> bool) -> Rect {
+    let top = caret.y + caret.height;
+    if caret.width == 0.0
+        && caret.y + caret.height / 2.0 < field.y
+        && top > field.y
+        && top + caret.height <= field.y + field.height
+        && empty()
+    {
+        return Rect { y: top, ..caret };
+    }
+    caret
+}
+
 fn below_top(caret: Rect, field: Rect) -> Rect {
     Rect {
         y: caret.y.max(field.y),
@@ -565,6 +583,36 @@ mod tests {
             choose_caret(Some(reported), None, Some(field)),
             Some(rect(191.0, 133.0, 0.0, 13.0))
         );
+    }
+
+    #[test]
+    fn an_empty_field_keeps_its_top_inset_when_the_first_letter_lands() {
+        let field = rect(126.0, 496.0, 1025.0, 32.0);
+        let reported = rect(126.0, 484.0, 0.0, 17.0);
+        let empty = first_caret(reported, field, || true);
+        let letter = rect(126.0, 501.0, 9.0, 17.0);
+        let typed = choose_caret(
+            Some(rect(135.0, 484.0, 0.0, 17.0)),
+            Some(Previous::Character(letter)),
+            Some(field),
+        )
+        .unwrap();
+        assert_eq!(empty, rect(126.0, typed.y, 0.0, typed.height));
+    }
+
+    #[test]
+    fn scrolling_or_clipping_is_not_an_empty_line_above_the_field() {
+        let field = rect(126.0, 496.0, 1025.0, 32.0);
+        let scrolled = rect(126.0, 484.0, 0.0, 17.0);
+        assert_eq!(first_caret(scrolled, field, || false), scrolled);
+        for caret in [
+            rect(126.0, 495.0, 0.0, 17.0),
+            rect(126.0, 484.0, 2.0, 17.0),
+            rect(126.0, 480.0, 0.0, 25.0),
+            rect(126.0, 501.0, 0.0, 17.0),
+        ] {
+            assert_eq!(first_caret(caret, field, || unreachable!()), caret);
+        }
     }
 
     #[test]

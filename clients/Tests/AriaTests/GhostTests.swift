@@ -231,9 +231,163 @@ final class GhostStateTests: XCTestCase {
         state.apply(moved, now: 3)
         assertRuns(state, now: 3, [("🇸🇪", 0)])
     }
+
+    func testSwitchingAppsDuringAFadeKeepsTheOriginalPreviewStyle() {
+        var state = enabled()
+        var words = snapshot(text: "a")
+        state.apply(words, now: 0, inNotes: true)
+        words.text = "a word"
+        state.apply(words, now: 0.02, inNotes: false)
+        XCTAssertTrue(state.isFading(now: 0.03))
+        XCTAssertTrue(state.isNotes)
+
+        words.recordingID += 1
+        state.apply(words, now: 1, inNotes: false)
+        XCTAssertFalse(state.isNotes)
+    }
+
+    private struct Line {
+        var state = GhostState()
+        var next = Aria_Daemon_V1_GhostSnapshot()
+        let style: GhostText
+        let width: CGFloat
+
+        init() throws {
+            let font = NSFont.systemFont(ofSize: 14)
+            next.placement.field.width = 1000
+            next.placement.field.height = 200
+            next.placement.caret.height = 17
+            next.placement.fontName = font.fontName
+            next.placement.fontSize = font.pointSize
+            next.text = " word more"
+            style = try XCTUnwrap(
+                GhostText(
+                    placement: next.placement,
+                    screens: [CGRect(x: 0, y: 0, width: 1200, height: 900)],
+                    isNotes: false
+                ))
+            width = NSAttributedString(string: " word", attributes: [.font: font]).size().width
+            state.setEnabled(true)
+            state.apply(next, now: 0)
+        }
+
+        mutating func advance(
+            _ times: Int = 1, byError error: CGFloat,
+            change: (inout Aria_Daemon_V1_GhostSnapshot) -> Void = { _ in }
+        ) {
+            for _ in 0..<times {
+                next.typedScalars = 5
+                state.apply(next, now: 0, measuringWith: style.advance)
+                next.placement.caret.x += width + error
+                next.typedScalars = 0
+                change(&next)
+                state.apply(next, now: 0, measuringWith: style.advance)
+            }
+        }
+
+        var drawnWidth: CGFloat {
+            style.attributedString(for: [.init(text: " word", ink: 1)], tracking: state.tracking).size().width
+        }
+    }
+
+    func testRepeatedDriftCorrectsPreviewWidthOnlyAfterFreshCaretReads() throws {
+        for error: CGFloat in [3, -2] {
+            var line = try Line()
+            line.advance(4, byError: error)
+            for _ in 0..<8 { line.state.apply(line.next, now: 0, measuringWith: line.style.advance) }
+            XCTAssertEqual(line.drawnWidth, line.width, accuracy: 0.01)
+            line.advance(byError: error)
+            XCTAssertEqual(line.drawnWidth, line.width + error, accuracy: 0.1)
+            line.advance(byError: error)
+            XCTAssertEqual(line.drawnWidth, line.width + error, accuracy: 0.1)
+        }
+    }
+
+    func testRoundingNoiseOrChangingDirectionDoesNotStretchThePreview() throws {
+        var line = try Line()
+        for error: CGFloat in [90, 2, 2, 2, 2, -2, -2, 0.5, 0.5, 0.5, 0.5, 0.5] {
+            line.advance(byError: error)
+            XCTAssertEqual(line.drawnWidth, line.width, accuracy: 0.01)
+        }
+    }
+
+    func testRoundingPreservesLearnedSpacingUntilDriftReverses() throws {
+        var line = try Line()
+        line.advance(5, byError: 1.2)
+        line.advance(byError: 0.4)
+        XCTAssertEqual(line.drawnWidth, line.width + 1.2, accuracy: 0.1)
+        line.advance(byError: -2)
+        XCTAssertEqual(line.drawnWidth, line.width, accuracy: 0.01)
+    }
+
+    func testSpacingRelearnsSmallerDriftInTheSameDirection() throws {
+        var line = try Line()
+        line.advance(5, byError: 3)
+        XCTAssertEqual(line.drawnWidth, line.width + 3, accuracy: 0.1)
+        line.advance(4, byError: 0.6)
+        XCTAssertEqual(line.drawnWidth, line.width, accuracy: 0.1)
+        line.advance(byError: 0.6)
+        XCTAssertEqual(line.drawnWidth, line.width + 0.6, accuracy: 0.1)
+    }
+
+    func testSpacingDoesNotCrossLinesStylesFieldsOrRecordings() throws {
+        var line = try Line()
+        line.advance(5, byError: 3)
+        let changes: [(inout Aria_Daemon_V1_GhostSnapshot) -> Void] = [
+            { $0.placement.caret.y += 17 },
+            { $0.placement.fontSize += 1 },
+            { $0.placement.field.y += 1 },
+            { $0.placement.caret.x -= 60 },
+            { $0.recordingID += 1 },
+            { $0.clearPlacement() },
+        ]
+        for change in changes {
+            var moved = line
+            moved.advance(byError: 3, change: change)
+            XCTAssertEqual(moved.drawnWidth, line.width, accuracy: 0.01)
+        }
+        line.state.clear()
+        XCTAssertEqual(line.drawnWidth, line.width, accuracy: 0.01)
+    }
 }
 
 final class GhostLayoutTests: XCTestCase {
+    private func preview(
+        font: NSFont = .systemFont(ofSize: 13), height: CGFloat = 16, isNotes: Bool = true
+    ) throws -> GhostText {
+        var placement = Aria_Daemon_V1_Placement()
+        placement.fontName = font.fontName
+        placement.fontSize = font.pointSize
+        placement.caret.x = 100
+        placement.caret.y = 200 - height
+        placement.caret.height = height
+        return try XCTUnwrap(
+            GhostText(
+                placement: placement, screens: [CGRect(x: 0, y: 0, width: 1000, height: 800)], isNotes: isNotes
+            ))
+    }
+
+    func testNotesMatchesTheAdvanceOfTypedLettersWithoutChangingOtherEditors() throws {
+        let font = NSFont.systemFont(ofSize: 13)
+        let runs = [GhostState.InkRun(text: "aaaaa", ink: 1)]
+        let notes = try preview(font: font).attributedString(for: runs)
+        // Notes reports this width for body text through AXBoundsForRange.
+        XCTAssertEqual(notes.size().width, 39.55, accuracy: 0.1)
+        let regular = try preview(font: font, isNotes: false).attributedString(for: runs)
+        let standard = NSAttributedString(string: "aaaaa", attributes: [.font: font])
+        XCTAssertEqual(regular.size().width, standard.size().width, accuracy: 0.01)
+    }
+
+    func testNotesKeepsTheSameBaselineWhenTheFirstLetterLands() throws {
+        let empty = try preview(height: 17)
+        let typed = try preview(height: 16)
+        XCTAssertEqual(empty.layout, typed.layout)
+        XCTAssertEqual(try preview(height: 22).layout.lineHeight, 22)
+        XCTAssertEqual(try preview(height: 17, isNotes: false).layout.lineHeight, 17)
+        let mono = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        XCTAssertEqual(try preview(font: mono, height: 17).layout.lineHeight, 17)
+    }
+
     private func makeLayout(
         caret: CGRect,
         field: CGRect? = nil,

@@ -110,6 +110,7 @@ struct GhostLayout: Equatable {
 
 struct GhostText {
     private static let ink: CGFloat = 0.4
+    private static let caretToFontSize = 0.83
     private static let closingPunctuation: Set<Character> = [
         ".", ",", "!", "?", ":", ";", ")", "]", "}", "%", "”", "'", "’",
     ]
@@ -118,6 +119,54 @@ struct GhostText {
     private let font: NSFont
     private let firstParagraph: NSParagraphStyle
     private let followingParagraph: NSParagraphStyle
+
+    init?(placement: Aria_Daemon_V1_Placement, screens: [CGRect], isNotes: Bool) {
+        func rect(_ value: Aria_Daemon_V1_Rect) -> CGRect {
+            CGRect(x: value.x, y: value.y, width: value.width, height: value.height)
+        }
+        var caret = rect(placement.caret)
+        guard let primary = screens.first, GhostLayout.isValidCaret(caret) else { return nil }
+        let font: NSFont
+        if placement.fontSize.isFinite, placement.fontSize > 0,
+            let reported = NSFont(name: placement.fontName, size: placement.fontSize)
+        {
+            if isNotes, reported.fontName == NSFont.systemFont(ofSize: reported.pointSize).fontName {
+                font = Self.notesFont(reported)
+                // Notes can add space above an empty line without moving the caret's bottom edge.
+                let height = NSLayoutManager().defaultLineHeight(for: font)
+                let extra = caret.height - height
+                if extra > 0, extra <= 1 {
+                    caret.origin.y += extra
+                    caret.size.height = height
+                }
+            } else {
+                font = reported
+            }
+        } else {
+            font = .systemFont(ofSize: caret.height * Self.caretToFontSize)
+        }
+        guard
+            let layout = GhostLayout(
+                caret: caret,
+                field: placement.hasField ? rect(placement.field) : nil,
+                primaryScreenHeight: primary.height,
+                screens: screens,
+                ascender: font.ascender,
+                descender: font.descender
+            )
+        else { return nil }
+        self.init(font: font, layout: layout)
+    }
+
+    private static func notesFont(_ font: NSFont) -> NSFont {
+        // Accessibility doesn't report the wider “a” that Notes uses.
+        let alternate: [NSFontDescriptor.FeatureKey: Any] = [
+            .init(rawValue: kCTFontOpenTypeFeatureTag as String): "ss07",
+            .init(rawValue: kCTFontOpenTypeFeatureValue as String): 1,
+        ]
+        let descriptor = font.fontDescriptor.addingAttributes([.featureSettings: [alternate]])
+        return NSFont(descriptor: descriptor, size: font.pointSize) ?? font
+    }
 
     init(font: NSFont, layout: GhostLayout) {
         self.font = font
@@ -136,7 +185,12 @@ struct GhostText {
         return style
     }
 
-    func attributedString(for runs: [GhostState.InkRun]) -> NSAttributedString {
+    func advance(of text: String) -> CGFloat {
+        let unadjusted = NSAttributedString(string: text, attributes: [.font: font])
+        return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(unadjusted), nil, nil, nil)
+    }
+
+    func attributedString(for runs: [GhostState.InkRun], tracking: CGFloat = 0) -> NSAttributedString {
         let content = NSMutableAttributedString()
         func append(_ string: String, color: NSColor, paragraph: NSParagraphStyle) {
             content.append(
@@ -159,6 +213,7 @@ struct GhostText {
         {
             append("\u{200B}", color: .clear, paragraph: firstParagraph)
         }
+        let textStart = content.length
         var inFirstParagraph = true
         for run in runs where !run.text.isEmpty {
             let color = NSColor.labelColor.withAlphaComponent(Self.ink * run.ink)
@@ -172,6 +227,10 @@ struct GhostText {
             } else {
                 append(run.text, color: color, paragraph: inFirstParagraph ? firstParagraph : followingParagraph)
             }
+        }
+        if tracking != 0, content.length > textStart {
+            content.addAttribute(
+                .tracking, value: tracking, range: NSRange(location: textStart, length: content.length - textStart))
         }
         return content
     }
