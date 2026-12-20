@@ -424,7 +424,7 @@ fn a_reply_in_the_wrong_shape_stays_out_of_every_parse_error() {
         format!(
             "{:?}",
             step(
-                &TEST_CLAUDE,
+                claude::step,
                 &format!(r#"{{"type":"assistant","message":{{"content":{bare}}}}}"#),
             )
             .unwrap_err()
@@ -432,7 +432,7 @@ fn a_reply_in_the_wrong_shape_stays_out_of_every_parse_error() {
         format!(
             "{:?}",
             step(
-                &TEST_CODEX,
+                |line| codex::step(line, Path::new("/test")),
                 &format!(r#"{{"type":"item.started","item":{bare}}}"#),
             )
             .unwrap_err()
@@ -449,14 +449,14 @@ fn process_timeout_reports_the_whole_turn_budget() {
     let cli = fake_executable(directory.path(), "slow", "sleep 30");
     let timeout = Duration::from_secs(10);
     let run = Run {
-        cli: &TEST_CLAUDE,
+        program: &claude::PROGRAM,
         input: "".into(),
         steps: None,
         cancel: &CancelToken::never(),
         timeout,
         preparation: timeout - Duration::from_millis(100),
     };
-    let result = run.execute(Command::new(cli), |_| Ok(()));
+    let result = run.execute(Command::new(cli), claude::step, |_| Ok(()));
     assert!(matches!(result, Err(AssistantError::Timeout(limit)) if limit == timeout));
 }
 

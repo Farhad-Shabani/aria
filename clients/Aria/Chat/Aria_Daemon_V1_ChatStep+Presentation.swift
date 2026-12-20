@@ -10,7 +10,7 @@ extension Aria_Daemon_V1_ChatStep {
         case .reading: return "reading"
         case .searching: return "searching"
         case .running: return "running"
-        case .skill: return skill.isEmpty ? "using a skill" : "using \(skill)"
+        case .skill: return skill.isEmpty ? "loading a skill" : "skill: \(skill)"
         case .unspecified, .UNRECOGNIZED: return "working"
         }
     }

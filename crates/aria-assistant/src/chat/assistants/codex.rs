@@ -5,7 +5,7 @@ use std::time::Duration;
 use aria_kit::cancel::CancelToken;
 use serde::Deserialize;
 
-use super::{Login, Program, Reply, Tools, provider_failure};
+use super::{Login, Program, Reply, Tools, provider_failure, skills};
 use crate::chat::{
     AssistantError, AssistantKind, AssistantModel, BrowserOpener, CommandLineApp, SessionSpec,
     SignInMethod, Step, TerminalSignIn, models, process::run_cli, prompt_run,
@@ -336,16 +336,80 @@ fn events(stdout: &str) -> impl Iterator<Item = Result<Event, AssistantError>> +
         })
 }
 
-pub(super) fn step(line: &str) -> Result<Option<Step>, serde_json::Error> {
-    let Event::ItemStarted { item } = serde_json::from_str(line)? else {
-        return Ok(None);
-    };
-    Ok(match item {
-        Item::Reasoning => Some(Step::Thinking),
-        Item::CommandExecution | Item::McpToolCall => Some(Step::Running),
-        Item::WebSearch => Some(Step::Searching),
-        Item::AgentMessage { .. } | Item::Other => None,
+pub(super) fn step(line: &str, home: &Path) -> Result<Option<Step>, serde_json::Error> {
+    Ok(match serde_json::from_str(line)? {
+        Event::ItemStarted { item } => match item {
+            Item::Reasoning => Some(Step::Thinking),
+            Item::CommandExecution | Item::McpToolCall => Some(Step::Running),
+            Item::WebSearch => Some(Step::Searching),
+            Item::AgentMessage { .. } | Item::Other => None,
+        },
+        Event::ItemCompleted {
+            item: Item::CommandExecution,
+        } if line.contains("SKILL.md") => skill_read(line, home),
+        _ => None,
     })
+}
+
+// Codex has no skill event. A directory listing or a preview of the header
+// is discovery, so recognize only a successful single-file read with a matching name.
+fn skill_read(line: &str, home: &Path) -> Option<Step> {
+    #[derive(Deserialize)]
+    struct Completed {
+        item: CommandResult,
+    }
+    #[derive(Deserialize)]
+    struct CommandResult {
+        status: String,
+        exit_code: i32,
+        command: String,
+        aggregated_output: String,
+    }
+    let Completed { item } = serde_json::from_str(line).ok()?;
+    if item.status != "completed"
+        || item.exit_code != 0
+        || item
+            .command
+            .contains(['\n', ';', '|', '&', '<', '>', '`', '$'])
+        || item.aggregated_output.len() as u64 > skills::MAX_SKILL_BYTES
+    {
+        return None;
+    }
+    let argv = shlex::split(&item.command)?;
+    let argv = match argv.as_slice() {
+        [shell, flag, script]
+            if matches!(flag.as_str(), "-lc" | "-c")
+                && matches!(
+                    Path::new(shell).file_name()?.to_str()?,
+                    "sh" | "bash" | "zsh"
+                ) =>
+        {
+            shlex::split(script)?
+        }
+        _ => argv,
+    };
+    let [program, file] = argv.as_slice() else {
+        return None;
+    };
+    let file = Path::new(file);
+    if !matches!(program.as_str(), "cat" | "/bin/cat" | "/usr/bin/cat")
+        || !file.is_absolute()
+        || !file.ends_with("SKILL.md")
+    {
+        return None;
+    }
+    let folder = file.parent()?;
+    let root = folder.parent()?;
+    let owner = root.parent()?;
+    if !root.ends_with("skills") || !(owner.ends_with(".agents") || owner == home) {
+        return None;
+    }
+    let name = folder.file_name()?.to_str()?;
+    if !skills::valid_name(name) {
+        return None;
+    }
+    let (header, _) = skills::parse(name, &item.aggregated_output)?;
+    header.name.map(|name| Step::skill(&name))
 }
 
 #[cfg(test)]
@@ -608,6 +672,7 @@ mod tests {
 
     #[test]
     fn codex_lines_map_to_steps_by_item() {
+        let decode = |line: &str| step(line, Path::new("/test"));
         let cases = [
             (
                 r#"{"type":"item.started","item":{"id":"i1","type":"reasoning"}}"#,
@@ -633,12 +698,41 @@ mod tests {
         ];
         for (line, expected) in cases {
             assert_eq!(
-                super::super::step(&TEST_CODEX, line).expect("json"),
+                super::super::step(decode, line).expect("json"),
                 expected,
                 "{line}"
             );
         }
-        assert!(super::super::step(&TEST_CODEX, "{").is_err());
+        assert!(super::super::step(decode, "{").is_err());
+    }
+
+    #[test]
+    fn codex_names_only_confirmed_skill_reads() {
+        let read = |command: &str, status: &str, code: i32, output: &str| {
+            let event = serde_json::json!({"type":"item.completed","item":{
+                "type":"command_execution","command":command,"status":status,
+                "exit_code":code,"aggregated_output":output
+            }});
+            step(&event.to_string(), Path::new("/codex home")).unwrap()
+        };
+        let text = "---\nname: draft\ndescription: Write a message\n---\nKeep it short.";
+        let command = "/bin/zsh -lc 'cat /user/.agents/skills/draft/SKILL.md'";
+        for cmd in [command, r#"cat "/codex home/skills/draft/SKILL.md""#] {
+            assert_eq!(read(cmd, "completed", 0, text), Some(Step::skill("draft")));
+        }
+        for cmd in [
+            "cat /project/draft/SKILL.md",
+            "cat /user/.agents/skills/other/SKILL.md",
+            "echo /user/.agents/skills/draft/SKILL.md",
+            "head -n 6 /user/.agents/skills/draft/SKILL.md",
+            "cat /user/.agents/skills/draft/SKILL.md && ls",
+            "cat /user/.agents/skills/draft/SKILL.md|/other/.agents/skills/draft/SKILL.md",
+        ] {
+            assert_eq!(read(cmd, "completed", 0, text), None, "{cmd}");
+        }
+        assert_eq!(read(command, "failed", 0, text), None);
+        assert_eq!(read(command, "completed", 1, text), None);
+        assert_eq!(read(command, "completed", 0, "not instructions"), None);
     }
 
     #[test]

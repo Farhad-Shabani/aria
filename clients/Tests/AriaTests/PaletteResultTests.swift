@@ -95,10 +95,10 @@ final class PaletteResultTests: XCTestCase {
         working.step = .skill
         working.skill = "reviewPR"
         result.apply(working)
-        XCTAssertEqual(result.state, .running("Using reviewPR…"))
+        XCTAssertEqual(result.state, .running("Skill: reviewPR…"))
 
         working.skill = ""
         result.apply(working)
-        XCTAssertEqual(result.state, .running("Using a skill…"))
+        XCTAssertEqual(result.state, .running("Loading a skill…"))
     }
 }

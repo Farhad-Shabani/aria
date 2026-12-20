@@ -27,6 +27,7 @@ rustix          = { workspace = true, features = [ "event", "fs", "process", "sy
 serde           = { workspace = true }
 serde-saphyr    = { workspace = true }
 serde_json      = { workspace = true }
+shlex           = "2"
 tempfile        = { workspace = true }
 thiserror       = { workspace = true }
 toml_edit       = { workspace = true, features = [ "display" ] }

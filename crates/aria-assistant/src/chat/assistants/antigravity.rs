@@ -262,7 +262,12 @@ pub(super) fn run(
         turn.input.as_ref()
     };
     turn.input = user_event(text).into();
-    turn.execute(command, |output| parse(output, mode, resume))
+    let guide_dir = guides.as_ref().map(|guides| guides.directory.path());
+    turn.execute(
+        command,
+        |line| step(line, guide_dir),
+        |output| parse(output, mode, resume),
+    )
 }
 
 #[derive(Deserialize)]
@@ -290,9 +295,28 @@ struct Update {
 #[derive(Deserialize)]
 struct ToolInfo {
     error: Option<serde::de::IgnoredAny>,
+    parameters: Option<Value>,
 }
 
 impl Update {
+    fn skill_read(&self, guide_dir: &Path) -> Option<Step> {
+        if self.step_type != "tool"
+            || self.state != "DONE"
+            || self.tool_name.as_deref() != Some("read_file")
+        {
+            return None;
+        }
+        let info = self.tool_info.as_ref()?;
+        let parameters = info.parameters.as_ref()?.as_object()?;
+        let file = Path::new(parameters.get("Path")?.as_str()?);
+        // Project files and paths remembered from a previous turn aren't this turn's guides.
+        if info.error.is_some() || file.parent()? != guide_dir || file.extension()? != "md" {
+            return None;
+        }
+        let name = file.file_stem()?.to_str()?;
+        super::skills::valid_name(name).then(|| Step::skill(name))
+    }
+
     fn activity(&self) -> Option<Step> {
         let name = self.tool_name.as_deref()?;
         READ_TOOLS
@@ -322,13 +346,17 @@ struct End {
     denied_actions: Option<Vec<serde::de::IgnoredAny>>,
 }
 
-pub(super) fn step(line: &str) -> Result<Option<Step>, serde_json::Error> {
+fn step(line: &str, guide_dir: Option<&Path>) -> Result<Option<Step>, serde_json::Error> {
     #[derive(Deserialize)]
     struct Line {
         step_update: Option<Update>,
     }
     let line: Line = serde_json::from_str(line)?;
-    Ok(line.step_update.and_then(|update| update.activity()))
+    Ok(line.step_update.and_then(|update| {
+        guide_dir
+            .and_then(|dir| update.skill_read(dir))
+            .or_else(|| update.activity())
+    }))
 }
 
 fn malformed() -> AssistantError {
@@ -445,6 +473,31 @@ mod tests {
     impl StepSink for Steps {
         fn step(&mut self, step: Step) {
             self.0.push(step);
+        }
+    }
+
+    #[test]
+    fn only_a_successful_read_from_the_current_guide_directory_names_a_skill() {
+        let dir = Some(Path::new("/work/guides-now"));
+        let draft = "/work/guides-now/draft.md";
+        let read = |path: &str, state: &str, error: Option<&str>, directory: Option<&Path>| {
+            let event = json!({"step_update":{
+                "step_type":"tool","state":state,"tool_name":"read_file",
+                "tool_info":{"parameters":{"Path":path},"error":error}
+            }});
+            step(&event.to_string(), directory).unwrap()
+        };
+        assert_eq!(read(draft, "DONE", None, dir), Some(Step::skill("draft")));
+        for ordinary in [
+            read(draft, "ACTIVE", None, dir),
+            read(draft, "ERROR", None, dir),
+            read(draft, "DONE", Some("unreadable"), dir),
+            read(draft, "DONE", None, None),
+            read("/work/guides-old/draft.md", "DONE", None, dir),
+            read("/project/draft.md", "DONE", None, dir),
+            read("/work/guides-now/sub/draft.md", "DONE", None, dir),
+        ] {
+            assert_eq!(ordinary, Some(Step::Reading));
         }
     }
 
@@ -769,7 +822,7 @@ esac"#,
                 timeout,
             )?;
             ensure!(
-                steps.0.contains(&Step::Reading) && reply.contains(&marker),
+                steps.0.contains(&Step::skill("draft")) && reply.contains(&marker),
                 "missing current personal guide on {day}"
             );
         }

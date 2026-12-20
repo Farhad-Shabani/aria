@@ -187,7 +187,7 @@ impl Assistant for CliAssistant {
     ) -> Result<String, AssistantError> {
         let directory = run_directory("aria-prompt-")?;
         let run = Run {
-            cli: &self.cli,
+            program: self.cli.program(),
             input: request.prompt().into(),
             steps: None,
             cancel,
@@ -199,10 +199,12 @@ impl Assistant for CliAssistant {
         match &self.cli {
             Cli::Claude(_) => run.execute(
                 claude::prompt_command(&self.binary, path, model),
+                claude::step,
                 |output| claude::parse_prompt(&output.stdout),
             ),
             Cli::Codex(home) => run.execute(
                 codex::prompt_command(&self.binary, path, home, model, cancel)?,
+                |line| codex::step(line, home),
                 |output| codex::parse_prompt(&output.stdout),
             ),
             Cli::Antigravity(home) => antigravity::run(
@@ -328,7 +330,7 @@ impl Session for CliSession {
     ) -> Result<String, AssistantError> {
         let CliAssistant { cli, binary } = &self.assistant;
         let run = Run {
-            cli,
+            program: cli.program(),
             input: text.into(),
             steps: Some(steps),
             cancel,
@@ -343,9 +345,11 @@ impl Session for CliSession {
         };
         let reply = match cli {
             Cli::Claude(home) => claude::run_chat(run, binary, home, spec),
-            Cli::Codex(_) => run.execute(codex::chat_command(binary, spec, cancel)?, |output| {
-                codex::parse_chat(&output.stdout, resume)
-            }),
+            Cli::Codex(home) => run.execute(
+                codex::chat_command(binary, spec, cancel)?,
+                |line| codex::step(line, home),
+                |output| codex::parse_chat(&output.stdout, resume),
+            ),
             Cli::Antigravity(home) => {
                 antigravity::run(run, binary, home, antigravity::Mode::Chat(spec))
             }
@@ -360,7 +364,7 @@ impl Session for CliSession {
 }
 
 struct Run<'a> {
-    cli: &'a Cli,
+    program: &'static Program,
     input: Cow<'a, str>,
     steps: Option<&'a mut dyn StepSink>,
     cancel: &'a CancelToken,
@@ -385,6 +389,7 @@ impl Run<'_> {
     fn execute<T>(
         mut self,
         mut command: Command,
+        decode: impl Fn(&str) -> Result<Option<Step>, serde_json::Error> + Send,
         parse: impl FnOnce(&Output) -> Result<T, AssistantError>,
     ) -> Result<T, AssistantError> {
         let mut warned = false;
@@ -395,16 +400,16 @@ impl Run<'_> {
         let output = run_cli(
             &mut command,
             &self.input,
-            |line| {
+            move |line| {
                 let Some(steps) = &mut self.steps else { return };
-                match step(self.cli, line) {
+                match step(&decode, line) {
                     Ok(Some(step)) => steps.step(step),
                     // One format drift is worth one line in the log, not one
                     // per line of output, and never a failed chat.
                     Err(Unparsed { column }) if !warned => {
                         warned = true;
                         tracing::warn!(
-                            assistant = self.cli.program().binary,
+                            assistant = self.program.binary,
                             column,
                             "an assistant line was not understood"
                         );
@@ -442,16 +447,14 @@ struct Unparsed {
 
 /// What one line of the stream says the assistant moved on to, if anything.
 /// A line that is not an event is an error for the caller to log.
-fn step(cli: &Cli, line: &str) -> Result<Option<Step>, Unparsed> {
+fn step(
+    decode: impl FnOnce(&str) -> Result<Option<Step>, serde_json::Error>,
+    line: &str,
+) -> Result<Option<Step>, Unparsed> {
     if line.trim().is_empty() {
         return Ok(None);
     }
-    match cli {
-        Cli::Claude(_) => claude::step(line),
-        Cli::Codex(_) => codex::step(line),
-        Cli::Antigravity(_) => antigravity::step(line),
-    }
-    .map_err(|error| Unparsed {
+    decode(line).map_err(|error| Unparsed {
         column: error.column(),
     })
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 use aria_kit::cancel::CancelToken;
 use serde::Deserialize;
 
-use super::{Cli, Login, Program, Reply, Run, Tools, browser_app, provider_failure};
+use super::{Login, Program, Reply, Run, Tools, browser_app, provider_failure};
 use crate::chat::{AssistantError, AssistantModel, SessionSpec, Step, models, prompt_run};
 
 pub(in crate::chat) static PROGRAM: Program = Program {
@@ -62,7 +62,7 @@ pub(crate) fn extract_with_claude(
     timeout: Duration,
 ) -> Result<String, AssistantError> {
     let run = Run {
-        cli: &Cli::Claude(Default::default()),
+        program: &PROGRAM,
         input: message.into(),
         steps: None,
         cancel,
@@ -71,6 +71,7 @@ pub(crate) fn extract_with_claude(
     };
     run.execute(
         extraction_command(workdir, model, system_prompt),
+        step,
         |output| parse_claude(&output.stdout).map(|reply| reply.text),
     )
 }
@@ -111,7 +112,7 @@ pub(super) fn run_chat(
     }
     command.env("HOME", home);
     let _skills = run.prepare(|timeout, cancel| skills::attach(&mut command, timeout, cancel))?;
-    run.execute(command, |output| parse_claude(&output.stdout))
+    run.execute(command, step, |output| parse_claude(&output.stdout))
 }
 
 fn chat_command(binary: &Path, spec: SessionSpec<'_>) -> Command {
@@ -337,7 +338,9 @@ pub(super) fn step(line: &str) -> Result<Option<Step>, serde_json::Error> {
         Block::ToolUse { name, input } => match name.as_str() {
             "Read" | "Glob" => Some(Step::Reading),
             "Grep" => Some(Step::Searching),
-            "Skill" => Some(Step::skill(&input.skill)),
+            "Skill" => Some(Step::skill(
+                input.skill.strip_prefix("aria:").unwrap_or(&input.skill),
+            )),
             // `--tools` bounds what can appear; a new name is not news.
             _ => None,
         },
@@ -347,7 +350,7 @@ pub(super) fn step(line: &str) -> Result<Option<Step>, serde_json::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{TEST_CLAUDE, argv};
+    use super::super::tests::argv;
     use super::*;
 
     #[test]
@@ -479,6 +482,14 @@ mod tests {
                 Some(Step::Skill("pair".to_owned())),
             ),
             (
+                assistant(r#"{"type":"tool_use","name":"Skill","input":{"skill":"aria:draft"}}"#),
+                Some(Step::skill("draft")),
+            ),
+            (
+                assistant(r#"{"type":"tool_use","name":"Skill","input":{"skill":"team:draft"}}"#),
+                Some(Step::skill("team:draft")),
+            ),
+            (
                 assistant(r#"{"type":"tool_use","id":"t5","name":"WebFetch","input":{}}"#),
                 None,
             ),
@@ -492,12 +503,12 @@ mod tests {
         ];
         for (line, expected) in cases {
             assert_eq!(
-                super::super::step(&TEST_CLAUDE, &line).expect("json"),
+                super::super::step(step, &line).expect("json"),
                 expected,
                 "{line}"
             );
         }
-        assert!(super::super::step(&TEST_CLAUDE, "not json").is_err());
+        assert!(super::super::step(step, "not json").is_err());
     }
 
     #[test]

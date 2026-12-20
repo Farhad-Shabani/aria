@@ -136,7 +136,7 @@ pub(super) fn valid_name(name: &str) -> bool {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct Header {
-    name: Option<String>,
+    pub name: Option<String>,
     pub description: Option<String>,
     pub argument_hint: Option<ArgumentHint>,
     #[serde(default)]
