@@ -25,10 +25,12 @@ mod element;
 mod paste;
 mod placement;
 mod terminal;
+mod undo;
 mod window;
 
 use anchor::{Anchoring, FocusLoss, LastLook, Observation, Post, RecordingField};
 use paste::{Front, Paste, Tab};
+pub use undo::DictationUndo;
 
 /// Typing waits on the text field read. An app's first answer took over
 /// 400 ms.
@@ -63,20 +65,20 @@ pub struct MacOsTextDelivery {
 
 pub enum MacOsDeliveryTarget {
     Application {
-        destination: Destination,
+        destination: InsertionTarget,
         anchoring: RefCell<Anchoring>,
     },
     ApplicationAndSubmit {
-        destination: Destination,
+        destination: InsertionTarget,
         anchoring: RefCell<Anchoring>,
         submission: Cell<Submission>,
     },
-    ApplicationOrClipboard(Destination),
+    ApplicationOrClipboard(InsertionTarget),
     Clipboard,
 }
 
 impl MacOsDeliveryTarget {
-    fn destination(&self) -> Option<&Destination> {
+    fn destination(&self) -> Option<&InsertionTarget> {
         match self {
             Self::Application { destination, .. }
             | Self::ApplicationAndSubmit { destination, .. }
@@ -85,14 +87,14 @@ impl MacOsDeliveryTarget {
         }
     }
 
-    fn application(destination: Destination) -> Self {
+    fn application(destination: InsertionTarget) -> Self {
         Self::Application {
             destination,
             anchoring: RefCell::new(Anchoring::Pending),
         }
     }
 
-    fn submitting(destination: Destination, anchoring: Anchoring) -> Self {
+    fn submitting(destination: InsertionTarget, anchoring: Anchoring) -> Self {
         let submission = if anchoring.is_unavailable() {
             Submission::Unbound
         } else {
@@ -106,8 +108,7 @@ impl MacOsDeliveryTarget {
     }
 }
 
-#[derive(Clone)]
-pub struct Destination {
+pub struct InsertionTarget {
     process: u32,
     application: Option<Application>,
     route: Route,
@@ -115,29 +116,23 @@ pub struct Destination {
     field: Arc<RecordingField>,
 }
 
-impl Destination {
-    pub fn recording_caret(
-        &self,
-    ) -> Option<impl FnMut(&CancelToken) -> CaretUpdate + Send + use<>> {
-        let process = self.process;
-        let field = Arc::clone(&self.field);
-        let mut terminal = match &self.route {
-            Route::Keys { .. } => None,
-            Route::Paste(paste) => Some(paste.recording_cursor()),
-        };
-        Some(move |cancel: &CancelToken| {
-            autoreleasepool(|_| {
-                let in_front = || insertable(observe()).ok() == Some(process);
-                let Some(refresh) = &mut terminal else {
-                    return CaretUpdate::Overlay(field.position(process, in_front));
-                };
-                if in_front() && refresh(cancel) {
-                    CaretUpdate::Native
-                } else {
-                    CaretUpdate::Unavailable
-                }
-            })
-        })
+impl InsertionTarget {
+    fn send(&self, text: &str, timeout: Duration) -> Result<(), Undelivered> {
+        let result = self.route.send(self.process, text, timeout);
+        if let Some(undo) = self.route.undo() {
+            match &result {
+                Ok(()) => undo.posted(text),
+                Err(_) => undo.discard_for("post failed"),
+            }
+        }
+        result
+    }
+
+    fn reserve_return(&self) -> Result<(), DeliveryError> {
+        if self.route.undo().is_some_and(|undo| !undo.reserve_return()) {
+            return Err(DeliveryError::SubmissionSpent);
+        }
+        Ok(())
     }
 
     fn record_insertion(
@@ -152,8 +147,8 @@ impl Destination {
             error => error,
         })?;
         let observation = match self.route {
-            Route::Keys { .. } => observation,
-            _ => Observation::OnNextPost,
+            Route::Field { .. } | Route::Terminal(_) => observation,
+            Route::Paste(_) | Route::Tmux { .. } => Observation::OnNextPost,
         };
         anchoring.after_typing(text, observation);
         Ok(outcome)
@@ -173,6 +168,40 @@ impl Destination {
             field: Arc::default(),
         }
     }
+}
+
+#[derive(Clone)]
+pub struct Destination {
+    process: u32,
+    captured: Instant,
+    focused: Option<Focused>,
+    field: Arc<RecordingField>,
+}
+
+impl Destination {
+    pub fn recording_caret(
+        &self,
+    ) -> Option<impl FnMut(&CancelToken) -> CaretUpdate + Send + use<>> {
+        let process = self.process;
+        let field = Arc::clone(&self.field);
+        let mut terminal = match &self.focused {
+            Some(Focused::Paste(paste)) => Some(paste.recording_cursor()),
+            _ => None,
+        };
+        Some(move |cancel: &CancelToken| {
+            autoreleasepool(|_| {
+                let in_front = || insertable(observe()).ok() == Some(process);
+                let Some(refresh) = &mut terminal else {
+                    return CaretUpdate::Overlay(field.position(process, in_front));
+                };
+                if in_front() && refresh(cancel) {
+                    CaretUpdate::Native
+                } else {
+                    CaretUpdate::Unavailable
+                }
+            })
+        })
+    }
 
     pub fn captured_at(&self) -> Instant {
         self.captured
@@ -180,17 +209,13 @@ impl Destination {
 
     pub fn working_folder(&self, deadline: Instant, cancel: &CancelToken) -> Option<PathBuf> {
         in_time(deadline, cancel, || {
-            autoreleasepool(|_| match &self.route {
-                Route::Keys {
-                    focused: Some(Focused::Tab(tty)),
-                    ..
-                } => tty.working_folder(),
-                Route::Keys {
-                    focused: Some(Focused::Window(pinned)),
-                    ..
-                } => window::working_folder(self.process, *pinned, deadline, cancel),
-                Route::Keys { focused: None, .. } => Err("the press pinned no tab"),
-                Route::Paste(paste) => paste.working_folder(self.process, deadline, cancel),
+            autoreleasepool(|_| match &self.focused {
+                Some(Focused::Tab(tty)) => tty.working_folder(),
+                Some(Focused::Window(pinned)) => {
+                    window::working_folder(self.process, *pinned, deadline, cancel)
+                }
+                None => Err("the press pinned no tab"),
+                Some(Focused::Paste(paste)) => paste.working_folder(self.process, deadline, cancel),
             })
         })
     }
@@ -215,19 +240,24 @@ fn in_time(
 }
 
 /// How text travels to its app, chosen as the press starts.
-#[derive(Clone)]
 enum Route {
-    Keys {
+    Field {
         focused: Option<Focused>,
-        terminal: bool,
+        undo: Option<DictationUndo>,
     },
+    Terminal(Option<Focused>),
     /// A modal editor reads a paste as text in any mode, where keys would
     /// run as its commands.
     Paste(Paste),
+    Tmux {
+        pane: paste::TmuxPane,
+        undo: Option<DictationUndo>,
+    },
 }
 
 #[derive(Clone)]
 enum Focused {
+    Paste(Paste),
     Tab(terminal::Tty),
     /// The app's front window as the press started, by its WindowServer
     /// number. Its document is read as the folder is asked for, so no press
@@ -240,6 +270,9 @@ impl Route {
         let bundle_id = application.and_then(|app| app.bundle_id.as_deref());
         let tab = match bundle_id {
             Some(bundle_id) => match Front::of(process, bundle_id) {
+                Front::Paste(Paste::Tmux(pane)) => {
+                    return Self::Tmux { pane, undo: None };
+                }
                 Front::Paste(paste) => return Self::Paste(paste),
                 Front::Keys(tab) => tab,
             },
@@ -255,9 +288,20 @@ impl Route {
             Tab::UnpinnedPane => None,
             Tab::Unnamed => window::front_window(process).map(Focused::Window),
         };
-        Self::Keys {
-            focused,
-            terminal: bundle_id.is_some_and(paste::is_terminal),
+        if bundle_id.is_some_and(paste::is_terminal) {
+            Self::Terminal(focused)
+        } else {
+            Self::Field {
+                focused,
+                undo: None,
+            }
+        }
+    }
+
+    fn undo(&self) -> Option<&DictationUndo> {
+        match self {
+            Self::Field { undo, .. } | Self::Tmux { undo, .. } => undo.as_ref(),
+            Self::Terminal(_) | Self::Paste(_) => None,
         }
     }
 
@@ -265,17 +309,16 @@ impl Route {
     /// only into a text field, and a tmux paste finds its pane again.
     fn lets_text_wait(&self) -> bool {
         match self {
-            Self::Keys { .. } => true,
+            Self::Field { .. } | Self::Terminal(_) | Self::Tmux { .. } => true,
             Self::Paste(paste) => paste.pins_target(),
         }
     }
 
     fn paces(&self) -> Option<Input> {
         match self {
-            Self::Keys { terminal: true, .. } => Some(Input::Shell),
-            Self::Keys {
-                terminal: false, ..
-            } => Some(Input::Field),
+            Self::Terminal(_) => Some(Input::Shell),
+            Self::Field { .. } => Some(Input::Field),
+            Self::Tmux { pane, .. } => pane.is_ghostty().then_some(Input::Shell),
             Self::Paste(paste) => paste.paces_letters().then_some(Input::Shell),
         }
     }
@@ -284,7 +327,8 @@ impl Route {
     /// route pins nothing. Its text field is checked as it posts.
     fn check_pin(&self, process: u32) -> Result<(), DeliveryError> {
         match self {
-            Self::Keys { .. } => Ok(()),
+            Self::Field { .. } | Self::Terminal(_) => Ok(()),
+            Self::Tmux { pane, .. } => pane.check_pin(),
             Self::Paste(paste) => paste.check_pin(process),
         }
     }
@@ -297,19 +341,30 @@ impl Route {
         press: Option<(&Anchoring, Post)>,
     ) -> Result<Option<LastLook>, DeliveryError> {
         match self {
-            Self::Keys { .. } => check_text_field(process, press),
-            Self::Paste(paste) => paste.check_pin(process).map(|()| None),
+            Self::Field { .. } | Self::Terminal(_) => check_text_field(process, press, self.undo()),
+            Self::Tmux { pane, undo } => {
+                pane.check_pin()?;
+                if let Some(undo) = undo {
+                    undo.before_tmux_post(process, pane);
+                }
+                Ok(None)
+            }
+            Self::Paste(paste) => {
+                paste.check_pin(process)?;
+                Ok(None)
+            }
         }
     }
 
     fn send(&self, process: u32, text: &str, timeout: Duration) -> Result<(), Undelivered> {
         match self {
-            Self::Keys { terminal: true, .. } if super::holds_line_break(text) => {
+            Self::Terminal(_) if super::holds_line_break(text) => {
                 Err(Undelivered::Refused(DeliveryError::LineBreakInTerminal))
             }
             // Posted events can't be recalled, so a failure partway through
             // may have typed some of the text.
-            Self::Keys { .. } => post(text).map_err(Undelivered::Uncertain),
+            Self::Field { .. } | Self::Terminal(_) => post(text).map_err(Undelivered::Uncertain),
+            Self::Tmux { pane, .. } => pane.paste(text, timeout),
             Self::Paste(paste) => paste.send(process, text, timeout),
         }
     }
@@ -424,7 +479,7 @@ impl TextDelivery for MacOsTextDelivery {
             // press before a transcript exists.
             OutputMode::Insert => autoreleasepool(|_| {
                 let process = insertable(observe())?;
-                Ok(MacOsDeliveryTarget::application(Destination::choose(
+                Ok(MacOsDeliveryTarget::application(InsertionTarget::choose(
                     process,
                 )))
             }),
@@ -432,7 +487,7 @@ impl TextDelivery for MacOsTextDelivery {
             // field refuses the Return.
             OutputMode::InsertAndSubmit => autoreleasepool(|_| {
                 let process = insertable(observe())?;
-                let destination = Destination::choose(process);
+                let destination = InsertionTarget::choose(process);
                 let mut anchoring = Anchoring::Pending;
                 let (_, focus, pinned) = read_in_pin(&destination);
                 let focus = if pinned {
@@ -447,9 +502,9 @@ impl TextDelivery for MacOsTextDelivery {
             // clipboard is still a destination, so the press goes ahead.
             OutputMode::InsertOrCopy => autoreleasepool(|_| {
                 Ok(match insertable(observe()) {
-                    Ok(process) => {
-                        MacOsDeliveryTarget::ApplicationOrClipboard(Destination::choose(process))
-                    }
+                    Ok(process) => MacOsDeliveryTarget::ApplicationOrClipboard(
+                        InsertionTarget::choose(process),
+                    ),
                     Err(error) => {
                         tracing::warn!(%error, "no insertion target; delivering to the clipboard");
                         MacOsDeliveryTarget::Clipboard
@@ -457,6 +512,24 @@ impl TextDelivery for MacOsTextDelivery {
                 })
             }),
             OutputMode::Copy => Ok(MacOsDeliveryTarget::Clipboard),
+        }
+    }
+
+    fn track_undo(&self, prepared: &mut Self::Prepared, undo: &DictationUndo) {
+        let destination = match prepared {
+            MacOsDeliveryTarget::Application { destination, .. }
+            | MacOsDeliveryTarget::ApplicationAndSubmit { destination, .. }
+            | MacOsDeliveryTarget::ApplicationOrClipboard(destination) => destination,
+            MacOsDeliveryTarget::Clipboard => return undo.discard_for("clipboard"),
+        };
+        match &mut destination.route {
+            Route::Field { undo: slot, .. } | Route::Tmux { undo: slot, .. } => {
+                *slot = Some(undo.clone());
+                undo.prepare(destination.process);
+            }
+            Route::Paste(_) | Route::Terminal(_) => {
+                undo.discard_for("not a native field or tmux pane");
+            }
         }
     }
 
@@ -481,6 +554,7 @@ impl TextDelivery for MacOsTextDelivery {
             }
             // A refusal posts nothing, so the Return stays owed.
             Submission::Owed => autoreleasepool(|_| {
+                destination.reserve_return()?;
                 anchoring
                     .borrow()
                     .check_submission(Instant::now() + FIELD_BUDGET)?;
@@ -501,11 +575,13 @@ impl TextDelivery for MacOsTextDelivery {
                 destination,
                 anchoring,
             } => {
+                destination.reserve_return()?;
                 check_return(destination, anchoring, &should_cancel)?;
                 post_return()
             }
             MacOsDeliveryTarget::ApplicationAndSubmit { .. } => Err(DeliveryError::SubmissionSpent),
             MacOsDeliveryTarget::ApplicationOrClipboard(destination) => {
+                destination.reserve_return()?;
                 guard(destination, None, &should_cancel, observe)?;
                 post_return()
             }
@@ -563,7 +639,7 @@ impl TextDelivery for MacOsTextDelivery {
     fn validate(&self, prepared: &Self::Prepared, text: &str) -> Result<(), DeliveryError> {
         validate_text(text)?;
         if let Some(destination) = prepared.destination()
-            && matches!(destination.route, Route::Keys { terminal: true, .. })
+            && matches!(destination.route, Route::Terminal(_))
             && super::holds_line_break(text)
         {
             return Err(DeliveryError::LineBreakInTerminal);
@@ -623,7 +699,18 @@ impl TextDelivery for MacOsTextDelivery {
     }
 
     fn destination(&self, prepared: &Self::Prepared) -> Option<Destination> {
-        prepared.destination().cloned()
+        let target = prepared.destination()?;
+        let focused = match &target.route {
+            Route::Field { focused, .. } | Route::Terminal(focused) => focused.clone(),
+            Route::Paste(paste) => Some(Focused::Paste(paste.clone())),
+            Route::Tmux { pane, .. } => Some(Focused::Paste(Paste::Tmux(pane.clone()))),
+        };
+        Some(Destination {
+            process: target.process,
+            captured: target.captured,
+            focused,
+            field: Arc::clone(&target.field),
+        })
     }
 
     fn caret(&self, prepared: &Self::Prepared) -> Caret {
@@ -701,7 +788,7 @@ impl TextDelivery for MacOsTextDelivery {
 /// app may hold a command the person never meant to send. A field that can't
 /// be read leaves only the route's check.
 fn check_return(
-    destination: &Destination,
+    destination: &InsertionTarget,
     anchoring: &RefCell<Anchoring>,
     should_cancel: &impl Fn() -> bool,
 ) -> Result<(), DeliveryError> {
@@ -719,11 +806,19 @@ fn check_return(
 fn check_text_field(
     process: u32,
     press: Option<(&Anchoring, Post)>,
+    undo: Option<&DictationUndo>,
 ) -> Result<Option<LastLook>, DeliveryError> {
     let deadline = Instant::now() + FIELD_BUDGET;
-    let focus = caret::read_focus(process, deadline).inspect_err(|refusal| {
-        tracing::debug!(reason = refusal.reason(), "no text field has focus");
-    });
+    let focus = caret::read_focus(process, deadline)
+        .and_then(|focus| {
+            if let Some(undo) = undo {
+                undo.before_post(process, &focus, deadline)?;
+            }
+            Ok(focus)
+        })
+        .inspect_err(|refusal| {
+            tracing::debug!(reason = refusal.reason(), "no text field has focus");
+        });
     match press {
         Some((anchoring, post)) => anchoring.look(focus, post, deadline),
         None => focus.map(|_| None).map_err(caret::Refusal::into_error),
@@ -734,7 +829,7 @@ fn check_text_field(
 /// read with the target in front binds: from behind, it may see another
 /// app's secure input, or a field the user hasn't come back to.
 fn read_caret_with(
-    destination: &Destination,
+    destination: &InsertionTarget,
     anchoring: &mut Anchoring,
     observe: impl Fn() -> Facts,
 ) -> Caret {
@@ -758,7 +853,9 @@ fn read_caret_with(
 /// The caret, the focused field, and whether the route's focus check passed
 /// before and after the read. Only a field in the route's terminal may be
 /// anchored, since the app's other windows have their own fields.
-fn read_in_pin(destination: &Destination) -> (Caret, Result<caret::Focus, caret::Refusal>, bool) {
+fn read_in_pin(
+    destination: &InsertionTarget,
+) -> (Caret, Result<caret::Focus, caret::Refusal>, bool) {
     let pinned = || destination.route.check_pin(destination.process).is_ok();
     let before = pinned();
     let (caret, focus) = caret::read(destination.process);
@@ -812,7 +909,7 @@ fn insertable(facts: Facts) -> Result<u32, DeliveryError> {
 }
 
 fn insert(
-    destination: &Destination,
+    destination: &InsertionTarget,
     press: Option<(&mut Anchoring, Post)>,
     text: &str,
     timeout: Duration,
@@ -821,14 +918,13 @@ fn insert(
 ) -> Result<DeliveryOutcome, DeliveryError> {
     guard(destination, press, should_cancel, observe)?;
     destination
-        .route
-        .send(destination.process, text, timeout)
+        .send(text, timeout)
         .map_err(Undelivered::into_error)?;
     Ok(DeliveryOutcome::Inserted)
 }
 
 fn guard(
-    destination: &Destination,
+    destination: &InsertionTarget,
     press: Option<(&mut Anchoring, Post)>,
     should_cancel: &impl Fn() -> bool,
     observe: impl Fn() -> Facts,
@@ -836,10 +932,24 @@ fn guard(
     guard_with(destination, press, should_cancel, observe, |press| {
         destination.route.check_focus(destination.process, press)
     })
+    .inspect_err(|error| {
+        if !matches!(error, DeliveryError::Cancelled)
+            && let Some(undo) = destination.route.undo()
+        {
+            undo.discard_for(match error {
+                DeliveryError::CaretMoved => "caret moved before post",
+                DeliveryError::TextSelected => "text selected before post",
+                DeliveryError::TargetChanged => "target changed before post",
+                DeliveryError::TargetUnverified => "target unverified before post",
+                DeliveryError::FocusUnreadable => "focus unreadable before post",
+                _ => "insertion guard refused post",
+            });
+        }
+    })
 }
 
 fn guard_with(
-    destination: &Destination,
+    destination: &InsertionTarget,
     mut press: Option<(&mut Anchoring, Post)>,
     should_cancel: &impl Fn() -> bool,
     observe: impl Fn() -> Facts,
@@ -881,7 +991,7 @@ fn guard_with(
     Ok(())
 }
 
-fn judge(destination: &Destination, facts: Facts) -> Result<(), DeliveryError> {
+fn judge(destination: &InsertionTarget, facts: Facts) -> Result<(), DeliveryError> {
     // Judged again rather than trusted from `prepare`: a whole recording and
     // transcription sit in between, and the user is free to switch windows,
     // click into a password field, or withdraw the grant during it. App focus is
@@ -913,7 +1023,7 @@ fn post(text: &str) -> Result<(), DeliveryError> {
 // Only text that reached nobody may go to the clipboard: a refusal from the
 // guard, or from the app.
 fn insert_or_copy(
-    destination: &Destination,
+    destination: &InsertionTarget,
     text: &str,
     timeout: Duration,
     should_cancel: &impl Fn() -> bool,
@@ -921,7 +1031,7 @@ fn insert_or_copy(
     pasteboard: &NSPasteboard,
 ) -> Result<DeliveryOutcome, DeliveryError> {
     let refusal = match guard(destination, None, should_cancel, observe) {
-        Ok(()) => match destination.route.send(destination.process, text, timeout) {
+        Ok(()) => match destination.send(text, timeout) {
             Ok(()) => return Ok(DeliveryOutcome::Inserted),
             Err(Undelivered::Refused(refusal)) => refusal,
             Err(Undelivered::Uncertain(error)) => return Err(error),
@@ -1144,13 +1254,13 @@ mod tests {
     const TEST_TIMEOUT: Duration = Duration::from_secs(2);
     const PREPARED_TARGET: u32 = 4321;
 
-    pub(super) fn keys() -> Destination {
-        Destination {
+    pub(super) fn keys() -> InsertionTarget {
+        InsertionTarget {
             process: PREPARED_TARGET,
             application: None,
-            route: Route::Keys {
+            route: Route::Field {
                 focused: None,
-                terminal: false,
+                undo: None,
             },
             captured: Instant::now(),
             field: Arc::default(),
@@ -1194,6 +1304,27 @@ mod tests {
         ));
         assert!(matches!(
             delivery.finish(&target, || false),
+            Err(DeliveryError::SubmissionSpent)
+        ));
+    }
+
+    #[test]
+    #[cfg(feature = "test-util")]
+    fn undo_spends_the_phone_offer_even_when_the_caret_returns_to_its_start() {
+        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT).unwrap();
+        let undo = DictationUndo::default();
+        let mut target = keys();
+        target.route = Route::Field {
+            focused: None,
+            undo: Some(undo.clone()),
+        };
+        let prepared = MacOsDeliveryTarget::application(target);
+        let field = std::sync::Arc::new(std::sync::Mutex::new(String::from("Draft: words")));
+        undo.record_test_insertion(field.clone(), "words");
+        assert_eq!(undo.undo(), crate::delivery::UndoOutcome::Removed);
+        assert_eq!(&*field.lock().unwrap(), "Draft: ");
+        assert!(matches!(
+            delivery.press_return(&prepared, || false),
             Err(DeliveryError::SubmissionSpent)
         ));
     }
@@ -1388,10 +1519,7 @@ mod tests {
 
     #[test]
     fn a_terminal_takes_no_typed_line_break() {
-        let terminal = Route::Keys {
-            focused: None,
-            terminal: true,
-        };
+        let terminal = Route::Terminal(None);
 
         assert!(matches!(
             terminal.send(
@@ -1405,10 +1533,7 @@ mod tests {
 
     #[test]
     fn a_terminal_takes_no_typed_paragraph_separator() {
-        let terminal = Route::Keys {
-            focused: None,
-            terminal: true,
-        };
+        let terminal = Route::Terminal(None);
 
         assert!(matches!(
             terminal.send(
@@ -1553,12 +1678,14 @@ mod tests {
 
     #[test]
     fn recording_caret_follows_only_the_field_delivery_binds() {
-        let destination = keys();
+        let prepared = MacOsDeliveryTarget::application(keys());
+        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT).unwrap();
+        let destination = delivery.destination(&prepared).unwrap();
         let mut anchoring = Anchoring::Pending;
         let mut focus = text_field(1);
         let elsewhere = text_field(2);
         assert_eq!(destination.field.offset(&elsewhere), Some(0));
-        anchoring.start(Ok(text_field(1)), &destination.field);
+        anchoring.start(Ok(text_field(1)), &prepared.destination().unwrap().field);
         assert_eq!(destination.field.offset(&elsewhere), None);
         focus.selection = Some(cidre::cf::Range { loc: 8, len: 0 });
         assert_eq!(destination.field.offset(&focus), Some(8));

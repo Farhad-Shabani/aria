@@ -6,6 +6,71 @@ import XCTest
 final class StatusSequenceTests: XCTestCase {
     private typealias Events = StatusEvents
 
+    func testUndoReplacesOnlyItsCancellationAndGetsItsOwnExpiry() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording, recording: 7))
+        status.receive(Events.dictation(.cancelled, recording: 0))
+        status.clock.advance(by: 0.6)
+        status.receive(Events.dictation(.undone, recording: 6))
+        XCTAssertEqual(status.shown?.label, "canceled")
+        XCTAssertEqual(status.announcements, [])
+
+        status.receive(Events.dictation(.undone, recording: 7))
+        status.clock.advance(by: 0.4)
+        XCTAssertEqual(status.shown?.label, "undone")
+        XCTAssertEqual(status.shown?.state.tint, OverlayStyle.doneTint)
+        XCTAssertEqual(status.announcements, ["undone"])
+        status.clock.advance(by: 1)
+        XCTAssertNil(status.shown)
+        status.receive(Events.dictation(.undoRefused, recording: 7))
+        XCTAssertNil(status.shown)
+    }
+
+    func testUndoRefusedCanArriveAfterCanceledFades() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording))
+        status.receive(Events.dictation(.cancelled, recording: 0))
+        status.clock.advance(by: 0.9)
+        XCTAssertNil(status.shown)
+        XCTAssertEqual(status.announcements, [])
+
+        status.receive(Events.dictation(.undoRefused))
+        XCTAssertEqual(status.shown?.label, "couldn’t undo")
+        XCTAssertEqual(status.shown?.state.tint, OverlayStyle.quietTint)
+        XCTAssertEqual(status.announcements, ["couldn’t undo"])
+        status.clock.advance(by: 2.1)
+        XCTAssertNil(status.shown)
+    }
+
+    func testUndoCannotReplaceANewerPressOrSurviveAStreamReset() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording))
+        status.receive(Events.dictation(.cancelled, recording: 0))
+        status.receive(Events.dictation(.recording, recording: 2))
+        status.receive(Events.dictation(.undone))
+        status.receive(Events.dictation(.undoRefused, recording: 2))
+        XCTAssertEqual(status.controller.live, .recording(since: status.clock.now))
+
+        status.receive(Events.dictation(.cancelled, recording: 0))
+        status.receive(nil as Aria_Daemon_V1_DictationEvent?)
+        status.receive(Events.dictation(.undone, recording: 2))
+        XCTAssertNil(status.shown)
+        XCTAssertEqual(status.announcements, [])
+    }
+
+    func testUndoLeavesAnUnrelatedNoticeAndItsExpiryAlone() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording))
+        status.receive(Events.dictation(.cancelled, recording: 0))
+        status.refuse(prompt: "Polish")
+        status.clock.advance(by: 4)
+        status.receive(Events.dictation(.undone))
+        XCTAssertEqual(status.shown?.label, "Polish · file unavailable")
+        status.clock.advance(by: 1.1)
+        XCTAssertNil(status.shown)
+        XCTAssertEqual(status.announcements, [])
+    }
+
     func testAChatReplyReplacesARecordingThatDoesNotComeBack() {
         let status = StatusHarness()
         status.receive(Events.chat(.working, ticket: 1))

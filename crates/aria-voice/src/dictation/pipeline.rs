@@ -8050,6 +8050,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_stop_cue_leaves_no_text_to_undo_with_escape() {
+        use crate::dictation::undo::UndoTracker;
+        use crate::dictation::{ActiveDictation, DictationEvent, EscapeRule};
+        use crate::microphone::{Admitted, Gate};
+
+        let gate = Gate::new();
+        let control = ExecutionControl::for_test_lasting(
+            StopMode::Manual,
+            EscapeRule::Cancels,
+            aria_kit::cancel::CancelToken::new(),
+            std::time::Duration::from_secs(5),
+        );
+        let Admitted::Claimed(claim) = gate.admit_dictation(StopMode::Manual, Arc::clone(&control))
+        else {
+            panic!("an idle microphone admits a dictation");
+        };
+        let claim = Arc::new(claim);
+        let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
+        let tracker = UndoTracker::default();
+        tracker.start(&control, &settings, &claim, &gate);
+        let undo = tracker.current().unwrap();
+        let dictation = ActiveDictation::new(Arc::clone(&control));
+        let field = Arc::new(Mutex::new(String::from("Draft: dictated")));
+        undo.insertion()
+            .record_test_insertion(Arc::clone(&field), " dictated");
+        let events = DictationEventEmitter::forwarded_by(move |event| {
+            if let DictationEvent::Stage(DictationStage::Delivered { .. }) = event {
+                assert!(!dictation.take_escape());
+                assert!(tracker.current().is_none());
+                assert!(undo.request_undo().is_none());
+            }
+        });
+        let pipeline = DictationPipeline::new(
+            Finished(SPEECH.to_vec()),
+            Transcription::complete(Answering("dictated")),
+            CallLog::default().cursor(),
+        );
+
+        pipeline
+            .execute(
+                settings,
+                PressAudio::Captured,
+                &control,
+                &events,
+                &mut FixedNames(Arc::default()),
+            )
+            .unwrap();
+
+        assert_eq!(Arc::strong_count(&field), 1);
+        assert_eq!(*field.lock().unwrap(), "Draft: dictated");
+    }
+
     /// The pill reads where the text went off this event, so the outcome
     /// has to survive the whole press, not only the delivery call.
     #[test]

@@ -38,6 +38,8 @@ happening. Its color tells the state:
 | <aria-pill state="excluded" app-name="Notes"></aria-pill> | You turned Aria off in that app. |
 | <aria-pill state="return-dropped" words="12"></aria-pill> | Typed your words, but couldn't press **Return**. |
 | <aria-pill state="canceled"></aria-pill> | You canceled the dictation. |
+| <aria-pill state="undone"></aria-pill> | You [held **Esc**](./macos.md#cancel-with-esc) and removed what Aria typed. |
+| <aria-pill state="undo-refused"></aria-pill> | You held **Esc**, but Aria couldn't remove the text. |
 | <aria-pill state="failed" message="no speech"></aria-pill> | Something went wrong. The pill says what. |
 
 ## When you ask

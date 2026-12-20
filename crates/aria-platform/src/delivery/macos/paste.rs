@@ -16,6 +16,7 @@ mod ghostty;
 mod key_window;
 mod scripting;
 mod tmux;
+pub(super) use tmux::Pane as TmuxPane;
 
 pub(super) fn is_terminal(bundle_id: &str) -> bool {
     tmux::Host::of(bundle_id).is_some()

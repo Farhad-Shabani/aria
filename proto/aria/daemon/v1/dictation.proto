@@ -95,9 +95,8 @@ message StopDictationResponse {
 }
 
 message DictationEvent {
-  // Set on DICTATION_STAGE_RECORDING: what `Stop` takes. Set on
-  // DICTATION_STAGE_CAPTURING, DICTATION_STAGE_VOCABULARY and
-  // DICTATION_STAGE_LOUDNESS: the recording the event is about.
+  // RECORDING gives the ID that `Stop` takes. CAPTURING, VOCABULARY,
+  // LOUDNESS, UNDONE and UNDO_REFUSED identify the same recording.
   uint64 recording_id = 4;
   // Set on DICTATION_STAGE_RECORDING: how the press delivers. A request to
   // stream comes back COMPLETE where `SettingsSnapshot.streaming_unavailable`
@@ -264,6 +263,11 @@ enum DictationStage {
   // The recording turned too quiet, or audible again after. A recording
   // audible from the start sends none. Recording carries on either way.
   DICTATION_STAGE_LOUDNESS = 14;
+  // After CANCELLED, subscribers get one undo result if the press typed
+  // words. UNDONE means Aria removed the entire insertion.
+  DICTATION_STAGE_UNDONE = 15;
+  // Aria couldn't safely undo the insertion after CANCELLED and left it in place.
+  DICTATION_STAGE_UNDO_REFUSED = 16;
 }
 
 // Where delivered text went.

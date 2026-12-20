@@ -75,6 +75,30 @@ pub(in crate::delivery::macos) struct Pane {
 }
 
 impl Pane {
+    #[cfg(test)]
+    pub(in crate::delivery::macos) fn for_test(
+        tmux: PathBuf,
+        socket: PathBuf,
+        server: i32,
+        pane: String,
+        client_pid: i32,
+    ) -> Self {
+        Self {
+            focus: PaneFocus {
+                process: std::process::id(),
+                tty: String::new(),
+                tab: PinnedTab::Ghostty("test".into()),
+            },
+            client: Client {
+                pid: client_pid,
+                tmux,
+            },
+            socket,
+            server,
+            pane,
+        }
+    }
+
     pub(super) fn focused(host: Host, process: u32) -> Result<Self, Unpinned> {
         let target = scripting::target(process).map_err(Unpinned::Refused)?;
         scripting::permit(&target, process, (CORE_SUITE, GET_DATA)).map_err(Unpinned::Refused)?;
@@ -106,24 +130,176 @@ impl Pane {
         })
     }
 
-    pub(super) fn is_ghostty(&self) -> bool {
+    pub(in crate::delivery::macos) fn is_ghostty(&self) -> bool {
         matches!(self.focus.tab, PinnedTab::Ghostty(_))
     }
 
-    pub(super) fn check_pin(&self) -> Result<(), DeliveryError> {
-        let current = self
-            .focus
-            .check(&self.client, || Instant::now() + LOOKUP_TIMEOUT);
+    pub(in crate::delivery::macos) fn server(&self) -> i32 {
+        self.server
+    }
+
+    pub(in crate::delivery::macos) fn pane_id(&self) -> &str {
+        &self.pane
+    }
+
+    pub(in crate::delivery::macos) fn check_pin(&self) -> Result<(), DeliveryError> {
+        self.check_pin_with_cancel(&CancelToken::never())
+    }
+
+    pub(in crate::delivery::macos) fn check_pin_with_cancel(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(), DeliveryError> {
+        let current = self.focus.check(&self.client, || {
+            if cancel.is_cancelled() {
+                Instant::now()
+            } else {
+                Instant::now() + LOOKUP_TIMEOUT
+            }
+        });
         let pane = current.and_then(|()| {
             input_pane(
                 &self.client,
                 &self.socket,
                 self.server,
                 Instant::now() + LOOKUP_TIMEOUT,
-                &CancelToken::never(),
+                cancel,
             )
         });
         focus::verdict(&self.pane, pane)
+    }
+
+    pub(in crate::delivery::macos) fn capture_header(
+        &self,
+        format: &str,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<String, &'static str> {
+        self.capture_args(
+            &["display-message", "-p", "-t", &self.pane, format],
+            timeout,
+            cancel,
+        )
+    }
+
+    pub(in crate::delivery::macos) fn capture_line(
+        &self,
+        format: &str,
+        line: usize,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<String, &'static str> {
+        let row = line.to_string();
+        self.capture_args(
+            &[
+                "display-message",
+                "-p",
+                "-t",
+                &self.pane,
+                format,
+                ";",
+                "capture-pane",
+                "-p",
+                "-N",
+                "-S",
+                &row,
+                "-E",
+                &row,
+                "-t",
+                &self.pane,
+            ],
+            timeout,
+            cancel,
+        )
+    }
+
+    pub(in crate::delivery::macos) fn capture(
+        &self,
+        format: &str,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<String, &'static str> {
+        self.capture_args(
+            &[
+                "display-message",
+                "-p",
+                "-t",
+                &self.pane,
+                format,
+                ";",
+                "capture-pane",
+                "-p",
+                "-N",
+                "-t",
+                &self.pane,
+            ],
+            timeout,
+            cancel,
+        )
+    }
+
+    fn capture_args(
+        &self,
+        args: &[&str],
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<String, &'static str> {
+        if cancel.is_cancelled() {
+            return Err("tmux undo cancelled");
+        }
+        if !is_private_socket(&self.socket, rustix::process::getuid().as_raw()) {
+            return Err("the tmux socket is no longer private");
+        }
+        let output = run_tmux(&self.client.tmux, &self.socket, args, &[], timeout, cancel)
+            .map_err(|_| "tmux did not answer")?;
+        if !output.status.success() {
+            return Err("tmux refused to capture the pane");
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    pub(in crate::delivery::macos) fn send_backspaces(
+        &self,
+        guard: &str,
+        count: usize,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<(), &'static str> {
+        if count == 0 {
+            return Ok(());
+        }
+        if cancel.is_cancelled() {
+            return Err("tmux undo cancelled");
+        }
+        if !is_private_socket(&self.socket, rustix::process::getuid().as_raw()) {
+            return Err("the tmux socket is no longer private");
+        }
+        let pane = &self.pane;
+        let command = format!("send-keys -N {count} -t {pane} BSpace");
+        let output = run_tmux(
+            &self.client.tmux,
+            &self.socket,
+            &[
+                "if-shell",
+                "-F",
+                "-t",
+                pane,
+                guard,
+                &command,
+                "display-message -p moved",
+            ],
+            &[],
+            timeout,
+            cancel,
+        )
+        .map_err(|_| "tmux did not answer")?;
+        if !output.status.success() {
+            return Err("tmux refused backspace");
+        }
+        if output.stdout == b"moved\n" {
+            return Err("tmux pane changed before backspace");
+        }
+        Ok(())
     }
 
     pub(super) fn working_folder(
@@ -155,7 +331,11 @@ impl Pane {
         })
     }
 
-    pub(super) fn paste(&self, text: &str, timeout: Duration) -> Result<(), Undelivered> {
+    pub(in crate::delivery::macos) fn paste(
+        &self,
+        text: &str,
+        timeout: Duration,
+    ) -> Result<(), Undelivered> {
         let buffer = buffer_name();
         // tmux can switch panes while reading stdin. Recheck after the read.
         let pane = &self.pane;
@@ -327,7 +507,7 @@ mod tests {
     use aria_primitives::process::ChildProcess;
 
     use super::*;
-    use crate::delivery::macos::{Input, Paste, Route, terminal::TestServer};
+    use crate::delivery::macos::{Input, Route, terminal::TestServer};
 
     #[test]
     #[ignore = "requires tmux and a pseudo-terminal"]
@@ -364,7 +544,10 @@ mod tests {
                 .unwrap(),
             pane: "%0".into(),
         };
-        let route = Route::Paste(Paste::Tmux(pane.clone()));
+        let route = Route::Tmux {
+            pane: pane.clone(),
+            undo: None,
+        };
         assert_eq!(route.paces(), Some(Input::Shell));
         assert!(route.lets_text_wait());
         let current = || {

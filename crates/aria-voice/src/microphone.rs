@@ -35,7 +35,7 @@ enum Holder {
     /// gate without using the device, so no recording types under it. A stop
     /// has nothing to end.
     ReturnPress,
-    PhoneText,
+    TextEdit,
     HistoryRetry,
     /// Held only while the old speech model drops. A press meanwhile waits for
     /// the drop to finish.
@@ -161,7 +161,11 @@ impl Gate {
     }
 
     pub fn admit_phone_text(self: &Arc<Self>) -> Option<Claim> {
-        self.try_admit(Holder::PhoneText)
+        self.try_admit(Holder::TextEdit)
+    }
+
+    pub(crate) fn admit_undo(self: &Arc<Self>) -> Option<Claim> {
+        self.try_admit(Holder::TextEdit)
     }
 
     /// Waits for whatever records to finish, then holds the gate, so a
@@ -202,7 +206,7 @@ impl Gate {
                 Holder::Dictation(_)
                 | Holder::Enrollment
                 | Holder::ReturnPress
-                | Holder::PhoneText
+                | Holder::TextEdit
                 | Holder::HistoryRetry
                 | Holder::EngineSwap,
             )
@@ -224,7 +228,7 @@ impl Gate {
             Some(
                 Holder::Enrollment
                 | Holder::ReturnPress
-                | Holder::PhoneText
+                | Holder::TextEdit
                 | Holder::HistoryRetry
                 | Holder::EngineSwap,
             )
@@ -695,6 +699,29 @@ mod tests {
             gate.admit_phone_text().is_some(),
             "a dropped claim releases"
         );
+    }
+
+    #[test]
+    fn undo_and_new_delivery_exclude_each_other() {
+        let gate = Gate::new();
+        let typing = gate.admit_phone_text().unwrap();
+        assert!(gate.admit_undo().is_none());
+        drop(typing);
+
+        let removing = gate.admit_undo().unwrap();
+        assert!(gate.admit_phone_text().is_none());
+        assert!(gate.admit_return_press().is_none());
+        assert!(matches!(
+            gate.admit_dictation(StopMode::Manual, control(StopMode::Manual)),
+            Admitted::Busy
+        ));
+        assert!(matches!(
+            gate.admit_pushed(control(StopMode::Manual)),
+            PushedAdmitted::Busy
+        ));
+        drop(removing);
+
+        assert!(gate.admit_phone_text().is_some());
     }
 
     #[test]

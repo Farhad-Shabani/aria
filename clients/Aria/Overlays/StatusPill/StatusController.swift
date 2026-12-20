@@ -112,6 +112,9 @@ final class StatusController: ObservableObject {
         if wanted?.isTooQuiet == true, shown?.isTooQuiet != true {
             effects.announce(Pill.tooQuiet)
         }
+        if let wanted, wanted.state.isUndoResult, wanted.state != shown?.state, let label = wanted.label {
+            effects.announce(label)
+        }
         shown = wanted
         // A new press starts from silence rather than the last one's level.
         if case .recording = wanted?.state { level.value = 0 }

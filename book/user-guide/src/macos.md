@@ -45,6 +45,9 @@ On a Mac, press **Esc** to cancel a dictation from the Aria key or
 while you speak it. Nothing more types in, and text already typed stays. The app
 you're in doesn't receive that **Esc**.
 
+Hold **Esc** instead to remove the words Aria already typed. If you edit the
+text, switch away, or dictate in an unsupported app, Aria leaves them in place.
+
 ## Output and delivery
 
 On a Mac, **Settings → Dictation** sets when and how your words arrive:

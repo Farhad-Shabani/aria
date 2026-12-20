@@ -51,7 +51,9 @@ impl StatusFile {
             | DictationStage::SegmentDelivered
             | DictationStage::SegmentQueued
             | DictationStage::SpeakerChanged(..)
-            | DictationStage::ReturnDropped => {}
+            | DictationStage::ReturnDropped
+            | DictationStage::Undone { .. }
+            | DictationStage::UndoRefused { .. } => {}
             DictationStage::Delivered { .. }
             | DictationStage::Cancelled
             | DictationStage::Failed(..) => {

@@ -62,14 +62,15 @@ stay on your computer.
   text Aria pastes through the clipboard on Linux or into a Mac terminal. Aria
   asks clipboard managers to skip it on Mac and Linux, but they may ignore that
   hint.
-- **Key presses:** Aria watches key presses only for your Aria shortcuts, plus
-  **Return** and **Esc** while recording on a Mac. It never records or logs what
-  you type.
+- **Key presses:** Aria watches for your Aria shortcuts. On a Mac, it also
+  watches **Return**, **Esc**, and whether you edit while dictating. It never
+  records or logs what you type.
 - **Linux keyboard access:** The [udev rule](./permissions.md#on-linux) for the
   Aria key lets every program you run read every key and send input.
-- **Focused text fields on a Mac:** Aria reads a few characters beside the
-  cursor for spacing, streaming, and inline previews. It skips password fields,
-  never reads the whole field, and never saves or logs what it reads.
+- **Focused text fields on a Mac:** Aria reads text beside the cursor for
+  spacing, streaming, and inline previews. For [undo](./macos.md#cancel-with-esc),
+  Aria reads the text it typed and, in tmux, the visible pane. Aria skips
+  password fields and never saves or logs what it reads.
 
 ## Chats
 

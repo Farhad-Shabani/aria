@@ -81,17 +81,25 @@ pub(super) fn read_focus(process: u32, deadline: Instant) -> Result<Focus, Refus
         }
         None => None,
     };
-    // An element that lost focus still answers for itself, so focus is read
-    // again once its answers are in.
-    let now = element::focused_element(&application, deadline).map_err(Unreadable)?;
-    if !now.equal(&element) {
-        return Err(Unreadable("focus moved during the read"));
-    }
-    Ok(Focus {
+    let focus = Focus {
         application,
         element,
         selection,
-    })
+    };
+    focus.check_focus(deadline)?;
+    Ok(focus)
+}
+
+impl Focus {
+    // An element that lost focus still answers for itself.
+    pub(super) fn check_focus(&self, deadline: Instant) -> Result<(), Refusal> {
+        let now =
+            element::focused_element(&self.application, deadline).map_err(Refusal::Unreadable)?;
+        if !now.equal(&self.element) {
+            return Err(Refusal::Unreadable("focus moved during the read"));
+        }
+        Ok(())
+    }
 }
 
 /// Some apps, browsers among them, build their accessibility tree only once a
@@ -254,6 +262,8 @@ mod tests {
 
     #[test]
     fn each_role_gets_its_kind() {
+        assert_eq!(kind("AXTextField", Some("AXSecureTextField")), Kind::Never);
+        assert_eq!(kind("AXCustomEditor", None), Kind::Other);
         for role in ["AXTextField", "AXTextArea", "AXComboBox"] {
             assert_eq!(kind(role, None), Kind::Text, "{role}");
         }

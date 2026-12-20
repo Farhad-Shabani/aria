@@ -39,12 +39,18 @@ struct PillPicker {
     }
 
     private(set) var foreground: Foreground?
+    // A hold can finish after “canceled” fades, but not after another pill takes its place.
+    private var cancelledRun: RunID?
     /// Counts foreground changes, so an expiry names the pill it was set for.
     private var shows: UInt64 = 0
 
     mutating func apply(_ change: PillChange) -> Outcome {
         switch change {
-        case .show(let state, let run): return replace(Foreground(state: state, run: run))
+        case .show(let state, let run):
+            if state.isUndoResult {
+                guard let run, run == cancelledRun else { return .unchanged }
+            }
+            return replace(Foreground(state: state, run: run))
         case .clear(let run):
             guard foreground?.run == run else { return .unchanged }
             return replace(nil)
@@ -69,6 +75,7 @@ struct PillPicker {
     private mutating func replace(_ foreground: Foreground?) -> Outcome {
         shows += 1
         self.foreground = foreground
+        cancelledRun = foreground?.state == .cancelled ? foreground?.run : nil
         return .changed(expiry: foreground?.state.life.map { Expiry(show: shows, life: $0) })
     }
 }

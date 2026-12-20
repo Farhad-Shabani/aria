@@ -51,8 +51,11 @@ impl<D: TextDelivery> Target<D> {
         watching: &Watching,
     ) -> Result<Self, DeliveryError> {
         policy.confirm_front(delivery)?;
-        let prepared = delivery.prepare(output, should_cancel(control))?;
+        let mut prepared = delivery.prepare(output, should_cancel(control))?;
         policy.confirm_front(delivery)?;
+        if let Some(undo) = control.undo.get() {
+            delivery.track_undo(&mut prepared, undo.insertion());
+        }
         Ok(Self {
             policy: policy.clone(),
             prepared,
@@ -316,6 +319,12 @@ impl<D: TextDelivery> Session<D> {
     }
 
     fn posted(&mut self, outcome: DeliveryOutcome) {
+        if self.delivered.is_none()
+            && outcome == DeliveryOutcome::Inserted
+            && let Some(undo) = self.control.undo.get()
+        {
+            undo.inserted();
+        }
         self.retried = None;
         self.delivered = Some(Delivered {
             outcome,

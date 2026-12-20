@@ -14,6 +14,7 @@ use aria_settings::{DeliveryMode, MAX_DICTATION_TIMEOUT};
 
 #[cfg(target_os = "macos")]
 use super::output::{OutputMute, OutputSlot};
+use super::undo::{Undo, UndoTracker};
 
 use super::{
     Cleanup, Delivered, DictationEventEmitter, DictationOutcome, DictationResult,
@@ -380,10 +381,11 @@ pub enum EscapeRule {
 /// Process-local control signals for one dictation execution.
 #[derive(Debug)]
 pub struct ExecutionControl {
+    pub(super) undo: std::sync::OnceLock<Arc<Undo>>,
     id: RecordingId,
     origin: RecordingOrigin,
     stop_mode: StopMode,
-    escape: EscapeRule,
+    pub(super) escape: EscapeRule,
     /// The caller's cancellation. The dictation never fires it.
     caller: CancelToken,
     /// The person's Escape, raced against the result. `is_cancelled` reads
@@ -420,6 +422,7 @@ impl ExecutionControl {
         _sound_muting: SoundMuting,
     ) -> Self {
         Self {
+            undo: Default::default(),
             id,
             origin,
             stop_mode,
@@ -538,7 +541,13 @@ impl ExecutionControl {
     /// Settles the dictation with its result. False when Escape cancelled
     /// it first: the result is then dropped.
     pub(crate) fn finish(&self) -> bool {
-        self.settle(Settlement::Finished)
+        if !self.settle(Settlement::Finished) {
+            return false;
+        }
+        if let Some(undo) = self.undo.get() {
+            undo.discard();
+        }
+        true
     }
 
     fn settle(&self, settlement: Settlement) -> bool {
@@ -781,7 +790,13 @@ impl ActiveDictation {
     /// nothing. False when the key belongs to the app. A client owns Escape,
     /// as the terminal does, or the dictation was ending or had its result.
     pub fn take_escape(&self) -> bool {
-        self.control.escape == EscapeRule::Cancels && self.control.cancel()
+        if self.control.escape != EscapeRule::Cancels {
+            return false;
+        }
+        if let Some(undo) = self.control.undo.get() {
+            return undo.cancel(&self.control);
+        }
+        self.control.cancel()
     }
 }
 
@@ -887,6 +902,7 @@ impl Drop for ExecutionGuard<'_> {
 /// Owns execution control for dictation operations. Admission is the
 /// microphone's, which every recording operation shares.
 pub struct DictationCoordinator<E> {
+    undo: UndoTracker,
     policy: DictationPolicy,
     executor: E,
     microphone: Arc<Gate>,
@@ -901,6 +917,7 @@ where
 {
     pub fn new(policy: DictationPolicy, executor: E, microphone: Arc<Gate>) -> Self {
         Self {
+            undo: UndoTracker::default(),
             policy,
             executor,
             microphone,
@@ -915,6 +932,46 @@ where
         self
     }
 
+    pub fn active_undo(&self) -> Option<Arc<Undo>> {
+        self.undo.current()
+    }
+
+    fn run(
+        &self,
+        settings: DictationSettings,
+        audio: PressAudio,
+        control: &Arc<ExecutionControl>,
+        claim: &Arc<Claim>,
+        events: &DictationEventEmitter,
+    ) -> Result<Executed, DictationError> {
+        self.undo.start(control, &settings, claim, &self.microphone);
+        struct UndoCleanup<'a> {
+            control: &'a ExecutionControl,
+            discard: bool,
+        }
+        impl Drop for UndoCleanup<'_> {
+            fn drop(&mut self) {
+                if self.discard
+                    && let Some(undo) = self.control.undo.get()
+                {
+                    undo.discard();
+                }
+            }
+        }
+        let mut cleanup = UndoCleanup {
+            control,
+            discard: true,
+        };
+        let result = self.executor.execute(settings, audio, control, events);
+        if matches!(&result, Err(DictationError::Cancelled))
+            && let Some(undo) = control.undo.get()
+        {
+            cleanup.discard = false;
+            undo.cancelled(control.recording_id(), events);
+        }
+        result
+    }
+
     pub fn execute(
         &self,
         settings: DictationSettings,
@@ -923,16 +980,15 @@ where
         events: &DictationEventEmitter,
     ) -> Result<DictationOutcome, DictationError> {
         match self.admit(&settings, escape, cancellation, events)? {
-            Admission::Execute(control, _claim) => {
+            Admission::Execute(control, claim) => {
+                let claim = Arc::new(claim);
                 // Capture and the level meter log from their own threads,
                 // outside this span.
                 let _span =
                     tracing::info_span!("dictation", recording = %control.recording_id()).entered();
                 let _execution = ExecutionGuard(&control);
                 let started = Instant::now();
-                let result =
-                    self.executor
-                        .execute(settings, PressAudio::Captured, &control, events);
+                let result = self.run(settings, PressAudio::Captured, &control, &claim, events);
                 log_execution_result(&result, started);
                 result.map(|executed| DictationOutcome::Completed(executed.result))
             }
@@ -999,12 +1055,11 @@ where
             output_mode = ?settings.output_mode,
             "pushed dictation admitted"
         );
+        let claim = Arc::new(_claim);
         let _span = tracing::info_span!("dictation", recording = %control.recording_id()).entered();
         let _execution = ExecutionGuard(&control);
         let started = Instant::now();
-        let result = self
-            .executor
-            .execute(settings, PressAudio::Pushed(feed), &control, events);
+        let result = self.run(settings, PressAudio::Pushed(feed), &control, &claim, events);
         log_execution_result(&result, started);
         after_text(result?)
     }
@@ -2018,6 +2073,67 @@ mod tests {
                 route: crate::dictation::TranscriptRoute::Deliver
             }]
         );
+    }
+
+    #[test]
+    fn executor_panic_discards_tracked_undo() {
+        struct PanickingExecutor {
+            field: Mutex<Option<Arc<Mutex<String>>>>,
+        }
+
+        impl DictationExecutor for PanickingExecutor {
+            fn execute(
+                &self,
+                _: DictationSettings,
+                _: PressAudio,
+                control: &Arc<ExecutionControl>,
+                _: &DictationEventEmitter,
+            ) -> Result<Executed, DictationError> {
+                let undo = control.undo.get().expect("undo should be tracked");
+                let field = self
+                    .field
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("executor runs once");
+                undo.insertion().record_test_insertion(field, "words");
+                undo.inserted();
+                panic!("executor failed mid-dictation");
+            }
+
+            fn transcribe(
+                &self,
+                _: &mut RecordingReader,
+                _: &Language,
+                _: bool,
+                _: Option<&aria_settings::Directory>,
+                _: &Cleanup,
+                _: &CancelToken,
+            ) -> Result<Transcribed, DictationError> {
+                panic!("this test executes local recording");
+            }
+        }
+
+        let field = Arc::new(Mutex::new(String::from("Draft: words")));
+        let coordinator = DictationCoordinator::new(
+            DictationPolicy::new(Duration::from_secs(5)).unwrap(),
+            PanickingExecutor {
+                field: Mutex::new(Some(Arc::clone(&field))),
+            },
+            Gate::new(),
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            coordinator.execute(
+                crate::dictation::testing::settings(DeliveryMode::Streaming, OutputMode::Insert),
+                EscapeRule::Cancels,
+                CancelToken::new(),
+                &DictationEventEmitter::unsubscribed(),
+            )
+        }));
+        assert!(result.is_err());
+        assert!(coordinator.active_undo().is_none());
+        assert_eq!(Arc::strong_count(&field), 1);
+        assert_eq!(*field.lock().unwrap(), "Draft: words");
     }
 
     #[test]

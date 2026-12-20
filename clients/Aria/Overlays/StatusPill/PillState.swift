@@ -10,6 +10,8 @@ enum PillState: Equatable {
     /// The press delivered: where, and how many words.
     case delivered(DeliveryOutcome, words: Int)
     case cancelled
+    case undone
+    case undoRefused
     /// Focus moved, so typing stopped. Not a failure.
     case interrupted
     /// The app in front has Aria switched off, by name when known.
@@ -44,9 +46,9 @@ enum PillState: Equatable {
         case .delivered(.copied, _), .delivered(.inHistory, _), .delivered(.notTyped, _),
             .replied(copied: true), .returnDropped:
             return .seconds(4)
-        case .delivered, .replied: return .milliseconds(1200)
+        case .delivered, .replied, .undone: return .milliseconds(1200)
         case .cancelled: return .milliseconds(800)
-        case .interrupted, .excluded, .noTextField: return .seconds(2)
+        case .interrupted, .excluded, .noTextField, .undoRefused: return .seconds(2)
         // Long enough to read, and the next press clears it anyway.
         case .failed, .noReply: return .seconds(5)
         }
@@ -60,9 +62,9 @@ enum PillState: Equatable {
             return OverlayStyle.workingTint
         // Words that never reached the field get no success color.
         case .delivered(.inHistory, _), .delivered(.notTyped, _), .interrupted, .excluded, .noTextField,
-            .returnDropped:
+            .returnDropped, .undoRefused:
             return OverlayStyle.quietTint
-        case .delivered, .replied:
+        case .delivered, .replied, .undone:
             return OverlayStyle.doneTint
         }
     }
@@ -71,7 +73,7 @@ enum PillState: Equatable {
         switch self {
         case .asking, .delivering: return .breathe
         case .recording, .transcribing, .delivered, .cancelled, .interrupted, .excluded, .noTextField, .failed,
-            .replied, .noReply, .returnDropped:
+            .replied, .noReply, .returnDropped, .undone, .undoRefused:
             return .still
         }
     }
@@ -108,6 +110,8 @@ enum PillState: Equatable {
             case .inserted, .unknown: return count
             }
         case .cancelled: return "canceled"
+        case .undone: return "undone"
+        case .undoRefused: return "couldn’t undo"
         case .interrupted: return "stopped · focus moved"
         case .excluded(let app): return "off in \(app ?? "this app")"
         case .noTextField: return "no text field"
@@ -130,6 +134,10 @@ enum PillState: Equatable {
 
     var isRecording: Bool {
         if case .recording = self { true } else { false }
+    }
+
+    var isUndoResult: Bool {
+        self == .undone || self == .undoRefused
     }
 }
 
