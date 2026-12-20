@@ -2405,8 +2405,11 @@ fn a_cap_cut_defers_unconfirmed_edge_words_when_buffer_has_delivered() {
     assert_eq!(run.transcript(), "is sunny with a light breeze");
 }
 
-#[test]
-fn a_finished_recording_revises_a_clipped_tail_after_a_single_decode() {
+#[rstest::rstest]
+#[case(100)]
+#[case(500)]
+#[case(1_000)]
+fn a_finished_recording_revises_a_clipped_tail_after_a_single_decode(#[case] stride: usize) {
     const SPOKEN: [Spoken; 4] = [
         ("calls", 8_000, 0.0, 0.65),
         ("for", 7_000, 0.7, 1.35),
@@ -2415,7 +2418,7 @@ fn a_finished_recording_revises_a_clipped_tail_after_a_single_decode() {
     ];
     let mut recording = recorded(&spoken_audio(&SPOKEN, 3.0));
     let run = run(
-        AgreementState::new(Cadence::from_millis(500, 2_000), WindowOpening::Anywhere),
+        AgreementState::new(Cadence::from_millis(stride, 2_000), WindowOpening::Anywhere),
         &mut recording,
         None,
         |window| {
@@ -2436,6 +2439,22 @@ fn a_finished_recording_revises_a_clipped_tail_after_a_single_decode() {
 
     assert_eq!(run.segments, ["calls for", "rain tomorrow"]);
     assert_eq!(run.transcript(), "calls for rain tomorrow");
+}
+
+#[test]
+fn a_forced_prefix_cannot_confirm_the_next_word_in_its_place() {
+    const SPOKEN: [Spoken; 2] = [("turn", 8_000, 0.9, 1.4), ("left", 7_000, 1.6, 1.9)];
+    let cadence = cadence(2_000).with_agreement(500, 3).unwrap();
+    let run = replay(cadence, &SPOKEN, 3.0, |window| {
+        let (mut words, timings) = whole_words(&SPOKEN, window);
+        if window.len() <= sample_at(2.5) && words == ["turn", "left"] {
+            words[1] = "right";
+        }
+        Hypothesis::with_words(words.join(" "), timings)
+    });
+
+    assert_eq!(run.segments, ["turn", "left"]);
+    assert_eq!(run.transcript(), "turn left");
 }
 
 #[test]

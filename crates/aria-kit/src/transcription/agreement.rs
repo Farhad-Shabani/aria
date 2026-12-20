@@ -546,6 +546,7 @@ impl AgreementState {
             timed(|| decode_after_silence(recording.span(decode_from..available), silence, decode));
         let hypothesis = hypothesis?;
         check_cancelled(cancel)?;
+        let first_decode = self.buffer.last_decoded.is_none();
         self.buffer.last_decoded = Some(DecodedWindow {
             from: decode_from,
             to: available,
@@ -603,8 +604,14 @@ impl AgreementState {
                 decode,
             )?
         } else {
-            let tail =
-                self.trim_when_due(recording, ordinals, &loudness, pause, available, standing);
+            let tail = self.trim_when_due(
+                recording,
+                ordinals,
+                &loudness,
+                pause,
+                first_decode,
+                standing,
+            );
             self.release_segments(confirmed.into_iter().chain(tail))
                 .map(|segment| ChunkStep {
                     update: Some(TranscriptUpdate::Finalized(segment)),
@@ -734,7 +741,7 @@ impl AgreementState {
         ordinals: &mut Ordinals,
         loudness: &Loudness,
         opened_in: BufferPause,
-        available: u64,
+        first_decode: bool,
         standing: Standing,
     ) -> Option<TranscriptSegment> {
         let pause = match standing {
@@ -768,8 +775,8 @@ impl AgreementState {
         {
             return None;
         }
-        if available - self.buffer.start() >= self.cadence.max_buffer_samples as u64 {
-            return self.cap_cut(recording, ordinals, loudness, opened_in, available);
+        if self.decoded_end - self.buffer.start() >= self.cadence.max_buffer_samples as u64 {
+            return self.cap_cut(recording, ordinals, loudness, opened_in, first_decode);
         }
         None
     }
@@ -813,19 +820,17 @@ impl AgreementState {
         ordinals: &mut Ordinals,
         loudness: &Loudness,
         opened_in: BufferPause,
-        available: u64,
+        first_decode: bool,
     ) -> Option<TranscriptSegment> {
+        let available = self.decoded_end;
         let skipped = self
             .skipped_speech(loudness)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer.start());
-        let edge = available - self.cadence.stride_samples as u64;
-        let deferred = self.deferred_cap_cut(edge, skipped);
+        let deferred = self.deferred_cap_cut(first_decode, loudness, skipped);
         let keep_waiting = deferred.is_some();
         let (tail, cut) = match deferred {
             Some((prefix, cut)) => {
-                let agreement = &mut self.buffer.agreement;
-                agreement.words_out = prefix.end;
-                let tail = agreement.deliver(prefix);
+                let tail = self.buffer.agreement.deliver(prefix);
                 (self.commit(ordinals, tail), cut.min(available))
             }
             None => {
@@ -866,27 +871,27 @@ impl AgreementState {
 
     fn deferred_cap_cut(
         &self,
-        edge: u64,
+        first_decode: bool,
+        loudness: &Loudness,
         skipped: Option<u64>,
     ) -> Option<(std::ops::Range<usize>, u64)> {
         if self.untimed {
             return None;
         }
         let agreement = &self.buffer.agreement;
-        let mut prefix = agreement.words_out..agreement.words_out;
-        let through = if agreement.delivered.own().is_empty() {
-            // A file can fill the buffer on its first decode. Keep words
-            // that only the final stride could have introduced.
-            let tail = agreement.tail_range(skipped);
-            let words = &agreement.candidate;
-            let offset = words[tail.clone()]
-                .iter()
-                .position(|word| word.span.as_ref().is_some_and(|span| span.start >= edge))?;
-            let split = tail.start + offset;
-            prefix = tail.start..before_split_number(words, tail.start, split);
-            words[prefix.clone()].last()?.span.as_ref()?.end
+        let (prefix, through) = if !agreement.delivered.own().is_empty() {
+            (
+                agreement.words_out..agreement.words_out,
+                agreement.delivered.through()?,
+            )
         } else {
-            agreement.delivered.through()?
+            let prefix = agreement.cap_prefix(first_decode, loudness, skipped)?;
+            let through = agreement.candidate[prefix.clone()]
+                .last()?
+                .span
+                .as_ref()?
+                .end;
+            (prefix, through)
         };
         let mut cut = skipped
             .map_or(through, |at| at.min(through))
@@ -1191,7 +1196,8 @@ impl Confirmation {
 
     fn released(&mut self, words: usize) {
         for prefix in &mut self.prefixes {
-            *prefix -= words;
+            // A forced cut can release more words than the decodes shared.
+            *prefix = prefix.saturating_sub(words);
         }
     }
 }
@@ -1504,9 +1510,8 @@ impl Agreement {
             && current.len() == self.candidate.len()
             && skipped.is_none();
         self.candidate = current;
-        self.words_out = deliverable.max(first_new);
+        self.words_out = first_new;
         self.kept_waiting = false;
-        self.confirmation.released(self.words_out - first_new);
         let confirmed = self.deliver(first_new..deliverable);
         let standing = match skipped {
             _ if settled => Standing::Settled,
@@ -1788,6 +1793,9 @@ impl Agreement {
     }
 
     fn deliver(&mut self, range: std::ops::Range<usize>) -> Option<TranscriptSegment> {
+        let through = range.end.max(range.start);
+        self.confirmation.released(through - self.words_out);
+        self.words_out = through;
         if range.is_empty() {
             return None;
         }
@@ -1826,6 +1834,47 @@ impl Agreement {
         !self.tail_range(None).is_empty()
     }
 
+    fn cap_prefix(
+        &self,
+        first_decode: bool,
+        loudness: &Loudness,
+        skipped: Option<u64>,
+    ) -> Option<std::ops::Range<usize>> {
+        let tail = self.tail_range(skipped);
+        let words = &self.candidate[tail.clone()];
+        let split = if first_decode {
+            self.before_clipped_tail(words, loudness)?
+        } else {
+            // Three or more predictions may be required. At a forced cut
+            // use only what the last two decodes actually agreed on.
+            let shared = *self.confirmation.prefixes.first()?;
+            (self.words_out + shared)
+                .saturating_sub(tail.start)
+                .min(words.len())
+        };
+        let end = before_split_number(words, 0, split);
+        (end > 0 && end < words.len()).then_some(tail.start..tail.start + end)
+    }
+
+    fn before_clipped_tail(&self, words: &[Word], loudness: &Loudness) -> Option<usize> {
+        let last = words.last()?.span.as_ref()?;
+        // A break after the last word separates it from speech at the cap.
+        // Without one the decoder can name a fragment with several words
+        // at the same instant. Let the next window hear that group whole.
+        let past = FrameGrid::new(self.start).past(last.end);
+        if (past..loudness.frames()).any(|frame| !loudness.is_speech(frame)) {
+            return None;
+        }
+        words
+            .iter()
+            .rposition(|word| {
+                word.span
+                    .as_ref()
+                    .is_some_and(|span| span.end <= last.start && span.end < last.end)
+            })
+            .map(|index| index + 1)
+    }
+
     fn tail_range(&self, skipped: Option<u64>) -> std::ops::Range<usize> {
         // Under timing recovery or before words go out, accept one repeated
         // word on drain without recovery checks, never moving before `words_out`.
@@ -1855,7 +1904,6 @@ impl Agreement {
     /// where speech the decode missed begins, when there is such a place.
     fn take_tail(&mut self, skipped: Option<u64>) -> Option<TranscriptSegment> {
         let range = self.tail_range(skipped);
-        self.words_out = range.end;
         self.deliver(range)
     }
 
