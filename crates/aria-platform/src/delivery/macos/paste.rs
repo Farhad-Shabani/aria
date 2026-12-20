@@ -293,7 +293,7 @@ impl Paste {
                     && match focus.check_pane(&lease.target, deadline, cancel) {
                         Ok(()) => true,
                         Err(focus::Lookup::Elsewhere(_)) => false,
-                        // A late answer must neither extend nor cut short the safety timer.
+                        // A missed check can't confirm focus or rule it out.
                         Err(focus::Lookup::Unanswered(_)) => return !cancel.is_cancelled(),
                     };
                 return lease.track(focused, deadline, cancel);

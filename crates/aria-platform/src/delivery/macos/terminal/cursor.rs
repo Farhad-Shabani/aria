@@ -137,7 +137,7 @@ impl Lease {
             if matches!(timer.client.try_wait(), Ok(None)) {
                 return self.arm(None, deadline, cancel) || self.suspend();
             }
-            // A manual reset can leave exactly the same setting as expiry.
+            // The colour alone can't distinguish expiry from a manual reset.
             if !timer.restored() {
                 return false;
             }
@@ -279,7 +279,7 @@ impl Lease {
             None => timer.expire(),
             Some(_) => {}
         }
-        // The expiry command may have restored the colour first.
+        // The timer may have restored the colour first.
         timer.restored()
     }
 }
