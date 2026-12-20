@@ -826,7 +826,7 @@ impl AgreementState {
         let skipped = self
             .skipped_speech(loudness)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer.start());
-        let cut_at_delivered = (!self.untimed && !self.buffer.agreement.delivered.own().is_empty())
+        let deferred_cut = (!self.untimed && !self.buffer.agreement.delivered.own().is_empty())
             .then(|| self.buffer.agreement.delivered.through())
             .flatten()
             .and_then(|through| {
@@ -839,15 +839,15 @@ impl AgreementState {
                 }
                 (cut > self.buffer.start()).then_some(cut.min(available))
             });
-        let (tail, cut, keep_waiting) = match cut_at_delivered {
-            Some(cut) => (None, cut, true),
+        let (tail, cut) = match deferred_cut {
+            Some(cut) => (None, cut),
             None => {
                 let tail = self.buffer.agreement.take_tail(skipped);
                 let tail = self.commit(ordinals, tail);
                 let cut = self
                     .cut_before(skipped)
                     .map_or(available, |through| through.min(available));
-                (tail, cut, false)
+                (tail, cut)
             }
         };
         // A pause nobody has broken since the last pause cut is still the
@@ -861,7 +861,7 @@ impl AgreementState {
             BufferPause::None | BufferPause::BrokenAt(_) => None,
         };
         let lookback = self.lookback_before(cut, recording, loudness);
-        let agreement = if keep_waiting {
+        let agreement = if deferred_cut.is_some() {
             self.buffer
                 .agreement
                 .next_buffer_keeping_waiting(cut, lookback)
@@ -1253,11 +1253,11 @@ impl Agreement {
     fn next_buffer_keeping_waiting(&mut self, start: u64, lookback: u64) -> Self {
         let mut waiting = std::mem::take(&mut self.candidate);
         let words_out = std::mem::take(&mut self.words_out);
-        let kept_waiting = (!self.timing_recovery && words_out > 0) || self.kept_waiting;
+        let kept_waiting = !self.timing_recovery && words_out > 0;
         waiting.drain(..words_out);
         let waiting_words = self.waiting_words;
         Self {
-            kept_waiting: kept_waiting && !waiting.is_empty(),
+            kept_waiting,
             candidate: waiting,
             waiting_words,
             ..self.next_buffer(start, lookback)
