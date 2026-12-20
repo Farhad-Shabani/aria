@@ -24,10 +24,7 @@ If you installed it after Aria started,
 
 ## Ask by voice
 
-On a Mac, you can ask without a project. Aria uses a separate folder for
-general questions unless you set `assistant.workdir` or Aria remembers a
-project. If you named a project in a question with `aria ask` in Terminal,
-Aria uses that project first, as long as it can still find it.
+On a Mac, you can ask without a project.
 
 1. Hold the Aria key and tap **Shift**, then let go.
 2. Ask your question.
@@ -48,8 +45,8 @@ new chat.
 On a Mac:
 
 1. Open the search bar, select a chat under **Chat History**, and press **⌘↩**.
-2. After the reply arrives, type in the field at the bottom or dictate with the Aria key.
-3. Press **Return** to send your follow-up.
+2. After the reply arrives, type your follow-up or dictate it with the Aria key.
+3. Press **Return** to send it.
 
 The follow-up goes to the same assistant, in the same folder. In the chat:
 

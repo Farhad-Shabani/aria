@@ -44,19 +44,15 @@ happening. Its color tells the state:
 
 ## When you ask
 
-The pill says **starting ask** while Aria gets ready to record. If Aria
-can't record or send your question, click Aria in the menu bar to see
-what to do next.
-
-If you see **send unconfirmed**, your assistant may already have your
-question. Check the chat for a reply before you ask again.
-
 | The pill | What it means |
 |---|---|
 | <aria-pill state="recording" glow clock="3"></aria-pill> | The mint glow means it's an ask, not a dictation. |
 | <aria-pill state="asking" step="reading" glow clock="6"></aria-pill> | Thinking, reading, or searching. |
 | <aria-pill state="replied" glow></aria-pill> | Replied. If it says **copied**, the reply is on the clipboard. |
 | <aria-pill state="no-reply"></aria-pill> | No reply came back. |
+| <aria-pill state="failed" message="send unconfirmed"></aria-pill> | Your assistant may already have your question. Check the chat for a reply before asking again. |
+
+If Aria can't record or send your question, click Aria in the menu bar for help.
 
 When a [prompt](./prompts.md) runs, its name comes first, as in **Polish ·
 typing**.
