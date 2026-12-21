@@ -464,25 +464,21 @@ mod tests {
     use aria_settings::config::AssistantId;
 
     use super::*;
+    use crate::chat::assistants::tests::Steps;
     use crate::chat::cli_child::testing::fake_executable;
     use crate::chat::{Assistant, AssistantStatus, CliAssistant, PromptRun, Session, SessionSpec};
 
-    #[derive(Default)]
-    struct Steps(Vec<Step>);
-    impl StepSink for Steps {
-        fn step(&mut self, step: Step) {
-            self.0.push(step);
-        }
+    pub(super) fn write_skill(directory: &Path, text: &str) -> io::Result<()> {
+        fs::create_dir_all(directory)?;
+        fs::write(directory.join("SKILL.md"), text)
     }
 
     #[test]
     fn only_a_successful_read_of_a_staged_guide_names_a_skill() -> Result<()> {
         let home = tempfile::tempdir()?;
         let work = tempfile::tempdir()?;
-        let source = home.path().join(".agents/skills/draft");
-        fs::create_dir_all(&source)?;
-        fs::write(
-            source.join("SKILL.md"),
+        write_skill(
+            &home.path().join(".agents/skills/draft"),
             "---\ndescription: Draft a reply\n---\nBe brief.",
         )?;
         let guides = skills::prepare(
@@ -678,11 +674,8 @@ EVENTS"#,
         let home = root.path().canonicalize()?;
         let project = home.join("project");
         let personal = home.join(".agents/skills/draft");
-        let local = project.join(".agents/skills/project");
-        fs::create_dir_all(&personal)?;
-        fs::create_dir_all(&local)?;
-        fs::write(
-            local.join("SKILL.md"),
+        write_skill(
+            &project.join(".agents/skills/project"),
             "---\ndescription: Local\n---\nPrivate.",
         )?;
         let binary = fake_executable(
@@ -724,9 +717,9 @@ esac"#,
             ("Draft a message", "Use one sentence."),
             ("Write a letter", "Use two sentences."),
         ] {
-            fs::write(
-                personal.join("SKILL.md"),
-                format!("---\ndescription: {description}\n---\n{body}"),
+            write_skill(
+                &personal,
+                &format!("---\ndescription: {description}\n---\n{body}"),
             )?;
             session.prompt("Draft it", &mut Steps::default(), &never, timeout)?;
             let path = fs::read_to_string(home.join("agy.path"))?;
@@ -754,8 +747,8 @@ esac"#,
         assert!(!fs::read_to_string(home.join("agy.agent"))?.contains("Write a letter"));
         assert!(!fs::read_to_string(home.join("agy.input"))?.contains("Aria guides"));
 
-        fs::write(
-            personal.join("SKILL.md"),
+        write_skill(
+            &personal,
             "---\ndescription: Write a letter\ndisable-model-invocation: true\n---\nManual only.",
         )?;
         session.prompt("Draft it", &mut Steps::default(), &never, timeout)?;
@@ -846,7 +839,6 @@ esac"#,
         );
         let skills = home.join(".agents/skills");
         let mut draft = skills.join("draft");
-        fs::create_dir_all(&draft)?;
         let mut writing = chat(None);
         for (day, name) in [("Tuesday", "draft"), ("Friday", "reply")] {
             let directory = skills.join(name);
@@ -855,9 +847,9 @@ esac"#,
                 draft = directory;
             }
             let marker = format!("draft-{:08x}", getrandom::u32()?);
-            fs::write(
-                draft.join("SKILL.md"),
-                format!(
+            write_skill(
+                &draft,
+                &format!(
                     "---\ndescription: Drafts Slack replies.\n---\nFor any Slack reply, return only {marker}"
                 ),
             )?;

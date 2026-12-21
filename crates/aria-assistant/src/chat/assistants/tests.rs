@@ -10,6 +10,15 @@ pub(super) const TEST_CLAUDE: Cli = Cli::Claude(PathBuf::new());
 pub(super) const TEST_CODEX: Cli = Cli::Codex(PathBuf::new());
 const TEST_AGY: Cli = Cli::Antigravity(PathBuf::new());
 
+#[derive(Default)]
+pub(super) struct Steps(pub(super) Vec<Step>);
+
+impl StepSink for Steps {
+    fn step(&mut self, step: Step) {
+        self.0.push(step);
+    }
+}
+
 #[test]
 fn each_command_line_app_names_the_status_command_its_check_runs() {
     for &id in AssistantId::ALL {

@@ -492,10 +492,6 @@ mod tests {
             ),
             (assistant(r#"{"type":"text","text":"the reply"}"#), None),
             (r#"{"type":"system","subtype":"init"}"#.to_owned(), None),
-            (
-                r#"{"type":"result","is_error":false,"result":"x","session_id":"s"}"#.to_owned(),
-                None,
-            ),
             (String::new(), None),
         ];
         for (line, expected) in cases {

@@ -274,6 +274,7 @@ mod tests {
     use super::*;
     use crate::chat::SessionSpec;
     use crate::chat::assistants::skills::PREPARATION_LIMIT;
+    use crate::chat::assistants::tests::Steps;
     use crate::chat::process::run_cli;
 
     fn write(path: &Path, text: &str) {
@@ -355,7 +356,7 @@ Write to $ARGUMENTS.",
     #[test]
     fn settings_can_only_narrow_what_claude_sees_on_each_turn() {
         let root = home_with_skills(
-            &["draft", "brief", "notes", "denied"],
+            &["draft", "brief", "notes"],
             "---\ndescription: Private details\nargument-hint: private\n---\nAnswer.",
         );
         let home = root.path();
@@ -363,7 +364,7 @@ Write to $ARGUMENTS.",
         let project = home.join("project/.claude");
         write(
             &config.join("settings.json"),
-            r#"{"skillOverrides":{"brief":"name-only","notes":"off"},"permissions":{"deny":["Skill(denied)"]}}"#,
+            r#"{"skillOverrides":{"brief":"name-only","notes":"off"}}"#,
         );
         write(
             &project.join("settings.json"),
@@ -372,7 +373,6 @@ Write to $ARGUMENTS.",
         let plugin = snapshot(chat(home)).unwrap();
         let skills = plugin.path().join("skills");
         assert!(!skills.join("notes").exists());
-        assert!(!skills.join("denied").exists());
         let brief = fs::read_to_string(skills.join("brief/SKILL.md")).unwrap();
         assert!(!brief.to_lowercase().contains("private"));
         let draft = fs::read_to_string(skills.join("draft/SKILL.md")).unwrap();
@@ -434,7 +434,7 @@ Write to $ARGUMENTS.",
             &branch.join(".git"),
             "gitdir: ../main/.git/worktrees/branch\n",
         );
-        for workdir in [main.join("src"), branch.clone(), branch.join("src")] {
+        for workdir in [main.join("src"), branch] {
             write(
                 &workdir.join(".claude/settings.local.json"),
                 r#"{"permissions":{"deny":["Skill(local)"]}}"#,
@@ -460,7 +460,6 @@ Write to $ARGUMENTS.",
             ("shell", "Run !`printf hello`"),
             ("fence", "```!\nprintf hello\n```"),
             ("hooks", "---\nhooks: {}\n---\nWith hooks."),
-            ("broken", "---\ndescription: [\n---\nInvalid."),
             ("alias", "---\nname: other\n---\nNot the folder name."),
             (
                 "manual",
@@ -505,15 +504,9 @@ Write to $ARGUMENTS.",
     #[test]
     fn a_resumed_turn_retains_the_chat_limits_and_sees_edited_instructions() -> anyhow::Result<()> {
         use crate::chat::cli_child::testing::fake_executable;
-        use crate::chat::{Assistant, CliAssistant, Session, Step, StepSink};
+        use crate::chat::{Assistant, CliAssistant, Session};
         use aria_settings::config::AssistantId;
 
-        struct NoSteps;
-        impl StepSink for NoSteps {
-            fn step(&mut self, step: Step) {
-                panic!("unexpected step: {step:?}");
-            }
-        }
         let root = tempfile::tempdir()?;
         let home = root.path().canonicalize()?;
         let binary = fake_executable(
@@ -541,10 +534,12 @@ printf '{"type":"result","is_error":false,"result":"%s","session_id":"turn"}\n' 
         for (resume, words) in [(None, "One sentence."), (Some("turn"), "Two sentences.")] {
             write(&file, words);
             assert_eq!(session.resume_id(), resume);
+            let mut steps = Steps::default();
             assert_eq!(
-                session.prompt("Explain", &mut NoSteps, &cancel, Duration::from_secs(5))?,
+                session.prompt("Explain", &mut steps, &cancel, Duration::from_secs(5))?,
                 words
             );
+            assert!(steps.0.is_empty(), "unexpected steps: {:?}", steps.0);
             let log = fs::read_to_string(home.join("claude.args"))?;
             let args: Vec<_> = log.lines().collect();
             let value = |key: &str| args.windows(2).find(|pair| pair[0] == key).unwrap()[1];

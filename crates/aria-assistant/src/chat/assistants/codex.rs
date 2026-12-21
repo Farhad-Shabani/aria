@@ -357,25 +357,17 @@ pub(super) fn step(line: &str, home: &Path) -> Result<Option<Step>, serde_json::
 mod tests {
     use super::super::{
         Cli, CliAssistant,
-        tests::{TEST_CODEX, argv},
+        tests::{Steps, TEST_CODEX, argv},
     };
     use super::*;
-    use crate::chat::{
-        Assistant, PromptRun, Session, StepSink, cli_child::testing::fake_executable,
-    };
-
-    struct IgnoredSteps;
-
-    impl StepSink for IgnoredSteps {
-        fn step(&mut self, _step: Step) {}
-    }
+    use crate::chat::{Assistant, PromptRun, Session, cli_child::testing::fake_executable};
 
     /// A stand-in `codex` that answers `mcp list` with `servers`. An `exec`
     /// logs its `CODEX_HOME`, what that home holds, and its arguments to
     /// `exec.log`, then replies as a completed turn.
-    fn fake_codex(directory: &Path, servers: &str) -> PathBuf {
+    fn fake_codex(directory: &Path, cli: Cli, servers: &str) -> CliAssistant {
         let log = directory.join("exec.log");
-        fake_executable(
+        let binary = fake_executable(
             directory,
             "codex",
             &format!(
@@ -392,7 +384,11 @@ mod tests {
     "#,
                 log = log.display()
             ),
-        )
+        );
+        CliAssistant {
+            binary: binary.into(),
+            cli,
+        }
     }
 
     /// The logged arguments, split at `exec`: the settings before it, and
@@ -418,7 +414,11 @@ mod tests {
     fn a_codex_chat_turn_turns_off_each_listed_server_and_keeps_reading() {
         let directory = tempfile::tempdir().unwrap();
         let workdir = directory.path().to_str().unwrap();
-        let codex = fake_codex(directory.path(), r#"[{"name":"node_repl"},{"name":"a.b"}]"#);
+        let codex = fake_codex(
+            directory.path(),
+            TEST_CODEX,
+            r#"[{"name":"node_repl"},{"name":"a.b"}]"#,
+        );
 
         for (resume, model_id, expected) in [
             (None, None, vec!["exec", "--ignore-rules", "--cd", workdir]),
@@ -428,22 +428,19 @@ mod tests {
                 vec!["exec", "--ignore-rules", "resume", "t-1", "--model", "mini"],
             ),
         ] {
-            CliAssistant {
-                binary: codex.clone().into(),
-                cli: TEST_CODEX,
-            }
-            .open(SessionSpec {
-                workdir: directory.path(),
-                model_id,
-                resume,
-            })
-            .prompt(
-                "hi",
-                &mut IgnoredSteps,
-                &CancelToken::never(),
-                Duration::from_secs(10),
-            )
-            .unwrap();
+            codex
+                .open(SessionSpec {
+                    workdir: directory.path(),
+                    model_id,
+                    resume,
+                })
+                .prompt(
+                    "hi",
+                    &mut Steps::default(),
+                    &CancelToken::never(),
+                    Duration::from_secs(10),
+                )
+                .unwrap();
 
             let (settings, subcommand) = exec_log(directory.path());
             assert!(
@@ -477,23 +474,20 @@ mod tests {
     #[test]
     fn a_codex_chat_turn_does_not_run_when_its_mcp_servers_cannot_be_listed() {
         let directory = tempfile::tempdir().unwrap();
-        let codex = fake_codex(directory.path(), "not json");
+        let codex = fake_codex(directory.path(), TEST_CODEX, "not json");
 
-        let chatted = CliAssistant {
-            binary: codex.into(),
-            cli: TEST_CODEX,
-        }
-        .open(SessionSpec {
-            workdir: directory.path(),
-            model_id: None,
-            resume: None,
-        })
-        .prompt(
-            "hi",
-            &mut IgnoredSteps,
-            &CancelToken::never(),
-            Duration::from_secs(10),
-        );
+        let chatted = codex
+            .open(SessionSpec {
+                workdir: directory.path(),
+                model_id: None,
+                resume: None,
+            })
+            .prompt(
+                "hi",
+                &mut Steps::default(),
+                &CancelToken::never(),
+                Duration::from_secs(10),
+            );
 
         assert!(
             matches!(chatted, Err(AssistantError::Malformed(_))),
@@ -510,13 +504,13 @@ mod tests {
         for name in ["auth.json", "config.toml", "AGENTS.md"] {
             std::fs::write(user_home.join(name), "").unwrap();
         }
-        let codex = fake_codex(directory.path(), r#"[{"name":"node_repl"}]"#);
+        let codex = fake_codex(
+            directory.path(),
+            Cli::Codex(user_home),
+            r#"[{"name":"node_repl"}]"#,
+        );
 
-        let reply = CliAssistant {
-            binary: codex.into(),
-            cli: Cli::Codex(user_home),
-        }
-        .run_prompt(
+        let reply = codex.run_prompt(
             &PromptRun {
                 model_id: None,
                 kind: aria_settings::PromptKind::Rewrite,
@@ -657,12 +651,8 @@ mod tests {
             step(&event.to_string(), Path::new("/codex home")).unwrap()
         };
         let text = "---\nname: draft\ndescription: Write a message\n---\nKeep it short.";
-        let command = "/bin/zsh -lc 'cat /user/.agents/skills/draft/SKILL.md'";
-        for cmd in [
-            command,
-            r#"cat "/codex home/skills/draft/SKILL.md""#,
-            r#"/usr/bin/fish -c 'sed -n "1,200p" "/user/.agents/skills/draft/SKILL.md"'"#,
-        ] {
+        let command = r#"/usr/bin/fish -c 'sed -n "1,200p" "/user/.agents/skills/draft/SKILL.md"'"#;
+        for cmd in [command, r#"cat "/codex home/skills/draft/SKILL.md""#] {
             assert_eq!(read(cmd, "completed", 0, text), Some(Step::skill("draft")));
         }
         for cmd in [

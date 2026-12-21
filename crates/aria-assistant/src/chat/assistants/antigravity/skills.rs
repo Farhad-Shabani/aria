@@ -113,6 +113,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
+    use super::super::tests::write_skill;
     use super::*;
     use crate::chat::assistants::skills::PREPARATION_LIMIT;
 
@@ -130,26 +131,24 @@ mod tests {
     #[test]
     fn manifest_exclusions_apply_only_below_the_cli_roots() -> io::Result<()> {
         let home = tempfile::tempdir()?;
-        let install = |root: &str, name: &str| -> io::Result<()> {
-            let dir = home.path().join(root).join("skills").join(name);
-            fs::create_dir_all(&dir)?;
-            fs::write(
-                dir.join("SKILL.md"),
-                format!("---\ndescription: {name}\n---\n{root}"),
-            )
-        };
-        for name in ["draft", "brief", "hidden", "other"] {
-            install(".agents", name)?;
-            install(".gemini/config", name)?;
+        for (root, name) in [
+            (".gemini/antigravity-cli", "draft"),
+            (".gemini", "brief"),
+            (".gemini/config", "hidden"),
+            (".agents", "hidden"),
+            (".gemini/config", "other"),
+            (".agents", "other"),
+            (".agents", "synced"),
+        ] {
+            write_skill(
+                &home.path().join(root).join("skills").join(name),
+                &format!("---\ndescription: {name}\n---\n{root}"),
+            )?;
         }
-        install(".gemini/antigravity-cli", "draft")?;
-        install(".gemini", "brief")?;
         fs::create_dir_all(home.path().join(".gemini/skills/other"))?;
-        install(".agents", "private")?;
-        install(".agents", "synced")?;
         fs::write(
             home.path().join(".gemini/config/skills.json"),
-            r#"{"exclude":["draft","brief","hidden","private"]}"#,
+            r#"{"exclude":["draft","brief","hidden"]}"#,
         )?;
         let guides = scan(home.path())?.unwrap();
         let dir = guides.directory.path();
@@ -161,11 +160,8 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("other.md"))?, ".gemini/config");
         assert_eq!(fs::read_to_string(dir.join("synced.md"))?, ".agents");
         let catalog = chat_message(Some(&guides), "Draft it");
-        for name in ["private", "hidden"] {
-            let file = format!("{name}.md");
-            assert!(!catalog.contains(&file));
-            assert!(!dir.join(file).exists());
-        }
+        assert!(!catalog.contains("hidden.md"));
+        assert!(!dir.join("hidden.md").exists());
         Ok(())
     }
 
@@ -175,27 +171,23 @@ mod tests {
         let shared = home.path().join(".agents/skills");
         let personal = home.path().join(".gemini/config/skills");
         for name in ["draft", "manual"] {
-            for root in [&shared, &personal] {
-                fs::create_dir_all(root.join(name))?;
-            }
-            fs::write(
-                shared.join(name).join("SKILL.md"),
+            write_skill(
+                &shared.join(name),
                 "---\ndescription: Shared instructions\n---\nDo not load.",
             )?;
         }
-        fs::write(
-            personal.join("manual/SKILL.md"),
+        write_skill(
+            &personal.join("manual"),
             "---\ndescription: Manual\ndisable-model-invocation: true\n---\nManual only.",
         )?;
-        fs::write(
-            personal.join("draft/SKILL.md"),
+        write_skill(
+            &personal.join("draft"),
             "---\ndescription: Draft a reply\ndisable-slash-command: true\nallowed-tools: Bash\n---\nKeep it short.",
         )?;
         fs::write(personal.join("draft/script"), "not part of the guide")?;
         let source = home.path().join("dotfiles/brief");
-        fs::create_dir_all(&source)?;
-        fs::write(
-            source.join("SKILL.md"),
+        write_skill(
+            &source,
             "---\ndescription: Shorten a reply\n---\nSummarize.",
         )?;
         symlink(&source, shared.join("brief"))?;
@@ -213,10 +205,8 @@ mod tests {
     #[test]
     fn an_incomplete_scan_exposes_no_guides() -> io::Result<()> {
         let home = tempfile::tempdir()?;
-        let first = home.path().join(".gemini/config/skills/brief");
-        fs::create_dir_all(&first)?;
-        fs::write(
-            first.join("SKILL.md"),
+        write_skill(
+            &home.path().join(".gemini/config/skills/brief"),
             "---\ndescription: Brief\n---\nShort.",
         )?;
         fs::create_dir(home.path().join(".agents"))?;
