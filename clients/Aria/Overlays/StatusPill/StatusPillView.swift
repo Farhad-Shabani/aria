@@ -94,21 +94,24 @@ private enum RimTuning {
 
 /// The lower half of the pill's rim while a press's project names load or
 /// are ready. It draws in left to right while they load and finishes the
-/// moment they are ready. Names already ready draw it in one quick pass. A
-/// solid tinted line, unlike the edge's white light from above.
+/// moment they are ready. Names already ready draw it in one quick pass.
 private struct VocabularyRim: View {
     let readiness: VocabularyReadiness
 
     @State private var drawn = 0.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.glassLook) private var look
 
     var body: some View {
-        LowerRim()
+        let edge = look == nil ? OverlayStyle.frostEdgeWidth : GlassStyle.rimWidth
+        LowerRim(inset: edge + OverlayStyle.vocabularyRimWidth / 2)
             .trim(from: 0, to: reduceMotion ? 1 : drawn)
             .stroke(
                 OverlayStyle.vocabularyTint,
                 style: StrokeStyle(lineWidth: OverlayStyle.vocabularyRimWidth, lineCap: .round)
             )
+            .shadow(color: OverlayStyle.vocabularyHalo, radius: OverlayStyle.vocabularyHaloRadius)
+            .glassMark()
             .opacity(
                 readiness == .ready ? OverlayStyle.vocabularyReadyOpacity : OverlayStyle.vocabularyLoadingOpacity
             )
@@ -129,10 +132,11 @@ private struct VocabularyRim: View {
 }
 
 /// The capsule's outline from the middle of its left end, down and along
-/// its floor, up to the middle of its right end, just inside the glass.
+/// its floor, up to the middle of its right end, `inset` inside the edge.
 private struct LowerRim: Shape {
+    let inset: CGFloat
+
     func path(in rect: CGRect) -> Path {
-        let inset = OverlayStyle.vocabularyRimWidth / 2
         let radius = rect.height / 2 - inset
         let left = rect.minX + inset
         let right = rect.maxX - inset

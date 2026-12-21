@@ -48,9 +48,11 @@ enum OverlayStyle {
     /// status tints.
     static let vocabularyTint = Color(red: 0.56, green: 0.70, blue: 0.90)
     /// A step brighter once ready, so the finished line reads as settled.
-    static let vocabularyLoadingOpacity = 0.45
-    static let vocabularyReadyOpacity = 0.67
-    static let vocabularyRimWidth: CGFloat = 1
+    static let vocabularyLoadingOpacity = 0.6
+    static let vocabularyReadyOpacity = 1.0
+    static let vocabularyRimWidth: CGFloat = 1.5
+    static let vocabularyHalo = vocabularyTint.opacity(0.8)
+    static let vocabularyHaloRadius: CGFloat = 2
 
     static let recordingTint = Color(red: 0.88, green: 0.42, blue: 0.45)
     static let workingTint = Color(red: 0.90, green: 0.75, blue: 0.48)
