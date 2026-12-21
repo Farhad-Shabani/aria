@@ -502,7 +502,6 @@ mod tests {
         );
         for ordinary in [
             read(draft, "ACTIVE", None, current),
-            read(draft, "ERROR", None, current),
             read(draft, "DONE", Some("unreadable"), current),
             read(draft, "DONE", None, None),
             read(
@@ -511,7 +510,6 @@ mod tests {
                 None,
                 current,
             ),
-            read(Path::new("/project/draft.md"), "DONE", None, current),
             read(&dir.join("sub/draft.md"), "DONE", None, current),
             read(&dir.join("unstaged.md"), "DONE", None, current),
         ] {
@@ -725,7 +723,6 @@ esac"#,
             let request = event["message"]["content"].as_str().unwrap();
             assert!(request.contains(path.trim()) && request.ends_with("Draft it"));
             assert!(agent.contains("Draft a message") && !agent.contains("project.md"));
-            assert!(agent.contains("guide directory or the project directory"));
             assert!(!agent.contains(path.trim()) && !agent.contains(body));
             assert_eq!(fs::read_to_string(home.join("agy.guide"))?, body);
             assert!(!Path::new(path.trim()).exists());

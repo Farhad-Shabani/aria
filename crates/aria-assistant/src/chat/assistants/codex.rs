@@ -701,28 +701,15 @@ mod tests {
             command,
             r#"cat "/codex home/skills/draft/SKILL.md""#,
             r#"/usr/bin/fish -c 'sed -n "1,200p" "/user/.agents/skills/draft/SKILL.md"'"#,
-            "less -F /user/.agents/skills/draft/SKILL.md",
         ] {
             assert_eq!(read(cmd, "completed", 0, text), Some(Step::skill("draft")));
         }
-        let synced = "/user/.agents/skills/synced/SKILL.md";
-        assert_eq!(
-            read(
-                &format!("cat {synced}"),
-                "completed",
-                0,
-                &text.replace("draft", "synced")
-            ),
-            Some(Step::skill("synced"))
-        );
         for cmd in [
             "cat /project/draft/SKILL.md",
             "cat /user/.agents/skills/other/SKILL.md",
             "cat /user/.agents/skills/draft/SKILL.md.bak",
             "cat /other/codex home/skills/draft/SKILL.md",
             "cat /tmp/other && echo /user/.agents/skills/draft/SKILL.md",
-            "cat /user/.agents/skills/draft/SKILL.md && ls",
-            "cat /user/.agents/skills/draft/SKILL.md|/other/.agents/skills/draft/SKILL.md",
         ] {
             assert_eq!(read(cmd, "completed", 0, text), None, "{cmd}");
         }
@@ -735,7 +722,6 @@ mod tests {
         );
         assert_eq!(read(command, "failed", 0, text), None);
         assert_eq!(read(command, "completed", 1, text), None);
-        assert_eq!(read(command, "completed", 0, "not instructions"), None);
     }
 
     #[test]

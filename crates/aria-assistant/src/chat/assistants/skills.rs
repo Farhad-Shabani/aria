@@ -219,12 +219,4 @@ mod tests {
         assert!(scan.visit(&remote, |_, _| Ok(())).is_err());
         Ok(())
     }
-
-    #[test]
-    fn descriptive_metadata_does_not_change_the_instructions() {
-        let text = "---\nlicense: MIT\ncompatibility: macOS\nmetadata:\n  version: '1'\ndescription: Shorten\n---\nBe brief.";
-        let (header, body) = parse("brief", text).unwrap();
-        assert_eq!(header.description.as_deref(), Some("Shorten"));
-        assert_eq!(body, "Be brief.");
-    }
 }

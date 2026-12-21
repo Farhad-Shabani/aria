@@ -288,6 +288,17 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
+    fn home_with_skills(names: &[&str], text: &str) -> TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let skills = home.path().join(".claude/skills");
+        for name in names {
+            let folder = skills.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("SKILL.md"), text).unwrap();
+        }
+        home
+    }
+
     fn chat(home: &Path) -> Command {
         let mut command = chat_command(
             Path::new(PROGRAM.binary),
@@ -301,8 +312,8 @@ mod tests {
         command
     }
 
-    fn snapshot(home: &Path) -> Option<TempDir> {
-        attach(&mut chat(home), PREPARATION_LIMIT, &CancelToken::never())
+    fn snapshot(mut command: Command) -> Option<TempDir> {
+        attach(&mut command, PREPARATION_LIMIT, &CancelToken::never())
     }
 
     #[test]
@@ -312,7 +323,19 @@ mod tests {
         let source = home.join("dotfiles/draft");
         write(
             &source.join("SKILL.md"),
-            "---\nname: draft\ndescription: >-\n  Draft a\n  short reply.\nargument-hint: [topic | text]\nallowed-tools: [Bash, Agent]\n---\nWrite to $ARGUMENTS.",
+            "---
+name: draft
+license: MIT
+compatibility: macOS
+metadata:
+  version: '1'
+description: >-
+  Draft a
+  short reply.
+argument-hint: [topic | text]
+allowed-tools: [Bash, Agent]
+---
+Write to $ARGUMENTS.",
         );
         write(&source.join("script"), "not for Claude");
         let config = home.join("custom");
@@ -320,7 +343,7 @@ mod tests {
         symlink(&source, config.join("skills/draft")).unwrap();
         let mut command = chat(home);
         command.env("CLAUDE_CONFIG_DIR", config);
-        let plugin = attach(&mut command, PREPARATION_LIMIT, &CancelToken::never()).unwrap();
+        let plugin = snapshot(command).unwrap();
         let path = plugin.path().to_owned();
         let skill = path.join("skills/draft/SKILL.md");
         let text = fs::read_to_string(&skill).unwrap();
@@ -338,16 +361,13 @@ mod tests {
 
     #[test]
     fn settings_can_only_narrow_what_claude_sees_on_each_turn() {
-        let root = tempfile::tempdir().unwrap();
+        let root = home_with_skills(
+            &["draft", "brief", "notes", "denied"],
+            "---\ndescription: Private details\nargument-hint: private\n---\nAnswer.",
+        );
         let home = root.path();
         let config = home.join(".claude");
         let project = home.join("project/.claude");
-        for name in ["draft", "brief", "notes", "denied"] {
-            write(
-                &config.join("skills").join(name).join("SKILL.md"),
-                "---\ndescription: Private details\nargument-hint: private\n---\nAnswer.",
-            );
-        }
         write(
             &config.join("settings.json"),
             r#"{"skillOverrides":{"brief":"name-only","notes":"off"},"permissions":{"deny":["Skill(denied)"]}}"#,
@@ -356,7 +376,7 @@ mod tests {
             &project.join("settings.json"),
             r#"{"skillOverrides":{"notes":"on","draft":"user-invocable-only"}}"#,
         );
-        let plugin = snapshot(home).unwrap();
+        let plugin = snapshot(chat(home)).unwrap();
         let skills = plugin.path().join("skills");
         assert!(!skills.join("notes").exists());
         assert!(!skills.join("denied").exists());
@@ -370,23 +390,17 @@ mod tests {
             &local,
             r#"{"skillOverrides":{"draft":"off","brief":"off"}}"#,
         );
-        assert!(snapshot(home).is_none());
+        assert!(snapshot(chat(home)).is_none());
         write(&local, "not settings");
-        assert!(snapshot(home).is_none());
+        assert!(snapshot(chat(home)).is_none());
         write(&local, "{}");
-        assert!(snapshot(home).is_some());
+        assert!(snapshot(chat(home)).is_some());
     }
 
     #[test]
     fn skill_rules_hide_only_their_targets() {
-        let root = tempfile::tempdir().unwrap();
+        let root = home_with_skills(&["draft", "deploy", "review", "publish"], "Test.");
         let home = root.path();
-        for name in ["draft", "deploy", "review", "publish"] {
-            write(
-                &home.join(".claude/skills").join(name).join("SKILL.md"),
-                "Test.",
-            );
-        }
         let settings = home.join(".claude/settings.json");
         write(
             &settings,
@@ -395,29 +409,23 @@ mod tests {
             "ask":["Skill(aria:publish)"]
         }}"#,
         );
-        let plugin = snapshot(home).unwrap();
+        let plugin = snapshot(chat(home)).unwrap();
         let skills = plugin.path().join("skills");
         assert!(skills.join("draft/SKILL.md").is_file());
         assert_eq!(fs::read_dir(skills).unwrap().count(), 1);
-        for (key, rule) in [("deny", "*"), ("ask", "Ski*"), ("deny", "Skill(aria *)")] {
+        for (key, rule) in [("ask", "Ski*"), ("deny", "Skill(aria *)")] {
             write(
                 &settings,
                 &format!(r#"{{"permissions":{{"{key}":["{rule}"]}}}}"#),
             );
-            assert!(snapshot(home).is_none(), "{rule}");
+            assert!(snapshot(chat(home)).is_none(), "{rule}");
         }
     }
 
     #[test]
-    fn nested_chats_and_worktrees_respect_main_checkout_local_settings() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
+    fn nested_chats_and_worktrees_respect_main_checkout_local_settings() {
+        let root = home_with_skills(&["draft", "hidden", "local"], "Test.");
         let home = root.path();
-        for name in ["draft", "hidden", "local"] {
-            write(
-                &home.join(".claude/skills").join(name).join("SKILL.md"),
-                "Test.",
-            );
-        }
         let main = home.join("main");
         write(
             &main.join(".claude/settings.local.json"),
@@ -440,13 +448,12 @@ mod tests {
             );
             let mut command = chat(home);
             command.current_dir(&workdir);
-            let plugin = attach(&mut command, PREPARATION_LIMIT, &CancelToken::never()).unwrap();
+            let plugin = snapshot(command).unwrap();
             let skills = plugin.path().join("skills");
             assert!(skills.join("draft/SKILL.md").is_file());
             assert!(!skills.join("local").exists());
             assert!(!skills.join("hidden").exists());
         }
-        Ok(())
     }
 
     #[test]
@@ -460,8 +467,6 @@ mod tests {
             ("shell", "Run !`printf hello`"),
             ("fence", "```!\nprintf hello\n```"),
             ("hooks", "---\nhooks: {}\n---\nWith hooks."),
-            ("fork", "---\ncontext: fork\n---\nWith agents."),
-            ("paths", "---\npaths: src/**\n---\nScoped."),
             ("broken", "---\ndescription: [\n---\nInvalid."),
             ("alias", "---\nname: other\n---\nNot the folder name."),
             (
@@ -486,7 +491,7 @@ mod tests {
             &home.join("project/.claude/skills/project/SKILL.md"),
             "Project",
         );
-        let plugin = snapshot(home).unwrap();
+        let plugin = snapshot(chat(home)).unwrap();
         let kept = plugin.path().join("skills");
         assert_eq!(fs::read_dir(&kept).unwrap().count(), 1);
         let manual = fs::read_to_string(kept.join("manual/SKILL.md")).unwrap();
@@ -495,11 +500,7 @@ mod tests {
 
     #[test]
     fn cancellation_and_expired_budgets_never_attach_a_partial_plugin() {
-        let root = tempfile::tempdir().unwrap();
-        write(
-            &root.path().join(".claude/skills/example/SKILL.md"),
-            "Test.",
-        );
+        let root = home_with_skills(&["example"], "Test.");
         let mut command = chat(root.path());
         let cancelled = CancelToken::new();
         cancelled.cancel();

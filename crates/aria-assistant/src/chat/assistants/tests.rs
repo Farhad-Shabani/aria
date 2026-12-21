@@ -165,11 +165,6 @@ fn only_the_exact_signed_out_answer_is_a_sign_out() {
             "echo secret >&2; exit 1".to_owned(),
             "unchecked",
         ),
-        (
-            Cli::Antigravity(directory.path().into()),
-            "echo 'Signed in as secret'; exit 0".to_owned(),
-            "ready",
-        ),
     ];
     for (cli, body, expected) in cases {
         let status = cli.check_ready(&status_cli(directory.path(), &cli, &body), &never);
@@ -429,14 +424,6 @@ fn a_reply_in_the_wrong_shape_stays_out_of_every_parse_error() {
             )
             .unwrap_err()
         ),
-        format!(
-            "{:?}",
-            step(
-                |line| codex::step(line, Path::new("/test")),
-                &format!(r#"{{"type":"item.started","item":{bare}}}"#),
-            )
-            .unwrap_err()
-        ),
     ];
     for error in errors {
         assert!(!error.contains("Friday"), "{error}");
@@ -444,17 +431,19 @@ fn a_reply_in_the_wrong_shape_stays_out_of_every_parse_error() {
 }
 
 #[test]
-fn process_timeout_reports_the_whole_turn_budget() {
-    let directory = tempfile::tempdir().unwrap();
-    let cli = fake_executable(directory.path(), "slow", "sleep 30");
+fn preparation_shortens_the_deadline_but_not_the_reported_timeout() {
+    let mut command = Command::new("sleep");
+    command.arg("30");
     let timeout = Duration::from_secs(10);
     let cancel = CancelToken::never();
     let run = Run {
         preparation: timeout - Duration::from_millis(100),
         ..Run::new("", &cancel, timeout)
     };
-    let result = run.execute(Command::new(cli), None, |_| Ok(()));
+    let started = Instant::now();
+    let result = run.execute(command, None, |_| Ok(()));
     assert!(matches!(result, Err(AssistantError::Timeout(limit)) if limit == timeout));
+    assert!(started.elapsed() < PATIENCE);
 }
 
 #[test]

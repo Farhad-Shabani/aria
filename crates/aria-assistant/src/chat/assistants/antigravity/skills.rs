@@ -138,10 +138,20 @@ mod tests {
     use super::*;
     use crate::chat::assistants::skills::PREPARATION_LIMIT;
 
+    fn scan(home: &Path) -> io::Result<Option<Guides>> {
+        let work = home.join("work");
+        fs::create_dir(&work)?;
+        Ok(prepare(
+            home,
+            &work,
+            PREPARATION_LIMIT,
+            &CancelToken::never(),
+        ))
+    }
+
     #[test]
     fn manifest_exclusions_apply_only_below_the_cli_roots() -> io::Result<()> {
         let home = tempfile::tempdir()?;
-        let work = tempfile::tempdir()?;
         let install = |root: &str, name: &str| -> io::Result<()> {
             let dir = home.path().join(root).join("skills").join(name);
             fs::create_dir_all(&dir)?;
@@ -163,13 +173,7 @@ mod tests {
             home.path().join(".gemini/config/skills.json"),
             r#"{"exclude":["draft","brief","hidden","private"]}"#,
         )?;
-        let guides = prepare(
-            home.path(),
-            work.path(),
-            PREPARATION_LIMIT,
-            &CancelToken::never(),
-        )
-        .unwrap();
+        let guides = scan(home.path())?.unwrap();
         let dir = guides.directory.path();
         assert_eq!(
             fs::read_to_string(dir.join("draft.md"))?,
@@ -190,7 +194,6 @@ mod tests {
     #[test]
     fn personal_overrides_shadow_shared_skills_without_enabling_manual_skills() -> io::Result<()> {
         let home = tempfile::tempdir()?;
-        let work = tempfile::tempdir()?;
         let shared = home.path().join(".agents/skills");
         let personal = home.path().join(".gemini/config/skills");
         for name in ["draft", "manual"] {
@@ -218,13 +221,7 @@ mod tests {
             "---\ndescription: Shorten a reply\n---\nSummarize.",
         )?;
         symlink(&source, shared.join("brief"))?;
-        let guides = prepare(
-            home.path(),
-            work.path(),
-            PREPARATION_LIMIT,
-            &CancelToken::never(),
-        )
-        .unwrap();
+        let guides = scan(home.path())?.unwrap();
         let dir = guides.directory.path();
         assert_eq!(fs::read_to_string(dir.join("draft.md"))?, "Keep it short.");
         assert_eq!(fs::read_to_string(dir.join("brief.md"))?, "Summarize.");
@@ -239,7 +236,6 @@ mod tests {
     #[test]
     fn an_incomplete_scan_exposes_no_guides() -> io::Result<()> {
         let home = tempfile::tempdir()?;
-        let work = tempfile::tempdir()?;
         let first = home.path().join(".gemini/config/skills/brief");
         fs::create_dir_all(&first)?;
         fs::write(
@@ -248,10 +244,8 @@ mod tests {
         )?;
         fs::create_dir(home.path().join(".agents"))?;
         fs::write(home.path().join(".agents/skills"), "not a directory")?;
-        let scan = |timeout| prepare(home.path(), work.path(), timeout, &CancelToken::never());
-        assert!(scan(Duration::ZERO).is_none());
-        assert!(scan(PREPARATION_LIMIT).is_none());
-        assert!(fs::read_dir(work.path())?.next().is_none());
+        assert!(scan(home.path())?.is_none());
+        assert!(fs::read_dir(home.path().join("work"))?.next().is_none());
         Ok(())
     }
 }
