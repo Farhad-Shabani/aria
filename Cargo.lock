@@ -374,7 +374,8 @@ dependencies = [
 [[package]]
 name = "aria-parakeet"
 version = "0.1.0"
-source = "git+https://github.com/Farhad-Shabani/parakeet-rs?rev=af5d3f776b52cc66973354505fc4e30047067e13#af5d3f776b52cc66973354505fc4e30047067e13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5df7535666a471e93615af5106f83e040895bce38490871a2858816df86bb1db"
 dependencies = [
  "eyre",
  "hound",
