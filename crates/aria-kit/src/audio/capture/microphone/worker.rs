@@ -201,15 +201,7 @@ impl<V: VoiceActivityDetector, I: IdleMonitor> Worker<V, I> {
 
     fn record_once(&mut self, request: &RecordCommand) -> Result<()> {
         self.follow_input();
-        if let Some(live) = &mut self.live
-            && let Err(error) = live.input.check_state()
-        {
-            tracing::warn!(%error, "dropping a failed idle microphone stream before recording");
-            self.reset_stream();
-        }
         let live = ensure_live(&mut self.live, self.input.as_ref())?;
-        live.input
-            .discard_idle_gap(&mut self.pre_press, &mut self.vad, &mut self.monitor);
         live.play()?;
         request
             .writer
@@ -236,7 +228,9 @@ impl<V: VoiceActivityDetector, I: IdleMonitor> Worker<V, I> {
         let Some(live) = live else { return };
         match catch_unwind(AssertUnwindSafe(|| {
             live.input
-                .drain_into(pre_press, PRE_PRESS_SAMPLES, vad, monitor)
+                .drain_into(pre_press, PRE_PRESS_SAMPLES, |samples| {
+                    monitor.observe(vad, samples)
+                })
         })) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
@@ -365,7 +359,7 @@ pub(super) trait IdleMonitor {
     fn requires_live_stream(&self) -> bool;
 }
 
-pub(super) struct Disabled;
+struct Disabled;
 
 impl IdleMonitor for Disabled {
     fn observe<V: VoiceActivityDetector>(

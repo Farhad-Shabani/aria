@@ -56,20 +56,9 @@ impl Resampler {
     /// Flushes the filter's tail, so the total output matches the input's
     /// duration.
     pub fn finish(mut self, mut emit: impl FnMut(&[f32])) -> Result<(), ResampleError> {
-        self.flush(&mut emit)
-    }
-
-    pub(super) fn flush(&mut self, emit: &mut impl FnMut(&[f32])) -> Result<(), ResampleError> {
         match &mut self.mode {
             Mode::Passthrough => Ok(()),
-            Mode::Fft(state) => state.flush(emit),
-        }
-    }
-
-    #[cfg(feature = "microphone")]
-    pub(super) fn reset(&mut self) {
-        if let Mode::Fft(state) = &mut self.mode {
-            state.reset();
+            Mode::Fft(state) => state.flush(&mut emit),
         }
     }
 }
@@ -86,15 +75,6 @@ struct FftState {
 }
 
 impl FftState {
-    #[cfg(feature = "microphone")]
-    fn reset(&mut self) {
-        self.fft.reset();
-        self.filled = 0;
-        self.delay = self.fft.output_delay();
-        self.samples_in = 0;
-        self.samples_out = 0;
-    }
-
     fn new(sample_rate: u32) -> Result<Self, ResampleError> {
         let fft = Fft::<f32>::new(
             sample_rate as usize,
