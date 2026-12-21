@@ -631,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn recovered_gap_warns_on_the_saved_text_without_retaining_successful_audio() {
+    fn a_gap_is_saved_with_the_entry_without_keeping_successful_audio() {
         let directory = tempfile::tempdir().unwrap();
         let (saved, mut sink) = failed_audio_only(directory.path());
         let mut reader = recording_with_gap(&[0.25; 800], &[0.5; 800]);

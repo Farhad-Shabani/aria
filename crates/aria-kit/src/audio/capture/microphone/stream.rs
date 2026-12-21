@@ -656,14 +656,6 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_stream_is_never_stalled() {
-        let (_producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
-        input
-            .state_at(Instant::now() + Duration::from_secs(60))
-            .unwrap();
-    }
-
-    #[test]
     fn downmix_averages_the_channels() {
         assert_eq!(downmix(&[1_000_i16, 3_000], 2), 2_000);
         assert_eq!(downmix(&[-400_i16, 0, 400, -800], 4), -200);

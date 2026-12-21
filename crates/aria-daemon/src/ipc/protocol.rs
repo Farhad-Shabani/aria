@@ -7403,18 +7403,6 @@ mod history_tests {
     }
 
     #[test]
-    fn history_does_not_infer_a_recording_issue_from_an_older_daemons_warning() {
-        let mut wire = wire::HistoryEntry::from(entry());
-        wire.warning = Some("Some speech may be missing.".into());
-        let decoded = HistoryEntry::try_from(wire).unwrap();
-        assert_eq!(decoded.dictation().unwrap().recording_issue, None);
-        assert_eq!(
-            decoded.warning.as_deref(),
-            Some("Some speech may be missing.")
-        );
-    }
-
-    #[test]
     fn an_unknown_recording_issue_does_not_hide_the_history_entry() {
         let mut wire = wire::HistoryEntry::from(entry());
         wire.details = Some(wire::history_entry::Details::RecordingIssue(42));

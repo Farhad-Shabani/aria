@@ -2373,7 +2373,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_two_database_without_warnings_keeps_its_entries_and_audio() {
+    fn a_database_from_before_audio_issues_keeps_its_entries_and_audio() {
         let (directory, store) = opened();
         let original = save(&store, "earlier", HistoryStatus::Success, Some(audio()));
         tamper(&store, "ALTER TABLE entries DROP COLUMN audio_issue", []);
