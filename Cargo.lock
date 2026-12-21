@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "aria"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "aria-assistant",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "aria-assistant"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "aria-kit",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "aria-bench"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "aria-assistant",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "aria-bench-driver"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "aria-daemon",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "aria-bench-speaker"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-kit",
  "aria-speaker",
@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "aria-daemon"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-assistant",
  "aria-indexer",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "aria-indexer"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-kit",
  "aria-platform",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "aria-kit"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-primitives",
  "cidre",
@@ -374,7 +374,8 @@ dependencies = [
 [[package]]
 name = "aria-parakeet"
 version = "0.1.0"
-source = "git+https://github.com/Farhad-Shabani/parakeet-rs?rev=af5d3f776b52cc66973354505fc4e30047067e13#af5d3f776b52cc66973354505fc4e30047067e13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5df7535666a471e93615af5106f83e040895bce38490871a2858816df86bb1db"
 dependencies = [
  "eyre",
  "hound",
@@ -388,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "aria-platform"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "arboard",
  "aria-kit",
@@ -423,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "aria-primitives"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "libc",
  "rustix",
@@ -436,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "aria-provider"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-primitives",
  "serde",
@@ -447,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "aria-segmentation"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-kit",
  "ort",
@@ -455,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "aria-settings"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-kit",
  "aria-platform",
@@ -475,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "aria-speaker"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-kit",
  "ort",
@@ -484,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "aria-stt"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "aria-kit",
@@ -506,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "aria-testkit"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "aria-primitives",
@@ -524,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "aria-tts"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-kit",
  "candle-core",
@@ -542,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "aria-voice"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-kit",
  "aria-platform",
@@ -573,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "aria-wake"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-kit",
  "hound",
@@ -584,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "aria-web"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aria-kit",
  "aria-stt",

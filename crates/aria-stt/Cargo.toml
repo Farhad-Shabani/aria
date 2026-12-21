@@ -41,7 +41,7 @@ tokenizers = { version = "0.23", default-features = false, features = [ "unstabl
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 base64      = { version = "0.23", optional = true }
 ort         = { workspace = true, optional = true }
-parakeet-rs = { package = "aria-parakeet", git = "https://github.com/Farhad-Shabani/parakeet-rs", rev = "af5d3f776b52cc66973354505fc4e30047067e13", optional = true }
+parakeet-rs = { package = "aria-parakeet", version = "0.1.0", optional = true }
 serde       = { workspace = true, optional = true }
 tracing     = { workspace = true, optional = true }
 whisper-rs  = { version = "0.16", features = [ "tracing_backend" ], optional = true }
