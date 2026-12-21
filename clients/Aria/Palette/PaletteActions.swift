@@ -82,7 +82,8 @@ struct PaletteActions {
         case .command(let command) where command.action == .showLiveTranscript: return [stop]
         case .command(let command):
             switch command.action {
-            case .runPrompt(let id): return [PaletteAction(kind: .editPrompt(id: id), isInFooter: true)]
+            case .runPrompt(let id), .useGuide(.prompt(let id, _)):
+                return [PaletteAction(kind: .editPrompt(id: id), isInFooter: true)]
             case .listedWord(let word):
                 return [PaletteAction(kind: .removeWord(word), isInFooter: true, isEnabled: !isEditingDictionary)]
             default: return []
@@ -221,6 +222,8 @@ struct PaletteActions {
             switch command.action {
             case .showLiveTranscript: "Show Transcript"
             case .startTranscription, .startDictation, .startAsk: "Start"
+            case .startChat: "Send to \(model.assistantName ?? "Your Assistant")"
+            case .useGuide: "Use in Chat"
             case .runPrompt, .runOneOff: "Run Prompt"
             case .openSettings, .openSetup, .newPrompt: "Open"
             case .clearHistory: "Clear…"

@@ -24,6 +24,7 @@ struct PaletteSearchField: NSViewRepresentable {
         field.hint = placeholder
         field.setAccessibilityLabel(placeholder)
         if field.stringValue != controller.model.query { field.stringValue = controller.model.query }
+        field.showsHintAfterText = controller.model.commandSearch.searchesCommandsOnly && controller.model.query == "/"
         if !controller.model.isRenaming { field.restoreFocus() }
     }
 

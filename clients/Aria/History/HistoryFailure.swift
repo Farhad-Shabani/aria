@@ -36,7 +36,7 @@ enum HistoryFailure: Error, Equatable {
         case .chatNameTaken: "Another chat already has that name."
         case .cancelled: "Transcribing again was canceled."
         case .timeout: "Aria took too long to respond. Try again."
-        case .queryTooLong: "Use a shorter search."
+        case .queryTooLong: "Shorten the text to search history."
         case .nameTooLong: "Use a shorter name."
         case .tooLongToType: "This is too long to type. Copy it instead."
         case .copyFailed: "Aria couldn’t copy the text. Try again."

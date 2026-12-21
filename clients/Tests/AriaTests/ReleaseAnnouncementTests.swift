@@ -136,7 +136,7 @@ final class ReleaseAnnouncementTests: XCTestCase {
         inspection.models[0].files = .complete
         inspection.models[0].upgradeAvailable = false
         app.setupStatus.show(inspection)
-        XCTAssertTrue(controller.model.items.isEmpty)
-        XCTAssertNil(controller.model.selected)
+        XCTAssertFalse(controller.model.commands.contains { $0.action == action })
+        XCTAssertEqual(controller.model.selected?.command?.action, .startChat("upgrade"))
     }
 }

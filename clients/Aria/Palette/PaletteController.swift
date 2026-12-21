@@ -16,6 +16,7 @@ final class PaletteController: ObservableObject {
     /// The chat waiting on its delete to be confirmed.
     @Published var chatDeletion: ChatKey?
     @Published var changingServer: ModelChoice?
+    @Published var unsearchedChat: PaletteCommand?
     @Published private(set) var isSavingModel = false
     /// Where Return types text: the app in front when the palette opened.
     private(set) var frontApp: NSRunningApplication?
@@ -71,8 +72,8 @@ final class PaletteController: ObservableObject {
     private var savingDraft: Task<Void, Never>?
     /// Fetches an entry's text to type.
     private var typing: Task<Void, Never>?
-    /// The chat a follow-up on a text is starting.
-    private var starting: Task<Void, Never>?
+    @Published private var starting: Task<Void, Never>?
+    var isStartingChat: Bool { starting != nil }
     /// Reads the prompt Edit Prompt opens.
     private var editing: Task<Void, Never>?
     private var namingAssistants: Task<Void, Never>?
@@ -129,8 +130,8 @@ final class PaletteController: ObservableObject {
             .sink { [weak self] _ in self?.history.forgetCopied() }
         visitChange =
             $model
-            .map(\.visit)
-            .removeDuplicates()
+            .map { ($0.visit, $0.query) }
+            .removeDuplicates(by: ==)
             .sink { [weak self] _ in self?.cancelPageWork() }
         systemTranscriptionChange = systemTranscription.$isRunning
             .removeDuplicates()
@@ -152,8 +153,8 @@ final class PaletteController: ObservableObject {
             .sink { [weak self] in self?.model.replace(upgrade: $0) }
         unsavedChange = unsaved.$transcripts
             .sink { [weak self] transcripts in self?.model.replace(unsaved: transcripts) }
-        entriesChange = history.$days
-            .sink { [weak self] days in self?.model.replace(entries: days.flatMap(\.items)) }
+        entriesChange = history.$results
+            .sink { [weak self] results in self?.model.replace(history: results?.byDay) }
         // The model owns what the list is narrowed to. History only follows.
         filterChange =
             $model
@@ -180,15 +181,25 @@ final class PaletteController: ObservableObject {
                 Task { @MainActor in self?.chord.bind(chord) }
             }
         historySettingChange = settings.$snapshot
-            .map { $0?.historyEnabled ?? false }
+            .compactMap { [weak settings] _ in settings?.confirmed?.historyEnabled }
             .removeDuplicates()
             .sink { [weak self] keepsHistory in
-                self?.model.keepsHistory = keepsHistory
-                self?.chats.keepsHistory = keepsHistory
+                guard let self else { return }
+                model.keepsHistory = keepsHistory
+                chats.keepsHistory = keepsHistory
+                guard panel.isVisible else { return }
+                if keepsHistory {
+                    history.open(query: model.searchesHistory ? model.query : "", section: model.section)
+                } else {
+                    history.close()
+                }
             }
         assistantChange = settings.$assistantName
             .removeDuplicates()
-            .sink { [weak self] name in self?.model.assistantName = name }
+            .sink { [weak self] name in
+                self?.unsearchedChat = nil
+                self?.model.assistantName = name
+            }
         modelChange = settings.$snapshot
             .compactMap { [weak settings] _ in settings?.confirmed.map(ModelCatalog.Selection.init) }
             .removeDuplicates()
@@ -261,6 +272,10 @@ final class PaletteController: ObservableObject {
             // palette opens on it over the app in front.
             close()
             ask.press()
+        case .startChat(let question, let guide):
+            startChat(question, context: guide.map(ChatContext.guide))
+        case .useGuide(let guide):
+            model.use(guide)
         case .showHistory(let section):
             model.show(section: section)
         case .clearHistory:
@@ -403,18 +418,41 @@ final class PaletteController: ObservableObject {
             // Back to resting, so the selection follows the reply to this follow-up.
             model.messageSelection = MessageSelection()
         case .start(let quote, let entry)?:
-            guard starting == nil else { return }
-            let question = model.followUp
-            starting = Task {
-                defer { starting = nil }
-                await chats.startNew(question, quoting: quote, from: entry)
-                guard !Task.isCancelled else { return }
-                showChat()
-            }
+            startChat(model.followUp, context: .quote(text: quote, entry: entry))
         case .type(let text)?:
             deliver(text)
         case nil:
             break
+        }
+    }
+
+    private func startChat(_ question: String, context: ChatContext?, checkingHistory: Bool = false) {
+        guard starting == nil else { return }
+        let confirmed = settings?.confirmed
+        starting = Task {
+            defer { if !Task.isCancelled { starting = nil } }
+            guard !Task.isCancelled else { return }
+            if checkingHistory {
+                if let settings, confirmed == nil { await settings.sync() }
+                let searched =
+                    if model.keepsHistory || confirmed?.historyEnabled == true {
+                        await history.waitForSearch(matching: question)
+                    } else {
+                        settings?.confirmed?.historyEnabled == false
+                    }
+                guard !Task.isCancelled, let command = model.selected?.command,
+                    command.action == .startChat(question), model.selectedIndex == 0
+                else { return }
+                guard searched else {
+                    unsearchedChat = command
+                    return
+                }
+            }
+            let assistant = (confirmed ?? settings?.confirmed).flatMap { $0.hasAssistantID ? $0.assistantID : nil }
+            await chats.startNew(question, context: context, expectedAssistant: assistant)
+            guard !Task.isCancelled else { return }
+            if model.page == .commands { model.finishChatDraft() }
+            showChat()
         }
     }
 
@@ -444,6 +482,10 @@ final class PaletteController: ObservableObject {
     /// history. Anything else, or with no app to type into, is chosen.
     func chooseSelected() {
         guard let item = model.selected else { return }
+        if case .startChat(let question, nil) = item.command?.action, model.selectedIndex == 0, model.searchesHistory {
+            startChat(question, context: nil, checkingHistory: true)
+            return
+        }
         guard decisions.typesOnReturn(item) else { return choose(item) }
         switch item {
         case .result(let result):
@@ -869,7 +911,11 @@ final class PaletteController: ObservableObject {
     /// Closing the palette or leaving the page cancels these, so a follow-up asks nothing.
     private func cancelPageWork() {
         typing?.cancel()
-        starting?.cancel()
+        if let starting {
+            starting.cancel()
+            self.starting = nil
+        }
+        if unsearchedChat != nil { unsearchedChat = nil }
         editing?.cancel()
     }
 

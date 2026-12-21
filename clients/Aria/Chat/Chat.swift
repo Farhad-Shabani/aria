@@ -302,6 +302,8 @@ struct ChatAsk: Identifiable, Equatable {
         case .assistantSignedOut: "The assistant is signed out. Sign in, then ask again."
         case .assistantUnavailable: "The assistant isn’t installed. Choose one in Settings."
         case .assistantTimeout: "The assistant took too long to reply. Ask again."
+        case .promptMissing: "This prompt or skill is no longer available. Choose another one."
+        case .promptUnreadable: "Aria can’t read this prompt’s file. Check it in Settings."
         case .busy: "Aria is busy. Ask again in a moment."
         case .cancelled: "You stopped this question."
         default: failed

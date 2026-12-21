@@ -7,6 +7,7 @@ final class HistoryStateTests: XCTestCase {
     @MainActor
     private final class Harness {
         var entries = [item(2), item(1)]
+        var listFailure: HistoryFailure?
         var deletionFails = false
         var copied = [String]()
         var listedSections = [HistorySection?]()
@@ -22,6 +23,7 @@ final class HistoryStateTests: XCTestCase {
             .init(
                 list: { _, section, _ in
                     self.listedSections.append(section)
+                    if let failure = self.listFailure { throw failure }
                     return HistoryPage(items: self.entries.filter { section == nil || $0.kind.section == section })
                 },
                 get: { id in
@@ -199,12 +201,14 @@ final class HistoryStateTests: XCTestCase {
         XCTAssertEqual(days.map { $0.items.map(\.id) }, [[3], [2, 1]])
     }
 
-    func testDaysFollowTheListedItems() async {
+    func testThePaletteListsTheNewestDayFirst() async {
         let harness = Harness()
+        harness.entries[1].created.addTimeInterval(86_400)
         let state = HistoryState(effects: harness.effects)
+        let controller = palette(history: state)
         state.refresh()
         await waitUntil { !state.items.isEmpty }
-        XCTAssertEqual(state.days.map { $0.items.map(\.id) }, [[2, 1]])
+        XCTAssertEqual(controller.model.items.compactMap(\.entry?.id), [1, 2])
         state.close()
     }
 
@@ -226,6 +230,157 @@ final class HistoryStateTests: XCTestCase {
         XCTAssertEqual(state.items.map(\.id), [1])
         XCTAssertEqual(state.query, "new")
         state.close()
+    }
+
+    private func palette(
+        history: HistoryState, keepsHistory: Bool = true,
+        resolve: @escaping () async throws -> ChatTarget = {
+            XCTFail("The search must not reach the assistant")
+            throw HistoryFailure.failed
+        }
+    ) -> PaletteController {
+        let app = AppDelegate()
+        var effects = Chats.Effects.live
+        effects.resolve = resolve
+        let controller = PaletteController(
+            prompts: app.promptHotkeys, ask: app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
+            history: history, chats: Chats(effects: effects), unsaved: app.unsavedTranscripts, events: DaemonEvents(),
+            setup: app.setupStatus, settingsHealth: app.settingsHealth, announcements: app.announcements,
+            openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {})
+        controller.model.keepsHistory = keepsHistory
+        return controller
+    }
+
+    func testReturnBeforeHistoryArrivesDoesNotSendAMatchingSearchToTheAssistant() async {
+        let history = HistoryState(effects: Harness().effects)
+        let controller = palette(history: history)
+        history.open()
+        defer { history.close() }
+        controller.model.query = "Text"
+        history.refresh()
+        controller.chooseSelected()
+        await waitUntil { !history.isLoading && !controller.isStartingChat }
+        XCTAssertEqual(controller.model.selected?.entry?.id, 2)
+    }
+
+    func testFailedRefreshOfAnEmptySearchRequiresConfirmationEvenAfterItFinishes() async {
+        let harness = Harness()
+        harness.entries = []
+        let history = HistoryState(effects: harness.effects)
+        let controller = palette(history: history)
+        controller.model.query = "private notes"
+        history.open(query: controller.model.query)
+        defer { history.close() }
+        await waitUntil { !history.isLoading }
+        harness.listFailure = .storage
+        history.askSaved()
+        await waitUntil { history.error == .storage }
+        controller.chooseSelected()
+        await waitUntil { !controller.isStartingChat }
+        XCTAssertEqual(controller.unsearchedChat?.action, .startChat("private notes"))
+        controller.model.query = "edited"
+        XCTAssertNil(controller.unsearchedChat)
+    }
+
+    func testFailedRefreshDropsTheSelectedMatchAndRequiresConfirmationToSend() async {
+        let harness = Harness()
+        let history = HistoryState(effects: harness.effects)
+        let controller = palette(history: history)
+        controller.model.query = "Text"
+        history.open(query: controller.model.query)
+        defer { history.close() }
+        await waitUntil { history.detail != nil }
+        controller.model.moveSelection(by: 1)
+        XCTAssertEqual(controller.model.selected?.entry?.id, 1)
+
+        harness.listFailure = .storage
+        history.askSaved()
+        await waitUntil { history.error == .storage }
+        XCTAssertNil(history.selectedID)
+        XCTAssertNil(history.detail)
+        XCTAssertTrue(controller.model.items.compactMap(\.historyItem).isEmpty)
+        XCTAssertEqual(controller.model.selected?.command?.action, .startChat("Text"))
+        controller.chooseSelected()
+        await waitUntil { !controller.isStartingChat }
+        XCTAssertEqual(controller.unsearchedChat?.action, .startChat("Text"))
+    }
+
+    func testClearCannotLeaveCachedRowsWhenHistoryCannotBeReadAgain() async {
+        let harness = Harness()
+        let history = HistoryState(effects: harness.effects)
+        let controller = palette(history: history)
+        history.open()
+        defer { history.close() }
+        await waitUntil { history.detail != nil }
+        controller.model.query = String(repeating: "a", count: HistoryState.maximumQueryBytes + 1)
+        await waitUntil { history.error == .queryTooLong }
+        harness.listFailure = .storage
+        history.clear()
+        await waitUntil { harness.clearCalls == 1 && !history.isClearing }
+
+        controller.model.query = ""
+        XCTAssertNil(controller.model.selected?.historyItem)
+        history.refresh()
+        await waitUntil { history.error == .storage }
+        XCTAssertTrue(controller.model.items.compactMap(\.historyItem).isEmpty)
+    }
+
+    func testReturnWithUnknownHistorySettingsNeverTreatsHistoryAsOff() async {
+        let controller = palette(history: HistoryState(effects: Harness().effects), keepsHistory: false)
+        controller.track(DaemonSettings(transport: FakeSettingsTransport()))
+        controller.model.query = "private notes"
+        controller.chooseSelected()
+        await waitUntil { !controller.isStartingChat }
+        XCTAssertEqual(controller.unsearchedChat?.action, .startChat("private notes"))
+    }
+
+    func testReturnWaitsForTheReplacementSearchWhenAnotherChatSaves() async {
+        var effects = Harness().effects
+        var replies: [CheckedContinuation<HistoryPage, Error>] = []
+        effects.list = { _, _, _ in try await withCheckedThrowingContinuation { replies.append($0) } }
+        let history = HistoryState(effects: effects)
+        let controller = palette(history: history)
+        controller.model.query = "Text"
+        history.open(query: controller.model.query)
+        defer { history.close() }
+        await waitUntil { replies.count == 1 }
+        replies.removeFirst().resume(returning: HistoryPage(items: []))
+        await waitUntil { !history.isLoading }
+        history.dictationEnded()
+        controller.chooseSelected()
+        await waitUntil { replies.count == 1 }
+        history.askSaved()
+        replies.removeFirst().resume(returning: HistoryPage(items: []))
+        await waitUntil { replies.count == 1 }
+        XCTAssertTrue(controller.isStartingChat)
+        replies.removeFirst().resume(returning: HistoryPage(items: [Self.item(2)]))
+        await waitUntil { !history.isLoading && !controller.isStartingChat }
+        XCTAssertNil(controller.unsearchedChat)
+        XCTAssertEqual(controller.model.selected?.entry?.id, 2)
+    }
+
+    func testEditingThenReturningImmediatelyStartsOnlyTheCorrectedQuestion() async throws {
+        var resolutions: [CheckedContinuation<ChatTarget, Error>] = []
+        let controller = palette(history: HistoryState(effects: Harness().effects), keepsHistory: false) {
+            try await withCheckedThrowingContinuation { resolutions.append($0) }
+        }
+        let transport = FakeSettingsTransport()
+        transport.snapshots = [.with { $0.settings.historyEnabled = false }]
+        let settings = DaemonSettings(transport: transport)
+        await settings.sync()
+        controller.track(settings)
+        controller.model.query = "first question"
+        controller.chooseSelected()
+        await waitUntil { resolutions.count == 1 }
+        let first = try XCTUnwrap(resolutions.first)
+        controller.model.query = "corrected question"
+        controller.chooseSelected()
+        first.resume(throwing: CancellationError())
+        await waitUntil { resolutions.count == 2 }
+        XCTAssertTrue(controller.isStartingChat)
+        controller.model.query = ""
+        try XCTUnwrap(resolutions.dropFirst().first).resume(throwing: CancellationError())
+        XCTAssertNil(controller.chats.shown)
     }
 
     func testRefreshKeepsSelectionBeyondFirstPage() async {

@@ -7,8 +7,15 @@ struct PaletteCommandsPage: View {
     @ObservedObject var unsaved: UnsavedTranscripts
     @ObservedObject var chats: Chats
     @ObservedObject var microphones: Microphones
+    var listSkills: () async throws -> [ChatGuide] = ChatClient.listChatSkills
     var announce: @MainActor (String) -> Void = NSAccessibility.announce
     @State private var announcedID: String?
+    @State private var skillLoad = SkillLoad.idle
+
+    private enum SkillLoad {
+        case idle, loading
+        case failed(String)
+    }
 
     var body: some View {
         PaletteBars {
@@ -62,6 +69,7 @@ struct PaletteCommandsPage: View {
                             BarDivider()
                         }
                         PaletteFooterButton(title: primaryAction, key: .return) { controller.chooseSelected() }
+                            .disabled(controller.isStartingChat)
                     }
                 }
             }
@@ -77,6 +85,17 @@ struct PaletteCommandsPage: View {
                 "All saved dictations, transcripts, and chats will be deleted, with their recordings "
                     + "and transcript files. This can’t be undone. Your history setting won’t change."
             )
+        }
+        .confirmationDialog(
+            "Send without searching history?",
+            isPresented: Binding(
+                get: { controller.unsearchedChat != nil }, set: { if !$0 { controller.unsearchedChat = nil } }),
+            titleVisibility: .visible, presenting: controller.unsearchedChat
+        ) { command in
+            Button("Send to \(command.detail ?? "Your Assistant")") { controller.run(command) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Aria couldn’t check for matches. Send the search text as a new chat?")
         }
         .announcingNotes(of: history)
         .onChange(of: controller.model.headerAnnouncement, initial: true) { previous, item in
@@ -110,10 +129,34 @@ struct PaletteCommandsPage: View {
         .task(id: controller.model.isListingMicrophones) {
             if controller.model.isListingMicrophones { await microphones.run() }
         }
+        .task(id: skillSearch) { await loadSkills() }
         .task(id: controller.model.catalogVisit) {
             if let visit = controller.model.catalogVisit, controller.model.isLoadingModels {
                 await controller.loadModels(from: visit)
             }
+        }
+    }
+
+    private var skillSearch: String? {
+        controller.model.commandSearch.searchesCommandsOnly ? controller.model.assistantName ?? "" : nil
+    }
+
+    private func loadSkills() async {
+        guard skillSearch != nil else {
+            skillLoad = .idle
+            return
+        }
+        skillLoad = .loading
+        do {
+            let skills = try await listSkills()
+            guard !Task.isCancelled else { return }
+            controller.model.replace(skills: skills)
+            skillLoad = .idle
+        } catch {
+            guard !Task.isCancelled else { return }
+            let message = "Couldn’t load skills. Reopen / to retry."
+            skillLoad = .failed(message)
+            announce(message)
         }
     }
 
@@ -123,7 +166,10 @@ struct PaletteCommandsPage: View {
                 .foregroundStyle(.secondary)
                 .frame(width: PaletteRowMetrics.symbolWidth)
                 .accessibilityHidden(true)
-            if let input = controller.model.input {
+            if let guide = controller.model.chatGuide {
+                PaletteTag(title: guide.name, symbol: guide.symbol)
+                    .help("Esc removes it.")
+            } else if let input = controller.model.input {
                 PaletteTag(title: input.name, symbol: input.kind.symbol)
                     .help("Prompts run on this. Esc removes it.")
                     .accessibilityLabel("Prompt input: \(input.name)")
@@ -181,7 +227,11 @@ struct PaletteCommandsPage: View {
             }
             .overlay {
                 if controller.model.items.isEmpty && (!controller.model.searchesHistory || !history.isLoading) {
-                    if controller.model.isLoadingModels {
+                    if controller.model.chatGuide != nil {
+                        ContentUnavailableView("Type a Message", systemImage: "bubble.left")
+                    } else if case .loading = skillLoad {
+                        ProgressView("Loading skills…")
+                    } else if controller.model.isLoadingModels {
                         ProgressView("Loading models…")
                     } else if controller.model.areModelsUnavailable {
                         ContentUnavailableView("Models Unavailable", systemImage: "sparkles")
@@ -202,11 +252,16 @@ struct PaletteCommandsPage: View {
     }
 
     private var placeholder: String {
+        if controller.model.chatGuide != nil { return "Message \(controller.model.assistantName ?? "your assistant")" }
         if controller.model.listing == .models { return "Search models or assistants" }
         if controller.model.isListingMicrophones { return "Search microphones" }
         if controller.model.listing == .dictionary { return "Search your dictionary" }
         if controller.model.input != nil { return "Search prompts" }
-        return "Search"
+        if controller.model.section != nil { return "Search" }
+        if controller.model.commandSearch.searchesCommandsOnly { return "Search commands, prompts, and skills" }
+        return controller.model.keepsHistory
+            ? "Type / for commands, search history, or start a chat"
+            : "Type / for commands or start a chat"
     }
 
     @ViewBuilder
@@ -290,7 +345,11 @@ struct PaletteCommandsPage: View {
 
     @ViewBuilder
     private var footerNote: some View {
-        if controller.model.listing == .models {
+        if controller.isStartingChat {
+            PaletteFooterProgress("Starting chat…")
+        } else if controller.model.chatGuide != nil {
+            Text("Esc to go back")
+        } else if controller.model.listing == .models {
             if controller.isSavingModel {
                 PaletteFooterProgress("Saving…")
             } else if let failure = controller.model.modelSaveFailure?.message ?? controller.model.modelDiscoveryFailure
@@ -320,12 +379,19 @@ struct PaletteCommandsPage: View {
         } else if let failure = chats.lastStop?.failure {
             NoticeText(notice: failure)
         } else if controller.model.commandSearch.searchesCommandsOnly {
-            Text("Esc to search everything")
+            switch skillLoad {
+            case .failed(let message):
+                NoticeText(notice: message)
+            case .loading where !controller.model.items.isEmpty:
+                PaletteFooterProgress("Loading skills…")
+            case .loading, .idle:
+                Text("Esc to search everything")
+            }
         } else if let failure = unsaved.listFailure {
             // Unsaved transcripts appear when history is off, so this outranks it.
             NoticeText(notice: failure)
         } else if !controller.model.keepsHistory {
-            Text("Nothing is saved.")
+            Text(LocalizedStringKey(PaletteModel.historyOffNotice))
         } else if let error = history.error {
             NoticeText(notice: error.message)
         } else if history.isClearing {
@@ -371,7 +437,6 @@ private struct DictionaryNoticeText: View {
     }
 }
 
-/// A capsule in the search field naming the prompt input or the history section.
 private struct PaletteTag: View {
     private static let maxWidth: CGFloat = 160
 

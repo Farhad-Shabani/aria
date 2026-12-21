@@ -10,12 +10,15 @@ final class PaletteTests: XCTestCase {
         HistoryItem(id: id, created: Date(timeIntervalSince1970: seconds), text: "Text \(id)", status: .success)
     }
 
-    private func openModel(isSystemTranscriptionRunning: Bool = false, history: [HistoryItem]? = nil) -> PaletteModel {
+    private func openModel(
+        isSystemTranscriptionRunning: Bool = false, history: [HistoryItem]? = nil, query: String = ""
+    ) -> PaletteModel {
         var model = PaletteModel()
         model.reset(prompts: prompts, isSystemTranscriptionRunning: isSystemTranscriptionRunning)
+        model.query = query
         if let history {
             model.keepsHistory = true
-            model.replace(entries: history)
+            model.replace(history: .init(query: query, section: nil, items: history))
         }
         return model
     }
@@ -31,11 +34,12 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(gesture.press(isOpen: true) { _ in true }, .close)
     }
 
-    func testOnlyTheFirstNinePromptsGetANumberAndSettingsComesLast() {
+    func testOnlyTheFirstNinePromptsGetANumberAndSettingsComesLast() throws {
         let rows = openModel().commands
 
         XCTAssertEqual(rows.compactMap(\.number), Array(1...9))
-        XCTAssertNil(rows.first { $0.id == prompts[9].id }?.number)
+        let tenth = try XCTUnwrap(rows.first { $0.action == .runPrompt(id: prompts[9].id) })
+        XCTAssertNil(tenth.number)
         XCTAssertEqual(rows.last?.action, .openSettings(nil))
     }
 
@@ -119,6 +123,8 @@ final class PaletteTests: XCTestCase {
         var model = openModel(isSystemTranscriptionRunning: true, history: [Self.entry(1, at: 100)])
         model.show(section: .dictation)
 
+        XCTAssertNil(model.selected, "no selection from the previous section while loading")
+        model.replace(history: .init(query: "", section: .dictation, items: [Self.entry(1, at: 100)]))
         XCTAssertEqual(model.items.map(\.id), ["entry-1"], "no commands, no live row")
         XCTAssertNil(model.command(forNumber: 1))
         model.query = "x"
@@ -144,7 +150,7 @@ final class PaletteTests: XCTestCase {
         model.keepsHistory = true
         var named = Self.entry(1, at: 100)
         named.title = "Standup"
-        model.replace(entries: [Self.entry(2, at: 200), named])
+        model.replace(history: .init(query: "", section: nil, items: [Self.entry(2, at: 200), named]))
         model.select("entry-1")
 
         model.startRenaming(named)
@@ -171,8 +177,10 @@ final class PaletteTests: XCTestCase {
     }
 
     func testEscapeDropsThePromptInputAndReselectsItsRowBeforeWideningTheSection() {
-        var model = openModel(history: [Self.entry(2, at: 200), Self.entry(1, at: 100)])
+        var model = openModel(history: [])
         model.show(section: .dictation)
+        let entries = [Self.entry(2, at: 200), Self.entry(1, at: 100)]
+        model.replace(history: .init(query: "", section: .dictation, items: entries))
         model.attach(Self.entry(1, at: 100))
         model.show(.result)
 
@@ -185,13 +193,45 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.section, .dictation)
     }
 
+    func testEscapeFromPromptInputRestoresTheFilteredEntryBeforeReturn() {
+        let entry = Self.entry(1, at: 100)
+        var model = openModel(history: [Self.entry(2, at: 200), entry], query: "Text")
+        model.select("entry-1")
+        model.attach(entry)
+        model.query = "summarize"
+
+        XCTAssertFalse(model.escape())
+        XCTAssertEqual(model.input, entry)
+        XCTAssertFalse(model.escape())
+        XCTAssertEqual(model.query, "Text")
+        XCTAssertEqual(model.selected, .entry(entry))
+        XCTAssertEqual(PaletteActions(model: model).returnTitle(typingInto: nil), "Open")
+    }
+
+    func testEscapeFromPromptInputReselectsTheChatEvenAfterANewAsk() {
+        let entry = Self.chatRow(1, at: 100)
+        let other = Self.entry(3, at: 300)
+        var model = openModel(history: [other, entry], query: "Text")
+        model.moveSelection(by: 1)
+        model.openChat()
+        model.attach(entry)
+        let newest = Self.chatRow(2, at: 200)
+        model.replace(history: .init(query: "Text", section: nil, items: [other, newest]))
+
+        XCTAssertFalse(model.escape())
+        XCTAssertEqual(model.page, .chat)
+        XCTAssertFalse(model.escape())
+        XCTAssertEqual(model.selected?.historyItem, newest)
+    }
+
     func testCommandDigitRunsThatPromptOnTheSelectedEntryWhateverIsTyped() {
         var model = openModel()
         XCTAssertNil(model.prompt(forNumber: 2), "a command row has nothing to run on")
         model.keepsHistory = true
-        model.replace(entries: [Self.entry(1, at: 100)])
+        model.replace(history: .init(query: "", section: nil, items: [Self.entry(1, at: 100)]))
 
         model.query = "Text"
+        model.replace(history: .init(query: "Text", section: nil, items: [Self.entry(1, at: 100)]))
         model.select("entry-1")
 
         XCTAssertEqual(model.prompt(forNumber: 2)?.promptID, prompts[1].id)
@@ -479,7 +519,7 @@ final class PaletteTests: XCTestCase {
         var model = openModel(history: [Self.entry(1, at: 100)])
         model.toggleMenu(count: 3)
 
-        model.replace(entries: [Self.entry(2, at: 200), Self.entry(1, at: 100)])
+        model.replace(history: .init(query: "", section: nil, items: [Self.entry(2, at: 200), Self.entry(1, at: 100)]))
 
         XCTAssertEqual(model.menuIndex, 0)
     }
@@ -631,7 +671,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.selected?.command, .newTranscription)
 
         model.keepsHistory = true
-        model.replace(entries: [Self.entry(1, at: 100)])
+        model.replace(history: .init(query: "", section: nil, items: [Self.entry(1, at: 100)]))
         XCTAssertEqual(model.headerAnnouncement, announcement)
         XCTAssertEqual(model.selected?.entry?.id, 1)
         model.announcement = nil
@@ -728,7 +768,7 @@ final class PaletteTests: XCTestCase {
 
     func testWithNothingTypedSavedDictationsReplaceTheCommandsBelowTheLiveRow() {
         var model = openModel(isSystemTranscriptionRunning: true)
-        model.replace(entries: [Self.entry(2, at: 200), Self.entry(1, at: 100)])
+        model.replace(history: .init(query: "", section: nil, items: [Self.entry(2, at: 200), Self.entry(1, at: 100)]))
         XCTAssertEqual(model.items.compactMap(\.command), model.commands)
 
         model.keepsHistory = true
@@ -754,15 +794,15 @@ final class PaletteTests: XCTestCase {
 
     func testSlashBrowsesCommandsWithoutHistoryOrDictionaryActions() {
         var model = openModel(history: [Self.entry(1, at: 100)])
-        let commands = model.commands
+        let titles = model.commands.map(\.title)
         model.query = "/"
-        XCTAssertEqual(model.items, commands.map(PaletteItem.command))
+        XCTAssertEqual(model.items.compactMap(\.command?.title), titles)
         XCTAssertFalse(model.showsSectionPills)
         XCTAssertFalse(model.cycleSection(by: 1))
         XCTAssertNil(addAction(model))
         model.moveSelection(by: 1)
         XCTAssertEqual(model.selected?.command?.action, .startDictation)
-        model.replace(entries: [Self.entry(2, at: 200)])
+        model.replace(history: .init(query: "", section: nil, items: [Self.entry(2, at: 200)]))
         XCTAssertEqual(model.selected?.command?.action, .startDictation)
         XCTAssertFalse(model.escape())
         XCTAssertTrue(model.showsSectionPills)
@@ -786,17 +826,58 @@ final class PaletteTests: XCTestCase {
     }
 
     @MainActor
-    func testSlashKeepsTheFieldFocusedAndReturnRunsTheFilteredCommand() throws {
+    func testSlashKeepsTheFieldFocusedAndReturnRunsTheFilteredCommand() async throws {
+        try await withSearchField { controller, editor, host in
+            let owner: AnyObject? = editor.delegate
+            let field = try XCTUnwrap(owner as? FocusingTextField)
+            XCTAssertEqual(field.placeholderString, "Type / for commands, search history, or start a chat")
+            for text in ["/", "model"] {
+                editor.insertText(text, replacementRange: editor.selectedRange())
+                host.layoutSubtreeIfNeeded()
+                XCTAssertTrue(host.window?.firstResponder === editor)
+                let hint = field.subviews.compactMap { $0 as? NSTextField }.first
+                XCTAssertEqual(hint?.stringValue, text == "/" ? "Search commands, prompts, and skills" : nil)
+                XCTAssertEqual(field.accessibilityLabel(), "Search commands, prompts, and skills")
+            }
+            XCTAssertEqual(editor.string, "/model")
+            XCTAssertEqual(controller.model.selected?.command?.action, .listModels)
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            XCTAssertEqual(controller.model.listing, .models)
+            XCTAssertEqual(controller.model.query, "")
+        }
+    }
+
+    @MainActor
+    func testReturnStartsAnInlineSkillChatWithoutASecondReturn() async throws {
+        let skill = ChatGuide.skill(name: "draft", assistantID: .claudeCode)
+        try await withSearchField(skills: [skill]) { controller, editor, host in
+            editor.insertText("/draft", replacementRange: editor.selectedRange())
+            editor.insertText(" Write a reply", replacementRange: editor.selectedRange())
+            host.layoutSubtreeIfNeeded()
+            for _ in 0..<200 where controller.model.selected == nil { await Task.yield() }
+            XCTAssertEqual(editor.string, "/draft Write a reply")
+            XCTAssertEqual(controller.model.selected?.command?.action, .startChat("Write a reply", guide: skill))
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            XCTAssertTrue(controller.isStartingChat)
+            controller.model.query = ""
+            XCTAssertFalse(controller.isStartingChat)
+        }
+    }
+
+    @MainActor
+    private func withSearchField(
+        skills: [ChatGuide] = [], _ check: @MainActor (PaletteController, NSTextView, NSView) async throws -> Void
+    ) async throws {
         let app = AppDelegate()
         let controller = app.palette
         controller.model.reset(prompts: [], isSystemTranscriptionRunning: false)
         controller.model.keepsHistory = true
-        controller.model.replace(entries: [Self.entry(1, at: 100)])
+        controller.model.replace(history: .init(query: "", section: nil, items: [Self.entry(1, at: 100)]))
         let host = NSHostingView(
             rootView: PaletteCommandsPage(
                 controller: controller, systemTranscription: app.systemTranscriptionStatus, history: app.history,
                 unsaved: app.unsavedTranscripts, chats: app.chats, microphones: controller.microphones,
-                announce: { _ in }))
+                listSkills: { skills }, announce: { _ in }))
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: PalettePanel.size),
             styleMask: .borderless, backing: .buffered, defer: false)
@@ -805,17 +886,7 @@ final class PaletteTests: XCTestCase {
         window.contentView = host
         window.orderBack(nil)
         host.layoutSubtreeIfNeeded()
-        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
-        for text in ["/", "model"] {
-            editor.insertText(text, replacementRange: editor.selectedRange())
-            host.layoutSubtreeIfNeeded()
-            XCTAssertTrue(window.firstResponder === editor)
-        }
-        XCTAssertEqual(editor.string, "/model")
-        XCTAssertEqual(controller.model.selected?.command?.action, .listModels)
-        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        XCTAssertEqual(controller.model.listing, .models)
-        XCTAssertEqual(controller.model.query, "")
+        try await check(controller, XCTUnwrap(window.firstResponder as? NSTextView), host)
     }
 
     @MainActor
@@ -844,6 +915,7 @@ final class PaletteTests: XCTestCase {
         var model = openModel(history: [entry])
         model.show(section: .dictation)
         model.query = "/settings"
+        model.replace(history: .init(query: "/settings", section: .dictation, items: [entry]))
         XCTAssertEqual(model.items, [.entry(entry)])
         model.show(section: nil)
         model.attach(entry)
@@ -851,12 +923,159 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.selected?.command?.action, .runOneOff("/model"))
     }
 
-    func testTypingShowsMatchingCommandsBeforeMatchingDictations() {
-        var model = openModel(history: [Self.entry(1, at: 100)])
+    @MainActor
+    func testInlineMessageOffersBothGuidesWithoutSearchingHistory() {
+        let app = AppDelegate()
+        let controller = app.palette
+        let prompt = Aria_Daemon_V1_Prompt.stub(file: "/Draft.md")
+        let skill = ChatGuide.skill(name: "draft", assistantID: .codex)
+        controller.model.reset(prompts: [prompt], isSystemTranscriptionRunning: false)
+        controller.model.assistantName = "Codex"
+        controller.model.query = "/draft   Reply to Sam about /release"
+        controller.model.replace(skills: [skill])
 
-        model.query = "sett"
+        XCTAssertEqual(controller.model.items.map(\.spokenTitle), ["Start New Chat, Prompt", "Start New Chat, Skill"])
+        XCTAssertEqual(
+            controller.model.selected?.command?.action,
+            .startChat("Reply to Sam about /release", guide: .prompt(id: prompt.id, name: "Draft")))
+        controller.model.moveSelection(by: 1)
+        XCTAssertEqual(
+            controller.model.selected?.command?.action, .startChat("Reply to Sam about /release", guide: skill))
+        XCTAssertEqual(controller.returnTitle, "Send to Codex")
+        XCTAssertEqual(app.history.query, "")
+        XCTAssertNil(controller.model.unlistedWord)
+    }
 
-        XCTAssertEqual(model.items.map(\.id), ["settings", "entry-1"])
+    func testInlineChatRequiresACompleteNameAndUsesTheLongestMatchingPrompt() {
+        var model = openModel()
+        let prompt = Aria_Daemon_V1_Prompt.stub(file: "/Draft reply.md")
+        let guide = ChatGuide.prompt(id: prompt.id, name: prompt.name)
+        let skill = ChatGuide.skill(name: "draft", assistantID: .claudeCode)
+        model.replace(prompts: [prompt])
+        model.query = "/draft"
+        model.replace(skills: [skill])
+        for query in ["/dra hello", "/drafting hello", "/unknown hello"] {
+            model.query = query
+            XCTAssertNil(model.selected)
+        }
+        model.query = "/draft    "
+        XCTAssertEqual(model.commands.last?.action, .useGuide(skill))
+        model.query = "/draft reply"
+        XCTAssertEqual(model.selected?.command?.action, .useGuide(guide))
+        model.query = "/draft reply  Thanks  Sam"
+        XCTAssertEqual(model.selected?.command?.action, .startChat("Thanks  Sam", guide: guide))
+    }
+
+    @MainActor
+    func testSlashDistinguishesAPromptFromASkillWithTheSameName() {
+        let app = AppDelegate()
+        let controller = app.palette
+        let prompt = Aria_Daemon_V1_Prompt.stub(file: "/draft.md")
+        let skill = ChatGuide.skill(name: "draft", assistantID: .codex)
+        controller.model.reset(prompts: [prompt], isSystemTranscriptionRunning: false)
+        controller.model.query = "draft"
+        XCTAssertEqual(controller.model.selected?.command?.action, .runPrompt(id: prompt.id))
+
+        controller.model.query = "/dra"
+        controller.model.replace(skills: [skill])
+        XCTAssertEqual(controller.model.items.map(\.spokenTitle), ["draft, Prompt", "draft, Skill"])
+        XCTAssertEqual(controller.returnTitle, "Use in Chat")
+        controller.chooseSelected()
+        XCTAssertEqual(controller.model.chatGuide, .prompt(id: prompt.id, name: "draft"))
+        XCTAssertNil(controller.returnTitle)
+        XCTAssertFalse(controller.model.escape())
+        XCTAssertEqual(controller.model.query, "/")
+
+        controller.model.replace(skills: [skill])
+        controller.model.query = "/draft"
+        controller.model.moveSelection(by: 1)
+        controller.chooseSelected()
+        XCTAssertEqual(controller.model.chatGuide, skill)
+        controller.model.query = "settings"
+        XCTAssertFalse(controller.model.searchesHistory)
+        XCTAssertNil(controller.model.unlistedWord)
+        XCTAssertEqual(controller.model.selected?.command?.action, .startChat("settings", guide: skill))
+        XCTAssertEqual(app.history.query, "draft", "the message is not a search")
+    }
+
+    func testReturningToSlashOffersNoPreviousSkillsUntilDiscoverySucceeds() {
+        var model = openModel()
+        let skill = ChatGuide.skill(name: "draft", assistantID: .codex)
+        model.query = "/"
+        model.replace(skills: [skill])
+        model.show(.phonePairing)
+
+        XCTAssertFalse(model.escape())
+        model.query = "/draft"
+        XCTAssertNil(model.selected)
+        model.replace(skills: [skill])
+        XCTAssertEqual(model.selected?.command?.action, .useGuide(skill))
+    }
+
+    func testAnUnrelatedChatKeepsTheGuidedDraftUntilItIsSent() {
+        var model = openModel(history: [])
+        let guide = ChatGuide.skill(name: "draft", assistantID: .codex)
+        model.use(guide)
+        model.query = "settings"
+
+        model.openChat()
+        XCTAssertFalse(model.searchesHistory)
+        model.attach(Self.chatRow(1, at: 100))
+        XCTAssertFalse(model.escape())
+        XCTAssertEqual(model.page, .chat)
+        XCTAssertFalse(model.escape())
+        XCTAssertEqual(model.chatGuide, guide)
+        XCTAssertEqual(model.selected?.command?.action, .startChat("settings", guide: guide))
+
+        model.finishChatDraft()
+        model.openChat()
+        XCTAssertFalse(model.escape())
+        XCTAssertNil(model.chatGuide)
+        XCTAssertEqual(model.query, "")
+        XCTAssertTrue(model.searchesHistory)
+    }
+
+    func testPromptAndSettingsSelectIndependentlyAndUseTheStoredPromptID() throws {
+        var model = openModel()
+        let prompt = Aria_Daemon_V1_Prompt.stub(file: "/settings.md", id: "settings")
+        model.replace(prompts: [prompt])
+        let row = try XCTUnwrap(model.command(forNumber: 1))
+        model.select(PaletteCommand.settings.id)
+        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
+        model.select(row.id)
+        XCTAssertEqual(model.selected?.command?.action, .runPrompt(id: prompt.id))
+        XCTAssertEqual(PaletteActions(model: model).all.first?.kind, .editPrompt(id: prompt.id))
+
+        model.query = "/settings"
+        XCTAssertEqual(model.selected?.command?.action, .useGuide(.prompt(id: prompt.id, name: prompt.name)))
+        model.select(PaletteCommand.settings.id)
+        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
+    }
+
+    func testReturnPrefersMatchesButTheLastRowSendsTheQueryToTheAssistant() {
+        var model = openModel(history: [Self.entry(1, at: 100)], query: "sett")
+        model.assistantName = "Codex"
+
+        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.selected?.entry?.id, 1)
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.selected?.command?.action, .startChat("sett"))
+        XCTAssertEqual(model.selected?.spokenTitle, "Start New Chat, Codex")
+        XCTAssertEqual(
+            PaletteActions(model: model, hasFrontApp: true).returnTitle(typingInto: "Notes"), "Send to Codex")
+    }
+
+    func testAnInvalidatedSelectionDoesNotFallThroughToStartNewChat() {
+        var model = openModel(history: [Self.entry(1, at: 100)], query: "sett")
+        model.moveSelection(by: 1)
+        model.toggleMenu(count: 2)
+        XCTAssertEqual(model.selected?.entry?.id, 1)
+
+        model.replace(history: nil)
+
+        XCTAssertNil(model.menuIndex)
+        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
     }
 
     func testAnEmptyHistoryStillShowsTheCommands() {
@@ -866,8 +1085,7 @@ final class PaletteTests: XCTestCase {
     }
 
     func testTheSelectedRowNamesItselfForVoiceOver() {
-        var model = openModel(history: [Self.entry(1, at: 100)])
-        model.query = "sett"
+        var model = openModel(history: [Self.entry(1, at: 100)], query: "sett")
         XCTAssertEqual(model.selected?.spokenTitle, "Settings…")
 
         model.moveSelection(by: 1)
@@ -883,7 +1101,7 @@ final class PaletteTests: XCTestCase {
         var model = openModel(history: [Self.entry(1, at: 100)])
         XCTAssertEqual(model.selected?.entry?.id, 1)
 
-        model.replace(entries: [Self.entry(2, at: 200), Self.entry(1, at: 100)])
+        model.replace(history: .init(query: "", section: nil, items: [Self.entry(2, at: 200), Self.entry(1, at: 100)]))
 
         XCTAssertEqual(model.selected?.entry?.id, 2)
     }
@@ -892,7 +1110,8 @@ final class PaletteTests: XCTestCase {
         var model = openModel(history: [Self.entry(2, at: 200), Self.entry(1, at: 100)])
         model.select("entry-1")
 
-        model.replace(entries: [Self.entry(3, at: 300), Self.entry(2, at: 200), Self.entry(1, at: 100)])
+        let entries = [Self.entry(3, at: 300), Self.entry(2, at: 200), Self.entry(1, at: 100)]
+        model.replace(history: .init(query: "", section: nil, items: entries))
 
         XCTAssertEqual(model.selected?.entry?.id, 1)
     }
@@ -1098,23 +1317,21 @@ final class PaletteTests: XCTestCase {
     }
 
     func testASearchKeepsHistoryFirstAndOffersAddInTheFooter() {
-        var model = openModel(history: [Self.entry(1, at: 100)])
-        model.query = " Adzviser "
-        XCTAssertEqual(model.items.map(\.id), [PaletteItem.entry(Self.entry(1, at: 100)).id])
+        let model = openModel(history: [Self.entry(1, at: 100)], query: " Adzviser ")
         XCTAssertEqual(model.selected?.entry?.id, 1)
         XCTAssertEqual(addAction(model), PaletteAction(kind: .addWord("Adzviser"), isInFooter: true))
         XCTAssertEqual(addAction(model)?.key, .addWord)
     }
 
-    func testASearchWithNoMatchSelectsNothingAndStillOffersAdd() {
-        var model = openModel(history: [])
+    func testASearchNeverTypesAPreviousResultAndStillOffersAdd() {
+        var model = openModel(history: [Self.entry(1, at: 100)])
         model.query = "Adzviser"
-        XCTAssertNil(model.selected)
+        XCTAssertEqual(model.selected?.command?.action, .startChat("Adzviser"))
         XCTAssertEqual(
             PaletteActions(model: model, phonePairingStatus: .loading).all,
             [PaletteAction(kind: .addWord("Adzviser"), isInFooter: true)])
 
-        model.replace(entries: [Self.entry(2, at: 200)])
+        model.replace(history: .init(query: "Adzviser", section: nil, items: [Self.entry(2, at: 200)]))
         XCTAssertEqual(model.selected?.entry?.id, 2, "a search after a miss rests on its match")
     }
 
@@ -1125,13 +1342,14 @@ final class PaletteTests: XCTestCase {
 
         model.read(dictionary: ["db2"], request: model.beginDictionaryRead())
         XCTAssertNil(addAction(model))
-        XCTAssertNil(model.selected)
+        XCTAssertEqual(model.selected?.command?.action, .startChat("db2"))
     }
 
     func testNothingTypedAPromptInputOrASectionOffersNoAdd() {
         var model = openModel(history: [Self.entry(1, at: 100)])
         model.query = "  "
         XCTAssertNil(addAction(model))
+        XCTAssertEqual(model.items.compactMap(\.command), model.commands)
 
         model.attach(Self.entry(1, at: 100))
         model.query = "Adzviser"

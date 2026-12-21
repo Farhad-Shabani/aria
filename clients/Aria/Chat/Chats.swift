@@ -3,6 +3,27 @@ import os
 
 private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "Chats")
 
+enum ChatGuide: Equatable, Sendable {
+    case prompt(id: String, name: String)
+    case skill(name: String, assistantID: Aria_Daemon_V1_AssistantId)
+
+    var name: String {
+        switch self {
+        case .prompt(_, let name), .skill(let name, _): name
+        }
+    }
+}
+
+enum ChatContext: Equatable, Sendable {
+    case quote(text: String, entry: UInt64)
+    case guide(ChatGuide)
+
+    var source: (text: String, entry: UInt64)? {
+        if case .quote(let text, let entry) = self { return (text, entry) }
+        return nil
+    }
+}
+
 /// The chat the palette shows, one at a time, and the chats closed while they reply. An ask goes
 /// on in the daemon while its chat is closed, and shows again when the chat reopens.
 @MainActor
@@ -24,11 +45,9 @@ final class Chats: ObservableObject {
 
     struct Effects {
         var resolve: () async throws -> ChatTarget
-        /// Sends a new chat's first question, with any quote, typing nothing. The daemon names
-        /// the chat.
         var start:
-            (_ text: String, _ quote: String?, _ target: ChatTarget, _ ownVoice: Bool) async throws ->
-                StartedChat
+            (_ text: String, _ context: ChatContext?, _ target: ChatTarget, _ ownVoice: Bool, _ tapCancels: Bool)
+                async throws -> StartedChat
         /// Sends a question in a chat, typing nothing, and returns its ticket. The daemon
         /// runs it in the folder it recorded for the chat, or in `folder` when it has none.
         var ask:
@@ -100,14 +119,21 @@ final class Chats: ObservableObject {
     }
 
     private func startNew(
-        _ question: String, quoting quote: String? = nil, from entry: UInt64? = nil, at target: ChatTarget,
-        input: Input
+        _ question: String, context: ChatContext? = nil, expectedAssistant: Aria_Daemon_V1_AssistantId? = nil,
+        at target: ChatTarget, input: Input
     ) {
-        show(makeChat(key: nil, folder: target.workdir, quote: quote))
-        let id = append(question, from: entry)
+        let id = showNew(question, context: context, folder: target.workdir)
+        if case .guide(.skill(_, let assistantID)) = context, assistantID != target.assistantID {
+            update(id) { $0.fail(id, "Your assistant changed. Choose a skill and ask again.", announce: true) }
+            return
+        }
+        if let expectedAssistant, expectedAssistant != target.assistantID {
+            update(id) { $0.fail(id, "Your assistant changed. Check Settings and ask again.", announce: true) }
+            return
+        }
         Task {
             do {
-                let started = try await effects.start(question, quote, target, input.ownVoice)
+                let started = try await effects.start(question, context, target, input.ownVoice, input.tapCancels)
                 update(id) { chat in
                     chat.named(started.chat, by: id)
                     chat.started(id, ticket: started.ticket)
@@ -118,22 +144,28 @@ final class Chats: ObservableObject {
         }
     }
 
-    /// Starts a chat quoting `quote`, the text of history entry `entry`. It shows once the daemon
-    /// picks a folder, or fails to.
-    func startNew(_ text: String, quoting quote: String, from entry: UInt64) async {
+    private func showNew(_ question: String, context: ChatContext?, folder: String?) -> ChatAsk.ID {
+        let source = context?.source
+        show(makeChat(key: nil, folder: folder, quote: source?.text))
+        return append(question, from: source?.entry)
+    }
+
+    func startNew(
+        _ text: String, context: ChatContext? = nil, expectedAssistant: Aria_Daemon_V1_AssistantId? = nil
+    ) async {
         let question = Self.question(text)
+        guard !question.isEmpty else { return }
         let target: ChatTarget
         do {
             target = try await effects.resolve()
         } catch {
             guard !Task.isCancelled else { return }
-            show(makeChat(key: nil, folder: nil, quote: quote))
-            let id = append(question, from: entry)
+            let id = showNew(question, context: context, folder: nil)
             update(id) { $0.fail(id, Self.message(for: error), announce: true) }
             return
         }
         guard !Task.isCancelled else { return }
-        startNew(question, quoting: quote, from: entry, at: target, input: .typed)
+        startNew(question, context: context, expectedAssistant: expectedAssistant, at: target, input: .typed)
     }
 
     var takesFollowUp: Bool {
@@ -433,7 +465,7 @@ extension Chats.Effects {
     static var live: Self {
         .init(
             resolve: { try await ChatClient.resolve() },
-            start: { try await ChatClient.start(text: $0, quoting: $1, at: $2, ownVoice: $3) },
+            start: { try await ChatClient.start(text: $0, context: $1, at: $2, ownVoice: $3, tapCancels: $4) },
             ask: { try await ChatClient.ask(text: $0, in: $1, folder: $2, ownVoice: $3, tapCancels: $4) },
             cancel: { try await ChatClient.cancel(chat: $0) },
             read: { try await HistoryClient.chat($0, before: $1) },

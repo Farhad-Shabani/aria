@@ -9,7 +9,32 @@ final class FocusingTextField: NSTextField {
     }
 
     var isDictating = false {
-        didSet { placeholderString = isDictating ? nil : hint }
+        didSet {
+            placeholderString = isDictating ? nil : hint
+            inlineHint?.isHidden = isDictating
+        }
+    }
+
+    // AppKit hides the placeholder once a search prefix occupies the field.
+    private var inlineHint: NSTextField?
+    var showsHintAfterText = false {
+        didSet {
+            guard showsHintAfterText != oldValue else { return }
+            inlineHint?.removeFromSuperview()
+            inlineHint = nil
+            guard showsHintAfterText, let hint, let font else { return }
+            let label = NSTextField(labelWithString: hint)
+            label.font = font
+            label.textColor = .placeholderTextColor
+            label.setAccessibilityElement(false)
+            label.isHidden = isDictating
+            label.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(label)
+            let width = ((stringValue + " ") as NSString).size(withAttributes: [.font: font]).width
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: width).isActive = true
+            label.firstBaselineAnchor.constraint(equalTo: firstBaselineAnchor).isActive = true
+            inlineHint = label
+        }
     }
 
     override init(frame: NSRect) {
