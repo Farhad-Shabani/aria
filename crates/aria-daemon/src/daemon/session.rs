@@ -21,7 +21,8 @@ use aria_settings::config::{AssistantId, ConfigError};
 use aria_settings::rpc::RpcFailure;
 use aria_settings::{ChatKey, ChatName, SettingsPatch, SettingsSnapshot, UpdateResult};
 use aria_voice::dictation::{
-    DictationOutcome, DictationRequest, DictationResult, DictationStage, RecordingId, StopMode,
+    DictationOutcome, DictationRequest, DictationResult, DictationStage, ProjectChoice,
+    RecordingId, StopMode,
 };
 use aria_voice::enrollment::{EnrolledSpeaker, EnrollmentRequest, EnrollmentResult};
 use aria_voice::speaker::SpeakerName;
@@ -204,17 +205,13 @@ impl DaemonSession {
         stop_mode: StopMode,
         observe: impl FnMut(&DictationStage),
     ) -> Result<Option<DictationResult>, ClientError> {
-        self.transcribe_in(
-            stop_mode,
-            aria_voice::dictation::ProjectChoice::Default,
-            observe,
-        )
+        self.transcribe_in(stop_mode, ProjectChoice::Default, observe)
     }
 
     pub fn transcribe_in(
         &self,
         stop_mode: StopMode,
-        project: aria_voice::dictation::ProjectChoice,
+        project: ProjectChoice,
         observe: impl FnMut(&DictationStage),
     ) -> Result<Option<DictationResult>, ClientError> {
         let outcome = self.request_dictation(
@@ -230,6 +227,19 @@ impl DaemonSession {
             DictationOutcome::Completed(result) => Some(result),
             DictationOutcome::StopAccepted => None,
         })
+    }
+
+    pub fn transcribe_for_ask(
+        &self,
+        stop_mode: StopMode,
+        project: ProjectChoice,
+        observe: impl FnMut(&DictationStage),
+    ) -> Result<Option<DictationResult>, RouteError> {
+        let heard = self.transcribe_in(stop_mode, project, observe)?;
+        if let Some(issue) = heard.as_ref().and_then(|result| result.recording_issue) {
+            return Err(RouteError::IncompleteRecording(issue));
+        }
+        Ok(heard)
     }
 
     pub fn route(
@@ -285,7 +295,16 @@ impl DaemonSession {
         if spoken == SpeechOutcome::Stopped {
             return Ok(None);
         }
-        let Some(answer) = self.transcribe(stop_mode, |_stage| {})? else {
+        self.record_project_choice(candidates, stop_mode)
+    }
+
+    fn record_project_choice(
+        &self,
+        candidates: Ambiguous,
+        stop_mode: StopMode,
+    ) -> Result<Option<Project>, RouteError> {
+        let Some(answer) = self.transcribe_for_ask(stop_mode, ProjectChoice::Default, |_| {})?
+        else {
             return Ok(None);
         };
         let answer = answer.text;
@@ -647,6 +666,9 @@ pub enum RouteError {
     #[error("the question cannot be spoken")]
     Question(#[from] SpeechTextError),
 
+    #[error("some speech may be missing. Aria sent nothing to the assistant. Please ask again.")]
+    IncompleteRecording(crate::RecordingIssue),
+
     #[error(transparent)]
     Call(#[from] ClientError),
 }
@@ -852,19 +874,99 @@ pub fn restart_required_keys() -> Result<Vec<String>, ClientError> {
 
 #[cfg(test)]
 mod tests {
+    use crate::RecordingIssue::{Gap, Truncated};
     use crate::daemon::Daemon;
+    use crate::daemon::testing::HostedDaemon;
     use aria_assistant::chat::Step;
+    use aria_kit::audio::RecordingReader;
+    use aria_kit::cancel::CancelToken;
     use aria_platform::runtime::RuntimePaths;
     use aria_settings::config::AssistantId;
+    use aria_voice::dictation::{
+        Cleanup, DictationError, DictationEventEmitter, DictationExecutor, DictationSettings,
+        Executed, ExecutionControl, PressAudio, Transcribed,
+    };
     use aria_voice::speech::SpeechStage;
+    use aria_voice::stt::Language;
+    use std::sync::Arc;
 
     use super::*;
+
+    struct SpokenAnswer(DictationResult);
+
+    impl DictationExecutor for SpokenAnswer {
+        fn execute(
+            &self,
+            _: DictationSettings,
+            _: PressAudio,
+            _: &Arc<ExecutionControl>,
+            _: &DictationEventEmitter,
+        ) -> Result<Executed, DictationError> {
+            Ok(Executed {
+                result: self.0.clone(),
+                return_offer: None,
+                delivered: None,
+            })
+        }
+
+        fn transcribe(
+            &self,
+            _: &mut RecordingReader,
+            _: &Language,
+            _: bool,
+            _: Option<&aria_settings::Directory>,
+            _: &Cleanup,
+            _: &CancelToken,
+        ) -> Result<Transcribed, DictationError> {
+            panic!("a spoken answer never retries history")
+        }
+    }
+
+    #[test]
+    fn incomplete_speech_is_readable_but_never_asks_or_selects_a_project() {
+        let home = tempfile::tempdir().unwrap();
+        for name in ["orchard", "forest"] {
+            std::fs::create_dir_all(home.path().join(name).join(".git")).unwrap();
+        }
+        let mut config = crate::daemon::config::load_chat(&aria_settings::testing::file(""));
+        config.project_roots.push(home.path().to_owned());
+        let projects = Projects::load_with(home.path(), &config).unwrap();
+        let Mention::Several(candidates) = projects.mentioned("compare orchard and forest") else {
+            panic!("the question names both projects");
+        };
+        for recording_issue in [Some(Gap), Some(Truncated), None] {
+            let heard = DictationResult {
+                text: "orchard".to_owned(),
+                recording_issue,
+                own_voice: true,
+            };
+            let daemon = HostedDaemon::scripted(SpokenAnswer(heard.clone()));
+            let session = daemon.session();
+            let mode = StopMode::OnSilence;
+            let raw = session.transcribe(mode, |_| {}).unwrap();
+            assert_eq!(raw.as_ref(), Some(&heard));
+            let question = session.transcribe_for_ask(mode, ProjectChoice::Off, |_| {});
+            let choice = session.record_project_choice(candidates.clone(), mode);
+            if let Some(issue) = recording_issue {
+                assert!(matches!(question, Err(RouteError::IncompleteRecording(i)) if i == issue));
+                assert!(matches!(choice, Err(RouteError::IncompleteRecording(i)) if i == issue));
+            } else {
+                assert_eq!(question.unwrap(), Some(heard));
+                assert_eq!(
+                    choice.unwrap().unwrap(),
+                    candidates.pick("orchard").unwrap()
+                );
+            }
+            drop(session);
+            daemon.stop();
+        }
+    }
 
     #[test]
     fn a_missing_history_entry_reads_as_missing_and_deletes_as_done() {
         use aria_settings::rpc::RpcErrorCode;
 
-        let daemon = crate::daemon::testing::HostedDaemon::configured(|_| String::new());
+        let daemon = HostedDaemon::configured(|_| String::new());
         let session = daemon.session();
         let code = |error: ClientError| match error {
             ClientError::Rpc(failure) => failure.code,

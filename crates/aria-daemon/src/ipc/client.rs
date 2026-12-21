@@ -930,7 +930,7 @@ fn outcome_from(
                 Err(error) => tracing::debug!(%error, "skipping an unrecognized stage"),
             },
             Some(Body::Result(result)) => {
-                return Ok(DictationOutcome::Completed(result.into()));
+                return Ok(DictationOutcome::Completed(result.try_into()?));
             }
             Some(Body::StopAccepted(_)) => return Ok(DictationOutcome::StopAccepted),
             None => {
@@ -1467,6 +1467,23 @@ mod tests {
         );
         assert!(matches!(outcome, Ok(DictationOutcome::Completed(result))
                 if result.text == "heard" && result.recording_issue == Some(crate::RecordingIssue::Gap)));
+    }
+
+    #[test]
+    fn an_unknown_recording_issue_never_becomes_clean_speech() {
+        let message = wire::StartDictationResponse {
+            body: Some(wire::start_dictation_response::Body::Result(
+                wire::DictationResult {
+                    text: "partial question".to_owned(),
+                    recording_issue: i32::MAX,
+                    ..Default::default()
+                },
+            )),
+        };
+        assert!(matches!(
+            outcome_from([Ok(message)], |_| {}),
+            Err(ClientError::MalformedResponse(_))
+        ));
     }
 
     #[test]

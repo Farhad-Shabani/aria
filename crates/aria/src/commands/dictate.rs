@@ -68,7 +68,9 @@ pub(super) fn run(
         }
         DictationOutcome::Completed(result) => {
             recording.finish();
-            crate::cli::warn_if_incomplete(&result);
+            if result.recording_issue.is_some() {
+                eprintln!("warning: some speech may be missing");
+            }
         }
     }
     Ok(())

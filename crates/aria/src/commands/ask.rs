@@ -111,17 +111,14 @@ pub(super) fn run(args: AskArgs) -> anyhow::Result<()> {
                     aria_voice::dictation::ProjectChoice::Off
                 };
                 let heard =
-                    session.transcribe_in(stop_mode, context, |stage| recording.follow(stage));
+                    session.transcribe_for_ask(stop_mode, context, |stage| recording.follow(stage));
                 if let Some(error) = recording.take_failure() {
                     eprintln!("warning: the recording could not be stopped: {error:#}");
                 }
                 heard?
             };
             match heard {
-                Some(heard) => {
-                    crate::cli::warn_if_incomplete(&heard);
-                    (heard.text, Some(heard.own_voice))
-                }
+                Some(heard) => (heard.text, Some(heard.own_voice)),
                 None => return Ok(()),
             }
         }

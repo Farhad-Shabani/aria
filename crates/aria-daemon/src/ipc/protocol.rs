@@ -453,13 +453,22 @@ impl From<wire::ClearHistoryResponse> for ClearHistoryResult {
     }
 }
 
-impl From<wire::DictationResult> for DictationResult {
-    fn from(result: wire::DictationResult) -> Self {
-        Self {
-            recording_issue: result.recording_issue().into_domain(),
+impl TryFrom<wire::DictationResult> for DictationResult {
+    type Error = ProtocolError;
+
+    fn try_from(result: wire::DictationResult) -> Result<Self, Self::Error> {
+        // Prost's accessor turns an unknown issue into a clean recording.
+        let issue = wire::RecordingIssue::try_from(result.recording_issue).map_err(|_| {
+            ProtocolError::InvalidEnum {
+                field: "recording_issue",
+                value: result.recording_issue,
+            }
+        })?;
+        Ok(Self {
+            recording_issue: issue.into_domain(),
             text: result.text,
             own_voice: result.own_voice,
-        }
+        })
     }
 }
 
