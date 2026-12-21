@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::wav::wav_spec;
+use super::{Recording, RecordingReader};
 
 #[cfg(test)]
 pub(in crate::audio) use recordings::limited;
@@ -10,6 +11,15 @@ pub(crate) use recordings::{Pace, paced, recorded};
 pub(in crate::audio) use voiced::{Loudness, silence, speech};
 
 pub(crate) const FIXTURE_SAMPLES: usize = 16_000;
+
+pub fn recording_with_gap(before: &[f32], after: &[f32]) -> RecordingReader {
+    let (reader, mut writer) = Recording::open();
+    writer.push(before);
+    writer.mark_audio_gap();
+    writer.push(after);
+    writer.finish();
+    reader
+}
 
 /// Writes a one-second canonical WAV into `directory` and returns its path.
 pub fn canonical_fixture(directory: &Path) -> PathBuf {

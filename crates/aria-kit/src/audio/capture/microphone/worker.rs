@@ -18,7 +18,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::audio::capture::RecordingMode;
-use crate::audio::limit::LimitedWriter;
 use crate::audio::recording::RecordingWriter;
 use crate::audio::{CaptureError, ResampleError, StopSignal};
 use crate::primitives::thread::raise_scheduling_class;
@@ -30,7 +29,6 @@ use super::stream::{DRAIN_BUFFER_SAMPLES, LiveStream};
 use super::transfer::capture;
 use super::wake_word::{WakeMonitor, WakeWordEvent};
 use super::{IdleStream, MicrophoneError, Result};
-use crate::audio::capture::modes::CaptureRecording;
 use crate::audio::{InputDeviceId, RecordingSource};
 
 /// The sample ring holds 5 s; draining every 100ms keeps it far from full.
@@ -177,10 +175,7 @@ impl<V: VoiceActivityDetector, I: IdleMonitor> Worker<V, I> {
     }
 
     fn handle(&mut self, request: RecordCommand) {
-        let RecordCommand { mode, writer, stop } = request;
-
-        let result = match catch_unwind(AssertUnwindSafe(|| self.record_once(mode, &writer, &stop)))
-        {
+        let result = match catch_unwind(AssertUnwindSafe(|| self.record_once(&request))) {
             Ok(result) => result,
             Err(_panic) => {
                 self.reset_stream();
@@ -191,37 +186,40 @@ impl<V: VoiceActivityDetector, I: IdleMonitor> Worker<V, I> {
         // Drop `stop` before closing the writer. The caller's stop closure can
         // own state, such as the daemon's recording guard, that must be
         // released before a reader sees capture end.
-        drop(stop);
+        drop(request.stop);
         if let Err(error) = &result
             && invalidates_stream(error)
         {
             tracing::warn!(%error, "dropping the held microphone stream after a failed recording");
             self.reset_stream();
         }
-        writer.close(result);
+        request.writer.close(result);
         self.vad.reset();
         self.monitor.recording_finished();
         self.settle_idle();
     }
 
-    fn record_once(
-        &mut self,
-        mode: RecordingMode,
-        writer: &RecordingWriter,
-        stop: &StopSignal,
-    ) -> Result<()> {
-        let limited = LimitedWriter::new(self.maximum_duration, writer)?;
+    fn record_once(&mut self, request: &RecordCommand) -> Result<()> {
         self.follow_input();
-        let recording = CaptureRecording::new(limited, mode, &mut self.vad);
+        if let Some(live) = &self.live
+            && let Err(error) = live.input.check_state()
+        {
+            tracing::warn!(%error, "dropping a failed idle microphone stream before recording");
+            self.reset_stream();
+        }
         let live = ensure_live(&mut self.live, self.input.as_ref())?;
+        live.input
+            .discard_idle_gap(&mut self.pre_press, &mut self.vad, &mut self.monitor);
         live.play()?;
-        writer.begin(RecordingSource::Device(live.device().clone()));
+        request
+            .writer
+            .begin(RecordingSource::Device(live.device().clone()));
         capture(
-            live,
-            recording,
+            &mut live.input,
+            request,
+            &mut self.vad,
             &mut self.pre_press,
             self.maximum_duration,
-            stop,
         )
     }
 
@@ -237,9 +235,8 @@ impl<V: VoiceActivityDetector, I: IdleMonitor> Worker<V, I> {
         } = self;
         let Some(live) = live else { return };
         match catch_unwind(AssertUnwindSafe(|| {
-            live.drain_into(pre_press, PRE_PRESS_SAMPLES, |samples| {
-                monitor.observe(vad, samples)
-            })
+            live.input
+                .drain_into(pre_press, PRE_PRESS_SAMPLES, vad, monitor)
         })) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
@@ -368,7 +365,7 @@ pub(super) trait IdleMonitor {
     fn requires_live_stream(&self) -> bool;
 }
 
-struct Disabled;
+pub(super) struct Disabled;
 
 impl IdleMonitor for Disabled {
     fn observe<V: VoiceActivityDetector>(

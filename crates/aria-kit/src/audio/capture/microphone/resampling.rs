@@ -34,12 +34,31 @@ impl SampleRateConverter {
     pub(super) fn pop<'samples>(
         &mut self,
         source: &mut Consumer<i16>,
+        remaining: &mut usize,
         destination: &'samples mut [i16],
     ) -> Result<&'samples mut [i16]> {
         match &mut self.0 {
-            Converter::Passthrough => Ok(pop_source(source, destination)),
-            Converter::Resampling(converter) => converter.pop(source, destination),
+            Converter::Passthrough => Ok(pop_source(source, remaining, destination)),
+            Converter::Resampling(converter) => converter.pop(source, remaining, destination),
         }
+    }
+
+    pub(super) fn reset(&mut self) {
+        if let Converter::Resampling(converter) = &mut self.0 {
+            converter.resampler.reset();
+            converter.output.clear();
+        }
+    }
+
+    pub(super) fn finish(&mut self) -> Result<()> {
+        if let Converter::Resampling(converter) = &mut self.0 {
+            converter.resampler.flush(&mut |block| {
+                converter
+                    .output
+                    .extend(block.iter().copied().map(pcm16_from_f32));
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -64,11 +83,12 @@ impl RingResampler {
     fn pop<'samples>(
         &mut self,
         source: &mut Consumer<i16>,
+        remaining: &mut usize,
         destination: &'samples mut [i16],
     ) -> Result<&'samples mut [i16]> {
         let mut written = self.drain_output(destination);
         while written < destination.len() {
-            let popped = pop_source(source, &mut self.read).len();
+            let popped = pop_source(source, remaining, &mut self.read).len();
             if popped == 0 {
                 break;
             }
@@ -98,9 +118,13 @@ impl RingResampler {
 
 fn pop_source<'samples>(
     source: &mut Consumer<i16>,
+    remaining: &mut usize,
     destination: &'samples mut [i16],
 ) -> &'samples mut [i16] {
-    source.pop_partial_slice(destination).0
+    let count = destination.len().min(*remaining);
+    let samples = source.pop_partial_slice(&mut destination[..count]).0;
+    *remaining -= samples.len();
+    samples
 }
 
 #[cfg(test)]
@@ -115,9 +139,10 @@ mod tests {
         }
         let mut converter = SampleRateConverter::new(48_000).expect("48 kHz converts");
         let mut destination = vec![0; 32_000];
+        let mut remaining = consumer.slots();
 
         let output = converter
-            .pop(&mut consumer, &mut destination)
+            .pop(&mut consumer, &mut remaining, &mut destination)
             .expect("the ring resamples");
 
         // No flush: the filter's tail waits for more audio.

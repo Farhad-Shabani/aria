@@ -97,12 +97,19 @@ pub struct Recording {
     paced: Condvar,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingIssue {
+    Gap,
+    Truncated,
+}
+
 #[derive(Default)]
 struct State {
     /// Capture is live: audio is flowing, whether or not any is kept yet.
     capturing: bool,
     /// What capture records from, once it's live.
     source: Option<RecordingSource>,
+    audio_gap: bool,
     /// One queue per live reader. Capture writes into every one of them, so a
     /// reader falling behind holds its own memory and nobody else's.
     queues: Vec<Queue>,
@@ -173,6 +180,14 @@ pub(super) enum Halt {
 }
 
 impl State {
+    fn issue(&self) -> Option<RecordingIssue> {
+        if self.appended != 0 && self.ended.as_ref().is_some_and(|ended| ended.failed) {
+            Some(RecordingIssue::Truncated)
+        } else {
+            self.audio_gap.then_some(RecordingIssue::Gap)
+        }
+    }
+
     fn extend(&mut self, samples: impl ExactSizeIterator<Item = f32>) {
         if self.ended.is_some() {
             return;
@@ -285,6 +300,14 @@ pub struct RecordingWriter {
 }
 
 impl RecordingWriter {
+    #[cfg(all(
+        not(target_family = "wasm"),
+        any(feature = "microphone", test, feature = "test-util")
+    ))]
+    pub(super) fn mark_audio_gap(&self) {
+        self.recording.lock().audio_gap = true;
+    }
+
     pub fn push(&mut self, samples: &[f32]) {
         self.recording.extend(samples.iter().copied());
     }
@@ -543,6 +566,10 @@ impl RecordingReader {
     /// What capture records from. `None` until capture is live.
     pub fn source(&self) -> Option<RecordingSource> {
         self.recording.lock().source.clone()
+    }
+
+    pub fn issue(&self) -> Option<RecordingIssue> {
+        self.recording.lock().issue()
     }
 
     /// Waits until capture is live or the recording has ended, and reports
@@ -878,7 +905,7 @@ impl Drop for RecordingReader {
 #[cfg(test)]
 mod tests {
     use super::super::capture::MicrophoneError;
-    use super::super::testing::{limited, paced, recorded};
+    use super::super::testing::{limited, paced, recorded, recording_with_gap};
 
     use super::*;
 
@@ -1052,6 +1079,28 @@ mod tests {
     }
 
     #[test]
+    fn capture_failure_supersedes_a_gap_for_every_reader() {
+        let (mut reader, mut writer) = Recording::open();
+        let fork = reader.fork();
+        writer.push(&[0.5]);
+        writer.mark_audio_gap();
+        assert_eq!(fork.issue(), Some(RecordingIssue::Gap));
+        writer.close(Err(CaptureError::SourceGone));
+        assert_eq!(fork.issue(), Some(RecordingIssue::Truncated));
+        assert!(matches!(reader.fill(), Err(CaptureError::SourceGone)));
+        writer.mark_audio_gap();
+        assert_eq!(reader.issue(), Some(RecordingIssue::Truncated));
+        assert_eq!(fork.issue(), reader.issue());
+    }
+
+    #[test]
+    fn reading_a_successful_recording_preserves_its_gap() {
+        let mut reader = recording_with_gap(&[0.25], &[0.5]);
+        reader.fill().expect("capture recovered");
+        assert_eq!(reader.issue(), Some(RecordingIssue::Gap));
+    }
+
+    #[test]
     fn a_failed_capture_ends_a_fork_with_the_same_verdict() {
         let (recording, writer) = ends();
         let mut forked = recording.fork();
@@ -1191,6 +1240,7 @@ mod tests {
         let again = recording.fill_through(1).expect_err("so does the next one");
 
         assert!(matches!(again, CaptureError::AlreadyFailed));
+        assert_eq!(recording.issue(), None);
     }
 
     /// Silence appends no samples, so capture being live must not depend on

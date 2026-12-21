@@ -26,7 +26,7 @@ use std::time::Duration;
 pub use clip::{Clip, ClipError};
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 pub use recording::RecordingWaker;
-pub use recording::{CaptureError, Recording, RecordingReader, RecordingWriter};
+pub use recording::{CaptureError, Recording, RecordingIssue, RecordingReader, RecordingWriter};
 #[cfg(not(target_family = "wasm"))]
 pub use resample::{ResampleError, Resampler};
 pub use source::{InputDeviceId, RecordingSource};
@@ -47,7 +47,7 @@ pub use capture::{
 #[cfg(not(target_family = "wasm"))]
 pub use limit::LengthError;
 #[cfg(all(not(target_family = "wasm"), any(test, feature = "test-util")))]
-pub use testing::{canonical_fixture, fixture_of};
+pub use testing::{canonical_fixture, fixture_of, recording_with_gap};
 #[cfg(not(target_family = "wasm"))]
 pub use wav::{WavError, canonical_wav_duration, encode_wav, read_wav, write_wav};
 
