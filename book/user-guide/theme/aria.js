@@ -152,6 +152,15 @@
   });
 
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  // GlassLook.swift: the app reads how bright the windows behind the pill
+  // are. Here the nearest painted background stands in for them.
+  function brightBehind(el) {
+    for (let n = el; n; n = n.parentElement || n.getRootNode().host) {
+      const [r, g, b, a = 1] = (getComputedStyle(n).backgroundColor.match(/[\d.]+/g) || []).map(Number);
+      if (a > 0) return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.7;
+    }
+    return true;
+  }
   const timer = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
   // ---------------------------------------------------------------- pill
@@ -182,24 +191,47 @@
 
   const PILL_CSS = `
     :host { display: inline-block; zoom: var(--pill-zoom, 1.4); vertical-align: middle; line-height: 0; }
+    /* GlassUnderView.swift. The app also bends what's behind at the rim, which CSS can't. */
     .pill { position: relative; display: inline-flex; align-items: center; gap: 7px; height: 30px; box-sizing: border-box;
-      padding: 9px; border-radius: 15px; background: rgba(14,14,15,.85); overflow: hidden; isolation: isolate;
+      padding: 9px; border-radius: 15px; background: rgba(6,8,12,.10); overflow: hidden; isolation: isolate;
+      box-shadow: 0 10px 26px -12px rgba(0,0,0,.55), 0 2px 6px -2px rgba(0,0,0,.25);
       font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
       font-variant-numeric: tabular-nums; color: ${TINT.ink}; -webkit-font-smoothing: antialiased;
       transition: opacity .3s ease; }
     .pill.app { padding: 5px 9px 5px 5px; }
+    .lens, .core { position: absolute; inset: 0; z-index: 0; border-radius: inherit; pointer-events: none; }
+    .lens { -webkit-backdrop-filter: blur(.8px) saturate(1.3); backdrop-filter: blur(.8px) saturate(1.3); }
+    .core { -webkit-backdrop-filter: blur(6px) brightness(.6) saturate(1.4); backdrop-filter: blur(6px) brightness(.6) saturate(1.4);
+      -webkit-mask: linear-gradient(transparent 1.8px, #000 8.4px calc(100% - 8.4px), transparent calc(100% - 1.8px)),
+        linear-gradient(to right, transparent 1.8px, #000 8.4px calc(100% - 8.4px), transparent calc(100% - 1.8px));
+      -webkit-mask-composite: source-in; mask-composite: intersect; }
     .pill::before { content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
-      background: linear-gradient(rgba(236,235,231,.05), transparent 50%); }
-    .pill::after { content: ""; position: absolute; inset: 0; z-index: 3; border-radius: inherit; padding: .75px; pointer-events: none;
-      background: linear-gradient(rgba(236,235,231,.2), rgba(236,235,231,.06));
+      background: radial-gradient(120% 75% at 50% -25%, rgba(255,255,255,.2), transparent 62%),
+        radial-gradient(65% 60% at 50% 128%, rgba(255,255,255,.14), transparent 70%); }
+    .pill::after { content: ""; position: absolute; inset: 0; z-index: 3; border-radius: inherit; padding: 1.2px; pointer-events: none;
+      background: radial-gradient(64px 32px at 10px 0, rgba(255,255,255,.95), transparent 70%),
+        radial-gradient(64px 32px at calc(100% - 10px) 100%, rgba(255,255,255,.55), transparent 70%),
+        linear-gradient(rgba(255,255,255,.42), rgba(255,255,255,.08) 50%, rgba(255,255,255,.24));
       -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+    .label { text-shadow: 0 1px 2px rgba(0,0,0,.55), 0 0 10px rgba(0,0,0,.3); }
+    /* GlassStyle.swift: the bright look. */
+    .pill.bright { color: rgba(0,0,0,.85); background: rgba(255,255,255,.22);
+      box-shadow: 0 10px 26px -12px rgba(0,0,0,.35), 0 2px 6px -2px rgba(0,0,0,.18); }
+    .pill.bright .core { -webkit-backdrop-filter: blur(6px) brightness(1.15) saturate(1.4); backdrop-filter: blur(6px) brightness(1.15) saturate(1.4); }
+    .pill.bright::after { background: radial-gradient(64px 32px at 10px 0, #fff, transparent 70%),
+      linear-gradient(rgba(255,255,255,.7), rgba(255,255,255,.2) 50%, rgba(0,0,0,.14)); }
+    .pill.bright .label { text-shadow: 0 0 8px rgba(255,255,255,.6); }
+    .pill.bright .label .dim { color: rgba(0,0,0,.45); }
+    .pill.bright .mark > :not(.appicon), .pill.bright .rim { filter: brightness(.7) saturate(1.6); }
     .floor { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
     .glow { position: absolute; inset: 0; opacity: 0; transform-origin: 50% 100%;
       background: radial-gradient(ellipse 62% 76% at 50% 100%, color-mix(in srgb, ${TINT.done} 30%, transparent), transparent); }
     .glow.lit { animation: rise 2.6s forwards; }
     @keyframes rise { 0% { opacity: 0; transform: scaleY(0); } 23% { opacity: 1; filter: brightness(1.35); transform: scaleY(1.15); } 100% { opacity: 1; filter: none; transform: scaleY(1); } }
     .rim { position: absolute; inset: 0; overflow: visible; }
-    .rim path { fill: none; stroke: ${TINT.names}; stroke-width: 1; stroke-linecap: round; stroke-dasharray: 1 1; }
+    /* OverlayStyle.swift: the vocabulary line and its halo. */
+    .rim path { fill: none; stroke: ${TINT.names}; stroke-width: 1.5; stroke-linecap: round; stroke-dasharray: 1 1;
+      filter: drop-shadow(0 0 2px color-mix(in srgb, ${TINT.names} 80%, transparent)); }
     .mark, .label { position: relative; z-index: 1; display: inline-flex; align-items: center; }
     .mark { gap: 6px; height: 12px; }
     .pill.app .mark { height: 20px; }
@@ -275,8 +307,9 @@
         .filter(Boolean).join("");
 
       const rim = (a.names === "loading" || a.names === "ready") && (a.state === "recording" || a.state === "transcribing");
-      this.pill.className = `pill${showsApp ? " app" : ""}`;
+      this.pill.className = `pill${showsApp ? " app" : ""}${brightBehind(this) ? " bright" : ""}`;
       this.pill.innerHTML =
+        `<span class="lens"></span><span class="core"></span>` +
         `<span class="floor"><span class="glow${a.glow ? " lit" : ""}"></span>${rim ? `<svg class="rim"><path pathLength="1"/></svg>` : ""}</span>` +
         `<span class="mark">${mark}</span>${text ? `<span class="label">${text}</span>` : ""}`;
       this.canvas = this.pill.querySelector("canvas");
@@ -296,10 +329,10 @@
     drawRim(names) {
       const path = this.rimPath;
       requestAnimationFrame(() => {
-        const w = this.pill.offsetWidth, h = this.pill.offsetHeight, i = 0.5, r = h / 2 - i;
+        const w = this.pill.offsetWidth, h = this.pill.offsetHeight, i = 1.2 + 0.75, r = h / 2 - i;
         path.setAttribute("d", `M${i} ${h / 2}A${r} ${r} 0 0 0 ${i + r} ${h - i}H${w - i - r}A${r} ${r} 0 0 0 ${w - i} ${h / 2}`);
         const ready = names === "ready";
-        path.style.opacity = ready ? 0.67 : 0.45;
+        path.style.opacity = ready ? 1 : 0.6;
         if (reduceMotion.matches) { path.style.strokeDashoffset = 0; return; }
         path.style.transition = "none";
         path.style.strokeDashoffset = ready && this.rimWasLoading ? 0.15 : 1;
@@ -343,6 +376,10 @@
     }
   }
   customElements.define("aria-pill", AriaPill);
+  // A theme switch repaints what is behind every pill.
+  new MutationObserver(() => {
+    for (const pill of document.querySelectorAll("aria-pill")) pill.render();
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
 
   // ---------------------------------------------------------------- scenes
   // The done and replied pills stay 1.2 s, as PillState.life keeps them. Other
@@ -922,6 +959,7 @@
           <h4>On Screen</h4>
           <div class="form">
             ${toggle("Show status pill", true)}
+            ${toggle("Glass status pill", true, "What’s behind the pill shows through it.")}
             ${toggle("Show inline preview", true, "Words Aria hasn’t typed yet appear faintly at the cursor.")}
             ${toggle("Show captions", false, "What Aria hears appears in a panel while you speak.")}
           </div>`}
