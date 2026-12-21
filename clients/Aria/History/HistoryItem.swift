@@ -42,6 +42,17 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
         }
     }
 
+    enum RecordingIssue: Equatable, Sendable {
+        case gap, truncated
+
+        var message: String {
+            switch self {
+            case .gap: "Some speech may be missing."
+            case .truncated: "Recording stopped early. Some speech may be missing."
+            }
+        }
+    }
+
     enum Kind: Equatable, Sendable {
         case dictation(recordingIssue: RecordingIssue?)
         /// A system transcription of the Mac’s audio. `text` is its transcript, or only its start when `read` isn't
@@ -109,8 +120,8 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
 
     var warning: String? {
         guard case .dictation(let issue?) = kind else { return storageWarning }
-        guard let storageWarning else { return issue.historyMessage }
-        return "\(issue.historyMessage) \(storageWarning)"
+        guard let storageWarning else { return issue.message }
+        return "\(issue.message) \(storageWarning)"
     }
 
     var preview: String { text.isEmpty ? status.title : text }
@@ -167,15 +178,6 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
             "Its recording is kept until \(expiry.formatted(date: .abbreviated, time: .shortened))."
         case .unavailable: "Its recording wasn’t kept."
         case .expired: "Its recording has expired."
-        }
-    }
-}
-
-extension RecordingIssue {
-    fileprivate var historyMessage: String {
-        switch self {
-        case .gap: "Some speech may be missing."
-        case .truncated: "Recording stopped early. Some speech may be missing."
         }
     }
 }

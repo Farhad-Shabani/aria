@@ -244,7 +244,13 @@ extension HistoryItem {
         case (.dictation, nil), (.unspecified, nil):
             return .dictation(recordingIssue: nil)
         case (.dictation, .recordingIssue(let issue)?):
-            return .dictation(recordingIssue: RecordingIssue(issue))
+            let recordingIssue: RecordingIssue?
+            switch issue {
+            case .gap: recordingIssue = .gap
+            case .truncated: recordingIssue = .truncated
+            case .unspecified, .UNRECOGNIZED: recordingIssue = nil
+            }
+            return .dictation(recordingIssue: recordingIssue)
         case (.systemTranscription, .transcript(let transcript)?):
             let read: TranscriptRead?
             switch transcript.hasRead ? transcript.read : nil {
