@@ -48,7 +48,7 @@ final class ChatPillTests: XCTestCase {
     func testSkillStepCarriesTheSkillName() {
         var asks = ChatPill()
         asks.apply(event(.working, ticket: 1, step: .skill, skill: "pair"), now: epoch)
-        XCTAssertEqual(asks.fallback?.state, .asking("using pair", since: epoch))
+        XCTAssertEqual(asks.fallback?.state, .asking("skill: pair", since: epoch))
     }
 
     func testSeveralAsksCountTheRestBehindTheOldest() {

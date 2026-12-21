@@ -7,13 +7,14 @@
 //! keeps the rest of the user's config, so its provider, endpoints and
 //! credential store still apply.
 //!
-//! Instructions still reach a chat turn: skills, Claude's CLAUDE.md files,
-//! and Codex's AGENTS.md from the user's Codex home and the checkout. A
-//! Codex prompt run keeps the AGENTS.md files out.
+//! Claude and Antigravity chats get personal skill instructions without tool grants.
+//! Codex chat reads AGENTS.md from the user's Codex home and the checkout.
+//! A Codex prompt run keeps the AGENTS.md files out.
 
 pub(super) mod antigravity;
 pub(super) mod claude;
 pub(super) mod codex;
+mod skills;
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -26,7 +27,7 @@ use aria_primitives::error_chain;
 use aria_settings::config::AssistantId;
 
 use super::cli_child::{self, Capture, CliError, Exited, Input};
-use super::process::{Output, run_cli};
+use super::process::{LineListener, Output, run_cli};
 use super::prompt_run::PromptRun;
 use super::sign_in::{self, SIGN_IN_TIMEOUT};
 use super::{
@@ -115,7 +116,7 @@ pub struct CliAssistant {
 impl CliAssistant {
     pub fn for_id(id: AssistantId, home: &Path, codex_home: &Path) -> Option<Self> {
         let cli = match id {
-            AssistantId::ClaudeCode => Cli::Claude,
+            AssistantId::ClaudeCode => Cli::Claude(home.into()),
             AssistantId::Codex => Cli::Codex(codex_home.into()),
             AssistantId::Antigravity => Cli::Antigravity(home.into()),
             AssistantId::LocalModel => return None,
@@ -159,7 +160,7 @@ impl Assistant for CliAssistant {
     fn models(&self, cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
         let command = self.cli.account_command(&self.binary)?;
         match self.cli {
-            Cli::Claude => claude::models(command, cancel),
+            Cli::Claude(_) => claude::models(command, cancel),
             Cli::Codex(_) => codex::models(command, cancel),
             Cli::Antigravity(_) => antigravity::models(command, cancel),
         }
@@ -185,34 +186,21 @@ impl Assistant for CliAssistant {
         timeout: Duration,
     ) -> Result<String, AssistantError> {
         let directory = run_directory("aria-prompt-")?;
-        let run = Run {
-            cli: &self.cli,
-            text: &request.prompt(),
-            steps: None,
-            cancel,
-            timeout,
-        };
+        let run = Run::new(request.prompt(), cancel, timeout);
         let path = directory.path();
         let model = request.model_id;
         match &self.cli {
-            Cli::Claude => run.execute(
+            Cli::Claude(_) => run.execute(
                 claude::prompt_command(&self.binary, path, model),
+                None,
                 |output| claude::parse_prompt(&output.stdout),
             ),
             Cli::Codex(home) => run.execute(
                 codex::prompt_command(&self.binary, path, home, model, cancel)?,
+                None,
                 |output| codex::parse_prompt(&output.stdout),
             ),
-            Cli::Antigravity(home) => antigravity::run(
-                run,
-                &self.binary,
-                home,
-                antigravity::Mode::Prompt {
-                    directory: path,
-                    model,
-                },
-            )
-            .map(|r| r.text),
+            Cli::Antigravity(home) => antigravity::run_prompt(run, &self.binary, home, path, model),
         }
     }
 }
@@ -231,7 +219,7 @@ const UNFAMILIAR_STATUS: &str = "its status check gave an answer Aria doesn’t 
 const UNREADABLE_STATUS: &str = "its status check couldn’t be read";
 #[derive(Clone, Debug)]
 enum Cli {
-    Claude,
+    Claude(PathBuf),
     Codex(PathBuf),
     Antigravity(PathBuf),
 }
@@ -239,16 +227,9 @@ enum Cli {
 impl Cli {
     fn program(&self) -> &'static Program {
         match self {
-            Self::Claude => &claude::PROGRAM,
+            Self::Claude(_) => &claude::PROGRAM,
             Self::Codex(_) => &codex::PROGRAM,
             Self::Antigravity(_) => &antigravity::PROGRAM,
-        }
-    }
-
-    fn input<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        match self {
-            Self::Antigravity(_) => Cow::Owned(antigravity::user_event(text)),
-            Self::Claude | Self::Codex(_) => Cow::Borrowed(text),
         }
     }
 
@@ -332,13 +313,7 @@ impl Session for CliSession {
         timeout: Duration,
     ) -> Result<String, AssistantError> {
         let CliAssistant { cli, binary } = &self.assistant;
-        let run = Run {
-            cli,
-            text,
-            steps: Some(steps),
-            cancel,
-            timeout,
-        };
+        let run = Run::new(text, cancel, timeout);
         let resume = self.resume.as_deref();
         let spec = SessionSpec {
             workdir: &self.workdir,
@@ -346,15 +321,15 @@ impl Session for CliSession {
             resume,
         };
         let reply = match cli {
-            Cli::Claude => run.execute(claude::chat_command(binary, spec), |output| {
-                claude::parse_claude(&output.stdout)
-            }),
-            Cli::Codex(_) => run.execute(codex::chat_command(binary, spec, cancel)?, |output| {
-                codex::parse_chat(&output.stdout, resume)
-            }),
-            Cli::Antigravity(home) => {
-                antigravity::run(run, binary, home, antigravity::Mode::Chat(spec))
-            }
+            Cli::Claude(home) => claude::run_chat(run, binary, home, spec, steps),
+            Cli::Codex(home) => run.execute(
+                codex::chat_command(binary, spec, cancel)?,
+                Some(&mut progress(&codex::PROGRAM, steps, |line| {
+                    codex::step(line, home)
+                })),
+                |output| codex::parse_chat(&output.stdout, resume),
+            ),
+            Cli::Antigravity(home) => antigravity::run_chat(run, binary, home, spec, steps),
         }?;
         self.resume = Some(reply.session_id);
         Ok(reply.text)
@@ -366,45 +341,73 @@ impl Session for CliSession {
 }
 
 struct Run<'a> {
-    cli: &'a Cli,
-    text: &'a str,
-    steps: Option<&'a mut dyn StepSink>,
+    input: Cow<'a, str>,
     cancel: &'a CancelToken,
     timeout: Duration,
+    preparation: Duration,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(input: impl Into<Cow<'a, str>>, cancel: &'a CancelToken, timeout: Duration) -> Self {
+        Self {
+            input: input.into(),
+            cancel,
+            timeout,
+            preparation: Duration::ZERO,
+        }
+    }
+
+    fn prepare<T>(
+        &mut self,
+        prepare: impl FnOnce(Duration, &CancelToken) -> T,
+    ) -> Result<T, AssistantError> {
+        let started = Instant::now();
+        let prepared = prepare(self.timeout, self.cancel);
+        if self.cancel.is_cancelled() {
+            return Err(AssistantError::Cancelled);
+        }
+        self.preparation = started.elapsed();
+        Ok(prepared)
+    }
+
     fn execute<T>(
-        mut self,
+        self,
         mut command: Command,
+        on_line: Option<LineListener<'_>>,
         parse: impl FnOnce(&Output) -> Result<T, AssistantError>,
     ) -> Result<T, AssistantError> {
-        let mut warned = false;
-        let input = self.cli.input(self.text);
-        let output = run_cli(
-            &mut command,
-            &input,
-            |line| {
-                let Some(steps) = &mut self.steps else { return };
-                match step(self.cli, line) {
-                    Ok(Some(step)) => steps.step(step),
-                    // One format drift is worth one line in the log, not one
-                    // per line of output, and never a failed chat.
-                    Err(Unparsed { column }) if !warned => {
-                        warned = true;
-                        tracing::warn!(
-                            assistant = self.cli.program().binary,
-                            column,
-                            "an assistant line was not understood"
-                        );
-                    }
-                    Ok(None) | Err(_) => {}
-                }
+        let remaining = self
+            .timeout
+            .checked_sub(self.preparation)
+            .ok_or(AssistantError::Timeout(self.timeout))?;
+        let output = run_cli(&mut command, &self.input, on_line, self.cancel, remaining).map_err(
+            |error| match error {
+                AssistantError::Timeout(_) => AssistantError::Timeout(self.timeout),
+                other => other,
             },
-            self.cancel,
-            self.timeout,
         )?;
         output.reply(parse(&output))
+    }
+}
+
+fn progress<'a>(
+    program: &'static Program,
+    steps: &'a mut dyn StepSink,
+    decode: impl Fn(&str) -> Result<Option<Step>, serde_json::Error> + Send + 'a,
+) -> impl FnMut(&str) + Send + 'a {
+    let mut warned = false;
+    move |line| match step(&decode, line) {
+        Ok(Some(step)) => steps.step(step),
+        // A format change warrants one warning per chat turn, not a failed chat.
+        Err(Unparsed { column }) if !warned => {
+            warned = true;
+            tracing::warn!(
+                assistant = program.binary,
+                column,
+                "an assistant line was not understood"
+            );
+        }
+        Ok(None) | Err(_) => {}
     }
 }
 
@@ -427,16 +430,14 @@ struct Unparsed {
 
 /// What one line of the stream says the assistant moved on to, if anything.
 /// A line that is not an event is an error for the caller to log.
-fn step(cli: &Cli, line: &str) -> Result<Option<Step>, Unparsed> {
+fn step(
+    decode: impl FnOnce(&str) -> Result<Option<Step>, serde_json::Error>,
+    line: &str,
+) -> Result<Option<Step>, Unparsed> {
     if line.trim().is_empty() {
         return Ok(None);
     }
-    match cli {
-        Cli::Claude => claude::step(line),
-        Cli::Codex(_) => codex::step(line),
-        Cli::Antigravity(_) => antigravity::step(line),
-    }
-    .map_err(|error| Unparsed {
+    decode(line).map_err(|error| Unparsed {
         column: error.column(),
     })
 }

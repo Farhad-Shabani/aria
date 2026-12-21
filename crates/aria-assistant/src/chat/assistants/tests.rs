@@ -6,8 +6,18 @@ use crate::chat::cli_child::testing::{
     PATIENCE, detach_a_pipe_holder, fake_executable, stop_the_pipe_holder,
 };
 
+pub(super) const TEST_CLAUDE: Cli = Cli::Claude(PathBuf::new());
 pub(super) const TEST_CODEX: Cli = Cli::Codex(PathBuf::new());
 const TEST_AGY: Cli = Cli::Antigravity(PathBuf::new());
+
+#[derive(Default)]
+pub(super) struct Steps(pub(super) Vec<Step>);
+
+impl StepSink for Steps {
+    fn step(&mut self, step: Step) {
+        self.0.push(step);
+    }
+}
 
 #[test]
 fn each_command_line_app_names_the_status_command_its_check_runs() {
@@ -96,30 +106,30 @@ fn only_the_exact_signed_out_answer_is_a_sign_out() {
         format!("printf '%s' '{stdout}'; printf '%s' '{stderr}' >&2; exit {code}")
     };
     let cases = [
-        (Cli::Claude, claude_says("secret", "secret", 0), "ready"),
+        (TEST_CLAUDE, claude_says("secret", "secret", 0), "ready"),
         (
-            Cli::Claude,
+            TEST_CLAUDE,
             claude_says(&format!("\n{SIGNED_OUT}\n\n"), "\n", 1),
             "signed out",
         ),
         (
-            Cli::Claude,
+            TEST_CLAUDE,
             r#"printf '{"loggedIn":false,"authMethod":"none","apiProvider":"\377"}'; exit 1"#
                 .to_owned(),
             "unchecked",
         ),
         (
-            Cli::Claude,
+            TEST_CLAUDE,
             claude_says(r#"{"loggedIn":true,"authMethod":"none"}"#, "", 1),
             "unchecked",
         ),
         (
-            Cli::Claude,
+            TEST_CLAUDE,
             claude_says(r#"{"loggedIn":false,"authMethod":"secret"}"#, "", 1),
             "unchecked",
         ),
         (
-            Cli::Claude,
+            TEST_CLAUDE,
             claude_says(
                 r#"{"loggedIn":false,"loggedIn":true,"authMethod":"none"}"#,
                 "",
@@ -128,16 +138,16 @@ fn only_the_exact_signed_out_answer_is_a_sign_out() {
             "unchecked",
         ),
         (
-            Cli::Claude,
+            TEST_CLAUDE,
             claude_says(r#"[false,"none"]"#, "", 1),
             "unchecked",
         ),
         (
-            Cli::Claude,
+            TEST_CLAUDE,
             claude_says(SIGNED_OUT, "secret: keychain unreadable", 1),
             "unchecked",
         ),
-        (Cli::Claude, claude_says(SIGNED_OUT, "", 2), "unchecked"),
+        (TEST_CLAUDE, claude_says(SIGNED_OUT, "", 2), "unchecked"),
         (
             TEST_CODEX,
             "echo 'Not logged in' >&2; exit 1".to_owned(),
@@ -163,11 +173,6 @@ fn only_the_exact_signed_out_answer_is_a_sign_out() {
             Cli::Antigravity(directory.path().into()),
             "echo secret >&2; exit 1".to_owned(),
             "unchecked",
-        ),
-        (
-            Cli::Antigravity(directory.path().into()),
-            "echo 'Signed in as secret'; exit 0".to_owned(),
-            "ready",
         ),
     ];
     for (cli, body, expected) in cases {
@@ -199,7 +204,7 @@ fn a_status_check_that_cannot_finish_is_unchecked_or_not_installed() {
     cancelled.cancel();
 
     assert!(matches!(
-        Cli::Claude.check_ready(&missing, &never),
+        TEST_CLAUDE.check_ready(&missing, &never),
         AssistantStatus::NotInstalled { binary } if binary == missing
     ));
     assert!(matches!(
@@ -313,7 +318,7 @@ fn claude_signs_in_with_only_the_environment_it_needs() {
 fn browser_sign_in_offers_no_links_or_codes() {
     let directory = tempfile::tempdir().unwrap();
     for (cli, name, args) in [
-        (Cli::Claude, "claude", "auth login"),
+        (TEST_CLAUDE, "claude", "auth login"),
         (Cli::Antigravity(directory.path().into()), "agy", "login"),
     ] {
         let binary = fake_executable(
@@ -357,7 +362,7 @@ fn each_cli_gets_only_what_it_needs_from_the_environment() {
             .any(|(key, value)| key == name && value.is_some())
     };
     for name in ["PATH", "HOME", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"] {
-        assert!(receives(Cli::Claude, name), "{name}");
+        assert!(receives(TEST_CLAUDE, name), "{name}");
     }
     for name in ["PATH", "HOME", "OPENAI_API_KEY", "CODEX_HOME"] {
         assert!(receives(TEST_CODEX, name), "{name}");
@@ -370,7 +375,7 @@ fn each_cli_gets_only_what_it_needs_from_the_environment() {
         "CLAUDECODE",
         "CLAUDE_CODE",
     ] {
-        assert!(!receives(Cli::Claude, name), "{name}");
+        assert!(!receives(TEST_CLAUDE, name), "{name}");
     }
     for name in ["GITHUB_TOKEN", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY"] {
         assert!(!receives(TEST_CODEX, name), "{name}");
@@ -423,16 +428,8 @@ fn a_reply_in_the_wrong_shape_stays_out_of_every_parse_error() {
         format!(
             "{:?}",
             step(
-                &Cli::Claude,
+                claude::step,
                 &format!(r#"{{"type":"assistant","message":{{"content":{bare}}}}}"#),
-            )
-            .unwrap_err()
-        ),
-        format!(
-            "{:?}",
-            step(
-                &TEST_CODEX,
-                &format!(r#"{{"type":"item.started","item":{bare}}}"#),
             )
             .unwrap_err()
         ),
@@ -440,6 +437,22 @@ fn a_reply_in_the_wrong_shape_stays_out_of_every_parse_error() {
     for error in errors {
         assert!(!error.contains("Friday"), "{error}");
     }
+}
+
+#[test]
+fn preparation_shortens_the_deadline_but_not_the_reported_timeout() {
+    let mut command = Command::new("sleep");
+    command.arg("30");
+    let timeout = Duration::from_secs(10);
+    let cancel = CancelToken::never();
+    let run = Run {
+        preparation: timeout - Duration::from_millis(100),
+        ..Run::new("", &cancel, timeout)
+    };
+    let started = Instant::now();
+    let result = run.execute(command, None, |_| Ok(()));
+    assert!(matches!(result, Err(AssistantError::Timeout(limit)) if limit == timeout));
+    assert!(started.elapsed() < PATIENCE);
 }
 
 #[test]

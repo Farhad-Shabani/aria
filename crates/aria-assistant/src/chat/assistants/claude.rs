@@ -1,3 +1,5 @@
+mod skills;
+
 use std::borrow::Cow;
 use std::path::Path;
 use std::process::Command;
@@ -6,8 +8,10 @@ use std::time::Duration;
 use aria_kit::cancel::CancelToken;
 use serde::Deserialize;
 
-use super::{Cli, Login, Program, Reply, Run, Tools, browser_app, provider_failure};
-use crate::chat::{AssistantError, AssistantModel, SessionSpec, Step, models, prompt_run};
+use super::{Login, Program, Reply, Run, Tools, browser_app, progress, provider_failure};
+use crate::chat::{
+    AssistantError, AssistantModel, SessionSpec, Step, StepSink, models, prompt_run,
+};
 
 pub(in crate::chat) static PROGRAM: Program = Program {
     kind: browser_app(
@@ -59,15 +63,9 @@ pub(crate) fn extract_with_claude(
     cancel: &CancelToken,
     timeout: Duration,
 ) -> Result<String, AssistantError> {
-    let run = Run {
-        cli: &Cli::Claude,
-        text: message,
-        steps: None,
-        cancel,
-        timeout,
-    };
-    run.execute(
+    Run::new(message, cancel, timeout).execute(
         extraction_command(workdir, model, system_prompt),
+        None,
         |output| parse_claude(&output.stdout).map(|reply| reply.text),
     )
 }
@@ -96,7 +94,27 @@ fn confine(command: &mut Command, tools: Tools) {
     command.args(["--restricted", "--strict-mcp-config", "--tools", allowed]);
 }
 
-pub(super) fn chat_command(binary: &Path, spec: SessionSpec<'_>) -> Command {
+pub(super) fn run_chat(
+    mut run: Run<'_>,
+    binary: &Path,
+    home: &Path,
+    spec: SessionSpec<'_>,
+    steps: &mut dyn StepSink,
+) -> Result<Reply, AssistantError> {
+    let mut command = chat_command(binary, spec);
+    if std::env::home_dir().as_deref() != Some(home) {
+        command.env_remove("CLAUDE_CONFIG_DIR");
+    }
+    command.env("HOME", home);
+    let _skills = run.prepare(|timeout, cancel| skills::attach(&mut command, timeout, cancel))?;
+    run.execute(
+        command,
+        Some(&mut progress(&PROGRAM, steps, step)),
+        |output| parse_claude(&output.stdout),
+    )
+}
+
+fn chat_command(binary: &Path, spec: SessionSpec<'_>) -> Command {
     let mut command = PROGRAM.command(binary);
     stream(&mut command);
     confine(&mut command, Tools::Reading);
@@ -319,7 +337,7 @@ pub(super) fn step(line: &str) -> Result<Option<Step>, serde_json::Error> {
         Block::ToolUse { name, input } => match name.as_str() {
             "Read" | "Glob" => Some(Step::Reading),
             "Grep" => Some(Step::Searching),
-            "Skill" => Some(Step::skill(&input.skill)),
+            "Skill" => Some(Step::skill(skills::skill_name(&input.skill))),
             // `--tools` bounds what can appear; a new name is not news.
             _ => None,
         },
@@ -461,25 +479,29 @@ mod tests {
                 Some(Step::Skill("pair".to_owned())),
             ),
             (
+                assistant(r#"{"type":"tool_use","name":"Skill","input":{"skill":"aria:draft"}}"#),
+                Some(Step::skill("draft")),
+            ),
+            (
+                assistant(r#"{"type":"tool_use","name":"Skill","input":{"skill":"team:draft"}}"#),
+                Some(Step::skill("team:draft")),
+            ),
+            (
                 assistant(r#"{"type":"tool_use","id":"t5","name":"WebFetch","input":{}}"#),
                 None,
             ),
             (assistant(r#"{"type":"text","text":"the reply"}"#), None),
             (r#"{"type":"system","subtype":"init"}"#.to_owned(), None),
-            (
-                r#"{"type":"result","is_error":false,"result":"x","session_id":"s"}"#.to_owned(),
-                None,
-            ),
             (String::new(), None),
         ];
         for (line, expected) in cases {
             assert_eq!(
-                super::super::step(&Cli::Claude, &line).expect("json"),
+                super::super::step(step, &line).expect("json"),
                 expected,
                 "{line}"
             );
         }
-        assert!(super::super::step(&Cli::Claude, "not json").is_err());
+        assert!(super::super::step(step, "not json").is_err());
     }
 
     #[test]

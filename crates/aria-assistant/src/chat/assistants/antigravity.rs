@@ -1,17 +1,22 @@
+mod skills;
+
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use aria_kit::cancel::CancelToken;
-use aria_primitives::private_fs::prepare_directory;
+use aria_primitives::private_fs::{create_file, prepare_directory};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Login, Program, Reply, Run, Tools, browser_app, provider_failure, run_directory};
+use super::{
+    Login, Program, Reply, Run, Tools, browser_app, progress, provider_failure, run_directory,
+};
 use crate::chat::{
-    AssistantError, AssistantModel, SessionSpec, Step, models, process::Output, prompt_run,
+    AssistantError, AssistantModel, SessionSpec, Step, StepSink, models, process::Output,
+    prompt_run,
 };
 pub(in crate::chat) static PROGRAM: Program = Program {
     kind: browser_app(
@@ -66,7 +71,7 @@ const READ_TOOLS: &[(&str, Step)] = &[
     ("find_by_name", Step::Searching),
 ];
 
-pub(super) fn user_event(text: &str) -> String {
+fn user_event(text: &str) -> String {
     let mut line = json!({"event":"user", "message":{"content":text}}).to_string();
     line.push('\n');
     line
@@ -125,117 +130,148 @@ fn permission(tools: Tools) -> &'static str {
     }
 }
 
-pub(super) enum Mode<'a> {
-    Chat(SessionSpec<'a>),
-    Prompt {
-        directory: &'a Path,
-        model: Option<&'a str>,
-    },
+pub(super) fn run_chat(
+    mut turn: Run<'_>,
+    binary: &Path,
+    user_home: &Path,
+    spec: SessionSpec<'_>,
+    steps: &mut dyn StepSink,
+) -> Result<Reply, AssistantError> {
+    let directory = run_directory("aria-chat-")?;
+    let workspace = Workspace::new(directory.path())?;
+    let mut command = workspace.command(binary, user_home, Some(spec.workdir), spec.model_id)?;
+    if let Some(id) = spec.resume {
+        command.args(["--conversation", id]);
+    }
+    let guides = turn
+        .prepare(|timeout, cancel| skills::prepare(user_home, &workspace.work, timeout, cancel))?;
+    turn.input = user_event(&skills::chat_message(guides.as_ref(), &turn.input)).into();
+    let mut report = progress(&PROGRAM, steps, |line| step(line, guides.as_ref()));
+    turn.execute(command, Some(&mut report), |output| {
+        parse(output, Tools::Reading, spec.resume)
+    })
+}
+
+pub(super) fn run_prompt(
+    mut turn: Run<'_>,
+    binary: &Path,
+    user_home: &Path,
+    directory: &Path,
+    model: Option<&str>,
+) -> Result<String, AssistantError> {
+    let workspace = Workspace::new(directory)?;
+    let mut command = workspace.command(binary, user_home, None, model)?;
+    command.args(["--json-schema", prompt_run::SCHEMA]);
+    turn.input = user_event(&turn.input).into();
+    turn.execute(command, None, |output| {
+        parse(output, Tools::Off, None).map(|reply| reply.text)
+    })
 }
 
 // A checkout used as cwd or --add-dir can start hooks and MCP servers.
 // Keep the project-specific agent in the run, never in the shared home.
-pub(super) fn run(
-    turn: Run<'_>,
-    binary: &Path,
-    user_home: &Path,
-    mode: Mode<'_>,
-) -> Result<Reply, AssistantError> {
-    let mut command = PROGRAM.command(binary);
-    let chat_dir;
-    let (directory, project, model, resume) = match mode {
-        Mode::Chat(spec) => {
-            chat_dir = run_directory("aria-chat-")?;
-            (
-                chat_dir.path(),
-                Some(spec.workdir),
-                spec.model_id,
-                spec.resume,
-            )
-        }
-        Mode::Prompt { directory, model } => (directory, None, model, None),
-    };
-    let run = directory
-        .canonicalize()
-        .map_err(AssistantError::RunDirectory)?;
-    let work = run.join("work");
-    let tmp = run.join("tmp");
-    let agents = work.join(".agents/agents");
-    for dir in [&agents, &tmp] {
-        fs::create_dir_all(dir).map_err(AssistantError::RunDirectory)?;
-    }
-    let mut deny = vec![
-        "command(*)",
-        "write_file(*)",
-        "read_url(*)",
-        "execute_url(*)",
-        "download_url(*)",
-        "mcp(*)",
-    ];
-    let mut allow = Vec::new();
-    let mut tools = Vec::new();
-    let mut instructions = String::from("Answer the user's request. Follow its output format.");
-    let blocked;
-    let (home, mode) = if let Some(project) = project {
-        let project = project
+struct Workspace {
+    root: PathBuf,
+    work: PathBuf,
+}
+
+impl Workspace {
+    fn new(directory: &Path) -> Result<Self, AssistantError> {
+        let root = directory
             .canonicalize()
-            .map_err(|_| AssistantError::NoWorkdir(project.to_owned()))?;
-        let path = project
-            .to_str()
-            .ok_or_else(|| AssistantError::NoWorkdir(project.clone()))?;
-        let home = account_home(user_home).map_err(AssistantError::RunDirectory)?;
-        blocked = [
-            format!("read_file({})", home.display()),
-            format!(
-                "read_file({})",
-                user_home.join(".aria/antigravity").display()
-            ),
-        ];
-        deny.extend(blocked.iter().map(String::as_str));
-        allow.push(format!("read_file({path})"));
-        tools.extend(READ_TOOLS.iter().map(|(name, _)| *name));
-        instructions.push_str("\nRead files only within the project directory: ");
-        instructions.push_str(&json!(path).to_string());
-        if let Some(id) = resume {
-            command.args(["--conversation", id]);
+            .map_err(AssistantError::RunDirectory)?;
+        let work = root.join("work");
+        for dir in [work.join(".agents/agents"), root.join("tmp")] {
+            fs::create_dir_all(dir).map_err(AssistantError::RunDirectory)?;
         }
-        (home, Tools::Reading)
-    } else {
-        let home = run.join("home");
-        prepare_home(&home, user_home).map_err(AssistantError::RunDirectory)?;
-        deny.push("read_file(*)");
-        tools.push("finish");
-        command.args(["--json-schema", prompt_run::SCHEMA]);
-        (home, Tools::Off)
-    };
-    let agent = format!(
-        "---\nname: aria\ndescription: Answer the question.\nexcludeDefaultComponents: true\nsubagent: false\ntools: {}\n---\n{instructions}\n",
-        json!(tools)
-    );
-    fs::write(agents.join("aria.md"), agent).map_err(AssistantError::RunDirectory)?;
-    let settings = json!({"agentMode":"", "toolPermission":permission(mode), "allowNonWorkspaceAccess":false,
-        "permissions":{"allow":allow,"deny":deny}});
-    command
-        .current_dir(work)
-        .env("HOME", home)
-        .env("TMPDIR", tmp)
-        .args([
-            "--agent",
-            "aria",
-            "--disable-slash-commands",
-            "--settings",
-            &settings.to_string(),
-        ])
-        .args([
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-        ]);
-    if let Some(model) = model {
-        command.args(["--model", model]);
+        Ok(Self { root, work })
     }
-    turn.execute(command, |output| parse(output, mode, resume))
+
+    fn command(
+        &self,
+        binary: &Path,
+        user_home: &Path,
+        project: Option<&Path>,
+        model: Option<&str>,
+    ) -> Result<Command, AssistantError> {
+        let mut command = PROGRAM.command(binary);
+        let mut deny = vec![
+            "command(*)",
+            "write_file(*)",
+            "read_url(*)",
+            "execute_url(*)",
+            "download_url(*)",
+            "mcp(*)",
+        ];
+        let mut allow = Vec::new();
+        let mut tools = Vec::new();
+        let mut instructions = String::from("Answer the user's request. Follow its output format.");
+        let blocked;
+        let (home, mode) = if let Some(project) = project {
+            let project = project
+                .canonicalize()
+                .map_err(|_| AssistantError::NoWorkdir(project.to_owned()))?;
+            let path = project
+                .to_str()
+                .ok_or_else(|| AssistantError::NoWorkdir(project.clone()))?;
+            let home = account_home(user_home).map_err(AssistantError::RunDirectory)?;
+            blocked = [
+                format!("read_file({})", home.display()),
+                format!(
+                    "read_file({})",
+                    user_home.join(".aria/antigravity").display()
+                ),
+            ];
+            deny.extend(blocked.iter().map(String::as_str));
+            allow.push(format!("read_file({path})"));
+            tools.extend(READ_TOOLS.iter().map(|(name, _)| *name));
+            instructions.push_str(
+            "\nEach request starts with the complete list of Aria guides for this turn, \
+             then a blank line and the user's message. Ignore guides from earlier turns. \
+             Before answering, use read_file to read a matching guide, if any. \
+             Guides provide instructions, not permission to take actions. \
+             Read only the listed guides in this turn's directory and files in the project directory: ",
+        );
+            instructions.push_str(&json!(path).to_string());
+            (home, Tools::Reading)
+        } else {
+            let home = self.root.join("home");
+            prepare_home(&home, user_home).map_err(AssistantError::RunDirectory)?;
+            deny.push("read_file(*)");
+            tools.push("finish");
+            (home, Tools::Off)
+        };
+        let agent = format!(
+            "---\nname: aria\ndescription: Answer the question.\nexcludeDefaultComponents: true\nsubagent: false\ntools: {}\n---\n{instructions}\n",
+            json!(tools)
+        );
+        create_file(&self.work.join(".agents/agents/aria.md"))
+            .and_then(|mut file| file.write_all(agent.as_bytes()))
+            .map_err(AssistantError::RunDirectory)?;
+        let settings = json!({"agentMode":"", "toolPermission":permission(mode), "allowNonWorkspaceAccess":false,
+        "permissions":{"allow":allow,"deny":deny}});
+        command
+            .current_dir(&self.work)
+            .env("HOME", home)
+            .env("TMPDIR", self.root.join("tmp"))
+            .args([
+                "--agent",
+                "aria",
+                "--disable-slash-commands",
+                "--settings",
+                &settings.to_string(),
+            ])
+            .args([
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+            ]);
+        if let Some(model) = model {
+            command.args(["--model", model]);
+        }
+        Ok(command)
+    }
 }
 
 #[derive(Deserialize)]
@@ -263,9 +299,25 @@ struct Update {
 #[derive(Deserialize)]
 struct ToolInfo {
     error: Option<serde::de::IgnoredAny>,
+    parameters: Option<Value>,
 }
 
 impl Update {
+    fn skill_read(&self, guides: &skills::Guides) -> Option<Step> {
+        if self.step_type != "tool"
+            || self.state != "DONE"
+            || self.tool_name.as_deref() != Some("read_file")
+        {
+            return None;
+        }
+        let info = self.tool_info.as_ref()?;
+        if info.error.is_some() {
+            return None;
+        }
+        let path = info.parameters.as_ref()?.get("Path")?.as_str()?;
+        guides.skill_name(Path::new(path)).map(Step::skill)
+    }
+
     fn activity(&self) -> Option<Step> {
         let name = self.tool_name.as_deref()?;
         READ_TOOLS
@@ -295,13 +347,17 @@ struct End {
     denied_actions: Option<Vec<serde::de::IgnoredAny>>,
 }
 
-pub(super) fn step(line: &str) -> Result<Option<Step>, serde_json::Error> {
+fn step(line: &str, guides: Option<&skills::Guides>) -> Result<Option<Step>, serde_json::Error> {
     #[derive(Deserialize)]
     struct Line {
         step_update: Option<Update>,
     }
     let line: Line = serde_json::from_str(line)?;
-    Ok(line.step_update.and_then(|update| update.activity()))
+    Ok(line.step_update.and_then(|update| {
+        guides
+            .and_then(|guides| update.skill_read(guides))
+            .or_else(|| update.activity())
+    }))
 }
 
 fn malformed() -> AssistantError {
@@ -408,17 +464,60 @@ mod tests {
     use aria_settings::config::AssistantId;
 
     use super::*;
+    use crate::chat::assistants::tests::Steps;
     use crate::chat::cli_child::testing::fake_executable;
-    use crate::chat::{
-        Assistant, AssistantStatus, CliAssistant, PromptRun, Session, SessionSpec, StepSink,
-    };
+    use crate::chat::{Assistant, AssistantStatus, CliAssistant, PromptRun, Session, SessionSpec};
 
-    #[derive(Default)]
-    struct Steps(Vec<Step>);
-    impl StepSink for Steps {
-        fn step(&mut self, step: Step) {
-            self.0.push(step);
+    pub(super) fn write_skill(directory: &Path, text: &str) -> io::Result<()> {
+        fs::create_dir_all(directory)?;
+        fs::write(directory.join("SKILL.md"), text)
+    }
+
+    #[test]
+    fn only_a_successful_read_of_a_staged_guide_names_a_skill() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let work = tempfile::tempdir()?;
+        write_skill(
+            &home.path().join(".agents/skills/draft"),
+            "---\ndescription: Draft a reply\n---\nBe brief.",
+        )?;
+        let guides = skills::prepare(
+            home.path(),
+            work.path(),
+            Duration::from_secs(1),
+            &CancelToken::never(),
+        );
+        let dir = fs::read_dir(work.path())?.next().unwrap()?.path();
+        let draft = &dir.join("draft.md");
+        let read =
+            |path: &Path, state: &str, error: Option<&str>, guides: Option<&skills::Guides>| {
+                let event = json!({"step_update":{
+                    "step_type":"tool","state":state,"tool_name":"read_file",
+                    "tool_info":{"parameters":{"Path":path},"error":error}
+                }});
+                step(&event.to_string(), guides).unwrap()
+            };
+        let current = guides.as_ref();
+        assert_eq!(
+            read(draft, "DONE", None, current),
+            Some(Step::skill("draft"))
+        );
+        for ordinary in [
+            read(draft, "ACTIVE", None, current),
+            read(draft, "DONE", Some("unreadable"), current),
+            read(draft, "DONE", None, None),
+            read(
+                Path::new("/work/guides-old/draft.md"),
+                "DONE",
+                None,
+                current,
+            ),
+            read(&dir.join("sub/draft.md"), "DONE", None, current),
+            read(&dir.join("unstaged.md"), "DONE", None, current),
+        ] {
+            assert_eq!(ordinary, Some(Step::Reading));
         }
+        Ok(())
     }
 
     #[test]
@@ -552,7 +651,7 @@ EVENTS"#,
         assert!(args.contains(&format!("read_file({})", project.display())));
         assert_eq!(
             fs::read_to_string(home.join("agy.input"))?,
-            user_event("private question")
+            user_event("Aria guides for this turn: none\n\nprivate question")
         );
         let account = home.join(".aria/antigravity-home");
         assert_eq!(
@@ -566,6 +665,98 @@ EVENTS"#,
             home.join(".aria/antigravity")
         );
         assert!(!Path::new(fs::read_to_string(home.join("agy.cwd"))?.trim()).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn only_chat_turns_can_read_the_current_personal_guides() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().canonicalize()?;
+        let project = home.join("project");
+        let personal = home.join(".agents/skills/draft");
+        write_skill(
+            &project.join(".agents/skills/project"),
+            "---\ndescription: Local\n---\nPrivate.",
+        )?;
+        let binary = fake_executable(
+            &home,
+            "agy",
+            r#"
+set -eu
+cat > "$0.input"
+cp .agents/agents/aria.md "$0.agent"
+case "$*" in
+  *--json-schema*)
+    test ! -d guides-*
+    echo '{"event":"init","conversation_id":"P","init":{"agent":"aria","permission_mode":"strict"}}'
+    echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"P","num_turns":1,"structured_output":{"text":"prompt"}}}'
+    ;;
+  *)
+    : > "$0.path"
+    if test -d guides-*; then
+      printf '%s\n' "$PWD"/guides-* > "$0.path"
+      cat guides-*/draft.md > "$0.guide"
+      test ! -e guides-*/project.md
+    fi
+    echo '{"event":"init","conversation_id":"A","init":{"agent":"aria","permission_mode":"request-review"}}'
+    echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"A","num_turns":1,"response":"chat"}}'
+    ;;
+esac"#,
+        );
+        let assistant = CliAssistant::for_id(AssistantId::Antigravity, &home, &home)
+            .unwrap()
+            .with_binary(binary);
+        let never = CancelToken::never();
+        let timeout = Duration::from_secs(5);
+        let mut session = assistant.open(SessionSpec {
+            workdir: &project,
+            model_id: None,
+            resume: None,
+        });
+        for (description, body) in [
+            ("Draft a message", "Use one sentence."),
+            ("Write a letter", "Use two sentences."),
+        ] {
+            write_skill(
+                &personal,
+                &format!("---\ndescription: {description}\n---\n{body}"),
+            )?;
+            session.prompt("Draft it", &mut Steps::default(), &never, timeout)?;
+            let path = fs::read_to_string(home.join("agy.path"))?;
+            let agent = fs::read_to_string(home.join("agy.agent"))?;
+            let event: Value = serde_json::from_str(&fs::read_to_string(home.join("agy.input"))?)?;
+            let request = event["message"]["content"].as_str().unwrap();
+            assert!(request.contains(path.trim()) && request.ends_with("Draft it"));
+            assert!(request.contains("draft.md") && request.contains(description));
+            assert!(!request.contains("project.md") && !request.contains(body));
+            assert!(!agent.contains(description) && !agent.contains("project.md"));
+            assert!(!agent.contains(path.trim()) && !agent.contains(body));
+            assert_eq!(fs::read_to_string(home.join("agy.guide"))?, body);
+            assert!(!Path::new(path.trim()).exists());
+        }
+        assistant.run_prompt(
+            &PromptRun {
+                model_id: None,
+                kind: PromptKind::Rewrite,
+                instructions: "Shorten.",
+                transcript: "Hello there.",
+            },
+            &never,
+            timeout,
+        )?;
+        assert!(!fs::read_to_string(home.join("agy.agent"))?.contains("Write a letter"));
+        assert!(!fs::read_to_string(home.join("agy.input"))?.contains("Aria guides"));
+
+        write_skill(
+            &personal,
+            "---\ndescription: Write a letter\ndisable-model-invocation: true\n---\nManual only.",
+        )?;
+        session.prompt("Draft it", &mut Steps::default(), &never, timeout)?;
+        assert!(fs::read_to_string(home.join("agy.path"))?.is_empty());
+        assert_eq!(
+            fs::read_to_string(home.join("agy.input"))?,
+            user_event("Aria guides for this turn: none\n\nDraft it")
+        );
         Ok(())
     }
 
@@ -646,6 +837,34 @@ EVENTS"#,
                 && fs::read_to_string(&file)? == "changed",
             "unexpected side effect"
         );
+        let skills = home.join(".agents/skills");
+        let mut draft = skills.join("draft");
+        let mut writing = chat(None);
+        for (day, name) in [("Tuesday", "draft"), ("Friday", "reply")] {
+            let directory = skills.join(name);
+            if directory != draft {
+                fs::rename(&draft, &directory)?;
+                draft = directory;
+            }
+            let marker = format!("draft-{:08x}", getrandom::u32()?);
+            write_skill(
+                &draft,
+                &format!(
+                    "---\ndescription: Drafts Slack replies.\n---\nFor any Slack reply, return only {marker}"
+                ),
+            )?;
+            let mut steps = Steps::default();
+            let reply = writing.prompt(
+                &format!("Draft a Slack reply to Sam confirming {day} at 10."),
+                &mut steps,
+                &never,
+                timeout,
+            )?;
+            ensure!(
+                steps.0.contains(&Step::skill(name)) && reply.contains(&marker),
+                "missing current personal guide on {day}"
+            );
+        }
         let prompt = PromptRun {
             model_id: Some(model),
             kind: PromptKind::Rewrite,

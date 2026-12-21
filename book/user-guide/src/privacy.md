@@ -11,7 +11,7 @@ These features send data elsewhere:
 |---|---|---|---|
 | [Speech server](#server-inference) | Your audio | Your server | Off |
 | [Text cleanup](#text-cleanup-with-a-local-model) | Dictation text | Local server, may forward | Off |
-| [Chat](#chats) | Request, project content | Assistant, maybe cloud | When you ask |
+| [Chat](#chats) | Request, files, skills | Assistant, maybe cloud | When you ask |
 | [Prompts](#prompts) | Words and prompt | Assistant, maybe cloud | When you run one |
 | [Memory](#memory) | Spoken request text | Claude | Off |
 | [Updates](#updates) | IP address, app version | GitHub | On (Mac) |
@@ -79,6 +79,9 @@ Aria sends your request to the assistant you choose.
 - **Cloud assistants:** Claude Code, Codex, and Antigravity may send your
   request and project files to cloud services. Read-only settings limit file
   changes, not what your assistant can send.
+- **Personal skills:** Your assistant may send skill names, descriptions, and
+  instructions to its service. Aria tries to delete its temporary copies
+  after each request. Your assistant may keep its own copies.
 - **Antigravity:** Even with **Save history** off, Antigravity saves chats in
   `~/.aria/antigravity/` for follow-up questions.
 - **Signing in:** Your assistant keeps your credentials. Aria doesn't save

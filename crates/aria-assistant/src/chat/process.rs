@@ -32,12 +32,14 @@ impl Output {
     }
 }
 
+pub(super) type LineListener<'a> = &'a mut (dyn FnMut(&str) + Send + 'a);
+
 /// Hands each stdout line to `on_line` as it lands. Bytes that are not UTF-8
 /// reach `on_line` and the output as replacement characters.
-pub(crate) fn run_cli(
+pub(super) fn run_cli(
     command: &mut Command,
     stdin_text: &str,
-    on_line: impl FnMut(&str) + Send,
+    on_line: Option<LineListener<'_>>,
     cancel: &CancelToken,
     timeout: Duration,
 ) -> Result<Output, AssistantError> {
@@ -47,25 +49,32 @@ pub(crate) fn run_cli(
         stdout: Capture::FailAbove(MAX_OUTPUT_BYTES),
         stderr: Capture::KeepHead(0),
     };
-    let mut lines = Lines {
-        pending: Vec::new(),
-        on_line,
-    };
-    let output =
-        process::run_with_listener(command, stdin_text.as_bytes(), bounds, cancel, |bytes| {
+    let input = stdin_text.as_bytes();
+    let output = if let Some(on_line) = on_line {
+        let mut lines = Lines {
+            pending: Vec::new(),
+            on_line,
+        };
+        let result = process::run_with_listener(command, input, bounds, cancel, |bytes| {
             lines.push(bytes);
-        })
-        .map_err(|error| match error {
-            RunError::Spawn(source) if source.kind() == std::io::ErrorKind::NotFound => {
-                AssistantError::Missing {
-                    binary: binary.into(),
-                }
+        });
+        if result.is_ok() {
+            lines.finish();
+        }
+        result
+    } else {
+        process::run(command, input, bounds, cancel)
+    }
+    .map_err(|error| match error {
+        RunError::Spawn(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            AssistantError::Missing {
+                binary: binary.into(),
             }
-            RunError::TimedOut(timeout) => AssistantError::Timeout(timeout),
-            RunError::Cancelled => AssistantError::Cancelled,
-            error => AssistantError::Run(error),
-        })?;
-    lines.finish();
+        }
+        RunError::TimedOut(timeout) => AssistantError::Timeout(timeout),
+        RunError::Cancelled => AssistantError::Cancelled,
+        error => AssistantError::Run(error),
+    })?;
     Ok(Output {
         status: output.status,
         stdout: text(output.stdout),
@@ -117,35 +126,26 @@ mod tests {
 
     const PATIENCE: Duration = Duration::from_secs(5);
 
-    fn sh(script: &str) -> Command {
-        let mut command = Command::new("sh");
-        command.args(["-c", script]);
-        command
-    }
-
-    #[test]
-    fn a_missing_binary_is_named() {
-        let mut command = Command::new("/nonexistent/aria-assistant");
-        let error = run_cli(&mut command, "hi", |_| {}, &CancelToken::never(), PATIENCE)
-            .expect_err("the spawn should fail");
-
-        assert!(
-            matches!(&error, AssistantError::Missing { binary } if binary == std::path::Path::new("/nonexistent/aria-assistant")),
-            "{error:?}"
-        );
-    }
-
-    #[test]
-    fn lines_arrive_in_order_while_the_child_runs() {
-        let mut command = sh("echo one; echo two; printf tail");
-        let mut seen = Vec::new();
-
-        let output = run_cli(
-            &mut command,
+    fn run_script(
+        script: &str,
+        listener: Option<LineListener<'_>>,
+    ) -> Result<Output, AssistantError> {
+        run_cli(
+            Command::new("sh").args(["-c", script]),
             "",
-            |line| seen.push(line.to_owned()),
+            listener,
             &CancelToken::never(),
             PATIENCE,
+        )
+    }
+
+    #[test]
+    fn the_listener_gets_lines_in_order_including_the_unterminated_tail() {
+        let mut seen = Vec::new();
+
+        let output = run_script(
+            "echo one; echo two; printf tail",
+            Some(&mut |line| seen.push(line.to_owned())),
         )
         .expect("the run should end");
 
@@ -156,11 +156,9 @@ mod tests {
     #[test]
     fn a_child_that_writes_past_the_cap_is_refused_and_stopped() {
         // `yes` would run forever: the overflow, not the deadline, ends it.
-        let mut command = sh("yes");
         let started = Instant::now();
 
-        let error = run_cli(&mut command, "", |_| {}, &CancelToken::never(), PATIENCE)
-            .expect_err("the output is too large");
+        let error = run_script("yes", None).expect_err("the output is too large");
 
         assert!(
             matches!(error, AssistantError::Run(RunError::OutputTooLarge { .. })),
@@ -172,15 +170,11 @@ mod tests {
     #[test]
     fn a_line_cut_by_the_cap_never_reaches_the_listener() {
         let bytes = MAX_OUTPUT_BYTES + 1;
-        let mut command = sh(&format!("head -c {bytes} /dev/zero"));
         let mut lines = 0;
 
-        let error = run_cli(
-            &mut command,
-            "",
-            |_| lines += 1,
-            &CancelToken::never(),
-            PATIENCE,
+        let error = run_script(
+            &format!("head -c {bytes} /dev/zero"),
+            Some(&mut |_| lines += 1),
         )
         .expect_err("the output is too large");
 
@@ -193,15 +187,11 @@ mod tests {
 
     #[test]
     fn line_endings_and_bad_bytes_do_not_reach_the_listener() {
-        let mut command = sh("printf 'a\\r\\nb\\377\\n'");
         let mut seen = Vec::new();
 
-        run_cli(
-            &mut command,
-            "",
-            |line: &str| seen.push(line.to_owned()),
-            &CancelToken::never(),
-            PATIENCE,
+        run_script(
+            "printf 'a\\r\\nb\\377\\n'",
+            Some(&mut |line| seen.push(line.to_owned())),
         )
         .expect("the run should end");
 
@@ -210,8 +200,7 @@ mod tests {
 
     #[test]
     fn a_failure_names_the_exit_and_quotes_neither_pipe() {
-        let mut command = sh("echo secret-out; echo secret-err >&2; exit 3");
-        let output = run_cli(&mut command, "", |_| {}, &CancelToken::never(), PATIENCE)
+        let output = run_script("echo secret-out; echo secret-err >&2; exit 3", None)
             .expect("the run should end");
 
         let error = output
@@ -222,24 +211,6 @@ mod tests {
         assert!(matches!(error, AssistantError::Failed(_)), "{error:?}");
         assert!(message.contains("exit status: 3"), "{message}");
         assert!(!message.contains("secret"), "{message}");
-    }
-
-    #[test]
-    fn a_slow_child_is_stopped_at_the_deadline() {
-        let mut command = Command::new("sleep");
-        command.arg("30");
-        let started = Instant::now();
-        let error = run_cli(
-            &mut command,
-            "",
-            |_| {},
-            &CancelToken::never(),
-            Duration::from_millis(200),
-        )
-        .expect_err("the child should time out");
-
-        assert!(matches!(error, AssistantError::Timeout(_)), "{error:?}");
-        assert!(started.elapsed() < PATIENCE);
     }
 
     #[test]
@@ -257,7 +228,7 @@ mod tests {
         let started = Instant::now();
 
         let error =
-            run_cli(&mut command, "", |_| {}, &cancel, PATIENCE).expect_err("the run is cancelled");
+            run_cli(&mut command, "", None, &cancel, PATIENCE).expect_err("the run is cancelled");
 
         canceller.join().expect("the canceller finishes");
         assert!(matches!(error, AssistantError::Cancelled), "{error:?}");

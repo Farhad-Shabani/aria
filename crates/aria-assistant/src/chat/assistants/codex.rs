@@ -1,3 +1,5 @@
+mod skills;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -174,7 +176,7 @@ fn exec_command(
 
     let mut listing = codex();
     listing.args(["mcp", "list", "--json"]);
-    let output = run_cli(&mut listing, "", |_| {}, cancel, MCP_LIST_TIMEOUT)?;
+    let output = run_cli(&mut listing, "", None, cancel, MCP_LIST_TIMEOUT)?;
     if !output.status.success() {
         return output.reply(Err(AssistantError::Malformed(
             "the MCP server list did not finish".to_owned(),
@@ -336,15 +338,18 @@ fn events(stdout: &str) -> impl Iterator<Item = Result<Event, AssistantError>> +
         })
 }
 
-pub(super) fn step(line: &str) -> Result<Option<Step>, serde_json::Error> {
-    let Event::ItemStarted { item } = serde_json::from_str(line)? else {
-        return Ok(None);
-    };
-    Ok(match item {
-        Item::Reasoning => Some(Step::Thinking),
-        Item::CommandExecution | Item::McpToolCall => Some(Step::Running),
-        Item::WebSearch => Some(Step::Searching),
-        Item::AgentMessage { .. } | Item::Other => None,
+pub(super) fn step(line: &str, home: &Path) -> Result<Option<Step>, serde_json::Error> {
+    Ok(match serde_json::from_str(line)? {
+        Event::ItemStarted { item } => match item {
+            Item::Reasoning => Some(Step::Thinking),
+            Item::CommandExecution | Item::McpToolCall => Some(Step::Running),
+            Item::WebSearch => Some(Step::Searching),
+            Item::AgentMessage { .. } | Item::Other => None,
+        },
+        Event::ItemCompleted {
+            item: Item::CommandExecution,
+        } => skills::read_step(line, home),
+        _ => None,
     })
 }
 
@@ -352,25 +357,17 @@ pub(super) fn step(line: &str) -> Result<Option<Step>, serde_json::Error> {
 mod tests {
     use super::super::{
         Cli, CliAssistant,
-        tests::{TEST_CODEX, argv},
+        tests::{Steps, TEST_CODEX, argv},
     };
     use super::*;
-    use crate::chat::{
-        Assistant, PromptRun, Session, StepSink, cli_child::testing::fake_executable,
-    };
-
-    struct IgnoredSteps;
-
-    impl StepSink for IgnoredSteps {
-        fn step(&mut self, _step: Step) {}
-    }
+    use crate::chat::{Assistant, PromptRun, Session, cli_child::testing::fake_executable};
 
     /// A stand-in `codex` that answers `mcp list` with `servers`. An `exec`
     /// logs its `CODEX_HOME`, what that home holds, and its arguments to
     /// `exec.log`, then replies as a completed turn.
-    fn fake_codex(directory: &Path, servers: &str) -> PathBuf {
+    fn fake_codex(directory: &Path, cli: Cli, servers: &str) -> CliAssistant {
         let log = directory.join("exec.log");
-        fake_executable(
+        let binary = fake_executable(
             directory,
             "codex",
             &format!(
@@ -387,7 +384,11 @@ mod tests {
     "#,
                 log = log.display()
             ),
-        )
+        );
+        CliAssistant {
+            binary: binary.into(),
+            cli,
+        }
     }
 
     /// The logged arguments, split at `exec`: the settings before it, and
@@ -413,7 +414,11 @@ mod tests {
     fn a_codex_chat_turn_turns_off_each_listed_server_and_keeps_reading() {
         let directory = tempfile::tempdir().unwrap();
         let workdir = directory.path().to_str().unwrap();
-        let codex = fake_codex(directory.path(), r#"[{"name":"node_repl"},{"name":"a.b"}]"#);
+        let codex = fake_codex(
+            directory.path(),
+            TEST_CODEX,
+            r#"[{"name":"node_repl"},{"name":"a.b"}]"#,
+        );
 
         for (resume, model_id, expected) in [
             (None, None, vec!["exec", "--ignore-rules", "--cd", workdir]),
@@ -423,22 +428,19 @@ mod tests {
                 vec!["exec", "--ignore-rules", "resume", "t-1", "--model", "mini"],
             ),
         ] {
-            CliAssistant {
-                binary: codex.clone().into(),
-                cli: TEST_CODEX,
-            }
-            .open(SessionSpec {
-                workdir: directory.path(),
-                model_id,
-                resume,
-            })
-            .prompt(
-                "hi",
-                &mut IgnoredSteps,
-                &CancelToken::never(),
-                Duration::from_secs(10),
-            )
-            .unwrap();
+            codex
+                .open(SessionSpec {
+                    workdir: directory.path(),
+                    model_id,
+                    resume,
+                })
+                .prompt(
+                    "hi",
+                    &mut Steps::default(),
+                    &CancelToken::never(),
+                    Duration::from_secs(10),
+                )
+                .unwrap();
 
             let (settings, subcommand) = exec_log(directory.path());
             assert!(
@@ -472,23 +474,20 @@ mod tests {
     #[test]
     fn a_codex_chat_turn_does_not_run_when_its_mcp_servers_cannot_be_listed() {
         let directory = tempfile::tempdir().unwrap();
-        let codex = fake_codex(directory.path(), "not json");
+        let codex = fake_codex(directory.path(), TEST_CODEX, "not json");
 
-        let chatted = CliAssistant {
-            binary: codex.into(),
-            cli: TEST_CODEX,
-        }
-        .open(SessionSpec {
-            workdir: directory.path(),
-            model_id: None,
-            resume: None,
-        })
-        .prompt(
-            "hi",
-            &mut IgnoredSteps,
-            &CancelToken::never(),
-            Duration::from_secs(10),
-        );
+        let chatted = codex
+            .open(SessionSpec {
+                workdir: directory.path(),
+                model_id: None,
+                resume: None,
+            })
+            .prompt(
+                "hi",
+                &mut Steps::default(),
+                &CancelToken::never(),
+                Duration::from_secs(10),
+            );
 
         assert!(
             matches!(chatted, Err(AssistantError::Malformed(_))),
@@ -505,13 +504,13 @@ mod tests {
         for name in ["auth.json", "config.toml", "AGENTS.md"] {
             std::fs::write(user_home.join(name), "").unwrap();
         }
-        let codex = fake_codex(directory.path(), r#"[{"name":"node_repl"}]"#);
+        let codex = fake_codex(
+            directory.path(),
+            Cli::Codex(user_home),
+            r#"[{"name":"node_repl"}]"#,
+        );
 
-        let reply = CliAssistant {
-            binary: codex.into(),
-            cli: Cli::Codex(user_home),
-        }
-        .run_prompt(
+        let reply = codex.run_prompt(
             &PromptRun {
                 model_id: None,
                 kind: aria_settings::PromptKind::Rewrite,
@@ -581,7 +580,7 @@ mod tests {
                     .args(subcommand)
                     .current_dir(workdir.path());
                 let output =
-                    run_cli(&mut command, "", |_| {}, &never, Duration::from_secs(60)).unwrap();
+                    run_cli(&mut command, "", None, &never, Duration::from_secs(60)).unwrap();
                 assert!(output.status.success(), "{}", output.status);
                 serde_json::from_str::<Vec<serde_json::Value>>(&output.stdout).unwrap()
             };
@@ -608,6 +607,7 @@ mod tests {
 
     #[test]
     fn codex_lines_map_to_steps_by_item() {
+        let decode = |line: &str| step(line, Path::new("/test"));
         let cases = [
             (
                 r#"{"type":"item.started","item":{"id":"i1","type":"reasoning"}}"#,
@@ -633,12 +633,46 @@ mod tests {
         ];
         for (line, expected) in cases {
             assert_eq!(
-                super::super::step(&TEST_CODEX, line).expect("json"),
+                super::super::step(decode, line).expect("json"),
                 expected,
                 "{line}"
             );
         }
-        assert!(super::super::step(&TEST_CODEX, "{").is_err());
+        assert!(super::super::step(decode, "{").is_err());
+    }
+
+    #[test]
+    fn codex_names_only_confirmed_skill_reads() {
+        let read = |command: &str, status: &str, code: i32, output: &str| {
+            let event = serde_json::json!({"type":"item.completed","item":{
+                "type":"command_execution","command":command,"status":status,
+                "exit_code":code,"aggregated_output":output
+            }});
+            step(&event.to_string(), Path::new("/codex home")).unwrap()
+        };
+        let text = "---\nname: draft\ndescription: Write a message\n---\nKeep it short.";
+        let command = r#"/usr/bin/fish -c 'sed -n "1,200p" "/user/.agents/skills/draft/SKILL.md"'"#;
+        for cmd in [command, r#"cat "/codex home/skills/draft/SKILL.md""#] {
+            assert_eq!(read(cmd, "completed", 0, text), Some(Step::skill("draft")));
+        }
+        for cmd in [
+            "cat /project/draft/SKILL.md",
+            "cat /user/.agents/skills/other/SKILL.md",
+            "cat /user/.agents/skills/draft/SKILL.md.bak",
+            "cat /other/codex home/skills/draft/SKILL.md",
+            "cat /tmp/other && echo /user/.agents/skills/draft/SKILL.md",
+        ] {
+            assert_eq!(read(cmd, "completed", 0, text), None, "{cmd}");
+        }
+        let path = "/user/.agents/skills/draft/SKILL.md";
+        assert_eq!(read(&format!("echo {path}"), "completed", 0, path), None);
+        let header = text.lines().take(4).collect::<Vec<_>>().join("\n");
+        assert_eq!(
+            read(&format!("head -n 4 {path}"), "completed", 0, &header),
+            None
+        );
+        assert_eq!(read(command, "failed", 0, text), None);
+        assert_eq!(read(command, "completed", 1, text), None);
     }
 
     #[test]
