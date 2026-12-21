@@ -162,7 +162,6 @@
     transcribing: { tint: TINT.working, mark: "ribbon", detail: () => "transcribing" },
     typing: { tint: TINT.working, mark: "sweep", detail: () => "typing" },
     done: { tint: TINT.done, mark: "checkmark", detail: (a) => words(a.words) },
-    "audio-gap": { tint: TINT.quiet, mark: "exclamation", detail: () => "words may be missing" },
     copied: { tint: TINT.done, mark: "clipboard", detail: (a) => `copied · ${words(a.words)}` },
     history: { tint: TINT.quiet, mark: "history", detail: (a) => `saved to history · ${words(a.words)}` },
     "not-typed": { tint: TINT.quiet, mark: "notTyped", detail: (a) => `not typed · ${words(a.words)}` },
@@ -172,12 +171,11 @@
     interrupted: { tint: TINT.quiet, mark: "hand", detail: () => "stopped · focus moved" },
     excluded: { tint: TINT.quiet, mark: "nosign", detail: (a) => `off in ${a.appName || "this app"}` },
     "no-field": { tint: TINT.quiet, mark: "ibeam", detail: () => "no text field" },
-    "return-dropped": { tint: TINT.quiet, mark: "return", detail: (a) => `${a.message || words(a.words)} · return skipped` },
+    "return-dropped": { tint: TINT.quiet, mark: "return", detail: (a) => `${words(a.words)} · return not sent` },
     asking: { tint: TINT.working, mark: "sparkles", detail: (a) => a.step || "thinking" },
     replied: { tint: TINT.done, mark: "checkmark", detail: () => "replied" },
     "no-speech": { tint: TINT.quiet, mark: "silence", detail: () => "no speech" },
     "no-reply": { tint: TINT.quiet, mark: "bubble", detail: () => "no reply" },
-    "not-sent": { tint: TINT.ink, mark: "exclamation", detail: () => "not sent · incomplete recording" },
     failed: { tint: TINT.ink, mark: "exclamation", detail: (a) => a.message || "couldn't type" },
   };
   const TIMED = new Set(["recording", "asking"]);

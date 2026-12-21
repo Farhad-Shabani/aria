@@ -353,24 +353,6 @@ enum ReturnState {
     Dropped,
 }
 
-#[derive(Debug)]
-struct ReturnControl {
-    state: AtomicU8,
-    target_process: AtomicU32,
-    // Withholding must not disarm the key while the last words are still typing.
-    withheld: AtomicBool,
-}
-
-impl ReturnControl {
-    fn new() -> Self {
-        Self {
-            state: AtomicU8::new(ReturnState::Unarmed as u8),
-            target_process: AtomicU32::new(0),
-            withheld: AtomicBool::new(false),
-        }
-    }
-}
-
 /// Whether the person's Escape or the pipeline's result settled the
 /// dictation first. One value, so a late Escape never cancels a result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,7 +393,10 @@ pub struct ExecutionControl {
     settlement: AtomicU8,
     deadline: Deadline,
     recording_state: AtomicU8,
-    return_key: ReturnControl,
+    return_state: AtomicU8,
+    /// The process the armed text types into: only a Return pressed there
+    /// would cut it short.
+    target_process: AtomicU32,
     /// Set by the first poll of the stop signal, which only a live capture
     /// makes. A scope that was never polled never captured anything.
     capture_polled: AtomicBool,
@@ -446,7 +431,8 @@ impl ExecutionControl {
             settlement: AtomicU8::new(Settlement::Open as u8),
             deadline,
             recording_state: AtomicU8::new(RecordingState::NotStarted as u8),
-            return_key: ReturnControl::new(),
+            return_state: AtomicU8::new(ReturnState::Unarmed as u8),
+            target_process: AtomicU32::new(0),
             capture_polled: AtomicBool::new(false),
             capture_abandoned: AtomicBool::new(false),
             #[cfg(target_os = "macos")]
@@ -662,11 +648,8 @@ impl ExecutionControl {
     /// Holds Return back until the returned value disarms or drops, so
     /// every way a dictation ends lets Return through again.
     pub(crate) fn arm_return(self: &Arc<Self>, process: u32) -> ArmedReturn {
-        self.return_key
-            .target_process
-            .store(process, Ordering::Relaxed);
-        self.return_key
-            .state
+        self.target_process.store(process, Ordering::Relaxed);
+        self.return_state
             .store(ReturnState::Armed as u8, Ordering::Release);
         ArmedReturn {
             control: Arc::clone(self),
@@ -677,32 +660,23 @@ impl ExecutionControl {
     /// short. `None` once typing ended, or when it types into no app. Kept
     /// after the Return is taken, so a second one there joins it.
     fn target_process(&self) -> Option<u32> {
-        let state = self.return_key.state.load(Ordering::Acquire);
+        let state = self.return_state.load(Ordering::Acquire);
         let armed = state == ReturnState::Armed as u8 || state == ReturnState::Taken as u8;
         // Read after the state's Acquire, which the arming Release orders.
-        armed.then(|| self.return_key.target_process.load(Ordering::Relaxed))
-    }
-
-    pub(super) fn withhold_return(&self) {
-        self.return_key.withheld.store(true, Ordering::Release);
-    }
-
-    pub(super) fn allows_return(&self) -> bool {
-        !self.return_key.withheld.load(Ordering::Acquire)
+        armed.then(|| self.target_process.load(Ordering::Relaxed))
     }
 
     /// A Return owed after the text went unpressed. Final once the sinks
     /// heard the dictation finish.
     pub(crate) fn return_dropped(&self) -> bool {
-        self.return_key.state.load(Ordering::Acquire) == ReturnState::Dropped as u8
+        self.return_state.load(Ordering::Acquire) == ReturnState::Dropped as u8
     }
 
     /// Only after typing ends. A drop while typing still holds Return would
     /// let the person's Return reach the app and cut the text short.
     pub(crate) fn drop_submitted_return(&self) {
         let before = self
-            .return_key
-            .state
+            .return_state
             .compare_exchange(
                 ReturnState::Unarmed as u8,
                 ReturnState::Dropped as u8,
@@ -723,7 +697,7 @@ impl ExecutionControl {
     pub(crate) fn take_return(&self) -> bool {
         // Taken before recording stops: typing that ends in between keeps
         // the recording and lets the key through.
-        let taken = match self.return_key.state.compare_exchange(
+        let taken = match self.return_state.compare_exchange(
             ReturnState::Armed as u8,
             ReturnState::Taken as u8,
             Ordering::AcqRel,
@@ -843,13 +817,14 @@ impl ArmedReturn {
 
     /// True when the Return was taken. A second call changes nothing.
     fn release(&self) -> bool {
-        let state = &self.control.return_key.state;
         let released =
-            state.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| match state {
-                s if s == ReturnState::Armed as u8 => Some(ReturnState::Unarmed as u8),
-                s if s == ReturnState::Taken as u8 => Some(ReturnState::Dropped as u8),
-                _ => None,
-            });
+            self.control
+                .return_state
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| match state {
+                    s if s == ReturnState::Armed as u8 => Some(ReturnState::Unarmed as u8),
+                    s if s == ReturnState::Taken as u8 => Some(ReturnState::Dropped as u8),
+                    _ => None,
+                });
         released == Ok(ReturnState::Taken as u8)
     }
 }
@@ -870,8 +845,7 @@ pub(crate) struct TakenReturn {
 impl TakenReturn {
     pub(crate) fn mark_pressed(self) {
         self.control
-            .return_key
-            .state
+            .return_state
             .store(ReturnState::Pressed as u8, Ordering::Release);
     }
 }
@@ -1125,10 +1099,7 @@ where
                     reason = "application_excluded",
                     "dictation request rejected"
                 );
-                events.emit(DictationStage::ended_by(
-                    RpcErrorCode::ApplicationExcluded,
-                    None,
-                ));
+                events.emit(DictationStage::Failed(RpcErrorCode::ApplicationExcluded));
                 Err(DictationError::ApplicationExcluded)
             }
             Admitted::Claimed(claim) => {
@@ -1138,7 +1109,7 @@ where
                         reason = error.status(),
                         "dictation request rejected"
                     );
-                    events.emit(DictationStage::ended_by((&error).into(), None));
+                    events.emit(DictationStage::Failed((&error).into()));
                     return Err(error);
                 }
                 #[cfg(feature = "latency-bench")]
@@ -1313,7 +1284,6 @@ mod tests {
             outcome,
             DictationOutcome::Completed(DictationResult {
                 text: HEARD.to_owned(),
-                recording_issue: None,
                 own_voice: false,
             })
         );
@@ -1518,7 +1488,7 @@ mod tests {
         assert!(matches!(refused, Err(DictationError::ApplicationExcluded)));
         assert_eq!(
             stages.recv().expect("the refusal is announced"),
-            DictationStage::ended_by(RpcErrorCode::ApplicationExcluded, None)
+            DictationStage::Failed(RpcErrorCode::ApplicationExcluded)
         );
         assert!(recording.try_recv().is_err(), "nothing was recorded");
         let running = {
@@ -1651,7 +1621,7 @@ mod tests {
         ));
         assert_eq!(
             stages.recv().expect("the refusal is announced"),
-            DictationStage::ended_by(RpcErrorCode::SpeechModelUnavailable, None)
+            DictationStage::Failed(RpcErrorCode::SpeechModelUnavailable)
         );
         assert!(stages.try_recv().is_err(), "nothing else was announced");
         assert!(recording.try_recv().is_err(), "nothing was recorded");
@@ -1666,7 +1636,7 @@ mod tests {
             let coordinator = Arc::clone(&coordinator);
             let held = Arc::clone(&held);
             DictationEventEmitter::forwarded_by(move |event| {
-                if let super::super::DictationEvent::Stage(DictationStage::Failed { .. }) = event {
+                if let super::super::DictationEvent::Stage(DictationStage::Failed(_)) = event {
                     let holds = coordinator.microphone.active_dictation().is_some();
                     held.lock().unwrap().push(holds);
                 }

@@ -19,17 +19,11 @@ struct PromptChords: Equatable {
 
 @MainActor
 final class PromptHotkeys: ObservableObject {
-    struct Refusal {
-        let prompt: String?
-        let recording: RunID?
-        let failure: PressController.PromptFailure
-    }
-
     /// Prompts whose chord Carbon turned down.
     @Published private(set) var refused: Set<String> = []
     @Published private(set) var runs = PromptRuns()
     /// Each prompt a press ran nothing for, by name when known, and why.
-    let refusals = PassthroughSubject<Refusal, Never>()
+    let refusals = PassthroughSubject<(prompt: String?, failure: DaemonFailure), Never>()
 
     private let events: DaemonEvents
     // A controller dropped with its prompt leaves its chat subscription
@@ -99,7 +93,7 @@ final class PromptHotkeys: ObservableObject {
     private func canRun(_ id: String) -> Bool {
         guard let entry = entry(id) else { return false }
         guard FileManager.default.isReadableFile(atPath: entry.file) else {
-            refuse(id, run: nil, .daemon(.refused(.promptUnreadable)))
+            refusals.send((entry.name, .refused(.promptUnreadable)))
             return false
         }
         return true
@@ -107,9 +101,8 @@ final class PromptHotkeys: ObservableObject {
 
     /// Named as its run was, since a missing prompt may be gone from the
     /// entries already.
-    private func refuse(_ id: String, run: RunID?, _ failure: PressController.PromptFailure) {
-        let name = run.flatMap(runs.prompt(of:)) ?? entry(id)?.name
-        refusals.send(Refusal(prompt: name, recording: run, failure: failure))
+    private func refuse(_ id: String, run: RunID?, _ failure: DaemonFailure) {
+        refusals.send((run.flatMap(runs.prompt(of:)) ?? entry(id)?.name, failure))
     }
 
     /// Named as the prompt is called now, so the pill matches Settings.

@@ -56,7 +56,7 @@ impl StatusFile {
             | DictationStage::UndoRefused { .. } => {}
             DictationStage::Delivered { .. }
             | DictationStage::Cancelled
-            | DictationStage::Failed { .. } => {
+            | DictationStage::Failed(..) => {
                 self.publish(IDLE);
             }
         }

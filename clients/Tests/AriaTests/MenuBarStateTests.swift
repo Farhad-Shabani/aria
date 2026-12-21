@@ -36,21 +36,6 @@ final class MenuBarStateTests: XCTestCase {
         XCTAssertEqual(state(pill: .noReply), .attention)
     }
 
-    func testARecordingWarningKeepsTheBadgeWhenReturnIsSkipped() {
-        let warnings: [PillState] = [
-            .recordingWarning(.gap, .delivered(.inserted)),
-            .recordingWarning(.gap, .failed(reason: "couldn’t type")),
-            .recordingWarning(.truncated, .failed(reason: nil)),
-        ]
-        for warning in warnings {
-            XCTAssertEqual(state(pill: warning), .attention)
-            let skipped = PillState.returnDropped(after: warning)
-            XCTAssertEqual(state(pill: skipped, isSystemTranscriptionRunning: true), .attention)
-            XCTAssertEqual(state(.stopped, pill: skipped), .stopped)
-        }
-        XCTAssertEqual(state(pill: .returnDropped(after: .delivered(.inserted, words: 3))), .ready)
-    }
-
     func testIdleIsReady() {
         XCTAssertEqual(state(), .ready)
         XCTAssertEqual(state(pill: .cancelled), .ready)

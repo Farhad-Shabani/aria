@@ -5,7 +5,6 @@ syntax = "proto3";
 package aria.daemon.v1;
 
 import "aria/daemon/v1/chat.proto";
-import "aria/daemon/v1/dictation.proto";
 import "aria/daemon/v1/errors.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
@@ -166,7 +165,7 @@ message HistoryEntry {
     // A CHAT entry's reply. `text` is the question. List cuts it to 512
     // UTF-8 bytes, as it does `text`.
     string reply = 12;
-    RecordingIssue recording_issue = 25;
+    HistoryRecordingIssue recording_issue = 25;
   }
   // How many prompt results the entry keeps. GetThread reads them.
   uint32 result_count = 13;
@@ -207,6 +206,14 @@ enum HistoryTranscriptRead {
   HISTORY_TRANSCRIPT_READ_TRUNCATED = 2;
   // The file is gone or unreadable. `text` is the saved excerpt.
   HISTORY_TRANSCRIPT_READ_UNAVAILABLE = 3;
+}
+
+enum HistoryRecordingIssue {
+  HISTORY_RECORDING_ISSUE_UNSPECIFIED = 0;
+  // The microphone dropped audio and recording went on.
+  HISTORY_RECORDING_ISSUE_GAP = 1;
+  // Recording stopped early.
+  HISTORY_RECORDING_ISSUE_TRUNCATED = 2;
 }
 
 message HistoryApplication {

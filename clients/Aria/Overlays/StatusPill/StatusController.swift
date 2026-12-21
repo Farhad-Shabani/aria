@@ -52,12 +52,7 @@ final class StatusController: ObservableObject {
         }
         refusalsChange = effects.refusals.sink { [weak self] refusal in
             MainActor.assumeIsolated {
-                switch refusal.failure {
-                case .daemon(let failure):
-                    self?.apply(.show(.refused(prompt: refusal.prompt, failure: failure), run: nil))
-                case .incompleteRecording:
-                    self?.notSent(recording: refusal.recording, prompt: refusal.prompt ?? "Prompt")
-                }
+                self?.apply(.show(.refused(prompt: refusal.prompt, failure: refusal.failure), run: nil))
             }
         }
         NotificationCenter.default.addObserver(
@@ -71,10 +66,7 @@ final class StatusController: ObservableObject {
 
     /// From the event stream, which sends nil whenever it carries nothing.
     func receive(_ event: Aria_Daemon_V1_DictationEvent?) {
-        apply(
-            press.apply(
-                event, foreground: picker.foreground, now: effects.now(), promptName: effects.promptName,
-                frontmostApp: effects.frontmostApp))
+        apply(press.apply(event, foreground: picker.foreground, now: effects.now(), frontmostApp: effects.frontmostApp))
     }
 
     /// From the event stream, which sends nil whenever it carries nothing.
@@ -116,17 +108,10 @@ final class StatusController: ObservableObject {
         guard wanted != shown else { return }
         // VoiceOver can't see the faint wave, so it hears the hint once.
         if wanted?.isTooQuiet == true, shown?.isTooQuiet != true {
-            effects.announce(Pill.tooQuiet, .high)
+            effects.announce(Pill.tooQuiet)
         }
-        if let wanted, wanted.state != shown?.state {
-            switch wanted.state {
-            case .recordingWarning, .undone, .undoRefused:
-                if let label = wanted.label { effects.announce(label, .high) }
-            case .returnDropped:
-                // Let VoiceOver finish the warning that preceded Return.
-                effects.announce(PillState.returnSkipped, .low)
-            default: break
-            }
+        if let wanted, wanted.state.isUndoResult, wanted.state != shown?.state, let label = wanted.label {
+            effects.announce(label)
         }
         shown = wanted
         // A new press starts from silence rather than the last one's level.
@@ -142,19 +127,14 @@ final class StatusController: ObservableObject {
         switch feedback {
         case .preparing:
             dismissAskFailure()
-            apply(.localNotice(.preparingAsk, recording: nil))
+            apply(.askNotice(.preparingAsk, recording: nil))
         case .recording(let id):
             apply(press.noteAsk(id, foreground: picker.foreground, now: effects.now()))
         case .ended:
             let run = press.endAsk(foreground: picker.foreground)
             if run != nil || picker.foreground?.state == .preparingAsk {
-                apply(.update(nil, ifRun: run))
+                apply(.clear(ifRun: run))
             }
-        case .incompleteRecording:
-            askFailure = .incompleteRecording
-            let recording = press.askRecording
-            _ = press.endAsk(foreground: picker.foreground)
-            notSent(recording: recording, prompt: nil)
         case .failed(let failure):
             report(AskStartFailure(failure), recording: press.endAsk(foreground: picker.foreground))
         case .submissionFailed(let notice):
@@ -162,24 +142,10 @@ final class StatusController: ObservableObject {
         }
     }
 
-    private func notSent(recording: RunID?, prompt: String?) {
-        if let foreground = picker.foreground {
-            let preparing = prompt == nil && foreground.state == .preparingAsk
-            guard preparing || (recording != nil && foreground.run == recording) else { return }
-        }
-        let notice = AskStartFailure.incompleteRecording
-        let previous = shown?.state
-        apply(.localNotice(.refused(prompt: prompt, reason: notice.label), recording: recording))
-        // The stream can finish before the call identifies its recording.
-        if case .recordingWarning = previous { return }
-        let message = prompt.map { "\($0) wasn’t sent because the recording was incomplete. Try again." }
-        effects.announce(message ?? notice.message, .high)
-    }
-
     private func report(_ notice: AskStartFailure, recording: RunID?) {
         askFailure = notice
-        apply(.localNotice(.failed(notice.label), recording: recording))
-        effects.announce(notice.message, .high)
+        apply(.askNotice(.failed(notice.label), recording: recording))
+        effects.announce(notice.message)
     }
 
     func dismissAskFailure() {
@@ -195,9 +161,9 @@ extension StatusController {
         var schedule: @MainActor (_ delay: Duration, _ action: @escaping @MainActor () -> Void) -> AnyCancellable
         var promptName: @MainActor (RunID) -> String?
         var promptRunsChanged: AnyPublisher<Void, Never>
-        var refusals: AnyPublisher<PromptHotkeys.Refusal, Never>
+        var refusals: AnyPublisher<(prompt: String?, failure: DaemonFailure), Never>
         var draw: @MainActor (Pill?, LiveLevel) -> Void
-        var announce: @MainActor (String, NSAccessibilityPriorityLevel) -> Void
+        var announce: @MainActor (String) -> Void
     }
 }
 
@@ -228,11 +194,11 @@ extension StatusController.Effects {
                     panel.hide()
                 }
             },
-            announce: { message, priority in
+            announce: { message in
                 NSAccessibility.post(
                     element: NSApp as Any,
                     notification: .announcementRequested,
-                    userInfo: [.announcement: message, .priority: priority.rawValue])
+                    userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             })
     }
 }

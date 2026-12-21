@@ -81,13 +81,6 @@ message DictationResult {
   // The own-voice gate judged the recording as the owner's: a speaker
   // model with an enrolled owner kept every other voice out.
   bool own_voice = 2;
-  RecordingIssue recording_issue = 3;
-}
-
-enum RecordingIssue {
-  RECORDING_ISSUE_UNSPECIFIED = 0;
-  RECORDING_ISSUE_GAP = 1;
-  RECORDING_ISSUE_TRUNCATED = 2;
 }
 
 message DictationStopAccepted {}
@@ -145,8 +138,6 @@ message DictationEvent {
   VocabularyReadiness readiness = 14;
   // Set on DICTATION_STAGE_LOUDNESS.
   Loudness loudness = 15;
-  // On DELIVERED and FAILED. Unspecified if no issue was reported.
-  RecordingIssue recording_issue = 16;
 }
 
 // What a press does with the current speaker's words.

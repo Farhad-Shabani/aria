@@ -456,7 +456,6 @@ mod tests {
         subscriptions.broadcast(DictationStage::Delivered {
             outcome: None,
             words: 0,
-            recording_issue: None,
         });
 
         for stream in &mut streams {
@@ -469,8 +468,7 @@ mod tests {
                 event,
                 wire::Event::from(DictationStage::Delivered {
                     outcome: None,
-                    words: 0,
-                    recording_issue: None,
+                    words: 0
                 })
             );
         }
@@ -528,7 +526,6 @@ mod tests {
         subscriptions.broadcast(DictationStage::Delivered {
             outcome: None,
             words: 0,
-            recording_issue: None,
         });
         subscriptions.close_all();
 
@@ -542,8 +539,7 @@ mod tests {
                 event,
                 wire::Event::from(DictationStage::Delivered {
                     outcome: None,
-                    words: 0,
-                    recording_issue: None,
+                    words: 0
                 })
             );
             assert!(

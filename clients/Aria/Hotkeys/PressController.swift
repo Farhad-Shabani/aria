@@ -10,14 +10,8 @@ final class PressController {
         case preparing
         case recording(UInt64)
         case ended
-        case incompleteRecording
         case failed(DaemonFailure)
         case submissionFailed(AskStartFailure)
-    }
-
-    enum PromptFailure: Equatable {
-        case incompleteRecording
-        case daemon(DaemonFailure)
     }
 
     enum Operation {
@@ -29,21 +23,25 @@ final class PressController {
         /// and the recording it was heard from: no chat event reports it.
         case prompt(
             id: String, canRun: @MainActor () -> Bool, started: @MainActor (RunID) -> Void,
-            refused: @MainActor (RunID?, PromptFailure) -> Void)
+            refused: @MainActor (RunID?, DaemonFailure) -> Void)
     }
 
     struct Effects {
         var transcribe:
             (_ projectDirectory: String?, _ onRecording: @escaping @MainActor (UInt64) -> Void) async throws ->
-                DictationClient.Outcome
+                DictationClient.Transcript?
         var runPrompt: (_ text: String, _ promptID: String, _ application: String?) async throws -> UInt64
 
         static var live: Self {
             .init(
                 transcribe: { projectDirectory, onRecording in
-                    try await DictationClient.start(
+                    let outcome = try await DictationClient.start(
                         stop: .manual, projectDirectory: projectDirectory, timeout: DictationClient.pressTimeout,
                         escapeCancels: true, onRecording: onRecording)
+                    switch outcome {
+                    case .heard(let transcript): return transcript
+                    case .stopAccepted: return nil
+                    }
                 },
                 runPrompt: ChatClient.runPrompt)
         }
@@ -101,7 +99,7 @@ final class PressController {
     private func runPrompt(
         id: String, in application: String?, canRun: @MainActor () -> Bool,
         started: @escaping @MainActor (RunID) -> Void,
-        refused: @MainActor (RunID?, PromptFailure) -> Void
+        refused: @MainActor (RunID?, DaemonFailure) -> Void
     ) async {
         var recording: RunID?
         let opened: @MainActor (UInt64) -> Void = { id in
@@ -109,10 +107,7 @@ final class PressController {
             recording = run
             started(run)
         }
-        guard canRun(),
-            let heard = try? await record(
-                projectDirectory: nil, opened: opened, incomplete: { refused(recording, .incompleteRecording) })
-        else {
+        guard canRun(), let heard = try? await record(projectDirectory: nil, opened: opened) else {
             gesture.abandon()
             return
         }
@@ -124,7 +119,7 @@ final class PressController {
             gesture.abandon()
             // A run whose call timed out may still start, so only a sure
             // refusal is reported.
-            if let failure = error as? DaemonFailure, failure.tookNoEffect { refused(recording, .daemon(failure)) }
+            if let failure = error as? DaemonFailure, failure.tookNoEffect { refused(recording, failure) }
         }
     }
 
@@ -146,9 +141,7 @@ final class PressController {
             let submitted = try await chats.askSpoken(
                 target,
                 record: { folder in
-                    try await record(
-                        projectDirectory: folder, opened: { feedback(.recording($0)) },
-                        incomplete: { outcome = .incompleteRecording })
+                    try await record(projectDirectory: folder) { feedback(.recording($0)) }
                 },
                 onFailure: failed)
             if submitted { show() }
@@ -162,17 +155,11 @@ final class PressController {
         }
     }
 
-    private func record(
-        projectDirectory: String?, opened: @escaping @MainActor (UInt64) -> Void, incomplete: () -> Void
-    ) async throws -> DictationClient.Transcript? {
-        switch try await effects.transcribe(projectDirectory, opened) {
-        case .heard(let transcript):
-            return transcript.text.isEmpty ? nil : transcript
-        case .incompleteRecording:
-            incomplete()
-            return nil
-        case .stopAccepted:
-            return nil
-        }
+    private func record(projectDirectory: String?, opened: @escaping @MainActor (UInt64) -> Void) async throws
+        -> DictationClient.Transcript?
+    {
+        let heard = try await effects.transcribe(projectDirectory, opened)
+        guard let heard, !heard.text.isEmpty else { return nil }
+        return heard
     }
 }

@@ -28,7 +28,7 @@ impl LinuxFeedback {
                 ..
             } => play("message-new-instant.oga"),
             DictationStage::Delivered { .. } => play("complete.oga"),
-            DictationStage::Failed { code, .. } => {
+            DictationStage::Failed(code) => {
                 play("dialog-error.oga");
                 show(message(*code));
             }

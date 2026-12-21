@@ -274,7 +274,6 @@ impl From<DictationOutcome> for wire::StartDictationResponse {
             DictationOutcome::Completed(result) => {
                 wire::start_dictation_response::Body::Result(wire::DictationResult {
                     text: result.text,
-                    recording_issue: wire::RecordingIssue::from(result.recording_issue) as i32,
                     own_voice: result.own_voice,
                 })
             }
@@ -453,22 +452,12 @@ impl From<wire::ClearHistoryResponse> for ClearHistoryResult {
     }
 }
 
-impl TryFrom<wire::DictationResult> for DictationResult {
-    type Error = ProtocolError;
-
-    fn try_from(result: wire::DictationResult) -> Result<Self, Self::Error> {
-        // Prost's accessor turns an unknown issue into a clean recording.
-        let issue = wire::RecordingIssue::try_from(result.recording_issue).map_err(|_| {
-            ProtocolError::InvalidEnum {
-                field: "recording_issue",
-                value: result.recording_issue,
-            }
-        })?;
-        Ok(Self {
-            recording_issue: issue.into_domain(),
+impl From<wire::DictationResult> for DictationResult {
+    fn from(result: wire::DictationResult) -> Self {
+        Self {
             text: result.text,
             own_voice: result.own_voice,
-        })
+        }
     }
 }
 
@@ -2377,7 +2366,7 @@ fn history_content(
     match (history_section(section)?, details, chat) {
         (HistorySection::Dictation, None, None) => Ok(HistoryContent::Dictation(dictation)),
         (HistorySection::Dictation, Some(Details::RecordingIssue(issue)), None) => {
-            dictation.recording_issue = wire::RecordingIssue::try_from(issue)
+            dictation.recording_issue = wire::HistoryRecordingIssue::try_from(issue)
                 .ok()
                 .and_then(WireEnum::into_domain);
             Ok(HistoryContent::Dictation(dictation))
@@ -2414,6 +2403,22 @@ impl From<aria_voice::history::TranscriptRead> for wire::HistoryTranscriptRead {
             TranscriptRead::Truncated => Self::Truncated,
             TranscriptRead::Unavailable => Self::Unavailable,
         }
+    }
+}
+
+fn history_details(
+    content: aria_voice::history::HistoryContent,
+) -> Option<wire::history_entry::Details> {
+    use aria_voice::history::HistoryContent;
+    match content {
+        HistoryContent::Dictation(_) => None,
+        HistoryContent::Ask { reply, .. } => Some(wire::history_entry::Details::Reply(reply)),
+        HistoryContent::SystemTranscription { transcript, read } => Some(
+            wire::history_entry::Details::Transcript(wire::HistoryTranscript {
+                path: transcript.to_string_lossy().into_owned(),
+                read: read.map(|read| wire::HistoryTranscriptRead::from(read) as i32),
+            }),
+        ),
     }
 }
 
@@ -2569,7 +2574,6 @@ impl From<aria_voice::history::HistoryEntry> for wire::HistoryEntry {
         use aria_voice::history::{
             AudioAvailability, HistoryContent, HistorySource, HistoryStatus,
         };
-        use wire::history_entry::Details;
         let (audio, audio_expire_time) = match entry.audio() {
             AudioAvailability::Unavailable => (wire::HistoryAudioAvailability::Unavailable, None),
             AudioAvailability::Expired => (wire::HistoryAudioAvailability::Expired, None),
@@ -2583,18 +2587,13 @@ impl From<aria_voice::history::HistoryEntry> for wire::HistoryEntry {
         let (details, dictation) = match entry.content {
             HistoryContent::Dictation(dictation) => {
                 let issue = dictation.recording_issue.map(|issue| {
-                    Details::RecordingIssue(wire::RecordingIssue::from(Some(issue)) as i32)
+                    wire::history_entry::Details::RecordingIssue(wire::HistoryRecordingIssue::from(
+                        issue,
+                    ) as i32)
                 });
                 (issue, Some(dictation))
             }
-            HistoryContent::Ask { reply, .. } => (Some(Details::Reply(reply)), None),
-            HistoryContent::SystemTranscription { transcript, read } => (
-                Some(Details::Transcript(wire::HistoryTranscript {
-                    path: transcript.to_string_lossy().into_owned(),
-                    read: read.map(|read| wire::HistoryTranscriptRead::from(read) as i32),
-                })),
-                None,
-            ),
+            content => (history_details(content), None),
         };
         let regenerating = dictation
             .as_ref()
@@ -2903,17 +2902,16 @@ impl WireEnum for wire::VocabularyReadiness {
     }
 }
 
-impl From<Option<RecordingIssue>> for wire::RecordingIssue {
-    fn from(issue: Option<RecordingIssue>) -> Self {
+impl From<RecordingIssue> for wire::HistoryRecordingIssue {
+    fn from(issue: RecordingIssue) -> Self {
         match issue {
-            None => Self::Unspecified,
-            Some(RecordingIssue::Gap) => Self::Gap,
-            Some(RecordingIssue::Truncated) => Self::Truncated,
+            RecordingIssue::Gap => Self::Gap,
+            RecordingIssue::Truncated => Self::Truncated,
         }
     }
 }
 
-impl WireEnum for wire::RecordingIssue {
+impl WireEnum for wire::HistoryRecordingIssue {
     type Domain = RecordingIssue;
 
     fn into_domain(self) -> Option<Self::Domain> {
@@ -4153,7 +4151,6 @@ impl From<DictationStage> for wire::DictationEvent {
         let mut microphone = None;
         let mut vocabulary_readiness = wire::VocabularyReadiness::Unspecified;
         let mut loudness_code = wire::Loudness::Unspecified;
-        let mut recording_issue = None;
         let (code, error) = match stage {
             DictationStage::Recording {
                 id,
@@ -4206,19 +4203,13 @@ impl From<DictationStage> for wire::DictationEvent {
             DictationStage::Delivered {
                 outcome: delivered,
                 words: count,
-                recording_issue: issue,
             } => {
-                recording_issue = issue;
                 outcome = delivery_outcome_code(delivered);
                 words = count;
                 (wire::DictationStage::Delivered, 0)
             }
             DictationStage::Cancelled => (wire::DictationStage::Cancelled, 0),
-            DictationStage::Failed {
-                code,
-                recording_issue: issue,
-            } => {
-                recording_issue = issue;
+            DictationStage::Failed(code) => {
                 (wire::DictationStage::Failed, error_code_to_wire(code))
             }
             DictationStage::SegmentTranscribed {
@@ -4266,7 +4257,6 @@ impl From<DictationStage> for wire::DictationEvent {
             microphone,
             readiness: vocabulary_readiness as i32,
             loudness: loudness_code as i32,
-            recording_issue: wire::RecordingIssue::from(recording_issue) as i32,
         }
     }
 }
@@ -4345,15 +4335,14 @@ impl TryFrom<&wire::DictationEvent> for DictationStage {
             Ok(wire::DictationStage::Delivered) => Ok(Self::Delivered {
                 outcome: delivery_outcome(event.outcome),
                 words: event.word_count,
-                recording_issue: event.recording_issue().into_domain(),
             }),
             Ok(wire::DictationStage::Cancelled) => Ok(Self::Cancelled),
             // 0 is rejected rather than kept as Unknown(0): unknown codes
             // must round-trip, but UNSPECIFIED must never re-enter the wire.
-            Ok(wire::DictationStage::Failed) => Ok(Self::Failed {
-                code: error_code_from_wire(event.error_code)?,
-                recording_issue: event.recording_issue().into_domain(),
-            }),
+            Ok(wire::DictationStage::Failed) => match error_code_from_wire(event.error_code) {
+                Ok(code) => Ok(Self::Failed(code)),
+                Err(error) => Err(error),
+            },
             Ok(wire::DictationStage::Unspecified) | Err(..) => Err(ProtocolError::InvalidEnum {
                 field: "stage",
                 value: event.stage,
@@ -5262,32 +5251,26 @@ mod tests {
             DictationStage::Delivered {
                 outcome: None,
                 words: 0,
-                recording_issue: None,
             },
             DictationStage::Delivered {
                 outcome: Some(DeliveryOutcome::Inserted),
                 words: 14,
-                recording_issue: Some(RecordingIssue::Gap),
             },
             DictationStage::Delivered {
                 outcome: Some(DeliveryOutcome::Copied),
                 words: 1,
-                recording_issue: None,
             },
             DictationStage::Delivered {
                 outcome: Some(DeliveryOutcome::InHistory),
                 words: 3,
-                recording_issue: None,
             },
             DictationStage::Delivered {
                 outcome: Some(DeliveryOutcome::NotTyped),
                 words: 3,
-                recording_issue: None,
             },
             DictationStage::Cancelled,
-            DictationStage::ended_by(RpcErrorCode::CaptureFailed, Some(RecordingIssue::Truncated)),
-            DictationStage::ended_by(RpcErrorCode::NoSpeech, None),
-            DictationStage::ended_by(RpcErrorCode::Unknown(9_999), None),
+            DictationStage::Failed(RpcErrorCode::NoSpeech),
+            DictationStage::Failed(RpcErrorCode::Unknown(9_999)),
             DictationStage::SegmentTranscribed {
                 text: Arc::from("a segment"),
                 speaker: None,

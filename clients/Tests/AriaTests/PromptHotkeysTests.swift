@@ -24,7 +24,7 @@ final class PromptHotkeysTests: XCTestCase {
         hotkeys.track(settings)
         let refused = expectation(description: "refused")
         var names: [String?] = []
-        var failures: [PressController.PromptFailure] = []
+        var failures: [DaemonFailure] = []
         let refusals = hotkeys.refusals.sink { refusal in
             names.append(refusal.prompt)
             failures.append(refusal.failure)
@@ -44,7 +44,7 @@ final class PromptHotkeysTests: XCTestCase {
         }
 
         XCTAssertEqual(names, ["Draft"])
-        XCTAssertEqual(failures, [.daemon(.refused(.promptUnreadable))])
+        XCTAssertEqual(failures, [.refused(.promptUnreadable)])
         XCTAssertFalse(hotkeys.isBusy("draft"))
         refusals.cancel()
     }

@@ -68,6 +68,48 @@ public nonisolated enum Aria_Daemon_V1_HistoryTranscriptRead: SwiftProtobuf.Enum
 
 }
 
+public nonisolated enum Aria_Daemon_V1_HistoryRecordingIssue: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// The microphone dropped audio and recording went on.
+  case gap // = 1
+
+  /// Recording stopped early.
+  case truncated // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .gap
+    case 2: self = .truncated
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .gap: return 1
+    case .truncated: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_HistoryRecordingIssue] = [
+    .unspecified,
+    .gap,
+    .truncated,
+  ]
+
+}
+
 /// One kind of saved item. Each section keeps its own entry and text budget.
 public nonisolated enum Aria_Daemon_V1_HistorySection: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
@@ -704,7 +746,7 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
     set {_uniqueStorage()._details = .reply(newValue)}
   }
 
-  public var recordingIssue: Aria_Daemon_V1_RecordingIssue {
+  public var recordingIssue: Aria_Daemon_V1_HistoryRecordingIssue {
     get {
       if case .recordingIssue(let v)? = _storage._details {return v}
       return .unspecified
@@ -802,7 +844,7 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
     /// A CHAT entry's reply. `text` is the question. List cuts it to 512
     /// UTF-8 bytes, as it does `text`.
     case reply(String)
-    case recordingIssue(Aria_Daemon_V1_RecordingIssue)
+    case recordingIssue(Aria_Daemon_V1_HistoryRecordingIssue)
 
   }
 
@@ -869,6 +911,10 @@ fileprivate nonisolated let _protobuf_package = "aria.daemon.v1"
 
 nonisolated extension Aria_Daemon_V1_HistoryTranscriptRead: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0HISTORY_TRANSCRIPT_READ_UNSPECIFIED\0\u{1}HISTORY_TRANSCRIPT_READ_WHOLE\0\u{1}HISTORY_TRANSCRIPT_READ_TRUNCATED\0\u{1}HISTORY_TRANSCRIPT_READ_UNAVAILABLE\0")
+}
+
+nonisolated extension Aria_Daemon_V1_HistoryRecordingIssue: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0HISTORY_RECORDING_ISSUE_UNSPECIFIED\0\u{1}HISTORY_RECORDING_ISSUE_GAP\0\u{1}HISTORY_RECORDING_ISSUE_TRUNCATED\0")
 }
 
 nonisolated extension Aria_Daemon_V1_HistorySection: SwiftProtobuf._ProtoNameProviding {
@@ -1570,7 +1616,7 @@ nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftP
         case 23: try { try decoder.decodeSingularBoolField(value: &_storage._canRegenerate) }()
         case 24: try { try decoder.decodeSingularMessageField(value: &_storage._chat) }()
         case 25: try {
-          var v: Aria_Daemon_V1_RecordingIssue?
+          var v: Aria_Daemon_V1_HistoryRecordingIssue?
           try decoder.decodeSingularEnumField(value: &v)
           if let v = v {
             if _storage._details != nil {try decoder.handleConflictingOneOf()}

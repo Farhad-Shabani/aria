@@ -16,18 +16,9 @@ enum DictationClient {
 
     enum Outcome: Equatable, Sendable {
         case heard(Transcript)
-        case incompleteRecording
         /// Another client was recording, so this call stopped theirs and the
         /// text went to them.
         case stopAccepted
-
-        init(_ result: Aria_Daemon_V1_DictationResult) {
-            guard result.recordingIssue == .unspecified else {
-                self = .incompleteRecording
-                return
-            }
-            self = .heard(Transcript(text: result.text, ownVoice: result.ownVoice))
-        }
     }
 
     /// The daemon ends a press sooner itself, so this only catches a daemon that stopped answering.
@@ -73,7 +64,7 @@ enum DictationClient {
                         case .progress, nil:
                             continue
                         case .result(let result):
-                            return Outcome(result)
+                            return .heard(Transcript(text: result.text, ownVoice: result.ownVoice))
                         case .stopAccepted:
                             return .stopAccepted
                         }

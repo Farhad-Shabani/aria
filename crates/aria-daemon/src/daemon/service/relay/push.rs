@@ -494,7 +494,6 @@ mod tests {
             Ok(Executed {
                 result: DictationResult {
                     text: recording.samples().len().to_string(),
-                    recording_issue: None,
                     own_voice: false,
                 },
                 return_offer: self.return_offer.lock().unwrap().take(),

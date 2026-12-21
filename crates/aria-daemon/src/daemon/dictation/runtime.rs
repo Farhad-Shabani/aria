@@ -430,7 +430,7 @@ impl DictationRuntime {
 
     /// Announces a failure the pipeline never saw: a relay job that panicked.
     pub(in crate::daemon) fn announce_failure(&self, code: RpcErrorCode) {
-        self.emitter.emit(DictationStage::ended_by(code, None));
+        self.emitter.emit(DictationStage::Failed(code));
     }
 
     /// Runs a press on the audio `feed` brings as a phone or watch records,
@@ -451,7 +451,7 @@ impl DictationRuntime {
         let ready = match self.loaded() {
             Ok(ready) => ready,
             Err(error) => {
-                events.emit(DictationStage::ended_by((&error).into(), None));
+                events.emit(DictationStage::Failed((&error).into()));
                 return Err(error.into());
             }
         };
@@ -584,7 +584,7 @@ impl DictationRuntime {
                 return Err(DictationRuntimeError::Execution(DictationError::Cancelled));
             }
             Err(error) => {
-                events.emit(DictationStage::ended_by((&error).into(), None));
+                events.emit(DictationStage::Failed((&error).into()));
                 return Err(error.into());
             }
         };
@@ -1027,7 +1027,6 @@ mod event_tests {
         let delivered = DictationStage::Delivered {
             outcome: None,
             words: 0,
-            recording_issue: None,
         };
         let recording = DictationStage::Recording {
             id: RecordingId(2),
@@ -1084,7 +1083,6 @@ mod event_tests {
         runtime.emitter.emit(DictationStage::Delivered {
             outcome: None,
             words: 0,
-            recording_issue: None,
         });
         drop(events);
         drop(runtime);
@@ -1095,7 +1093,7 @@ mod event_tests {
         let mut relay = 0;
         for _ in 0..3 {
             match daemon_events.recv_timeout(Duration::from_secs(2)).unwrap() {
-                DictationEvent::Stage(DictationStage::Failed { .. }) => failures += 1,
+                DictationEvent::Stage(DictationStage::Failed(_)) => failures += 1,
                 DictationEvent::Stage(DictationStage::Delivered { .. }) => relay += 1,
                 other => panic!("unexpected event: {other:?}"),
             }
@@ -1109,7 +1107,7 @@ mod event_tests {
         for _ in 0..2 {
             assert!(matches!(
                 call_events.recv_timeout(Duration::from_secs(2)).unwrap(),
-                DictationStage::Failed { .. }
+                DictationStage::Failed(_)
             ));
         }
         assert!(matches!(

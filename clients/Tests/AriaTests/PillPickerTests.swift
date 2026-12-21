@@ -48,30 +48,14 @@ final class PillPickerTests: XCTestCase {
         XCTAssertNil(picker.foreground)
     }
 
-    func testAnUpdateForAnotherRecordingLeavesTheForegroundAndItsExpiry() {
+    func testAClearForAnotherRunLeavesTheForegroundAndItsExpiry() {
         var picker = PillPicker()
-        let state = PillState.failed("couldn’t run")
-        guard case .changed(let expiry?) = picker.apply(.show(state, run: .recording(8))) else {
-            return XCTFail("a failure has a life")
-        }
-        XCTAssertEqual(picker.apply(.update(nil, ifRun: .recording(7))), .unchanged)
-        let warning = PillState.recordingWarning(.gap, .delivered(.unknown))
-        XCTAssertEqual(picker.apply(.update(warning, ifRun: .recording(7))), .unchanged)
-        XCTAssertEqual(picker.foreground?.state, state)
-        picker.expire(expiry)
-        XCTAssertNil(picker.foreground)
-    }
+        _ = picker.apply(.show(.failed("couldn’t run"), run: nil))
+        XCTAssertEqual(picker.apply(.clear(ifRun: .recording(7))), .unchanged)
+        XCTAssertEqual(picker.foreground?.state, .failed("couldn’t run"))
 
-    func testAnUpdateCanReplaceOrClearItsOwnRecording() {
-        var picker = PillPicker()
         _ = picker.apply(.show(.transcribing, run: .recording(7)))
-        let warning = PillState.recordingWarning(.gap, .delivered(.unknown))
-        guard case .changed(let expiry?) = picker.apply(.update(warning, ifRun: .recording(7))) else {
-            return XCTFail("a warning has a life")
-        }
-        XCTAssertEqual(expiry.life, warning.life)
-        XCTAssertEqual(picker.foreground, PillPicker.Foreground(state: warning, run: .recording(7)))
-        XCTAssertEqual(picker.apply(.update(nil, ifRun: .recording(7))), .changed(expiry: nil))
+        XCTAssertEqual(picker.apply(.clear(ifRun: .recording(7))), .changed(expiry: nil))
         XCTAssertNil(picker.foreground)
     }
 

@@ -19,9 +19,7 @@ enum MenuBarState: Equatable {
         case (.running, .transcribing), (.running, .delivering), (.running, .preparingAsk), (.running, .asking):
             self = .working
         case (.running, .delivered), (.running, .replied), (.running, .undone): self = .done
-        case (.running, .recordingWarning), (.running, .returnDropped(after: .recordingWarning?)),
-            (.running, .noSpeech), (.running, .failed), (.running, .noReply):
-            self = .attention
+        case (.running, .noSpeech), (.running, .failed), (.running, .noReply): self = .attention
         case (.running, .cancelled), (.running, .interrupted), (.running, .excluded), (.running, .noTextField),
             (.running, .returnDropped), (.running, .undoRefused), (.running, nil):
             if isSystemTranscriptionRunning {

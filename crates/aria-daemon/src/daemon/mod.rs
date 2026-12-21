@@ -85,7 +85,6 @@ pub use aria_assistant::chat::{
     DiscoverError, Focus, Instructions, Project, ProjectsError, PromptCall, PromptChoice,
     PromptInput, SignInMethod, SignInProgress, Step, Ticket,
 };
-pub use aria_kit::audio::RecordingIssue;
 pub use aria_platform::delivery::OutputMode;
 pub use aria_settings::DeliveryMode;
 pub use aria_settings::config::AssistantId;

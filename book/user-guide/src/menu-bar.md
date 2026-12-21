@@ -16,7 +16,7 @@ off, or to open Settings.
 | <aria-menubar-icon state="working"></aria-menubar-icon> | Transcribing, typing, or waiting on your assistant. |
 | <aria-menubar-icon state="done"></aria-menubar-icon> | Typed your words, or your assistant replied. |
 | <aria-menubar-icon state="transcribing"></aria-menubar-icon> | Transcribing your Mac's audio. |
-| <aria-menubar-icon state="attention"></aria-menubar-icon> | Check the [status pill](./status-pill.md) for a warning or the menu for an update. |
+| <aria-menubar-icon state="attention"></aria-menubar-icon> | Something went wrong, or an update is ready. |
 | <aria-menubar-icon state="stopped"></aria-menubar-icon> | Stopped, starting, or stopping. |
 
 ## Use the menu

@@ -65,44 +65,6 @@ public nonisolated enum Aria_Daemon_V1_TranscriptRoute: SwiftProtobuf.Enum, Swif
 
 }
 
-public nonisolated enum Aria_Daemon_V1_RecordingIssue: SwiftProtobuf.Enum, Swift.CaseIterable {
-  public typealias RawValue = Int
-  case unspecified // = 0
-  case gap // = 1
-  case truncated // = 2
-  case UNRECOGNIZED(Int)
-
-  public init() {
-    self = .unspecified
-  }
-
-  public init?(rawValue: Int) {
-    switch rawValue {
-    case 0: self = .unspecified
-    case 1: self = .gap
-    case 2: self = .truncated
-    default: self = .UNRECOGNIZED(rawValue)
-    }
-  }
-
-  public var rawValue: Int {
-    switch self {
-    case .unspecified: return 0
-    case .gap: return 1
-    case .truncated: return 2
-    case .UNRECOGNIZED(let i): return i
-    }
-  }
-
-  // The compiler won't synthesize support with the UNRECOGNIZED case.
-  public static let allCases: [Aria_Daemon_V1_RecordingIssue] = [
-    .unspecified,
-    .gap,
-    .truncated,
-  ]
-
-}
-
 /// What a press does with the current speaker's words.
 public nonisolated enum Aria_Daemon_V1_HeardSpeaker: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
@@ -745,8 +707,6 @@ public nonisolated struct Aria_Daemon_V1_DictationResult: Sendable {
   /// model with an enrolled owner kept every other voice out.
   public var ownVoice: Bool = false
 
-  public var recordingIssue: Aria_Daemon_V1_RecordingIssue = .unspecified
-
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -867,9 +827,6 @@ public nonisolated struct Aria_Daemon_V1_DictationEvent: Sendable {
 
   /// Set on DICTATION_STAGE_LOUDNESS.
   public var loudness: Aria_Daemon_V1_Loudness = .unspecified
-
-  /// On DELIVERED and FAILED. Unspecified if no issue was reported.
-  public var recordingIssue: Aria_Daemon_V1_RecordingIssue = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1048,10 +1005,6 @@ fileprivate nonisolated let _protobuf_package = "aria.daemon.v1"
 
 nonisolated extension Aria_Daemon_V1_TranscriptRoute: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TRANSCRIPT_ROUTE_UNSPECIFIED\0\u{1}TRANSCRIPT_ROUTE_DELIVER\0\u{1}TRANSCRIPT_ROUTE_TRANSCRIPT_ONLY\0\u{1}TRANSCRIPT_ROUTE_HISTORY_ONLY\0")
-}
-
-nonisolated extension Aria_Daemon_V1_RecordingIssue: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0RECORDING_ISSUE_UNSPECIFIED\0\u{1}RECORDING_ISSUE_GAP\0\u{1}RECORDING_ISSUE_TRUNCATED\0")
 }
 
 nonisolated extension Aria_Daemon_V1_HeardSpeaker: SwiftProtobuf._ProtoNameProviding {
@@ -1395,7 +1348,7 @@ nonisolated extension Aria_Daemon_V1_StartDictationResponse: SwiftProtobuf.Messa
 
 nonisolated extension Aria_Daemon_V1_DictationResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DictationResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}text\0\u{3}own_voice\0\u{3}recording_issue\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}text\0\u{3}own_voice\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1405,7 +1358,6 @@ nonisolated extension Aria_Daemon_V1_DictationResult: SwiftProtobuf.Message, Swi
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.text) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self.ownVoice) }()
-      case 3: try { try decoder.decodeSingularEnumField(value: &self.recordingIssue) }()
       default: break
       }
     }
@@ -1418,16 +1370,12 @@ nonisolated extension Aria_Daemon_V1_DictationResult: SwiftProtobuf.Message, Swi
     if self.ownVoice != false {
       try visitor.visitSingularBoolField(value: self.ownVoice, fieldNumber: 2)
     }
-    if self.recordingIssue != .unspecified {
-      try visitor.visitSingularEnumField(value: self.recordingIssue, fieldNumber: 3)
-    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Daemon_V1_DictationResult, rhs: Aria_Daemon_V1_DictationResult) -> Bool {
     if lhs.text != rhs.text {return false}
     if lhs.ownVoice != rhs.ownVoice {return false}
-    if lhs.recordingIssue != rhs.recordingIssue {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1514,7 +1462,7 @@ nonisolated extension Aria_Daemon_V1_StopDictationResponse: SwiftProtobuf.Messag
 
 nonisolated extension Aria_Daemon_V1_DictationEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DictationEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}error_code\0\u{3}recording_id\0\u{1}outcome\0\u{3}word_count\0\u{3}speaker_name\0\u{1}heard\0\u{3}delivery_mode\0\u{1}route\0\u{1}device\0\u{1}phone\0\u{1}remote\0\u{1}readiness\0\u{1}loudness\0\u{3}recording_issue\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}error_code\0\u{3}recording_id\0\u{1}outcome\0\u{3}word_count\0\u{3}speaker_name\0\u{1}heard\0\u{3}delivery_mode\0\u{1}route\0\u{1}device\0\u{1}phone\0\u{1}remote\0\u{1}readiness\0\u{1}loudness\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1573,7 +1521,6 @@ nonisolated extension Aria_Daemon_V1_DictationEvent: SwiftProtobuf.Message, Swif
       }()
       case 14: try { try decoder.decodeSingularEnumField(value: &self.readiness) }()
       case 15: try { try decoder.decodeSingularEnumField(value: &self.loudness) }()
-      case 16: try { try decoder.decodeSingularEnumField(value: &self.recordingIssue) }()
       default: break
       }
     }
@@ -1635,9 +1582,6 @@ nonisolated extension Aria_Daemon_V1_DictationEvent: SwiftProtobuf.Message, Swif
     if self.loudness != .unspecified {
       try visitor.visitSingularEnumField(value: self.loudness, fieldNumber: 15)
     }
-    if self.recordingIssue != .unspecified {
-      try visitor.visitSingularEnumField(value: self.recordingIssue, fieldNumber: 16)
-    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1655,7 +1599,6 @@ nonisolated extension Aria_Daemon_V1_DictationEvent: SwiftProtobuf.Message, Swif
     if lhs.microphone != rhs.microphone {return false}
     if lhs.readiness != rhs.readiness {return false}
     if lhs.loudness != rhs.loudness {return false}
-    if lhs.recordingIssue != rhs.recordingIssue {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

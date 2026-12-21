@@ -293,97 +293,13 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertEqual(status.controller.live, .asking("thinking", since: second))
     }
 
-    func testARecordingWarningSurvivesReconnectionWithoutARecordingStart() {
-        let status = StatusHarness()
-        status.receive(Events.dictation(.recording))
-        status.receive(nil as Aria_Daemon_V1_DictationEvent?)
-        status.receive(Events.dictation(.delivered, recording: 0) { $0.recordingIssue = .gap })
-        XCTAssertEqual(status.shown?.label, "words may be missing")
-        XCTAssertEqual(status.announcements, ["words may be missing"])
-        status.receive(Events.dictation(.returnDropped))
-        XCTAssertEqual(status.shown?.label, "audio gap · return skipped")
-        XCTAssertEqual(status.announcements, ["words may be missing", "return skipped"])
-        XCTAssertEqual(status.priorities, [.high, .low])
-
-        status.receive(Events.dictation(.recording, recording: 2))
-        status.receive(Events.delivered(recording: 2, outcome: .inserted, words: 3))
-        XCTAssertEqual(status.shown?.label, "3 words")
-        XCTAssertEqual(status.announcements, ["words may be missing", "return skipped"])
-    }
-
-    func testACaptureFailureWithPartialAudioSaysTheRecordingStoppedEarly() {
-        let status = StatusHarness()
-        status.receive(Events.dictation(.recording, recording: 3))
-        status.receive(
-            Events.dictation(.failed, recording: 0) {
-                $0.recordingIssue = .truncated
-                $0.errorCode = .captureFailed
-            })
-        XCTAssertEqual(status.shown?.label, "recording stopped early")
-        status.promptNames[.recording(3)] = "Polish"
-        status.promptRunsChanged.send()
-        XCTAssertEqual(status.announcements, ["recording stopped early"])
-        status.receive(Events.dictation(.returnDropped))
-        XCTAssertEqual(status.shown?.label, "Polish · stopped early · return skipped")
-        XCTAssertEqual(status.announcements, ["recording stopped early", "return skipped"])
-    }
-
-    func testADeliveryFailureKeepsTheGapWhenReturnIsSkipped() {
-        let cases: [(Aria_Daemon_V1_ErrorCode, String)] = [
-            (.deliveryFailed, "couldn’t type"), (.deliveryTimeout, "couldn’t type"),
-            (.deliveryTargetChanged, "focus moved"), (.deliveryInterrupted, "focus moved"),
-            (.noTextField, "no text field"),
-        ]
-        for (code, reason) in cases {
-            let status = StatusHarness()
-            status.receive(Events.dictation(.recording))
-            status.receive(Events.dictation(.delivering))
-            status.receive(
-                Events.dictation(.failed, recording: 0) {
-                    $0.recordingIssue = .gap
-                    $0.errorCode = code
-                })
-            let warning = "\(reason) · audio gap"
-            XCTAssertEqual(status.shown?.label, warning)
-            XCTAssertEqual(status.announcements, [warning])
-            status.receive(Events.dictation(.returnDropped))
-            XCTAssertEqual(status.shown?.label, "\(warning) · return skipped")
-            XCTAssertEqual(status.announcements, [warning, "return skipped"])
-            XCTAssertEqual(status.priorities, [.high, .low])
-        }
-    }
-
-    func testAHiddenRecordingWarningIsNotAnnounced() {
-        let status = StatusHarness()
-        status.isEnabled = false
-        status.receive(Events.dictation(.recording))
-        status.receive(Events.dictation(.delivered) { $0.recordingIssue = .gap })
-        status.receive(Events.dictation(.returnDropped))
-        XCTAssertTrue(status.announcements.isEmpty)
-        let menu = MenuBarState(
-            daemon: .running, pill: status.controller.live, isSystemTranscriptionRunning: false,
-            isUpdateAvailable: false)
-        XCTAssertEqual(menu.accessibilityLabel, "Aria, needs attention")
-    }
-
-    func testAnUnknownRecordingIssueLeavesTheDeliveryFailureAlone() {
-        let status = StatusHarness()
-        status.receive(
-            Events.dictation(.failed) {
-                $0.recordingIssue = .UNRECOGNIZED(42)
-                $0.errorCode = .deliveryFailed
-            })
-        XCTAssertEqual(status.shown?.label, "couldn’t type")
-        XCTAssertTrue(status.announcements.isEmpty)
-    }
-
     func testADroppedReturnBuildsOnlyOnTheForeground() {
         let status = StatusHarness()
         status.receive(Events.chat(.working, ticket: 1))
         XCTAssertEqual(status.shown?.label, "thinking")
 
         status.receive(Events.dictation(.returnDropped))
-        XCTAssertEqual(status.shown?.label, "return skipped")
+        XCTAssertEqual(status.shown?.label, "return not sent")
     }
 
     func testADroppedReturnKeepsThePressItFollows() {
@@ -391,7 +307,7 @@ final class StatusSequenceTests: XCTestCase {
         status.receive(Events.dictation(.recording))
         status.receive(Events.delivered(outcome: .copied, words: 3))
         status.receive(Events.dictation(.returnDropped))
-        XCTAssertEqual(status.shown?.label, "copied · 3 words · return skipped")
+        XCTAssertEqual(status.shown?.label, "copied · 3 words · return not sent")
     }
 
     func testALostStreamClearsEverythingAndForgetsTheAskRecording() {
@@ -411,118 +327,30 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertEqual(status.shown?.glows, false)
     }
 
-    private func transcriptOnlyRecording(_ id: UInt64) -> StatusHarness {
-        let status = StatusHarness()
-        status.receive(Events.dictation(.recording, recording: id) { $0.route = .transcriptOnly })
-        return status
-    }
-
     func testATranscriptOnlyDeliveryClearsItsOwnRecording() {
-        let status = transcriptOnlyRecording(8)
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording, recording: 8) { $0.route = .transcriptOnly })
         status.receive(Events.delivered(recording: 8, outcome: .inserted, words: 2))
         XCTAssertNil(status.controller.live)
         XCTAssertNil(status.shown)
     }
 
-    func testDeliveryAndHistoryKeepTheirWordCounts() {
-        for route: Aria_Daemon_V1_TranscriptRoute in [.deliver, .historyOnly] {
-            let status = StatusHarness()
-            status.receive(Events.dictation(.recording) { $0.route = route })
-            status.receive(Events.delivered(outcome: .unspecified, words: 12))
-            XCTAssertEqual(status.controller.live, .delivered(.unknown, words: 12))
-        }
-    }
-
-    func testATranscriptOnlyRecordingStillShowsFailures() {
-        let status = transcriptOnlyRecording(1)
-        status.receive(Events.dictation(.failed) { $0.errorCode = .noSpeech })
-        XCTAssertEqual(status.controller.live, .noSpeech)
-
-        status.receive(Events.dictation(.recording, recording: 2) { $0.route = .transcriptOnly })
-        status.receive(Events.dictation(.failed, recording: 2) { $0.errorCode = .transcriptionFailed })
-        XCTAssertEqual(status.controller.live, .failed("couldn’t transcribe"))
-    }
-
-    func testATranscriptOnlyGapWarnsUntilItsExpiry() {
-        let status = transcriptOnlyRecording(7)
-        status.receive(Events.dictation(.delivered, recording: 0) { $0.recordingIssue = .gap })
-        XCTAssertEqual(status.controller.live, .recordingWarning(.gap, .delivered(.unknown)))
-        XCTAssertEqual(status.announcements, ["words may be missing"])
-        status.clock.advance(by: 4)
-        XCTAssertNil(status.controller.live)
-    }
-
-    func testOnlyTheCommandReportsItsIncompleteRecordingInEitherOrder() {
-        for isAsk in [true, false] {
-            for resultFirst in [true, false] {
-                let status = StatusHarness()
-                if isAsk {
-                    status.controller.askFeedback(.preparing)
-                    status.controller.askFeedback(.recording(7))
-                } else {
-                    status.promptNames[.recording(7)] = "Polish"
-                }
-                status.receive(Events.dictation(.recording, recording: 7) { $0.route = .transcriptOnly })
-                status.receive(Events.dictation(.transcribing))
-                let delivered = Events.dictation(.delivered, recording: 0) { $0.recordingIssue = .gap }
-                if !resultFirst { status.receive(delivered) }
-                if isAsk {
-                    status.controller.askFeedback(.incompleteRecording)
-                } else {
-                    status.refusals.send(
-                        .init(prompt: "Polish", recording: .recording(7), failure: .incompleteRecording))
-                }
-                if resultFirst { status.receive(delivered) }
-
-                let prefix = isAsk ? "" : "Polish · "
-                XCTAssertEqual(status.shown?.label, "\(prefix)not sent · incomplete recording")
-                XCTAssertEqual(status.priorities, [.high])
-            }
-        }
-    }
-
-    func testALateIncompleteRecordingCannotReplaceAnotherPress() {
+    func testARejectedClearKeepsTheRefusalsOwnExpiry() {
         let status = StatusHarness()
-        status.controller.askFeedback(.preparing)
-        status.controller.askFeedback(.recording(5))
-        status.receive(Events.dictation(.recording, recording: 6) { $0.route = .deliver })
-        status.receive(Events.dictation(.transcribing))
-        status.controller.askFeedback(.incompleteRecording)
-        status.refusals.send(.init(prompt: "Polish", recording: .recording(4), failure: .incompleteRecording))
-        XCTAssertEqual(status.controller.live, .transcribing)
-        XCTAssertNotNil(status.controller.askFailure)
-    }
-
-    func testALateAskIdentityClarifiesTheWarningWithoutRepeatingIt() {
-        let status = StatusHarness()
-        status.controller.askFeedback(.preparing)
         status.receive(Events.dictation(.recording, recording: 7) { $0.route = .transcriptOnly })
-        status.receive(Events.dictation(.delivered, recording: 0) { $0.recordingIssue = .gap })
-        status.controller.askFeedback(.recording(7))
-        status.controller.askFeedback(.incompleteRecording)
+        status.receive(Events.dictation(.transcribing, recording: 7))
+        status.refuse(prompt: "Polish")
+        let refusal = status.controller.live
+        XCTAssertEqual(refusal, .failed("Polish · file unavailable"))
 
-        XCTAssertEqual(status.shown?.label, "not sent · incomplete recording")
-        XCTAssertEqual(status.announcements.count, 1)
-    }
+        status.clock.advance(by: 4)
+        status.receive(Events.delivered(recording: 7, outcome: .inserted, words: 2))
+        XCTAssertEqual(status.controller.live, refusal)
 
-    func testATranscriptOnlyCompletionKeepsTheRefusalsOwnExpiry() {
-        for issue: Aria_Daemon_V1_RecordingIssue in [.unspecified, .gap] {
-            let status = transcriptOnlyRecording(7)
-            status.receive(Events.dictation(.transcribing, recording: 7))
-            status.refuse(prompt: "Polish")
-            let refusal = status.controller.live
-            XCTAssertEqual(refusal, .failed("Polish · file unavailable"))
-
-            status.clock.advance(by: 4)
-            status.receive(Events.dictation(.delivered, recording: 0) { $0.recordingIssue = issue })
-            XCTAssertEqual(status.controller.live, refusal)
-            XCTAssertTrue(status.announcements.isEmpty)
-
-            status.clock.advance(by: 0.9)
-            XCTAssertEqual(status.controller.live, refusal)
-            status.clock.advance(by: 0.2)
-            XCTAssertNil(status.controller.live)
-        }
+        status.clock.advance(by: 0.9)
+        XCTAssertEqual(status.controller.live, refusal)
+        status.clock.advance(by: 0.2)
+        XCTAssertNil(status.controller.live)
     }
 
     func testARecordingsVocabularyShowsUntilTheNextRecording() {

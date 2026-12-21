@@ -111,7 +111,7 @@ pub(super) fn run(args: AskArgs) -> anyhow::Result<()> {
                     aria_voice::dictation::ProjectChoice::Off
                 };
                 let heard =
-                    session.transcribe_for_ask(stop_mode, context, |stage| recording.follow(stage));
+                    session.transcribe_in(stop_mode, context, |stage| recording.follow(stage));
                 if let Some(error) = recording.take_failure() {
                     eprintln!("warning: the recording could not be stopped: {error:#}");
                 }

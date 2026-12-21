@@ -26,8 +26,8 @@ use crate::stt::{
     TranscriptionError,
 };
 use aria_kit::audio::{
-    AudioCapture, CaptureError, RecordingIssue, RecordingMode, RecordingReader, RecordingSource,
-    StopSignal, canonical_duration,
+    AudioCapture, CaptureError, RecordingMode, RecordingReader, RecordingSource, StopSignal,
+    canonical_duration,
 };
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 use aria_platform::delivery::{Caret, Destination, Placement};
@@ -600,40 +600,30 @@ where
         let result = self.execute_stages(settings, audio, control, events, &mut *sinks, names);
         // Before the sinks finish, which lets go of where the text went.
         let delivered = sinks.delivered();
-        let flushed = sinks.dictation_finished(
-            result
-                .as_ref()
-                .map(|_| ())
-                .map_err(|failure| &failure.error),
-        );
+        let flushed = sinks.dictation_finished(result.as_ref().map(|_| ()));
         report_posted(events, flushed);
         // The person at the keyboard has their own Return key.
         let return_offer = sinks.take_return_offer().filter(|_| remote);
         if captions {
             events.emit(CaptionSnapshot::empty(control.recording_id(), true));
         }
-        if let Err(failure) = &result {
+        if let Err(error) = &result {
             // Capture may still be letting go. The terminal stage waits for
             // it, so it never lands ahead of the `Transcribing` the guard
             // announces.
             control.await_capture_release();
-            events.emit(DictationStage::ended_by(
-                (&failure.error).into(),
-                failure.recording_issue,
-            ));
+            events.emit(DictationStage::ended_by(error.into()));
         }
         // After the terminal stage, so the overlay shows it last. A
         // cancelled press says only that: nobody waits on its Return.
         if control.return_dropped() && !control.is_cancelled() {
             events.emit(DictationStage::ReturnDropped);
         }
-        result
-            .map_err(|failure| failure.error)
-            .map(|result| Executed {
-                result,
-                return_offer,
-                delivered,
-            })
+        result.map(|result| Executed {
+            result,
+            return_offer,
+            delivered,
+        })
     }
 
     /// Recording and transcription overlap: capture runs on its own thread
@@ -648,7 +638,7 @@ where
         events: &DictationEventEmitter,
         sinks: &mut S,
         names: &mut N,
-    ) -> Result<DictationResult, PressFailure> {
+    ) -> Result<DictationResult, DictationError> {
         check_execution(control)?;
 
         // Only here are the engine and the delivery known, so only here can
@@ -661,7 +651,7 @@ where
         }
         // A transcript handed back has nowhere to stream to.
         if settings.delivery_mode == DeliveryMode::Streaming && !settings.route.delivers() {
-            return Err(DictationError::StreamingDeliveryUnavailable.into());
+            return Err(DictationError::StreamingDeliveryUnavailable);
         }
 
         let stage_started = Instant::now();
@@ -703,16 +693,10 @@ where
                 .map_err(|error| stop_recording(control, error));
             drop(meter);
             log_capture_stage(&recording, stage_started);
-            let recording_issue = recording.issue();
-            // Both delivery modes can send Return as they finish.
-            if recording_issue.is_some() {
-                control.withhold_return();
-            }
-            let (published, dictated) = heard?;
             let Dictated {
                 finished,
                 own_voice,
-            } = published.finish(dictated.finished, dictated.own_voice, sinks)?;
+            } = heard?;
             tracing::info!(
                 stage = "transcription",
                 status = "completed",
@@ -737,7 +721,6 @@ where
             }
             Ok(DictationResult {
                 text: finished.transcript.into_text(),
-                recording_issue,
                 own_voice,
             })
         })();
@@ -755,12 +738,12 @@ where
         if let Ok(transcript) = &result {
             // The stop cue plays on this stage, so the sound must be back first.
             control.await_capture_release();
-            events.emit(DictationStage::delivered(sinks.delivered(), transcript));
+            events.emit(DictationStage::delivered(
+                sinks.delivered(),
+                &transcript.text,
+            ));
         }
-        result.map_err(|error| PressFailure {
-            error,
-            recording_issue: recording.issue(),
-        })
+        result
     }
 
     fn start_recording(
@@ -801,15 +784,18 @@ where
         Ok(recording)
     }
 
-    fn hear<'a, N: PressNames>(
+    /// Hears the dictation to its end, publishing each segment as it
+    /// finalizes. The completion comes back still pending in complete
+    /// delivery, where the caller publishes it as the delivery stage.
+    fn hear<N: PressNames>(
         &self,
         settings: &DictationSettings,
         recording: &mut RecordingReader,
-        control: &'a Arc<ExecutionControl>,
-        events: &'a DictationEventEmitter,
+        control: &Arc<ExecutionControl>,
+        events: &DictationEventEmitter,
         sinks: &mut S,
-        names: &'a mut N,
-    ) -> Result<(Published<'a, N>, Dictated), DictationError> {
+        names: &mut N,
+    ) -> Result<Dictated, DictationError> {
         let destination = sinks.destination();
         let sample = destination.as_ref().and_then(Destination::recording_caret);
         names.find(destination);
@@ -974,31 +960,25 @@ where
                 attachment: Attachment::default(),
             },
         };
-        Ok((
-            published,
-            Dictated {
-                finished,
-                own_voice: ended.own_voice,
-            },
-        ))
+        published.finish(finished, ended.own_voice, sinks)
     }
 
     /// Complete delivery with only the owner's words: the turn thread hears
     /// the press while it records; the decoder waits for the end, then the
     /// whole recording is decided at once.
     #[allow(clippy::too_many_arguments)]
-    fn hear_owner_complete<'a, N: PressNames>(
+    fn hear_owner_complete<N: PressNames>(
         &self,
         settings: &DictationSettings,
         recording: &mut RecordingReader,
         feed: TurnFeed<&mut V, VoiceprintTracker<'_, E, &mut G>>,
         operation: Operation<'_, T>,
         applied_favored: FavoredWords,
-        mut published: Published<'a, N>,
+        mut published: Published<'_, N>,
         sinks: &mut S,
         cancel: &CancelToken,
         mut heard: impl FnMut(&Timeline),
-    ) -> Result<(Published<'a, N>, Dictated), DictationError> {
+    ) -> Result<Dictated, DictationError> {
         let (control, started_at) = (published.delivery.control, published.delivery.started_at);
         let started = |error| log_transcription_error(error, control, started_at);
         let names = &mut published.ends.names;
@@ -1060,13 +1040,7 @@ where
                 .map_err(started)?;
             published.publish(heard, typed, speaker, sinks)?;
         }
-        Ok((
-            published,
-            Dictated {
-                finished,
-                own_voice: timeline.admitted_is_owner(),
-            },
-        ))
+        published.finish(finished, timeline.admitted_is_owner(), sinks)
     }
 
     /// What one released segment types now: its fillers dropped, the words
@@ -1917,20 +1891,6 @@ fn kept_recording(kept: &[f32]) -> Result<RecordingReader, DictationError> {
     Ok(RecordingReader::from_samples(kept))
 }
 
-struct PressFailure {
-    error: DictationError,
-    recording_issue: Option<RecordingIssue>,
-}
-
-impl From<DictationError> for PressFailure {
-    fn from(error: DictationError) -> Self {
-        Self {
-            error,
-            recording_issue: None,
-        }
-    }
-}
-
 /// A press's text once hearing has ended.
 struct Dictated {
     finished: CorrectedTranscript,
@@ -2206,7 +2166,7 @@ mod tests {
         Cadence, ChunkStream, Emitted, Hypothesis, Language, Stream, Streaming, Transcription,
         WindowOpening,
     };
-    use aria_kit::audio::{Inputs, PushedFeed, Source};
+    use aria_kit::audio::{Inputs, PushedFeed, RecordingIssue, Source};
     use aria_kit::audio::{
         Recording, RecordingWriter, ReplayPace, WavReplayCapture, canonical_fixture, fixture_of,
         recording_with_gap,
@@ -3118,7 +3078,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_delivers_the_words_but_never_submits_them() {
+    fn a_gap_still_delivers_and_submits_the_words() {
         struct Interrupted;
         impl AudioCapture for Interrupted {
             fn start(
@@ -3139,24 +3099,15 @@ mod tests {
                 (log.history(), log.cursor()),
             );
             let (events, stages) = stage_events();
-            let result = pipeline
+            pipeline
                 .run_observed(settings(mode, OutputMode::InsertAndSubmit), &events)
                 .unwrap();
             drop(events);
             assert_eq!(delivered(&log.entries()), "hello");
-            assert!(!log.entries().iter().any(|entry| entry == "submit"));
-            assert_eq!(result.recording_issue, Some(RecordingIssue::Gap));
-            let stages: Vec<_> = stages.iter().collect();
+            assert!(log.entries().iter().any(|entry| entry == "submit"));
             assert!(matches!(
-                stages.as_slice(),
-                [
-                    ..,
-                    DictationStage::Delivered {
-                        recording_issue: Some(RecordingIssue::Gap),
-                        ..
-                    },
-                    DictationStage::ReturnDropped
-                ]
+                stages.iter().last(),
+                Some(DictationStage::Delivered { .. })
             ));
         }
     }
@@ -3226,10 +3177,7 @@ mod tests {
         ));
         assert_eq!(
             stages.iter().last(),
-            Some(DictationStage::Failed {
-                code: RpcErrorCode::CaptureFailed,
-                recording_issue: Some(RecordingIssue::Truncated)
-            })
+            Some(DictationStage::Failed(RpcErrorCode::CaptureFailed))
         );
     }
 
@@ -6695,10 +6643,7 @@ mod tests {
             let mut stages: Vec<_> = stages.try_iter().collect();
             assert_eq!(
                 stages.pop(),
-                Some(DictationStage::ended_by(
-                    RpcErrorCode::TranscriptionFailed,
-                    None
-                ))
+                Some(DictationStage::Failed(RpcErrorCode::TranscriptionFailed))
             );
             assert_eq!(
                 delivery_stages(stages),
@@ -8562,7 +8507,6 @@ mod tests {
                 == DictationStage::Delivered {
                     outcome: Some(super::super::DeliveryOutcome::Inserted),
                     words: 1,
-                    recording_issue: None,
                 }),
             "the delivered stage should carry its outcome"
         );
@@ -8608,7 +8552,7 @@ mod tests {
             stages[stages.len().saturating_sub(2)..],
             [
                 DictationStage::SpeakerChanged(HeardSpeaker::KeptOut),
-                DictationStage::ended_by(RpcErrorCode::NoSpeech, None),
+                DictationStage::Failed(RpcErrorCode::NoSpeech),
             ]
         );
     }
@@ -8660,7 +8604,7 @@ mod tests {
         assert_eq!(
             stages[stages.len().saturating_sub(2)..],
             [
-                DictationStage::ended_by(RpcErrorCode::NoSpeech, None),
+                DictationStage::Failed(RpcErrorCode::NoSpeech),
                 DictationStage::ReturnDropped,
             ]
         );

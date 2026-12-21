@@ -47,12 +47,12 @@ final class StatusHarness {
         var frontmostApp: NSRunningApplication?
         var promptNames: [RunID: String] = [:]
         var draws: [Pill?] = []
-        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        var announcements: [String] = []
     }
 
     let clock = FakeClock()
     let promptRunsChanged = PassthroughSubject<Void, Never>()
-    let refusals = PassthroughSubject<PromptHotkeys.Refusal, Never>()
+    let refusals = PassthroughSubject<(prompt: String?, failure: DaemonFailure), Never>()
     let controller: StatusController
     private let fakes = Fakes()
 
@@ -72,8 +72,7 @@ final class StatusHarness {
     }
 
     var draws: [Pill?] { fakes.draws }
-    var announcements: [String] { fakes.announcements.map(\.message) }
-    var priorities: [NSAccessibilityPriorityLevel] { fakes.announcements.map(\.priority) }
+    var announcements: [String] { fakes.announcements }
 
     init() {
         let effects = StatusController.Effects(
@@ -85,7 +84,7 @@ final class StatusHarness {
             promptRunsChanged: promptRunsChanged.eraseToAnyPublisher(),
             refusals: refusals.eraseToAnyPublisher(),
             draw: { [fakes] pill, _ in fakes.draws.append(pill) },
-            announce: { [fakes] message, priority in fakes.announcements.append((message, priority)) })
+            announce: { [fakes] message in fakes.announcements.append(message) })
         controller = StatusController(events: DaemonEvents(), effects: effects)
         controller.start()
     }
@@ -101,7 +100,7 @@ final class StatusHarness {
     }
 
     func refuse(prompt: String?) {
-        refusals.send(.init(prompt: prompt, recording: nil, failure: .daemon(.refused(.promptUnreadable))))
+        refusals.send((prompt, .refused(.promptUnreadable)))
     }
 }
 
