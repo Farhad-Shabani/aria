@@ -1,13 +1,10 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
 use aria_kit::cancel::CancelToken;
-use aria_primitives::private_fs;
 use serde::Deserialize;
 use tempfile::TempDir;
 
@@ -24,13 +21,9 @@ pub(super) fn prepare(
     timeout: Duration,
     cancel: &CancelToken,
 ) -> Option<Guides> {
-    match Scan::new(timeout, cancel).and_then(|mut scan| collect(home, work, &mut scan)) {
-        Ok(guides) => guides,
-        Err(error) => {
-            tracing::warn!(kind = ?error.kind(), "skipping Antigravity's personal skills");
-            None
-        }
-    }
+    skills::prepare(super::PROGRAM.binary, timeout, cancel, |scan| {
+        collect(home, work, scan)
+    })
 }
 
 #[derive(Default, Deserialize)]
@@ -49,7 +42,8 @@ fn collect(home: &Path, work: &Path, scan: &mut Scan<'_>) -> io::Result<Option<G
         (".agents/skills", true),
     ];
     let mut seen = BTreeSet::new();
-    let mut guides = None;
+    let mut directory: Option<TempDir> = None;
+    let mut files = Vec::new();
     for (root, filtered) in roots {
         scan.visit(&home.join(root), |name, path| {
             if (filtered && manifest.exclude.contains(name)) || seen.contains(name) {
@@ -74,14 +68,17 @@ fn collect(home: &Path, work: &Path, scan: &mut Scan<'_>) -> io::Result<Option<G
             {
                 return Ok(());
             }
-            let guides = match &mut guides {
-                Some(guides) => guides,
-                None => guides.insert(Guides::new(work)?),
+            let dir = match &directory {
+                Some(dir) => dir,
+                None => directory.insert(skills::staging_dir(work, "guides-")?),
             };
-            guides.add(name, description, body)
+            let file = format!("{name}.md");
+            skills::write_file(&dir.path().join(&file), body)?;
+            files.push((file, description));
+            Ok(())
         })?;
     }
-    Ok(guides)
+    Ok(directory.map(|directory| Guides { directory, files }))
 }
 
 // Antigravity reuses the original agent on resume, but each turn has a new
@@ -104,24 +101,6 @@ pub(super) fn chat_message(guides: Option<&Guides>, input: &str) -> String {
 }
 
 impl Guides {
-    fn new(work: &Path) -> io::Result<Self> {
-        let directory = tempfile::Builder::new()
-            .prefix("guides-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(work)?;
-        Ok(Self {
-            directory,
-            files: Vec::new(),
-        })
-    }
-
-    fn add(&mut self, name: &str, description: String, body: &str) -> io::Result<()> {
-        let file = format!("{name}.md");
-        private_fs::create_file(&self.directory.path().join(&file))?.write_all(body.as_bytes())?;
-        self.files.push((file, description));
-        Ok(())
-    }
-
     pub(super) fn skill_name(&self, path: &Path) -> Option<&str> {
         let relative = path.strip_prefix(self.directory.path()).ok()?.to_str()?;
         let (file, _) = self.files.iter().find(|(file, _)| file == relative)?;
@@ -131,6 +110,7 @@ impl Guides {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::symlink;
 
     use super::*;

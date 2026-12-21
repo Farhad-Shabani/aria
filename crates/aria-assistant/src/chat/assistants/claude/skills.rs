@@ -1,13 +1,11 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use aria_kit::cancel::CancelToken;
-use aria_primitives::private_fs;
 use serde::Deserialize;
 use tempfile::TempDir;
 
@@ -29,15 +27,9 @@ pub(super) fn attach(
     let config =
         variable(command, "CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), Path::to_owned);
     let workdir = command.get_current_dir()?;
-    let snapshot = match Scan::new(timeout, cancel)
-        .and_then(|mut scan| prepare(&mut scan, &config, home, workdir))
-    {
-        Ok(snapshot) => snapshot?,
-        Err(error) => {
-            tracing::warn!(kind = ?error.kind(), "skipping Claude's personal skills");
-            return None;
-        }
-    };
+    let snapshot = skills::prepare(super::PROGRAM.binary, timeout, cancel, |scan| {
+        prepare(scan, &config, home, workdir)
+    })?;
     command
         .args([
             "--settings",
@@ -105,7 +97,7 @@ fn prepare(
         };
         let target = plugin.path().join("skills").join(name);
         fs::create_dir(&target)?;
-        private_fs::create_file(&target.join("SKILL.md"))?.write_all(instructions.as_bytes())
+        skills::write_file(&target.join("SKILL.md"), &instructions)
     })?;
     Ok(snapshot)
 }
@@ -159,13 +151,10 @@ fn checkout(scan: &Scan<'_>, home: &Path, workdir: &Path) -> io::Result<Option<P
 }
 
 fn create_plugin() -> io::Result<TempDir> {
-    let plugin = tempfile::Builder::new()
-        .prefix("aria-skills-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()?;
+    let plugin = skills::staging_dir(&std::env::temp_dir(), "aria-skills-")?;
     let manifest = plugin.path().join(".claude-plugin");
     fs::create_dir(&manifest)?;
-    private_fs::create_file(&manifest.join("plugin.json"))?.write_all(br#"{"name":"aria"}"#)?;
+    skills::write_file(&manifest.join("plugin.json"), r#"{"name":"aria"}"#)?;
     fs::create_dir(plugin.path().join("skills"))?;
     Ok(plugin)
 }

@@ -1,18 +1,46 @@
 use std::fs::{self, File};
-use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
 use aria_platform::volume::{self, Mounts};
+use aria_primitives::private_fs;
 use rustix::fs::{Mode, OFlags};
 use serde::Deserialize;
+use tempfile::TempDir;
 
 const MAX_ENTRIES: usize = 256;
 pub(super) const MAX_SKILL_BYTES: u64 = 64 * 1024;
 const MAX_SETTINGS_BYTES: u64 = 512 * 1024;
 pub(super) const PREPARATION_LIMIT: Duration = Duration::from_secs(1);
+
+pub(super) fn prepare<T>(
+    provider: &str,
+    timeout: Duration,
+    cancel: &CancelToken,
+    collect: impl FnOnce(&mut Scan<'_>) -> io::Result<Option<T>>,
+) -> Option<T> {
+    match Scan::new(timeout, cancel).and_then(|mut scan| collect(&mut scan)) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(provider, kind = ?error.kind(), "skipping personal skills");
+            None
+        }
+    }
+}
+
+pub(super) fn staging_dir(parent: &Path, prefix: &str) -> io::Result<TempDir> {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+}
+
+pub(super) fn write_file(path: &Path, text: &str) -> io::Result<()> {
+    private_fs::create_file(path)?.write_all(text.as_bytes())
+}
 
 pub(super) struct Scan<'a> {
     mounts: Mounts,
@@ -22,7 +50,7 @@ pub(super) struct Scan<'a> {
 }
 
 impl<'a> Scan<'a> {
-    pub(super) fn new(timeout: Duration, cancel: &'a CancelToken) -> io::Result<Self> {
+    fn new(timeout: Duration, cancel: &'a CancelToken) -> io::Result<Self> {
         let deadline = Instant::now() + timeout.min(PREPARATION_LIMIT);
         Ok(Self {
             mounts: Mounts::load().map_err(io::Error::other)?,
