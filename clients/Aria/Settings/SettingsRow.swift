@@ -5,6 +5,7 @@ enum SettingsRow: CaseIterable, Identifiable {
     case openAtLogin
     case assistant
     case showStatusPill
+    case glassStatusPill
     case showInlinePreview
     case showCaptions
     case speakingRate
@@ -43,6 +44,7 @@ enum SettingsRow: CaseIterable, Identifiable {
         case .openAtLogin: "Open at login"
         case .assistant: "Assistant"
         case .showStatusPill: "Show status pill"
+        case .glassStatusPill: "Glass status pill"
         case .showInlinePreview: "Show inline preview"
         case .showCaptions: "Show captions"
         case .speakingRate: "Speaking rate"
@@ -85,6 +87,7 @@ enum SettingsRow: CaseIterable, Identifiable {
                 "port", "endpoint",
             ]
         case .showStatusPill: ["On Screen", "indicator"]
+        case .glassStatusPill: ["On Screen", "transparency", "translucent", "Liquid Glass", "frosted"]
         case .showInlinePreview: ["On Screen", "cursor", "ghost"]
         case .showCaptions: ["On Screen", "subtitles", "transcript"]
         case .speakingRate: ["Spoken Content", "speed", "read aloud", "voice"]
@@ -120,8 +123,8 @@ enum SettingsRow: CaseIterable, Identifiable {
 
     var pane: SettingsPane {
         switch self {
-        case .openAtLogin, .assistant, .showStatusPill, .showInlinePreview, .showCaptions, .speakingRate, .storage,
-            .ariaSetup:
+        case .openAtLogin, .assistant, .showStatusPill, .glassStatusPill, .showInlinePreview, .showCaptions,
+            .speakingRate, .storage, .ariaSetup:
             .general
         case .speechModel, .deliver, .output, .cleanUpText, .microphone, .muteWhileRecording,
             .keepMicrophoneOpen, .returnSends, .autoStop:
@@ -131,6 +134,13 @@ enum SettingsRow: CaseIterable, Identifiable {
         case .saveHistory, .keepAudio, .transcriptsFolder, .memory: .privacy
         case .phonePairing, .phoneReturn: .phone
         case .checkForUpdates, .installUpdates: .about
+        }
+    }
+
+    @MainActor var isAvailable: Bool {
+        switch self {
+        case .glassStatusPill: WindowServerGlass.isAvailable
+        default: true
         }
     }
 }
