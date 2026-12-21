@@ -4,12 +4,12 @@ pub use store::transcripts::TRANSCRIPTION_INTERRUPTED;
 pub(crate) use store::transcripts::{CreateError, OwnedFiles};
 pub use store::{DB_FILE, DIRECTORY, MAX_ENTRY_BYTES, NewAsk, RetryLease, Store};
 
+use aria_primitives::Cause;
 use std::borrow::Cow;
 use std::path::PathBuf;
 
 use aria_kit::audio::RecordingIssue;
 use aria_platform::delivery::Application;
-use aria_primitives::Cause;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_settings::{ChatKey, Quote};
 

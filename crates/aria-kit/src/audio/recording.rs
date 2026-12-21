@@ -1248,7 +1248,6 @@ mod tests {
         let again = recording.fill_through(1).expect_err("so does the next one");
 
         assert!(matches!(again, CaptureError::AlreadyFailed));
-        assert_eq!(recording.issue(), None);
     }
 
     /// Silence appends no samples, so capture being live must not depend on

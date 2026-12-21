@@ -342,7 +342,7 @@ impl Store {
     fn insert_into(
         &self,
         state: &mut State,
-        entry: HistoryEntry,
+        mut entry: HistoryEntry,
         audio: Option<&[f32]>,
         resume: Option<&str>,
         quote: Option<&Quote>,
@@ -350,14 +350,21 @@ impl Store {
         validate_entry(&entry)?;
         self.maintain(state)?;
         let mut copied = match audio {
-            Some(samples) if state.warning.is_none() => match encoded_audio(samples) {
-                Ok(wav) => Some(wav),
-                Err(error) => {
+            None => None,
+            Some(samples) => match state.warning.is_none().then(|| encoded_audio(samples)) {
+                Some(Ok(wav)) => Some(wav),
+                Some(Err(error)) => {
                     tracing::warn!(error = %error_chain(&error), "dictation history audio could not be saved");
+                    state.warning = Some(AUDIO_WARNING.to_owned());
+                    entry.warning = Some(AUDIO_WARNING.to_owned());
+                    None
+                }
+                None => {
+                    state.warning = Some(AUDIO_WARNING.to_owned());
+                    entry.warning = Some(AUDIO_WARNING.to_owned());
                     None
                 }
             },
-            _ => None,
         };
         let joining = entry.content.chat().cloned();
         // Only a chat with no quote yet stores this one.
@@ -379,6 +386,7 @@ impl Store {
                 return Err(error);
             }
             copied = None;
+            entry.warning = Some(AUDIO_WARNING.to_owned());
             self.make_room(
                 state,
                 entry.content.section(),
@@ -429,17 +437,13 @@ impl Store {
         if let Some(wav) = copied
             && let Err(error) = save_audio(state, id, &wav)
         {
-            tracing::warn!(error = %error_chain(&error), "dictation history audio could not be saved");
-        }
-        let mut saved = load(state, id)?;
-        if audio.is_some() && saved.audio() == AudioAvailability::Unavailable {
-            if let Some(warning) = &mut saved.warning {
-                warning.push(' ');
-                warning.push_str(AUDIO_WARNING);
-            } else {
-                saved.warning = Some(AUDIO_WARNING.to_owned());
+            {
+                tracing::warn!(error = %error_chain(&error), "dictation history audio could not be saved");
+                entry.warning = Some(AUDIO_WARNING.to_owned());
             }
         }
+        let mut saved = load(state, id)?;
+        saved.warning = entry.warning;
         Ok(saved)
     }
 
@@ -932,10 +936,15 @@ impl Store {
             params![text, sql_integer(id)?, engine, language, retain_audio],
         )?;
         // A cleared expiry keeps a failed removal pending for maintenance.
-        if !retain_audio && self.remove_audio(&mut state, id).is_err() {
+        let warning = if !retain_audio && self.remove_audio(&mut state, id).is_err() {
             state.warning = Some(CLEANUP_WARNING.to_owned());
-        }
-        load(&state, id)
+            Some(CLEANUP_WARNING.to_owned())
+        } else {
+            None
+        };
+        let mut entry = load(&state, id)?;
+        entry.warning = warning;
+        Ok(entry)
     }
 
     pub fn attempt_failed(&self, id: u64, error: &HistoryError) -> Result<(), HistoryError> {
@@ -1924,7 +1933,7 @@ fn load(state: &State, id: u64) -> Result<HistoryEntry, HistoryError> {
     mark_retrying(state, &mut entry);
     entry.result_count = result_count(state, id)?;
     if entry.status == HistoryStatus::Recovered {
-        entry.warning.clone_from(&state.warning);
+        entry.warning = state.warning.clone();
     }
     Ok(entry)
 }
@@ -2976,12 +2985,12 @@ mod tests {
     #[test]
     fn a_rename_during_a_regeneration_survives_its_recovery() {
         let (_directory, store) = opened();
-        let saved = save(
-            &store,
-            "old",
-            HistoryStatus::TranscriptionFailed,
-            Some(audio()),
-        );
+        let saved = store
+            .insert(
+                entry("old", HistoryStatus::TranscriptionFailed),
+                Some(audio()),
+            )
+            .unwrap();
         let lease = store.begin_retry(saved.id).unwrap();
         let title = Title::new("Kept").unwrap();
 
@@ -3264,7 +3273,23 @@ mod tests {
     #[test]
     fn an_entry_keeps_its_metadata_across_a_reopen() {
         let (directory, store) = opened();
-        let first = save(&store, "private words", HistoryStatus::DeliveryFailed, None);
+        let sent = HistoryEntry {
+            application: Some(Application {
+                name: "Editor".into(),
+                bundle_id: Some("test.editor".into()),
+            }),
+            project: Some(PathBuf::from("/project")),
+            content: HistoryContent::Dictation(DictationContent {
+                language: "en".into(),
+                engine: "test".into(),
+                own_voice_only: true,
+                audio: AudioAvailability::Unavailable,
+                recording_issue: None,
+                retrying: false,
+            }),
+            ..entry("private words", HistoryStatus::DeliveryFailed)
+        };
+        let first = store.insert(sent, None).unwrap();
         let created = first.created_at_ms;
         drop(store);
 

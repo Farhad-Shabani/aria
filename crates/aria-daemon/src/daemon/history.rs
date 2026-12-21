@@ -238,7 +238,7 @@ impl HistoryStore {
         }
     }
 
-    fn save(&self, entry: HistoryEntry, audio: Option<&[f32]>) {
+    pub(super) fn save(&self, entry: HistoryEntry, audio: Option<&[f32]>) {
         let warning = match self.storage().and_then(|store| store.insert(entry, audio)) {
             Ok(entry) => entry.warning,
             Err(error) => {
@@ -309,7 +309,6 @@ impl History {
             deletion_pending: false,
         });
     }
-
     fn save_recording(&self, recording: &mut RecordingReader, mut entry: HistoryEntry) {
         let retain_audio = self.retain_audio || entry.status == HistoryStatus::TranscriptionFailed;
         // A failed decoder may stop before capture does.
