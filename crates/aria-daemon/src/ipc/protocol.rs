@@ -2356,7 +2356,7 @@ fn history_content(
     section: i32,
     details: Option<wire::history_entry::Details>,
     chat: Option<wire::ChatKey>,
-    dictation: aria_voice::history::DictationContent,
+    mut dictation: aria_voice::history::DictationContent,
 ) -> Result<aria_voice::history::HistoryContent, ProtocolError> {
     use aria_voice::history::{HistoryContent, HistorySection, TranscriptRead};
     use wire::history_entry::Details;
@@ -2367,6 +2367,12 @@ fn history_content(
     }
     match (history_section(section)?, details, chat) {
         (HistorySection::Dictation, None, None) => Ok(HistoryContent::Dictation(dictation)),
+        (HistorySection::Dictation, Some(Details::RecordingIssue(issue)), None) => {
+            dictation.recording_issue = wire::RecordingIssue::try_from(issue)
+                .ok()
+                .and_then(WireEnum::into_domain);
+            Ok(HistoryContent::Dictation(dictation))
+        }
         (HistorySection::SystemTranscription, Some(Details::Transcript(transcript)), None) => {
             let read = match transcript.read.map(wire::HistoryTranscriptRead::try_from) {
                 None => None,
@@ -2399,22 +2405,6 @@ impl From<aria_voice::history::TranscriptRead> for wire::HistoryTranscriptRead {
             TranscriptRead::Truncated => Self::Truncated,
             TranscriptRead::Unavailable => Self::Unavailable,
         }
-    }
-}
-
-fn history_details(
-    content: aria_voice::history::HistoryContent,
-) -> Option<wire::history_entry::Details> {
-    use aria_voice::history::HistoryContent;
-    match content {
-        HistoryContent::Dictation(_) => None,
-        HistoryContent::Ask { reply, .. } => Some(wire::history_entry::Details::Reply(reply)),
-        HistoryContent::SystemTranscription { transcript, read } => Some(
-            wire::history_entry::Details::Transcript(wire::HistoryTranscript {
-                path: transcript.to_string_lossy().into_owned(),
-                read: read.map(|read| wire::HistoryTranscriptRead::from(read) as i32),
-            }),
-        ),
     }
 }
 
@@ -2491,6 +2481,7 @@ impl TryFrom<wire::HistoryEntry> for aria_voice::history::HistoryEntry {
             engine: entry.engine_id,
             own_voice_only: false,
             audio,
+            recording_issue: None,
             retrying: entry.regenerating,
         };
         Ok(Self {
@@ -2569,6 +2560,7 @@ impl From<aria_voice::history::HistoryEntry> for wire::HistoryEntry {
         use aria_voice::history::{
             AudioAvailability, HistoryContent, HistorySource, HistoryStatus,
         };
+        use wire::history_entry::Details;
         let (audio, audio_expire_time) = match entry.audio() {
             AudioAvailability::Unavailable => (wire::HistoryAudioAvailability::Unavailable, None),
             AudioAvailability::Expired => (wire::HistoryAudioAvailability::Expired, None),
@@ -2580,8 +2572,20 @@ impl From<aria_voice::history::HistoryEntry> for wire::HistoryEntry {
         let section = wire::HistorySection::from(entry.content.section()) as i32;
         let chat = entry.content.chat().cloned().map(wire::ChatKey::from);
         let (details, dictation) = match entry.content {
-            HistoryContent::Dictation(dictation) => (None, Some(dictation)),
-            content => (history_details(content), None),
+            HistoryContent::Dictation(dictation) => {
+                let issue = dictation.recording_issue.map(|issue| {
+                    Details::RecordingIssue(wire::RecordingIssue::from(Some(issue)) as i32)
+                });
+                (issue, Some(dictation))
+            }
+            HistoryContent::Ask { reply, .. } => (Some(Details::Reply(reply)), None),
+            HistoryContent::SystemTranscription { transcript, read } => (
+                Some(Details::Transcript(wire::HistoryTranscript {
+                    path: transcript.to_string_lossy().into_owned(),
+                    read: read.map(|read| wire::HistoryTranscriptRead::from(read) as i32),
+                })),
+                None,
+            ),
         };
         let regenerating = dictation
             .as_ref()
@@ -6976,6 +6980,7 @@ mod history_tests {
                     audio: aria_voice::history::AudioAvailability::Available {
                         expires_at_ms: 2_000,
                     },
+                    recording_issue: None,
                     retrying: false,
                 },
             ),
@@ -7367,6 +7372,63 @@ mod history_tests {
         let mut undated = encoded;
         undated.create_time = None;
         assert!(HistoryEntry::try_from(undated).is_err());
+    }
+
+    #[test]
+    fn history_keeps_recording_issues_separate_from_storage_warnings() {
+        let mut affected = entry();
+        affected.dictation_mut().unwrap().recording_issue = Some(RecordingIssue::Gap);
+        affected.warning = Some("Audio unavailable.".into());
+        let mut interrupted = entry();
+        interrupted.id += 1;
+        interrupted.dictation_mut().unwrap().recording_issue = Some(RecordingIssue::Truncated);
+        let mut unaffected = entry();
+        unaffected.id += 2;
+        let page = wire::ListHistoryResponse::from(HistoryPage {
+            entries: vec![affected, interrupted, unaffected],
+            next_before_id: None,
+            warning: None,
+        });
+        let bytes = page.encode_to_vec();
+        let page =
+            HistoryPage::try_from(wire::ListHistoryResponse::decode(bytes.as_slice()).unwrap())
+                .unwrap();
+        assert_eq!(page.warning, None);
+        let [affected, interrupted, unaffected] = page.entries.as_slice() else {
+            panic!("history must return all three dictations");
+        };
+        assert_eq!(affected.warning.as_deref(), Some("Audio unavailable."));
+        assert_eq!(
+            affected.dictation().unwrap().recording_issue,
+            Some(RecordingIssue::Gap)
+        );
+        assert_eq!(interrupted.warning, None);
+        assert_eq!(
+            interrupted.dictation().unwrap().recording_issue,
+            Some(RecordingIssue::Truncated)
+        );
+        assert_eq!(unaffected.dictation().unwrap().recording_issue, None);
+    }
+
+    #[test]
+    fn history_does_not_infer_a_recording_issue_from_an_older_daemons_warning() {
+        let mut wire = wire::HistoryEntry::from(entry());
+        wire.warning = Some("Some speech may be missing.".into());
+        let decoded = HistoryEntry::try_from(wire).unwrap();
+        assert_eq!(decoded.dictation().unwrap().recording_issue, None);
+        assert_eq!(
+            decoded.warning.as_deref(),
+            Some("Some speech may be missing.")
+        );
+    }
+
+    #[test]
+    fn an_unknown_recording_issue_does_not_hide_the_history_entry() {
+        let mut wire = wire::HistoryEntry::from(entry());
+        wire.details = Some(wire::history_entry::Details::RecordingIssue(42));
+        let decoded = HistoryEntry::try_from(wire).unwrap();
+        assert_eq!(decoded.text, entry().text);
+        assert_eq!(decoded.dictation().unwrap().recording_issue, None);
     }
 
     #[test]

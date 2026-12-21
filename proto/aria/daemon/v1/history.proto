@@ -5,6 +5,7 @@ syntax = "proto3";
 package aria.daemon.v1;
 
 import "aria/daemon/v1/chat.proto";
+import "aria/daemon/v1/dictation.proto";
 import "aria/daemon/v1/errors.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
@@ -158,12 +159,14 @@ message HistoryEntry {
   string text = 9;
   // Whether transcription finished; List may still return a text preview.
   bool transcription_complete = 10;
-  // Set for a SYSTEM_TRANSCRIPTION or CHAT entry. A DICTATION entry has none.
+  // Required for SYSTEM_TRANSCRIPTION and CHAT. Absent for a DICTATION
+  // unless the recording had a problem.
   oneof details {
     HistoryTranscript transcript = 11;
     // A CHAT entry's reply. `text` is the question. List cuts it to 512
     // UTF-8 bytes, as it does `text`.
     string reply = 12;
+    RecordingIssue recording_issue = 25;
   }
   // How many prompt results the entry keeps. GetThread reads them.
   uint32 result_count = 13;

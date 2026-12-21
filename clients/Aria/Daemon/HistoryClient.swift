@@ -231,7 +231,7 @@ extension HistoryItem {
             resultCount: Int(wire.resultCount),
             status: wire.deletionPending ? .deletionPending : status,
             message: wire.hasError ? Self.transcriptionMessage(wire.error.code) : nil,
-            warning: wire.hasWarning ? wire.warning : nil,
+            storageWarning: wire.hasWarning ? wire.warning : nil,
             audio: audio,
             isRegenerating: wire.regenerating,
             canRegenerate: wire.canRegenerate
@@ -242,7 +242,9 @@ extension HistoryItem {
         switch (wire.section, wire.details) {
         // A daemon from before sections sends none, and it kept only dictations.
         case (.dictation, nil), (.unspecified, nil):
-            return .dictation
+            return .dictation(recordingIssue: nil)
+        case (.dictation, .recordingIssue(let issue)?):
+            return .dictation(recordingIssue: RecordingIssue(issue))
         case (.systemTranscription, .transcript(let transcript)?):
             let read: TranscriptRead?
             switch transcript.hasRead ? transcript.read : nil {

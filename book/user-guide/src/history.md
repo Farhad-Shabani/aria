@@ -26,8 +26,8 @@ may still [save its own chats](./privacy.md#chats).
 | Transcripts | Until you delete them, up to 10,000 |
 | Audio of failed dictations | 24 hours, 128 MiB in all |
 
-Past a limit, the oldest dictations and chats go first. History skips canceled
-dictations, and dictations that end with no text.
+Past a limit, the oldest dictations and chats go first. History skips a
+dictation if you cancel it or Aria detects no speech.
 
 ## Find an entry
 

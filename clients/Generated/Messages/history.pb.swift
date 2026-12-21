@@ -679,7 +679,8 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
     set {_uniqueStorage()._transcriptionComplete = newValue}
   }
 
-  /// Set for a SYSTEM_TRANSCRIPTION or CHAT entry. A DICTATION entry has none.
+  /// Required for SYSTEM_TRANSCRIPTION and CHAT. Absent for a DICTATION
+  /// unless the recording had a problem.
   public var details: OneOf_Details? {
     get {return _storage._details}
     set {_uniqueStorage()._details = newValue}
@@ -701,6 +702,14 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
       return String()
     }
     set {_uniqueStorage()._details = .reply(newValue)}
+  }
+
+  public var recordingIssue: Aria_Daemon_V1_RecordingIssue {
+    get {
+      if case .recordingIssue(let v)? = _storage._details {return v}
+      return .unspecified
+    }
+    set {_uniqueStorage()._details = .recordingIssue(newValue)}
   }
 
   /// How many prompt results the entry keeps. GetThread reads them.
@@ -786,12 +795,14 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
-  /// Set for a SYSTEM_TRANSCRIPTION or CHAT entry. A DICTATION entry has none.
+  /// Required for SYSTEM_TRANSCRIPTION and CHAT. Absent for a DICTATION
+  /// unless the recording had a problem.
   public nonisolated enum OneOf_Details: Equatable, Sendable {
     case transcript(Aria_Daemon_V1_HistoryTranscript)
     /// A CHAT entry's reply. `text` is the question. List cuts it to 512
     /// UTF-8 bytes, as it does `text`.
     case reply(String)
+    case recordingIssue(Aria_Daemon_V1_RecordingIssue)
 
   }
 
@@ -1438,7 +1449,7 @@ nonisolated extension Aria_Daemon_V1_PromptResult: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HistoryEntry"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{1}section\0\u{3}create_time\0\u{1}duration\0\u{1}source\0\u{1}application\0\u{3}project_directory\0\u{1}text\0\u{3}transcription_complete\0\u{1}transcript\0\u{1}reply\0\u{3}result_count\0\u{3}engine_id\0\u{1}language\0\u{1}status\0\u{1}error\0\u{1}warning\0\u{3}audio_availability\0\u{3}audio_expire_time\0\u{1}regenerating\0\u{3}deletion_pending\0\u{3}can_regenerate\0\u{1}chat\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{1}section\0\u{3}create_time\0\u{1}duration\0\u{1}source\0\u{1}application\0\u{3}project_directory\0\u{1}text\0\u{3}transcription_complete\0\u{1}transcript\0\u{1}reply\0\u{3}result_count\0\u{3}engine_id\0\u{1}language\0\u{1}status\0\u{1}error\0\u{1}warning\0\u{3}audio_availability\0\u{3}audio_expire_time\0\u{1}regenerating\0\u{3}deletion_pending\0\u{3}can_regenerate\0\u{1}chat\0\u{3}recording_issue\0")
 
   fileprivate class _StorageClass {
     var _id: UInt64 = 0
@@ -1558,6 +1569,14 @@ nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftP
         case 22: try { try decoder.decodeSingularBoolField(value: &_storage._deletionPending) }()
         case 23: try { try decoder.decodeSingularBoolField(value: &_storage._canRegenerate) }()
         case 24: try { try decoder.decodeSingularMessageField(value: &_storage._chat) }()
+        case 25: try {
+          var v: Aria_Daemon_V1_RecordingIssue?
+          try decoder.decodeSingularEnumField(value: &v)
+          if let v = v {
+            if _storage._details != nil {try decoder.handleConflictingOneOf()}
+            _storage._details = .recordingIssue(v)
+          }
+        }()
         default: break
         }
       }
@@ -1609,7 +1628,7 @@ nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftP
         guard case .reply(let v)? = _storage._details else { preconditionFailure() }
         try visitor.visitSingularStringField(value: v, fieldNumber: 12)
       }()
-      case nil: break
+      default: break
       }
       if _storage._resultCount != 0 {
         try visitor.visitSingularUInt32Field(value: _storage._resultCount, fieldNumber: 13)
@@ -1646,6 +1665,9 @@ nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftP
       }
       try { if let v = _storage._chat {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 24)
+      } }()
+      try { if case .recordingIssue(let v)? = _storage._details {
+        try visitor.visitSingularEnumField(value: v, fieldNumber: 25)
       } }()
     }
     try unknownFields.traverse(visitor: &visitor)

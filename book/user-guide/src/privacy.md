@@ -18,9 +18,9 @@ These features send data elsewhere:
 
 ## Dictations
 
-Recordings stay in memory while Aria transcribes them. When **Save history** is
-on, Aria writes audio to disk only if **Keep audio for 24 hours** is on or
-transcription fails. Dictation never records other apps' sound. Only
+Recordings stay in memory while Aria transcribes them. With **Save history**
+on, Aria may keep audio if recording or transcription fails, even with
+**Keep audio for 24 hours** off. Dictation never records other apps' sound. Only
 [Mac Audio](./transcribe-system-audio.md) does.
 
 - **Saved entries:** See [History](./history.md#saving) for retention limits.
