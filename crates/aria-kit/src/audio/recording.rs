@@ -181,8 +181,8 @@ pub(super) enum Halt {
 
 impl State {
     fn issue(&self) -> Option<RecordingIssue> {
-        if self.appended != 0 && self.ended.as_ref().is_some_and(|ended| ended.failed) {
-            Some(RecordingIssue::Truncated)
+        if self.ended.as_ref().is_some_and(|ended| ended.failed) {
+            (self.appended != 0).then_some(RecordingIssue::Truncated)
         } else {
             self.audio_gap.then_some(RecordingIssue::Gap)
         }
@@ -1091,6 +1091,14 @@ mod tests {
         writer.mark_audio_gap();
         assert_eq!(reader.issue(), Some(RecordingIssue::Truncated));
         assert_eq!(fork.issue(), reader.issue());
+    }
+
+    #[test]
+    fn a_recording_that_failed_before_any_audio_has_no_issue() {
+        let (reader, writer) = Recording::open();
+        writer.mark_audio_gap();
+        writer.close(Err(CaptureError::SourceGone));
+        assert_eq!(reader.issue(), None);
     }
 
     #[test]

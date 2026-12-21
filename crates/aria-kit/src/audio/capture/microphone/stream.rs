@@ -46,30 +46,48 @@ struct InputHealth {
     playing: Option<InputProgress>,
 }
 
-struct InputProgress {
-    started: Instant,
-    first_frame: u64,
-    missing: Duration,
+enum InputProgress {
+    Starting {
+        frame: u64,
+    },
+    Delivering {
+        started: Instant,
+        first_frame: u64,
+        missing: Duration,
+    },
 }
 
 impl InputHealth {
     const RECOVERY: Duration = Duration::from_secs(2);
 
-    fn start(&mut self, now: Instant, frame: u64) {
-        self.playing = Some(InputProgress {
-            started: now,
-            first_frame: frame,
-            missing: Duration::ZERO,
-        });
+    fn start(&mut self, frame: u64) {
+        self.playing = Some(InputProgress::Starting { frame });
     }
 
     fn check(&mut self, now: Instant, frame: u64) -> Result<()> {
         let Some(progress) = &mut self.playing else {
             return Ok(());
         };
-        let audio = duration_at(frame - progress.first_frame, self.rate);
-        let elapsed = now.saturating_duration_since(progress.started);
-        let missing = (progress.missing + elapsed).saturating_sub(audio);
+        let (started, first_frame, carried) = match &mut *progress {
+            InputProgress::Delivering {
+                started,
+                first_frame,
+                missing,
+            } => (started, first_frame, missing),
+            // A device can take seconds to deliver its first audio.
+            InputProgress::Starting { frame: before } if *before == frame => return Ok(()),
+            InputProgress::Starting { .. } => {
+                *progress = InputProgress::Delivering {
+                    started: now,
+                    first_frame: frame,
+                    missing: Duration::ZERO,
+                };
+                return Ok(());
+            }
+        };
+        let audio = duration_at(frame - *first_frame, self.rate);
+        let elapsed = now.saturating_duration_since(*started);
+        let missing = (*carried + elapsed).saturating_sub(audio);
         if missing >= Self::RECOVERY {
             tracing::warn!(?missing, "microphone fell behind real time");
             return Err(MicrophoneError::StreamEnded.into());
@@ -77,13 +95,13 @@ impl InputHealth {
         if audio >= Self::RECOVERY {
             // Device and monotonic clocks drift. A window within 1% of
             // real time clears earlier losses instead of accumulating them.
-            progress.missing = if elapsed <= audio + audio / 100 {
+            *carried = if elapsed <= audio + audio / 100 {
                 Duration::ZERO
             } else {
                 missing
             };
-            progress.started = now;
-            progress.first_frame = frame;
+            *started = now;
+            *first_frame = frame;
         }
         Ok(())
     }
@@ -130,7 +148,7 @@ impl LiveStream {
         self.stream
             .play()
             .map_err(|source| MicrophoneError::StartStream(Box::new(source)))?;
-        self.input.health.start(Instant::now(), frame);
+        self.input.health.start(frame);
         Ok(())
     }
 
@@ -144,13 +162,19 @@ impl LiveStream {
             .pause()
             .map_err(|source| MicrophoneError::PauseStream(Box::new(source)))?;
         self.input.health.playing = None;
-        let mut scratch = [0_i16; DRAIN_BUFFER_SAMPLES];
-        while !self.input.pop(&mut scratch)?.is_empty() {}
+        self.input.discard_buffered();
         Ok(())
     }
 }
 
 impl StreamInput {
+    fn discard_buffered(&mut self) {
+        if let Ok(buffered) = self.consumer.read_chunk(self.consumer.slots()) {
+            buffered.commit_all();
+        }
+        self.converter.reset();
+    }
+
     pub(super) fn pop<'samples>(
         &mut self,
         destination: &'samples mut [i16],
@@ -435,6 +459,12 @@ mod tests {
         sample_ring(rate, 1).unwrap()
     }
 
+    fn delivering(producer: &mut CaptureProducer, input: &mut StreamInput, since: Instant) {
+        input.health.start(0);
+        producer.push(&[0_i16]);
+        input.state_at(since).unwrap();
+    }
+
     fn record(input: &mut StreamInput, stop: StopSignal) -> RecordingReader {
         let (reader, writer) = ends();
         let request = RecordCommand {
@@ -526,10 +556,11 @@ mod tests {
     #[test]
     fn a_stall_fails_the_recording_and_keeps_its_audio() {
         let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
-        input
-            .health
-            .start(Instant::now() - Duration::from_secs(3), 0);
+        input.health.start(0);
         producer.push(&[16_384_i16; 16]);
+        input
+            .state_at(Instant::now() - Duration::from_secs(3))
+            .unwrap();
         let mut reader = record(&mut input, StopSignal::never());
         assert!(matches!(
             reader.fill(),
@@ -543,7 +574,7 @@ mod tests {
     fn trickling_frames_cannot_keep_a_stalled_stream_alive() {
         let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
         let start = Instant::now();
-        input.health.start(start, 0);
+        delivering(&mut producer, &mut input, start);
         for second in 1..=2 {
             producer.push(&[0_i16; 16]);
             input.state_at(start + Duration::from_secs(second)).unwrap();
@@ -559,7 +590,7 @@ mod tests {
         let start = Instant::now();
         for (second_window, should_recover) in [(2, true), (3, false)] {
             let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
-            input.health.start(start, 0);
+            delivering(&mut producer, &mut input, start);
             let frames = [0_i16; 2 * CANONICAL_SAMPLE_RATE as usize];
             producer.push(&frames);
             let first = start + Duration::from_secs(3);
@@ -585,7 +616,7 @@ mod tests {
     fn buffered_audio_covers_a_delayed_worker_but_is_not_counted_twice() {
         let (mut producer, _errors, mut input) = mono_stream(48_000);
         let start = Instant::now();
-        input.health.start(start, 0);
+        delivering(&mut producer, &mut input, start);
         producer.push(&[0_i16; 48_000 * 3]);
         let late = start + Duration::from_secs(3);
         input.state_at(late).unwrap();
@@ -593,6 +624,35 @@ mod tests {
             input.state_at(late + Duration::from_secs(2)),
             Err(CaptureError::Microphone(MicrophoneError::StreamEnded))
         ));
+    }
+
+    #[test]
+    fn a_slow_start_is_not_a_stall_but_silence_after_audio_is() {
+        let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
+        input.health.start(0);
+        let first_audio = Instant::now() + Duration::from_secs(10);
+        input.state_at(first_audio).unwrap();
+        delivering(&mut producer, &mut input, first_audio);
+        assert!(matches!(
+            input.state_at(first_audio + Duration::from_secs(2)),
+            Err(CaptureError::Microphone(MicrophoneError::StreamEnded))
+        ));
+    }
+
+    #[test]
+    fn discarding_buffered_audio_leaves_none_for_the_next_recording() {
+        let (mut producer, _errors, mut input) = mono_stream(48_000);
+        let mut output = vec![0_i16; 16_000];
+        producer.push(&[16_384_i16; 480]);
+        assert!(input.pop(&mut output).unwrap().is_empty());
+        producer.push(&[16_384_i16; 480]);
+
+        input.discard_buffered();
+
+        producer.push(&[0_i16; 48_000]);
+        let next = input.pop(&mut output).unwrap();
+        assert!(!next.is_empty());
+        assert!(next.iter().all(|&sample| sample == 0));
     }
 
     #[test]
