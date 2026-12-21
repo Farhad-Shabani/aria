@@ -14,10 +14,18 @@ private let startAppSize = markHeight + 2 * (pillPadding - startAppInset)
 struct StatusPillView: View {
     let pill: Pill
     let level: LiveLevel
+    @ObservedObject var glass: GlassLookModel
+
+    @AppStorage(GlassCapsule.enabledKey) private var isGlassEnabled = GlassCapsule.isEnabledByDefault
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let state = pill.state
         let label = pill.label
+        let showsGlass =
+            isGlassEnabled && WindowServerGlass.isAvailable && !reduceTransparency && contrast != .increased
+        let look = showsGlass ? glass.look : nil
         HStack(spacing: 7) {
             Mark(
                 state: state, level: level, voice: pill.voice, capturedOn: pill.capturedOn,
@@ -34,7 +42,7 @@ struct StatusPillView: View {
                     // still moves, so the recording reads as running.
                     if pill.isTooQuiet {
                         Text(Pill.tooQuiet)
-                            .foregroundStyle(OverlayStyle.dimInk)
+                            .foregroundStyle(GlassStyle.dimInk(on: look))
                             .transition(.opacity)
                     } else if let since = state.since {
                         Text(since, style: .timer)
@@ -44,7 +52,7 @@ struct StatusPillView: View {
                 .animation(OverlayStyle.tooQuietFade, value: pill.isTooQuiet)
                 .font(OverlayStyle.labelFont)
                 .monospacedDigit()
-                .foregroundStyle(OverlayStyle.ink)
+                .glassInk()
                 .padding(.trailing, 4)
             }
         }
@@ -52,14 +60,25 @@ struct StatusPillView: View {
         .padding(.leading, state.showsStartApp ? startAppInset : pillPadding)
         .padding(.trailing, pillPadding)
         .background {
-            Frost.capsule(
-                floor: ZStack {
-                    FloorGlow(isLit: pill.glows)
-                    if state.showsVocabulary, let vocabulary = pill.vocabulary {
-                        VocabularyRim(readiness: vocabulary).transition(.opacity.animation(RimTuning.fade))
-                    }
-                })
+            let floor = ZStack {
+                FloorGlow(isLit: pill.glows)
+                if state.showsVocabulary, let vocabulary = pill.vocabulary {
+                    VocabularyRim(readiness: vocabulary).transition(.opacity.animation(RimTuning.fade))
+                }
+            }
+            if let look {
+                GlassCapsule.Under(look: look, model: glass, floor: floor)
+            } else {
+                Frost.capsule(floor: floor)
+            }
         }
+        .overlay {
+            if let look { GlassCapsule.Over(look: look) }
+        }
+        .environment(\.glassLook, look)
+        .animation(.easeInOut(duration: GlassStyle.crossfade), value: look)
+        .padding(.top, GlassStyle.shadowAbove)
+        .padding(.bottom, GlassStyle.shadowBelow)
     }
 }
 
@@ -204,18 +223,26 @@ private struct Mark: View {
     let isTooQuiet: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.glassLook) private var look
 
     var body: some View {
+        // The app leads, as in the system's own activity pills. Its icon
+        // keeps its own colors over bright glass.
+        HStack(spacing: 6) {
+            if case .recording(_, let startApp?) = state, let app = startApp.app {
+                StartAppIcon(app: app)
+            }
+            mark.glassMark()
+        }
+    }
+
+    @ViewBuilder private var mark: some View {
         switch state {
         case .recording, .transcribing:
             // One branch, so the ribbon's motion carries across the hand-off.
-            // The app leads, as in the system's own activity pills.
             HStack(spacing: 6) {
-                if case .recording(_, let startApp?) = state, let app = startApp.app {
-                    StartAppIcon(app: app)
-                }
                 if case .recording = state, let capturedOn {
-                    Glyph(name: capturedOn.symbol, tint: OverlayStyle.dimInk)
+                    Glyph(name: capturedOn.symbol, tint: GlassStyle.dimInk(on: look))
                         .accessibilityLabel(capturedOn.accessibilityLabel)
                 }
                 Ribbon(state: state, level: level, voice: voice, isTooQuiet: isTooQuiet)
