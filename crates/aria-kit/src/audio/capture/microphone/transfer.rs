@@ -24,7 +24,7 @@ pub(super) fn capture<V: VoiceActivityDetector>(
 ) -> Result<()> {
     let limited = LimitedWriter::new(maximum_duration, &request.writer)?;
     let mut recording = CaptureRecording::new(limited, request.mode, vad);
-    // An overload before the press belongs to the idle stream.
+    // An overload before the press isn't part of this recording.
     live.take_gap();
     let transferred = transfer(
         live,

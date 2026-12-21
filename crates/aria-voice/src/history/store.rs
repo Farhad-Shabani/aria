@@ -1433,7 +1433,7 @@ fn create_schema(connection: &Database) -> Result<(), HistoryError> {
     Ok(())
 }
 
-// The schema version alone doesn't tell us which columns exist.
+// Version 1 tables gained columns without a version bump.
 fn has_final_v1_schema(connection: &Database) -> Result<bool, HistoryError> {
     let columns = |table: &str| -> Result<HashSet<String>, HistoryError> {
         Ok(connection
