@@ -12,6 +12,7 @@ use tempfile::TempDir;
 use crate::chat::assistants::skills::{
     self, ArgumentHint, MAX_SKILL_BYTES, Scan, read_file, trusted_directory, valid_name,
 };
+use crate::chat::{AssistantError, Skill};
 
 const MAX_GIT_POINTER_BYTES: u64 = 4096;
 
@@ -19,21 +20,67 @@ pub(super) fn skill_name(name: &str) -> &str {
     name.strip_prefix("aria:").unwrap_or(name)
 }
 
+pub(in crate::chat::assistants) fn names(
+    home: &Path,
+    config: Option<&Path>,
+    workdir: &Path,
+    cancel: &CancelToken,
+) -> Result<Vec<String>, AssistantError> {
+    skills::catalog(cancel, |scan, names| {
+        visit(scan, config, home, workdir, |name, header, _, _| {
+            if header.user_invocable.unwrap_or(true) {
+                names.push(name.to_owned());
+            }
+            Ok(())
+        })
+    })
+}
+
 // Restricted Claude skips personal skills. Only attach a complete, private
 // snapshot: a plugin can otherwise start hooks and servers of its own.
 #[must_use = "keep the skill directory alive until Claude exits"]
 pub(super) fn attach(
     command: &mut Command,
+    skill: Option<&Skill>,
     timeout: Duration,
     cancel: &CancelToken,
-) -> Option<TempDir> {
-    let home = variable(command, "HOME")?;
-    let config =
-        variable(command, "CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), Path::to_owned);
-    let workdir = command.get_current_dir()?;
-    let snapshot = skills::prepare(super::PROGRAM.binary, timeout, cancel, |scan| {
-        prepare(scan, &config, home, workdir)
+) -> Result<Option<TempDir>, AssistantError> {
+    let selected = skill.map(|skill| skill.name.as_str());
+    let profile = skill.and_then(|skill| skill.profile.as_deref());
+    let snapshot = skills::prepare(super::PROGRAM.binary, selected, timeout, cancel, |scan| {
+        let home = variable(command, "HOME").ok_or(io::ErrorKind::NotFound)?;
+        let config = variable(command, "CLAUDE_CONFIG_DIR");
+        let workdir = command.get_current_dir().ok_or(io::ErrorKind::NotFound)?;
+        let mut snapshot = None;
+        let mut required = selected;
+        visit(scan, config, home, workdir, |name, header, body, limit| {
+            let invocable = header.user_invocable.unwrap_or(true);
+            let Some(instructions) = instructions(name, header, body, limit) else {
+                return Ok(());
+            };
+            let plugin = match &snapshot {
+                Some(plugin) => plugin,
+                None => snapshot.insert(create_plugin()?),
+            };
+            let target = plugin.path().join("skills").join(name);
+            fs::create_dir(&target)?;
+            skills::write_file(&target.join("SKILL.md"), &instructions)?;
+            if invocable && required == Some(name) {
+                required = None;
+            }
+            Ok(())
+        })?;
+        if required.is_some() {
+            return Ok(None);
+        }
+        if let (Some(plugin), Some(profile)) = (&snapshot, profile) {
+            skills::write_file(&plugin.path().join("profile.md"), profile)?;
+        }
+        Ok(snapshot)
     })?;
+    let Some(snapshot) = snapshot else {
+        return Ok(None);
+    };
     command
         .args([
             "--settings",
@@ -41,7 +88,13 @@ pub(super) fn attach(
             "--plugin-dir",
         ])
         .arg(snapshot.path());
-    Some(snapshot)
+    // Everything after the slash command becomes the skill's positional arguments.
+    if profile.is_some() {
+        command
+            .arg("--append-system-prompt-file")
+            .arg(snapshot.path().join("profile.md"));
+    }
+    Ok(Some(snapshot))
 }
 
 fn variable<'a>(command: &'a Command, key: &str) -> Option<&'a Path> {
@@ -51,20 +104,25 @@ fn variable<'a>(command: &'a Command, key: &str) -> Option<&'a Path> {
         .and_then(|(_, value)| value.map(Path::new))
 }
 
-fn prepare(
+fn visit(
     scan: &mut Scan<'_>,
-    config: &Path,
+    config: Option<&Path>,
     home: &Path,
     workdir: &Path,
-) -> io::Result<Option<TempDir>> {
-    let Some(config) = scan.local(config)? else {
-        return Ok(None);
+    mut accept: impl FnMut(&str, skills::Header, &str, Visibility) -> io::Result<()>,
+) -> io::Result<()> {
+    let config = match config {
+        Some(path) => scan.local(path)?,
+        None => scan.local(&home.join(".claude"))?,
+    };
+    let Some(config) = config else {
+        return Ok(());
     };
     if !trusted_directory(&config) {
-        return Ok(None);
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
     let Some(root) = scan.local(&config.join("skills"))? else {
-        return Ok(None);
+        return Ok(());
     };
     let synced = root.join("synced");
     let mut visibility = BTreeMap::new();
@@ -80,7 +138,7 @@ fn prepare(
         )?;
     }
 
-    let mut snapshot = None;
+    let selected = scan.selected;
     scan.visit(&root, |name, path| {
         if name == "synced" || path.starts_with(&synced) {
             return Ok(());
@@ -89,21 +147,24 @@ fn prepare(
         if limit == Visibility::Off {
             return Ok(());
         }
-        let Ok(text) = read_file(path, MAX_SKILL_BYTES) else {
+        let text = match read_file(path, MAX_SKILL_BYTES) {
+            Ok(text) => text,
+            Err(error) if selected == Some(name) && error.kind() != io::ErrorKind::NotFound => {
+                return Err(error);
+            }
+            Err(_) => return Ok(()),
+        };
+        let Some((mut header, body)) = skills::parse(name, &text) else {
             return Ok(());
         };
-        let Some(instructions) = instructions(name, &text, limit) else {
+        header.disable_model_invocation |= limit == Visibility::UserInvocableOnly;
+        if header.disable_slash_command.is_some()
+            || (header.disable_model_invocation && header.user_invocable == Some(false))
+        {
             return Ok(());
-        };
-        let plugin = match &snapshot {
-            Some(plugin) => plugin,
-            None => snapshot.insert(create_plugin()?),
-        };
-        let target = plugin.path().join("skills").join(name);
-        fs::create_dir(&target)?;
-        skills::write_file(&target.join("SKILL.md"), &instructions)
-    })?;
-    Ok(snapshot)
+        }
+        accept(name, header, body, limit)
+    })
 }
 
 // Claude also reads local settings at the main checkout, even when launched
@@ -224,16 +285,12 @@ fn restrict(visibility: &mut BTreeMap<String, Visibility>, settings: Settings) -
     Ok(())
 }
 
-fn instructions(name: &str, text: &str, limit: Visibility) -> Option<String> {
-    let (header, body) = skills::parse(name, text)?;
-    if header.disable_slash_command.is_some() {
-        return None;
-    }
-    let manual = header.disable_model_invocation || limit == Visibility::UserInvocableOnly;
-    let invocable = header.user_invocable.unwrap_or(true);
-    if manual && !invocable {
-        return None;
-    }
+fn instructions(
+    name: &str,
+    header: skills::Header,
+    body: &str,
+    limit: Visibility,
+) -> Option<String> {
     let description = if limit == Visibility::NameOnly {
         name
     } else {
@@ -255,10 +312,10 @@ fn instructions(name: &str, text: &str, limit: Visibility) -> Option<String> {
         output.push_str(&serde_json::to_string(&hint).ok()?);
         output.push('\n');
     }
-    if manual {
+    if header.disable_model_invocation {
         output.push_str("disable-model-invocation: true\n");
     }
-    if !invocable {
+    if header.user_invocable == Some(false) {
         output.push_str("user-invocable: false\n");
     }
     output.push_str("---\n");
@@ -296,10 +353,11 @@ mod tests {
     fn chat(home: &Path) -> Command {
         let mut command = chat_command(
             Path::new(PROGRAM.binary),
-            SessionSpec {
+            &SessionSpec {
                 workdir: &home.join("project"),
                 model_id: None,
                 resume: None,
+                skill: None,
             },
         );
         command.env("HOME", home).env_remove("CLAUDE_CONFIG_DIR");
@@ -307,7 +365,7 @@ mod tests {
     }
 
     fn snapshot(mut command: Command) -> Option<TempDir> {
-        attach(&mut command, PREPARATION_LIMIT, &CancelToken::never())
+        attach(&mut command, None, PREPARATION_LIMIT, &CancelToken::never()).unwrap()
     }
 
     #[test]
@@ -351,6 +409,36 @@ Write to $ARGUMENTS.",
         drop(plugin);
         assert!(!path.exists());
         assert!(source.join("SKILL.md").exists());
+    }
+
+    #[test]
+    fn catalog_includes_manual_skills_but_not_model_only_or_restricted_skills() {
+        use crate::chat::CliAssistant;
+        use aria_settings::config::AssistantId;
+
+        let root = home_with_skills(&["hidden", "draft", "denied"], "Test.");
+        let home = root.path();
+        let workdir = home.join("project");
+        write(
+            &home.join(".claude/skills/auto/SKILL.md"),
+            "---\nuser-invocable: false\n---\nAutomatic.",
+        );
+        write(
+            &home.join(".claude/skills/brief/SKILL.md"),
+            "---\ndisable-model-invocation: true\n---\nManual.",
+        );
+        write(
+            &workdir.join(".claude/settings.json"),
+            r#"{"skillOverrides":{"hidden":"off"},"permissions":{"deny":["Skill(aria:denied)"]}}"#,
+        );
+        let assistant =
+            CliAssistant::for_id(AssistantId::ClaudeCode, home, &Default::default()).unwrap();
+        assert_eq!(
+            assistant
+                .skill_names::<AssistantError>(|| Ok(workdir), &CancelToken::never())
+                .unwrap(),
+            ["brief", "draft"]
+        );
     }
 
     #[test]
@@ -494,10 +582,58 @@ Write to $ARGUMENTS.",
     fn cancellation_and_expired_budgets_never_attach_a_partial_plugin() {
         let root = home_with_skills(&["example"], "Test.");
         let mut command = chat(root.path());
+        let skill = Skill {
+            name: "example".to_owned(),
+            invocation: crate::chat::assistants::Invocation::Claude,
+            profile: None,
+        };
         let cancelled = CancelToken::new();
         cancelled.cancel();
-        assert!(attach(&mut command, PREPARATION_LIMIT, &cancelled).is_none());
-        assert!(attach(&mut command, Duration::ZERO, &CancelToken::never()).is_none());
+        let cancel = CancelToken::never();
+        for selected in [None, Some(&skill)] {
+            assert!(matches!(
+                attach(&mut command, selected, PREPARATION_LIMIT, &cancelled),
+                Err(AssistantError::Cancelled)
+            ));
+        }
+        assert!(matches!(
+            attach(&mut command, Some(&skill), Duration::ZERO, &cancel),
+            Err(AssistantError::Timeout(Duration::ZERO))
+        ));
+        assert!(matches!(
+            attach(&mut command, None, Duration::ZERO, &cancel),
+            Ok(None)
+        ));
+        assert!(!command.get_args().any(|arg| arg == "--plugin-dir"));
+    }
+
+    #[test]
+    fn a_missing_skill_and_a_failed_plugin_scan_have_distinct_outcomes() {
+        let root = home_with_skills(&["other"], "Test.");
+        let mut command = chat(root.path());
+        let skill = Skill {
+            name: "draft".to_owned(),
+            invocation: crate::chat::assistants::Invocation::Claude,
+            profile: None,
+        };
+        let cancel = CancelToken::never();
+        assert!(matches!(
+            attach(&mut command, Some(&skill), PREPARATION_LIMIT, &cancel),
+            Err(AssistantError::SkillUnavailable)
+        ));
+        let file = root.path().join(".claude/skills/draft/SKILL.md");
+        fs::create_dir(file.parent().unwrap()).unwrap();
+        fs::write(&file, [0xff]).unwrap();
+        assert!(matches!(
+            attach(&mut command, Some(&skill), PREPARATION_LIMIT, &cancel),
+            Err(AssistantError::SkillPreparation(error)) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        write(&file, "Draft a message.");
+        write(&root.path().join(".claude/settings.json"), "not settings");
+        assert!(matches!(
+            attach(&mut command, Some(&skill), PREPARATION_LIMIT, &cancel),
+            Err(AssistantError::SkillPreparation(error)) if error.kind() == io::ErrorKind::InvalidData
+        ));
         assert!(!command.get_args().any(|arg| arg == "--plugin-dir"));
     }
 
@@ -521,18 +657,27 @@ answer=$(tail -n 1 "$2/skills/brief/SKILL.md")
 printf '{"type":"result","is_error":false,"result":"%s","session_id":"turn"}\n' "$answer"
 "#,
         );
-        let assistant = CliAssistant::for_id(AssistantId::ClaudeCode, &home, &home)
+        let config = crate::chat::CliConfig {
+            claude_config_dir: Some(home.join("custom")),
+            ..Default::default()
+        };
+        let assistant = CliAssistant::for_id(AssistantId::ClaudeCode, &home, &config)
             .unwrap()
             .with_binary(binary);
         let mut session = assistant.open(SessionSpec {
             workdir: &home,
             model_id: None,
             resume: None,
+            skill: None,
         });
-        let file = home.join(".claude/skills/brief/SKILL.md");
+        let file = home.join("custom/skills/brief/SKILL.md");
         let cancel = CancelToken::never();
         for (resume, words) in [(None, "One sentence."), (Some("turn"), "Two sentences.")] {
             write(&file, words);
+            assert_eq!(
+                assistant.skill_names::<AssistantError>(|| Ok(home.clone()), &cancel)?,
+                ["brief"]
+            );
             assert_eq!(session.resume_id(), resume);
             let mut steps = Steps::default();
             assert_eq!(
@@ -574,7 +719,9 @@ printf '{"type":"result","is_error":false,"result":"%s","session_id":"turn"}\n' 
             .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
             .args(["--no-session-persistence", "--input-format", "stream-json"]);
         let cancel = CancelToken::never();
-        let _plugin = attach(&mut command, PREPARATION_LIMIT, &cancel).unwrap();
+        let _plugin = attach(&mut command, None, PREPARATION_LIMIT, &cancel)
+            .unwrap()
+            .unwrap();
         let output = run_cli(
             &mut command,
             "{\"type\":\"control_request\",\"request_id\":\"skills\",\"request\":{\"subtype\":\"initialize\",\"hooks\":{}}}\n",

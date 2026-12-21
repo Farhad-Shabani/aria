@@ -516,6 +516,7 @@ mod tests {
             workdir: Path::new("/"),
             model_id: None,
             resume,
+            skill: None,
         }
     }
 

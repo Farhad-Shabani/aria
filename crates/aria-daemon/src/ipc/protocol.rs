@@ -10,9 +10,10 @@ use crate::daemon::{
 };
 use aria_assistant::chat::{
     AskCall, AssistantKind, AssistantModel, AssistantReadiness, AssistantStatus, BrowserOpener,
-    ChatChoice, ChatReply, ChatStage, ChatStageKind, ChatTarget, CheckedAssistant, CommandLineApp,
-    DeliverCall, FoundModelServer, Instructions, ModelGroup, ModelSource, PendingAsk, PromptCall,
-    PromptChoice, PromptInput, SignInMethod, SignInProgress, Step, Ticket,
+    ChatChoice, ChatGuide, ChatReply, ChatStage, ChatStageKind, ChatTarget, CheckedAssistant,
+    CliAssistant, CommandLineApp, DeliverCall, FoundModelServer, Instructions, ModelGroup,
+    ModelSource, PendingAsk, PromptCall, PromptChoice, PromptInput, SignInMethod, SignInProgress,
+    Step, Ticket,
 };
 use aria_assistant::prompts::{NewSource, PromptContents, PromptDraft, PromptSource};
 use aria_kit::audio::{
@@ -889,9 +890,19 @@ impl WireEnum for wire::AssistantId {
     }
 }
 
+impl From<(AssistantId, Vec<String>)> for wire::ListChatSkillsResponse {
+    fn from((assistant_id, names): (AssistantId, Vec<String>)) -> Self {
+        Self {
+            assistant_id: wire::AssistantId::from(assistant_id) as i32,
+            names,
+        }
+    }
+}
+
 impl From<AskCall> for wire::AskRequest {
     fn from(call: AskCall) -> Self {
         use wire::ask_request::Chat;
+        use wire::guided_chat::Guide;
         let path = |workdir: std::path::PathBuf| workdir.to_string_lossy().into_owned();
         let chat = match call.chat {
             ChatChoice::Folder {
@@ -913,6 +924,13 @@ impl From<AskCall> for wire::AskRequest {
             ChatChoice::Start { workdir, quote } => Chat::Start(wire::StartChat {
                 workdir: path(workdir),
                 quote: quote.map(|quote| quote.as_str().to_owned()),
+            }),
+            ChatChoice::Guided { workdir, guide } => Chat::Guided(wire::GuidedChat {
+                workdir: path(workdir),
+                guide: Some(match guide {
+                    ChatGuide::Prompt(id) => Guide::PromptId(id.as_str().to_owned()),
+                    ChatGuide::Skill(name) => Guide::Skill(name),
+                }),
             }),
         };
         Self {
@@ -945,6 +963,9 @@ impl TryFrom<wire::AskRequest> for AskCall {
             return Err(ProtocolError::InvalidModelId);
         }
         let chat = chat_choice(request.chat.ok_or(ProtocolError::MissingBody("chat"))?)?;
+        if request.own_voice && matches!(chat, ChatChoice::Guided { .. }) {
+            return Err(ProtocolError::GuidedVoice);
+        }
         Ok(Self {
             text: request.text,
             chat,
@@ -977,6 +998,7 @@ fn required_ask_workdir(workdir: String) -> Result<std::path::PathBuf, ProtocolE
 
 fn chat_choice(chat: wire::ask_request::Chat) -> Result<ChatChoice, ProtocolError> {
     use wire::ask_request::Chat;
+    use wire::guided_chat::Guide;
     Ok(match chat {
         Chat::Folder(folder) => ChatChoice::Folder {
             workdir: required_ask_workdir(folder.workdir)?,
@@ -990,6 +1012,14 @@ fn chat_choice(chat: wire::ask_request::Chat) -> Result<ChatChoice, ProtocolErro
         Chat::Start(start) => ChatChoice::Start {
             workdir: required_ask_workdir(start.workdir)?,
             quote: start.quote.map(Quote::new).transpose()?,
+        },
+        Chat::Guided(guided) => ChatChoice::Guided {
+            workdir: required_ask_workdir(guided.workdir)?,
+            guide: match guided.guide.ok_or(ProtocolError::MissingBody("guide"))? {
+                Guide::PromptId(id) => ChatGuide::Prompt(PromptId::new(id)?),
+                Guide::Skill(name) if CliAssistant::is_skill_name(&name) => ChatGuide::Skill(name),
+                Guide::Skill(_) => return Err(ProtocolError::InvalidSkillName),
+            },
         },
     })
 }
@@ -4459,6 +4489,10 @@ pub(crate) fn error_code_from_wire(code: i32) -> Result<RpcErrorCode, ProtocolEr
 pub enum ProtocolError {
     #[error("invalid assistant model ID")]
     InvalidModelId,
+    #[error("invalid assistant skill name")]
+    InvalidSkillName,
+    #[error("a guided chat needs a typed question")]
+    GuidedVoice,
     #[error("duplicate assistant model setting")]
     DuplicateAssistantModel,
     #[error("invalid inference message")]
@@ -5474,6 +5508,43 @@ mod tests {
     }
 
     #[test]
+    fn a_guided_ask_keeps_the_question_separate_and_requires_one_valid_guide() {
+        use wire::guided_chat::Guide;
+        let guided = |guide| wire::AskRequest {
+            chat: Some(wire::ask_request::Chat::Guided(wire::GuidedChat {
+                workdir: "/tmp".to_owned(),
+                guide,
+            })),
+            own_voice: false,
+            ..started_ask()
+        };
+        for guide in [
+            Guide::PromptId("polish".to_owned()),
+            Guide::Skill("draft".to_owned()),
+        ] {
+            let request = guided(Some(guide));
+            let call = AskCall::try_from(request.clone()).expect("typed ask");
+            assert_eq!(call.text, "say hi");
+            assert_eq!(wire::AskRequest::from(call), request);
+            assert!(matches!(
+                AskCall::try_from(wire::AskRequest {
+                    own_voice: true,
+                    ..request
+                }),
+                Err(ProtocolError::GuidedVoice)
+            ));
+        }
+        for guide in [
+            None,
+            Some(Guide::PromptId("../p".to_owned())),
+            Some(Guide::Skill("draft\n/other".to_owned())),
+            Some(Guide::Skill(String::new())),
+        ] {
+            assert!(AskCall::try_from(guided(guide)).is_err());
+        }
+    }
+
+    #[test]
     fn a_started_chats_invalid_quote_is_refused() {
         let request = wire::AskRequest {
             chat: Some(wire::ask_request::Chat::Start(wire::StartChat {
@@ -5511,6 +5582,7 @@ mod tests {
         for folderless in [
             Chat::Folder(wire::FolderChat::default()),
             Chat::Start(wire::StartChat::default()),
+            Chat::Guided(wire::GuidedChat::default()),
         ] {
             assert!(matches!(
                 AskCall::try_from(ask(folderless)),

@@ -76,7 +76,7 @@ enum ErrorCode {
   ERROR_CODE_ASSISTANT_SIGNED_OUT = 303;
   // A prompt's instruction file can't be read, or is empty or too large.
   ERROR_CODE_PROMPT_UNREADABLE = 304;
-  // No stored prompt has the ID.
+  // The requested prompt or skill is missing or disabled.
   ERROR_CODE_PROMPT_MISSING = 305;
   ERROR_CODE_PROMPTS_FULL = 306;
   // A prompt's file, or the folder for a new one, can't be written.

@@ -372,6 +372,32 @@ public nonisolated enum Aria_Daemon_V1_ChatStep: SwiftProtobuf.Enum, Swift.CaseI
 
 }
 
+public nonisolated struct Aria_Daemon_V1_ListChatSkillsRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_ListChatSkillsResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var assistantID: Aria_Daemon_V1_AssistantId = .unspecified
+
+  /// Up to 256 distinct names in ascending order, each matching [a-z0-9_-]{1,64}.
+  /// Empty if no personal skills are available.
+  public var names: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct Aria_Daemon_V1_ListAssistantsRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -712,6 +738,14 @@ public nonisolated struct Aria_Daemon_V1_AskRequest: Sendable {
     set {chat = .start(newValue)}
   }
 
+  public var guided: Aria_Daemon_V1_GuidedChat {
+    get {
+      if case .guided(let v)? = chat {return v}
+      return Aria_Daemon_V1_GuidedChat()
+    }
+    set {chat = .guided(newValue)}
+  }
+
   public var text: String = String()
 
   /// The text came from a recording the own-voice gate judged as the
@@ -738,6 +772,7 @@ public nonisolated struct Aria_Daemon_V1_AskRequest: Sendable {
     case folder(Aria_Daemon_V1_FolderChat)
     case named(Aria_Daemon_V1_NamedChat)
     case start(Aria_Daemon_V1_StartChat)
+    case guided(Aria_Daemon_V1_GuidedChat)
 
   }
 
@@ -804,8 +839,9 @@ public nonisolated struct Aria_Daemon_V1_StartChat: Sendable {
   public var workdir: String = String()
 
   /// Text the chat is about, such as a dictation or a prompt result. The
-  /// assistant reads it ahead of the chat's questions, and the chat is named
-  /// after its first line. At most 128 KiB of UTF-8; blank is INVALID_REQUEST.
+  /// assistant reads it before the questions. With history on, the daemon
+  /// uses its first nonblank line to name the chat. At most 128 KiB of UTF-8.
+  /// Blank text is INVALID_REQUEST.
   public var quote: String {
     get {_quote ?? String()}
     set {_quote = newValue}
@@ -822,6 +858,51 @@ public nonisolated struct Aria_Daemon_V1_StartChat: Sendable {
   fileprivate var _quote: String? = nil
 }
 
+/// Start a chat with a typed question. AskRequest.own_voice must be false.
+/// Separate from StartChat so older servers reject it instead of ignoring the guide.
+public nonisolated struct Aria_Daemon_V1_GuidedChat: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Required absolute path, as in StartChat.
+  public var workdir: String = String()
+
+  /// Required on the first question. Omitting the guide is INVALID_REQUEST.
+  /// An unknown or disabled prompt or skill is PROMPT_MISSING.
+  public var guide: Aria_Daemon_V1_GuidedChat.OneOf_Guide? = nil
+
+  public var promptID: String {
+    get {
+      if case .promptID(let v)? = guide {return v}
+      return String()
+    }
+    set {guide = .promptID(newValue)}
+  }
+
+  /// A name returned by ListChatSkills for this assistant.
+  public var skill: String {
+    get {
+      if case .skill(let v)? = guide {return v}
+      return String()
+    }
+    set {guide = .skill(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  /// Required on the first question. Omitting the guide is INVALID_REQUEST.
+  /// An unknown or disabled prompt or skill is PROMPT_MISSING.
+  public nonisolated enum OneOf_Guide: Equatable, Sendable {
+    case promptID(String)
+    /// A name returned by ListChatSkills for this assistant.
+    case skill(String)
+
+  }
+
+  public init() {}
+}
+
 public nonisolated struct Aria_Daemon_V1_AskResponse: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -829,9 +910,8 @@ public nonisolated struct Aria_Daemon_V1_AskResponse: Sendable {
 
   public var ticket: UInt64 = 0
 
-  /// The named chat the ask continues: the one `start` started, or
-  /// the one `named` names. Absent for a folder's own chat and for a
-  /// prompt run.
+  /// The chat that `start` or `guided` creates, or that `named` continues.
+  /// Absent for a folder's own chat and for a prompt run.
   public var chat: Aria_Daemon_V1_ChatKey {
     get {_chat ?? Aria_Daemon_V1_ChatKey()}
     set {_chat = newValue}
@@ -1627,6 +1707,60 @@ nonisolated extension Aria_Daemon_V1_ChatStep: SwiftProtobuf._ProtoNameProviding
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CHAT_STEP_UNSPECIFIED\0\u{1}CHAT_STEP_THINKING\0\u{1}CHAT_STEP_READING\0\u{1}CHAT_STEP_SEARCHING\0\u{1}CHAT_STEP_RUNNING\0\u{1}CHAT_STEP_SKILL\0")
 }
 
+nonisolated extension Aria_Daemon_V1_ListChatSkillsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListChatSkillsRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ListChatSkillsRequest, rhs: Aria_Daemon_V1_ListChatSkillsRequest) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ListChatSkillsResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListChatSkillsResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}assistant_id\0\u{1}names\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.assistantID) }()
+      case 2: try { try decoder.decodeRepeatedStringField(value: &self.names) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.assistantID != .unspecified {
+      try visitor.visitSingularEnumField(value: self.assistantID, fieldNumber: 1)
+    }
+    if !self.names.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.names, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ListChatSkillsResponse, rhs: Aria_Daemon_V1_ListChatSkillsResponse) -> Bool {
+    if lhs.assistantID != rhs.assistantID {return false}
+    if lhs.names != rhs.names {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Aria_Daemon_V1_ListAssistantsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ListAssistantsRequest"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}supported_ids\0")
@@ -2214,7 +2348,7 @@ nonisolated extension Aria_Daemon_V1_SignInAssistantResponse: SwiftProtobuf.Mess
 
 nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AskRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}assistant_id\0\u{3}model_id\0\u{1}folder\0\u{1}named\0\u{1}start\0\u{1}text\0\u{3}own_voice\0\u{3}output_mode\0\u{3}tap_cancels\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}assistant_id\0\u{3}model_id\0\u{1}folder\0\u{1}named\0\u{1}start\0\u{1}text\0\u{3}own_voice\0\u{3}output_mode\0\u{3}tap_cancels\0\u{1}guided\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2267,6 +2401,19 @@ nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftPro
       case 7: try { try decoder.decodeSingularBoolField(value: &self.ownVoice) }()
       case 8: try { try decoder.decodeSingularEnumField(value: &self._outputMode) }()
       case 9: try { try decoder.decodeSingularBoolField(value: &self.tapCancels) }()
+      case 10: try {
+        var v: Aria_Daemon_V1_GuidedChat?
+        var hadOneofValue = false
+        if let current = self.chat {
+          hadOneofValue = true
+          if case .guided(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.chat = .guided(v)
+        }
+      }()
       default: break
       }
     }
@@ -2296,7 +2443,7 @@ nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftPro
       guard case .start(let v)? = self.chat else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
     }()
-    case nil: break
+    default: break
     }
     if !self.text.isEmpty {
       try visitor.visitSingularStringField(value: self.text, fieldNumber: 6)
@@ -2310,6 +2457,9 @@ nonisolated extension Aria_Daemon_V1_AskRequest: SwiftProtobuf.Message, SwiftPro
     if self.tapCancels != false {
       try visitor.visitSingularBoolField(value: self.tapCancels, fieldNumber: 9)
     }
+    try { if case .guided(let v)? = self.chat {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2435,6 +2585,68 @@ nonisolated extension Aria_Daemon_V1_StartChat: SwiftProtobuf.Message, SwiftProt
   public static func ==(lhs: Aria_Daemon_V1_StartChat, rhs: Aria_Daemon_V1_StartChat) -> Bool {
     if lhs.workdir != rhs.workdir {return false}
     if lhs._quote != rhs._quote {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_GuidedChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".GuidedChat"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}workdir\0\u{3}prompt_id\0\u{1}skill\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workdir) }()
+      case 2: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.guide != nil {try decoder.handleConflictingOneOf()}
+          self.guide = .promptID(v)
+        }
+      }()
+      case 3: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.guide != nil {try decoder.handleConflictingOneOf()}
+          self.guide = .skill(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.workdir.isEmpty {
+      try visitor.visitSingularStringField(value: self.workdir, fieldNumber: 1)
+    }
+    switch self.guide {
+    case .promptID?: try {
+      guard case .promptID(let v)? = self.guide else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 2)
+    }()
+    case .skill?: try {
+      guard case .skill(let v)? = self.guide else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_GuidedChat, rhs: Aria_Daemon_V1_GuidedChat) -> Bool {
+    if lhs.workdir != rhs.workdir {return false}
+    if lhs.guide != rhs.guide {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

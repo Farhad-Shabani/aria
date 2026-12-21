@@ -1,4 +1,4 @@
-mod skills;
+pub(super) mod skills;
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -98,15 +98,19 @@ pub(super) fn run_chat(
     mut run: Run<'_>,
     binary: &Path,
     home: &Path,
+    config: Option<&Path>,
     spec: SessionSpec<'_>,
     steps: &mut dyn StepSink,
 ) -> Result<Reply, AssistantError> {
-    let mut command = chat_command(binary, spec);
-    if std::env::home_dir().as_deref() != Some(home) {
-        command.env_remove("CLAUDE_CONFIG_DIR");
-    }
+    let mut command = chat_command(binary, &spec);
     command.env("HOME", home);
-    let _skills = run.prepare(|timeout, cancel| skills::attach(&mut command, timeout, cancel))?;
+    match config {
+        Some(path) => command.env("CLAUDE_CONFIG_DIR", path),
+        None => command.env_remove("CLAUDE_CONFIG_DIR"),
+    };
+    let _skills = run.prepare(|timeout, cancel| {
+        skills::attach(&mut command, spec.skill.as_ref(), timeout, cancel)
+    })?;
     run.execute(
         command,
         Some(&mut progress(&PROGRAM, steps, step)),
@@ -114,7 +118,7 @@ pub(super) fn run_chat(
     )
 }
 
-fn chat_command(binary: &Path, spec: SessionSpec<'_>) -> Command {
+fn chat_command(binary: &Path, spec: &SessionSpec<'_>) -> Command {
     let mut command = PROGRAM.command(binary);
     stream(&mut command);
     confine(&mut command, Tools::Reading);
@@ -388,10 +392,11 @@ mod tests {
         let args = |resume, model_id| {
             argv(&chat_command(
                 Path::new(PROGRAM.binary),
-                SessionSpec {
+                &SessionSpec {
                     workdir: Path::new("/work"),
                     model_id,
                     resume,
+                    skill: None,
                 },
             ))
         };

@@ -35,6 +35,19 @@ public enum Aria_Daemon_V1_ChatService: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "ListChatSkills" metadata.
+        public enum ListChatSkills: Sendable {
+            /// Request type for "ListChatSkills".
+            public typealias Input = Aria_Daemon_V1_ListChatSkillsRequest
+            /// Response type for "ListChatSkills".
+            public typealias Output = Aria_Daemon_V1_ListChatSkillsResponse
+            /// Descriptor for "ListChatSkills".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.ChatService"),
+                method: "ListChatSkills",
+                type: .unary
+            )
+        }
         /// Namespace for "ListModels" metadata.
         public enum ListModels: Sendable {
             /// Request type for "ListModels".
@@ -259,6 +272,7 @@ public enum Aria_Daemon_V1_ChatService: Sendable {
         /// Descriptors for all methods in the "aria.daemon.v1.ChatService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             ListAssistants.descriptor,
+            ListChatSkills.descriptor,
             ListModels.descriptor,
             ListModelCatalog.descriptor,
             CheckAssistant.descriptor,
@@ -312,6 +326,30 @@ extension Aria_Daemon_V1_ChatService {
             deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ListAssistantsResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListAssistantsResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "ListChatSkills" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Lists personal skills for a new chat without asking the model.
+        /// > Requires a persistent daemon and a Unix socket.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_ListChatSkillsRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_ListChatSkillsRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_ListChatSkillsResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func listChatSkills<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_ListChatSkillsRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_ListChatSkillsRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ListChatSkillsResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListChatSkillsResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
         /// Call the "ListModels" method.
@@ -782,6 +820,41 @@ extension Aria_Daemon_V1_ChatService {
             try await self.client.unary(
                 request: request,
                 descriptor: Aria_Daemon_V1_ChatService.Method.ListAssistants.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "ListChatSkills" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Lists personal skills for a new chat without asking the model.
+        /// > Requires a persistent daemon and a Unix socket.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_ListChatSkillsRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_ListChatSkillsRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_ListChatSkillsResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func listChatSkills<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_ListChatSkillsRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_ListChatSkillsRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ListChatSkillsResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListChatSkillsResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_ChatService.Method.ListChatSkills.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -1430,6 +1503,36 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
         )
     }
 
+    /// Call the "ListChatSkills" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Lists personal skills for a new chat without asking the model.
+    /// > Requires a persistent daemon and a Unix socket.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_ListChatSkillsRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func listChatSkills<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_ListChatSkillsRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListChatSkillsResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.listChatSkills(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_ListChatSkillsRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_ListChatSkillsResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
     /// Call the "ListModels" method.
     ///
     /// - Parameters:
@@ -1983,6 +2086,40 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
             metadata: metadata
         )
         return try await self.listAssistants(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "ListChatSkills" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Lists personal skills for a new chat without asking the model.
+    /// > Requires a persistent daemon and a Unix socket.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func listChatSkills<Result>(
+        _ message: Aria_Daemon_V1_ListChatSkillsRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListChatSkillsResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_ListChatSkillsRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.listChatSkills(
             request: request,
             options: options,
             onResponse: handleResponse

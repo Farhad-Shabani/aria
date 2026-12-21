@@ -36,8 +36,8 @@ use aria_settings::event::EventEmitter;
 use aria_settings::rpc::RpcErrorCode;
 use aria_settings::{ChatKey, ChatName, PromptKind, Quote};
 
-pub use assistants::CliAssistant;
 pub(crate) use assistants::claude::extract_with_claude;
+pub use assistants::{CliAssistant, CliConfig, Skill};
 pub use folders::{ChatFolders, RenameError, StartError};
 pub use local::{
     Ask, FoundModelServer, LocalAssistant, LocalSession, Recalled, SessionHistory,
@@ -98,7 +98,10 @@ pub struct AskCall {
 pub enum ChatChoice {
     /// The folder's own chat. `new_session` starts a new assistant
     /// session behind it.
-    Folder { workdir: PathBuf, new_session: bool },
+    Folder {
+        workdir: PathBuf,
+        new_session: bool,
+    },
     /// A chat the client names. `new_session` starts a new assistant
     /// session behind it, under the same name. A known
     /// chat runs in its own folder, so `workdir` only seeds one the
@@ -114,6 +117,16 @@ pub enum ChatChoice {
         workdir: PathBuf,
         quote: Option<Quote>,
     },
+    Guided {
+        workdir: PathBuf,
+        guide: ChatGuide,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatGuide {
+    Prompt(aria_settings::PromptId),
+    Skill(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,6 +401,7 @@ pub struct SessionSpec<'a> {
     pub workdir: &'a Path,
     pub model_id: Option<&'a str>,
     pub resume: Option<&'a str>,
+    pub skill: Option<Skill>,
 }
 
 /// A new assistant also needs steps no compiler error points to: its ID in
@@ -615,6 +629,12 @@ pub enum AssistantError {
 
     #[error("the assistant could not complete the requested tool action")]
     ToolRejected,
+
+    #[error("the selected skill is no longer available")]
+    SkillUnavailable,
+
+    #[error("the assistant could not prepare the selected skill")]
+    SkillPreparation(#[source] std::io::Error),
 
     #[error("{} isn't signed in; {fix}", assistant.display_name())]
     SignedOut {

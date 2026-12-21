@@ -10,6 +10,12 @@ use aria_settings::rpc::RpcErrorCode;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
+    #[error("chat discovery was cancelled")]
+    Cancelled,
+
+    #[error("failed to read the assistant's skills")]
+    Skills(#[from] AssistantError),
+
     #[error("failed to read settings")]
     Settings(#[source] aria_settings::SettingsError),
 
@@ -26,6 +32,11 @@ pub enum ResolveError {
 impl From<&ResolveError> for RpcErrorCode {
     fn from(error: &ResolveError) -> Self {
         match error {
+            ResolveError::Cancelled
+            | ResolveError::Projects(ProjectsError::Cancelled)
+            | ResolveError::Skills(AssistantError::Cancelled) => Self::Cancelled,
+            ResolveError::Skills(AssistantError::Timeout(_)) => Self::AssistantTimeout,
+            ResolveError::Skills(_) => Self::AssistantFailed,
             ResolveError::Projects(ProjectsError::Focus(_)) | ResolveError::GeneralDirectory(_) => {
                 Self::Internal
             }
@@ -59,6 +70,9 @@ pub enum ChatError {
 
     #[error("that prompt is turned off")]
     PromptOff,
+
+    #[error("the selected prompt or skill is no longer available")]
+    GuideUnavailable,
 
     #[error("failed to read the history entry")]
     History(#[source] aria_voice::history::HistoryError),
@@ -117,7 +131,9 @@ impl From<&ChatError> for RpcErrorCode {
             ChatError::Assistant(AssistantError::NoWorkdir(_))
             | ChatError::PromptOff
             | ChatError::UnknownChat => Self::InvalidRequest,
-            ChatError::UnknownPrompt => Self::PromptMissing,
+            ChatError::UnknownPrompt
+            | ChatError::GuideUnavailable
+            | ChatError::Assistant(AssistantError::SkillUnavailable) => Self::PromptMissing,
             ChatError::History(error)
             | ChatError::DeleteChat(error)
             | ChatError::RenameChat(error) => Self::from(error),
@@ -130,6 +146,7 @@ impl From<&ChatError> for RpcErrorCode {
             ChatError::Assistant(
                 AssistantError::Run(_)
                 | AssistantError::RunDirectory(_)
+                | AssistantError::SkillPreparation(_)
                 | AssistantError::ToolRejected
                 | AssistantError::Failed(_)
                 | AssistantError::Malformed(_),

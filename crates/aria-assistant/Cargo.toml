@@ -29,7 +29,7 @@ serde-saphyr    = { workspace = true }
 serde_json      = { workspace = true }
 tempfile        = { workspace = true }
 thiserror       = { workspace = true }
-toml_edit       = { workspace = true, features = [ "display" ] }
+toml_edit       = { workspace = true, features = [ "display", "parse", "serde" ] }
 tracing         = { workspace = true }
 
 [dev-dependencies]

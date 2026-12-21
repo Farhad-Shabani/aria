@@ -1,7 +1,8 @@
 //! What describes one daemon run, fixed at startup.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use aria_assistant::chat::CliConfig;
 use aria_platform::delivery::DeliveryFactory;
 use aria_platform::runtime::PreparedRuntimePaths;
 #[cfg(not(test))]
@@ -14,13 +15,11 @@ use super::executable::Executable;
 use super::host::DaemonLifetime;
 use super::hosted::Hosting;
 
-const CODEX_HOME_ENV: &str = "CODEX_HOME";
-
 pub(super) struct Context<'runtime> {
     pub(super) paths: &'runtime PreparedRuntimePaths,
     pub(super) settings_path: PathBuf,
     pub(super) home: PathBuf,
-    pub(super) codex_home: PathBuf,
+    pub(super) cli_config: CliConfig,
     pub(super) delivery: DeliveryFactory,
     pub(super) lifetime: DaemonLifetime,
     pub(super) attended: bool,
@@ -46,7 +45,13 @@ impl<'runtime> Context<'runtime> {
         Ok(Self {
             paths,
             settings_path: aria_settings::default_path(&home),
-            codex_home: codex_home(&home),
+            #[cfg(not(test))]
+            cli_config: CliConfig {
+                claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+                codex_home: std::env::var_os("CODEX_HOME").map(PathBuf::from),
+            },
+            #[cfg(test)]
+            cli_config: CliConfig::default(),
             home,
             delivery,
             lifetime,
@@ -93,11 +98,6 @@ fn attended(unattended: Option<&str>) -> bool {
             true
         }
     }
-}
-
-/// Where the Codex CLI keeps its login, as it finds it itself.
-fn codex_home(home: &Path) -> PathBuf {
-    std::env::var_os(CODEX_HOME_ENV).map_or_else(|| home.join(".codex"), PathBuf::from)
 }
 
 #[cfg(test)]

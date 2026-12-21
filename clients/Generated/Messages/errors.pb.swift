@@ -93,7 +93,7 @@ public nonisolated enum Aria_Daemon_V1_ErrorCode: SwiftProtobuf.Enum, Swift.Case
   /// A prompt's instruction file can't be read, or is empty or too large.
   case promptUnreadable // = 304
 
-  /// No stored prompt has the ID.
+  /// The requested prompt or skill is missing or disabled.
   case promptMissing // = 305
   case promptsFull // = 306
 
