@@ -19,7 +19,7 @@ Start with the [Quickstart](./quick-start.md) to install Aria, or see
 | Skip nearby voices while you dictate | [Voice profiles](./speaker-verification.md) (Mac) |
 | Find a past dictation, transcript, or chat | [History](./history.md), [Search bar](./search-bar.md) (Mac) |
 | Turn speech into finished text with a prompt | [Prompts](./prompts.md) |
-| Ask an assistant a question by voice | [Chat](./chat.md) |
+| Ask an assistant a question | [Chat](./chat.md) |
 | Transcribe audio your Mac plays | [Mac Audio](./transcribe-system-audio.md) (Mac) |
 | Hear text read aloud | [Read aloud](./tts.md) |
 

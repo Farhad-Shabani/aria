@@ -357,9 +357,11 @@
       steps: [
         { at: 0, caption: "In Mail, hold the Aria key and tap Command." },
         { at: 0.8, cast: [["⌥", "option"], ["⌘", "command"]], window: true, caption: "Type to find a past dictation." },
-        { at: 1.8, cast: [["R"]], query: "r" },
-        { at: 2.1, cast: [["E"]], query: "re" },
-        { at: 2.4, cast: [["L"]], query: "rel" },
+        { at: 1.8, cast: [], query: "rel" },
+        { at: 2.1, cast: [["E"]], query: "rele" },
+        { at: 2.4, cast: [["A"]], query: "relea" },
+        { at: 2.7, cast: [["S"]], query: "releas" },
+        { at: 3.0, cast: [["E"]], query: "release" },
         { at: 3.6, cast: [["⌘", "command"], ["K"]], menu: true, caption: "Press Command-K to see what you can do with it." },
         { at: 6.0, cast: [["⇥", "tab"]], menu: false, view: "prompts", caption: "Press Tab to run a prompt on it." },
         { at: 7.8, cast: [["↩", "return"]], view: "result", caption: "Press Return. The result opens here." },
@@ -373,7 +375,7 @@
       steps: [
         { at: 0, caption: "In any app, hold the Aria key and tap Command." },
         { at: 0.8, key: "opt+cmd", window: true, caption: "The search bar opens over the app you're in." },
-        { at: 2.6, caption: "Search commands, prompts, and history." },
+        { at: 2.6, caption: "Type / for commands, search history, or start a chat." },
         { at: 4.6, window: false, caption: "Press Esc to close it." },
         { at: 6.0, end: true },
       ],
@@ -678,38 +680,51 @@
     `<div class="row${selected ? " sel" : ""}">${icon(symbol)}<span class="text">${esc(text)}</span><span class="detail">${trailing}</span></div>`;
   const VIEWS = {
     home: ({ query = "", app = "Notes", menu = false }) => {
-      const rows = HISTORY.filter((r) => r.text.toLowerCase().includes(query.toLowerCase()));
+      if (query.startsWith("/")) return VIEWS.commands({ query });
+      const term = query.trim().toLowerCase();
+      const rows = term ? HISTORY.filter((r) => r.text.toLowerCase().includes(term)) : HISTORY;
       let day = null;
       const list = rows.map((r, i) => `${r.day !== day ? `<div class="day">${(day = r.day)}</div>` : ""}${row(r.symbol, r.text, esc(r.detail), i === 0)}`).join("");
-      const field = query ? `<span>${esc(query)}</span><i class="caret"></i>` : '<span class="placeholder">Search</span>';
+      const field = query ? `<span>${esc(query)}</span><i class="caret"></i>` : '<span class="placeholder">Type / for commands, search history, or start a chat</span>';
+      const chat = term ? row("bubble", "Start New Chat", "Claude Code", !rows.length) : "";
+      const actions = rows.length ? [["Run Prompt", "⇥"]] : [];
+      if (term) actions.push(["Add Word", "⌘D"]);
+      if (rows.length) actions.push(["Actions", "⌘K"]);
+      actions.push(RULE, [rows.length ? `Type into ${esc(app)}` : "Send to Claude Code", "↩"]);
       const pills = `<span class="on">All</span>${SECTION_ICONS.map((name) => `<span>${icon(name)}</span>`).join("")}`;
       return `
       <div class="search">${icon("search")}${field}</div>
       <div class="pills">${pills}</div>
-      <div class="list">${list}</div>
-      ${footer([["Run Prompt", "⇥"], ["Actions", "⌘K"], RULE, [`Type into ${esc(app)}`, "↩"]])}
+      <div class="list">${list}${chat}</div>
+      ${footer(actions)}
       ${menu ? `<div class="menu">${ROW_ACTIONS.map(([t, k], i) => `<div class="item${i ? "" : " sel"}"><span>${t}</span>${cap(k)}</div>`).join("")}<div class="note">⌘1–9 runs that prompt on this.</div></div>` : ""}`;
     },
     result: ({ app = "Notes" }) => `
       <div class="head"><span class="back">‹</span><span class="name">Polish</span><span class="from">${icon("mic")}${esc(ENTRY)}</span></div>
       <div class="body">${esc(POLISHED)}</div>
       ${footer([["Copy", "⌘C"], ["Actions", "⌘K"], RULE, [`Type into ${esc(app)}`, "↩"]])}`,
-    commands: () => `
-      <div class="search">${icon("search")}<span>/</span><i class="caret"></i></div>
+    commands: ({ query = "" }) => {
+      if (/^\/\S+\s+\S/.test(query)) return `
+      <div class="search">${icon("search")}<span>${esc(query)}</span><i class="caret"></i></div>
+      <div class="list">${row("sparkles", "Start New Chat", "Skill", true)}</div>
+      ${footer([["Send to Claude Code", "↩"]], '<span class="note">Esc to search everything</span>')}`;
+      return `
+      <div class="search">${icon("search")}<span>/</span><i class="caret"></i><span class="placeholder">Search commands, prompts, and skills</span></div>
       <div class="list">
         ${row("waveform", "Transcribe System Audio", "", true)}
         ${row("mic", "New Dictation", "")}
         ${row("bubble", "Ask Claude Code", "")}
-        ${row("textBubble", "Polish", cap(1))}
-        ${row("textBubble", "Summarize", cap(2))}
-        ${row("textBubble", "Translate", cap(3))}
-        ${row("textBubble", "Shorten", cap(4))}
-        ${row("textBubble", "Draft a reply", cap(5))}
+        ${row("textBubble", "Polish", "Prompt")}
+        ${row("textBubble", "Summarize", "Prompt")}
+        ${row("textBubble", "Translate", "Prompt")}
+        ${row("textBubble", "Shorten", "Prompt")}
+        ${row("textBubble", "Draft a reply", "Prompt")}
         ${row("newPrompt", "New Prompt…", "")}
         ${row("mic", "Choose Microphone…", "")}
         ${row("sparkles", "Choose Assistant Model…", "")}
       </div>
-      ${footer([["Start", "↩"]], '<span class="note">Esc to search everything</span>')}`,
+      ${footer([["Start", "↩"]], '<span class="note">Esc to search everything</span>')}`;
+    },
     models: () => `
       <div class="search">${icon("search")}<span class="chip">${icon("sparkles")}Model</span><span class="placeholder">Search models or assistants</span></div>
       <div class="list">

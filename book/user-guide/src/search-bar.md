@@ -1,4 +1,4 @@
-{{#title Search history and run commands from the search bar - Aria User Guide}}
+{{#title Search history, run commands, or start a chat - Aria User Guide}}
 
 # Search bar
 
@@ -33,6 +33,21 @@ search bar instead.
 
 <aria-pill-run script="search"></aria-pill-run>
 
+## Start a chat
+
+Type a question and select **Start New Chat** below the matches.
+If nothing matches, Aria selects it for you. Press **Return** to send
+your question to [your assistant](./chat.md#before-you-start).
+
+Type `/` to choose a saved prompt or personal skill. Unlike a
+[prompt shortcut](./prompts.md#use-a-prompt), a chat lets your assistant
+keep its [usual access](./privacy.md#chats).
+
+If you know the name, type `/` followed by the name and your message.
+Press **Return** to send.
+
+<aria-window view="home" query="/draft Thank Sam for the update" label="Return starts a chat with Claude Code using the draft skill."></aria-window>
+
 ## Act on an entry
 
 | Press | To |
@@ -51,8 +66,8 @@ instructions as a prompt.
 
 ## Run a command
 
-Type a command's name and press **Return**. To see only commands and prompts,
-start with `/`. For example, `/mic` finds **Choose Microphone…**.
+Type a command's name and press **Return**. Start with `/` to skip history.
+For example, `/mic` finds **Choose Microphone…**.
 
 <aria-window view="commands" label="Commands and prompts without history entries"></aria-window>
 
