@@ -12,7 +12,7 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample, SupportedStreamConfig}
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::audio::capture::modes::CaptureProgress;
-use crate::audio::{InputDeviceId, RecordingWriter, samples_at};
+use crate::audio::{InputDeviceId, RecordingWriter, duration_at, samples_at};
 use crate::voice_activity::VoiceActivityDetector;
 
 use super::devices::{fallback_device, open_target};
@@ -41,7 +41,81 @@ pub(super) struct StreamInput {
     status: Arc<CaptureStatus>,
     converter: SampleRateConverter,
     errors: Receiver<cpal::Error>,
-    last_input: Option<Instant>,
+    health: InputHealth,
+}
+
+struct InputHealth {
+    rate: u32,
+    playing: Option<InputProgress>,
+}
+
+struct InputProgress {
+    started: Instant,
+    first_frame: u64,
+    missing: Duration,
+    overloads: Option<OverloadBurst>,
+}
+
+struct OverloadBurst {
+    first: Instant,
+    last_frame: u64,
+}
+
+impl InputHealth {
+    const RECOVERY: Duration = Duration::from_secs(2);
+
+    fn start(&mut self, now: Instant, position: u64) {
+        self.playing = Some(InputProgress {
+            started: now,
+            first_frame: position,
+            missing: Duration::ZERO,
+            overloads: None,
+        });
+    }
+
+    fn check(&mut self, now: Instant, boundary: Boundary) -> Result<()> {
+        let Some(progress) = &mut self.playing else {
+            return Ok(());
+        };
+        let position = boundary.position();
+        let audio = duration_at(position - progress.first_frame, self.rate);
+        let elapsed = now.saturating_duration_since(progress.started);
+        let missing = (progress.missing + elapsed).saturating_sub(audio);
+        if missing >= Self::RECOVERY {
+            tracing::warn!(?missing, "microphone fell behind real time");
+            return Err(MicrophoneError::StreamEnded.into());
+        }
+        if audio >= Self::RECOVERY {
+            // Device and monotonic clocks drift. A window within 1% of
+            // real time clears earlier losses instead of accumulating them.
+            progress.missing = if elapsed <= audio + audio / 100 {
+                Duration::ZERO
+            } else {
+                missing
+            };
+            progress.started = now;
+            progress.first_frame = position;
+        }
+
+        // Core Audio can report lost speech even at the nominal frame rate.
+        if let Some(burst) = &progress.overloads
+            && duration_at(position - burst.last_frame, self.rate) >= Self::RECOVERY
+        {
+            progress.overloads = None;
+        }
+        if boundary.has_gap() {
+            let burst = progress.overloads.get_or_insert(OverloadBurst {
+                first: now,
+                last_frame: position,
+            });
+            if now.saturating_duration_since(burst.first) >= Self::RECOVERY {
+                tracing::warn!("microphone overloads continued without recovery");
+                return Err(MicrophoneError::StreamEnded.into());
+            }
+            burst.last_frame = position;
+        }
+        Ok(())
+    }
 }
 
 /// Checks the fallback microphone as `LiveStream::open` does, without opening
@@ -78,34 +152,33 @@ impl LiveStream {
     }
 
     pub(super) fn play(&mut self) -> Result<()> {
-        if self.input.last_input.is_some() {
+        if self.input.health.playing.is_some() {
             return Ok(());
         }
+        let position = self.input.status.current().position();
         self.stream
             .play()
             .map_err(|source| MicrophoneError::StartStream(Box::new(source)))?;
-        self.input.last_input = Some(Instant::now());
+        self.input.health.start(Instant::now(), position);
         Ok(())
     }
 
     /// Stops the device and drops the audio it buffered, so the next `play`
     /// starts with nothing from before the pause.
     pub(super) fn pause(&mut self) -> Result<()> {
-        if self.input.last_input.is_none() {
+        if self.input.health.playing.is_none() {
             return Ok(());
         }
         self.stream
             .pause()
             .map_err(|source| MicrophoneError::PauseStream(Box::new(source)))?;
-        self.input.last_input = None;
+        self.input.health.playing = None;
         self.input.discard_buffered();
         Ok(())
     }
 }
 
 impl StreamInput {
-    const STALL_TIMEOUT: Duration = Duration::from_secs(2);
-
     pub(super) fn discard_idle_gap<V: VoiceActivityDetector, I: IdleMonitor>(
         &mut self,
         pre_press: &mut VecDeque<i16>,
@@ -145,7 +218,7 @@ impl StreamInput {
 
     pub(super) fn snapshot(&mut self, writer: &RecordingWriter) -> (Result<()>, BufferedAudio<'_>) {
         let boundary = self.status.snapshot();
-        let state = self.state_at(boundary);
+        let state = self.state_at(boundary, Instant::now());
         let remaining = boundary.available_from(self.read_to);
         if boundary.has_gap() {
             writer.mark_audio_gap();
@@ -172,29 +245,16 @@ impl StreamInput {
             .converter
             .pop(&mut self.consumer, remaining, destination)?;
         self.read_to += (before - *remaining) as u64;
-        // The resampler can take native samples without yielding a block yet.
-        if let Some(last) = &mut self.last_input
-            && (before != *remaining || !samples.is_empty())
-        {
-            *last = Instant::now();
-        }
         Ok(samples)
     }
 
-    pub(super) fn check_state(&self) -> Result<()> {
-        self.state_at(self.status.current())
+    pub(super) fn check_state(&mut self) -> Result<()> {
+        self.state_at(self.status.current(), Instant::now())
     }
 
-    fn state_at(&self, boundary: Boundary) -> Result<()> {
+    fn state_at(&mut self, boundary: Boundary, now: Instant) -> Result<()> {
         boundary.check(&self.errors)?;
-        if let Some(last) = self.last_input
-            && last.elapsed() >= Self::STALL_TIMEOUT
-            && boundary.available_from(self.read_to) == 0
-        {
-            tracing::warn!(timeout = ?Self::STALL_TIMEOUT, "microphone stopped supplying samples");
-            return Err(MicrophoneError::StreamEnded.into());
-        }
-        Ok(())
+        self.health.check(now, boundary)
     }
 
     /// Moves pending samples into the bounded pre-press buffer, keeping its
@@ -318,8 +378,12 @@ const POSITION: u64 = !(GAP | INCOMPLETE_FRAME | OVERRUN | STREAM_ERROR | ENDED)
 struct Boundary(u64);
 
 impl Boundary {
+    fn position(self) -> u64 {
+        self.0 & POSITION
+    }
+
     fn available_from(self, read_to: u64) -> usize {
-        ((self.0 & POSITION) - read_to) as usize
+        (self.position() - read_to) as usize
     }
 
     fn has_gap(self) -> bool {
@@ -430,7 +494,10 @@ fn sample_ring(
             status,
             converter: SampleRateConverter::new(sample_rate)?,
             errors,
-            last_input: None,
+            health: InputHealth {
+                rate: sample_rate,
+                playing: None,
+            },
         },
     ))
 }
@@ -860,41 +927,159 @@ mod tests {
     }
 
     #[test]
-    fn a_held_stream_times_out_without_samples_but_not_on_silence_or_a_late_drain() {
+    fn trickling_silence_cannot_keep_a_failing_recording_alive() {
         let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
-        let expired = Instant::now() - StreamInput::STALL_TIMEOUT;
-        input.last_input = Some(expired);
-        producer.push(&[0_i16; 16]);
-        input.check_state().unwrap();
+        let start = Instant::now();
+        input.health.start(start, 0);
+        for second in 1..=2 {
+            producer.push(&[0_i16; 16]);
+            input
+                .state_at(input.status.current(), start + Duration::from_secs(second))
+                .unwrap();
+        }
+        let now = start + Duration::from_millis(2_002);
+        assert!(matches!(
+            input.state_at(input.status.current(), now),
+            Err(CaptureError::Microphone(MicrophoneError::StreamEnded))
+        ));
+    }
+
+    #[test]
+    fn a_late_packet_cannot_hide_a_stall_on_stop() {
+        let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
+        input
+            .health
+            .start(Instant::now() - Duration::from_secs(3), 0);
+        producer.push(&[16_384_i16; 16]);
+        let mut reader = record(&mut input, UntilStopped, StopSignal::from_fn(|| true));
+        assert!(matches!(
+            reader.fill(),
+            Err(CaptureError::Microphone(MicrophoneError::StreamEnded))
+        ));
+        assert_eq!(reader.samples(), [0.5; 16]);
+        assert_eq!(
+            reader.issue(),
+            Some(crate::audio::RecordingIssue::Truncated)
+        );
+    }
+
+    #[test]
+    fn only_a_healthy_window_clears_prior_audio_loss() {
+        let start = Instant::now();
+        for (second_window, should_recover) in [(2, true), (3, false)] {
+            let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
+            input.health.start(start, 0);
+            let frames = [0_i16; 2 * CANONICAL_SAMPLE_RATE as usize];
+            producer.push(&frames);
+            let first = start + Duration::from_secs(3);
+            input.state_at(input.status.current(), first).unwrap();
+            producer.push(&frames);
+            let second = first + Duration::from_secs(second_window);
+            let result = input.state_at(input.status.current(), second);
+            if should_recover {
+                result.unwrap();
+                input
+                    .state_at(
+                        input.status.current(),
+                        second + Duration::from_millis(1_500),
+                    )
+                    .unwrap();
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(CaptureError::Microphone(MicrophoneError::StreamEnded))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn buffered_silence_covers_a_delayed_worker_but_cannot_be_counted_twice() {
+        let (mut producer, _errors, mut input) = mono_stream(48_000);
+        let start = Instant::now();
+        input.health.start(start, 0);
+        producer.push(&[0_i16; 48_000 * 3]);
+        let late = start + Duration::from_secs(3);
+        input.state_at(input.status.current(), late).unwrap();
         let mut pre_press = VecDeque::new();
         input
             .drain_into(&mut pre_press, 16, &mut Loudness, &mut Disabled)
             .unwrap();
         assert_eq!(pre_press, [0; 16]);
+        assert!(matches!(
+            input.state_at(input.status.current(), late + Duration::from_secs(2)),
+            Err(CaptureError::Microphone(MicrophoneError::StreamEnded))
+        ));
+    }
 
-        input.last_input = Some(expired);
+    #[test]
+    fn recurring_overloads_fail_even_if_the_device_keeps_sending_frames() {
+        let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
+        let start = Instant::now();
+        input.health.start(start, 0);
+        for second in 0..=2 {
+            if second > 0 {
+                producer.push(&[0_i16; CANONICAL_SAMPLE_RATE as usize]);
+            }
+            input.status.gap();
+            let state =
+                input.state_at(input.status.snapshot(), start + Duration::from_secs(second));
+            if second < 2 {
+                state.unwrap();
+            } else {
+                assert!(matches!(
+                    state,
+                    Err(CaptureError::Microphone(MicrophoneError::StreamEnded))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn a_fresh_overload_after_recovery_gets_its_own_window() {
+        let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
+        let start = Instant::now();
+        input.health.start(start, 0);
+        input.status.gap();
+        input.state_at(input.status.snapshot(), start).unwrap();
+        producer.push(&[0_i16; 2 * CANONICAL_SAMPLE_RATE as usize]);
+        input.status.gap();
+        input
+            .state_at(input.status.snapshot(), start + Duration::from_secs(3))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_stall_fails_an_active_or_idle_stream_even_on_stop() {
+        let (_producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
+        input
+            .health
+            .start(Instant::now() - InputHealth::RECOVERY, 0);
         let mut reader = record(&mut input, UntilStopped, StopSignal::from_fn(|| true));
         assert!(matches!(
             reader.fill(),
             Err(CaptureError::Microphone(MicrophoneError::StreamEnded))
         ));
         assert!(matches!(
-            input.drain_into(&mut pre_press, 16, &mut Loudness, &mut Disabled),
+            input.drain_into(&mut VecDeque::new(), 16, &mut Loudness, &mut Disabled),
             Err(CaptureError::Microphone(MicrophoneError::StreamEnded))
         ));
     }
 
     #[test]
-    fn native_input_resets_the_stall_timer_before_the_resampler_outputs_audio() {
+    fn native_input_counts_before_the_resampler_outputs_audio() {
         let (mut producer, _errors, mut input) = mono_stream(48_000);
-        input.last_input = Some(Instant::now() - StreamInput::STALL_TIMEOUT);
+        let start = Instant::now();
+        input.health.start(start, 0);
         producer.push(&[0_i16; 48]);
         let mut pre_press = VecDeque::new();
         input
             .drain_into(&mut pre_press, 16, &mut Loudness, &mut Disabled)
             .unwrap();
         assert!(pre_press.is_empty());
-        input.check_state().unwrap();
+        input
+            .state_at(input.status.current(), start + InputHealth::RECOVERY)
+            .unwrap();
     }
 
     #[test]

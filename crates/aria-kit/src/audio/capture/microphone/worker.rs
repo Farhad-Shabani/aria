@@ -201,7 +201,7 @@ impl<V: VoiceActivityDetector, I: IdleMonitor> Worker<V, I> {
 
     fn record_once(&mut self, request: &RecordCommand) -> Result<()> {
         self.follow_input();
-        if let Some(live) = &self.live
+        if let Some(live) = &mut self.live
             && let Err(error) = live.input.check_state()
         {
             tracing::warn!(%error, "dropping a failed idle microphone stream before recording");
