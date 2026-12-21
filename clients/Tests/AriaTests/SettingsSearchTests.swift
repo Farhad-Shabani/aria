@@ -2,6 +2,7 @@ import XCTest
 
 @testable import Aria
 
+@MainActor
 final class SettingsSearchTests: XCTestCase {
     func testAQueryMatchesARowTitleIgnoringCase() {
         XCTAssertEqual(
@@ -32,6 +33,10 @@ final class SettingsSearchTests: XCTestCase {
 
     func testAQueryMatchingNothingFindsNoPanes() {
         XCTAssertEqual(SettingsSearch.results(for: "xyz"), [])
+    }
+
+    func testARowThisMacCanNotUseIsNotFound() {
+        XCTAssertEqual(SettingsSearch.results(for: "glass", isAvailable: { $0 != .glassStatusPill }), [])
     }
 
     func testResultsFollowSidebarOrderAndPageOrder() {

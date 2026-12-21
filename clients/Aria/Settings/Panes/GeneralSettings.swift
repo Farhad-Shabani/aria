@@ -10,6 +10,8 @@ struct GeneralSettings: View {
     @StateObject private var loginItem = LoginItem()
     @AppStorage(StatusController.enabledKey)
     private var statusPillEnabled = StatusController.isEnabledByDefault
+    @AppStorage(GlassCapsule.enabledKey)
+    private var showsGlass = GlassCapsule.isEnabledByDefault
     @AppStorage(GhostController.enabledKey)
     private var ghostTextEnabled = GhostController.isEnabledByDefault
     @AppStorage(CaptionState.enabledKey)
@@ -35,6 +37,14 @@ struct GeneralSettings: View {
             Section("On Screen") {
                 Toggle(SettingsRow.showStatusPill.title, isOn: $statusPillEnabled)
                     .settingsRow(.showStatusPill)
+                if SettingsRow.glassStatusPill.isAvailable {
+                    Toggle(isOn: $showsGlass) {
+                        Text(SettingsRow.glassStatusPill.title)
+                        Text("What’s behind the pill shows through it.")
+                    }
+                    .disabled(!statusPillEnabled)
+                    .settingsRow(.glassStatusPill)
+                }
                 Toggle(isOn: $ghostTextEnabled) {
                     Text(SettingsRow.showInlinePreview.title)
                     Text("Words Aria hasn’t typed yet appear faintly at the cursor.")

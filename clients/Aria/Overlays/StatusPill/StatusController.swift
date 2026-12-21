@@ -170,6 +170,9 @@ extension StatusController {
 extension StatusController.Effects {
     @MainActor static func live(prompts: PromptHotkeys) -> Self {
         let panel = FloatingPanel(width: OverlayStyle.pillWidth, bottomMargin: OverlayStyle.pillBottomMargin)
+        // Lives as long as the panel, so each show opens in the last look
+        // while the new glass waits for its first reading.
+        let glass = GlassLookModel()
         return .init(
             now: { Date() },
             frontmostApp: { NSWorkspace.shared.frontmostApplication },
@@ -189,7 +192,7 @@ extension StatusController.Effects {
             refusals: prompts.refusals.eraseToAnyPublisher(),
             draw: { pill, level in
                 if let pill {
-                    panel.show(StatusPillView(pill: pill, level: level))
+                    panel.show(StatusPillView(pill: pill, level: level, glass: glass))
                 } else {
                     panel.hide()
                 }

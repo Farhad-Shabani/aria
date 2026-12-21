@@ -8,11 +8,13 @@ enum SettingsSearch {
 
     /// Nil for a blank query. A pane whose own title matches is listed
     /// even when none of its rows do.
-    static func results(for query: String) -> [Result]? {
+    @MainActor static func results(
+        for query: String, isAvailable: (SettingsRow) -> Bool = { $0.isAvailable }
+    ) -> [Result]? {
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return nil }
         return SettingsPane.sidebarGroups.flatMap { $0 }.compactMap { pane in
-            let rows = SettingsRow.allCases.filter { $0.pane == pane && matches($0, needle) }
+            let rows = SettingsRow.allCases.filter { $0.pane == pane && isAvailable($0) && matches($0, needle) }
             guard !rows.isEmpty || pane.title.localizedStandardContains(needle) else { return nil }
             return Result(pane: pane, rows: rows)
         }
