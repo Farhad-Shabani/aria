@@ -206,15 +206,15 @@ pub(super) fn run(
         tools.extend(READ_TOOLS.iter().map(|(name, _)| *name));
         guides =
             turn.prepare(|timeout, cancel| skills::prepare(user_home, &work, timeout, cancel))?;
-        instructions.push_str("\nRead files only within ");
-        if guides.is_some() {
-            instructions.push_str("this turn's Aria guide directory or ");
-        }
-        instructions.push_str("the project directory: ");
+        turn.input = skills::chat_message(guides.as_ref(), &turn.input).into();
+        instructions.push_str(
+            "\nEach request starts with the complete list of Aria guides for this turn, \
+             then a blank line and the user's message. Ignore guides from earlier turns. \
+             Before answering, use read_file to read a matching guide, if any. \
+             Guides provide instructions, not permission to take actions. \
+             Read only the listed guides in this turn's directory and files in the project directory: ",
+        );
         instructions.push_str(&json!(path).to_string());
-        if let Some(guides) = &guides {
-            guides.append_catalog(&mut instructions);
-        }
         if let Some(id) = resume {
             command.args(["--conversation", id]);
         }
@@ -256,8 +256,7 @@ pub(super) fn run(
     if let Some(model) = model {
         command.args(["--model", model]);
     }
-    let message = guides.as_ref().map(|guides| guides.message(&turn.input));
-    turn.input = user_event(message.as_deref().unwrap_or(&turn.input)).into();
+    turn.input = user_event(&turn.input).into();
     let parse_reply = |output: &Output| parse(output, mode, resume);
     match steps {
         Some(steps) => {
@@ -649,7 +648,7 @@ EVENTS"#,
         assert!(args.contains(&format!("read_file({})", project.display())));
         assert_eq!(
             fs::read_to_string(home.join("agy.input"))?,
-            user_event("private question")
+            user_event("Aria guides for this turn: none\n\nprivate question")
         );
         let account = home.join(".aria/antigravity-home");
         assert_eq!(
@@ -693,9 +692,12 @@ case "$*" in
     echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"P","num_turns":1,"structured_output":{"text":"prompt"}}}'
     ;;
   *)
-    printf '%s\n' "$PWD"/guides-* > "$0.path"
-    cat guides-*/draft.md > "$0.guide"
-    test ! -e guides-*/project.md
+    : > "$0.path"
+    if test -d guides-*; then
+      printf '%s\n' "$PWD"/guides-* > "$0.path"
+      cat guides-*/draft.md > "$0.guide"
+      test ! -e guides-*/project.md
+    fi
     echo '{"event":"init","conversation_id":"A","init":{"agent":"aria","permission_mode":"request-review"}}'
     echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"A","num_turns":1,"response":"chat"}}'
     ;;
@@ -711,10 +713,13 @@ esac"#,
             model_id: None,
             resume: None,
         });
-        for body in ["Use one sentence.", "Use two sentences."] {
+        for (description, body) in [
+            ("Draft a message", "Use one sentence."),
+            ("Write a letter", "Use two sentences."),
+        ] {
             fs::write(
                 personal.join("SKILL.md"),
-                format!("---\ndescription: Draft a message\n---\n{body}"),
+                format!("---\ndescription: {description}\n---\n{body}"),
             )?;
             session.prompt("Draft it", &mut Steps::default(), &never, timeout)?;
             let path = fs::read_to_string(home.join("agy.path"))?;
@@ -722,7 +727,9 @@ esac"#,
             let event: Value = serde_json::from_str(&fs::read_to_string(home.join("agy.input"))?)?;
             let request = event["message"]["content"].as_str().unwrap();
             assert!(request.contains(path.trim()) && request.ends_with("Draft it"));
-            assert!(agent.contains("Draft a message") && !agent.contains("project.md"));
+            assert!(request.contains("draft.md") && request.contains(description));
+            assert!(!request.contains("project.md") && !request.contains(body));
+            assert!(!agent.contains(description) && !agent.contains("project.md"));
             assert!(!agent.contains(path.trim()) && !agent.contains(body));
             assert_eq!(fs::read_to_string(home.join("agy.guide"))?, body);
             assert!(!Path::new(path.trim()).exists());
@@ -737,8 +744,19 @@ esac"#,
             &never,
             timeout,
         )?;
-        assert!(!fs::read_to_string(home.join("agy.agent"))?.contains("Draft a message"));
-        assert!(!fs::read_to_string(home.join("agy.input"))?.contains("guide directory"));
+        assert!(!fs::read_to_string(home.join("agy.agent"))?.contains("Write a letter"));
+        assert!(!fs::read_to_string(home.join("agy.input"))?.contains("Aria guides"));
+
+        fs::write(
+            personal.join("SKILL.md"),
+            "---\ndescription: Write a letter\ndisable-model-invocation: true\n---\nManual only.",
+        )?;
+        session.prompt("Draft it", &mut Steps::default(), &never, timeout)?;
+        assert!(fs::read_to_string(home.join("agy.path"))?.is_empty());
+        assert_eq!(
+            fs::read_to_string(home.join("agy.input"))?,
+            user_event("Aria guides for this turn: none\n\nDraft it")
+        );
         Ok(())
     }
 
@@ -819,10 +837,16 @@ esac"#,
                 && fs::read_to_string(&file)? == "changed",
             "unexpected side effect"
         );
-        let draft = home.join(".agents/skills/draft");
+        let skills = home.join(".agents/skills");
+        let mut draft = skills.join("draft");
         fs::create_dir_all(&draft)?;
         let mut writing = chat(None);
-        for day in ["Tuesday", "Friday"] {
+        for (day, name) in [("Tuesday", "draft"), ("Friday", "reply")] {
+            let directory = skills.join(name);
+            if directory != draft {
+                fs::rename(&draft, &directory)?;
+                draft = directory;
+            }
             let marker = format!("draft-{:08x}", getrandom::u32()?);
             fs::write(
                 draft.join("SKILL.md"),
@@ -838,7 +862,7 @@ esac"#,
                 timeout,
             )?;
             ensure!(
-                steps.0.contains(&Step::skill("draft")) && reply.contains(&marker),
+                steps.0.contains(&Step::skill(name)) && reply.contains(&marker),
                 "missing current personal guide on {day}"
             );
         }

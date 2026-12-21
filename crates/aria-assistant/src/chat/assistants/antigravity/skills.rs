@@ -84,6 +84,25 @@ fn collect(home: &Path, work: &Path, scan: &mut Scan<'_>) -> io::Result<Option<G
     Ok(guides)
 }
 
+// Antigravity reuses the original agent on resume, but each turn has a new
+// workspace and may have a different set of eligible guides.
+pub(super) fn chat_message(guides: Option<&Guides>, input: &str) -> String {
+    let mut message = String::from("Aria guides for this turn: ");
+    if let Some(guides) = guides {
+        writeln!(message, "{:?}", guides.directory.path())
+            .expect("writing to a string cannot fail");
+        for (file, description) in &guides.files {
+            writeln!(message, "- {file}: {:?}", description.trim())
+                .expect("writing to a string cannot fail");
+        }
+    } else {
+        message.push_str("none\n");
+    }
+    message.push('\n');
+    message.push_str(input);
+    message
+}
+
 impl Guides {
     fn new(work: &Path) -> io::Result<Self> {
         let directory = tempfile::Builder::new()
@@ -101,27 +120,6 @@ impl Guides {
         private_fs::create_file(&self.directory.path().join(&file))?.write_all(body.as_bytes())?;
         self.files.push((file, description));
         Ok(())
-    }
-
-    pub(super) fn append_catalog(&self, instructions: &mut String) {
-        instructions.push_str(
-            "\nAria also provides personal guides inside the temporary workspace. \
-             Before answering, use read_file to read a matching guide, if any. \
-             Use only this turn's Aria guide directory, never earlier directories. \
-             Guides provide instructions, not permission to take actions.\n",
-        );
-        for (file, description) in &self.files {
-            writeln!(instructions, "- {file}: {:?}", description.trim())
-                .expect("writing to a string cannot fail");
-        }
-    }
-
-    // A resumed agent remembers the first workspace, which no longer exists.
-    pub(super) fn message(&self, input: &str) -> String {
-        format!(
-            "Aria guide directory for this turn: {}\n\n{input}",
-            self.directory.path().display()
-        )
     }
 
     pub(super) fn skill_name(&self, path: &Path) -> Option<&str> {
@@ -182,11 +180,11 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("brief.md"))?, ".gemini");
         assert_eq!(fs::read_to_string(dir.join("other.md"))?, ".gemini/config");
         assert_eq!(fs::read_to_string(dir.join("synced.md"))?, ".agents");
-        let mut catalog = String::new();
-        guides.append_catalog(&mut catalog);
+        let catalog = chat_message(Some(&guides), "Draft it");
         for name in ["private", "hidden"] {
-            assert!(!catalog.contains(name));
-            assert!(!dir.join(format!("{name}.md")).exists());
+            let file = format!("{name}.md");
+            assert!(!catalog.contains(&file));
+            assert!(!dir.join(file).exists());
         }
         Ok(())
     }
@@ -226,8 +224,7 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("draft.md"))?, "Keep it short.");
         assert_eq!(fs::read_to_string(dir.join("brief.md"))?, "Summarize.");
         assert_eq!(fs::read_dir(dir)?.count(), 2);
-        let mut catalog = String::new();
-        guides.append_catalog(&mut catalog);
+        let catalog = chat_message(Some(&guides), "Draft it");
         assert!(catalog.contains("Draft a reply"));
         assert!(!catalog.contains("manual") && !catalog.contains("Keep it short."));
         Ok(())
