@@ -93,8 +93,9 @@ Aria sends your request to the assistant you choose.
   where the text goes next.
 - **History and deletion:** With history on, Aria keeps chats for up to 30 days.
   Clearing history or deleting a chat leaves your assistant's own records.
-- **Prompts in chat:** When you choose a prompt with `/`, Aria sends its
-  instructions with your first message. Your assistant keeps its usual chat access.
+- **Prompts in chat:** Aria sends the prompt's instructions with your first
+  message. The prompt doesn't change which project files your assistant
+  can read.
 - **Chats from history:** Aria sends the entry's text and keeps a copy in
   the chat. If you delete the entry, the copy stays until you delete the chat.
 

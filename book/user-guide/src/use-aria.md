@@ -42,7 +42,7 @@ First, set up an assistant in [Chat](./chat.md). Then hold the Aria key, tap
 ## Search
 
 Hold the Aria key and tap **Command**. The search bar opens over the app you're
-in. Type `/` for commands, search history, or start a chat.
+in. Type to search history or start a chat. Type `/` to find a command.
 
 <aria-pill-run script="palette"></aria-pill-run>
 

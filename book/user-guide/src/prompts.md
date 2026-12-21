@@ -75,8 +75,10 @@ A prompt without a shortcut runs from the search bar:
    press **Return**.
 3. Tap the Aria key to stop.
 
-Aria numbers the first nine enabled prompts. To use a prompt in a
-[new chat](./search-bar.md#start-a-chat), type `/` before its name.
+The first nine prompts that are on get a number.
+
+To [start a chat with a prompt](./search-bar.md#start-a-chat) instead,
+type `/` before its name.
 
 ## Edit or remove
 
