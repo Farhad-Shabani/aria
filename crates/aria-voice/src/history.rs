@@ -5,8 +5,10 @@ pub(crate) use store::transcripts::{CreateError, OwnedFiles};
 pub use store::{DB_FILE, DIRECTORY, MAX_ENTRY_BYTES, NewAsk, RetryLease, Store};
 
 use aria_primitives::Cause;
+use std::borrow::Cow;
 use std::path::PathBuf;
 
+use aria_kit::audio::RecordingIssue;
 use aria_platform::delivery::Application;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_settings::{ChatKey, Quote};
@@ -52,6 +54,20 @@ impl HistoryEntry {
     pub fn audio(&self) -> AudioAvailability {
         self.dictation()
             .map_or(AudioAvailability::Unavailable, |dictation| dictation.audio)
+    }
+
+    pub fn display_warning(&self) -> Option<Cow<'_, str>> {
+        let message = match self.dictation().and_then(|d| d.recording_issue) {
+            Some(RecordingIssue::Gap) => "Some speech may be missing.",
+            Some(RecordingIssue::Truncated) => {
+                "Recording stopped early. Some speech may be missing."
+            }
+            None => return self.warning.as_deref().map(Cow::Borrowed),
+        };
+        Some(match &self.warning {
+            Some(warning) => Cow::Owned(format!("{message} {warning}")),
+            None => Cow::Borrowed(message),
+        })
     }
 
     /// What a prompt run on the entry reads: a chat's reply, else its text,
@@ -133,6 +149,7 @@ pub struct DictationContent {
     pub engine: String,
     pub own_voice_only: bool,
     pub audio: AudioAvailability,
+    pub recording_issue: Option<RecordingIssue>,
     pub retrying: bool,
 }
 
@@ -435,6 +452,7 @@ mod tests {
                 engine: "test".into(),
                 own_voice_only: true,
                 audio: AudioAvailability::Unavailable,
+                recording_issue: None,
                 retrying: false,
             }),
             created_at_ms: 0,

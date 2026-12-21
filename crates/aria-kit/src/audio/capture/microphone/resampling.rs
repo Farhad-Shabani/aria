@@ -41,6 +41,13 @@ impl SampleRateConverter {
             Converter::Resampling(converter) => converter.pop(source, destination),
         }
     }
+
+    pub(super) fn reset(&mut self) {
+        if let Converter::Resampling(converter) = &mut self.0 {
+            converter.resampler.reset();
+            converter.output.clear();
+        }
+    }
 }
 
 /// Pulls native-rate samples off the ring and queues them at 16 kHz.

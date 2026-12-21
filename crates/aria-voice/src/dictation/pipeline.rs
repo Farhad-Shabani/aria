@@ -723,14 +723,13 @@ where
                 text: finished.transcript.into_text(),
                 own_voice,
             })
-        })()
-        .and_then(|result| {
-            if control.finish() {
-                Ok(result)
-            } else {
-                Err(DictationError::Cancelled)
-            }
-        });
+        })();
+        // Settle cancellation before history can save audio from a failed recording.
+        let result = if control.is_cancelled() || !control.finish() {
+            Err(DictationError::Cancelled)
+        } else {
+            result
+        };
         if result.is_err() {
             control.request_recording_stop();
         }
@@ -990,10 +989,15 @@ where
         };
         // This reader waits on the walk until capture ends, and nothing is
         // written after that, so it never holds a lockstep replay back.
-        let timeline = recording
-            .wait_elsewhere(|| false, || hear_to_end(feed, cancel, heard))
-            .map_err(|error| hearing_failed(error, control, started_at))?;
-        recording.fill().map_err(DictationError::Capture)?;
+        let walk = recording.wait_elsewhere(|| false, || hear_to_end(feed, cancel, heard));
+        // Tracking can fail before capture ends. Otherwise check for
+        // capture failure before treating an empty timeline as silence.
+        if !matches!(walk, Err(HearingError::Tracking(_))) {
+            recording
+                .fill()
+                .map_err(|error| map_capture_error(error, control))?;
+        }
+        let timeline = walk.map_err(|error| hearing_failed(error, control, started_at))?;
         let next_favored = published.ends.names.press.favored();
         if next_favored != applied_favored {
             self.transcription
@@ -2162,9 +2166,10 @@ mod tests {
         Cadence, ChunkStream, Emitted, Hypothesis, Language, Stream, Streaming, Transcription,
         WindowOpening,
     };
-    use aria_kit::audio::{Inputs, PushedFeed, Source};
+    use aria_kit::audio::{Inputs, PushedFeed, RecordingIssue, Source};
     use aria_kit::audio::{
         Recording, RecordingWriter, ReplayPace, WavReplayCapture, canonical_fixture, fixture_of,
+        recording_with_gap,
     };
     use aria_kit::cancel::CancelToken;
     use aria_kit::speaker::Embedder;
@@ -3070,6 +3075,110 @@ mod tests {
         };
         assert_eq!(captured, id);
         assert_eq!(*microphone, CapturedMicrophone::Prerecorded);
+    }
+
+    #[test]
+    fn a_gap_still_delivers_and_submits_the_words() {
+        struct Interrupted;
+        impl AudioCapture for Interrupted {
+            fn start(
+                &self,
+                _: RecordingMode,
+                _: Source,
+                _: StopSignal,
+            ) -> Result<RecordingReader, CaptureError> {
+                Ok(recording_with_gap(&[0.5; 1600], &[0.5; 1600]))
+            }
+        }
+
+        for mode in [DeliveryMode::Streaming, DeliveryMode::Complete] {
+            let log = CallLog::default();
+            let pipeline = DictationPipeline::new(
+                Interrupted,
+                Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
+                (log.history(), log.cursor()),
+            );
+            let (events, stages) = stage_events();
+            pipeline
+                .run_observed(settings(mode, OutputMode::InsertAndSubmit), &events)
+                .unwrap();
+            drop(events);
+            assert_eq!(delivered(&log.entries()), "hello");
+            assert!(log.entries().iter().any(|entry| entry == "submit"));
+            assert!(matches!(
+                stages.iter().last(),
+                Some(DictationStage::Delivered { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_failed_owner_recording_is_not_silence_and_settles_before_history() {
+        struct Disconnected;
+        impl AudioCapture for Disconnected {
+            fn start(
+                &self,
+                _: RecordingMode,
+                _: Source,
+                _: StopSignal,
+            ) -> Result<RecordingReader, CaptureError> {
+                let (recording, mut writer) = Recording::open();
+                writer.push(&[0.0; 1600]);
+                drop(writer);
+                Ok(recording)
+            }
+        }
+
+        struct HistoryAtFailure(Arc<ExecutionControl>);
+        impl TranscriptSink for HistoryAtFailure {
+            type Error = DictationError;
+            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+                panic!("silence has no segments")
+            }
+            fn completed(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+                panic!("capture failed")
+            }
+            fn recording_finished(
+                &mut self,
+                recording: &mut RecordingReader,
+                result: Result<(), &DictationError>,
+            ) {
+                assert!(
+                    !self.0.cancel(),
+                    "Escape must not succeed once history can save"
+                );
+                assert!(matches!(
+                    result,
+                    Err(DictationError::Capture(CaptureError::SourceGone))
+                ));
+                assert_eq!(recording.issue(), Some(RecordingIssue::Truncated));
+            }
+        }
+
+        let control = ExecutionControl::for_test(StopMode::Manual);
+        let pipeline = filtered_pipeline(
+            Disconnected,
+            diarizer(Voice(OWN)),
+            Transcription::complete(Echoing),
+            HistoryAtFailure(Arc::clone(&control)),
+        );
+        let (events, stages) = stage_events();
+        let result = pipeline.execute(
+            own_voice_only(settings(DeliveryMode::Complete, OutputMode::Insert)),
+            PressAudio::Captured,
+            &control,
+            &events,
+            &mut FixedNames(Arc::default()),
+        );
+        drop(events);
+        assert!(matches!(
+            result,
+            Err(DictationError::Capture(CaptureError::SourceGone))
+        ));
+        assert_eq!(
+            stages.iter().last(),
+            Some(DictationStage::Failed(RpcErrorCode::CaptureFailed))
+        );
     }
 
     #[test]

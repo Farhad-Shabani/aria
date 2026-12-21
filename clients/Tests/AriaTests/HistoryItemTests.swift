@@ -67,10 +67,33 @@ final class HistoryItemTests: XCTestCase {
     }
 
     func testAnEntryFromADaemonBeforeSectionsIsADictation() throws {
-        XCTAssertEqual(try HistoryItem(Self.wire(.unspecified)).kind, .dictation)
+        XCTAssertEqual(try HistoryItem(Self.wire(.unspecified)).kind, .dictation(recordingIssue: nil))
         var stray = Self.wire(.unspecified)
         stray.reply = "stray"
         XCTAssertThrowsError(try HistoryItem(stray))
+    }
+
+    func testRecordingIssuesSurviveAlongsideStorageWarnings() throws {
+        var wire = Self.wire(.dictation)
+        wire.recordingIssue = .gap
+        wire.warning = "Audio unavailable."
+        let entry = try HistoryItem(wire)
+        XCTAssertEqual(entry.kind, .dictation(recordingIssue: .gap))
+        XCTAssertEqual(entry.warning, "Some speech may be missing. Audio unavailable.")
+
+        wire.clearWarning()
+        wire.recordingIssue = .truncated
+        XCTAssertEqual(try HistoryItem(wire).warning, "Recording stopped early. Some speech may be missing.")
+        wire.section = .chat
+        XCTAssertThrowsError(try HistoryItem(wire))
+    }
+
+    func testOlderWarningsAndUnknownRecordingIssuesKeepTheirText() throws {
+        var wire = Self.wire(.dictation)
+        wire.warning = "Some speech may be missing."
+        XCTAssertEqual(try HistoryItem(wire).warning, wire.warning)
+        wire.recordingIssue = .UNRECOGNIZED(42)
+        XCTAssertEqual(try HistoryItem(wire).warning, wire.warning)
     }
 
     func testASectionWithoutItsDetailsIsInvalid() {

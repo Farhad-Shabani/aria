@@ -61,6 +61,13 @@ impl Resampler {
             Mode::Fft(state) => state.flush(&mut emit),
         }
     }
+
+    #[cfg(feature = "microphone")]
+    pub(super) fn reset(&mut self) {
+        if let Mode::Fft(state) = &mut self.mode {
+            state.reset();
+        }
+    }
 }
 
 struct FftState {
@@ -75,6 +82,15 @@ struct FftState {
 }
 
 impl FftState {
+    #[cfg(feature = "microphone")]
+    fn reset(&mut self) {
+        self.fft.reset();
+        self.filled = 0;
+        self.delay = self.fft.output_delay();
+        self.samples_in = 0;
+        self.samples_out = 0;
+    }
+
     fn new(sample_rate: u32) -> Result<Self, ResampleError> {
         let fft = Fft::<f32>::new(
             sample_rate as usize,

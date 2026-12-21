@@ -1279,6 +1279,7 @@ mod history_tests {
                 engine: "test".into(),
                 own_voice_only: true,
                 audio: AudioAvailability::Unavailable,
+                recording_issue: None,
                 retrying: false,
             }),
             created_at_ms: SystemTime::now()

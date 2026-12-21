@@ -284,6 +284,7 @@ impl History {
                 engine: self.engine.to_owned(),
                 own_voice_only: settings.own_voice_only,
                 audio: AudioAvailability::Unavailable,
+                recording_issue: None,
                 retrying: false,
             }),
             created_at_ms: SystemTime::now()
@@ -313,8 +314,17 @@ impl History {
         // A failed decoder may stop before capture does.
         let ended = retain_audio && recording.wait_for_end(Duration::from_secs(2));
         entry.duration_ms = Some(recording.duration().as_millis() as u64);
-        // A capture that failed has no recording worth keeping.
-        let audio = (ended && recording.fill().is_ok()).then(|| recording.samples());
+        let audio = if ended {
+            // The pipeline owns the outcome. Even on failure, fill drains the final samples.
+            let _ = recording.fill();
+            let samples = recording.samples();
+            (!samples.is_empty()).then_some(samples)
+        } else {
+            None
+        };
+        if let Some(dictation) = entry.dictation_mut() {
+            dictation.recording_issue = recording.issue();
+        }
         self.store.save(entry, audio);
     }
 }
@@ -414,7 +424,7 @@ fn failure_from_code(code: RpcErrorCode) -> RpcFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aria_kit::audio::RecordingReader;
+    use aria_kit::audio::{Recording, RecordingIssue, RecordingReader, recording_with_gap};
     use aria_settings::Settings;
     use aria_voice::dictation::{DictationRequest, ProjectLookup, StopMode, TranscriptRoute};
     use aria_voice::history::HistorySource;
@@ -444,6 +454,16 @@ mod tests {
             DictationRequest::new(StopMode::OnSilence),
             None,
         )
+    }
+
+    fn failed_audio_only(directory: &Path) -> (Arc<HistoryStore>, History) {
+        let saved = store(directory);
+        let mut sink = History::new(Arc::clone(&saved), "test");
+        let mut settings = settings();
+        settings.history_keep_audio = false;
+        sink.dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+            .unwrap();
+        (saved, sink)
     }
 
     fn entries(store: &HistoryStore) -> Vec<HistoryEntry> {
@@ -548,6 +568,7 @@ mod tests {
         assert_eq!(found[0].text, "accepted partial");
         assert!(!found[0].complete);
         assert_eq!(found[0].status, HistoryStatus::TranscriptionFailed);
+        assert_eq!(found[0].dictation().unwrap().recording_issue, None);
         assert!(found[0].dictation().unwrap().own_voice_only);
         assert!(matches!(
             found[0].audio(),
@@ -556,6 +577,138 @@ mod tests {
         let mut lease = saved.storage().unwrap().begin_retry(found[0].id).unwrap();
         lease.recording.fill().unwrap();
         assert_eq!(lease.recording.samples(), [0.25; 16_000]);
+    }
+
+    #[test]
+    fn capture_failure_keeps_every_sample_before_the_cut_for_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let (saved, mut sink) = failed_audio_only(directory.path());
+        let (mut reader, mut writer) = Recording::open();
+        writer.push(&[0.25; 800]);
+        let mut whole = reader.fork_window();
+        writer.push(&[0.5; 800]);
+        drop(writer);
+        let error = DictationError::from(reader.fill().unwrap_err());
+        sink.recording_finished(&mut whole, Err(&error));
+        drop(sink);
+        drop(saved);
+
+        let reopened = store(directory.path());
+        let entry = &entries(&reopened)[0];
+        assert_eq!(entry.status, HistoryStatus::TranscriptionFailed);
+        assert_eq!(
+            entry.error.as_ref().unwrap().code,
+            RpcErrorCode::CaptureFailed
+        );
+        assert_eq!(entry.duration_ms, Some(100));
+        assert_eq!(
+            entry.dictation().unwrap().recording_issue,
+            Some(RecordingIssue::Truncated)
+        );
+        let mut lease = reopened.storage().unwrap().begin_retry(entry.id).unwrap();
+        lease.recording.fill().unwrap();
+        assert_eq!(lease.recording.samples()[..800], [0.25; 800]);
+        assert_eq!(lease.recording.samples()[800..], [0.5; 800]);
+    }
+
+    #[test]
+    fn capture_failure_before_the_first_sample_has_nothing_to_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let (saved, mut sink) = failed_audio_only(directory.path());
+        let (mut reader, writer) = Recording::open();
+        drop(writer);
+        let error = DictationError::from(reader.fill().unwrap_err());
+        sink.recording_finished(&mut reader, Err(&error));
+
+        let entry = &entries(&saved)[0];
+        assert_eq!(entry.audio(), AudioAvailability::Unavailable);
+        assert_eq!(entry.dictation().unwrap().recording_issue, None);
+        assert!(matches!(
+            saved.storage().unwrap().begin_retry(entry.id),
+            Err(HistoryError::AudioUnavailable)
+        ));
+    }
+
+    #[test]
+    fn a_gap_is_saved_with_the_entry_without_keeping_successful_audio() {
+        let directory = tempfile::tempdir().unwrap();
+        let (saved, mut sink) = failed_audio_only(directory.path());
+        let mut reader = recording_with_gap(&[0.25; 800], &[0.5; 800]);
+        let mut whole = reader.fork_window();
+        sink.completed(Utterance::anonymous("kept words")).unwrap();
+        sink.recording_finished(&mut whole, Ok(()));
+
+        let entry = &entries(&saved)[0];
+        assert_eq!(entry.status, HistoryStatus::Success);
+        assert_eq!(entry.audio(), AudioAvailability::Unavailable);
+        assert_eq!(
+            entry.dictation().unwrap().recording_issue,
+            Some(RecordingIssue::Gap)
+        );
+        assert_eq!(saved.get(entry.id).unwrap().content, entry.content);
+    }
+
+    #[test]
+    fn only_the_audio_save_failure_reaches_an_unrelated_history_page() {
+        use aria_kit::cancel::CancelToken;
+        use aria_platform::sqlite::{AtRest, Database, DriftedMode, Ownership, Policy};
+        use aria_voice::history::DB_FILE;
+
+        let directory = tempfile::tempdir().unwrap();
+        let setup = store(directory.path());
+        let path = setup.directory.join(DB_FILE);
+        drop(setup);
+        let database = Database::open(
+            &path,
+            &Policy {
+                max_bytes: 1024 * 1024,
+                busy_timeout: Duration::ZERO,
+                ownership: Ownership::Exclusive {
+                    lock: "history.lock",
+                },
+                drifted_mode: DriftedMode::Refuse,
+            },
+            &AtRest::for_tests(),
+            &CancelToken::never(),
+        )
+        .unwrap();
+        database
+            .execute_batch(
+                "CREATE TRIGGER refuse_save BEFORE INSERT ON audio
+                 BEGIN SELECT RAISE(ABORT,'refused'); END",
+            )
+            .unwrap();
+        drop(database);
+
+        let (saved, mut sink) = failed_audio_only(directory.path());
+        let mut reader = recording_with_gap(&[0.25; 800], &[0.5; 800]);
+        sink.recording_finished(
+            &mut reader,
+            Err(&DictationError::Transcription(
+                TranscriptionError::NoNativeStream,
+            )),
+        );
+
+        let page = saved
+            .list(HistoryQuery {
+                section: Some(HistorySection::Chat),
+                query: String::new(),
+                before_id: None,
+                limit: 10,
+                collapse_chats: false,
+            })
+            .unwrap();
+        assert!(page.entries.is_empty());
+        assert_eq!(
+            page.warning.as_deref(),
+            Some("The recording could not be saved. Audio recovery is unavailable.")
+        );
+        let entry = &entries(&saved)[0];
+        assert_eq!(
+            entry.dictation().unwrap().recording_issue,
+            Some(RecordingIssue::Gap)
+        );
+        assert_eq!(entry.warning, None);
     }
 
     #[test]

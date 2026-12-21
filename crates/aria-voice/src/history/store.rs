@@ -17,7 +17,7 @@ use super::{
     HistoryEntry, HistoryError, HistoryPage, HistoryQuery, HistorySection, HistorySource,
     HistoryStatus, PromptResult, Title, TranscriptRead,
 };
-use aria_kit::audio::{CaptureError, RecordingReader, encode_wav};
+use aria_kit::audio::{CaptureError, RecordingIssue, RecordingReader, encode_wav};
 use aria_platform::delivery::Application;
 use aria_primitives::error_chain;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
@@ -54,7 +54,9 @@ const AUDIO_WARNING: &str = "The recording could not be saved. Audio recovery is
 const UNREADABLE_WARNING: &str = "Some unreadable history entries were removed.";
 /// The version this daemon writes. It refuses a newer database.
 const SCHEMA_VERSION: u32 = 2;
-const COLUMNS: &str = "id,created,source,app_name,bundle_id,duration,text,complete,status,error,expires,audio_present,deleting,language,own_voice,project,engine,section,title,transcript,reply,assistant,chat_name";
+const AUDIO_GAP: u8 = 1;
+const AUDIO_TRUNCATED: u8 = 2;
+const COLUMNS: &str = "id,created,source,app_name,bundle_id,duration,text,complete,status,error,expires,audio_present,deleting,language,own_voice,project,engine,section,title,transcript,reply,assistant,chat_name,audio_issue";
 /// The ids of the entries a list returns, as `listed`. `?1` is the section,
 /// or NULL for all; `?2` the lowercased search text; `?3` whether each chat
 /// shows once; `?4` the exclusive cursor, or NULL.
@@ -263,12 +265,24 @@ impl Store {
         match version {
             0 => create_schema(&connection)?,
             1 => {
-                if !is_current(&connection)? {
+                if !has_final_v1_schema(&connection)? {
                     migrate_from_version_one(&connection)?;
                 }
                 migrate_to_version_two(&connection)?;
             }
             _ => {}
+        }
+        // A version bump would lock out older daemons that can ignore this column.
+        let has_audio_issue: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='audio_issue')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_audio_issue {
+            connection.execute_batch(&format!(
+                "ALTER TABLE entries ADD COLUMN audio_issue INTEGER
+                 CHECK(audio_issue IN ({AUDIO_GAP},{AUDIO_TRUNCATED}))"
+            ))?;
         }
         connection.execute_batch(SECTION_INDEX)?;
         connection.execute_batch(REMOVALS_SCHEMA)?;
@@ -402,8 +416,8 @@ impl Store {
             )?;
         }
         transaction.execute(
-            "INSERT INTO entries(created,source,app_name,bundle_id,duration,text,complete,status,error,language,own_voice,project,engine,section,title,transcript,reply,resume,assistant,chat_name)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            "INSERT INTO entries(created,source,app_name,bundle_id,duration,text,complete,status,error,language,own_voice,project,engine,section,title,transcript,reply,resume,assistant,chat_name,audio_issue)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
             params![sql_integer(entry.created_at_ms)?, source_number(entry.source), app_name, bundle_id,
                 entry.duration_ms.map(sql_integer).transpose()?, entry.text, entry.complete, status_number(entry.status),
                 entry.error.as_ref().map(encode_error).transpose()?, dictation.map_or("", |d| d.language.as_str()),
@@ -414,7 +428,8 @@ impl Store {
                 transcript_path(&entry.content).map(|path| path.as_os_str().as_bytes()),
                 reply(&entry.content), resume,
                 chat.map(|chat| chat.assistant_id.name()),
-                chat.map(|chat| chat.name.as_str())],
+                chat.map(|chat| chat.name.as_str()),
+                dictation.and_then(|d| d.recording_issue).map(issue_number)],
         )?;
         let id = unsigned(transaction.last_insert_rowid(), 0)?;
         transaction.commit()?;
@@ -1427,9 +1442,8 @@ fn create_schema(connection: &Database) -> Result<(), HistoryError> {
     Ok(())
 }
 
-/// Whether a version 1 database has every table and column this daemon
-/// reads. Version 1 tables gained columns over time without a version bump.
-fn is_current(connection: &Database) -> Result<bool, HistoryError> {
+// Version 1 tables gained columns without a version bump.
+fn has_final_v1_schema(connection: &Database) -> Result<bool, HistoryError> {
     let columns = |table: &str| -> Result<HashSet<String>, HistoryError> {
         Ok(connection
             .prepare("SELECT name FROM pragma_table_info(?1)")?
@@ -1437,7 +1451,10 @@ fn is_current(connection: &Database) -> Result<bool, HistoryError> {
             .collect::<rusqlite::Result<_>>()?)
     };
     let entries = columns("entries")?;
-    Ok(COLUMNS.split(',').all(|column| entries.contains(column))
+    Ok(VERSION_ONE_COLUMNS
+        .split(',')
+        .chain(VERSION_ONE_LATER_COLUMNS.iter().map(|&(_, name, _)| name))
+        .all(|column| entries.contains(column))
         && columns("chats")?.contains("quote"))
 }
 
@@ -1546,6 +1563,13 @@ fn source_number(source: HistorySource) -> u8 {
     match source {
         HistorySource::Local => 0,
         HistorySource::Relay => 1,
+    }
+}
+
+fn issue_number(issue: RecordingIssue) -> u8 {
+    match issue {
+        RecordingIssue::Gap => AUDIO_GAP,
+        RecordingIssue::Truncated => AUDIO_TRUNCATED,
     }
 }
 
@@ -1778,6 +1802,12 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
             engine: row.get(16)?,
             own_voice_only: row.get(14)?,
             audio,
+            recording_issue: match row.get::<_, Option<u8>>(23)? {
+                None => None,
+                Some(AUDIO_GAP) => Some(RecordingIssue::Gap),
+                Some(AUDIO_TRUNCATED) => Some(RecordingIssue::Truncated),
+                Some(_) => return Err(rusqlite::Error::InvalidQuery),
+            },
             retrying: false,
         }),
         (1, Some(transcript), None, None) => HistoryContent::SystemTranscription {
@@ -2008,6 +2038,7 @@ mod tests {
                 engine: "test".into(),
                 own_voice_only: true,
                 audio: AudioAvailability::Unavailable,
+                recording_issue: None,
                 retrying: false,
             }),
             created_at_ms: now_ms(),
@@ -2026,6 +2057,12 @@ mod tests {
             warning: None,
             deletion_pending: false,
         }
+    }
+
+    fn gapped(text: &str) -> HistoryEntry {
+        let mut entry = entry(text, HistoryStatus::Success);
+        entry.dictation_mut().unwrap().recording_issue = Some(RecordingIssue::Gap);
+        entry
     }
 
     /// One second of a recording.
@@ -2342,6 +2379,65 @@ mod tests {
         store.delete_chat(&first).unwrap();
         assert_eq!(questions(&listed(&store)), ["Next?", "Where?", "dictated"]);
         assert!(matches!(store.results(2), Err(HistoryError::Missing)));
+    }
+
+    #[test]
+    fn a_database_from_before_audio_issues_keeps_its_entries_and_audio() {
+        let (directory, store) = opened();
+        let original = save(&store, "earlier", HistoryStatus::Success, Some(audio()));
+        tamper(&store, "ALTER TABLE entries DROP COLUMN audio_issue", []);
+        drop(store);
+
+        let store = Store::open(directory.path(), &AtRest::for_tests()).unwrap();
+        let lease = store.begin_retry(original.id).unwrap();
+        assert_eq!(lease.entry.dictation().unwrap().recording_issue, None);
+        assert_eq!(lease.entry.text, original.text);
+        assert_eq!(user_version(&store), 2);
+    }
+
+    #[test]
+    fn a_version_two_client_can_still_read_and_write_without_naming_audio_issue() {
+        let (directory, store) = opened();
+        let saved = store.insert(gapped("new"), Some(audio())).unwrap();
+        drop(store);
+
+        let older = keyed(directory.path().join(DB_FILE));
+        older
+            .execute(
+                "INSERT INTO entries(created,source,text,complete,status,language,own_voice,engine,section)
+                 VALUES(?1,0,'earlier',1,0,'en',0,'test',0)",
+                [sql_integer(now_ms()).unwrap()],
+            )
+            .unwrap();
+        let older_id = older.last_insert_rowid() as u64;
+        drop(older);
+
+        let reader = Connection::open_with_flags(
+            directory.path().join(DB_FILE),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        AtRest::for_tests().unlock_for_tests(&reader);
+        let (text, wav): (String, Vec<u8>) = reader
+            .query_row(
+                "SELECT text,wav FROM entries JOIN audio ON entry=id
+                 WHERE id=?1 AND status=0 AND complete=1 AND audio_present=1",
+                [sql_integer(saved.id).unwrap()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(text, "new");
+        assert_eq!(wav, encode_wav(audio()).unwrap());
+        drop(reader);
+
+        let store = Store::open(directory.path(), &AtRest::for_tests()).unwrap();
+        let older = store.get(older_id).unwrap();
+        assert_eq!(older.dictation().unwrap().recording_issue, None);
+        let newer = store.get(saved.id).unwrap();
+        assert_eq!(
+            newer.dictation().unwrap().recording_issue,
+            Some(RecordingIssue::Gap)
+        );
     }
 
     #[test]
@@ -3188,6 +3284,7 @@ mod tests {
                 engine: "test".into(),
                 own_voice_only: true,
                 audio: AudioAvailability::Unavailable,
+                recording_issue: None,
                 retrying: false,
             }),
             ..entry("private words", HistoryStatus::DeliveryFailed)
@@ -3385,15 +3482,60 @@ mod tests {
     }
 
     #[test]
+    fn audio_save_failure_reports_both_the_gap_and_the_unavailable_recording() {
+        let (_directory, store) = opened();
+        tamper(
+            &store,
+            "CREATE TRIGGER refuse_save BEFORE INSERT ON audio
+             BEGIN SELECT RAISE(ABORT,'refused'); END",
+            [],
+        );
+        let saved = store.insert(gapped("heard"), Some(audio())).unwrap();
+
+        assert_eq!(saved.audio(), AudioAvailability::Unavailable);
+        let gap = "Some speech may be missing.";
+        assert_eq!(saved.warning.as_deref(), Some(AUDIO_WARNING));
+        assert_eq!(
+            saved.display_warning().unwrap(),
+            format!("{gap} {AUDIO_WARNING}")
+        );
+        let reloaded = store.get(saved.id).unwrap();
+        assert_eq!(reloaded.warning, None);
+        assert_eq!(reloaded.display_warning().as_deref(), Some(gap));
+    }
+
+    #[test]
+    fn cleanup_failure_during_retry_does_not_hide_a_gap() {
+        let (_directory, store) = opened();
+        let saved = store.insert(gapped("heard"), Some(audio())).unwrap();
+        let lease = store.begin_retry(saved.id).unwrap();
+        tamper(
+            &store,
+            "CREATE TRIGGER refuse_cleanup BEFORE DELETE ON audio
+             BEGIN SELECT RAISE(ABORT,'refused'); END",
+            [],
+        );
+        let recovered = store.recover(saved.id, "new", "test", "en", false).unwrap();
+        let gap = "Some speech may be missing.";
+        assert_eq!(recovered.warning.as_deref(), Some(CLEANUP_WARNING));
+        assert_eq!(
+            recovered.display_warning().unwrap(),
+            format!("{gap} {CLEANUP_WARNING}")
+        );
+        tamper(&store, "DROP TRIGGER refuse_cleanup", []);
+        drop(lease);
+        let reloaded = store.get(saved.id).unwrap();
+        assert_eq!(reloaded.display_warning().as_deref(), Some(gap));
+    }
+
+    #[test]
     fn retry_pins_original_audio_and_recovers_the_same_entry() {
         let (_directory, store) = opened();
         let source = audio();
-        let failed = save(
-            &store,
-            "partial",
-            HistoryStatus::TranscriptionFailed,
-            Some(source),
-        );
+        let issue = Some(RecordingIssue::Truncated);
+        let mut original = entry("partial", HistoryStatus::TranscriptionFailed);
+        original.dictation_mut().unwrap().recording_issue = issue;
+        let failed = store.insert(original, Some(source)).unwrap();
         assert!(matches!(
             failed.audio(),
             AudioAvailability::Available { .. }
@@ -3411,18 +3553,26 @@ mod tests {
             store.get(failed.id).unwrap().error,
             Some((&HistoryError::Cancelled).into())
         );
-        assert_eq!(store.get(failed.id).unwrap().text, "partial");
+        let after_failure = store.get(failed.id).unwrap();
+        assert_eq!(after_failure.text, "partial");
+        assert_eq!(after_failure.dictation().unwrap().recording_issue, issue);
         let recovered = store
             .recover(failed.id, "whole transcript", "whisper", "en", false)
             .unwrap();
         assert_eq!(recovered.id, failed.id);
         assert_eq!(recovered.created_at_ms, failed.created_at_ms);
         assert_eq!(recovered.status, HistoryStatus::Recovered);
+        assert_eq!(recovered.dictation().unwrap().recording_issue, issue);
         assert!(recovered.error.is_none());
         assert_eq!(recovered.audio(), AudioAvailability::Unavailable);
         assert!(!has_audio(&store, lease.entry.id));
         drop(lease);
-        assert!(!store.get(failed.id).unwrap().dictation().unwrap().retrying);
+        let saved = store.get(failed.id).unwrap();
+        assert_eq!(
+            saved.display_warning().as_deref(),
+            Some("Recording stopped early. Some speech may be missing.")
+        );
+        assert!(!saved.dictation().unwrap().retrying);
         assert!(matches!(
             store.begin_retry(failed.id),
             Err(HistoryError::AudioUnavailable)

@@ -42,8 +42,19 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
         }
     }
 
+    enum RecordingIssue: Equatable, Sendable {
+        case gap, truncated
+
+        var message: String {
+            switch self {
+            case .gap: "Some speech may be missing."
+            case .truncated: "Recording stopped early. Some speech may be missing."
+            }
+        }
+    }
+
     enum Kind: Equatable, Sendable {
-        case dictation
+        case dictation(recordingIssue: RecordingIssue?)
         /// A system transcription of the Mac’s audio. `text` is its transcript, or only its start when `read` isn't
         /// `.whole`.
         case systemTranscription(transcript: String, read: TranscriptRead?)
@@ -87,7 +98,7 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
     let id: UInt64
     /// A name someone gave it, shown in place of its text.
     var title: String?
-    var kind: Kind = .dictation
+    var kind: Kind = .dictation(recordingIssue: nil)
     var created: Date
     var duration: Double?
     var source: Source = .local
@@ -102,10 +113,16 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
     var resultCount = 0
     var status: Status
     var message: String?
-    var warning: String?
+    var storageWarning: String?
     var audio: Audio = .unavailable
     var isRegenerating = false
     var canRegenerate = false
+
+    var warning: String? {
+        guard case .dictation(let issue?) = kind else { return storageWarning }
+        guard let storageWarning else { return issue.message }
+        return "\(issue.message) \(storageWarning)"
+    }
 
     var preview: String { text.isEmpty ? status.title : text }
     var name: String { title ?? preview }

@@ -5,33 +5,60 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::audio::capture::modes::{CaptureProgress, CaptureRecording};
+use crate::audio::limit::LimitedWriter;
 use crate::audio::{CaptureError, StopSignal};
 use crate::voice_activity::VoiceActivityDetector;
 
 use super::Result;
-use super::stream::{DRAIN_BUFFER_SAMPLES, LiveStream};
+use super::stream::{DRAIN_BUFFER_SAMPLES, StreamInput};
+use super::worker::RecordCommand;
 
 const EMPTY_BUFFER_WAIT: Duration = Duration::from_millis(10);
 
 pub(super) fn capture<V: VoiceActivityDetector>(
-    live: &mut LiveStream,
-    mut recording: CaptureRecording<V>,
+    live: &mut StreamInput,
+    request: &RecordCommand,
+    vad: V,
+    pre_press: &mut VecDeque<i16>,
+    maximum_duration: Duration,
+) -> Result<()> {
+    let limited = LimitedWriter::new(maximum_duration, &request.writer)?;
+    let mut recording = CaptureRecording::new(limited, request.mode, vad);
+    // An overload before the press isn't part of this recording.
+    live.take_gap();
+    let transferred = transfer(
+        live,
+        &mut recording,
+        pre_press,
+        maximum_duration,
+        &request.stop,
+    );
+    if live.take_gap() {
+        tracing::warn!("a microphone overload left a gap in the recording");
+        request.writer.mark_audio_gap();
+    }
+    transferred?;
+    recording.finish()
+}
+
+fn transfer<V: VoiceActivityDetector>(
+    live: &mut StreamInput,
+    recording: &mut CaptureRecording<V>,
     pre_press: &mut VecDeque<i16>,
     maximum_duration: Duration,
     stop: &StopSignal,
 ) -> Result<()> {
-    if prepend_pre_press(&mut recording, pre_press)? == CaptureProgress::Continue {
-        pump(live, &mut recording, maximum_duration, stop)?;
+    if prepend_pre_press(recording, pre_press)? == CaptureProgress::Continue {
+        pump(live, recording, maximum_duration, stop)?;
     }
-    drain_tail(live, &mut recording)?;
-    live.check_failures()?;
-    recording.finish()
+    drain_tail(live, recording)?;
+    live.check_failures()
 }
 
 /// Writes the samples still buffered when a manual stop lands, so the last
 /// words before the stop are kept.
 fn drain_tail<V: VoiceActivityDetector>(
-    live: &mut LiveStream,
+    live: &mut StreamInput,
     recording: &mut CaptureRecording<V>,
 ) -> Result<()> {
     let Some(limited) = recording.tail() else {
@@ -54,7 +81,7 @@ fn prepend_pre_press<V: VoiceActivityDetector>(
 }
 
 fn pump<V: VoiceActivityDetector>(
-    live: &mut LiveStream,
+    live: &mut StreamInput,
     recording: &mut CaptureRecording<V>,
     maximum_duration: Duration,
     stop: &StopSignal,

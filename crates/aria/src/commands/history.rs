@@ -210,7 +210,7 @@ pub(super) fn run(command: HistoryCommand) -> anyhow::Result<()> {
                             row_text(&entry)
                         )?;
                     }
-                    if let Some(warning) = entry.warning {
+                    if let Some(warning) = entry.display_warning() {
                         eprintln!("warning: {}: {warning}", entry.id);
                     }
                 }
@@ -237,7 +237,7 @@ pub(super) fn run(command: HistoryCommand) -> anyhow::Result<()> {
         }
         HistoryCommand::Show { id, json } => {
             let entry = session.get_history(id)?;
-            if let Some(warning) = &entry.warning {
+            if let Some(warning) = entry.display_warning() {
                 eprintln!("warning: {warning}");
             }
             if let Some(notice) = transcript_notice(&entry.content) {
@@ -281,7 +281,7 @@ pub(super) fn run(command: HistoryCommand) -> anyhow::Result<()> {
         } => {
             let entry = session.retry_history(id, RetryOptions { engine, language })?;
             outln!("{}", entry.text)?;
-            if let Some(warning) = entry.warning {
+            if let Some(warning) = entry.display_warning() {
                 eprintln!("warning: {warning}");
             }
         }
