@@ -4,6 +4,9 @@ struct AskStartFailure: Equatable {
     private(set) var opensSettingsFile = false
 
     static let unconfirmed = Self(label: "check chat", message: ChatAsk.unconfirmed)
+    static let incompleteRecording = Self(
+        label: "not sent · incomplete recording",
+        message: "Aria didn’t send your question because the recording was incomplete. Ask again.")
 }
 
 extension AskStartFailure {

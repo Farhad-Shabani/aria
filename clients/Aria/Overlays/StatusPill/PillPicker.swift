@@ -2,7 +2,7 @@ import Foundation
 
 enum PillChange: Equatable {
     case show(PillState, run: RunID?)
-    case askNotice(PillState, recording: RunID?)
+    case localNotice(PillState, recording: RunID?)
     case update(PillState?, ifRun: RunID?)
     /// The stream went away. The shortcut's own call can still be running.
     case reset
@@ -51,7 +51,7 @@ struct PillPicker {
                 guard let run, run == cancelledRun else { return .unchanged }
             }
             return replace(Foreground(state: state, run: run))
-        case .askNotice(let state, let recording):
+        case .localNotice(let state, let recording):
             if let foreground, foreground.state.isRecording, foreground.run != recording { return .unchanged }
             return replace(Foreground(state: state, run: nil, isLocalNotice: true))
         case .update(let state, let run):

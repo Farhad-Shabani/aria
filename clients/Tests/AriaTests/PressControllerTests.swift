@@ -34,9 +34,20 @@ final class PressControllerTests: XCTestCase {
                 opened(5)
                 folders(folder)
                 during()
-                return heard.map { DictationClient.Transcript(text: $0, ownVoice: true) }
+                return heard.map { Self.result($0) } ?? .stopAccepted
             },
             runPrompt: { _, _, _ in throw failure })
+    }
+
+    private static func result(
+        _ text: String, issue: Aria_Daemon_V1_RecordingIssue = .unspecified
+    ) -> DictationClient.Outcome {
+        let result = Aria_Daemon_V1_DictationResult.with {
+            $0.text = text
+            $0.ownVoice = true
+            $0.recordingIssue = issue
+        }
+        return DictationClient.Outcome(result)
     }
 
     private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
@@ -64,7 +75,7 @@ final class PressControllerTests: XCTestCase {
     }
 
     func testAPromptRunTheDaemonTurnsDownIsReportedWithItsRecording() async {
-        var refusals: [DaemonFailure] = []
+        var refusals: [PressController.PromptFailure] = []
         var runs: [RunID?] = []
         let controller = PressController(
             events: DaemonEvents(),
@@ -79,7 +90,7 @@ final class PressControllerTests: XCTestCase {
         controller.press()
 
         await waitUntil { !refusals.isEmpty && !controller.isBusy }
-        XCTAssertEqual(refusals, [.refused(.promptMissing)])
+        XCTAssertEqual(refusals, [.daemon(.refused(.promptMissing))])
         XCTAssertEqual(runs, [.recording(5)])
     }
 
@@ -94,6 +105,87 @@ final class PressControllerTests: XCTestCase {
 
         await waitUntil { !controller.isBusy }
         XCTAssertEqual(refusals, 0, "a timed-out call may still have started the run")
+    }
+
+    func testAnIncompletePromptRunsNothingAndReleasesTheNextPress() async {
+        let status = StatusHarness()
+        var submitted: [String] = []
+        var runs: [RunID] = []
+        var result = Self.result("send", issue: .truncated)
+        var effects = Self.effects()
+        effects.transcribe = { _, opened in
+            opened(5)
+            return result
+        }
+        effects.runPrompt = { text, _, _ in
+            submitted.append(text)
+            return 7
+        }
+        let controller = PressController(
+            events: DaemonEvents(),
+            operation: .prompt(
+                id: "polish", canRun: { true }, started: { runs.append($0) },
+                refused: { status.refusals.send(.init(prompt: "Polish", recording: $0, failure: $1)) }),
+            effects: effects)
+
+        controller.press()
+        await waitUntil { !controller.isBusy }
+        XCTAssertEqual(runs, [.recording(5)])
+        XCTAssertTrue(submitted.isEmpty)
+        XCTAssertEqual(status.shown?.label, "Polish · not sent · incomplete recording")
+        XCTAssertEqual(status.announcements.count, 1)
+
+        result = Self.result("don’t send")
+        controller.press()
+        await waitUntil { runs.last == .ticket(7) }
+        XCTAssertEqual(submitted, ["don’t send"])
+    }
+
+    func testAnIncompleteAskSendsNothingEvenWithoutProgressAndAllowsAnotherQuestion() async {
+        for target in [AskTarget.new, .followUp(Self.key)] {
+            var submitted: [String] = []
+            var chatEffects = Self.chatEffects()
+            chatEffects.start = { question, _, _, _ in
+                submitted.append(question)
+                return StartedChat(ticket: 7, chat: Self.minted)
+            }
+            chatEffects.ask = { question, _, _, _, _ in
+                submitted.append(question)
+                return 7
+            }
+            let chats = Chats(effects: chatEffects)
+            if case .followUp(let key) = target { chats.open(key, folder: nil) }
+            let status = StatusHarness()
+            var shown = 0
+            var result = DictationClient.Outcome.stopAccepted
+            var effects = Self.effects()
+            effects.transcribe = { _, _ in result }
+            let controller = PressController(
+                events: DaemonEvents(),
+                operation: .ask(
+                    chats, target: { target }, show: { shown += 1 }, feedback: status.controller.askFeedback),
+                effects: effects)
+
+            for issue: Aria_Daemon_V1_RecordingIssue in [.gap, .UNRECOGNIZED(42)] {
+                result = Self.result("send", issue: issue)
+                controller.press()
+                await waitUntil { !controller.isBusy }
+                XCTAssertEqual(shown, 0)
+                XCTAssertTrue(submitted.isEmpty)
+                XCTAssertTrue(chats.shown?.asks.isEmpty ?? true)
+                if case .followUp = target { XCTAssertTrue(chats.takesFollowUp) }
+                XCTAssertEqual(status.shown?.label, "not sent · incomplete recording")
+                XCTAssertEqual(status.controller.askFailure, .incompleteRecording)
+                XCTAssertEqual(status.announcements.last, AskStartFailure.incompleteRecording.message)
+            }
+
+            result = Self.result("don’t send")
+            controller.press()
+            await waitUntil { !submitted.isEmpty }
+            XCTAssertEqual(submitted, ["don’t send"])
+            XCTAssertEqual(shown, 1)
+            XCTAssertNil(status.controller.askFailure)
+        }
     }
 
     func testAnAskPressWithNowhereToAskRecordsNothing() {
@@ -171,7 +263,7 @@ final class PressControllerTests: XCTestCase {
             var effects = Self.effects()
             effects.transcribe = { _, _ in
                 if let failure { throw failure }
-                return nil
+                return .stopAccepted
             }
             let controller = PressController(
                 events: DaemonEvents(),
@@ -247,13 +339,13 @@ final class PressControllerTests: XCTestCase {
         chatEffects.cancel = { _ in XCTFail() }
         let chats = Chats(effects: chatEffects)
         let status = StatusHarness()
-        var next: CheckedContinuation<DictationClient.Transcript?, Never>?
+        var next: CheckedContinuation<DictationClient.Outcome, Never>?
         var recordings = 0
         var effects = Self.effects()
         effects.transcribe = { _, opened in
             recordings += 1
             opened(5)
-            if recordings == 1 { return .init(text: "Lunch?", ownVoice: true) }
+            if recordings == 1 { return Self.result("Lunch?") }
             return await withCheckedContinuation { next = $0 }
         }
         let controller = PressController(
@@ -276,7 +368,7 @@ final class PressControllerTests: XCTestCase {
         XCTAssertNil(status.controller.askFailure)
         XCTAssertTrue(status.announcements.isEmpty)
         XCTAssertNil(chats.lastOutcome)
-        try XCTUnwrap(next).resume(returning: nil)
+        try XCTUnwrap(next).resume(returning: .stopAccepted)
         await waitUntil { !controller.isBusy }
     }
 

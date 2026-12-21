@@ -50,6 +50,7 @@ struct PressPill {
         _ event: Aria_Daemon_V1_DictationEvent?,
         foreground: PillPicker.Foreground?,
         now: Date,
+        promptName: @MainActor (RunID) -> String?,
         frontmostApp: @MainActor () -> NSRunningApplication?
     ) -> PillChange? {
         guard let event else {
@@ -94,7 +95,10 @@ struct PressPill {
         }
         guard let state = PillState(event, now: now, frontApp: frontmostApp()?.localizedName) else { return nil }
         if event.stage == .delivered, let recording, recording.route == .transcriptOnly {
-            if case .recordingWarning = state { return .update(state, ifRun: recording.run) }
+            // Local commands report whether anything was sent on their own call.
+            if case .recordingWarning = state, !recording.isAsk, promptName(recording.run) == nil {
+                return .update(state, ifRun: recording.run)
+            }
             return .update(nil, ifRun: recording.run)
         }
         return .show(state, run: recording?.run)

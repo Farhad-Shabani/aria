@@ -177,6 +177,7 @@
     replied: { tint: TINT.done, mark: "checkmark", detail: () => "replied" },
     "no-speech": { tint: TINT.quiet, mark: "silence", detail: () => "no speech" },
     "no-reply": { tint: TINT.quiet, mark: "bubble", detail: () => "no reply" },
+    "not-sent": { tint: TINT.ink, mark: "exclamation", detail: () => "not sent · incomplete recording" },
     failed: { tint: TINT.ink, mark: "exclamation", detail: (a) => a.message || "couldn't type" },
   };
   const TIMED = new Set(["recording", "asking"]);

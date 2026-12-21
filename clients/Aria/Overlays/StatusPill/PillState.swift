@@ -42,7 +42,12 @@ enum PillState: Equatable {
 
     /// A prompt that ran nothing, named as its run would be.
     static func refused(prompt name: String?, failure: DaemonFailure) -> PillState {
-        .failed([name.map(shortened), failure.promptMessage].compactMap { $0 }.joined(separator: " · "))
+        .refused(prompt: name, reason: failure.promptMessage)
+    }
+
+    static func refused(prompt name: String?, reason: String) -> PillState {
+        guard let name else { return .failed(reason) }
+        return .failed("\(shortened(name)) · \(reason)")
     }
 
     /// How long the pill stays once the press is over. A live press has no

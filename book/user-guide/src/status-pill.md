@@ -51,6 +51,7 @@ happening. Its color tells the state:
 | The pill | What it means |
 |---|---|
 | <aria-pill state="recording" glow clock="3"></aria-pill> | The mint glow means it's an ask, not a dictation. |
+| <aria-pill state="not-sent"></aria-pill> | Aria didn't send your question or run your prompt. Record it again. |
 | <aria-pill state="asking" step="reading" glow clock="6"></aria-pill> | Thinking, reading, or searching. |
 | <aria-pill state="replied" glow></aria-pill> | Replied. If it says **copied**, the reply is on the clipboard. |
 | <aria-pill state="no-reply"></aria-pill> | No reply came back. |

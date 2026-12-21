@@ -52,7 +52,7 @@ final class StatusHarness {
 
     let clock = FakeClock()
     let promptRunsChanged = PassthroughSubject<Void, Never>()
-    let refusals = PassthroughSubject<(prompt: String?, failure: DaemonFailure), Never>()
+    let refusals = PassthroughSubject<PromptHotkeys.Refusal, Never>()
     let controller: StatusController
     private let fakes = Fakes()
 
@@ -101,7 +101,7 @@ final class StatusHarness {
     }
 
     func refuse(prompt: String?) {
-        refusals.send((prompt, .refused(.promptUnreadable)))
+        refusals.send(.init(prompt: prompt, recording: nil, failure: .daemon(.refused(.promptUnreadable))))
     }
 }
 

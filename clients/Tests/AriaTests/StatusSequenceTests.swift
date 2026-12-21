@@ -452,6 +452,59 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertNil(status.controller.live)
     }
 
+    func testOnlyTheCommandReportsItsIncompleteRecordingInEitherOrder() {
+        for isAsk in [true, false] {
+            for resultFirst in [true, false] {
+                let status = StatusHarness()
+                if isAsk {
+                    status.controller.askFeedback(.preparing)
+                    status.controller.askFeedback(.recording(7))
+                } else {
+                    status.promptNames[.recording(7)] = "Polish"
+                }
+                status.receive(Events.dictation(.recording, recording: 7) { $0.route = .transcriptOnly })
+                status.receive(Events.dictation(.transcribing))
+                let delivered = Events.dictation(.delivered, recording: 0) { $0.recordingIssue = .gap }
+                if !resultFirst { status.receive(delivered) }
+                if isAsk {
+                    status.controller.askFeedback(.incompleteRecording)
+                } else {
+                    status.refusals.send(
+                        .init(prompt: "Polish", recording: .recording(7), failure: .incompleteRecording))
+                }
+                if resultFirst { status.receive(delivered) }
+
+                let prefix = isAsk ? "" : "Polish · "
+                XCTAssertEqual(status.shown?.label, "\(prefix)not sent · incomplete recording")
+                XCTAssertEqual(status.priorities, [.high])
+            }
+        }
+    }
+
+    func testALateIncompleteRecordingCannotReplaceAnotherPress() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.controller.askFeedback(.recording(5))
+        status.receive(Events.dictation(.recording, recording: 6) { $0.route = .deliver })
+        status.receive(Events.dictation(.transcribing))
+        status.controller.askFeedback(.incompleteRecording)
+        status.refusals.send(.init(prompt: "Polish", recording: .recording(4), failure: .incompleteRecording))
+        XCTAssertEqual(status.controller.live, .transcribing)
+        XCTAssertNotNil(status.controller.askFailure)
+    }
+
+    func testALateAskIdentityClarifiesTheWarningWithoutRepeatingIt() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.receive(Events.dictation(.recording, recording: 7) { $0.route = .transcriptOnly })
+        status.receive(Events.dictation(.delivered, recording: 0) { $0.recordingIssue = .gap })
+        status.controller.askFeedback(.recording(7))
+        status.controller.askFeedback(.incompleteRecording)
+
+        XCTAssertEqual(status.shown?.label, "not sent · incomplete recording")
+        XCTAssertEqual(status.announcements.count, 1)
+    }
+
     func testATranscriptOnlyCompletionKeepsTheRefusalsOwnExpiry() {
         for issue: Aria_Daemon_V1_RecordingIssue in [.unspecified, .gap] {
             let status = transcriptOnlyRecording(7)
