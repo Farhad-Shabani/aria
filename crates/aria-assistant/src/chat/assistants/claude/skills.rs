@@ -15,6 +15,10 @@ use crate::chat::assistants::skills::{
 
 const MAX_GIT_POINTER_BYTES: u64 = 4096;
 
+pub(super) fn skill_name(name: &str) -> &str {
+    name.strip_prefix("aria:").unwrap_or(name)
+}
+
 // Restricted Claude skips personal skills. Only attach a complete, private
 // snapshot: a plugin can otherwise start hooks and servers of its own.
 #[must_use = "keep the skill directory alive until Claude exits"]
@@ -188,7 +192,7 @@ struct Permissions {
 // Project settings may narrow personal visibility but never expand it.
 fn restrict(visibility: &mut BTreeMap<String, Visibility>, settings: Settings) -> io::Result<()> {
     for (name, limit) in settings.overrides {
-        let name = name.strip_prefix("aria:").unwrap_or(&name);
+        let name = skill_name(&name);
         let current = visibility.entry(name.to_owned()).or_insert(Visibility::On);
         *current = (*current).max(limit);
     }
@@ -211,7 +215,7 @@ fn restrict(visibility: &mut BTreeMap<String, Visibility>, settings: Settings) -
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let name = scope.strip_suffix(" *").unwrap_or(scope);
-        let name = name.strip_prefix("aria:").unwrap_or(name);
+        let name = skill_name(name);
         if !valid_name(name) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }

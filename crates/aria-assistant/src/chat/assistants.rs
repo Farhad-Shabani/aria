@@ -200,16 +200,7 @@ impl Assistant for CliAssistant {
                 None,
                 |output| codex::parse_prompt(&output.stdout),
             ),
-            Cli::Antigravity(home) => antigravity::run(
-                run,
-                &self.binary,
-                home,
-                antigravity::Mode::Prompt {
-                    directory: path,
-                    model,
-                },
-            )
-            .map(|r| r.text),
+            Cli::Antigravity(home) => antigravity::run_prompt(run, &self.binary, home, path, model),
         }
     }
 }
@@ -338,9 +329,7 @@ impl Session for CliSession {
                 })),
                 |output| codex::parse_chat(&output.stdout, resume),
             ),
-            Cli::Antigravity(home) => {
-                antigravity::run(run, binary, home, antigravity::Mode::Chat { spec, steps })
-            }
+            Cli::Antigravity(home) => antigravity::run_chat(run, binary, home, spec, steps),
         }?;
         self.resume = Some(reply.session_id);
         Ok(reply.text)

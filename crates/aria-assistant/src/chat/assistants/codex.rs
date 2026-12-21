@@ -1,3 +1,5 @@
+mod skills;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -5,7 +7,7 @@ use std::time::Duration;
 use aria_kit::cancel::CancelToken;
 use serde::Deserialize;
 
-use super::{Login, Program, Reply, Tools, provider_failure, skills};
+use super::{Login, Program, Reply, Tools, provider_failure};
 use crate::chat::{
     AssistantError, AssistantKind, AssistantModel, BrowserOpener, CommandLineApp, SessionSpec,
     SignInMethod, Step, TerminalSignIn, models, process::run_cli, prompt_run,
@@ -346,50 +348,9 @@ pub(super) fn step(line: &str, home: &Path) -> Result<Option<Step>, serde_json::
         },
         Event::ItemCompleted {
             item: Item::CommandExecution,
-        } if line.contains("SKILL.md") => skill_read(line, home),
+        } => skills::read_step(line, home),
         _ => None,
     })
-}
-
-// Codex reports command results, not skill calls. Match the returned instructions
-// to a single skill path without guessing which shell or reader produced them.
-fn skill_read(line: &str, home: &Path) -> Option<Step> {
-    #[derive(Deserialize)]
-    struct Completed {
-        item: CommandResult,
-    }
-    #[derive(Deserialize)]
-    struct CommandResult {
-        status: String,
-        exit_code: i32,
-        command: String,
-        aggregated_output: String,
-    }
-    let Completed { item } = serde_json::from_str(line).ok()?;
-    if item.status != "completed"
-        || item.exit_code != 0
-        || item.aggregated_output.len() as u64 > skills::MAX_SKILL_BYTES
-    {
-        return None;
-    }
-    let (folder, tail) = item.command.split_once("/SKILL.md")?;
-    if folder.contains(['\n', ';', '|', '&', '<', '>', '`', '$'])
-        || !tail.trim_matches([' ', '\'', '"']).is_empty()
-    {
-        return None;
-    }
-    let (owner, name) = folder.rsplit_once("/skills/")?;
-    let in_codex_home = home.is_absolute()
-        && home.to_str().is_some_and(|path| {
-            owner
-                .strip_suffix(path)
-                .is_some_and(|prefix| prefix.ends_with([' ', '\'', '"']))
-        });
-    if !(owner.ends_with("/.agents") || in_codex_home) || !skills::valid_name(name) {
-        return None;
-    }
-    let (header, _) = skills::parse(name, &item.aggregated_output)?;
-    header.name.map(|name| Step::skill(&name))
 }
 
 #[cfg(test)]

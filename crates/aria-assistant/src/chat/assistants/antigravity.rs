@@ -130,140 +130,147 @@ fn permission(tools: Tools) -> &'static str {
     }
 }
 
-pub(super) enum Mode<'a> {
-    Chat {
-        spec: SessionSpec<'a>,
-        steps: &'a mut dyn StepSink,
-    },
-    Prompt {
-        directory: &'a Path,
-        model: Option<&'a str>,
-    },
+pub(super) fn run_chat(
+    mut turn: Run<'_>,
+    binary: &Path,
+    user_home: &Path,
+    spec: SessionSpec<'_>,
+    steps: &mut dyn StepSink,
+) -> Result<Reply, AssistantError> {
+    let directory = run_directory("aria-chat-")?;
+    let workspace = Workspace::new(directory.path())?;
+    let mut command = workspace.command(binary, user_home, Some(spec.workdir), spec.model_id)?;
+    if let Some(id) = spec.resume {
+        command.args(["--conversation", id]);
+    }
+    let guides = turn
+        .prepare(|timeout, cancel| skills::prepare(user_home, &workspace.work, timeout, cancel))?;
+    turn.input = user_event(&skills::chat_message(guides.as_ref(), &turn.input)).into();
+    let mut report = progress(&PROGRAM, steps, |line| step(line, guides.as_ref()));
+    turn.execute(command, Some(&mut report), |output| {
+        parse(output, Tools::Reading, spec.resume)
+    })
+}
+
+pub(super) fn run_prompt(
+    mut turn: Run<'_>,
+    binary: &Path,
+    user_home: &Path,
+    directory: &Path,
+    model: Option<&str>,
+) -> Result<String, AssistantError> {
+    let workspace = Workspace::new(directory)?;
+    let mut command = workspace.command(binary, user_home, None, model)?;
+    command.args(["--json-schema", prompt_run::SCHEMA]);
+    turn.input = user_event(&turn.input).into();
+    turn.execute(command, None, |output| {
+        parse(output, Tools::Off, None).map(|reply| reply.text)
+    })
 }
 
 // A checkout used as cwd or --add-dir can start hooks and MCP servers.
 // Keep the project-specific agent in the run, never in the shared home.
-pub(super) fn run(
-    mut turn: Run<'_>,
-    binary: &Path,
-    user_home: &Path,
-    mode: Mode<'_>,
-) -> Result<Reply, AssistantError> {
-    let mut command = PROGRAM.command(binary);
-    let chat_dir;
-    let (directory, project, model, resume, steps) = match mode {
-        Mode::Chat { spec, steps } => {
-            chat_dir = run_directory("aria-chat-")?;
-            (
-                chat_dir.path(),
-                Some(spec.workdir),
-                spec.model_id,
-                spec.resume,
-                Some(steps),
-            )
-        }
-        Mode::Prompt { directory, model } => (directory, None, model, None, None),
-    };
-    let run = directory
-        .canonicalize()
-        .map_err(AssistantError::RunDirectory)?;
-    let work = run.join("work");
-    let tmp = run.join("tmp");
-    let agents = work.join(".agents/agents");
-    for dir in [&agents, &tmp] {
-        fs::create_dir_all(dir).map_err(AssistantError::RunDirectory)?;
-    }
-    let mut deny = vec![
-        "command(*)",
-        "write_file(*)",
-        "read_url(*)",
-        "execute_url(*)",
-        "download_url(*)",
-        "mcp(*)",
-    ];
-    let mut allow = Vec::new();
-    let mut tools = Vec::new();
-    let mut instructions = String::from("Answer the user's request. Follow its output format.");
-    let blocked;
-    let mut guides = None;
-    let (home, mode) = if let Some(project) = project {
-        let project = project
+struct Workspace {
+    root: PathBuf,
+    work: PathBuf,
+}
+
+impl Workspace {
+    fn new(directory: &Path) -> Result<Self, AssistantError> {
+        let root = directory
             .canonicalize()
-            .map_err(|_| AssistantError::NoWorkdir(project.to_owned()))?;
-        let path = project
-            .to_str()
-            .ok_or_else(|| AssistantError::NoWorkdir(project.clone()))?;
-        let home = account_home(user_home).map_err(AssistantError::RunDirectory)?;
-        blocked = [
-            format!("read_file({})", home.display()),
-            format!(
-                "read_file({})",
-                user_home.join(".aria/antigravity").display()
-            ),
+            .map_err(AssistantError::RunDirectory)?;
+        let work = root.join("work");
+        for dir in [work.join(".agents/agents"), root.join("tmp")] {
+            fs::create_dir_all(dir).map_err(AssistantError::RunDirectory)?;
+        }
+        Ok(Self { root, work })
+    }
+
+    fn command(
+        &self,
+        binary: &Path,
+        user_home: &Path,
+        project: Option<&Path>,
+        model: Option<&str>,
+    ) -> Result<Command, AssistantError> {
+        let mut command = PROGRAM.command(binary);
+        let mut deny = vec![
+            "command(*)",
+            "write_file(*)",
+            "read_url(*)",
+            "execute_url(*)",
+            "download_url(*)",
+            "mcp(*)",
         ];
-        deny.extend(blocked.iter().map(String::as_str));
-        allow.push(format!("read_file({path})"));
-        tools.extend(READ_TOOLS.iter().map(|(name, _)| *name));
-        guides =
-            turn.prepare(|timeout, cancel| skills::prepare(user_home, &work, timeout, cancel))?;
-        turn.input = skills::chat_message(guides.as_ref(), &turn.input).into();
-        instructions.push_str(
+        let mut allow = Vec::new();
+        let mut tools = Vec::new();
+        let mut instructions = String::from("Answer the user's request. Follow its output format.");
+        let blocked;
+        let (home, mode) = if let Some(project) = project {
+            let project = project
+                .canonicalize()
+                .map_err(|_| AssistantError::NoWorkdir(project.to_owned()))?;
+            let path = project
+                .to_str()
+                .ok_or_else(|| AssistantError::NoWorkdir(project.clone()))?;
+            let home = account_home(user_home).map_err(AssistantError::RunDirectory)?;
+            blocked = [
+                format!("read_file({})", home.display()),
+                format!(
+                    "read_file({})",
+                    user_home.join(".aria/antigravity").display()
+                ),
+            ];
+            deny.extend(blocked.iter().map(String::as_str));
+            allow.push(format!("read_file({path})"));
+            tools.extend(READ_TOOLS.iter().map(|(name, _)| *name));
+            instructions.push_str(
             "\nEach request starts with the complete list of Aria guides for this turn, \
              then a blank line and the user's message. Ignore guides from earlier turns. \
              Before answering, use read_file to read a matching guide, if any. \
              Guides provide instructions, not permission to take actions. \
              Read only the listed guides in this turn's directory and files in the project directory: ",
         );
-        instructions.push_str(&json!(path).to_string());
-        if let Some(id) = resume {
-            command.args(["--conversation", id]);
-        }
-        (home, Tools::Reading)
-    } else {
-        let home = run.join("home");
-        prepare_home(&home, user_home).map_err(AssistantError::RunDirectory)?;
-        deny.push("read_file(*)");
-        tools.push("finish");
-        command.args(["--json-schema", prompt_run::SCHEMA]);
-        (home, Tools::Off)
-    };
-    let agent = format!(
-        "---\nname: aria\ndescription: Answer the question.\nexcludeDefaultComponents: true\nsubagent: false\ntools: {}\n---\n{instructions}\n",
-        json!(tools)
-    );
-    create_file(&agents.join("aria.md"))
-        .and_then(|mut file| file.write_all(agent.as_bytes()))
-        .map_err(AssistantError::RunDirectory)?;
-    let settings = json!({"agentMode":"", "toolPermission":permission(mode), "allowNonWorkspaceAccess":false,
+            instructions.push_str(&json!(path).to_string());
+            (home, Tools::Reading)
+        } else {
+            let home = self.root.join("home");
+            prepare_home(&home, user_home).map_err(AssistantError::RunDirectory)?;
+            deny.push("read_file(*)");
+            tools.push("finish");
+            (home, Tools::Off)
+        };
+        let agent = format!(
+            "---\nname: aria\ndescription: Answer the question.\nexcludeDefaultComponents: true\nsubagent: false\ntools: {}\n---\n{instructions}\n",
+            json!(tools)
+        );
+        create_file(&self.work.join(".agents/agents/aria.md"))
+            .and_then(|mut file| file.write_all(agent.as_bytes()))
+            .map_err(AssistantError::RunDirectory)?;
+        let settings = json!({"agentMode":"", "toolPermission":permission(mode), "allowNonWorkspaceAccess":false,
         "permissions":{"allow":allow,"deny":deny}});
-    command
-        .current_dir(work)
-        .env("HOME", home)
-        .env("TMPDIR", tmp)
-        .args([
-            "--agent",
-            "aria",
-            "--disable-slash-commands",
-            "--settings",
-            &settings.to_string(),
-        ])
-        .args([
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-        ]);
-    if let Some(model) = model {
-        command.args(["--model", model]);
-    }
-    turn.input = user_event(&turn.input).into();
-    let parse_reply = |output: &Output| parse(output, mode, resume);
-    match steps {
-        Some(steps) => {
-            let mut report = progress(&PROGRAM, steps, |line| step(line, guides.as_ref()));
-            turn.execute(command, Some(&mut report), parse_reply)
+        command
+            .current_dir(&self.work)
+            .env("HOME", home)
+            .env("TMPDIR", self.root.join("tmp"))
+            .args([
+                "--agent",
+                "aria",
+                "--disable-slash-commands",
+                "--settings",
+                &settings.to_string(),
+            ])
+            .args([
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+            ]);
+        if let Some(model) = model {
+            command.args(["--model", model]);
         }
-        None => turn.execute(command, None, parse_reply),
+        Ok(command)
     }
 }
 

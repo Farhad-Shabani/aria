@@ -337,9 +337,7 @@ pub(super) fn step(line: &str) -> Result<Option<Step>, serde_json::Error> {
         Block::ToolUse { name, input } => match name.as_str() {
             "Read" | "Glob" => Some(Step::Reading),
             "Grep" => Some(Step::Searching),
-            "Skill" => Some(Step::skill(
-                input.skill.strip_prefix("aria:").unwrap_or(&input.skill),
-            )),
+            "Skill" => Some(Step::skill(skills::skill_name(&input.skill))),
             // `--tools` bounds what can appear; a new name is not news.
             _ => None,
         },
