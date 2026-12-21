@@ -183,7 +183,7 @@ mod tests {
         );
         let broadcast = watcher
             .map(|event| event.expect("the watcher's stream stays readable"))
-            .find(|event| matches!(event, DaemonEvent::Dictation(DictationStage::Failed(_))));
+            .find(|event| matches!(event, DaemonEvent::Dictation(DictationStage::Failed { .. })));
         assert!(broadcast.is_some(), "other sessions hear the failure");
         session
             .get_settings()

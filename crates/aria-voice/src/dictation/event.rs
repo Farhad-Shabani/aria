@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use super::level::MicLevel;
 use crate::speaker::SpeakerName;
-use aria_kit::audio::InputDeviceId;
+use aria_kit::audio::{InputDeviceId, RecordingIssue};
 use aria_platform::delivery::{Placement, Rect};
 use aria_settings::DeliveryMode;
 use aria_settings::event::EventEmitter;
 use aria_settings::rpc::RpcErrorCode;
 
 use super::transcripts::{Delivered, DeliveryOutcome};
-use super::{RecordingId, TranscriptRoute};
+use super::{DictationResult, RecordingId, TranscriptRoute};
 
 /// Where a press has got to. A failure names its category from the same
 /// vocabulary the transport and the logs use.
@@ -51,9 +51,13 @@ pub enum DictationStage {
     Delivered {
         outcome: Option<DeliveryOutcome>,
         words: u32,
+        recording_issue: Option<RecordingIssue>,
     },
     Cancelled,
-    Failed(RpcErrorCode),
+    Failed {
+        code: RpcErrorCode,
+        recording_issue: Option<RecordingIssue>,
+    },
     /// Another speaker started, announced before any of their words are
     /// typed.
     SpeakerChanged(HeardSpeaker),
@@ -150,19 +154,23 @@ pub enum HeardSpeaker {
 }
 
 impl DictationStage {
-    pub fn delivered(delivered: Option<Delivered>, text: &str) -> Self {
+    pub fn delivered(delivered: Option<Delivered>, result: &DictationResult) -> Self {
         Self::Delivered {
             outcome: delivered.map(|delivered| delivered.outcome),
-            words: super::word_count(delivered, text),
+            words: super::word_count(delivered, &result.text),
+            recording_issue: result.recording_issue,
         }
     }
 
     /// How a press that did not deliver ends. A cancellation ends quietly,
     /// not as a failure.
-    pub fn ended_by(code: RpcErrorCode) -> Self {
+    pub fn ended_by(code: RpcErrorCode, recording_issue: Option<RecordingIssue>) -> Self {
         match code {
             RpcErrorCode::Cancelled => Self::Cancelled,
-            code => Self::Failed(code),
+            code => Self::Failed {
+                code,
+                recording_issue,
+            },
         }
     }
 
@@ -177,7 +185,7 @@ impl DictationStage {
             Self::Delivering => "delivering",
             Self::Delivered { .. } => "delivered",
             Self::Cancelled => "cancelled",
-            Self::Failed(..) => "failed",
+            Self::Failed { .. } => "failed",
             Self::SegmentTranscribed { .. } => "segment transcribed",
             Self::SegmentDelivered => "segment delivered",
             Self::SegmentQueued => "segment queued",
@@ -290,12 +298,15 @@ mod tests {
     #[test]
     fn a_cancellation_is_not_announced_as_failure() {
         assert_eq!(
-            DictationStage::ended_by(RpcErrorCode::Cancelled),
+            DictationStage::ended_by(RpcErrorCode::Cancelled, Some(RecordingIssue::Gap)),
             DictationStage::Cancelled
         );
         assert_eq!(
-            DictationStage::ended_by(RpcErrorCode::TranscriptionFailed),
-            DictationStage::Failed(RpcErrorCode::TranscriptionFailed)
+            DictationStage::ended_by(RpcErrorCode::TranscriptionFailed, None),
+            DictationStage::Failed {
+                code: RpcErrorCode::TranscriptionFailed,
+                recording_issue: None
+            }
         );
     }
 

@@ -118,7 +118,10 @@ pub(super) fn run(args: AskArgs) -> anyhow::Result<()> {
                 heard?
             };
             match heard {
-                Some(heard) => (heard.text, Some(heard.own_voice)),
+                Some(heard) => {
+                    crate::cli::warn_if_incomplete(&heard);
+                    (heard.text, Some(heard.own_voice))
+                }
                 None => return Ok(()),
             }
         }

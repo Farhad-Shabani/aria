@@ -31,13 +31,16 @@ happening. Its color tells the state:
 | The pill | What it means |
 |---|---|
 | <aria-pill state="done" words="12"></aria-pill> | Typed 12 words. |
+| <aria-pill state="audio-gap"></aria-pill> | A gap in the recording may have cut out words. Check the text. |
+| <aria-pill state="failed" message="couldn’t type · audio gap"></aria-pill> | If [history](./history.md) saved the text, check for missing words before copying it. |
+| <aria-pill state="failed" message="recording stopped early"></aria-pill> | If [history](./history.md#retry) kept the recording, choose **Transcribe Again**. |
 | <aria-pill state="copied" words="12"></aria-pill> | Copied the words. Press **⌘V** to paste them. |
 | <aria-pill state="history" words="12"></aria-pill> | You were away when it ended. The words are in [history](./history.md). |
 | <aria-pill state="not-typed" words="12"></aria-pill> | You were away when it ended, and **Save history** is off. |
 | <aria-pill state="interrupted"></aria-pill> | Another field became active, so typing stopped. |
 | <aria-pill state="no-field"></aria-pill> | No text field to type into. |
 | <aria-pill state="excluded" app-name="Notes"></aria-pill> | You turned Aria off in that app. |
-| <aria-pill state="return-dropped" words="12"></aria-pill> | Typed your words, but couldn't press **Return**. |
+| <aria-pill state="return-dropped" message="audio gap"></aria-pill> | Aria skipped **Return**. Check for missing words before sending. |
 | <aria-pill state="canceled"></aria-pill> | You canceled the dictation. |
 | <aria-pill state="undone"></aria-pill> | You [held **Esc**](./macos.md#cancel-with-esc) and removed what Aria typed. |
 | <aria-pill state="undo-refused"></aria-pill> | You held **Esc**, but Aria couldn't remove the text. |

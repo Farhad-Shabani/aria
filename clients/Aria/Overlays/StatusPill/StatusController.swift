@@ -108,10 +108,17 @@ final class StatusController: ObservableObject {
         guard wanted != shown else { return }
         // VoiceOver can't see the faint wave, so it hears the hint once.
         if wanted?.isTooQuiet == true, shown?.isTooQuiet != true {
-            effects.announce(Pill.tooQuiet)
+            effects.announce(Pill.tooQuiet, .high)
         }
-        if let wanted, wanted.state.isUndoResult, wanted.state != shown?.state, let label = wanted.label {
-            effects.announce(label)
+        if let wanted, wanted.state != shown?.state {
+            switch wanted.state {
+            case .recordingWarning, .undone, .undoRefused:
+                if let label = wanted.label { effects.announce(label, .high) }
+            case .returnDropped:
+                // Let VoiceOver finish the warning that preceded Return.
+                effects.announce(PillState.returnSkipped, .low)
+            default: break
+            }
         }
         shown = wanted
         // A new press starts from silence rather than the last one's level.
@@ -133,7 +140,7 @@ final class StatusController: ObservableObject {
         case .ended:
             let run = press.endAsk(foreground: picker.foreground)
             if run != nil || picker.foreground?.state == .preparingAsk {
-                apply(.clear(ifRun: run))
+                apply(.update(nil, ifRun: run))
             }
         case .failed(let failure):
             report(AskStartFailure(failure), recording: press.endAsk(foreground: picker.foreground))
@@ -145,7 +152,7 @@ final class StatusController: ObservableObject {
     private func report(_ notice: AskStartFailure, recording: RunID?) {
         askFailure = notice
         apply(.askNotice(.failed(notice.label), recording: recording))
-        effects.announce(notice.message)
+        effects.announce(notice.message, .high)
     }
 
     func dismissAskFailure() {
@@ -163,7 +170,7 @@ extension StatusController {
         var promptRunsChanged: AnyPublisher<Void, Never>
         var refusals: AnyPublisher<(prompt: String?, failure: DaemonFailure), Never>
         var draw: @MainActor (Pill?, LiveLevel) -> Void
-        var announce: @MainActor (String) -> Void
+        var announce: @MainActor (String, NSAccessibilityPriorityLevel) -> Void
     }
 }
 
@@ -194,11 +201,11 @@ extension StatusController.Effects {
                     panel.hide()
                 }
             },
-            announce: { message in
+            announce: { message, priority in
                 NSAccessibility.post(
                     element: NSApp as Any,
                     notification: .announcementRequested,
-                    userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+                    userInfo: [.announcement: message, .priority: priority.rawValue])
             })
     }
 }

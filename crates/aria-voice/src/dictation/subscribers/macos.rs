@@ -76,13 +76,14 @@ impl Cue {
             // A focus change, a switched-off app, or no text field is an
             // ending, not a failure.
             DictationStage::Delivered { .. }
-            | DictationStage::Failed(
-                RpcErrorCode::DeliveryTargetChanged
+            | DictationStage::Failed {
+                code: RpcErrorCode::DeliveryTargetChanged
                 | RpcErrorCode::DeliveryInterrupted
                 | RpcErrorCode::ApplicationExcluded
                 | RpcErrorCode::NoTextField,
-            ) => Some(Self::Stop),
-            DictationStage::Failed(_) => Some(Self::Error),
+                ..
+            } => Some(Self::Stop),
+            DictationStage::Failed { .. } => Some(Self::Error),
             // The device that records it tells the person it started.
             DictationStage::Recording {
                 origin: RecordingOrigin::Remote(_),
@@ -139,23 +140,24 @@ mod tests {
                 DictationStage::Delivered {
                     outcome: None,
                     words: 0,
+                    recording_issue: None,
                 },
                 Cue::Stop,
             ),
             (
-                DictationStage::Failed(RpcErrorCode::CaptureFailed),
+                DictationStage::ended_by(RpcErrorCode::CaptureFailed, None),
                 Cue::Error,
             ),
             (
-                DictationStage::Failed(RpcErrorCode::DeliveryInterrupted),
+                DictationStage::ended_by(RpcErrorCode::DeliveryInterrupted, None),
                 Cue::Stop,
             ),
             (
-                DictationStage::Failed(RpcErrorCode::DeliveryTargetChanged),
+                DictationStage::ended_by(RpcErrorCode::DeliveryTargetChanged, None),
                 Cue::Stop,
             ),
             (
-                DictationStage::Failed(RpcErrorCode::ApplicationExcluded),
+                DictationStage::ended_by(RpcErrorCode::ApplicationExcluded, None),
                 Cue::Stop,
             ),
         ];

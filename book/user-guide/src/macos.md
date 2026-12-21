@@ -33,10 +33,13 @@ To use **Fn** as the Aria key, see
 On a Mac, press **Return** while you dictate. Aria stops, types the rest, and
 presses **Return** for you. In a chat app, that sends the message.
 
-If it can't type the rest into the same field, it skips the **Return**, and the
-status pill says **return not sent**. With **Output** set to **Copy to the
-clipboard**, **Return** goes to the app as usual. To keep **Return** for the
-app, turn off **Return sends** in **Settings → Dictation**.
+If the pill says **return skipped**, check the text before sending.
+Aria skips **Return** after a gap in the recording or if it can't finish
+typing in the same field.
+
+With **Output** set to **Copy to the clipboard**, **Return** goes to the
+app as usual. To keep **Return** for the app, turn off **Return sends** in
+**Settings → Dictation**.
 
 ## Cancel with Esc <kbd class="keycap" aria-hidden="true">esc</kbd> {#cancel-with-esc}
 

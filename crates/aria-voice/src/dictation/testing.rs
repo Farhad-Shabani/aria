@@ -690,6 +690,7 @@ impl DictationExecutor for RecordsUntilStopped {
         Ok(Executed {
             result: DictationResult {
                 text: HEARD.to_owned(),
+                recording_issue: None,
                 own_voice: false,
             },
             return_offer: None,

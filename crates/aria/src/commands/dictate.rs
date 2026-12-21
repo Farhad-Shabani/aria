@@ -61,11 +61,16 @@ pub(super) fn run(
     }
     // There is one microphone. A second manual request ends the recording
     // already on it, so this run never listened to anything.
-    if let Ok(DictationOutcome::StopAccepted) = outcome {
-        recording.erase();
-        eprintln!("stopped the recording already running");
+    match outcome? {
+        DictationOutcome::StopAccepted => {
+            recording.erase();
+            eprintln!("stopped the recording already running");
+        }
+        DictationOutcome::Completed(result) => {
+            recording.finish();
+            crate::cli::warn_if_incomplete(&result);
+        }
     }
-    outcome?;
     Ok(())
 }
 

@@ -7,8 +7,8 @@ enum PillState: Equatable {
     case recording(since: Date, waitingFor: StartApp? = nil)
     case transcribing
     case delivering
-    /// The press delivered: where, and how many words.
     case delivered(DeliveryOutcome, words: Int)
+    case recordingWarning(RecordingIssue, RecordingOutcome)
     case cancelled
     case undone
     case undoRefused
@@ -30,6 +30,13 @@ enum PillState: Equatable {
     /// pressed. Keeps the pill it follows.
     indirect case returnDropped(after: PillState?)
 
+    static let returnSkipped = "return skipped"
+
+    enum RecordingOutcome: Equatable {
+        case delivered(DeliveryOutcome)
+        case failed(reason: String?)
+    }
+
     /// After a prompt's name, before or after its recording.
     static let unreadablePrompt = "file unavailable"
 
@@ -43,16 +50,14 @@ enum PillState: Equatable {
     var life: Duration? {
         switch self {
         case .recording, .transcribing, .delivering, .preparingAsk, .asking: return nil
-        // Words that missed the field leave the user something to do, so
-        // their notice stays to be read.
-        case .delivered(.copied, _), .delivered(.inHistory, _), .delivered(.notTyped, _),
-            .replied(copied: true), .returnDropped:
+        case .recordingWarning(_, .delivered), .delivered(.copied, _), .delivered(.inHistory, _),
+            .delivered(.notTyped, _), .replied(copied: true), .returnDropped:
             return .seconds(4)
         case .delivered, .replied, .undone: return .milliseconds(1200)
         case .cancelled: return .milliseconds(800)
         case .interrupted, .excluded, .noTextField, .undoRefused: return .seconds(2)
         // Long enough to read, and the next press clears it anyway.
-        case .noSpeech, .failed, .noReply: return .seconds(5)
+        case .noSpeech, .recordingWarning(_, .failed), .failed, .noReply: return .seconds(5)
         }
     }
 
@@ -60,12 +65,12 @@ enum PillState: Equatable {
         switch self {
         case .recording:
             return OverlayStyle.recordingTint
-        case .failed:
+        case .recordingWarning(_, .failed), .failed:
             return OverlayStyle.ink
         case .transcribing, .delivering, .preparingAsk, .asking:
             return OverlayStyle.workingTint
-        case .delivered(.inHistory, _), .delivered(.notTyped, _), .cancelled, .interrupted, .excluded,
-            .noTextField, .noSpeech, .noReply, .returnDropped, .undoRefused:
+        case .recordingWarning(_, .delivered), .delivered(.inHistory, _), .delivered(.notTyped, _),
+            .cancelled, .interrupted, .excluded, .noTextField, .noSpeech, .noReply, .returnDropped, .undoRefused:
             return OverlayStyle.quietTint
         case .delivered, .replied, .undone:
             return OverlayStyle.doneTint
@@ -76,7 +81,7 @@ enum PillState: Equatable {
     /// prompt's name leads its own run, so a wrong chord shows before
     /// anything is said.
     func label(prompt: String? = nil) -> String? {
-        let words = [prompt.map(Self.shortened), detail].compactMap { $0 }
+        let words = [prompt.map(Self.shortened), detail()].compactMap { $0 }
         return words.isEmpty ? nil : words.joined(separator: " · ")
     }
 
@@ -88,25 +93,24 @@ enum PillState: Equatable {
         return name.prefix(length - 1).trimmingCharacters(in: .whitespaces) + "…"
     }
 
-    private var detail: String? {
+    private func detail(compact: Bool = false) -> String? {
         switch self {
         // The start app's icon says it all; without one, a word does.
         case .recording(_, let startApp?): return startApp.app == nil ? "waiting" : nil
         case .recording: return nil
         case .transcribing: return "transcribing"
         case .delivering: return "typing"
-        case .delivered(let outcome, let words):
-            let count = words == 1 ? "1 word" : "\(words) words"
-            switch outcome {
-            case .copied: return "copied · \(count)"
-            case .inHistory: return "saved to history · \(count)"
-            case .notTyped: return "not typed · \(count)"
-            case .inserted, .unknown: return count
-            }
+        case .delivered(let outcome, let count):
+            return outcome.label(count == 1 ? "1 word" : "\(count) words")
+        case .recordingWarning(let issue, .delivered(let outcome)):
+            return outcome.label(issue.label(compact: compact))
+        case .recordingWarning(let issue, .failed(let reason)):
+            guard let reason else { return issue.label(compact: compact) }
+            return "\(reason) · \(issue.label(compact: true))"
         case .cancelled: return "canceled"
         case .undone: return "undone"
         case .undoRefused: return "couldn’t undo"
-        case .interrupted: return "stopped · focus moved"
+        case .interrupted: return compact ? "focus moved" : "stopped · focus moved"
         case .excluded(let app): return "off in \(app ?? "this app")"
         case .noTextField: return "no text field"
         case .noSpeech: return "no speech"
@@ -116,9 +120,11 @@ enum PillState: Equatable {
         case .replied(let copied): return copied ? "copied" : "replied"
         case .noReply: return "no reply"
         case .returnDropped(let after):
-            return [after?.detail, "return not sent"].compactMap { $0 }.joined(separator: " · ")
+            return [after?.compactLabel, Self.returnSkipped].compactMap { $0 }.joined(separator: " · ")
         }
     }
+
+    var compactLabel: String? { detail(compact: true) }
 
     /// The clock the pill runs, for the states worth timing.
     var since: Date? {
@@ -134,6 +140,15 @@ enum PillState: Equatable {
 
     var isUndoResult: Bool {
         self == .undone || self == .undoRefused
+    }
+}
+
+extension RecordingIssue {
+    fileprivate func label(compact: Bool) -> String {
+        switch self {
+        case .gap: compact ? "audio gap" : "words may be missing"
+        case .truncated: compact ? "stopped early" : "recording stopped early"
+        }
     }
 }
 
@@ -164,4 +179,12 @@ enum DeliveryOutcome: Equatable {
     /// A press that asked only for its text, or a daemon too old to say.
     case unknown
 
+    fileprivate func label(_ detail: String) -> String {
+        switch self {
+        case .copied: "copied · \(detail)"
+        case .inHistory: "saved to history · \(detail)"
+        case .notTyped: "not typed · \(detail)"
+        case .inserted, .unknown: detail
+        }
+    }
 }

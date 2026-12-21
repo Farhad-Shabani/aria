@@ -995,6 +995,7 @@ pub(in crate::daemon::dictation) mod tests {
             Ok(Executed {
                 result: DictationResult {
                     text: self.name.to_owned(),
+                    recording_issue: None,
                     own_voice: false,
                 },
                 return_offer: None,

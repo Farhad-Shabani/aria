@@ -88,16 +88,16 @@ struct PressPill {
         if let foreground, let state = foreground.state.segment(event.stage, startApp: startApp) {
             return .show(state, run: foreground.run)
         }
-        let run = recording?.run
         // It follows the terminal stage, whose pill it keeps.
         if event.stage == .returnDropped {
-            return .show(.returnDropped(after: foreground?.state), run: run)
+            return .show(.returnDropped(after: foreground?.state), run: recording?.run)
         }
         guard let state = PillState(event, now: now, frontApp: frontmostApp()?.localizedName) else { return nil }
-        // Text handed back ends only its own recording's pill, never a
-        // refusal that beat its last event here.
-        guard let shown = state.pill(for: recording?.route ?? .unspecified) else { return .clear(ifRun: run) }
-        return .show(shown, run: run)
+        if event.stage == .delivered, let recording, recording.route == .transcriptOnly {
+            if case .recordingWarning = state { return .update(state, ifRun: recording.run) }
+            return .update(nil, ifRun: recording.run)
+        }
+        return .show(state, run: recording?.run)
     }
 
     mutating func noteAsk(_ id: UInt64, foreground: PillPicker.Foreground?, now: Date) -> PillChange? {
@@ -153,19 +153,32 @@ extension PillState {
         case .recording: self = .recording(since: now)
         case .transcribing: self = .transcribing
         case .delivering: self = .delivering
-        case .delivered: self = .delivered(DeliveryOutcome(event.outcome), words: Int(event.wordCount))
+        case .delivered:
+            let outcome = DeliveryOutcome(event.outcome)
+            if let issue = RecordingIssue(event.recordingIssue) {
+                self = .recordingWarning(issue, .delivered(outcome))
+            } else {
+                self = .delivered(outcome, words: Int(event.wordCount))
+            }
         case .cancelled: self = .cancelled
-        case .failed where [.deliveryTargetChanged, .deliveryInterrupted].contains(event.errorCode):
-            self = .interrupted
-        case .failed where event.errorCode == .applicationExcluded: self = .excluded(frontApp())
-        case .failed where event.errorCode == .noTextField: self = .noTextField
-        case .failed where event.errorCode == .noSpeech: self = .noSpeech
-        case .failed: self = .failed(event.errorCode.dictationMessage)
+        case .failed:
+            let issue = RecordingIssue(event.recordingIssue)
+            if issue == .truncated, event.errorCode == .captureFailed {
+                self = .recordingWarning(.truncated, .failed(reason: nil))
+                return
+            }
+            let failure: PillState =
+                switch event.errorCode {
+                case .deliveryTargetChanged, .deliveryInterrupted: .interrupted
+                case .applicationExcluded: .excluded(frontApp())
+                case .noTextField: .noTextField
+                case .noSpeech: .noSpeech
+                default: .failed(event.errorCode.dictationMessage)
+                }
+            self = issue.map { .recordingWarning($0, .failed(reason: failure.compactLabel)) } ?? failure
         // A segment or a voice arrives while the speaker is still talking,
         // so it says nothing about the press.
         case .segmentTranscribed, .segmentDelivered, .segmentQueued, .speakerChanged: return nil
-        // Names the microphone, the state of the project names, or the
-        // loudness of a press already recording.
         case .capturing, .vocabulary, .loudness: return nil
         // These depend on which press owns the pill.
         case .returnDropped, .undone, .undoRefused: return nil
@@ -183,13 +196,6 @@ extension PillState {
         case .segmentDelivered: return .recording(since: since)
         default: return nil
         }
-    }
-
-    /// Text only handed back ends with its caller, which shows what comes
-    /// next: an ask, a prompt, or setup's try-out.
-    func pill(for route: Aria_Daemon_V1_TranscriptRoute) -> PillState? {
-        if case .delivered = self, route == .transcriptOnly { return nil }
-        return self
     }
 }
 

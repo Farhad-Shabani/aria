@@ -472,7 +472,10 @@ impl<D: TextDelivery> Session<D> {
         let Some(delivered) = self.delivered else {
             return Ok(());
         };
-        if delivered.outcome != DeliveryOutcome::Inserted || closed.is_err() {
+        if delivered.outcome != DeliveryOutcome::Inserted
+            || closed.is_err()
+            || !self.control.allows_return()
+        {
             if self.plan.output() == OutputMode::InsertAndSubmit {
                 self.control.drop_submitted_return();
             }
@@ -547,6 +550,7 @@ impl<D: TextDelivery> Session<D> {
             && matches!(result, Err(DictationError::NoSpeech))
             && self.delivered.is_none()
             && self.plan.waits_for_focus()
+            && self.control.allows_return()
         {
             self.press_return(taken, delivery);
         }
@@ -1893,6 +1897,57 @@ mod tests {
             };
             assert_eq!(log.entries(), expected);
         }
+    }
+
+    #[test]
+    fn withholding_return_types_the_text_and_drops_only_a_return_that_was_owed() {
+        for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
+            for (output, taken) in [
+                (OutputMode::InsertAndSubmit, false),
+                (OutputMode::Insert, true),
+                (OutputMode::Insert, false),
+            ] {
+                let (log, mut cursor) = cursor();
+                let control = ExecutionControl::for_test(StopMode::Manual);
+                cursor
+                    .dictation_started(&settings(mode, output), &control)
+                    .unwrap();
+                cursor.segment(Utterance::anonymous("hello")).unwrap();
+                if taken {
+                    assert!(control.take_return());
+                }
+
+                control.withhold_return();
+                cursor.completed(Utterance::anonymous("hello")).unwrap();
+                cursor.dictation_finished(Ok(()));
+
+                assert_eq!(
+                    log.entries(),
+                    [format!("prepare:{output:?}"), "deliver:hello".to_owned()]
+                );
+                assert!(cursor.take_return_offer().is_none());
+                assert_eq!(
+                    control.return_dropped(),
+                    taken || output == OutputMode::InsertAndSubmit
+                );
+                assert!(!control.take_return());
+            }
+        }
+    }
+
+    #[test]
+    fn a_withheld_return_stays_dropped_when_no_speech_was_heard() {
+        let (log, mut cursor, control) = streaming_at(OutputMode::Insert, Caret::default());
+        control.withhold_return();
+        assert!(
+            control.take_return(),
+            "the key stays armed until typing ends"
+        );
+
+        cursor.dictation_finished(Err(&DictationError::NoSpeech));
+
+        assert_eq!(log.entries(), ["prepare:Insert"]);
+        assert!(control.return_dropped());
     }
 
     #[test]

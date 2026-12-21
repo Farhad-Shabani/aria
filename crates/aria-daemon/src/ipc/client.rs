@@ -1437,6 +1437,7 @@ mod tests {
             Ok(wire::StartDictationResponse::from(
                 DictationOutcome::Completed(aria_voice::dictation::DictationResult {
                     text: "heard".to_owned(),
+                    recording_issue: Some(crate::RecordingIssue::Gap),
                     own_voice: false,
                 }),
             )),
@@ -1444,6 +1445,7 @@ mod tests {
                 DictationStage::Delivered {
                     outcome: None,
                     words: 0,
+                    recording_issue: Some(crate::RecordingIssue::Gap),
                 },
             )),
         ];
@@ -1463,9 +1465,8 @@ mod tests {
                 DictationStage::Transcribing
             ]
         );
-        assert!(
-            matches!(outcome, Ok(DictationOutcome::Completed(result)) if result.text == "heard")
-        );
+        assert!(matches!(outcome, Ok(DictationOutcome::Completed(result))
+                if result.text == "heard" && result.recording_issue == Some(crate::RecordingIssue::Gap)));
     }
 
     #[test]

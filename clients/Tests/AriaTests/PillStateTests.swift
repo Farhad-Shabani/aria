@@ -8,9 +8,11 @@ final class PillStateTests: XCTestCase {
 
     func testADroppedReturnKeepsThePillItFollows() {
         let dropped = PillState.returnDropped(after: .delivered(.copied, words: 3))
-        XCTAssertEqual(dropped.label(), "copied · 3 words · return not sent")
+        XCTAssertEqual(dropped.label(), "copied · 3 words · return skipped")
         XCTAssertEqual(dropped.life, .seconds(4))
-        XCTAssertEqual(PillState.returnDropped(after: nil).label(), "return not sent")
+        XCTAssertEqual(PillState.returnDropped(after: nil).label(), "return skipped")
+        let gap = PillState.recordingWarning(.gap, .delivered(.copied))
+        XCTAssertEqual(PillState.returnDropped(after: gap).label(), "copied · audio gap · return skipped")
     }
 
     func testARefusedPromptReadsAsItsFailedRun() {
@@ -29,16 +31,6 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(label(.refused(.busy)), "Polish · couldn’t run")
         XCTAssertEqual(label(.unavailable), "Polish · couldn’t run")
         XCTAssertEqual(PillState.refused(prompt: nil, failure: .unavailable).label(), "couldn’t run")
-    }
-
-    func testTextOnlyHandedBackShowsNoFinishOfItsOwn() {
-        let delivered = PillState.delivered(.unknown, words: 12)
-        XCTAssertNil(delivered.pill(for: .transcriptOnly))
-        XCTAssertEqual(delivered.pill(for: .deliver), delivered)
-        XCTAssertEqual(delivered.pill(for: .historyOnly), delivered)
-        XCTAssertEqual(PillState.noSpeech.pill(for: .transcriptOnly), .noSpeech)
-        let failure = PillState.failed("couldn’t transcribe")
-        XCTAssertEqual(failure.pill(for: .transcriptOnly), failure)
     }
 
     func testSilenceEndsWithAQuietMarkInsteadOfRecordingRed() throws {
@@ -93,6 +85,19 @@ final class PillStateTests: XCTestCase {
         // A daemon too old to say, or a press that only wanted its text.
         event.outcome = .unspecified
         XCTAssertEqual(PillState(event), .delivered(.unknown, words: 1))
+    }
+
+    func testAnAudioGapWarnsWithoutHidingWhereTheTextWent() {
+        var event = Aria_Daemon_V1_DictationEvent()
+        event.stage = .delivered
+        event.recordingIssue = .gap
+        event.outcome = .inserted
+        XCTAssertEqual(PillState(event)?.label(), "words may be missing")
+        XCTAssertEqual(PillState(event)?.life, .seconds(4))
+        event.outcome = .copied
+        XCTAssertEqual(PillState(event)?.label(), "copied · words may be missing")
+        event.outcome = .inHistory
+        XCTAssertEqual(PillState(event)?.label(), "saved to history · words may be missing")
     }
 
     func testAFocusChangeEndsCalmlyWhetherOrNotTextLanded() {

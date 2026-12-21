@@ -47,7 +47,7 @@ final class StatusHarness {
         var frontmostApp: NSRunningApplication?
         var promptNames: [RunID: String] = [:]
         var draws: [Pill?] = []
-        var announcements: [String] = []
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
     }
 
     let clock = FakeClock()
@@ -72,7 +72,8 @@ final class StatusHarness {
     }
 
     var draws: [Pill?] { fakes.draws }
-    var announcements: [String] { fakes.announcements }
+    var announcements: [String] { fakes.announcements.map(\.message) }
+    var priorities: [NSAccessibilityPriorityLevel] { fakes.announcements.map(\.priority) }
 
     init() {
         let effects = StatusController.Effects(
@@ -84,7 +85,7 @@ final class StatusHarness {
             promptRunsChanged: promptRunsChanged.eraseToAnyPublisher(),
             refusals: refusals.eraseToAnyPublisher(),
             draw: { [fakes] pill, _ in fakes.draws.append(pill) },
-            announce: { [fakes] message in fakes.announcements.append(message) })
+            announce: { [fakes] message, priority in fakes.announcements.append((message, priority)) })
         controller = StatusController(events: DaemonEvents(), effects: effects)
         controller.start()
     }

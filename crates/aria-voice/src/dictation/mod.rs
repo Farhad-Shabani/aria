@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::stt::Language;
-use aria_kit::audio::{AutoStop, Inputs, SilenceDuration};
+use aria_kit::audio::{AutoStop, Inputs, RecordingIssue, SilenceDuration};
 use aria_settings::DeliveryMode;
 
 mod application;
@@ -226,6 +226,7 @@ impl DictationSettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DictationResult {
     pub text: String,
+    pub recording_issue: Option<RecordingIssue>,
     /// The speaker model matched the recording to an enrolled owner.
     pub own_voice: bool,
 }

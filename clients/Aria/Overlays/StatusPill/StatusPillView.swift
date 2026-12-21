@@ -224,6 +224,9 @@ private struct Mark: View {
             ProgressView()
                 .progressViewStyle(TypingStyle(tint: state.tint, shouldReduceMotion: reduceMotion))
                 .accessibilityHidden(true)
+        case .recordingWarning, .failed:
+            Glyph(name: "exclamationmark.circle", tint: state.tint, font: OverlayStyle.outlineGlyphFont)
+                .accessibilityHidden(true)
         case .delivered(.copied, _), .replied(copied: true):
             Glyph(name: "doc.on.clipboard", tint: state.tint)
         case .delivered(.inHistory, _):
@@ -258,6 +261,7 @@ private struct Mark: View {
             .accessibilityHidden(true)
         case .returnDropped:
             Glyph(name: "return", tint: state.tint)
+                .accessibilityHidden(true)
         case .preparingAsk:
             ProgressView()
                 .controlSize(.small)
@@ -277,9 +281,6 @@ private struct Mark: View {
             }
         case .noReply:
             Glyph(name: "bubble.left", tint: state.tint, font: OverlayStyle.outlineGlyphFont)
-                .accessibilityHidden(true)
-        case .failed:
-            Glyph(name: "exclamationmark.circle", tint: state.tint, font: OverlayStyle.outlineGlyphFont)
                 .accessibilityHidden(true)
         }
     }

@@ -10,7 +10,7 @@ pub(super) fn run() -> anyhow::Result<()> {
     let events = DaemonSession::connect_at(&paths)?.events()?;
     for event in events {
         let written = match event? {
-            DaemonEvent::Dictation(DictationStage::Failed(code)) => {
+            DaemonEvent::Dictation(DictationStage::Failed { code, .. }) => {
                 outln!("failed {}", code.label())
             }
             DaemonEvent::Dictation(stage) => outln!("{}", stage.label()),
