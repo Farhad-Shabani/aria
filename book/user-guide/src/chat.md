@@ -1,12 +1,16 @@
-{{#title Chat by voice or in a terminal - Aria User Guide}}
+{{#title Chat by voice, in the search bar, or in a terminal - Aria User Guide}}
 
 # Chat
 
-Ask a question by voice or in a terminal. **Your assistant may send your
-question, project files, and skill instructions to cloud services.** Aria sends
-your assistant text, never audio. Your assistant may [save chats](./privacy.md#chats)
-even with **Save history** off. To keep requests on your computer,
-[use a local model](#use-a-local-model).
+On your Mac, ask by voice or type in the
+[search bar](./search-bar.md#start-a-chat).
+**Your assistant may send your question, project files, and skill instructions
+to cloud services.** Aria sends your assistant text, never audio.
+
+Your assistant may [save chats](./privacy.md#chats) even with **Save history**
+off. To keep requests on your computer, [use a local model](#use-a-local-model).
+
+On macOS and Linux, you can [ask in a terminal](#ask-in-a-terminal).
 
 ## Before you start
 

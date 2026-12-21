@@ -1,4 +1,4 @@
-mod skills;
+pub(super) mod skills;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -433,6 +433,7 @@ mod tests {
                     workdir: directory.path(),
                     model_id,
                     resume,
+                    skill: None,
                 })
                 .prompt(
                     "hi",
@@ -481,6 +482,7 @@ mod tests {
                 workdir: directory.path(),
                 model_id: None,
                 resume: None,
+                skill: None,
             })
             .prompt(
                 "hi",
@@ -506,7 +508,10 @@ mod tests {
         }
         let codex = fake_codex(
             directory.path(),
-            Cli::Codex(user_home),
+            Cli::Codex {
+                codex_home: user_home,
+                user_home: directory.path().to_owned(),
+            },
             r#"[{"name":"node_repl"}]"#,
         );
 

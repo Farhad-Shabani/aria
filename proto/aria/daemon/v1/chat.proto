@@ -9,6 +9,9 @@ import "aria/daemon/v1/errors.proto";
 
 service ChatService {
   rpc ListAssistants(ListAssistantsRequest) returns (ListAssistantsResponse);
+  // Lists personal skills for a new chat without asking the model.
+  // Requires a persistent daemon and a Unix socket.
+  rpc ListChatSkills(ListChatSkillsRequest) returns (ListChatSkillsResponse);
   rpc ListModels(ListAssistantModelsRequest) returns (ListAssistantModelsResponse);
   // Unix socket only. Sends one group per assistant as it finishes, then
   // closes. A source failure leaves the other groups available.
@@ -83,6 +86,15 @@ service ChatService {
   // assistant's run. It answers once its own typing ends. A caller that
   // goes away first cancels it.
   rpc Deliver(DeliverRequest) returns (DeliverResponse);
+}
+
+message ListChatSkillsRequest {}
+
+message ListChatSkillsResponse {
+  AssistantId assistant_id = 1;
+  // Up to 256 distinct names in ascending order, each matching [a-z0-9_-]{1,64}.
+  // Empty if no personal skills are available.
+  repeated string names = 2;
 }
 
 message ListAssistantsRequest {
@@ -196,6 +208,7 @@ message AskRequest {
     FolderChat folder = 3;
     NamedChat named = 4;
     StartChat start = 5;
+    GuidedChat guided = 10;
   }
   string text = 6;
   // The text came from a recording the own-voice gate judged as the
@@ -243,16 +256,30 @@ message StartChat {
   // relative one is INVALID_REQUEST.
   string workdir = 1;
   // Text the chat is about, such as a dictation or a prompt result. The
-  // assistant reads it ahead of the chat's questions, and the chat is named
-  // after its first line. At most 128 KiB of UTF-8; blank is INVALID_REQUEST.
+  // assistant reads it before the questions. With history on, the daemon
+  // uses its first nonblank line to name the chat. At most 128 KiB of UTF-8.
+  // Blank text is INVALID_REQUEST.
   optional string quote = 2;
+}
+
+// Start a chat with a typed question. AskRequest.own_voice must be false.
+// Separate from StartChat so older servers reject it instead of ignoring the guide.
+message GuidedChat {
+  // Required absolute path, as in StartChat.
+  string workdir = 1;
+  // Required on the first question. Omitting the guide is INVALID_REQUEST.
+  // An unknown or disabled prompt or skill is PROMPT_MISSING.
+  oneof guide {
+    string prompt_id = 2;
+    // A name returned by ListChatSkills for this assistant.
+    string skill = 3;
+  }
 }
 
 message AskResponse {
   uint64 ticket = 1;
-  // The named chat the ask continues: the one `start` started, or
-  // the one `named` names. Absent for a folder's own chat and for a
-  // prompt run.
+  // The chat that `start` or `guided` creates, or that `named` continues.
+  // Absent for a folder's own chat and for a prompt run.
   ChatKey chat = 2;
 }
 

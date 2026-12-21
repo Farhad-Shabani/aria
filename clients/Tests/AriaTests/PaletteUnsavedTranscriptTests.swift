@@ -24,7 +24,7 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
         model.reset(prompts: [], isSystemTranscriptionRunning: false)
         if let history {
             model.keepsHistory = true
-            model.replace(entries: history)
+            model.replace(history: .init(query: "", section: nil, items: history))
         }
         model.replace(unsaved: unsaved)
         if let shown { model.open(unsaved: shown) }

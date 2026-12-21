@@ -80,10 +80,10 @@ pub use relay::SERVICE_TYPE as RELAY_SERVICE_TYPE;
 
 pub use crate::ipc::{ClientError, ConnectError, DaemonEvent, EventStream, TransportFailure};
 pub use aria_assistant::chat::{
-    Ambiguous, AskCall, AssistantKind, AssistantReadiness, BrowserOpener, ChatChoice, ChatReply,
-    ChatRequest, ChatRequestError, ChatStage, ChatStageKind, CheckedAssistant, CommandLineApp,
-    DiscoverError, Focus, Instructions, Project, ProjectsError, PromptCall, PromptChoice,
-    PromptInput, SignInMethod, SignInProgress, Step, Ticket,
+    Ambiguous, AskCall, AssistantKind, AssistantReadiness, BrowserOpener, ChatChoice, ChatGuide,
+    ChatReply, ChatRequest, ChatRequestError, ChatStage, ChatStageKind, CheckedAssistant,
+    CommandLineApp, DiscoverError, Focus, Instructions, Project, ProjectsError, PromptCall,
+    PromptChoice, PromptInput, SignInMethod, SignInProgress, Step, Ticket,
 };
 pub use aria_platform::delivery::OutputMode;
 pub use aria_settings::DeliveryMode;

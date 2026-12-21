@@ -9,20 +9,56 @@ use serde::Deserialize;
 use tempfile::TempDir;
 
 use crate::chat::assistants::skills::{self, MAX_SKILL_BYTES, Scan};
+use crate::chat::{AssistantError, Skill};
 
 pub(super) struct Guides {
     directory: TempDir,
     files: Vec<(String, String)>,
 }
 
+pub(in crate::chat::assistants) fn names(
+    home: &Path,
+    cancel: &CancelToken,
+) -> Result<Vec<String>, AssistantError> {
+    skills::catalog(cancel, |scan, names| {
+        visit(home, scan, |name, _, _, invocable| {
+            if invocable {
+                names.push(name.to_owned());
+            }
+            Ok(())
+        })
+    })
+}
+
 pub(super) fn prepare(
     home: &Path,
     work: &Path,
+    skill: Option<&Skill>,
     timeout: Duration,
     cancel: &CancelToken,
-) -> Option<Guides> {
-    skills::prepare(super::PROGRAM.binary, timeout, cancel, |scan| {
-        collect(home, work, scan)
+) -> Result<Option<Guides>, AssistantError> {
+    let selected = skill.map(|skill| skill.name.as_str());
+    skills::prepare(super::PROGRAM.binary, selected, timeout, cancel, |scan| {
+        let mut directory: Option<TempDir> = None;
+        let mut files = Vec::new();
+        let mut required = selected;
+        visit(home, scan, |name, description, body, invocable| {
+            let dir = match &directory {
+                Some(dir) => dir,
+                None => directory.insert(skills::staging_dir(work, "guides-")?),
+            };
+            let file = format!("{name}.md");
+            skills::write_file(&dir.path().join(&file), body)?;
+            files.push((file, description));
+            if invocable && required == Some(name) {
+                required = None;
+            }
+            Ok(())
+        })?;
+        if required.is_some() {
+            return Ok(None);
+        }
+        Ok(directory.map(|directory| Guides { directory, files }))
     })
 }
 
@@ -32,7 +68,11 @@ struct Manifest {
     exclude: BTreeSet<String>,
 }
 
-fn collect(home: &Path, work: &Path, scan: &mut Scan<'_>) -> io::Result<Option<Guides>> {
+fn visit(
+    home: &Path,
+    scan: &mut Scan<'_>,
+    mut accept: impl FnMut(&str, String, &str, bool) -> io::Result<()>,
+) -> io::Result<()> {
     let manifest: Manifest = scan.settings(&home.join(".gemini/config/skills.json"))?;
     // CLI-only roots take precedence and are exempt from manifest exclusions.
     let roots = [
@@ -42,8 +82,7 @@ fn collect(home: &Path, work: &Path, scan: &mut Scan<'_>) -> io::Result<Option<G
         (".agents/skills", true),
     ];
     let mut seen = BTreeSet::new();
-    let mut directory: Option<TempDir> = None;
-    let mut files = Vec::new();
+    let selected = scan.selected;
     for (root, filtered) in roots {
         scan.visit(&home.join(root), |name, path| {
             if (filtered && manifest.exclude.contains(name)) || seen.contains(name) {
@@ -51,6 +90,7 @@ fn collect(home: &Path, work: &Path, scan: &mut Scan<'_>) -> io::Result<Option<G
             }
             let text = match skills::read_file(path, MAX_SKILL_BYTES) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(error) if selected == Some(name) => return Err(error),
                 result => result,
             };
             // A disabled override shadows a shared skill. An empty folder does not.
@@ -68,17 +108,12 @@ fn collect(home: &Path, work: &Path, scan: &mut Scan<'_>) -> io::Result<Option<G
             {
                 return Ok(());
             }
-            let dir = match &directory {
-                Some(dir) => dir,
-                None => directory.insert(skills::staging_dir(work, "guides-")?),
-            };
-            let file = format!("{name}.md");
-            skills::write_file(&dir.path().join(&file), body)?;
-            files.push((file, description));
-            Ok(())
+            let invocable = header.user_invocable.unwrap_or(true)
+                && !header.disable_slash_command.unwrap_or(false);
+            accept(name, description, body, invocable)
         })?;
     }
-    Ok(directory.map(|directory| Guides { directory, files }))
+    Ok(())
 }
 
 // Antigravity reuses the original agent on resume, but each turn has a new
@@ -120,12 +155,7 @@ mod tests {
     fn scan(home: &Path) -> io::Result<Option<Guides>> {
         let work = home.join("work");
         fs::create_dir(&work)?;
-        Ok(prepare(
-            home,
-            &work,
-            PREPARATION_LIMIT,
-            &CancelToken::never(),
-        ))
+        Ok(prepare(home, &work, None, PREPARATION_LIMIT, &CancelToken::never()).unwrap())
     }
 
     #[test]
@@ -162,6 +192,21 @@ mod tests {
         let catalog = chat_message(Some(&guides), "Draft it");
         assert!(!catalog.contains("hidden.md"));
         assert!(!dir.join("hidden.md").exists());
+        let assistant = crate::chat::CliAssistant::for_id(
+            aria_settings::config::AssistantId::Antigravity,
+            home.path(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            assistant
+                .skill_names::<AssistantError>(
+                    || panic!("no project required"),
+                    &CancelToken::never()
+                )
+                .unwrap(),
+            ["brief", "draft", "other", "synced"]
+        );
         Ok(())
     }
 
@@ -199,6 +244,39 @@ mod tests {
         let catalog = chat_message(Some(&guides), "Draft it");
         assert!(catalog.contains("Draft a reply"));
         assert!(!catalog.contains("manual") && !catalog.contains("Keep it short."));
+        write_skill(
+            &shared.join("auto"),
+            "---\ndescription: Automatic\nuser-invocable: false\n---\nAutomatic only.",
+        )?;
+        assert_eq!(
+            names(home.path(), &CancelToken::never()).unwrap(),
+            ["brief"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_guide_write_is_not_a_missing_skill() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        write_skill(
+            &home.path().join(".agents/skills/draft"),
+            "---\ndescription: Draft a reply\n---\nBe brief.",
+        )?;
+        let work = home.path().join("missing");
+        let skill = Skill {
+            name: "draft".to_owned(),
+            invocation: crate::chat::assistants::Invocation::Antigravity,
+            profile: None,
+        };
+        let cancel = CancelToken::never();
+        assert!(matches!(
+            prepare(home.path(), &work, Some(&skill), PREPARATION_LIMIT, &cancel),
+            Err(AssistantError::SkillPreparation(error)) if error.kind() == io::ErrorKind::NotFound
+        ));
+        assert!(matches!(
+            prepare(home.path(), &work, None, PREPARATION_LIMIT, &cancel),
+            Ok(None)
+        ));
         Ok(())
     }
 
@@ -212,6 +290,7 @@ mod tests {
         fs::create_dir(home.path().join(".agents"))?;
         fs::write(home.path().join(".agents/skills"), "not a directory")?;
         assert!(scan(home.path())?.is_none());
+        assert!(names(home.path(), &CancelToken::never()).is_err());
         assert!(fs::read_dir(home.path().join("work"))?.next().is_none());
         Ok(())
     }

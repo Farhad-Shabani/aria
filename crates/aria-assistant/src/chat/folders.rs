@@ -2,6 +2,7 @@
 //! apart from the resume record, so a new assistant session, a failed resume,
 //! or the resume record's cap never loses the folder.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -18,8 +19,6 @@ use super::sessions::{RecordError, lock, read_records, write_records};
 const MAX_RECORDS: usize = 1_000;
 
 const RECORD: &str = "chat folder record";
-
-const MAX_NAME_TRIES: usize = 1_000;
 
 const DEFAULT_NAME_CHARS: usize = 40;
 
@@ -95,18 +94,23 @@ impl ChatFolders {
         let base = default_name(question);
         let _lock = lock(&self.lock);
         let mut records = read_records::<FolderRecord>(&self.path, RECORD)?;
-        let free = (1..=MAX_NAME_TRIES)
-            .map(|try_number| match try_number {
-                1 => base.clone(),
-                n => format!("{base} {n}"),
-            })
-            .filter_map(|name| ChatName::new(&name).ok())
-            .map(|name| ChatKey { assistant_id, name })
-            .find(|chat| {
-                let key = SessionKey::named(chat);
-                records.iter().all(|record| record.key != key)
-            })
-            .ok_or(StartError::NoFreeName)?;
+        let names = records
+            .iter()
+            .filter(|record| record.key.assistant_id == assistant_id.name())
+            .map(|record| record.key.name.as_str())
+            .collect::<HashSet<_>>();
+        let candidate = if names.contains(base.as_str()) {
+            (2..=names.len() + 1)
+                .map(|n| format!("{base} {n}"))
+                .find(|name| !names.contains(name.as_str()))
+                .ok_or(StartError::NoFreeName)?
+        } else {
+            base
+        };
+        let free = ChatKey {
+            assistant_id,
+            name: ChatName::new(&candidate).map_err(|_| StartError::NoFreeName)?,
+        };
         records.push(FolderRecord {
             key: SessionKey::named(&free),
             workdir: workdir.to_path_buf(),
@@ -244,6 +248,30 @@ mod tests {
             assistant_id: AssistantId::ClaudeCode,
             name: ChatName::new(name).unwrap(),
         })
+    }
+
+    #[test]
+    fn a_full_record_still_has_a_free_name_before_eviction() {
+        let (_directory, store) = opened();
+        let full = (1..=MAX_RECORDS)
+            .map(|n| FolderRecord {
+                key: if n == 1 {
+                    named("Chat")
+                } else {
+                    named(&format!("Chat {n}"))
+                },
+                workdir: PathBuf::from("/work"),
+            })
+            .collect::<Vec<_>>();
+        write_records(&store.path, RECORD, &full).unwrap();
+
+        let start = || {
+            store
+                .start_new(AssistantId::ClaudeCode, "Chat", Path::new("/work"))
+                .unwrap()
+        };
+        assert_eq!(start().as_str(), format!("Chat {}", MAX_RECORDS + 1));
+        assert_eq!(start().as_str(), "Chat");
     }
 
     #[test]

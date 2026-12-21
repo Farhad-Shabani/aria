@@ -77,6 +77,9 @@ A prompt without a shortcut runs from the search bar:
 
 The first nine prompts that are on get a number.
 
+To [start a chat with a prompt](./search-bar.md#start-a-chat) instead,
+type `/` before its name.
+
 ## Edit or remove
 
 - **Edit it:** Select it in the search bar and press **⌘E**, or edit its file.

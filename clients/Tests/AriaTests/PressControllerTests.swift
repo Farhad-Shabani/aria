@@ -11,7 +11,7 @@ final class PressControllerTests: XCTestCase {
     private static func chatEffects(refusing failure: DaemonFailure? = nil) -> Chats.Effects {
         .init(
             resolve: { Self.chat },
-            start: { _, _, _, _ in
+            start: { _, _, _, _, _ in
                 if let failure { throw failure }
                 return StartedChat(ticket: 7, chat: minted)
             },
@@ -239,7 +239,7 @@ final class PressControllerTests: XCTestCase {
     func testASecondAskCanRecordWhileTheFirstWaitsForItsTicket() async throws {
         var first: CheckedContinuation<StartedChat, Error>?
         var chatEffects = Self.chatEffects()
-        chatEffects.start = { _, _, _, _ in try await withCheckedThrowingContinuation { first = $0 } }
+        chatEffects.start = { _, _, _, _, _ in try await withCheckedThrowingContinuation { first = $0 } }
         chatEffects.ask = { _, _, _, _, _ in
             XCTFail()
             return 0

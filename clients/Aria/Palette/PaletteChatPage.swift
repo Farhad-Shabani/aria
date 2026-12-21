@@ -87,7 +87,7 @@ struct PaletteChatPage: View {
         } else if let notice = history.notice {
             Text(notice)
         } else if !controller.model.keepsHistory {
-            Text("Nothing is saved.")
+            Text(LocalizedStringKey(PaletteModel.historyOffNotice))
         }
     }
 }

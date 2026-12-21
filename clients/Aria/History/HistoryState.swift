@@ -44,10 +44,18 @@ final class HistoryState: ObservableObject {
         var waitForRegenerate: () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }
     }
 
-    @Published private(set) var items: [HistoryItem] = [] {
-        didSet { days = HistoryDay.grouping(items) }
+    struct Results: Equatable {
+        let query: String
+        let section: HistorySection?
+        var items: [HistoryItem]
+
+        var byDay: Self {
+            Self(query: query, section: section, items: HistoryDay.grouping(items).flatMap(\.items))
+        }
     }
-    @Published private(set) var days: [HistoryDay] = []
+
+    @Published private(set) var results: Results?
+    var items: [HistoryItem] { results?.items ?? [] }
     @Published private(set) var selectedID: UInt64?
     @Published private(set) var detail: HistoryItem?
     @Published private(set) var isLoading = false
@@ -84,10 +92,10 @@ final class HistoryState: ObservableObject {
     /// `nil` lists every section.
     private(set) var section: HistorySection?
 
-    func open() {
+    func open(query: String = "", section: HistorySection? = nil) {
         isOpen = true
-        query = ""
-        section = nil
+        self.query = query
+        self.section = section
         refresh()
     }
 
@@ -114,6 +122,20 @@ final class HistoryState: ObservableObject {
         refresh(debounce: isTyping)
     }
 
+    func waitForSearch(matching text: String) async -> Bool {
+        // Saving a dictation or chat can replace the task without changing the query.
+        while query == text, isLoading, !Task.isCancelled, let listTask {
+            await listTask.value
+        }
+        return isOpen && !isClearing && query == text && results?.query == text && results?.section == section
+    }
+
+    private func invalidateResults() {
+        results = nil
+        next = nil
+        select(nil)
+    }
+
     func refresh(debounce: Bool = false, preservingError: Bool = false) {
         guard !isClearing else { return }
         listTask?.cancel()
@@ -121,15 +143,11 @@ final class HistoryState: ObservableObject {
         let generation = listGeneration
         let requestedQuery = query
         let requestedSection = section
-        guard requestedQuery.utf8.count <= Self.maximumQueryBytes else {
-            isLoading = false
-            error = .queryTooLong
-            return
-        }
         isLoading = true
         if !preservingError && error != .clearUncertain { error = nil }
         listTask = Task {
             do {
+                guard requestedQuery.utf8.count <= Self.maximumQueryBytes else { throw HistoryFailure.queryTooLong }
                 if debounce { try await Task.sleep(for: .milliseconds(250)) }
                 var page = try await effects.list(requestedQuery, requestedSection, nil)
                 while let selectedID, !page.items.contains(where: { $0.id == selectedID }), let cursor = page.next {
@@ -140,7 +158,7 @@ final class HistoryState: ObservableObject {
                     page.warning = following.warning ?? page.warning
                 }
                 guard generation == listGeneration, !Task.isCancelled else { return }
-                items = page.items
+                results = Results(query: requestedQuery, section: requestedSection, items: page.items)
                 next = page.next
                 notice = clearNotice ?? page.warning
                 clearNotice = nil
@@ -149,6 +167,7 @@ final class HistoryState: ObservableObject {
                 select(id ?? items.first?.id)
             } catch {
                 guard generation == listGeneration, !Task.isCancelled else { return }
+                invalidateResults()
                 isLoading = false
                 self.error = error as? HistoryFailure ?? .failed
             }
@@ -166,7 +185,7 @@ final class HistoryState: ObservableObject {
                 // History can change between pages, so a page can bring a chat already shown.
                 let existing = Set(items.map(\.id))
                 let chats = Set(items.compactMap(\.chat))
-                items.append(
+                results?.items.append(
                     contentsOf: page.items.filter { item in
                         !existing.contains(item.id) && !(item.chat.map(chats.contains) ?? false)
                     })
@@ -200,7 +219,7 @@ final class HistoryState: ObservableObject {
                     guard generation == detailGeneration, !Task.isCancelled else { return }
                     detail = entry
                     if let index = items.firstIndex(where: { $0.id == id }) {
-                        items[index] = entry
+                        results?.items[index] = entry
                     }
                     isLoadingDetail = false
                     guard entry.isRegenerating else { return }
@@ -213,7 +232,7 @@ final class HistoryState: ObservableObject {
                 self.error = failure
                 // History removed it since the list loaded, as it does once the transcript file is gone.
                 if failure == .missing {
-                    items.removeAll { $0.id == id }
+                    results?.items.removeAll { $0.id == id }
                     select(nil)
                 }
             }
@@ -287,7 +306,7 @@ final class HistoryState: ObservableObject {
             do {
                 let renamed = try await effects.rename(id, title)
                 guard !Task.isCancelled else { return }
-                if let index = items.firstIndex(where: { $0.id == id }) { items[index] = renamed }
+                if let index = items.firstIndex(where: { $0.id == id }) { results?.items[index] = renamed }
                 if detail?.id == id { detail = renamed }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -313,7 +332,7 @@ final class HistoryState: ObservableObject {
                 let key = try await effects.renameChat(chat, trimmed)
                 guard !Task.isCancelled else { return }
                 for index in items.indices where items[index].chat == chat {
-                    items[index].chat = key
+                    results?.items[index].chat = key
                 }
                 renamed(key)
             } catch {
@@ -351,7 +370,7 @@ final class HistoryState: ObservableObject {
                 let recovered = try await effects.regenerate(entry.id)
                 guard !Task.isCancelled else { return }
                 if let index = items.firstIndex(where: { $0.id == entry.id }) {
-                    items[index] = recovered
+                    results?.items[index] = recovered
                 }
                 if selectedID == entry.id { detail = recovered }
                 refresh()
@@ -372,7 +391,7 @@ final class HistoryState: ObservableObject {
                 try await effects.delete(id)
                 guard !Task.isCancelled else { return }
                 let index = items.firstIndex { $0.id == id }
-                items.removeAll { $0.id == id }
+                results?.items.removeAll { $0.id == id }
                 let wasSelected = selectedID == id
                 if wasSelected {
                     let neighbor = index.flatMap { items.isEmpty ? nil : items[min($0, items.count - 1)].id }
@@ -397,7 +416,7 @@ final class HistoryState: ObservableObject {
             do {
                 try await effects.deleteChat(chat)
                 guard !Task.isCancelled else { return }
-                items.removeAll { $0.chat == chat }
+                results?.items.removeAll { $0.chat == chat }
                 deleted()
                 if let id = selectedID, row?.id == id { select(items.first?.id) }
                 refresh()
@@ -428,15 +447,12 @@ final class HistoryState: ObservableObject {
             do {
                 let result = try await effects.clear()
                 guard !Task.isCancelled else { return }
-                items = []
-                selectedID = nil
-                detail = nil
-                next = nil
+                isClearing = false
+                invalidateResults()
                 clearNotice =
                     result.isCleanupPending
                     ? "History cleared. Aria will finish removing some recordings later." : nil
                 notice = clearNotice
-                isClearing = false
                 refresh()
             } catch {
                 guard !Task.isCancelled else { return }

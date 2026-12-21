@@ -624,7 +624,7 @@ mod tests {
         !matches!(call(channel, path).await, Err(status) if status.code() == tonic::Code::Unimplemented)
     }
 
-    const EVERY_SERVICE: [&str; 23] = [
+    const EVERY_SERVICE: [&str; 24] = [
         "/aria.daemon.v1.RelayService/Relay",
         "/aria.daemon.v1.RelayService/Deliver",
         "/aria.daemon.v1.RelayService/Push",
@@ -635,6 +635,7 @@ mod tests {
         "/aria.daemon.v1.WatchPairingService/PairWatch",
         "/grpc.health.v1.Health/Check",
         "/aria.daemon.v1.ChatService/Ask",
+        "/aria.daemon.v1.ChatService/ListChatSkills",
         "/aria.daemon.v1.DictationService/Stop",
         "/aria.daemon.v1.EventsService/Subscribe",
         "/aria.daemon.v1.HistoryService/List",

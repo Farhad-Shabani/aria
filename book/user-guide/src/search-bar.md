@@ -1,12 +1,12 @@
-{{#title Search history and run commands from the search bar - Aria User Guide}}
+{{#title Search history, run commands, or start a chat - Aria User Guide}}
 
 # Search bar
 
 Available on Mac.
 
-Use the search bar to find past dictations, transcripts, and chats. When you
-run a prompt on an entry, Aria sends its text to
-[your assistant](./privacy.md#prompts).
+Search history, run a command, or start a chat. Aria sends your chat
+questions to [your assistant](./chat.md#before-you-start). When you run
+a [prompt](./privacy.md#prompts) on an entry, Aria sends the entry's text.
 
 To open the search bar, hold the Aria key and tap **Command**. You can
 [change this shortcut](./settings.md#change-a-shortcut).
@@ -33,6 +33,25 @@ search bar instead.
 
 <aria-pill-run script="search"></aria-pill-run>
 
+## Start a chat
+
+**Your assistant may send your question and project files to cloud services.**
+To keep questions on your computer,
+[use a local model](./chat.md#use-a-local-model).
+
+1. With **All** selected, type your question.
+2. Select **Start New Chat** below the matches. If nothing matches, Aria
+   selects it for you.
+3. Press **Return** to send.
+
+Type `/` to choose a saved prompt or personal skill. If you know its name,
+type it after `/`, add your message, and press **Return**.
+
+Unlike a [prompt shortcut](./prompts.md#use-a-prompt), a prompt in chat
+doesn't limit [access to project files](./privacy.md#chats).
+
+<aria-window view="home" query="/draft Thank Sam for the update" label="Return starts a chat with Claude Code using the draft skill."></aria-window>
+
 ## Act on an entry
 
 | Press | To |
@@ -51,8 +70,8 @@ instructions as a prompt.
 
 ## Run a command
 
-Type a command's name and press **Return**. To see only commands and prompts,
-start with `/`. For example, `/mic` finds **Choose Microphone…**.
+Type a command's name and press **Return**. Start with `/` to skip history.
+For example, `/mic` finds **Choose Microphone…**.
 
 <aria-window view="commands" label="Commands and prompts without history entries"></aria-window>
 

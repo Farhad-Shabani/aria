@@ -113,11 +113,62 @@ pub struct CliAssistant {
     cli: Cli,
 }
 
+#[derive(Clone, Default)]
+pub struct CliConfig {
+    pub claude_config_dir: Option<PathBuf>,
+    pub codex_home: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub struct Skill {
+    name: String,
+    invocation: Invocation,
+    profile: Option<String>,
+}
+
+#[derive(Debug)]
+enum Invocation {
+    Claude,
+    Codex(PathBuf),
+    Antigravity,
+}
+
+impl Skill {
+    pub fn with_profile(mut self, profile: Option<String>) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    fn prompt(&self, text: &str) -> String {
+        let name = &self.name;
+        let mut prompt = match &self.invocation {
+            Invocation::Claude => return format!("/aria:{name} {text}"),
+            Invocation::Codex(path) => format!("[${name}]({}) ", path.display()),
+            Invocation::Antigravity => format!("Use the Aria guide {name}.md.\n\n"),
+        };
+        if let Some(profile) = &self.profile {
+            prompt.push_str(profile);
+            prompt.push_str("\n\n");
+        }
+        prompt.push_str(text);
+        prompt
+    }
+}
+
 impl CliAssistant {
-    pub fn for_id(id: AssistantId, home: &Path, codex_home: &Path) -> Option<Self> {
+    pub fn for_id(id: AssistantId, home: &Path, config: &CliConfig) -> Option<Self> {
         let cli = match id {
-            AssistantId::ClaudeCode => Cli::Claude(home.into()),
-            AssistantId::Codex => Cli::Codex(codex_home.into()),
+            AssistantId::ClaudeCode => Cli::Claude {
+                home: home.into(),
+                config: config.claude_config_dir.clone(),
+            },
+            AssistantId::Codex => Cli::Codex {
+                codex_home: config
+                    .codex_home
+                    .clone()
+                    .unwrap_or_else(|| home.join(".codex")),
+                user_home: home.into(),
+            },
             AssistantId::Antigravity => Cli::Antigravity(home.into()),
             AssistantId::LocalModel => return None,
         };
@@ -125,6 +176,66 @@ impl CliAssistant {
             binary: Cow::Borrowed(Path::new(cli.program().binary)),
             cli,
         })
+    }
+
+    pub fn is_skill_name(name: &str) -> bool {
+        skills::valid_name(name)
+    }
+
+    pub fn skill_names<E: From<AssistantError>>(
+        &self,
+        workdir: impl FnOnce() -> Result<PathBuf, E>,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, E> {
+        if cancel.is_cancelled() {
+            return Err(AssistantError::Cancelled.into());
+        }
+        let mut names = match &self.cli {
+            Cli::Claude { home, config } => {
+                claude::skills::names(home, config.as_deref(), &workdir()?, cancel)?
+            }
+            Cli::Codex {
+                codex_home,
+                user_home,
+            } => codex::skills::catalog(codex_home, user_home, cancel)?
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect(),
+            Cli::Antigravity(home) => antigravity::skills::names(home, cancel)?,
+        };
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
+    }
+
+    pub fn skill(
+        &self,
+        name: String,
+        workdir: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Option<Skill>, AssistantError> {
+        let invocation = match &self.cli {
+            Cli::Claude { home, config } => {
+                claude::skills::names(home, config.as_deref(), workdir, cancel)?
+                    .contains(&name)
+                    .then_some(Invocation::Claude)
+            }
+            Cli::Codex {
+                codex_home,
+                user_home,
+            } => codex::skills::catalog(codex_home, user_home, cancel)?
+                .into_iter()
+                .find(|(candidate, _)| *candidate == name)
+                .map(|(_, path)| Invocation::Codex(path)),
+            Cli::Antigravity(home) => antigravity::skills::names(home, cancel)?
+                .contains(&name)
+                .then_some(Invocation::Antigravity),
+        };
+        Ok(invocation.map(|invocation| Skill {
+            name,
+            invocation,
+            profile: None,
+        }))
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -160,8 +271,8 @@ impl Assistant for CliAssistant {
     fn models(&self, cancel: &CancelToken) -> Result<Vec<AssistantModel>, AssistantError> {
         let command = self.cli.account_command(&self.binary)?;
         match self.cli {
-            Cli::Claude(_) => claude::models(command, cancel),
-            Cli::Codex(_) => codex::models(command, cancel),
+            Cli::Claude { .. } => claude::models(command, cancel),
+            Cli::Codex { .. } => codex::models(command, cancel),
             Cli::Antigravity(_) => antigravity::models(command, cancel),
         }
     }
@@ -176,6 +287,7 @@ impl Assistant for CliAssistant {
             workdir: spec.workdir.to_path_buf(),
             model_id: spec.model_id.map(str::to_owned),
             resume: spec.resume.map(str::to_owned),
+            skill: spec.skill,
         }
     }
 
@@ -190,13 +302,13 @@ impl Assistant for CliAssistant {
         let path = directory.path();
         let model = request.model_id;
         match &self.cli {
-            Cli::Claude(_) => run.execute(
+            Cli::Claude { .. } => run.execute(
                 claude::prompt_command(&self.binary, path, model),
                 None,
                 |output| claude::parse_prompt(&output.stdout),
             ),
-            Cli::Codex(home) => run.execute(
-                codex::prompt_command(&self.binary, path, home, model, cancel)?,
+            Cli::Codex { codex_home, .. } => run.execute(
+                codex::prompt_command(&self.binary, path, codex_home, model, cancel)?,
                 None,
                 |output| codex::parse_prompt(&output.stdout),
             ),
@@ -219,16 +331,22 @@ const UNFAMILIAR_STATUS: &str = "its status check gave an answer Aria doesn’t 
 const UNREADABLE_STATUS: &str = "its status check couldn’t be read";
 #[derive(Clone, Debug)]
 enum Cli {
-    Claude(PathBuf),
-    Codex(PathBuf),
+    Claude {
+        home: PathBuf,
+        config: Option<PathBuf>,
+    },
+    Codex {
+        codex_home: PathBuf,
+        user_home: PathBuf,
+    },
     Antigravity(PathBuf),
 }
 
 impl Cli {
     fn program(&self) -> &'static Program {
         match self {
-            Self::Claude(_) => &claude::PROGRAM,
-            Self::Codex(_) => &codex::PROGRAM,
+            Self::Claude { .. } => &claude::PROGRAM,
+            Self::Codex { .. } => &codex::PROGRAM,
             Self::Antigravity(_) => &antigravity::PROGRAM,
         }
     }
@@ -302,6 +420,7 @@ pub struct CliSession {
     workdir: PathBuf,
     model_id: Option<String>,
     resume: Option<String>,
+    skill: Option<Skill>,
 }
 
 impl Session for CliSession {
@@ -313,19 +432,27 @@ impl Session for CliSession {
         timeout: Duration,
     ) -> Result<String, AssistantError> {
         let CliAssistant { cli, binary } = &self.assistant;
-        let run = Run::new(text, cancel, timeout);
+        let skill = self.skill.take();
+        let input = match &skill {
+            Some(skill) => Cow::Owned(skill.prompt(text)),
+            None => Cow::Borrowed(text),
+        };
+        let run = Run::new(input, cancel, timeout);
         let resume = self.resume.as_deref();
         let spec = SessionSpec {
             workdir: &self.workdir,
             model_id: self.model_id.as_deref(),
             resume,
+            skill,
         };
         let reply = match cli {
-            Cli::Claude(home) => claude::run_chat(run, binary, home, spec, steps),
-            Cli::Codex(home) => run.execute(
+            Cli::Claude { home, config } => {
+                claude::run_chat(run, binary, home, config.as_deref(), spec, steps)
+            }
+            Cli::Codex { codex_home, .. } => run.execute(
                 codex::chat_command(binary, spec, cancel)?,
                 Some(&mut progress(&codex::PROGRAM, steps, |line| {
-                    codex::step(line, home)
+                    codex::step(line, codex_home)
                 })),
                 |output| codex::parse_chat(&output.stdout, resume),
             ),
@@ -359,7 +486,7 @@ impl<'a> Run<'a> {
 
     fn prepare<T>(
         &mut self,
-        prepare: impl FnOnce(Duration, &CancelToken) -> T,
+        prepare: impl FnOnce(Duration, &CancelToken) -> Result<T, AssistantError>,
     ) -> Result<T, AssistantError> {
         let started = Instant::now();
         let prepared = prepare(self.timeout, self.cancel);
@@ -367,7 +494,7 @@ impl<'a> Run<'a> {
             return Err(AssistantError::Cancelled);
         }
         self.preparation = started.elapsed();
-        Ok(prepared)
+        prepared
     }
 
     fn execute<T>(

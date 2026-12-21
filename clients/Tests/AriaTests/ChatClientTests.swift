@@ -180,10 +180,68 @@ final class ChatClientTests: XCTestCase {
         XCTAssertEqual(request.prompt, .instructions("List the action items."))
     }
 
+    func testChatSkillsBelongToTheAssistantThatListedThem() throws {
+        let longest = String(repeating: "z", count: 64)
+        var response = Aria_Daemon_V1_ListChatSkillsResponse()
+        response.assistantID = .localModel
+        XCTAssertEqual(try ChatClient.chatSkills(from: response), [])
+
+        response.assistantID = .antigravity
+        response.names = ["review-2_notes", longest]
+        XCTAssertEqual(
+            try ChatClient.chatSkills(from: response),
+            [
+                .skill(name: "review-2_notes", assistantID: .antigravity),
+                .skill(name: longest, assistantID: .antigravity),
+            ])
+    }
+
+    func testChatSkillsRejectInvalidSourcesNamesAndOrdering() {
+        let invalid: [(Aria_Daemon_V1_AssistantId, [String])] = [
+            (.unspecified, []), (.UNRECOGNIZED(99), ["review"]), (.localModel, ["review"]),
+            (.codex, [""]), (.codex, ["review", "review"]), (.codex, ["review", "edit"]),
+            (.codex, ["../private"]), (.codex, ["edit\nnotes"]), (.codex, ["Review"]), (.codex, ["café"]),
+            (.codex, [String(repeating: "x", count: 65)]), (.codex, (100...356).map { String($0) }),
+        ]
+        for (assistant, names) in invalid {
+            let response = Aria_Daemon_V1_ListChatSkillsResponse.with {
+                $0.assistantID = assistant
+                $0.names = names
+            }
+            XCTAssertThrowsError(try ChatClient.chatSkills(from: response)) {
+                XCTAssertEqual($0 as? DaemonFailure, .invalidResponse)
+            }
+        }
+    }
+
+    func testAGuidedQuestionSendsOnlyThePromptIDOrSkillNameOutsideTheText() {
+        let target = ChatTarget(workdir: "/code/aria", assistantID: .codex)
+        let guides: [(ChatGuide, Aria_Daemon_V1_GuidedChat.OneOf_Guide)] = [
+            (.prompt(id: "edit", name: "Review"), .promptID("edit")),
+            (.skill(name: "review", assistantID: .codex), .skill("review")),
+        ]
+        for (guide, expected) in guides {
+            let request = ChatClient.startRequest(
+                text: "Check the launch notes.", context: .guide(guide), at: target, ownVoice: false,
+                tapCancels: false)
+            XCTAssertFalse(request.tapCancels)
+            XCTAssertEqual(request.text, "Check the launch notes.")
+            XCTAssertEqual(request.assistantID, .codex)
+            XCTAssertEqual(
+                request.chat,
+                .guided(
+                    .with {
+                        $0.workdir = "/code/aria"
+                        $0.guide = expected
+                    }))
+            XCTAssertFalse(request.hasOutputMode)
+        }
+    }
+
     func testANewChatAsksTheDaemonToNameItInTheFolderInFront() {
         let request = ChatClient.startRequest(
-            text: "When is lunch?", quoting: nil, at: ChatTarget(workdir: "/code/aria", assistantID: .codex),
-            ownVoice: true)
+            text: "When is lunch?", context: nil, at: ChatTarget(workdir: "/code/aria", assistantID: .codex),
+            ownVoice: true, tapCancels: true)
 
         XCTAssertEqual(request.text, "When is lunch?")
         XCTAssertEqual(request.assistantID, .codex)
@@ -193,8 +251,8 @@ final class ChatClientTests: XCTestCase {
         XCTAssertFalse(request.hasOutputMode, "nothing is typed into the app in front")
         XCTAssertEqual(
             ChatClient.startRequest(
-                text: "Make it shorter", quoting: "Launch notes",
-                at: ChatTarget(workdir: "/code/aria", assistantID: .codex), ownVoice: false
+                text: "Make it shorter", context: .quote(text: "Launch notes", entry: 2),
+                at: ChatTarget(workdir: "/code/aria", assistantID: .codex), ownVoice: false, tapCancels: false
             ).start.quote, "Launch notes", "a chat started from a text sends it as its quote")
     }
 

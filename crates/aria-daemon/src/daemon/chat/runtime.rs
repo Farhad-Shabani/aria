@@ -12,12 +12,12 @@ use super::error::{ChatError, ResolveError};
 use aria_assistant::chat::ChatConfig;
 use aria_assistant::chat::{
     Ask, AskCall, Assistant, AssistantError, AssistantModel, AssistantStatus, ChatChoice,
-    ChatEventEmitter, ChatFolders, ChatReply, ChatRequest, ChatStage, ChatStageKind,
-    ChatSubscribers, ChatTarget, CliAssistant, DeliverCall, LocalAssistant, ModelGroup,
+    ChatEventEmitter, ChatFolders, ChatGuide, ChatReply, ChatRequest, ChatStage, ChatStageKind,
+    ChatSubscribers, ChatTarget, CliAssistant, CliConfig, DeliverCall, LocalAssistant, ModelGroup,
     ModelSource, Projects, PromptCall, PromptChoice, PromptInput, PromptInstructions,
     PromptRequest, PromptRun, Recalled, RenameError, Session, SessionHistory, SessionKey,
-    SessionSpec, SessionStore, SignInError, SignInMethod, SignInProgress, Step, StepSink, Ticket,
-    quoted, read_instructions, validate_offer,
+    SessionSpec, SessionStore, SignInError, SignInMethod, SignInProgress, Skill, Step, StepSink,
+    Ticket, quoted, read_instructions, validate_offer,
 };
 use aria_assistant::memory::MemoryConfig;
 use aria_assistant::memory::{DB_FILE, Store, load_profile_block};
@@ -33,12 +33,13 @@ use aria_provider::ProviderError;
 use aria_settings::config::AssistantId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_settings::{
-    ApplicationId, ChatKey, ChatName, LocalProvider, Prompt, PromptId, PromptKind, Quote,
+    ApplicationId, ChatKey, ChatName, LocalProvider, Prompt, PromptId, PromptKind, Prompts, Quote,
     SettingsCache, SettingsStore,
 };
 use aria_voice::config::SpeakerConfig;
 use aria_voice::history::{HistoryContent, HistoryEntry, HistoryError, NewAsk};
 use aria_voice::speaker::{ProfileStore, Role};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -103,6 +104,7 @@ impl ChatJob {
 #[derive(Debug)]
 pub(in crate::daemon) struct AskJob {
     text: String,
+    guide: Option<Guide>,
     place: Place,
     assistant_id: AssistantId,
     model_id: Option<String>,
@@ -111,6 +113,17 @@ pub(in crate::daemon) struct AskJob {
     output_mode: Option<OutputMode>,
     own_voice: bool,
     tap_cancels: bool,
+}
+
+#[derive(Debug)]
+enum Guide {
+    Prompt(String),
+    Skill(Skill),
+}
+
+struct TurnInput<'a> {
+    text: Cow<'a, str>,
+    skill: Option<Skill>,
 }
 
 /// Where an ask runs, as far as it's known before the ask's turn.
@@ -167,7 +180,7 @@ impl AskJob {
 
 pub(in crate::daemon) struct ChatRuntime {
     home: PathBuf,
-    codex_home: PathBuf,
+    cli_config: CliConfig,
     /// Read per chat, so a reply never types into an app with Aria off.
     settings: Arc<SettingsStore>,
     /// Read per chat, so an edit applies to the next chat.
@@ -203,7 +216,7 @@ impl ChatRuntime {
     ) -> Self {
         Self {
             home: context.home.clone(),
-            codex_home: context.codex_home.clone(),
+            cli_config: context.cli_config.clone(),
             settings,
             cache,
             history,
@@ -236,7 +249,36 @@ impl ChatRuntime {
     }
 
     fn cli(&self, id: AssistantId) -> Option<CliAssistant> {
-        CliAssistant::for_id(id, &self.home, &self.codex_home)
+        CliAssistant::for_id(id, &self.home, &self.cli_config)
+    }
+
+    pub(in crate::daemon) fn chat_skills(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(AssistantId, Vec<String>), ResolveError> {
+        if cancel.is_cancelled() {
+            return Err(ResolveError::Cancelled);
+        }
+        let settings = self.cache.effective();
+        let assistant_id = aria_settings::Settings::from_file(&settings)
+            .map_err(ResolveError::Settings)?
+            .resolve_assistant_id();
+        let Some(cli) = self.cli(assistant_id) else {
+            return Ok((assistant_id, Vec::new()));
+        };
+        let names = cli.skill_names(
+            || {
+                let config = load_chat(&settings);
+                let focused = Projects::focused_path(&self.home, &config, cancel)
+                    .map_err(ResolveError::Projects)?;
+                self.resolve_workdir(&config, focused.as_deref())
+            },
+            cancel,
+        )?;
+        if cancel.is_cancelled() {
+            return Err(ResolveError::Cancelled);
+        }
+        Ok((assistant_id, names))
     }
 
     pub(in crate::daemon) fn model_group(
@@ -408,7 +450,14 @@ impl ChatRuntime {
 
     /// Binds the model the call runs and names a chat it starts,
     /// recording that chat's folder: nobody else knows the name yet.
-    pub(in crate::daemon) fn prepare_ask(&self, call: AskCall) -> Result<AskJob, ChatError> {
+    pub(in crate::daemon) fn prepare_ask_with(
+        &self,
+        call: AskCall,
+        cancel: &CancelToken,
+    ) -> Result<AskJob, ChatError> {
+        if cancel.is_cancelled() {
+            return Err(AssistantError::Cancelled.into());
+        }
         let AskCall {
             text,
             chat,
@@ -425,48 +474,46 @@ impl ChatRuntime {
             .settings;
         let model_id = model_id.or_else(|| settings.model_id(assistant_id).map(str::to_owned));
         let provider = settings.provider_endpoint;
-        let (place, new_session) = match chat {
+        let (place, new_session, guide) = match chat {
             ChatChoice::Folder {
                 workdir,
                 new_session,
             } => {
                 require_directory(&workdir)?;
                 let name = None;
-                (Place::Folder { workdir, name }, new_session)
+                (Place::Folder { workdir, name }, new_session, None)
             }
             ChatChoice::Named {
                 name,
                 workdir,
                 new_session,
-            } => (Place::Named { name, workdir }, new_session),
+            } => (Place::Named { name, workdir }, new_session, None),
             ChatChoice::Start { workdir, quote } => {
                 require_directory(&workdir)?;
-                let named_after = quote.as_ref().map_or(text.as_str(), Quote::as_str);
-                let name = self
-                    .folders
-                    .start_new(assistant_id, named_after, &workdir)?;
-                let chat = ChatKey {
+                let place = self.start_chat(
                     assistant_id,
-                    name: name.clone(),
-                };
-                // A resume ID a deleted or dropped chat left under the name
-                // belongs to another chat.
-                let key = SessionKey::named(&chat);
-                if let Err(error) = self.sessions.forget(&key) {
-                    if let Err(error) = self.folders.forget(&key) {
-                        tracing::warn!(error = %error_chain(&error), "a chat that couldn't start kept its folder");
-                    }
-                    return Err(error.into());
+                    workdir,
+                    &text,
+                    quote,
+                    settings.history_enabled,
+                )?;
+                (place, false, None)
+            }
+            ChatChoice::Guided { workdir, guide } => {
+                require_directory(&workdir)?;
+                let guide =
+                    self.prepare_guide(guide, &settings.prompts, assistant_id, &workdir, cancel)?;
+                if cancel.is_cancelled() {
+                    return Err(AssistantError::Cancelled.into());
                 }
-                if let Some(quote) = quote {
-                    self.held.hold(chat, quote);
-                }
-                let name = Some(name);
-                (Place::Folder { workdir, name }, false)
+                let place =
+                    self.start_chat(assistant_id, workdir, &text, None, settings.history_enabled)?;
+                (place, false, Some(guide))
             }
         };
         Ok(AskJob {
             text,
+            guide,
             place,
             assistant_id,
             model_id,
@@ -475,6 +522,71 @@ impl ChatRuntime {
             output_mode,
             own_voice,
             tap_cancels,
+        })
+    }
+
+    fn prepare_guide(
+        &self,
+        guide: ChatGuide,
+        prompts: &Prompts,
+        assistant_id: AssistantId,
+        workdir: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Guide, ChatError> {
+        match guide {
+            ChatGuide::Prompt(id) => {
+                let prompt = prompts
+                    .find(id.as_str())
+                    .filter(|prompt| prompt.enabled())
+                    .ok_or(ChatError::GuideUnavailable)?;
+                let instructions = read_instructions(prompt.file())?;
+                Ok(Guide::Prompt(format!(
+                    "{}\n\n",
+                    instructions.as_str().trim_end()
+                )))
+            }
+            ChatGuide::Skill(name) => self
+                .cli(assistant_id)
+                .ok_or(ChatError::GuideUnavailable)?
+                .skill(name, workdir, cancel)?
+                .map(Guide::Skill)
+                .ok_or(ChatError::GuideUnavailable),
+        }
+    }
+
+    fn start_chat(
+        &self,
+        assistant_id: AssistantId,
+        workdir: PathBuf,
+        text: &str,
+        quote: Option<Quote>,
+        history_enabled: bool,
+    ) -> Result<Place, ChatError> {
+        // Folder and resume records persist even when history is off.
+        let named_after = if history_enabled {
+            quote.as_ref().map_or(text, Quote::as_str)
+        } else {
+            "Chat"
+        };
+        let name = self
+            .folders
+            .start_new(assistant_id, named_after, &workdir)?;
+        let chat = ChatKey {
+            assistant_id,
+            name: name.clone(),
+        };
+        // Reusing a name must not resume the previous chat.
+        let key = SessionKey::named(&chat);
+        if let Err(error) = self.sessions.forget(&key) {
+            if let Err(error) = self.folders.forget(&key) {
+                tracing::warn!(error = %error_chain(&error), "a chat that couldn't start kept its folder");
+            }
+            return Err(error.into());
+        }
+        self.held.replace(chat, quote);
+        Ok(Place::Folder {
+            workdir,
+            name: Some(name),
         })
     }
 
@@ -574,9 +686,7 @@ impl ChatRuntime {
         let mut steps = StepRelay::new(&self.emitter, ticket, assistant_id);
         steps.step(Step::Thinking);
         let outcome = match job {
-            ChatJob::Ask(job) => self
-                .resolve(job)
-                .and_then(|request| self.ask(&assistant, &mut steps, request, history, control)),
+            ChatJob::Ask(job) => self.ask(&assistant, &mut steps, job, history, control),
             ChatJob::Prompt(job) => self.run_prompt(&assistant, job.request, history, control),
         };
         self.report(ticket, assistant_id, outcome);
@@ -777,15 +887,22 @@ impl ChatRuntime {
             .resolve_assistant_id();
         let config = load_chat(&settings);
         let projects = Projects::load_with(&self.home, &config).map_err(ResolveError::Projects)?;
-        let focused = projects.focused().map(|project| &project.path);
-        let workdir = match focused.or(config.workdir.as_ref()) {
-            Some(path) => resolve_directory(path).map_err(ResolveError::Directory)?,
-            None => general_directory(&self.home).map_err(ResolveError::GeneralDirectory)?,
-        };
+        let focused = projects.focused().map(|project| project.path.as_path());
         Ok(ChatTarget {
-            workdir,
+            workdir: self.resolve_workdir(&config, focused)?,
             assistant_id,
         })
+    }
+
+    fn resolve_workdir(
+        &self,
+        config: &ChatConfig,
+        focused: Option<&Path>,
+    ) -> Result<PathBuf, ResolveError> {
+        match focused.or(config.workdir.as_deref()) {
+            Some(path) => resolve_directory(path).map_err(ResolveError::Directory),
+            None => general_directory(&self.home).map_err(ResolveError::GeneralDirectory),
+        }
     }
 
     fn chat_config(&self) -> ChatConfig {
@@ -796,10 +913,12 @@ impl ChatRuntime {
         &self,
         assistant: &A,
         steps: &mut StepRelay<'_>,
-        request: ChatRequest,
+        mut job: AskJob,
         history: Option<&HistoryStore>,
         control: &JobControl,
     ) -> Result<ChatStageKind, ChatError> {
+        let guide = job.guide.take();
+        let request = self.resolve(job)?;
         let cancel = control.cancellation();
         let config = self.chat_config();
         let started = (SystemTime::now(), Instant::now());
@@ -833,17 +952,39 @@ impl ChatRuntime {
         let memory = self.memory();
         let chat = request.chat();
         let held = chat.as_ref().and_then(|chat| self.held.get(chat));
-        let quote = self.ask_quote(&request, held.as_ref(), history)?;
-        let question = quoted(quote.as_ref(), &request.text);
-        let prompt = match memory
+        let profile = memory
             .as_ref()
-            .and_then(|memory| load_profile_block(&memory.dir))
-        {
-            Some(block) => format!("{block}\n\n{question}"),
-            None => question,
+            .and_then(|memory| load_profile_block(&memory.dir));
+        let input = match guide {
+            Some(Guide::Skill(skill)) => TurnInput {
+                text: Cow::Borrowed(&request.text),
+                skill: Some(skill.with_profile(profile)),
+            },
+            Some(Guide::Prompt(mut prefix)) => {
+                if let Some(block) = profile {
+                    prefix.push_str(&block);
+                    prefix.push_str("\n\n");
+                }
+                prefix.push_str(&request.text);
+                TurnInput {
+                    text: Cow::Owned(prefix),
+                    skill: None,
+                }
+            }
+            None => {
+                let quote = self.ask_quote(&request, held.as_ref(), history)?;
+                let question = quoted(quote.as_ref(), &request.text);
+                TurnInput {
+                    text: Cow::Owned(match profile {
+                        Some(block) => format!("{block}\n\n{question}"),
+                        None => question,
+                    }),
+                    skill: None,
+                }
+            }
         };
         let Reply { text, resume } =
-            self.turn(assistant, steps, &request, &prompt, config.timeout, cancel)?;
+            self.turn(assistant, steps, &request, input, config.timeout, cancel)?;
         if let Some(memory) = &memory
             && request.own_voice
         {
@@ -996,7 +1137,7 @@ impl ChatRuntime {
         assistant: &A,
         steps: &mut StepRelay<'_>,
         request: &ChatRequest,
-        prompt: &str,
+        input: TurnInput<'_>,
         timeout: Duration,
         cancel: &CancelToken,
     ) -> Result<Reply, ChatError> {
@@ -1014,8 +1155,9 @@ impl ChatRuntime {
             workdir: &request.workdir,
             model_id: request.model_id.as_deref(),
             resume: resume.as_deref(),
+            skill: input.skill,
         });
-        let text = match session.prompt(prompt, steps, cancel, timeout) {
+        let text = match session.prompt(&input.text, steps, cancel, timeout) {
             Ok(text) => text,
             Err(error) => {
                 let diagnosis = diagnose(assistant, request.assistant_id, error, cancel);
@@ -1318,8 +1460,13 @@ impl TypingTurns {
 struct HeldQuotes(Mutex<HashMap<ChatKey, Quote>>);
 
 impl HeldQuotes {
-    fn hold(&self, chat: ChatKey, quote: Quote) {
-        self.quotes().insert(chat, quote);
+    fn replace(&self, chat: ChatKey, quote: Option<Quote>) {
+        match quote {
+            Some(quote) => {
+                self.quotes().insert(chat, quote);
+            }
+            None => self.remove(&chat),
+        }
     }
 
     fn get(&self, chat: &ChatKey) -> Option<Quote> {
@@ -1571,6 +1718,10 @@ pub(super) mod tests {
     }
 
     impl ChatRuntime {
+        fn prepare_ask(&self, call: AskCall) -> Result<AskJob, ChatError> {
+            self.prepare_ask_with(call, &CancelToken::never())
+        }
+
         pub(in crate::daemon) fn settings(&self) -> &SettingsStore {
             &self.settings
         }
@@ -1599,7 +1750,7 @@ pub(super) mod tests {
         );
         let runtime = ChatRuntime {
             home: directory.to_path_buf(),
-            codex_home: directory.join(".codex"),
+            cli_config: CliConfig::default(),
             settings: Arc::new(SettingsStore::new(Arc::clone(&cache))),
             cache,
             history: Arc::new(HistoryStore::open(
@@ -2002,6 +2153,13 @@ pub(super) mod tests {
             gone.as_ref().map_err(RpcErrorCode::from).err(),
             Some(RpcErrorCode::PromptMissing)
         );
+        for id in ["off", "gone"] {
+            let guide = ChatGuide::Prompt(PromptId::new(id).unwrap());
+            let error = runtime
+                .prepare_ask(guided_call(home.path(), guide))
+                .expect_err("a disabled or missing prompt cannot start a chat");
+            assert_eq!(RpcErrorCode::from(&error), RpcErrorCode::PromptMissing);
+        }
     }
 
     #[test]
@@ -2328,6 +2486,274 @@ pub(super) mod tests {
         assert_eq!(reply.history_entry_id, Some(saved.id));
     }
 
+    fn guided_call(workdir: &Path, guide: ChatGuide) -> AskCall {
+        AskCall {
+            chat: ChatChoice::Guided {
+                workdir: workdir.to_path_buf(),
+                guide,
+            },
+            ..call("Ship Friday", workdir)
+        }
+    }
+
+    #[test]
+    fn a_guide_reaches_only_the_first_turn_and_never_the_saved_question() {
+        let home = tempfile::tempdir().unwrap();
+        let log = Arc::default();
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let id = PromptId::new("polish").unwrap();
+        let prompt = Prompt::new(
+            id.clone(),
+            "Polish".to_owned(),
+            PromptKind::Rewrite,
+            prompt_file(home.path(), "Make it formal.\n"),
+            true,
+            None,
+        )
+        .unwrap();
+        runtime
+            .settings
+            .modify(aria_settings::SettingsPatch {
+                prompts: Some(Prompts::new(vec![prompt]).unwrap()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let job = runtime
+            .prepare_ask(guided_call(home.path(), ChatGuide::Prompt(id)))
+            .unwrap();
+        let chat = job.chat().unwrap();
+        assert_eq!(chat.name.as_str(), "Ship Friday");
+        assert_eq!(job.text(), "Ship Friday");
+        let reply = replied(run(&runtime, &events, 1, job));
+        assert_eq!(
+            SavedHistory {
+                history: Some(&runtime.history),
+            }
+            .recall("session-1"),
+            Recalled {
+                quote: None,
+                asks: vec![Ask {
+                    request: "Ship Friday".to_owned(),
+                    reply,
+                }],
+            }
+        );
+        let next = runtime.prepare_ask(named_call(&chat.name, None)).unwrap();
+        replied(run(&runtime, &events, 2, next));
+        let log = log.lock().unwrap();
+        assert_eq!(log.prompts, ["Make it formal.\n\nShip Friday", "hello"]);
+        assert_eq!(log.sessions, [None, Some("session-1".to_owned())]);
+    }
+
+    fn skill_runtime(home: &Path) -> (ChatRuntime, std::sync::mpsc::Receiver<ChatStage>) {
+        let binary = home.join("assistant");
+        write_cli(
+            &binary,
+            br#"#!/bin/sh
+set -eu
+/bin/cat > "$0.input"
+printf '%s\n' "$@" > "$0.args"
+case "$*" in
+    *"mcp list --json") echo '[]' ;;
+    *"exec "*)
+        echo '{"type":"thread.started","thread_id":"c"}'
+        echo '{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"done"}}'
+        echo '{"type":"turn.completed"}' ;;
+    *"--agent "*)
+        echo '{"event":"init","conversation_id":"A","init":{"agent":"aria","permission_mode":"request-review"}}'
+        echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"A","num_turns":1,"response":"done"}}' ;;
+    *"--plugin-dir "*)
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --append-system-prompt-file) /bin/cat "$2" > "$0.memory" ;;
+                --plugin-dir) test -f "$2/skills/draft/SKILL.md" ;;
+            esac
+            shift
+        done
+        echo '{"type":"result","is_error":false,"result":"done","session_id":"C"}' ;;
+    *) exit 9 ;;
+esac
+"#,
+        );
+        let root = home.to_path_buf();
+        runtime_with(home, move |id| {
+            CliAssistant::for_id(id, &root, &CliConfig::default())
+                .unwrap()
+                .with_binary(binary.clone())
+        })
+    }
+
+    fn write_skill(directory: &Path, text: &str) {
+        std::fs::create_dir_all(directory).unwrap();
+        std::fs::write(directory.join("SKILL.md"), text).unwrap();
+    }
+
+    #[test]
+    fn a_skill_is_checked_in_the_asks_folder_before_the_chat_is_named() {
+        let (home, project) = home_with_project(true);
+        let (runtime, events) = skill_runtime(home.path());
+        write_skill(&home.path().join(".claude/skills/draft"), "Write a draft.");
+        let (assistant, names) = runtime.chat_skills(&CancelToken::never()).unwrap();
+        assert_eq!(assistant, AssistantId::ClaudeCode);
+        assert_eq!(names, ["draft"]);
+
+        std::fs::create_dir(project.join(".claude")).unwrap();
+        std::fs::write(
+            project.join(".claude/settings.json"),
+            r#"{"skillOverrides":{"draft":"off"}}"#,
+        )
+        .unwrap();
+        let guided = |workdir: &Path| guided_call(workdir, ChatGuide::Skill("draft".to_owned()));
+        let refused = runtime.prepare_ask(guided(&project)).unwrap_err();
+        assert_eq!(RpcErrorCode::from(&refused), RpcErrorCode::PromptMissing);
+        assert!(
+            runtime
+                .chat_skills(&CancelToken::never())
+                .unwrap()
+                .1
+                .is_empty()
+        );
+        std::fs::write(project.join(".claude/settings.json"), "invalid").unwrap();
+        assert!(runtime.prepare_ask(guided(&project)).is_err());
+        let job = runtime.prepare_ask(guided(home.path())).unwrap();
+        assert_eq!(job.chat(), Some(named_key("Ship Friday")));
+        replied(run(&runtime, &events, 1, job));
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("assistant.input")).unwrap(),
+            "/aria:draft Ship Friday"
+        );
+        assert_eq!(chats(&runtime)[0].text, "Ship Friday");
+    }
+
+    #[test]
+    fn claude_gets_memory_but_only_the_question_becomes_skill_arguments() {
+        let home = home_with_memory();
+        let (runtime, events) = skill_runtime(home.path());
+        write_skill(
+            &home.path().join(".claude/skills/draft"),
+            "Write about $ARGUMENTS.",
+        );
+        let job = runtime
+            .prepare_ask(guided_call(home.path(), ChatGuide::Skill("draft".into())))
+            .unwrap();
+        replied(run(&runtime, &events, 1, job));
+
+        let read = |file| std::fs::read_to_string(home.path().join(file)).unwrap();
+        assert_eq!(read("assistant.input"), "/aria:draft Ship Friday");
+        assert_eq!(read("assistant.memory"), "## About the user\n- Is Sam");
+        let args = read("assistant.args");
+        assert!(!args.contains("Is Sam") && !args.contains("Ship Friday"));
+        let profile = args
+            .lines()
+            .skip_while(|arg| *arg != "--append-system-prompt-file")
+            .nth(1)
+            .unwrap();
+        assert!(!Path::new(profile).exists());
+    }
+
+    #[test]
+    fn a_queued_skill_must_still_be_invocable_in_the_staged_snapshot() {
+        for (id, root, settings) in [
+            (AssistantId::ClaudeCode, ".claude", ".claude/settings.json"),
+            (
+                AssistantId::Antigravity,
+                ".agents",
+                ".gemini/config/skills.json",
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let (runtime, events) = skill_runtime(home.path());
+            let skills = home.path().join(root).join("skills");
+            let draft = skills.join("draft/SKILL.md");
+            let enabled = "---\ndescription: Write\n---\nDraft it.";
+            std::fs::create_dir_all(skills.join("draft")).unwrap();
+            write_skill(&skills.join("brief"), enabled);
+            for ticket in 1..=3 {
+                std::fs::write(&draft, enabled).unwrap();
+                let job = runtime
+                    .prepare_ask(AskCall {
+                        assistant_id: id,
+                        ..guided_call(home.path(), ChatGuide::Skill("draft".into()))
+                    })
+                    .unwrap();
+                match ticket {
+                    1 => std::fs::remove_file(&draft).unwrap(),
+                    2 => std::fs::write(
+                        &draft,
+                        "---\ndescription: Write\nuser-invocable: false\n---\nAutomatic only.",
+                    )
+                    .unwrap(),
+                    _ => {
+                        let path = home.path().join(settings);
+                        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                        std::fs::write(path, "invalid").unwrap();
+                    }
+                }
+                let outcome = run(&runtime, &events, ticket, job);
+                let expected = if ticket == 3 {
+                    RpcErrorCode::AssistantFailed
+                } else {
+                    RpcErrorCode::PromptMissing
+                };
+                assert!(
+                    matches!(
+                        outcome,
+                        ChatStageKind::Failed {
+                            code,
+                            ..
+                        } if code == expected
+                    ),
+                    "{id:?}: {outcome:?}"
+                );
+                assert!(!home.path().join("assistant.input").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_skill_targets_the_requested_assistant_and_never_a_local_model() {
+        let home = tempfile::tempdir().unwrap();
+        let (runtime, events) = skill_runtime(home.path());
+        let skill = home.path().join(".agents/skills/draft");
+        write_skill(
+            &skill,
+            "---\nname: draft\ndescription: Draft a note\n---\nWrite a draft.",
+        );
+        let guided = |assistant_id| AskCall {
+            assistant_id,
+            ..guided_call(home.path(), ChatGuide::Skill("draft".to_owned()))
+        };
+        for assistant_id in [AssistantId::LocalModel, AssistantId::ClaudeCode] {
+            assert!(matches!(
+                runtime.prepare_ask(guided(assistant_id)),
+                Err(ChatError::GuideUnavailable)
+            ));
+        }
+        let codex = runtime.prepare_ask(guided(AssistantId::Codex)).unwrap();
+        replied(run(&runtime, &events, 1, codex));
+        let input = home.path().join("assistant.input");
+        assert_eq!(
+            std::fs::read_to_string(&input).unwrap(),
+            format!(
+                "[$draft]({}/SKILL.md) Ship Friday",
+                skill.canonicalize().unwrap().display()
+            )
+        );
+        let antigravity = runtime
+            .prepare_ask(guided(AssistantId::Antigravity))
+            .unwrap();
+        replied(run(&runtime, &events, 2, antigravity));
+        let event: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
+        assert!(
+            event["message"]["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("Use the Aria guide draft.md.\n\nShip Friday")
+        );
+    }
+
     fn launch_notes() -> Quote {
         Quote::new("Launch notes\nShip Friday.".to_owned()).expect("a valid quote")
     }
@@ -2497,6 +2923,41 @@ pub(super) mod tests {
             folder_of(&runtime, named_call(&name, None)),
             Err(ChatError::UnknownChat)
         ));
+    }
+
+    #[test]
+    fn with_history_off_folder_records_contain_neither_questions_nor_quotes() {
+        let home = home_without_history();
+        let (runtime, _) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let plain = start(&runtime, home.path());
+        let quoted = runtime
+            .prepare_ask(quoted_call(home.path()))
+            .unwrap()
+            .chat()
+            .unwrap();
+        assert_ne!(plain, quoted);
+        let record = std::fs::read_to_string(home.path().join(CHAT_FOLDERS_FILE)).unwrap();
+        assert!(!record.contains("hello"));
+        assert!(!record.contains("Launch notes"));
+    }
+
+    #[test]
+    fn a_reused_chat_name_never_sends_the_dropped_chats_quote() {
+        let home = home_without_history();
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let first = runtime.prepare_ask(quoted_call(home.path())).unwrap();
+        let dropped = first.chat().unwrap();
+        replied(run(&runtime, &events, 1, first));
+        runtime
+            .folders
+            .forget(&SessionKey::named(&dropped))
+            .unwrap();
+
+        let fresh = start(&runtime, home.path());
+        assert_eq!(fresh, dropped);
+        replied(named_turn(&runtime, &events, 2, &fresh, home.path(), false));
+        assert_eq!(log.lock().unwrap().prompts[1], "again");
     }
 
     #[test]
@@ -2990,6 +3451,7 @@ pub(super) mod tests {
         fn from(request: ChatRequest) -> Self {
             Self {
                 text: request.text,
+                guide: None,
                 place: Place::Folder {
                     workdir: request.workdir,
                     name: request.name,
@@ -3657,15 +4119,31 @@ pub(super) mod tests {
         assert!(record.contains("session-1"), "{record}");
     }
 
-    fn codex_turn_with_unreadable_credentials(work: &Path) -> ChatStageKind {
+    fn write_cli(binary: &Path, script: &[u8]) {
         use aria_primitives::process::{self, Bounds, Capture};
         use std::process::Command;
 
-        let binary = work.join("codex");
         // A child writes the executable so concurrent forks cannot inherit
         // a writable descriptor and make Linux refuse to execute it.
         let written = process::run(
-            Command::new("/usr/bin/tee").env_clear().arg(&binary),
+            Command::new("/usr/bin/tee").env_clear().arg(binary),
+            script,
+            Bounds {
+                timeout: Duration::from_secs(5),
+                stdout: Capture::KeepHead(0),
+                stderr: Capture::KeepHead(0),
+            },
+            &CancelToken::never(),
+        )
+        .expect("writes the fake CLI");
+        assert!(written.status.success());
+        std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn codex_turn_with_unreadable_credentials(work: &Path) -> ChatStageKind {
+        let binary = work.join("codex");
+        write_cli(
+            &binary,
             br#"#!/bin/sh
 case "$*" in
     *"mcp list --json") echo '[]' ;;
@@ -3680,19 +4158,10 @@ case "$*" in
     *) exit 9 ;;
 esac
 "#,
-            Bounds {
-                timeout: Duration::from_secs(5),
-                stdout: Capture::KeepHead(0),
-                stderr: Capture::KeepHead(0),
-            },
-            &CancelToken::never(),
-        )
-        .expect("writes the fake Codex CLI");
-        assert!(written.status.success());
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let home = work.join(".codex");
+        );
+        let home = work.to_owned();
         let (runtime, events) = runtime_with(work, move |id| {
-            CliAssistant::for_id(id, &home, &home)
+            CliAssistant::for_id(id, &home, &CliConfig::default())
                 .unwrap()
                 .with_binary(binary.clone())
         });
@@ -3914,6 +4383,48 @@ esac
     }
 
     #[test]
+    fn listing_personal_skills_without_focus_skips_project_discovery() {
+        for id in [
+            AssistantId::ClaudeCode,
+            AssistantId::LocalModel,
+            AssistantId::Codex,
+            AssistantId::Antigravity,
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir(home.path().join(".aria")).unwrap();
+            std::fs::write(
+                home.path().join(".aria/settings.toml"),
+                format!(
+                    "[assistant]\nid = '{}'\nproject_roots = ['~/missing']\n",
+                    id.name()
+                ),
+            )
+            .unwrap();
+            let (runtime, _) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+            assert_eq!(
+                runtime.chat_skills(&CancelToken::never()).unwrap(),
+                (id, vec![])
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_skill_catalog_is_not_an_empty_list() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".aria")).unwrap();
+        std::fs::write(
+            home.path().join(".aria/settings.toml"),
+            "[assistant]\nid = 'codex'\n",
+        )
+        .unwrap();
+        std::fs::create_dir(home.path().join(".codex")).unwrap();
+        std::fs::write(home.path().join(".codex/config.toml"), "invalid = [").unwrap();
+        let (runtime, _) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let error = runtime.chat_skills(&CancelToken::never()).unwrap_err();
+        assert_eq!(RpcErrorCode::from(&error), RpcErrorCode::AssistantFailed);
+    }
+
+    #[test]
     fn resolving_does_not_substitute_a_general_folder_for_a_bad_project_root() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join(".aria")).unwrap();
@@ -3966,7 +4477,7 @@ esac
     }
 
     fn missing_cli(id: AssistantId) -> CliAssistant {
-        CliAssistant::for_id(id, Path::new("/nonexistent"), Path::new("/nonexistent"))
+        CliAssistant::for_id(id, Path::new("/nonexistent"), &CliConfig::default())
             .unwrap()
             .with_binary("/nonexistent/claude".into())
     }

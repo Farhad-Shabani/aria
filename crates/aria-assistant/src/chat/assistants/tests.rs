@@ -6,8 +6,14 @@ use crate::chat::cli_child::testing::{
     PATIENCE, detach_a_pipe_holder, fake_executable, stop_the_pipe_holder,
 };
 
-pub(super) const TEST_CLAUDE: Cli = Cli::Claude(PathBuf::new());
-pub(super) const TEST_CODEX: Cli = Cli::Codex(PathBuf::new());
+pub(super) const TEST_CLAUDE: Cli = Cli::Claude {
+    home: PathBuf::new(),
+    config: None,
+};
+pub(super) const TEST_CODEX: Cli = Cli::Codex {
+    codex_home: PathBuf::new(),
+    user_home: PathBuf::new(),
+};
 const TEST_AGY: Cli = Cli::Antigravity(PathBuf::new());
 
 #[derive(Default)]
@@ -20,10 +26,37 @@ impl StepSink for Steps {
 }
 
 #[test]
+fn a_missing_skill_directory_is_empty_but_an_unreadable_one_fails_discovery() {
+    for (id, root) in [
+        (AssistantId::ClaudeCode, ".claude/skills"),
+        (AssistantId::Antigravity, ".agents/skills"),
+        (AssistantId::Codex, ".codex/skills"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let assistant = CliAssistant::for_id(id, home.path(), &CliConfig::default()).unwrap();
+        let workdir = || Ok::<_, AssistantError>(home.path().to_owned());
+        let cancel = CancelToken::new();
+        assert!(assistant.skill_names(workdir, &cancel).unwrap().is_empty());
+        let path = home.path().join(root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "not a directory").unwrap();
+        assert!(matches!(
+            assistant.skill_names(workdir, &cancel),
+            Err(AssistantError::Failed(_))
+        ));
+        cancel.cancel();
+        assert!(matches!(
+            assistant.skill_names(workdir, &cancel),
+            Err(AssistantError::Cancelled)
+        ));
+    }
+}
+
+#[test]
 fn each_command_line_app_names_the_status_command_its_check_runs() {
     for &id in AssistantId::ALL {
         let dir = Path::new("/test");
-        let Some(assistant) = CliAssistant::for_id(id, dir, dir) else {
+        let Some(assistant) = CliAssistant::for_id(id, dir, &CliConfig::default()) else {
             assert!(AssistantKind::of(id).command_line_app().is_none());
             continue;
         };
@@ -79,7 +112,7 @@ fn model_discovery_uses_each_assistants_configured_binary() {
     let cancel = CancelToken::never();
     for assistant in AssistantId::ALL
         .iter()
-        .filter_map(|&id| CliAssistant::for_id(id, directory.path(), directory.path()))
+        .filter_map(|&id| CliAssistant::for_id(id, directory.path(), &CliConfig::default()))
     {
         let result = assistant.with_binary(binary.clone()).models(&cancel);
         assert!(matches!(result, Err(AssistantError::Missing { binary: path }) if path == binary));

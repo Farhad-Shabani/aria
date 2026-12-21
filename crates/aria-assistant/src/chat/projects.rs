@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use aria_kit::cancel::CancelToken;
 use rustix::fs::{Mode, OFlags};
 
 use crate::chat::ChatConfig;
@@ -32,6 +33,25 @@ pub struct Projects {
 }
 
 impl Projects {
+    pub fn focused_path(
+        home: &Path,
+        config: &ChatConfig,
+        cancel: &CancelToken,
+    ) -> Result<Option<PathBuf>, ProjectsError> {
+        check_cancelled(cancel)?;
+        let saved = load_focus(home);
+        check_cancelled(cancel)?;
+        let Some(saved) = saved.map_err(ProjectsError::Focus)? else {
+            return Ok(None);
+        };
+        let Some(path) = focused_child(&saved, &config.project_roots, cancel)? else {
+            return Ok(None);
+        };
+        let valid = is_repo(&path);
+        check_cancelled(cancel)?;
+        Ok(valid.then_some(path))
+    }
+
     pub fn load_with(home: &Path, config: &ChatConfig) -> Result<Self, ProjectsError> {
         let known = discover(&config.project_roots)?;
         let focused = load_focus(home)
@@ -65,6 +85,9 @@ impl Projects {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectsError {
+    #[error("project discovery cancelled")]
+    Cancelled,
+
     #[error(transparent)]
     Discover(#[from] DiscoverError),
 
@@ -98,9 +121,61 @@ pub enum DiscoverError {
     },
 }
 
-/// Direct children of each root with a `.git` entry. A worktree keeps
-/// `.git` as a file, so existence is the test, not the kind. Paths are
-/// canonical so one repo reached through two roots counts once.
+fn check_cancelled(cancel: &CancelToken) -> Result<(), ProjectsError> {
+    if cancel.is_cancelled() {
+        return Err(ProjectsError::Cancelled);
+    }
+    Ok(())
+}
+
+fn focused_child(
+    saved: &Path,
+    roots: &[PathBuf],
+    cancel: &CancelToken,
+) -> Result<Option<PathBuf>, ProjectsError> {
+    let Some(name) = saved.file_name() else {
+        return Ok(None);
+    };
+    let resolve = |child: &Path| -> Result<Option<PathBuf>, ProjectsError> {
+        let path = child.canonicalize();
+        check_cancelled(cancel)?;
+        Ok(path.ok().filter(|path| path == saved))
+    };
+    for root in roots {
+        if let Some(path) = resolve(&root.join(name))? {
+            return Ok(Some(path));
+        }
+    }
+
+    // The saved path omits the symlink's name. Only direct links under a root qualify.
+    for root in roots {
+        let with_root = |source| DiscoverError::Unreadable {
+            root: root.clone(),
+            source,
+        };
+        let entries = std::fs::read_dir(root);
+        check_cancelled(cancel)?;
+        for entry in entries.map_err(with_root)? {
+            check_cancelled(cancel)?;
+            let entry = entry.map_err(with_root)?;
+            let kind = entry.file_type();
+            check_cancelled(cancel)?;
+            if kind.map_err(with_root)?.is_symlink()
+                && let Some(path) = resolve(&entry.path())?
+            {
+                return Ok(Some(path));
+            }
+        }
+        check_cancelled(cancel)?;
+    }
+    Ok(None)
+}
+
+fn is_repo(path: &Path) -> bool {
+    // Linked worktrees use a file for `.git`.
+    path.join(".git").exists()
+}
+
 fn discover(roots: &[PathBuf]) -> Result<Vec<Project>, DiscoverError> {
     let mut projects: Vec<Project> = Vec::new();
     for root in roots {
@@ -110,7 +185,7 @@ fn discover(roots: &[PathBuf]) -> Result<Vec<Project>, DiscoverError> {
         };
         for entry in std::fs::read_dir(root).map_err(with_root)? {
             let path = entry.map_err(with_root)?.path();
-            if !path.join(".git").exists() {
+            if !is_repo(&path) {
                 continue;
             }
             let path = path.canonicalize().map_err(with_root)?;
@@ -395,6 +470,115 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "failed to list projects under /definitely/not/here"
+        );
+    }
+
+    fn config(root: &Path) -> ChatConfig {
+        ChatConfig {
+            workdir: None,
+            project_roots: vec![root.to_path_buf()],
+            timeout: std::time::Duration::from_secs(30),
+            delivery_timeout: std::time::Duration::from_secs(1),
+        }
+    }
+
+    fn save_focus(home: &Path, path: &Path) {
+        std::fs::create_dir_all(home.join(".aria")).unwrap();
+        let project = Project {
+            name: path.file_name().unwrap().to_str().unwrap().to_owned(),
+            path: path.canonicalize().unwrap(),
+        };
+        Focus::on(home, project).store().unwrap();
+    }
+
+    #[test]
+    fn no_focus_needs_no_project_roots_to_be_readable() {
+        let home = tempfile::tempdir().unwrap();
+        let config = config(&home.path().join("missing"));
+        assert_eq!(
+            Projects::focused_path(home.path(), &config, &CancelToken::never()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn focus_ignores_spoken_name_conflicts_but_requires_a_git_entry() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("code");
+        let worktree = root.join("Writ");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: elsewhere").unwrap();
+        repo(&root, "Wri-t");
+        save_focus(home.path(), &worktree);
+        let config = config(&root);
+        let focused = || Projects::focused_path(home.path(), &config, &CancelToken::never());
+
+        assert_eq!(focused().unwrap(), Some(worktree.canonicalize().unwrap()));
+        std::fs::remove_file(worktree.join(".git")).unwrap();
+        assert_eq!(focused().unwrap(), None);
+    }
+
+    #[test]
+    fn a_nested_repo_only_stays_in_focus_while_linked_directly_under_a_root() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".aria")).unwrap();
+        let root = home.path().join("code");
+        repo(&root, "nested/Writ");
+        let target = root.join("nested/Writ");
+        let link = root.join("alias");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let config = config(&root);
+        let projects = Projects::load_with(home.path(), &config).unwrap();
+        let Mention::One(project) = projects.mentioned("Writ") else {
+            panic!("voice discovery missed the linked repo");
+        };
+        projects.focus(project).store().unwrap();
+        let focused = || Projects::focused_path(home.path(), &config, &CancelToken::never());
+
+        assert_eq!(focused().unwrap(), Some(target.canonicalize().unwrap()));
+        std::fs::remove_file(link).unwrap();
+        assert_eq!(focused().unwrap(), None);
+    }
+
+    #[test]
+    fn a_replacement_link_does_not_redirect_focus_to_another_repo() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("code");
+        repo(&root, "Writ");
+        let original = root.join("Writ");
+        save_focus(home.path(), &original);
+        let outside = home.path().join("outside");
+        std::fs::rename(&original, &outside).unwrap();
+        std::os::unix::fs::symlink(outside, original).unwrap();
+
+        assert_eq!(
+            Projects::focused_path(home.path(), &config(&root), &CancelToken::never()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn cancellation_interrupts_the_search_for_a_link_to_an_outside_repo() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let home = tempfile::tempdir().unwrap();
+        repo(home.path(), "outside");
+        save_focus(home.path(), &home.path().join("outside"));
+        let root = home.path().join("code");
+        for i in 0..32 {
+            repo(&root, &i.to_string());
+        }
+        let config = config(&root);
+        let checks = AtomicUsize::new(0);
+        let cancel = CancelToken::from_fn(move || checks.fetch_add(1, Ordering::Relaxed) >= 10);
+
+        assert!(matches!(
+            Projects::focused_path(home.path(), &config, &cancel),
+            Err(ProjectsError::Cancelled)
+        ));
+        assert_eq!(
+            Projects::focused_path(home.path(), &config, &CancelToken::never()).unwrap(),
+            None
         );
     }
 

@@ -11,23 +11,59 @@ use rustix::fs::{Mode, OFlags};
 use serde::Deserialize;
 use tempfile::TempDir;
 
+use crate::chat::AssistantError;
+
 const MAX_ENTRIES: usize = 256;
 pub(super) const MAX_SKILL_BYTES: u64 = 64 * 1024;
-const MAX_SETTINGS_BYTES: u64 = 512 * 1024;
+pub(super) const MAX_SETTINGS_BYTES: u64 = 512 * 1024;
 pub(super) const PREPARATION_LIMIT: Duration = Duration::from_secs(1);
+
+pub(super) fn catalog<T>(
+    cancel: &CancelToken,
+    collect: impl FnOnce(&mut Scan<'_>, &mut Vec<T>) -> io::Result<()>,
+) -> Result<Vec<T>, AssistantError> {
+    let mut names = Vec::new();
+    let result = Scan::new(None, PREPARATION_LIMIT, cancel)
+        .and_then(|mut scan| scan.collect(|scan| collect(scan, &mut names)));
+    if cancel.is_cancelled() {
+        return Err(AssistantError::Cancelled);
+    }
+    match result {
+        Ok(()) => Ok(names),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            Err(AssistantError::Timeout(PREPARATION_LIMIT))
+        }
+        Err(error) => {
+            tracing::warn!(kind = ?error.kind(), "could not list personal skills");
+            Err(AssistantError::Failed(
+                "the skill list could not be read".to_owned(),
+            ))
+        }
+    }
+}
 
 pub(super) fn prepare<T>(
     provider: &str,
+    selected: Option<&str>,
     timeout: Duration,
     cancel: &CancelToken,
     collect: impl FnOnce(&mut Scan<'_>) -> io::Result<Option<T>>,
-) -> Option<T> {
-    match Scan::new(timeout, cancel).and_then(|mut scan| collect(&mut scan)) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
+) -> Result<Option<T>, AssistantError> {
+    let result = Scan::new(selected, timeout, cancel).and_then(|mut scan| scan.collect(collect));
+    if cancel.is_cancelled() {
+        return Err(AssistantError::Cancelled);
+    }
+    match result {
+        Ok(None) if selected.is_some() => Err(AssistantError::SkillUnavailable),
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) if selected.is_none() => {
             tracing::warn!(provider, kind = ?error.kind(), "skipping personal skills");
-            None
+            Ok(None)
         }
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            Err(AssistantError::Timeout(timeout.min(PREPARATION_LIMIT)))
+        }
+        Err(error) => Err(AssistantError::SkillPreparation(error)),
     }
 }
 
@@ -44,16 +80,22 @@ pub(super) fn write_file(path: &Path, text: &str) -> io::Result<()> {
 
 pub(super) struct Scan<'a> {
     mounts: Mounts,
+    pub(super) selected: Option<&'a str>,
     deadline: Instant,
     cancel: &'a CancelToken,
     remaining: usize,
 }
 
 impl<'a> Scan<'a> {
-    fn new(timeout: Duration, cancel: &'a CancelToken) -> io::Result<Self> {
+    fn new(
+        selected: Option<&'a str>,
+        timeout: Duration,
+        cancel: &'a CancelToken,
+    ) -> io::Result<Self> {
         let deadline = Instant::now() + timeout.min(PREPARATION_LIMIT);
         Ok(Self {
             mounts: Mounts::load().map_err(io::Error::other)?,
+            selected,
             deadline,
             cancel,
             remaining: MAX_ENTRIES,
@@ -65,6 +107,13 @@ impl<'a> Scan<'a> {
             return Err(io::ErrorKind::TimedOut.into());
         }
         Ok(())
+    }
+
+    fn collect<T>(&mut self, collect: impl FnOnce(&mut Self) -> io::Result<T>) -> io::Result<T> {
+        self.check()?;
+        let result = collect(self);
+        self.check()?;
+        result
     }
 
     // Even checking existence on a stalled network volume can outlive the turn.
@@ -112,8 +161,10 @@ impl<'a> Scan<'a> {
                 continue;
             };
             // Dotfile managers link skill folders. Never follow a link at SKILL.md.
-            let Ok(Some(directory)) = self.local(&entry.path()) else {
-                continue;
+            let directory = match self.local(&entry.path()) {
+                Ok(Some(directory)) => directory,
+                Err(error) if self.selected == Some(name) => return Err(error),
+                _ => continue,
             };
             let file = directory.join("SKILL.md");
             if trusted_directory(&directory) && !self.mounts.is_mount_point(&file) {
@@ -225,6 +276,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_catalog_that_runs_out_of_time_does_not_return_partial_results() {
+        let result = catalog(&CancelToken::never(), |scan, names| {
+            names.push("draft".to_owned());
+            scan.deadline = Instant::now();
+            Ok(())
+        });
+        assert!(matches!(result, Err(AssistantError::Timeout(_))));
+    }
+
+    #[test]
     fn a_network_skill_does_not_block_a_local_neighbor() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let home = root.path().canonicalize()?;
@@ -235,7 +296,7 @@ mod tests {
         symlink(remote.join("draft"), skills.join("draft"))?;
         symlink(remote.join("settings.json"), home.join("settings.json"))?;
         let cancel = CancelToken::never();
-        let mut scan = Scan::new(PREPARATION_LIMIT, &cancel)?;
+        let mut scan = Scan::new(None, PREPARATION_LIMIT, &cancel)?;
         scan.mounts = Mounts::from_network([remote.clone()]);
         let mut names = Vec::new();
         scan.visit(&skills, |name, _| {

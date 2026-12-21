@@ -1,4 +1,4 @@
-mod skills;
+pub(super) mod skills;
 
 use std::fs;
 use std::io::{self, Write};
@@ -143,8 +143,15 @@ pub(super) fn run_chat(
     if let Some(id) = spec.resume {
         command.args(["--conversation", id]);
     }
-    let guides = turn
-        .prepare(|timeout, cancel| skills::prepare(user_home, &workspace.work, timeout, cancel))?;
+    let guides = turn.prepare(|timeout, cancel| {
+        skills::prepare(
+            user_home,
+            &workspace.work,
+            spec.skill.as_ref(),
+            timeout,
+            cancel,
+        )
+    })?;
     turn.input = user_event(&skills::chat_message(guides.as_ref(), &turn.input)).into();
     let mut report = progress(&PROGRAM, steps, |line| step(line, guides.as_ref()));
     turn.execute(command, Some(&mut report), |output| {
@@ -484,9 +491,10 @@ mod tests {
         let guides = skills::prepare(
             home.path(),
             work.path(),
+            None,
             Duration::from_secs(1),
             &CancelToken::never(),
-        );
+        )?;
         let dir = fs::read_dir(work.path())?.next().unwrap()?.path();
         let draft = &dir.join("draft.md");
         let read =
@@ -618,7 +626,7 @@ cat <<'EVENTS'
 {"event":"result","result":{"status":"SUCCESS","conversation_id":"original","num_turns":2,"response":"answer"}}
 EVENTS"#,
         );
-        let assistant = CliAssistant::for_id(AssistantId::Antigravity, &home, &home)
+        let assistant = CliAssistant::for_id(AssistantId::Antigravity, &home, &Default::default())
             .unwrap()
             .with_binary(binary);
         let never = CancelToken::never();
@@ -632,6 +640,7 @@ EVENTS"#,
             workdir: &project,
             model_id: Some("gemini-test"),
             resume: Some("original"),
+            skill: None,
         };
         let mut session = assistant.open(spec);
         let mut steps = Steps::default();
@@ -703,7 +712,7 @@ case "$*" in
     ;;
 esac"#,
         );
-        let assistant = CliAssistant::for_id(AssistantId::Antigravity, &home, &home)
+        let assistant = CliAssistant::for_id(AssistantId::Antigravity, &home, &Default::default())
             .unwrap()
             .with_binary(binary);
         let never = CancelToken::never();
@@ -712,6 +721,7 @@ esac"#,
             workdir: &project,
             model_id: None,
             resume: None,
+            skill: None,
         });
         for (description, body) in [
             ("Draft a message", "Use one sentence."),
@@ -770,7 +780,8 @@ esac"#,
             std::env::home_dir().unwrap().join("Library"),
             home.join("Library"),
         )?;
-        let assistant = CliAssistant::for_id(AssistantId::Antigravity, &home, &home).unwrap();
+        let assistant =
+            CliAssistant::for_id(AssistantId::Antigravity, &home, &Default::default()).unwrap();
         let never = CancelToken::never();
         let timeout = Duration::from_secs(60);
         ensure!(
@@ -799,6 +810,7 @@ esac"#,
                 workdir: &project,
                 model_id: Some(model),
                 resume,
+                skill: None,
             })
         };
         let mut first = chat(None);

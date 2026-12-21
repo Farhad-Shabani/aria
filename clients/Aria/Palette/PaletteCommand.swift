@@ -5,6 +5,8 @@ struct PaletteCommand: Equatable, Identifiable {
         case startTranscription
         case startDictation
         case startAsk
+        case startChat(String, guide: ChatGuide? = nil)
+        case useGuide(ChatGuide)
         case runPrompt(id: String)
         /// `nil` opens the pane Settings last showed.
         case openSettings(SettingsPaneRequest.Destination?)
@@ -55,6 +57,33 @@ struct PaletteCommand: Equatable, Identifiable {
         PaletteCommand(
             id: "new-chat", title: "Ask \(assistantName ?? "Your Assistant")", symbol: "bubble.left", number: nil,
             chord: nil, keywords: ["question", "chat"], action: .startAsk)
+    }
+    private static let startChatTitle = "Start New Chat"
+
+    static func startChat(_ question: String, assistantName: String?, guide: ChatGuide?) -> PaletteCommand {
+        PaletteCommand(
+            id: "chat:typed", title: startChatTitle, symbol: "bubble.left", number: nil, chord: nil,
+            detail: assistantName, action: .startChat(question, guide: guide))
+    }
+    static func useGuide(_ guide: ChatGuide, message: String? = nil) -> PaletteCommand {
+        let id: String
+        let detail: String
+        switch guide {
+        case .prompt(let promptID, _):
+            id = "prompt-\(promptID)"
+            detail = "Prompt"
+        case .skill(let name, _):
+            id = "skill-\(name)"
+            detail = "Skill"
+        }
+        if let message {
+            return PaletteCommand(
+                id: "chat:\(id)", title: startChatTitle, symbol: guide.symbol, number: nil,
+                chord: nil, detail: detail, action: .startChat(message, guide: guide))
+        }
+        return PaletteCommand(
+            id: id, title: guide.name, symbol: guide.symbol, number: nil, chord: nil,
+            detail: detail, action: .useGuide(guide))
     }
     static func history(_ section: HistorySection) -> PaletteCommand {
         PaletteCommand(
@@ -125,4 +154,13 @@ struct PaletteCommand: Equatable, Identifiable {
     static let setUp = PaletteCommand(
         id: "set-up", title: "Set Up Aria…", symbol: "wand.and.stars", number: nil, chord: nil,
         keywords: ["setup"], action: .openSetup)
+}
+
+extension ChatGuide {
+    var symbol: String {
+        switch self {
+        case .prompt: "text.bubble"
+        case .skill: "sparkles"
+        }
+    }
 }

@@ -162,6 +162,25 @@ impl wire::chat_service_server::ChatService for ChatRpc {
         Ok(Response::new(assistants.into()))
     }
 
+    async fn list_chat_skills(
+        &self,
+        _request: Request<wire::ListChatSkillsRequest>,
+    ) -> Result<Response<wire::ListChatSkillsResponse>, Status> {
+        const METHOD: &str = "ChatService/ListChatSkills";
+        self.require_persistent(METHOD)?;
+        let runtime = Arc::clone(&self.runtime);
+        let cancellation = self.shutdown.child_token();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let cancel = CancelToken::from_fn(move || cancellation.is_cancelled());
+        let skills = super::blocking(METHOD, move || runtime.chat_skills(&cancel))
+            .await?
+            .map_err(|error| {
+                super::failed(METHOD, RpcFailure::new((&error).into(), error.to_string()))
+            })?;
+        super::served(METHOD);
+        Ok(Response::new(skills.into()))
+    }
+
     type ListModelCatalogStream = ChatStream<wire::ListModelCatalogResponse>;
 
     async fn list_model_catalog(
@@ -329,9 +348,18 @@ impl wire::chat_service_server::ChatService for ChatRpc {
             .map_err(|error| invalid_request(METHOD, &error))?;
 
         let runtime = Arc::clone(&self.runtime);
-        let request = super::blocking(METHOD, move || runtime.prepare_ask(call))
+        let cancellation = self.shutdown.child_token();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let cancel = CancelToken::from_fn(move || cancellation.is_cancelled());
+        let request = super::blocking(METHOD, move || runtime.prepare_ask_with(call, &cancel))
             .await?
-            .map_err(|error| super::failed(METHOD, &error))?;
+            .map_err(|error| match error {
+                ChatError::Instructions(_) => super::failed(
+                    METHOD,
+                    RpcFailure::new((&error).into(), "the selected prompt could not be read"),
+                ),
+                _ => super::failed(METHOD, &error),
+            })?;
         match self.chat.ask(request).await {
             Ok((ticket, chat)) => {
                 tracing::info!(method = METHOD, status = "ok", %ticket, "request served");
@@ -688,6 +716,72 @@ mod tests {
 
         assert_eq!(delivered.outcome(), wire::DeliveryOutcome::Copied);
         harness.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_skill_list_follows_the_saved_assistant_and_local_has_none() {
+        let home = tempfile::tempdir().unwrap();
+        let (runtime, rpc) = rpc(home.path(), DaemonLifetime::Persistent);
+        let skill = home.path().join(".agents/skills/draft");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\ndescription: Draft a note\n---\nWrite a draft.",
+        )
+        .unwrap();
+        for (id, expected, names) in [
+            (
+                AssistantId::Antigravity,
+                wire::AssistantId::Antigravity,
+                vec!["draft"],
+            ),
+            (
+                AssistantId::LocalModel,
+                wire::AssistantId::LocalModel,
+                vec![],
+            ),
+        ] {
+            runtime
+                .settings()
+                .modify(aria_settings::SettingsPatch {
+                    assistant_id: Some(id),
+                    ..Default::default()
+                })
+                .unwrap();
+            let response = rpc
+                .list_chat_skills(Request::new(wire::ListChatSkillsRequest {}))
+                .await
+                .unwrap()
+                .into_inner();
+            assert_eq!(response.assistant_id, expected as i32);
+            assert_eq!(response.names, names);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_guide_reveals_no_prompt_path_and_starts_no_chat() {
+        let home = tempfile::tempdir().unwrap();
+        let (_runtime, rpc) = rpc(home.path(), DaemonLifetime::Persistent);
+        let saved = rpc
+            .save_prompt(Request::new(save_request(None, "Three bullets.")))
+            .await
+            .unwrap()
+            .into_inner();
+        std::fs::write(&saved.file, "").unwrap();
+        let status = rpc
+            .ask(Request::new(wire::AskRequest {
+                text: "Summarize this".to_owned(),
+                assistant_id: wire::AssistantId::ClaudeCode.into(),
+                chat: Some(wire::ask_request::Chat::Guided(wire::GuidedChat {
+                    workdir: home.path().to_string_lossy().into_owned(),
+                    guide: Some(wire::guided_chat::Guide::PromptId(saved.id)),
+                })),
+                ..Default::default()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&status), RpcErrorCode::PromptUnreadable);
+        assert!(!status.message().contains(&saved.file));
     }
 
     #[tokio::test]

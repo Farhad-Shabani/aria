@@ -14,10 +14,11 @@ final class ChatsTests: XCTestCase {
 
     private struct Started: Equatable {
         let text: String
-        var quote: String? = nil
+        var context: ChatContext? = nil
         let workdir: String
         let assistantID: Aria_Daemon_V1_AssistantId
         let ownVoice: Bool
+        let tapCancels: Bool
     }
 
     @MainActor
@@ -41,11 +42,11 @@ final class ChatsTests: XCTestCase {
                     guard self.holdsResolve else { return ChatsTests.target }
                     return try await withCheckedThrowingContinuation { self.resolves.append($0) }
                 },
-                start: { text, quote, target, ownVoice in
+                start: { text, context, target, ownVoice, tapCancels in
                     self.started.append(
                         Started(
-                            text: text, quote: quote, workdir: target.workdir, assistantID: target.assistantID,
-                            ownVoice: ownVoice))
+                            text: text, context: context, workdir: target.workdir, assistantID: target.assistantID,
+                            ownVoice: ownVoice, tapCancels: tapCancels))
                     return try await withCheckedThrowingContinuation { self.starts.append($0) }
                 },
                 ask: { text, chat, folder, ownVoice, tapCancels in
@@ -107,7 +108,7 @@ final class ChatsTests: XCTestCase {
 
     private func starting(_ harness: Harness) async -> Chats {
         let chats = Chats(effects: harness.effects)
-        await chats.startNew("When is lunch?", quoting: "Lunch plans", from: 2)
+        await chats.startNew("When is lunch?", context: .quote(text: "Lunch plans", entry: 2))
         await waitUntil { harness.starts.count == 1 }
         return chats
     }
@@ -115,7 +116,7 @@ final class ChatsTests: XCTestCase {
     /// A chat started on “Launch notes” from history entry `entry`, its start still out.
     private func startingQuote(_ harness: Harness, from entry: UInt64) async -> Chats {
         let chats = Chats(effects: harness.effects)
-        await chats.startNew("Make it shorter", quoting: "Launch notes", from: entry)
+        await chats.startNew("Make it shorter", context: .quote(text: "Launch notes", entry: entry))
         await waitUntil { harness.starts.count == 1 }
         return chats
     }
@@ -148,7 +149,11 @@ final class ChatsTests: XCTestCase {
         await waitUntil { harness.started.count == 1 }
         XCTAssertEqual(
             harness.started,
-            [Started(text: "When is lunch?", workdir: "/code/aria", assistantID: .claudeCode, ownVoice: true)])
+            [
+                Started(
+                    text: "When is lunch?", workdir: "/code/aria", assistantID: .claudeCode, ownVoice: true,
+                    tapCancels: true)
+            ])
 
         harness.starts[0].resume(returning: Self.named(7))
 
@@ -234,6 +239,7 @@ final class ChatsTests: XCTestCase {
         _ = try await chats.askSpoken(
             .new, record: { _ in .init(text: "Lunch?", ownVoice: false) }, onFailure: { notices.append($0) })
         await waitUntil { harness.starts.count == 1 }
+        XCTAssertEqual(harness.started.first?.tapCancels, true)
         chats.apply(nil)
         XCTAssertNil(chats.shown?.asks.first?.state.announcement)
         try XCTUnwrap(harness.starts.first).resume(throwing: DaemonFailure.refused(.busy))
@@ -477,11 +483,109 @@ final class ChatsTests: XCTestCase {
         harness.tickets[0].resume(returning: 8)
     }
 
+    func testTypedQuestionsKeepGuidesSeparateAndNeverQuoteHistory() async throws {
+        let cases: [(ChatContext?, Aria_Daemon_V1_AssistantId?, String, String)] = [
+            (nil, .claudeCode, " When is lunch? \n", "When is lunch?"),
+            (
+                .guide(.prompt(id: "edit", name: "Review")), nil, " Check the launch notes. \n",
+                "Check the launch notes."
+            ),
+            (
+                .guide(.skill(name: "review", assistantID: .claudeCode)), nil, " Check the launch notes. \n",
+                "Check the launch notes."
+            ),
+        ]
+        for (context, assistant, input, question) in cases {
+            let harness = Harness()
+            let chats = Chats(effects: harness.effects)
+            await chats.startNew(input, context: context, expectedAssistant: assistant)
+
+            XCTAssertEqual(chats.shown?.asks.map(\.question), [question])
+            XCTAssertNil(chats.shown?.quote)
+            await waitUntil { harness.starts.count == 1 }
+            XCTAssertEqual(
+                harness.started,
+                [
+                    Started(
+                        text: question, context: context, workdir: "/code/aria",
+                        assistantID: .claudeCode, ownVoice: false, tapCancels: false)
+                ])
+            try XCTUnwrap(harness.starts.first).resume(returning: Self.named(7))
+        }
+    }
+
+    func testTypedQuestionsStayLocalWhenResolutionReturnsACloudAssistant() async {
+        let contexts: [ChatContext?] = [
+            nil, .guide(.prompt(id: "edit", name: "Review")), .quote(text: "Lunch plans", entry: 2),
+        ]
+        for context in contexts {
+            var effects = Harness().effects
+            effects.start = { _, _, _, _, _ in
+                XCTFail("The question must not leave the Mac")
+                throw DaemonFailure.invalidResponse
+            }
+            let chats = Chats(effects: effects)
+            await chats.startNew("When is lunch?", context: context, expectedAssistant: .localModel)
+
+            XCTAssertEqual(chats.shown?.asks.first?.question, "When is lunch?")
+            XCTAssertEqual(
+                chats.shown?.asks.first?.state, .failed("Your assistant changed. Check Settings and ask again."))
+        }
+    }
+
+    func testASkillNeverSendsTheQuestionToADifferentAssistant() async {
+        let harness = Harness()
+        let chats = Chats(effects: harness.effects)
+
+        let skill = ChatGuide.skill(name: "review", assistantID: .codex)
+        await chats.startNew("Check the launch notes.", context: .guide(skill))
+
+        XCTAssertEqual(chats.shown?.asks.map(\.question), ["Check the launch notes."])
+        XCTAssertEqual(
+            chats.shown?.asks.first?.state, .failed("Your assistant changed. Choose a skill and ask again."))
+        XCTAssertTrue(harness.started.isEmpty)
+    }
+
+    func testAnUnavailableGuideTellsTheUserHowToAskAgain() async throws {
+        let cases: [(ChatGuide, Aria_Daemon_V1_ErrorCode, String)] = [
+            (
+                .skill(name: "review", assistantID: .claudeCode), .promptMissing,
+                "This prompt or skill is no longer available. Choose another one."
+            ),
+            (
+                .prompt(id: "edit", name: "Review"), .promptUnreadable,
+                "Aria can’t read this prompt’s file. Check it in Settings."
+            ),
+        ]
+        for (guide, code, message) in cases {
+            let harness = Harness()
+            let chats = Chats(effects: harness.effects)
+            await chats.startNew("Check the launch notes.", context: .guide(guide))
+            await waitUntil { harness.starts.count == 1 }
+            try XCTUnwrap(harness.starts.first).resume(throwing: DaemonFailure.refused(code))
+            await waitUntil { chats.shown?.isReplying == false }
+            XCTAssertEqual(chats.shown?.asks.first?.state, .failed(message))
+        }
+    }
+
+    func testABlankQuestionDoesNotStartAChat() async {
+        var effects = Harness().effects
+        effects.resolve = {
+            XCTFail("A blank question needs no destination")
+            throw DaemonFailure.invalidResponse
+        }
+        let chats = Chats(effects: effects)
+
+        await chats.startNew(" \t\n")
+
+        XCTAssertNil(chats.shown)
+    }
+
     func testAFollowUpOnATextStartsAChatThatShowsAndSendsItsQuote() async {
         let harness = Harness()
         let chats = Chats(effects: harness.effects)
 
-        await chats.startNew(" Make it shorter \n", quoting: "Launch notes", from: 2)
+        await chats.startNew(" Make it shorter \n", context: .quote(text: "Launch notes", entry: 2))
 
         XCTAssertEqual(chats.shown?.folder, "/code/aria", "the folder Resolve gave")
         XCTAssertEqual(chats.shown?.asks.map(\.question), ["Make it shorter"])
@@ -491,8 +595,8 @@ final class ChatsTests: XCTestCase {
             harness.started,
             [
                 Started(
-                    text: "Make it shorter", quote: "Launch notes", workdir: "/code/aria", assistantID: .claudeCode,
-                    ownVoice: false)
+                    text: "Make it shorter", context: .quote(text: "Launch notes", entry: 2),
+                    workdir: "/code/aria", assistantID: .claudeCode, ownVoice: false, tapCancels: false)
             ])
         harness.starts[0].resume(returning: Self.named(7))
     }
@@ -501,7 +605,7 @@ final class ChatsTests: XCTestCase {
         let harness = Harness()
         harness.holdsResolve = true
         let chats = Chats(effects: harness.effects)
-        let start = Task { await chats.startNew("Make it shorter", quoting: "Launch notes", from: 2) }
+        let start = Task { await chats.startNew("Make it shorter", context: .quote(text: "Launch notes", entry: 2)) }
         await waitUntil { harness.resolves.count == 1 }
 
         start.cancel()
