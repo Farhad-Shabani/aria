@@ -496,6 +496,7 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "candle-transformers",
+ "memmap2",
  "ort",
  "serde",
  "serde_json",
