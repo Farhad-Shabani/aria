@@ -115,7 +115,7 @@ pub(crate) fn load_pipeline(
 ) -> Result<(Presser, Warmup), Failure> {
     let names = names(press.names, output, home)?;
     let stream = prepared.stream_plan().map(|plan| plan.stream);
-    let (recognizer, warmup) = load_recognizer(prepared, language, load)?;
+    let (recognizer, warmup) = load_recognizer(prepared.behind_speech_gate(), language, load)?;
     let presser = Presser::load(
         recognizer,
         stream,

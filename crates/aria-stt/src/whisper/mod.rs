@@ -70,6 +70,18 @@ const NO_SPEECH_THRESHOLD: f32 = 0.6;
 const LOG_PROBABILITY_THRESHOLD: f32 = -1.0;
 /// One loudness frame: 512 samples, about 32 ms.
 const LOUDNESS_FRAME_SAMPLES: usize = 512;
+/// Under `SILENCE_FLOOR`, a sound this far over the window's noise is worth
+/// decoding: 10 dB. Whisper puts words to steady noise, and its no-speech
+/// probability reads zero on the default model.
+const SPEECH_OVER_NOISE: f32 = 10.0;
+/// Loudness frames in a row that sound must last: about 96 ms, longer than a
+/// key click.
+const SPEECH_FRAMES: usize = 3;
+/// No window under -60 dBFS is decoded, however quiet its noise.
+const QUIETEST_SPEECH: f32 = 1e-6;
+/// The quietest tenth of a window's loudness frames is its noise, and never
+/// the single quietest, which could be a dropout.
+const NOISE_FRAME_DIVISOR: usize = 10;
 /// Metal is the one GPU backend Cargo links, on macOS only.
 const GPU_BACKEND: &str = "Metal";
 
@@ -92,18 +104,42 @@ pub struct Whisper {
     /// A `.en` model decodes English whatever the request names, so other
     /// languages are refused rather than ignored.
     multilingual: bool,
+    speech_check: SpeechCheck,
 }
 
 #[derive(Clone)]
 pub struct WhisperConfig {
     /// The ggml model file.
     pub model: PathBuf,
+    pub speech_check: SpeechCheck,
 }
 
 impl WhisperConfig {
     pub fn new(model: impl Into<PathBuf>) -> Self {
         Self {
             model: model.into(),
+            speech_check: SpeechCheck::default(),
+        }
+    }
+}
+
+/// Who keeps audio without speech from the model, which puts words to noise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpeechCheck {
+    /// The engine skips windows that are too quiet or don't stand out from
+    /// their own noise. It also skips quiet speech in a noisy room.
+    #[default]
+    Loudness,
+    /// The caller runs a speech detector and passes only audio near speech.
+    /// The engine decodes it however quiet it is.
+    Caller,
+}
+
+impl SpeechCheck {
+    fn admits(self, samples: &[f32]) -> bool {
+        match self {
+            Self::Loudness => audible(samples),
+            Self::Caller => !samples.is_empty(),
         }
     }
 }
@@ -140,6 +176,7 @@ impl Engine for Whisper {
             state: Mutex::new(state),
             eot: context.token_eot(),
             multilingual: context.is_multilingual(),
+            speech_check: config.speech_check,
         })
     }
 }
@@ -169,7 +206,7 @@ impl Recognizer for Whisper {
         cancel: &CancelToken,
     ) -> Result<Hypothesis, TranscriptionError> {
         check_cancelled(cancel)?;
-        if !audible(samples) {
+        if !self.speech_check.admits(samples) {
             return Ok(Hypothesis::new(""));
         }
         let mut state = self
@@ -257,12 +294,33 @@ fn decode_threads() -> std::ffi::c_int {
         .unwrap_or(DECODE_THREADS_FALLBACK)
 }
 
-/// Whether any frame of the window rises above the silence floor.
+/// Whether a window holds sound worth decoding: one frame over the silence
+/// floor, or a run of quieter frames that stands out from the window's noise.
 fn audible(samples: &[f32]) -> bool {
-    samples
+    let powers: Vec<f32> = samples
         .chunks(LOUDNESS_FRAME_SAMPLES)
         .map(|frame| frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32)
-        .any(|energy| energy >= SILENCE_FLOOR)
+        .collect();
+    if powers.iter().any(|&power| power >= SILENCE_FLOOR) {
+        return true;
+    }
+    // The last loudness frame may be cut short, and must not count as 32 ms of
+    // sound.
+    let whole = &powers[..samples.len() / LOUDNESS_FRAME_SAMPLES];
+    if whole.len() < SPEECH_FRAMES {
+        return false;
+    }
+    let speech = (window_noise(whole) * SPEECH_OVER_NOISE).max(QUIETEST_SPEECH);
+    whole
+        .windows(SPEECH_FRAMES)
+        .any(|run| run.iter().all(|&power| power > speech))
+}
+
+fn window_noise(powers: &[f32]) -> f32 {
+    let mut powers = powers.to_vec();
+    let rank = (powers.len() / NOISE_FRAME_DIVISOR).max(1);
+    let (_, noise, _) = powers.select_nth_unstable_by(rank, f32::total_cmp);
+    *noise
 }
 
 /// The segments' text and the timing of each word in it. Segments join with
@@ -359,14 +417,58 @@ mod tests {
         assert_eq!(gpu_backend(), expected);
     }
 
+    /// A second of steady noise at `noise` amplitude, with `frames` loudness
+    /// frames at `sound` amplitude in the middle.
+    fn window(noise: f32, sound: f32, frames: usize) -> Vec<f32> {
+        let mut samples = vec![noise; 16_000];
+        let start = 10 * LOUDNESS_FRAME_SAMPLES;
+        samples[start..start + frames * LOUDNESS_FRAME_SAMPLES].fill(sound);
+        samples
+    }
+
     #[test]
-    fn silence_is_not_audible_and_a_quiet_word_is() {
-        assert!(!audible(&[0.0; 16_000]));
-        assert!(
-            !audible(&[0.003; 16_000]),
-            "room noise stays under the floor"
-        );
-        assert!(audible(&[0.03; 16_000]), "a quiet word rises above it");
+    fn quiet_speech_is_audible_over_a_quieter_room() {
+        assert!(audible(&window(0.0005, 0.003, 3)));
+        assert!(audible(&window(0.0005, 0.00165, 10)), "10.4 dB over");
+        assert!(audible(&window(0.03, 0.03, 0)), "over the floor");
+    }
+
+    #[test]
+    fn silence_steady_noise_and_clicks_are_not_audible() {
+        assert!(!audible(&[]));
+        assert!(!audible(&window(0.0, 0.0, 0)));
+        assert!(!audible(&window(0.003, 0.003, 0)), "steady noise");
+        assert!(!audible(&window(0.0005, 0.0015, 10)), "9.5 dB over");
+        assert!(!audible(&window(0.0005, 0.003, 2)), "a click is too short");
+        assert!(!audible(&window(0.0, 0.0005, 3)), "under -60 dBFS");
+    }
+
+    #[test]
+    fn a_cut_short_frame_does_not_lengthen_a_click() {
+        let mut click = vec![0.0; 30 * LOUDNESS_FRAME_SAMPLES];
+        click.extend(vec![0.003; 2 * LOUDNESS_FRAME_SAMPLES + 1]);
+
+        assert!(!audible(&click));
+        assert!(!audible(&[0.003; 2 * LOUDNESS_FRAME_SAMPLES]));
+        assert!(audible(&[0.03; LOUDNESS_FRAME_SAMPLES - 1]));
+    }
+
+    #[test]
+    fn a_dropout_in_a_short_window_is_not_its_noise() {
+        let mut steady = vec![0.003; 8 * LOUDNESS_FRAME_SAMPLES];
+        steady.extend([0.0; LOUDNESS_FRAME_SAMPLES]);
+
+        assert!(!audible(&steady));
+    }
+
+    #[test]
+    fn only_a_caller_that_checks_for_speech_has_steady_quiet_audio_decoded() {
+        let steady = window(0.003, 0.003, 0);
+
+        let config = WhisperConfig::new("model.bin");
+        assert!(!config.speech_check.admits(&steady));
+        assert!(SpeechCheck::Caller.admits(&steady));
+        assert!(!SpeechCheck::Caller.admits(&[]));
     }
 
     #[test]

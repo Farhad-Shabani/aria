@@ -31,6 +31,7 @@ use aria_voice::dictation::{
 };
 use aria_voice::stt::{
     Language, Mode, Recognizer, Streaming, Transcription, TranscriptionError, Whole,
+    behind_speech_gate,
 };
 
 use super::super::history::{History, HistoryStore};
@@ -254,12 +255,15 @@ impl SelectedEngine {
     fn new<T: Recognizer, M: Mode>(
         name: &'static str,
         transcription: Transcription<T, M>,
+        speech_gate: Option<SileroVad>,
         model: Option<ModelLoader>,
     ) -> Self {
         Self {
             name,
             model,
-            build: Box::new(move |parts: ExecutionParts| parts.finish(name, transcription)),
+            build: Box::new(move |parts: ExecutionParts| {
+                parts.finish(name, transcription, speech_gate)
+            }),
         }
     }
 }
@@ -285,6 +289,7 @@ fn select_remote(
     Ok(SelectedEngine::new(
         aria_settings::config::backend::SERVER,
         Transcription::<_, Streaming>::delegated(remote),
+        speaker::speech_gate(),
         None,
     ))
 }
@@ -293,14 +298,32 @@ fn select_local(
     config: SttConfig,
     files: ModelFiles,
 ) -> Result<SelectedEngine, TranscriptionError> {
-    let engine = EngineConfig::try_from(config)?;
+    let speech_gate = speaker::speech_gate();
+    let engine = gated_engine(config, speech_gate.as_ref())?;
     let name = engine.name();
     let stream = engine.stream();
     let model = files.defer(engine)?;
     let loader = Some(model.loader());
     Ok(match stream {
-        Some(stream) => SelectedEngine::new(name, Transcription::stream(stream, model), loader),
-        None => SelectedEngine::new(name, Transcription::complete(model), loader),
+        Some(stream) => SelectedEngine::new(
+            name,
+            Transcription::stream(stream, model),
+            speech_gate,
+            loader,
+        ),
+        None => SelectedEngine::new(name, Transcription::complete(model), speech_gate, loader),
+    })
+}
+
+/// Without a gate, the engine keeps its own check for speech.
+fn gated_engine(
+    config: SttConfig,
+    speech_gate: Option<&SileroVad>,
+) -> Result<EngineConfig, TranscriptionError> {
+    let engine = EngineConfig::try_from(config)?;
+    Ok(match speech_gate {
+        Some(_) => behind_speech_gate(engine),
+        None => engine,
     })
 }
 
@@ -323,6 +346,7 @@ impl ExecutionParts {
         self,
         engine: &'static str,
         transcription: Transcription<T, M>,
+        speech_gate: Option<SileroVad>,
     ) -> RuntimeExecutor
     where
         T: Recognizer,
@@ -337,7 +361,7 @@ impl ExecutionParts {
                 transcription,
                 (History::new(self.transcripts, engine), cursor),
             )
-            .hearing_speech(speaker::speech_gate())
+            .hearing_speech(speech_gate)
             .tracking_voices_on_first_use(
                 move || speaker::tracking_diarizer(&diarizer_config),
                 move || speaker::tracking_segmenter(&segmenter_config),
@@ -903,7 +927,9 @@ pub(super) fn transcribe_retry(
     cancel: &CancelToken,
 ) -> Result<Transcribed, DictationError> {
     let rewrites = Rewrites::from_home(&setup.home);
-    let (transcription, engine) = retry_transcription(&setup.home, target, cancel)?;
+    let speech_gate = speaker::speech_gate();
+    let (transcription, engine) =
+        retry_transcription(&setup.home, target, speech_gate.as_ref(), cancel)?;
     let (names, favored) = setup
         .vocabulary
         .folder_vocabulary(settings.project.folder(), cancel);
@@ -913,7 +939,7 @@ pub(super) fn transcribe_retry(
         (None, None)
     };
     let pipeline = DictationPipeline::new((), transcription, ())
-        .hearing_speech(speaker::speech_gate())
+        .hearing_speech(speech_gate)
         .tracking_voices(diarizer, segmenter)
         .rewriting(rewrites);
     pipeline.transcribe(
@@ -934,6 +960,7 @@ type RetryTranscription = Transcription<Box<dyn Recognizer>, Whole>;
 fn retry_transcription(
     home: &Path,
     target: RetryTarget<'_>,
+    speech_gate: Option<&SileroVad>,
     cancel: &CancelToken,
 ) -> Result<(RetryTranscription, &'static str), TranscriptionError> {
     match target {
@@ -951,7 +978,7 @@ fn retry_transcription(
         RetryTarget::Local(config) => {
             let config = aria_voice::stt::resolve_parakeet_fallback(config, home);
             let name = config.backend_name();
-            let engine = EngineConfig::try_from(config)?;
+            let engine = gated_engine(config, speech_gate)?;
             Ok((Transcription::complete(engine.load(cancel)?), name))
         }
     }
@@ -1142,6 +1169,25 @@ pub(in crate::daemon::dictation) mod tests {
             Err(TranscriptionError::Model { .. })
         ));
         assert!(select(ModelFiles::Unchecked).is_ok());
+    }
+
+    #[test]
+    fn whisper_checks_loudness_only_without_a_speech_gate() {
+        use aria_stt::whisper::SpeechCheck;
+
+        let check = |speech_gate| {
+            let config = SttConfig::Whisper {
+                model: PathBuf::from("/models/whisper.bin"),
+            };
+            let Ok(EngineConfig::Whisper(config)) = gated_engine(config, speech_gate) else {
+                panic!("Whisper settings build Whisper");
+            };
+            config.speech_check
+        };
+        let speech_gate = SileroVad::load().expect("the bundled model loads");
+
+        assert_eq!(check(Some(&speech_gate)), SpeechCheck::Caller);
+        assert_eq!(check(None), SpeechCheck::Loudness);
     }
 
     #[test]
