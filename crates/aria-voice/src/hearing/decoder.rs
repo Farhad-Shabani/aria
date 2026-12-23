@@ -27,7 +27,7 @@ const SILENCE_HELD: u64 = canonical_samples(Duration::from_secs(1));
 /// The shortest gap between utterances the decoder skips. Across a shorter
 /// one it reads on: an utterance decoded without the speech before it comes
 /// out worse.
-const SKIPPED_GAP: u64 = canonical_samples(Duration::from_secs(3));
+pub(super) const SKIPPED_GAP: u64 = canonical_samples(Duration::from_secs(3));
 
 pub(super) struct DecodeThread<'scope> {
     board: Arc<Board>,
@@ -117,6 +117,7 @@ fn decode<T: Recognizer>(
         let speech = heard(recording, board);
         let scored = speech.reached();
         let horizon = horizon(&speech, heard_from);
+        operation.set_speech_map(speech);
         match next_heard_update_within(operation, recording, previews, horizon)? {
             Some(Pulled::Update(update)) => post(board, operation, Some(update))?,
             Some(Pulled::AtHorizon) => match horizon {

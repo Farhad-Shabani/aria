@@ -18,7 +18,8 @@ use aria_kit::transcription::{
 use aria_kit::voice_activity::{SileroVad, SpeechDetector, VoiceActivityDetector};
 
 use crate::hearing::{
-    Board, Decoding, Event, Hearing, HearingError, Pause, TrackingError, hear_saved, hear_to_end,
+    Board, Decoding, Event, Hearing, HearingError, Pause, TrackingError, Utterances, decode_saved,
+    hear_saved, hear_to_end,
 };
 use crate::speaker::{Diarizer, Label, Profile, SpeakerName, VoiceprintTracker};
 use crate::stt::{
@@ -427,15 +428,17 @@ where
             Some(_) => Admission::OwnerOnly,
             None => Admission::Everyone,
         };
-        let timeline = match speech {
+        let (timeline, utterances) = match speech {
             Some(speech) => {
                 check_cancelled(cancel)?;
                 recording.fill().map_err(DictationError::Capture)?;
                 let feed = TurnFeed::start(recording, speech, tracker);
-                hear_saved(feed, admission, cancel)?
+                let (timeline, utterances) = hear_saved(feed, admission, cancel)?;
+                (timeline, Some(utterances))
             }
-            None => None,
+            None => (None, None),
         };
+        let utterances = utterances.as_ref();
         // Silence is "no speech" even when the voices could not be judged.
         if let Some(error) = refused {
             return Err(error);
@@ -448,13 +451,15 @@ where
         let mut operation = self.transcription.start_with(language, cancel)?;
         let (transcript, served_by) = match timeline {
             Some(timeline) => {
-                let decoded =
-                    self.filtered_complete(recording, &timeline, operation, language, cancel)?;
+                let decoded = self.filtered_complete(
+                    recording, &timeline, utterances, operation, language, cancel,
+                )?;
                 (decoded.transcript, decoded.served_by)
             }
             None => {
                 let served_by = operation.served_by();
-                (operation.finish(recording)?, served_by)
+                let transcript = decode_saved(&mut operation, recording, utterances, |_| Ok(()))?;
+                (transcript, served_by)
             }
         };
         Ok((
@@ -467,13 +472,13 @@ where
         &self,
         mut operation: Operation<'_, T>,
         recording: &mut RecordingReader,
+        utterances: Option<&Utterances>,
     ) -> Result<CompleteDecode, DictationError> {
         let served_by = operation.served_by();
         recording.fill().map_err(DictationError::Capture)?;
         let source = recording.held_from()..recording.held_to();
         let mut segments = Vec::new();
-        while let Some(mut heard) = aria_kit::transcription::next_heard(&mut operation, recording)?
-        {
+        let transcript = decode_saved(&mut operation, recording, utterances, |mut heard| {
             if [heard.segment.span(), heard.segment.source_window()]
                 .into_iter()
                 .flatten()
@@ -481,15 +486,15 @@ where
                     span.start < source.start || span.start > span.end || span.end > source.end
                 })
             {
-                return Err(TranscriptionError::InvalidSegment.into());
+                return Err(TranscriptionError::InvalidSegment);
             }
             if heard.segment.word_spans().is_none() && heard.segment.source_window().is_none() {
                 heard.segment = heard.segment.with_source_window(source.clone())?;
                 heard.window = source.clone();
             }
             segments.push(heard);
-        }
-        let transcript = operation.finish(recording)?;
+            Ok(())
+        })?;
         if segments.is_empty() {
             return Err(TranscriptionError::InvalidSegment.into());
         }
@@ -504,6 +509,7 @@ where
         &self,
         recording: &mut RecordingReader,
         timeline: &Timeline,
+        utterances: Option<&Utterances>,
         operation: Operation<'_, T>,
         language: &Language,
         cancel: &CancelToken,
@@ -532,7 +538,7 @@ where
                 return self.decode_admitted(operation, &mut gated, source);
             }
         }
-        let decoded = self.collect_completed(operation, recording)?;
+        let decoded = self.collect_completed(operation, recording, utterances)?;
         if decoded
             .segments
             .iter()
@@ -557,7 +563,7 @@ where
         gated: &mut RecordingReader,
         source: std::ops::Range<u64>,
     ) -> Result<CompleteDecode, DictationError> {
-        let decoded = self.collect_completed(operation, gated)?;
+        let decoded = self.collect_completed(operation, gated, None)?;
         let segment = TranscriptSegment::new(decoded.transcript.as_str(), None)?
             .with_source_window(source.clone())?;
         Ok(CompleteDecode {
@@ -1012,7 +1018,8 @@ where
                 .fill()
                 .map_err(|error| map_capture_error(error, control))?;
         }
-        let timeline = walk.map_err(|error| hearing_failed(error, control, started_at))?;
+        let (timeline, utterances) =
+            walk.map_err(|error| hearing_failed(error, control, started_at))?;
         let next_favored = published.ends.names.press.favored();
         if next_favored != applied_favored {
             self.transcription
@@ -1023,6 +1030,7 @@ where
             .filtered_complete(
                 recording,
                 &timeline,
+                Some(&utterances),
                 operation,
                 &settings.stt_language,
                 cancel,
@@ -5891,6 +5899,7 @@ mod tests {
         let result = pipeline.filtered_complete(
             &mut recording,
             &timeline,
+            None,
             operation,
             &language,
             &CancelToken::never(),
@@ -5970,20 +5979,104 @@ mod tests {
             SpeechDetector::new(Loud, origin),
             Some(tracker(&mut diarizer, origin)),
         );
-        let timeline = hear_saved(feed, Admission::OwnerOnly, &CancelToken::never())
-            .unwrap()
-            .unwrap();
+        let (timeline, utterances) =
+            hear_saved(feed, Admission::OwnerOnly, &CancelToken::never()).unwrap();
+        let timeline = timeline.expect("a tracker runs");
         let language = Language::Automatic;
         let operation = pipeline.transcription.start(&language).unwrap();
         pipeline
             .filtered_complete(
                 &mut recording,
                 &timeline,
+                Some(&utterances),
                 operation,
                 &language,
                 &CancelToken::never(),
             )
             .unwrap()
+    }
+
+    #[test]
+    fn a_saved_untimed_decode_at_the_cap_does_not_name_the_quiet_tail() {
+        let mut audio = vec![0.5; 20 * 16_000];
+        audio.extend(vec![0.0; 2 * 16_000]);
+        let model = Hypotheses(|samples: &[f32]| {
+            Ok(Hypothesis::new(if samples.contains(&0.5) {
+                "speech"
+            } else {
+                "ghost"
+            }))
+        });
+        let pipeline = DictationPipeline::new(
+            (),
+            Transcription::agreement(Cadence::from_millis(1000, 20_000), model),
+            (),
+        )
+        .hearing_speech(Some(Loud));
+
+        let result = pipeline
+            .transcribed(
+                &mut RecordingReader::from_samples(&audio),
+                false,
+                &CancelToken::never(),
+            )
+            .unwrap();
+        assert_eq!(result.transcript.as_str(), "speech");
+    }
+
+    #[test]
+    fn a_saved_recording_is_decoded_without_the_quiet_before_its_speech() {
+        const QUIET: usize = 25 * 16_000;
+        const WORD: usize = 2 * 16_000;
+        // Names a word for each level of speech, and one for a second of
+        // quiet it opens on, as a recognizer does.
+        fn hear(samples: &[f32]) -> Hypothesis {
+            let mut words = Vec::new();
+            let mut timings = Vec::new();
+            if samples.iter().take(16_000).all(|&sample| sample == 0.0) {
+                words.push("ghost");
+                timings.push((0.0, 0.5));
+            }
+            for (level, word) in [(0.5, "one"), (0.6, "two")] {
+                if let Some(start) = samples.iter().position(|&sample| sample == level) {
+                    let start = start as f32 / 16_000.0;
+                    words.push(word);
+                    timings.push((start, start + 1.0));
+                }
+            }
+            timed(&words.join(" "), &timings)
+        }
+        fn check<M: Mode>(name: &str, transcription: Transcription<impl Recognizer, M>) {
+            let audio = [
+                vec![0.0; QUIET],
+                vec![0.5; WORD],
+                vec![0.0; QUIET],
+                vec![0.6; WORD],
+            ]
+            .concat();
+            let pipeline =
+                filtered_pipeline((), diarizer(VoiceByLevel), transcription, UnreachableSink);
+            for own_voice_only in [false, true] {
+                let mut recording = RecordingReader::from_samples(&audio);
+
+                let result = pipeline
+                    .transcribed(&mut recording, own_voice_only, &CancelToken::never())
+                    .unwrap();
+
+                assert_eq!(
+                    result.transcript.as_str(),
+                    "one two",
+                    "{name}, own_voice_only={own_voice_only}"
+                );
+            }
+        }
+
+        let engine = || Hypotheses(|samples: &[f32]| Ok(hear(samples)));
+        check("whole", Transcription::complete(engine()));
+        check(
+            "agreement",
+            Transcription::agreement(Cadence::from_millis(500, 20_000), engine()),
+        );
     }
 
     #[test]

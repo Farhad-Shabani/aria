@@ -120,6 +120,8 @@ struct LookbackWindow {
 pub struct AgreementState {
     cadence: Cadence,
     opening: WindowOpening,
+    #[cfg(all(feature = "silero", not(target_family = "wasm")))]
+    pub(super) speech: Option<std::sync::Arc<crate::voice_activity::SpeechMap>>,
     /// Where reading starts. No audio before it was ever read, so a
     /// lookback never reaches behind it.
     read_from: u64,
@@ -265,6 +267,8 @@ impl AgreementState {
         Self {
             cadence,
             opening,
+            #[cfg(all(feature = "silero", not(target_family = "wasm")))]
+            speech: None,
             read_from: 0,
             buffer: Buffer::new(0, cadence),
             decoded_end: 0,
@@ -508,6 +512,25 @@ impl AgreementState {
         Ok(Stride::Through(available))
     }
 
+    fn decode_window(
+        &self,
+        recording: &RecordingReader,
+        window: DecodedWindow,
+        decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
+    ) -> Result<Hypothesis, TranscriptionError> {
+        let span = window.from..window.to;
+        // A buffer cut can leave only the closing silence of an utterance.
+        #[cfg(all(feature = "silero", not(target_family = "wasm")))]
+        if let Some(speech) = &self.speech
+            && !speech.is_broken()
+            && (speech.is_finished() || speech.reached() >= span.end)
+            && speech.speech(&span) == 0
+        {
+            return Ok(Hypothesis::new(""));
+        }
+        decode_after_silence(recording.span(span), window.silence, decode)
+    }
+
     /// One decode of the buffer up to `available`. A `closing` decode
     /// releases every word still waiting. `None` when it delivered nothing.
     #[allow(
@@ -544,23 +567,22 @@ impl AgreementState {
         // the buffer on.
         let decoded = available - decode_from;
 
-        // Only the closing decode gets the pad. Padding every stride would
-        // add a second of audio to each decode.
-        let silence = if closing {
+        // No later stride checks the last word at an utterance boundary either.
+        let silence = if closing || horizon == Horizon::EndsAt(available) {
             self.opening.closing_pad()
         } else {
             0
         };
-        let (hypothesis, decode_ms) =
-            timed(|| decode_after_silence(recording.span(decode_from..available), silence, decode));
-        let hypothesis = hypothesis?;
-        check_cancelled(cancel)?;
-        let first_decode = self.buffer.last_decoded.is_none();
-        self.buffer.last_decoded = Some(DecodedWindow {
+        let window = DecodedWindow {
             from: decode_from,
             to: available,
             silence,
-        });
+        };
+        let (hypothesis, decode_ms) = timed(|| self.decode_window(recording, window, decode));
+        let hypothesis = hypothesis?;
+        check_cancelled(cancel)?;
+        let first_decode = self.buffer.last_decoded.is_none();
+        self.buffer.last_decoded = Some(window);
         if hypothesis.words().is_empty() && !hypothesis.as_str().trim().is_empty() {
             self.untimed = true;
         }
@@ -1112,15 +1134,13 @@ impl AgreementState {
             .find(|&frame| loudness.is_speech(frame))
             .map_or(skipped, |frame| frames.start(frame));
         let cut = onset.saturating_sub(window::LEAD_IN_SAMPLES).max(cut_floor);
-        let silence = self.opening.closing_pad();
-        let already_decoded = self.buffer.last_decoded
-            == Some(DecodedWindow {
-                from: cut,
-                to: end,
-                silence,
-            });
-        let combined = if !already_decoded && cut < end {
-            let hypothesis = decode_after_silence(recording.span(cut..end), silence, decode)?;
+        let window = DecodedWindow {
+            from: cut,
+            to: end,
+            silence: self.opening.closing_pad(),
+        };
+        let combined = if self.buffer.last_decoded != Some(window) && cut < end {
+            let hypothesis = self.decode_window(recording, window, decode)?;
             check_cancelled(cancel)?;
             if hypothesis.words().is_empty() && !hypothesis.as_str().trim().is_empty() {
                 self.untimed = true;

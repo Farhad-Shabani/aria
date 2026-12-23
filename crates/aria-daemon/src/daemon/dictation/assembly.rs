@@ -30,7 +30,7 @@ use aria_voice::dictation::{
     Transcribed, VocabularyReadiness,
 };
 use aria_voice::stt::{
-    Language, Mode, Recognizer, Streaming, Transcription, TranscriptionError, Whole,
+    Language, Mode, Recognizer, Stream, Streaming, Transcription, TranscriptionError, Whole,
     behind_speech_gate,
 };
 
@@ -926,61 +926,85 @@ pub(super) fn transcribe_retry(
     settings: &DictationSettings,
     cancel: &CancelToken,
 ) -> Result<Transcribed, DictationError> {
-    let rewrites = Rewrites::from_home(&setup.home);
-    let speech_gate = speaker::speech_gate();
-    let (transcription, engine) =
-        retry_transcription(&setup.home, target, speech_gate.as_ref(), cancel)?;
-    let (names, favored) = setup
-        .vocabulary
-        .folder_vocabulary(settings.project.folder(), cancel);
-    let (diarizer, segmenter) = if settings.own_voice_only {
-        speaker::tracking_models(&setup.speaker)
-    } else {
-        (None, None)
-    };
-    let pipeline = DictationPipeline::new((), transcription, ())
-        .hearing_speech(speech_gate)
-        .tracking_voices(diarizer, segmenter)
-        .rewriting(rewrites);
-    pipeline.transcribe(
+    let retry = Retry {
+        setup,
         recording,
-        &settings.stt_language,
-        settings.own_voice_only,
-        Some(&names),
-        &favored,
-        &settings.cleanup,
-        engine,
+        settings,
         cancel,
-    )
-}
-
-/// A retry decodes the stored recording once, so every engine runs whole.
-type RetryTranscription = Transcription<Box<dyn Recognizer>, Whole>;
-
-fn retry_transcription(
-    home: &Path,
-    target: RetryTarget<'_>,
-    speech_gate: Option<&SileroVad>,
-    cancel: &CancelToken,
-) -> Result<(RetryTranscription, &'static str), TranscriptionError> {
+        speech_gate: speaker::speech_gate(),
+    };
     match target {
         RetryTarget::Server { engine } => {
-            let mut remote = RemoteRecognizer::open(home)?;
+            let mut remote = RemoteRecognizer::open(&setup.home)?;
             if let Some(engine) = engine {
                 remote = remote.require_engine(engine)?;
             }
-            let remote: Box<dyn Recognizer> = Box::new(remote);
-            Ok((
-                Transcription::delegated(remote),
+            retry.run(
                 aria_settings::config::backend::SERVER,
-            ))
+                Transcription::<_, Whole>::delegated(Box::new(remote)),
+            )
         }
         RetryTarget::Local(config) => {
-            let config = aria_voice::stt::resolve_parakeet_fallback(config, home);
+            let config = aria_voice::stt::resolve_parakeet_fallback(config, &setup.home);
             let name = config.backend_name();
-            let engine = gated_engine(config, speech_gate)?;
-            Ok((Transcription::complete(engine.load(cancel)?), name))
+            let engine = gated_engine(config, retry.speech_gate.as_ref())?;
+            retry.local(name, engine.stream(), engine.load(cancel)?)
         }
+    }
+}
+
+struct Retry<'a> {
+    setup: &'a super::runtime::RetrySetup,
+    recording: &'a mut RecordingReader,
+    settings: &'a DictationSettings,
+    cancel: &'a CancelToken,
+    speech_gate: Option<SileroVad>,
+}
+
+impl Retry<'_> {
+    fn local(
+        self,
+        name: &'static str,
+        stream: Option<Stream>,
+        model: Box<dyn Recognizer>,
+    ) -> Result<Transcribed, DictationError> {
+        // Only agreement honors the detector's boundaries between utterances.
+        match stream {
+            Some(plan @ Stream::Agreement { .. }) if self.speech_gate.is_some() => {
+                self.run(name, Transcription::stream(plan, model))
+            }
+            _ => self.run(name, Transcription::complete(model)),
+        }
+    }
+
+    fn run<M: Mode>(
+        self,
+        engine: &'static str,
+        transcription: Transcription<Box<dyn Recognizer>, M>,
+    ) -> Result<Transcribed, DictationError> {
+        let (names, favored) = self
+            .setup
+            .vocabulary
+            .folder_vocabulary(self.settings.project.folder(), self.cancel);
+        let (diarizer, segmenter) = if self.settings.own_voice_only {
+            speaker::tracking_models(&self.setup.speaker)
+        } else {
+            (None, None)
+        };
+        DictationPipeline::new((), transcription, ())
+            .hearing_speech(self.speech_gate)
+            .tracking_voices(diarizer, segmenter)
+            .rewriting(Rewrites::from_home(&self.setup.home))
+            .transcribe(
+                self.recording,
+                &self.settings.stt_language,
+                self.settings.own_voice_only,
+                Some(&names),
+                &favored,
+                &self.settings.cleanup,
+                engine,
+                self.cancel,
+            )
     }
 }
 
@@ -1169,6 +1193,64 @@ pub(in crate::daemon::dictation) mod tests {
             Err(TranscriptionError::Model { .. })
         ));
         assert!(select(ModelFiles::Unchecked).is_ok());
+    }
+
+    #[test]
+    fn one_off_retries_skip_long_gaps_and_pad_each_parakeet_utterance() {
+        use aria_voice::dictation::testing::Hypotheses;
+        use aria_voice::stt::{Hypothesis, StreamingEngine};
+
+        let home = tempfile::tempdir().unwrap();
+        let (vocabulary, _worker) = vocabulary_runtime(home.path());
+        let setup = super::super::runtime::RetrySetup {
+            dictation: dictation_config(home.path()),
+            speaker: SpeakerConfig::load(
+                &aria_settings::SettingsFile::default().speaker,
+                home.path(),
+            ),
+            vocabulary,
+            home: home.path().to_owned(),
+        };
+        let mut speech = RecordingReader::from_wav_file(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../aria-wake/tests/fixtures/negative.wav"),
+        )
+        .unwrap();
+        speech.fill().unwrap();
+        let quiet = vec![0.0; 5 * 16_000];
+        let audio = [
+            quiet.as_slice(),
+            speech.samples(),
+            &quiet,
+            speech.samples(),
+            &quiet,
+        ]
+        .concat();
+        for (stream, padded) in [
+            (aria_stt::whisper::Whisper::STREAM, false),
+            (aria_stt::parakeet::Parakeet::STREAM, true),
+        ] {
+            let model = Hypotheses(move |samples: &[f32]| {
+                let leading = samples.iter().take_while(|&&s| s == 0.0).count();
+                let text = if samples.len() >= 5 * 16_000 {
+                    "heard gap"
+                } else if padded && leading < 16_000 {
+                    "heard extra"
+                } else {
+                    "heard"
+                };
+                Ok(Hypothesis::new(text))
+            });
+            let result = Retry {
+                setup: &setup,
+                recording: &mut RecordingReader::from_samples(&audio),
+                settings: &settings(),
+                cancel: &CancelToken::never(),
+                speech_gate: Some(SileroVad::load().unwrap()),
+            }
+            .local("test", Some(stream), Box::new(model))
+            .unwrap();
+            assert_eq!(result.transcript.as_str(), "heard heard");
+        }
     }
 
     #[test]
