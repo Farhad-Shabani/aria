@@ -21,6 +21,7 @@
 //! For audio you already hold, [`crate::Transcription::transcribe_file`] decodes a
 //! WAV in one call. Streaming runs at [`CADENCE`].
 
+mod graph;
 mod splice;
 #[cfg(all(target_os = "macos", feature = "parakeet-gpu"))]
 mod weights;
@@ -342,13 +343,14 @@ impl Engine for Parakeet {
         let environment =
             environment().map_err(|source| load_error(BackendError::engine(source)))?;
         #[cfg(all(target_os = "macos", feature = "parakeet-gpu"))]
-        let _held = (config.device == Device::Gpu)
-            .then(|| weights::HeldWeights::map(&directory))
-            .transpose()
-            .map_err(|source| load_error(BackendError::engine(source)))?;
+        let _held = (config.device == Device::Gpu).then(|| weights::HeldWeights::map(&directory));
+        let mut encoder = graphs.encoder.with_environment(environment.clone());
+        if let Some(graph) = graph::simplified(&directory) {
+            encoder = encoder.with_graph(graph);
+        }
         let model = ParakeetTDT::from_pretrained_with_joint_config(
             &directory,
-            Some(graphs.encoder.with_environment(environment.clone())),
+            Some(encoder),
             Some(graphs.joint.with_environment(environment)),
         )
         .map_err(|source| load_error(BackendError::engine(source)))?;

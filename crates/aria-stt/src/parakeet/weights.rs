@@ -3,8 +3,14 @@ use std::io;
 use std::path::Path;
 
 use memmap2::{MmapMut, MmapOptions};
+use rustix::fs::fcntl_rdadvise;
 
-/// Keeps a model's weight files mapped while its GPU session loads.
+/// Reads a model's weight files ahead and keeps them mapped while its GPU
+/// session loads.
+///
+/// ONNX Runtime touches the weights a page at a time, so a file that macOS has
+/// dropped from memory comes back in small reads. Asking for all of it at once
+/// reads it at the disk's full speed.
 ///
 /// ONNX Runtime maps each tensor on its own, privately, and unmaps it once the
 /// GPU has a copy. macOS walks every cached page of the file for the first
@@ -15,18 +21,26 @@ pub(super) struct HeldWeights {
 }
 
 impl HeldWeights {
-    pub(super) fn map(directory: &Path) -> io::Result<Self> {
-        let mut maps = Vec::new();
-        for entry in directory.read_dir()? {
-            let path = entry?.path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "data")
-            {
-                maps.push(map_privately(&File::open(path)?)?);
-            }
-        }
-        Ok(Self { _maps: maps })
+    pub(super) fn map(directory: &Path) -> Self {
+        // This only saves time, so a file that can't be held is skipped. The
+        // load itself reports one it needs and can't read.
+        let maps = directory
+            .read_dir()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "data")
+            })
+            .filter(|path| path.is_file())
+            .filter_map(|path| {
+                let file = File::open(path).ok()?;
+                let _ = fcntl_rdadvise(&file, 0, file.metadata().ok()?.len());
+                map_privately(&file).ok()
+            })
+            .collect();
+        Self { _maps: maps }
     }
 }
 
@@ -54,6 +68,48 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_held_is_skipped() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("encoder-model.onnx.data"), b"weights").unwrap();
+        std::fs::create_dir(directory.path().join("cache.data")).unwrap();
+        std::os::unix::fs::symlink("/missing", directory.path().join("gone.data")).unwrap();
+
+        assert_eq!(HeldWeights::map(directory.path())._maps.len(), 1);
+    }
+
+    #[allow(unsafe_code, reason = "mincore has no safe binding")]
+    fn share_in_memory(map: &MmapMut) -> f64 {
+        let mut pages = vec![0; map.len().div_ceil(rustix::param::page_size())];
+        // SAFETY: the range is one live map, and `pages` has a byte for each of
+        // its pages.
+        let status = unsafe { libc::mincore(map.as_ptr().cast(), map.len(), pages.as_mut_ptr()) };
+        assert_eq!(status, 0);
+        let present = pages.iter().filter(|&&page| page != 0).count();
+        present as f64 / pages.len() as f64
+    }
+
+    #[test]
+    fn weights_dropped_from_memory_are_read_ahead() {
+        let directory = tempfile::tempdir().unwrap();
+        let written = directory.path().join("written");
+        std::fs::write(&written, vec![1_u8; 64 << 20]).unwrap();
+        File::open(&written).unwrap().sync_all().unwrap();
+        // APFS copies by cloning, and none of a new clone is in memory yet.
+        let path = directory.path().join("encoder-model.onnx.data");
+        std::fs::copy(&written, &path).unwrap();
+        let watched = map_privately(&File::open(&path).unwrap()).unwrap();
+        assert!(share_in_memory(&watched) < 0.1);
+
+        let _weights = HeldWeights::map(directory.path());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while share_in_memory(&watched) < 0.9 {
+            assert!(Instant::now() < deadline, "the weights were never read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn held_weights_make_each_later_map_cheap() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("encoder-model.onnx.data");
@@ -65,7 +121,7 @@ mod tests {
         let (alone, held) = (0..5)
             .map(|_| {
                 let alone = time_to_map_each_tensor(&file);
-                let weights = HeldWeights::map(directory.path()).unwrap();
+                let weights = HeldWeights::map(directory.path());
                 let held = time_to_map_each_tensor(&file);
                 drop(weights);
                 (alone, held)

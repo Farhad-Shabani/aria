@@ -30,3 +30,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Parakeet TDT 0.6B v3
+
+`src/parakeet/encoder-graph.onnx` is the encoder graph of NVIDIA's
+[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3),
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It holds no
+trained weights.
+
+Ilya Stupakov [exported it to ONNX](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx),
+also under CC BY 4.0. Aria's
+[8-bit build](https://huggingface.co/FarhadShabani/parakeet-tdt-0.6b-v3-onnx-w8)
+lists its changes to that export. `scripts/parakeet-graph.py` then folded the
+constants and removed the input shapes.
