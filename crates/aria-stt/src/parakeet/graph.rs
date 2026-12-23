@@ -2,8 +2,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-const ENCODER_FILE: &str = "encoder-model.onnx";
-const WEIGHTS_FILE: &str = "encoder-model.onnx.data";
+use super::{ENCODER_FILE, ENCODER_WEIGHTS_FILE};
 
 /// The encoder graph with its constants folded and no shapes on its inputs,
 /// made by `scripts/parakeet-graph.py`. It reads the same weights and gives the
@@ -17,14 +16,18 @@ const SIMPLIFIED: &[u8] = include_bytes!("encoder-graph.onnx");
 /// SHA-256 of the graph [`SIMPLIFIED`] was made from. Any other graph may lay
 /// its weights out differently.
 const SIMPLIFIED_FROM: &str = "4f04458dbde6d477c578de713e378243434b5ec86b17685a286228ce135a030f";
+const SIMPLIFIED_FROM_BYTES: u64 = 879_150;
 
 /// The graph to run in place of the one in `directory`, if there is one.
 pub(super) fn simplified(directory: &Path) -> Option<&'static [u8]> {
-    if !loads_from_memory(directory) {
+    let path = directory.join(ENCODER_FILE);
+    // The size rules out most other graphs, which can be large, without a read.
+    let bytes = path.metadata().ok()?.len();
+    if bytes != SIMPLIFIED_FROM_BYTES || !loads_from_memory(directory) {
         return None;
     }
     // A graph that can't be read fails the load itself, with a better error.
-    let installed = std::fs::read(directory.join(ENCODER_FILE)).ok()?;
+    let installed = std::fs::read(path).ok()?;
     let digest: String = Sha256::digest(&installed)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -39,7 +42,7 @@ fn loads_from_memory(directory: &Path) -> bool {
     directory.to_str().is_some()
         && directory.canonicalize().is_ok_and(|folder| {
             directory
-                .join(WEIGHTS_FILE)
+                .join(ENCODER_WEIGHTS_FILE)
                 .canonicalize()
                 .is_ok_and(|weights| weights.starts_with(folder))
         })
@@ -63,23 +66,35 @@ mod tests {
             .unwrap();
 
         assert_eq!(encoder.sha256, SIMPLIFIED_FROM);
+        assert_eq!(encoder.bytes, SIMPLIFIED_FROM_BYTES);
+        // The script writes its source's digest into the graph it makes.
+        assert!(
+            SIMPLIFIED
+                .windows(SIMPLIFIED_FROM.len())
+                .any(|bytes| bytes == SIMPLIFIED_FROM.as_bytes())
+        );
     }
 
     #[test]
-    fn another_graph_is_left_alone() {
+    fn another_graph_of_the_same_size_is_left_alone() {
         let directory = tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join(ENCODER_FILE), b"custom").unwrap();
+        std::fs::write(directory.path().join(ENCODER_WEIGHTS_FILE), b"weights").unwrap();
+        std::fs::File::create(directory.path().join(ENCODER_FILE))
+            .unwrap()
+            .set_len(SIMPLIFIED_FROM_BYTES)
+            .unwrap();
 
+        assert!(loads_from_memory(directory.path()));
         assert!(simplified(directory.path()).is_none());
     }
 
     #[test]
     fn weights_linked_from_elsewhere_need_the_graph_file() {
         let elsewhere = tempfile::tempdir().unwrap();
-        let weights = elsewhere.path().join(WEIGHTS_FILE);
+        let weights = elsewhere.path().join(ENCODER_WEIGHTS_FILE);
         std::fs::write(&weights, b"weights").unwrap();
         let linked = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(&weights, linked.path().join(WEIGHTS_FILE)).unwrap();
+        std::os::unix::fs::symlink(&weights, linked.path().join(ENCODER_WEIGHTS_FILE)).unwrap();
 
         assert!(loads_from_memory(elsewhere.path()));
         assert!(!loads_from_memory(linked.path()));

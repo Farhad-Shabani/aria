@@ -71,6 +71,8 @@ impl Device {
 }
 
 const BACKEND: &str = NAME;
+const ENCODER_FILE: &str = "encoder-model.onnx";
+const ENCODER_WEIGHTS_FILE: &str = "encoder-model.onnx.data";
 const VOCABULARY_FILE: &str = "vocab.txt";
 
 /// Parakeet Ultra (post-trained TDT 0.6B v3) with 8-bit weight-only encoder
@@ -78,14 +80,14 @@ const VOCABULARY_FILE: &str = "vocab.txt";
 /// names, int8 included, so a load requires only the vocabulary by name.
 pub const MODEL: &[ModelDownload] = &[
     ModelDownload {
-        file_name: "encoder-model.onnx",
+        file_name: ENCODER_FILE,
         url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/encoder-model.onnx",
         bytes: 879_150,
         sha256: "4f04458dbde6d477c578de713e378243434b5ec86b17685a286228ce135a030f",
         unpack: Unpack::Plain,
     },
     ModelDownload {
-        file_name: "encoder-model.onnx.data",
+        file_name: ENCODER_WEIGHTS_FILE,
         url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/encoder-model.onnx.data",
         bytes: 727_875_584,
         sha256: "b7520ea8b7d6f590553e219e0b45effe3a209f1198042db080ad87de08a4afc1",
@@ -346,7 +348,7 @@ impl Engine for Parakeet {
         let _held = (config.device == Device::Gpu).then(|| weights::HeldWeights::map(&directory));
         let mut encoder = graphs.encoder.with_environment(environment.clone());
         if let Some(graph) = graph::simplified(&directory) {
-            encoder = encoder.with_graph(graph);
+            encoder = encoder.with_graph(ENCODER_FILE, graph);
         }
         let model = ParakeetTDT::from_pretrained_with_joint_config(
             &directory,

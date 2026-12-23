@@ -18,9 +18,13 @@ from pathlib import Path
 import onnx
 import onnxruntime
 
-OUTPUT = Path(__file__).parent.parent / "crates/aria-stt/src/parakeet/encoder-graph.onnx"
+PARAKEET = Path(__file__).parent.parent / "crates/aria-stt/src/parakeet"
 
 source = Path(sys.argv[1]).resolve()
+digest = hashlib.sha256(source.read_bytes()).hexdigest()
+if digest not in (PARAKEET / "graph.rs").read_text():
+    sys.exit(f"{source} is not the graph that SIMPLIFIED_FROM in graph.rs names")
+
 model = onnx.load(source, load_external_data=False)
 for graph_input in model.graph.input:
     graph_input.type.tensor_type.ClearField("shape")
@@ -36,6 +40,10 @@ with tempfile.TemporaryDirectory(dir=source.parent) as folder:
     options.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_ENABLE_BASIC
     options.optimized_model_filepath = str(folded)
     onnxruntime.InferenceSession(shapeless, options, providers=["CPUExecutionProvider"])
-    OUTPUT.write_bytes(folded.read_bytes())
+    simplified = folded.read_bytes()
 
-print("simplified from", hashlib.sha256(source.read_bytes()).hexdigest())
+# Joining two serialized messages merges them. A test looks for this digest.
+origin = onnx.StringStringEntryProto(key="simplified_from", value=digest)
+simplified += onnx.ModelProto(metadata_props=[origin]).SerializeToString()
+(PARAKEET / "encoder-graph.onnx").write_bytes(simplified)
+print("simplified from", digest)
