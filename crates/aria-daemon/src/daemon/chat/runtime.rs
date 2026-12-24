@@ -3150,7 +3150,7 @@ esac
     #[test]
     fn with_history_off_neither_a_reply_nor_a_failure_is_saved() {
         let home = home_without_history();
-        let (replying, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let (replying, events) = replying_runtime(home.path());
         let ChatStageKind::Replied(reply) =
             run(&replying, &events, 1, request("hi", home.path(), false))
         else {
@@ -3754,6 +3754,10 @@ esac
         )
     }
 
+    fn replying_runtime(home: &Path) -> (ChatRuntime, std::sync::mpsc::Receiver<ChatStage>) {
+        runtime_with(home, logging_assistants(&Arc::default()))
+    }
+
     fn failing_runtime(home: &Path) -> (ChatRuntime, std::sync::mpsc::Receiver<ChatStage>) {
         runtime_with(home, |_assistant_id| FailingAssistant { signed_out: false })
     }
@@ -3850,7 +3854,7 @@ esac
     fn cancelling_a_waiting_ask_cannot_choose_the_first_asks_folder() {
         let home = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
-        let (runtime, _) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let (runtime, _) = replying_runtime(home.path());
         let name = named_key("plans").name;
         let first = runtime
             .prepare_ask(named_call(&name, Some(home.path())))
@@ -3873,7 +3877,7 @@ esac
     fn a_named_chat_keeps_the_question_when_its_folder_disappears() {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let (runtime, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let (runtime, events) = replying_runtime(home.path());
         let chat = start(&runtime, work.path());
         work.close().unwrap();
         let job = runtime.prepare_ask(named_call(&chat.name, None)).unwrap();
@@ -4160,9 +4164,10 @@ esac
     }
 
     #[test]
-    fn an_ask_cancelled_before_it_ran_keeps_its_question() {
+    fn a_cancelled_ask_keeps_its_question_without_starting_the_assistant() {
         let home = tempfile::tempdir().expect("a temp home");
-        let (runtime, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
         let ask = named("When?", "first", home.path());
         let assistant_id = ask.assistant_id;
 
@@ -4171,6 +4176,7 @@ esac
 
         runtime.execute(Ticket(9), ChatJob::Ask(ask.into()), &control);
 
+        assert!(log.lock().expect("not poisoned").prompts.is_empty());
         let stage = events.recv().expect("the refusal arrives");
         assert_eq!(stage.ticket, Ticket(9));
         assert_eq!(stage.assistant_id, assistant_id);
@@ -4461,35 +4467,6 @@ esac
         let record = std::fs::read_to_string(work.join(SESSION_FILE)).expect("a record");
         assert_eq!(code, RpcErrorCode::AssistantFailed);
         assert!(!record.contains("session-1"), "{record}");
-    }
-
-    #[test]
-    fn a_cancelled_chat_never_starts() {
-        let directory = tempfile::tempdir().expect("test directory");
-        let work = directory.path();
-        let log = Arc::new(Mutex::new(Log::default()));
-        let (runtime, events) = runtime_with(work, logging_assistants(&log));
-        let control = JobControl::never();
-        control.cancel();
-
-        runtime.execute(
-            Ticket(1),
-            ChatJob::Ask(request("hi", work, false).into()),
-            &control,
-        );
-
-        let ended = events.recv().expect("the end arrives");
-        assert!(
-            matches!(
-                ended.kind,
-                ChatStageKind::Failed {
-                    code: RpcErrorCode::Cancelled,
-                    ..
-                }
-            ),
-            "{ended:?}"
-        );
-        assert!(log.lock().expect("not poisoned").prompts.is_empty());
     }
 
     use std::os::unix::fs::PermissionsExt;

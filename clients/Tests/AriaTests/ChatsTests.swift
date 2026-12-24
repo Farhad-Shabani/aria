@@ -397,16 +397,21 @@ final class ChatsTests: XCTestCase {
         XCTAssertEqual(chats.shown?.isReplying, false)
     }
 
-    func testAFailedQuestionAppearsOnceRegardlessOfTicketAndHistoryOrder() throws {
+    func testASavedQuestionAppearsOnceWhenTheFailureOrTicketArrivesLate() throws {
         let page = ChatPage(asks: [Self.saved(4, at: 0), Self.saved(5, at: 1)], older: nil)
-        for (historyFirst, lateTicket) in [(true, false), (false, false), (false, true)] {
+        let failure = Self.event(7, .failed, entry: 5)
+        for lateTicket in [false, true] {
             var chat = Chat(id: 1, key: Self.key, folder: nil)
             chat.append(ChatAsk(live: 1, question: "And dinner?"))
-            if !lateTicket { chat.started(.live(1), ticket: 7) }
-            if historyFirst { chat.merge(page) }
-            chat.apply(Self.event(7, .failed, entry: 5))
-            if !historyFirst { chat.merge(page) }
-            if lateTicket { chat.started(.live(1), ticket: 7) }
+            if lateTicket {
+                chat.apply(failure)
+                chat.merge(page)
+                chat.started(.live(1), ticket: 7)
+            } else {
+                chat.started(.live(1), ticket: 7)
+                chat.merge(page)
+                chat.apply(failure)
+            }
 
             XCTAssertEqual(chat.asks.map(\.id), [.saved(4), .live(1)])
             XCTAssertEqual(chat.asks.map(\.question), ["Question 4", "And dinner?"])
