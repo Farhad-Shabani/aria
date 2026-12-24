@@ -297,21 +297,22 @@ fn decode_threads() -> std::ffi::c_int {
 /// Whether a window holds sound worth decoding: one frame over the silence
 /// floor, or a run of quieter frames that stands out from the window's noise.
 fn audible(samples: &[f32]) -> bool {
-    let powers: Vec<f32> = samples
-        .chunks(LOUDNESS_FRAME_SAMPLES)
-        .map(|frame| frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32)
-        .collect();
-    if powers.iter().any(|&power| power >= SILENCE_FLOOR) {
-        return true;
+    let mut powers = Vec::with_capacity(samples.len() / LOUDNESS_FRAME_SAMPLES);
+    for frame in samples.chunks(LOUDNESS_FRAME_SAMPLES) {
+        let power = frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32;
+        if power >= SILENCE_FLOOR {
+            return true;
+        }
+        // A partial frame can't count toward the minimum duration.
+        if frame.len() == LOUDNESS_FRAME_SAMPLES {
+            powers.push(power);
+        }
     }
-    // The last loudness frame may be cut short, and must not count as 32 ms of
-    // sound.
-    let whole = &powers[..samples.len() / LOUDNESS_FRAME_SAMPLES];
-    if whole.len() < SPEECH_FRAMES {
+    if powers.len() < SPEECH_FRAMES {
         return false;
     }
-    let speech = (window_noise(whole) * SPEECH_OVER_NOISE).max(QUIETEST_SPEECH);
-    whole
+    let speech = (window_noise(&powers) * SPEECH_OVER_NOISE).max(QUIETEST_SPEECH);
+    powers
         .windows(SPEECH_FRAMES)
         .any(|run| run.iter().all(|&power| power > speech))
 }

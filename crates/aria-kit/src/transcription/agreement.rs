@@ -156,7 +156,7 @@ struct Buffer {
     /// unheard from there to the next heard word is sound, not speech, and
     /// holds no word back.
     reheard_skipped: Option<u64>,
-    last_decoded: Option<DecodedWindow>,
+    last_window: Option<DecodedWindow>,
     agreement: Agreement,
 }
 
@@ -165,7 +165,7 @@ impl Buffer {
         Self {
             pause_level: None,
             reheard_skipped: None,
-            last_decoded: None,
+            last_window: None,
             agreement: Agreement {
                 start,
                 confirmation: Confirmation::new(cadence.predictions),
@@ -270,12 +270,6 @@ enum Stride {
     Bounded,
     /// The speech heard ended at this position, and was all decoded.
     Ended(u64),
-}
-
-impl Horizon {
-    fn may_end_at(self, position: u64) -> bool {
-        matches!(self, Self::MayEndAt(at) | Self::EndsAt(at) if at == position)
-    }
 }
 
 impl AgreementState {
@@ -442,10 +436,7 @@ impl AgreementState {
                 }
                 Stride::Tail
                     if self.opening.closing_pad() > 0
-                        && self
-                            .buffer
-                            .last_decoded
-                            .is_none_or(|last| last.silence == 0)
+                        && self.buffer.last_window.is_none_or(|last| last.silence == 0)
                         && self.buffer.agreement.has_waiting_words() =>
                 {
                     self.step(
@@ -508,7 +499,7 @@ impl AgreementState {
             && self.opening.closing_pad() > 0
             && self
                 .buffer
-                .last_decoded
+                .last_window
                 .is_some_and(|last| last.silence == 0)
         {
             return Ok(Stride::Through(self.decoded_end));
@@ -550,7 +541,7 @@ impl AgreementState {
         decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
     ) -> Result<Decoded, TranscriptionError> {
         let span = window.from..window.to;
-        self.buffer.last_decoded = Some(window);
+        self.buffer.last_window = Some(window);
         // A buffer cut can leave only the closing silence of an utterance.
         #[cfg(all(feature = "silero", not(target_family = "wasm")))]
         if let Some(speech) = &self.speech
@@ -610,7 +601,9 @@ impl AgreementState {
         let decoded = available - decode_from;
 
         // Confirming a possible end releases waiting words without another decode.
-        let silence = if closing || horizon.may_end_at(available) {
+        let at_end =
+            matches!(horizon, Horizon::MayEndAt(at) | Horizon::EndsAt(at) if at == available);
+        let silence = if closing || at_end {
             self.opening.closing_pad()
         } else {
             0
@@ -620,7 +613,7 @@ impl AgreementState {
             to: available,
             silence,
         };
-        let first_decode = self.buffer.last_decoded.is_none();
+        let first_decode = self.buffer.last_window.is_none();
         let (heard, decode_ms) =
             timed(|| self.decode_buffer(recording, window, pause, closing, cancel, decode));
         let heard = heard?;
@@ -845,7 +838,7 @@ impl AgreementState {
             self.buffer = Buffer {
                 pause_level: Some(pause.level),
                 reheard_skipped: None,
-                last_decoded: None,
+                last_window: None,
                 agreement,
             };
             return None;
@@ -938,7 +931,7 @@ impl AgreementState {
         self.buffer = Buffer {
             pause_level,
             reheard_skipped: skipped,
-            last_decoded: None,
+            last_window: None,
             agreement,
         };
         tail
@@ -997,7 +990,7 @@ impl AgreementState {
         self.buffer = Buffer {
             pause_level: None,
             reheard_skipped: Some(skipped),
-            last_decoded: None,
+            last_window: None,
             agreement,
         };
         true
@@ -1037,7 +1030,7 @@ impl AgreementState {
             return None;
         }
         let undelivered = self.buffer.agreement.undelivered_timed()?;
-        let reheard = self.buffer.last_decoded.and(self.buffer.reheard_skipped);
+        let reheard = self.buffer.last_window.and(self.buffer.reheard_skipped);
         skipped_past(
             loudness,
             self.buffer.start(),
@@ -1183,7 +1176,7 @@ impl AgreementState {
             to: end,
             silence: self.opening.closing_pad(),
         };
-        let combined = if self.buffer.last_decoded != Some(window) && cut < end {
+        let combined = if self.buffer.last_window != Some(window) && cut < end {
             let words = self.decode_window(recording, window, cancel, decode)?.words;
             let words = if crammed(&words) { Vec::new() } else { words };
             let reheard = strip_delivered_overlap(&self.buffer.agreement.delivered, words);

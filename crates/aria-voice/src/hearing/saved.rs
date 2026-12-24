@@ -11,8 +11,7 @@ use aria_kit::transcription::{
 };
 use aria_kit::voice_activity::{SpeechMap, VoiceActivityDetector};
 
-use super::decoder::SKIPPED_GAP;
-use super::lead_in;
+use super::{SKIPPED_GAP, lead_in, phrases, start_with_lead_in};
 use crate::stt::{Operation, Recognizer, Transcript, TranscriptionError};
 
 /// Where a recording heard to its end holds speech.
@@ -40,27 +39,21 @@ impl Utterances {
         if self.speech.is_broken() {
             return vec![held];
         }
-        let mut spans: Vec<Range<u64>> = Vec::new();
+        let mut spans = Vec::new();
         let mut quiet_from = held.start;
-        for utterance in self.speech.utterances_after(held.start) {
-            let start = utterance.start();
-            let end = utterance.end().unwrap_or(held.end).min(held.end);
-            if start.saturating_sub(quiet_from) >= SKIPPED_GAP {
-                spans.push(start.saturating_sub(self.lead_in).max(quiet_from)..end);
-            } else if let Some(span) = spans.last_mut() {
-                span.end = end;
+        for phrase in phrases(&self.speech, held.start) {
+            let start = if phrase.start.saturating_sub(held.start) < SKIPPED_GAP {
+                held.start
             } else {
-                spans.push(held.start..end);
-            }
-            quiet_from = end;
-            if end == held.end {
+                start_with_lead_in(phrase.start, self.lead_in, quiet_from)
+            };
+            let end = phrase.end.unwrap_or(held.end).min(held.end);
+            if held.end - end < SKIPPED_GAP {
+                spans.push(start..held.end);
                 break;
             }
-        }
-        if let Some(last) = spans.last_mut()
-            && held.end - last.end < SKIPPED_GAP
-        {
-            last.end = held.end;
+            spans.push(start..end);
+            quiet_from = end;
         }
         spans
     }
@@ -74,14 +67,14 @@ impl Utterances {
 pub(crate) fn decode_saved<T: Recognizer>(
     operation: &mut Operation<'_, T>,
     recording: &mut RecordingReader,
-    utterances: Option<&Utterances>,
+    utterances: Option<Utterances>,
     mut finalized: impl FnMut(Heard) -> Result<(), TranscriptionError>,
 ) -> Result<Transcript, TranscriptionError> {
     recording.fill().map_err(TranscriptionError::Capture)?;
     if let Some(utterances) = utterances {
         let held = recording.held_from()..recording.held_to();
         let spans = utterances.spans(held.clone());
-        operation.set_speech_map(Arc::clone(&utterances.speech));
+        operation.set_speech_map(utterances.speech);
         for span in &spans {
             if span.start > held.start {
                 operation.skip_before(recording, span.start)?;

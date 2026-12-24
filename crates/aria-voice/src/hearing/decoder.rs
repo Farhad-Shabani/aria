@@ -19,15 +19,12 @@ use aria_kit::transcription::{
 use aria_kit::voice_activity::SpeechMap;
 
 use super::board::{Board, Decoded, Ending};
+use super::{Phrase, SKIPPED_GAP, phrases, start_with_lead_in};
 use crate::stt::{Operation, Recognizer, Transcript, TranscriptionError};
 
 /// How much silence the decoder lets go of at a time while it waits for
 /// speech, so a long quiet start is not kept.
 const SILENCE_HELD: u64 = canonical_samples(Duration::from_secs(1));
-/// The shortest gap between utterances the decoder skips. Across a shorter
-/// one it reads on: an utterance decoded without the speech before it comes
-/// out worse.
-pub(super) const SKIPPED_GAP: u64 = canonical_samples(Duration::from_secs(3));
 
 pub(super) struct DecodeThread<'scope> {
     board: Arc<Board>,
@@ -175,29 +172,17 @@ fn horizon(speech: &SpeechMap, heard_from: u64) -> Horizon {
     if speech.is_broken() {
         return Horizon::Unbounded;
     }
-    let Some(mut utterance) = speech.utterance_after(heard_from) else {
-        return if speech.is_finished() {
-            Horizon::Unbounded
-        } else {
-            Horizon::Before(speech.reached())
-        };
-    };
-    loop {
-        let Some(end) = utterance.end() else {
-            return if speech.is_finished() {
-                Horizon::Unbounded
+    match phrases(speech, heard_from).next() {
+        Some(Phrase { end: Some(end), .. }) => {
+            if !speech.is_finished() && speech.reached() - end < SKIPPED_GAP {
+                Horizon::MayEndAt(end)
             } else {
-                Horizon::Before(speech.earliest_end())
-            };
-        };
-        match speech.utterance_after(end) {
-            Some(next) if next.start() < end + SKIPPED_GAP => utterance = next,
-            // The next utterance may still open within the gap.
-            _ if speech.reached() < end + SKIPPED_GAP && !speech.is_finished() => {
-                return Horizon::MayEndAt(end);
+                Horizon::EndsAt(end)
             }
-            _ => return Horizon::EndsAt(end),
         }
+        _ if speech.is_finished() => Horizon::Unbounded,
+        Some(_) => Horizon::Before(speech.earliest_end()),
+        None => Horizon::Before(speech.reached()),
     }
 }
 
@@ -228,7 +213,7 @@ fn skip_to_speech<T: Recognizer>(
             .utterance_after(at)
             .map(|utterance| utterance.start());
         let silent_to = speech.reached();
-        let start = opens.unwrap_or(silent_to).saturating_sub(lead_in).max(at);
+        let start = start_with_lead_in(opens.unwrap_or(silent_to), lead_in, at);
         if !operation.skip_before(recording, start)? || opens.is_some() {
             return Ok(true);
         }

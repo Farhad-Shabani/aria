@@ -428,17 +428,14 @@ where
             Some(_) => Admission::OwnerOnly,
             None => Admission::Everyone,
         };
-        let (timeline, utterances) = match speech {
-            Some(speech) => {
-                check_cancelled(cancel)?;
-                recording.fill().map_err(DictationError::Capture)?;
-                let feed = TurnFeed::start(recording, speech, tracker);
-                let (timeline, utterances) = hear_saved(feed, admission, cancel)?;
-                (timeline, Some(utterances))
-            }
-            None => (None, None),
+        let heard = if let Some(speech) = speech {
+            check_cancelled(cancel)?;
+            recording.fill().map_err(DictationError::Capture)?;
+            let feed = TurnFeed::start(recording, speech, tracker);
+            Some(hear_saved(feed, admission, cancel)?)
+        } else {
+            None
         };
-        let utterances = utterances.as_ref();
         // Silence is "no speech" even when the voices could not be judged.
         if let Some(error) = refused {
             return Err(error);
@@ -449,15 +446,16 @@ where
         }
         self.transcription.favor(favored, cancel)?;
         let mut operation = self.transcription.start_with(language, cancel)?;
-        let (transcript, served_by) = match timeline {
-            Some(timeline) => {
+        let (transcript, served_by) = match heard {
+            Some((Some(timeline), utterances)) => {
                 let decoded = self.filtered_complete(
                     recording, &timeline, utterances, operation, language, cancel,
                 )?;
                 (decoded.transcript, decoded.served_by)
             }
-            None => {
+            unfiltered => {
                 let served_by = operation.served_by();
+                let utterances = unfiltered.map(|(_, utterances)| utterances);
                 let transcript = decode_saved(&mut operation, recording, utterances, |_| Ok(()))?;
                 (transcript, served_by)
             }
@@ -472,7 +470,7 @@ where
         &self,
         mut operation: Operation<'_, T>,
         recording: &mut RecordingReader,
-        utterances: Option<&Utterances>,
+        utterances: Option<Utterances>,
     ) -> Result<CompleteDecode, DictationError> {
         let served_by = operation.served_by();
         recording.fill().map_err(DictationError::Capture)?;
@@ -509,7 +507,7 @@ where
         &self,
         recording: &mut RecordingReader,
         timeline: &Timeline,
-        utterances: Option<&Utterances>,
+        utterances: Utterances,
         operation: Operation<'_, T>,
         language: &Language,
         cancel: &CancelToken,
@@ -538,7 +536,7 @@ where
                 return self.decode_admitted(operation, &mut gated, source);
             }
         }
-        let decoded = self.collect_completed(operation, recording, utterances)?;
+        let decoded = self.collect_completed(operation, recording, Some(utterances))?;
         if decoded
             .segments
             .iter()
@@ -1030,7 +1028,7 @@ where
             .filtered_complete(
                 recording,
                 &timeline,
-                Some(&utterances),
+                utterances,
                 operation,
                 &settings.stt_language,
                 cancel,
@@ -5893,13 +5891,14 @@ mod tests {
         );
         feed.hear_through(4_000);
         let timeline = feed.timeline().expect("a tracker runs").clone();
+        let (_, utterances) = hear_saved(feed, Admission::Everyone, &CancelToken::never()).unwrap();
         let language = Language::Automatic;
         let operation = pipeline.transcription.start(&language).unwrap();
 
         let result = pipeline.filtered_complete(
             &mut recording,
             &timeline,
-            None,
+            utterances,
             operation,
             &language,
             &CancelToken::never(),
@@ -5988,7 +5987,7 @@ mod tests {
             .filtered_complete(
                 &mut recording,
                 &timeline,
-                Some(&utterances),
+                utterances,
                 operation,
                 &language,
                 &CancelToken::never(),

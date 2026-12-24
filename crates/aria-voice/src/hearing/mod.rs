@@ -108,6 +108,35 @@ fn lead_in<V: VoiceActivityDetector>() -> u64 {
     (LEAD_IN_FRAMES * V::FRAME_SAMPLES) as u64
 }
 
+/// Shorter gaps keep the preceding words as context for the next utterance.
+const SKIPPED_GAP: u64 = canonical_samples(Duration::from_secs(3));
+
+struct Phrase {
+    start: u64,
+    end: Option<u64>,
+}
+
+fn phrases(speech: &SpeechMap, from: u64) -> impl Iterator<Item = Phrase> {
+    let mut utterances = speech.utterances_after(from).peekable();
+    std::iter::from_fn(move || {
+        let first = utterances.next()?;
+        let mut end = first.end();
+        while let Some(at) = end
+            && let Some(next) = utterances.next_if(|next| next.start() - at < SKIPPED_GAP)
+        {
+            end = next.end();
+        }
+        Some(Phrase {
+            start: first.start(),
+            end,
+        })
+    })
+}
+
+fn start_with_lead_in(start: u64, lead_in: u64, earliest: u64) -> u64 {
+    start.saturating_sub(lead_in).max(earliest)
+}
+
 /// Hears the whole of the recording `feed` reads on the turn thread while
 /// capture runs, with no decoder, for a press decoded only once it ends.
 /// Only the owner's words pass, so it returns the timeline to judge them by,
