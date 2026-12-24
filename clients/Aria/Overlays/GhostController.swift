@@ -116,17 +116,14 @@ private final class GhostPanel {
             hide()
             return
         }
-        text.content = style.attributedString(for: runs, tracking: tracking)
-        let layout = style.layout
-        let windowFrame = layout.windowFrame
-        text.drawRect = layout.drawRect
+        let windowFrame = style.layout.windowFrame
         let panel = self.panel ?? CaretPanel(content: text)
         self.panel = panel
         if panel.frame != windowFrame {
             panel.setFrame(windowFrame, display: false)
             text.frame = NSRect(origin: .zero, size: windowFrame.size)
         }
-        text.needsDisplay = true
+        text.preview = (style, runs, tracking)
         if !panel.isVisible {
             panel.orderFrontRegardless()
         }
@@ -144,17 +141,21 @@ private final class GhostPanel {
     /// Instant, never faded: a lingering ghost reads as text that landed.
     func hide() {
         panel?.orderOut(nil)
+        text.preview = nil
     }
 }
 
 /// Text drawn from the top-left with no insets, so the first line meets the caret exactly.
 private final class GhostTextView: NSView {
-    var content = NSAttributedString()
-    var drawRect: CGRect = .zero
+    var preview: (style: GhostText, runs: [GhostState.InkRun], tracking: CGFloat)? {
+        didSet { needsDisplay = true }
+    }
 
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        content.draw(with: drawRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        guard let (style, runs, tracking) = preview else { return }
+        let content = style.attributedString(for: runs, tracking: tracking)
+        content.draw(with: style.layout.drawRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 }
