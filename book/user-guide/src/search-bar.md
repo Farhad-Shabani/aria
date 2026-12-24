@@ -40,9 +40,10 @@ To keep questions on your computer,
 [use a local model](./chat.md#use-a-local-model).
 
 1. With **All** selected, type your question.
-2. Select **Start New Chat** below the matches. If nothing matches, Aria
-   selects it for you.
-3. Press **Return** to send.
+2. Click the up arrow at the right of the search field.
+
+To use the keyboard, select **Start New Chat** below the matches and press
+**Return**. If nothing matches, Aria selects **Start New Chat** for you.
 
 Type `/` to choose a saved prompt or personal skill. If you know its name,
 type it after `/`, add your message, and press **Return**.
@@ -50,7 +51,7 @@ type it after `/`, add your message, and press **Return**.
 Unlike a [prompt shortcut](./prompts.md#use-a-prompt), a prompt in chat
 doesn't limit [access to project files](./privacy.md#chats).
 
-<aria-window view="home" query="/draft Thank Sam for the update" label="Return starts a chat with Claude Code using the draft skill."></aria-window>
+<aria-window view="home" query="/draft Thank Sam for the update" label="The up arrow starts a chat with Claude Code using the draft skill."></aria-window>
 
 ## Act on an entry
 

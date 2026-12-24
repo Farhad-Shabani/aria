@@ -7,6 +7,7 @@ enum PaletteBarMetrics {
     static let leading = listInset + PaletteRowMetrics.padding
     static let textStart = leading + PaletteRowMetrics.symbolWidth + PaletteRowMetrics.columnSpacing
     static let headerHeight = PaneMetrics.radius * 2
+    static let buttonSide = headerHeight - listInset * 2
     static let paneGap: CGFloat = 8
     static let pillHeight: CGFloat = 22
     static let barHeight = listInset + pillHeight
@@ -67,6 +68,13 @@ extension View {
         frame(height: PaletteBarMetrics.pillHeight)
             .padding(.top, PaletteBarMetrics.listInset)
             .padding(.horizontal, PaletteBarMetrics.leading)
+    }
+
+    func paletteBarButton(on fill: some ShapeStyle) -> some View {
+        font(.title3)
+            .frame(width: PaletteBarMetrics.buttonSide, height: PaletteBarMetrics.buttonSide)
+            .background(fill, in: Circle())
+            .contentShape(Circle())
     }
 }
 

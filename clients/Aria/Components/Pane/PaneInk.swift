@@ -17,6 +17,7 @@ struct PaneInk: ShapeStyle {
     static let mark = PaneInk(share: 0.5, onHighlight: 0.5, strong: 0.7)
 
     static let chip = PaneInk(share: 0.1, onHighlight: 0.1, strong: 0.2)
+    static let action = PaneInk(share: 0.18, onHighlight: 0.18, strong: 0.3)
     static let selection = PaneInk(share: 0.14, onHighlight: 0.14, strong: 0.3)
 
     func resolve(in environment: EnvironmentValues) -> Color {

@@ -19,7 +19,13 @@ struct PaletteCommandsPage: View {
 
     var body: some View {
         PaletteBars {
-            searchField
+            HStack(spacing: 0) {
+                searchField
+                if let command = controller.model.sendCommand {
+                    PaletteSendButton(title: command.title) { controller.run(command) }
+                        .disabled(controller.isStartingChat)
+                }
+            }
         } subheader: {
             if controller.model.showsSectionPills {
                 HStack {
@@ -160,6 +166,7 @@ struct PaletteCommandsPage: View {
     private var searchField: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
+                .font(.title3)
                 .foregroundStyle(.secondary)
                 .frame(width: PaletteRowMetrics.symbolWidth)
                 .accessibilityHidden(true)

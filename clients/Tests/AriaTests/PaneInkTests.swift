@@ -36,7 +36,7 @@ final class PaneInkTests: XCTestCase {
     func testStrongInkIsNeverFainter() {
         var strong = EnvironmentValues()
         strong.usesStrongInk = true
-        for ink in [PaneInk.dim, .placeholder, .onChip, .mark, .chip, .selection] {
+        for ink in [PaneInk.dim, .placeholder, .onChip, .mark, .chip, .action, .selection] {
             let plain = ink.resolve(in: EnvironmentValues()).resolve(in: EnvironmentValues()).opacity
             XCTAssertGreaterThan(ink.resolve(in: strong).resolve(in: strong).opacity, plain)
         }
@@ -62,16 +62,18 @@ final class PaneInkTests: XCTestCase {
                 Double($0) * Double(color.opacity) + $1 * (1 - Double(color.opacity))
             }
         }
-        func check(_ ink: (EnvironmentValues) -> Color, on background: [Double]) {
+        func check(_ ink: (EnvironmentValues) -> Color, on background: [Double], atLeast minimum: Double = 4.5) {
             let text = luminance(blend(ink, over: background))
             let surface = luminance(background)
             let ratio = scheme == .dark ? (text + 0.05) / (surface + 0.05) : (surface + 0.05) / (text + 0.05)
-            XCTAssertGreaterThanOrEqual(ratio, 4.5, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(ratio, minimum, file: file, line: line)
         }
         for ink in [PaneInk.text.resolve, PaneInk.dim.resolve, PaneInk.placeholder.resolve, PaneFailure().resolve] {
             check(ink, on: ground)
         }
         check(PaneInk.onChip.resolve, on: blend(PaneInk.chip.resolve, over: ground))
+        // WCAG asks 3:1 of icons, not the 4.5:1 it asks of text.
+        check(PaneInk.text.resolve, on: blend(PaneInk.action.resolve, over: ground), atLeast: 3)
     }
 
     private func luminance(_ color: [Double]) -> Double {

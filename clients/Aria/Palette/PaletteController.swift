@@ -410,13 +410,17 @@ final class PaletteController: ObservableObject {
 
     var askField: PaletteActions.AskField? { decisions.askField }
 
+    func sendFollowUp() {
+        guard chats.send(model.followUp) else { return }
+        model.followUp = ""
+        // Back to resting, so the selection follows the reply to this follow-up.
+        model.messageSelection = MessageSelection()
+    }
+
     func returnOnFollowUp() {
         switch decisions.followUpReturn {
         case .send?:
-            guard chats.send(model.followUp) else { return }
-            model.followUp = ""
-            // Back to resting, so the selection follows the reply to this follow-up.
-            model.messageSelection = MessageSelection()
+            sendFollowUp()
         case .start(let quote, let entry)?:
             startChat(model.followUp, context: .quote(text: quote, entry: entry))
         case .type(let text)?:

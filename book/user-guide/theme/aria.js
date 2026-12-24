@@ -125,6 +125,7 @@
     sparkles: `<g transform="scale(1.333)">${GLYPH.sparkles}</g>`,
     newPrompt: `<path ${P} d="M8 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8M6 10l.5-2L13 1.5l1.5 1.5L8 9.5z"/>`,
     search: `<circle ${P} cx="7" cy="7" r="4.6"/><path ${P} d="M10.4 10.4 14 14"/>`,
+    send: `<path ${P} d="M8 14V2M2.5 7.5 8 2l5.5 5.5"/>`,
     mic: `<rect ${P} x="5.6" y="1.6" width="4.8" height="8" rx="2.4"/><path ${P} d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.2"/>`,
     waveform: `<path ${P} d="M2 8h.01M4.6 5.6v4.8M7.2 3v10M9.8 5v6M12.4 6.6v2.8M14.8 8h.01"/>`,
     bubble: `<path ${P} d="M2.4 3.6a1.6 1.6 0 0 1 1.6-1.6h8a1.6 1.6 0 0 1 1.6 1.6v5.6a1.6 1.6 0 0 1-1.6 1.6H6.4L3.2 13.6v-2.8a1.6 1.6 0 0 1-.8-1.4z"/>`,
@@ -652,9 +653,13 @@
       -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
     .search, .head { flex: none; display: flex; align-items: center; height: 50px; padding: 0 20px; }
     .search { gap: 10px; font-size: 15px; }
-    .search:has(.back), .head { gap: 12px; padding-left: 12px; }
+    .search:has(.back), .head { gap: 10px; padding-left: 10px; }
     .head { box-sizing: border-box; }
     .search .icon { width: 18px; height: 18px; color: var(--secondary); }
+    .search:has(.send) { padding-right: 10px; }
+    .send { flex: none; display: grid; place-items: center; width: 30px; height: 30px; margin-left: auto; border-radius: 50%; background: rgba(var(--ink),.18); }
+    .search .send .icon { color: rgb(var(--ink)); }
+    .send.disabled { opacity: .3; }
     .placeholder { color: var(--secondary); }
     .search .caret { width: 1.5px; height: 18px; margin-left: -6px; background: #4986d4; }
     .chip { display: inline-flex; align-items: center; gap: 5px; max-width: 160px; padding: 3px 9px; border-radius: 99px;
@@ -690,7 +695,7 @@
     .menu .item.sel { position: relative; background: var(--item); box-shadow: var(--item-shadow), var(--row-bevel); }
     .menu .note { padding: 6px 8px 2px; font-size: 10px; color: var(--secondary); }
     .title { flex: none; display: flex; align-items: center; gap: 10px; height: 22px; padding: 10px 20px 0; }
-    .back { display: grid; place-items: center; width: 26px; height: 26px; padding: 0 1px 3px 0; box-sizing: border-box; border-radius: 50%;
+    .back { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0 1px 3px 0; box-sizing: border-box; border-radius: 50%;
       background: var(--tag); font-size: 17px; }
     :is(.head, .title) .name { flex: 1; font-size: 13px; font-weight: 700; }
     .title .from { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 12px; color: var(--secondary);
@@ -741,7 +746,8 @@
     `<div class="footer">${note}${items.map((item) => (item === RULE ? '<i class="rule"></i>' : `<span>${item[0]} ${cap(item[1])}</span>`)).join("")}</div>`;
   const row = (symbol, text, trailing, selected) =>
     `<div class="row${selected ? " sel" : ""}">${icon(symbol)}<span class="text">${esc(text)}</span><span class="detail">${trailing}</span></div>`;
-  const ask = (hint) => `<div class="search"><span class="back">‹</span><span class="placeholder">${hint}</span></div>`;
+  const send = (disabled = false) => `<span class="send${disabled ? " disabled" : ""}">${icon("send")}</span>`;
+  const ask = (hint, trailing = "") => `<div class="search"><span class="back">‹</span><span class="placeholder">${hint}</span>${trailing}</div>`;
   const VIEWS = {
     home: ({ query = "", app = "Notes", menu = false }) => {
       if (query.startsWith("/")) return VIEWS.commands({ query });
@@ -757,7 +763,7 @@
       actions.push(RULE, [rows.length ? `Type into ${esc(app)}` : "Send to Claude Code", "↩"]);
       const pills = `<span class="on">All</span>${SECTION_ICONS.map((name) => `<span>${icon(name)}</span>`).join("")}`;
       return `
-      <div class="search">${icon("search")}${field}</div>
+      <div class="search">${icon("search")}${field}${chat ? send() : ""}</div>
       <div class="pills">${pills}</div>
       <div class="list">${list}${chat}</div>
       ${footer(actions)}
@@ -770,7 +776,7 @@
       ${footer([["Copy", "⌘C"], ["Actions", "⌘K"], RULE, [`Type into ${esc(app)}`, "↩"]])}`,
     commands: ({ query = "" }) => {
       if (/^\/\S+\s+\S/.test(query)) return `
-      <div class="search">${icon("search")}<span>${esc(query)}</span><i class="caret"></i></div>
+      <div class="search">${icon("search")}<span>${esc(query)}</span><i class="caret"></i>${send()}</div>
       <div class="list">${row("sparkles", "Start New Chat", "Skill", true)}</div>
       ${footer([["Send to Claude Code", "↩"]], '<span class="note">Esc to search everything</span>')}`;
       return `
@@ -811,7 +817,7 @@
       </div>
       ${footer([["Edit Prompt", "⌘E"], ["Actions", "⌘K"], RULE, ["Run Prompt", "↩"]])}`,
     chat: ({ step = "", app = "Notes" }) => `
-      ${ask(step ? "Replying…" : "Ask a follow-up")}
+      ${ask(step ? "Replying…" : "Ask a follow-up", send(true))}
       <div class="title"><span class="name">${esc(QUESTION)}</span><span class="from">Claude Code · aria</span></div>
       <div class="chat">
         <div class="bubble">${esc(QUESTION)}</div>
