@@ -19,20 +19,17 @@ struct PaletteCommandsPage: View {
 
     var body: some View {
         PaletteBars {
-            VStack(spacing: 0) {
-                searchField
-                if controller.model.showsSectionPills {
-                    HStack {
-                        PaletteSectionPills(selected: controller.model.section) { section in
-                            controller.model.show(section: section)
-                        }
-                        Spacer(minLength: 0)
-                        announcement
+            searchField
+        } subheader: {
+            if controller.model.showsSectionPills {
+                HStack {
+                    PaletteSectionPills(selected: controller.model.section) { section in
+                        controller.model.show(section: section)
                     }
-                    .padding(.leading, PaletteBarMetrics.listInset)
-                    .padding(.trailing, PaletteBarMetrics.leading)
-                    .frame(height: PaletteBarMetrics.pillsHeight, alignment: .top)
+                    Spacer(minLength: 0)
+                    announcement
                 }
+                .paletteSubheader()
             }
         } content: {
             commandList
@@ -183,14 +180,13 @@ struct PaletteCommandsPage: View {
                 PaletteTag(title: "Dictionary", symbol: PaletteCommand.dictionary.symbol)
                     .help("Esc shows everything again.")
             } else if let section = controller.model.section {
-                PaletteTag(title: section.historyTitle, symbol: nil)
+                PaletteTag(title: section.title, symbol: nil)
                     .help("Esc shows everything again.")
             }
             PaletteSearchField(controller: controller, placeholder: placeholder)
             if !controller.model.showsSectionPills { announcement }
         }
         .padding(.horizontal, PaletteBarMetrics.leading)
-        .frame(minHeight: PaletteBarMetrics.headerHeight)
     }
 
     private var commandList: some View {
@@ -207,7 +203,7 @@ struct PaletteCommandsPage: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, PaletteRowMetrics.padding)
-                                    .padding(.top, 10)
+                                    .padding(.top, index == 0 ? 0 : 10)
                                     .padding(.bottom, 4)
                                     .accessibilityAddTraits(.isHeader)
                             }
@@ -223,8 +219,12 @@ struct PaletteCommandsPage: View {
                         }
                     }
                 }
-                .padding(PaletteBarMetrics.listInset)
+                .padding(.horizontal, PaletteBarMetrics.listInset)
+                .paletteScrollBar()
             }
+            // Not padding, which scrolling to a row would leave out, so its
+            // highlight would touch the pane's edge.
+            .contentMargins(.vertical, PaletteBarMetrics.listInset, for: .scrollContent)
             .overlay {
                 if controller.model.items.isEmpty && (!controller.model.searchesHistory || !history.isLoading) {
                     if controller.model.chatGuide != nil {
@@ -418,7 +418,7 @@ private struct FinishSetupButton: View {
                 Text(SettingsPane.finishSetup.title)
                 CountBadge(count: steps).controlSize(.small)
             }
-            .frame(minHeight: PaletteBarMetrics.footerHeight)
+            .frame(minHeight: PaletteBarMetrics.pillHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -450,7 +450,10 @@ private struct PaletteTag: View {
             }
             Text(title).lineLimit(1)
         }
-        .paletteCapsule()
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(PaneInk.chip, in: Capsule())
         // Its own width, up to the cap, so the field starts right after it.
         .frame(maxWidth: Self.maxWidth, alignment: .leading)
         .fixedSize()

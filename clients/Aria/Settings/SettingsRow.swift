@@ -5,7 +5,7 @@ enum SettingsRow: CaseIterable, Identifiable {
     case openAtLogin
     case assistant
     case showStatusPill
-    case glassStatusPill
+    case glass
     case showInlinePreview
     case showCaptions
     case speakingRate
@@ -44,7 +44,7 @@ enum SettingsRow: CaseIterable, Identifiable {
         case .openAtLogin: "Open at login"
         case .assistant: "Assistant"
         case .showStatusPill: "Show status pill"
-        case .glassStatusPill: "Glass status pill"
+        case .glass: "Glass status pill and search bar"
         case .showInlinePreview: "Show inline preview"
         case .showCaptions: "Show captions"
         case .speakingRate: "Speaking rate"
@@ -87,7 +87,7 @@ enum SettingsRow: CaseIterable, Identifiable {
                 "port", "endpoint",
             ]
         case .showStatusPill: ["On Screen", "indicator"]
-        case .glassStatusPill: ["On Screen", "transparency", "translucent", "Liquid Glass", "frosted"]
+        case .glass: ["On Screen", "transparency", "translucent", "Liquid Glass", "frosted"]
         case .showInlinePreview: ["On Screen", "cursor", "ghost"]
         case .showCaptions: ["On Screen", "subtitles", "transcript"]
         case .speakingRate: ["Spoken Content", "speed", "read aloud", "voice"]
@@ -123,7 +123,7 @@ enum SettingsRow: CaseIterable, Identifiable {
 
     var pane: SettingsPane {
         switch self {
-        case .openAtLogin, .assistant, .showStatusPill, .glassStatusPill, .showInlinePreview, .showCaptions,
+        case .openAtLogin, .assistant, .showStatusPill, .glass, .showInlinePreview, .showCaptions,
             .speakingRate, .storage, .ariaSetup:
             .general
         case .speechModel, .deliver, .output, .cleanUpText, .microphone, .muteWhileRecording,
@@ -139,7 +139,7 @@ enum SettingsRow: CaseIterable, Identifiable {
 
     @MainActor var isAvailable: Bool {
         switch self {
-        case .glassStatusPill: WindowServerGlass.isAvailable
+        case .glass: WindowServerGlass.isAvailable
         default: true
         }
     }

@@ -4,11 +4,20 @@ import Foundation
 enum HistorySection: Equatable, Sendable, CaseIterable {
     case dictation, systemTranscription, chat
 
-    var historyTitle: String {
+    var title: String {
         switch self {
-        case .dictation: "Dictation History"
-        case .systemTranscription: "Transcription History"
-        case .chat: "Chat History"
+        case .dictation: "Dictations"
+        case .systemTranscription: "Transcriptions"
+        case .chat: "Chats"
+        }
+    }
+
+    /// Its longer, older name, which people still type.
+    var searchName: String {
+        switch self {
+        case .dictation: "dictation history"
+        case .systemTranscription: "transcription history"
+        case .chat: "chat history"
         }
     }
 
@@ -129,9 +138,14 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
     /// The daemon's limit on a title, in UTF-8 bytes.
     static let titleLimit = 256
 
+    var placeAndTime: String {
+        let time = created.formatted(date: .abbreviated, time: .shortened)
+        guard let place else { return time }
+        return "\(place) · \(time)"
+    }
+
     var facts: String {
         var parts: [String] = []
-        if let place { parts.append(place) }
         if let elapsed { parts.append(elapsed) }
         let countsWords =
             switch kind {

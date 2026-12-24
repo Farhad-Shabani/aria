@@ -41,8 +41,9 @@ struct PaletteEntryDetail: View {
                     }
                 }
                 .padding(.horizontal, PageLayout.textInset - PaletteBlockHighlight.inset)
-                .padding(.vertical, PageLayout.verticalInset - PaletteBlockHighlight.inset)
+                .paletteScrollBar()
             }
+            .contentMargins(.vertical, PaletteBlockHighlight.verticalMargin, for: .scrollContent)
             // A thread arriving marks the entry without moving the reader.
             .onChange(of: focusedBlock) { old, block in
                 guard old != nil, let block else { return }

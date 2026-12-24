@@ -77,6 +77,7 @@ struct PaletteUnsavedPage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, PageLayout.textInset)
                 .padding(.vertical, PageLayout.verticalInset)
+                .paletteScrollBar()
             }
         }
     }

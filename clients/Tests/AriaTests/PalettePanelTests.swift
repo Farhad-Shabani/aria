@@ -27,7 +27,7 @@ final class PalettePanelTests: XCTestCase {
     }
 
     func testThePaletteTakesApplicationFocusForDictation() throws {
-        let (_, window) = try show(TextField("Ask a follow-up", text: .constant("")))
+        let (_, window) = try showInPalette(TextField("Ask a follow-up", text: .constant("")))
         XCTAssertTrue(window.canBecomeKey)
         XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
     }
@@ -35,7 +35,7 @@ final class PalettePanelTests: XCTestCase {
     func testDictationLeavesTheCaretClearUntilTheLastWordsLand() throws {
         let field = FocusingTextField()
         field.setAccessibilityLabel("Follow-up")
-        let (palette, window) = try show(FollowUp(field: field))
+        let (palette, window) = try showInPalette(FollowUp(field: field))
         window.contentView?.layoutSubtreeIfNeeded()
         if !window.isKeyWindow {
             let keyed = expectation(forNotification: NSWindow.didBecomeKeyNotification, object: window)
@@ -44,21 +44,21 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertTrue(field.window === window)
         XCTAssertTrue(window.isKeyWindow)
         XCTAssertNotNil(field.currentEditor())
-        XCTAssertEqual(field.placeholderString, "Ask a follow-up")
+        XCTAssertEqual(field.placeholderAttributedString?.string, "Ask a follow-up")
         let start = StatusEvents.dictation(.recording) { $0.route = .deliver }
         for end in [Aria_Daemon_V1_DictationStage.delivered, .failed, .cancelled, nil] {
             palette.apply(start)
-            XCTAssertNil(field.placeholderString)
+            XCTAssertNil(field.placeholderAttributedString?.string)
             XCTAssertEqual(field.accessibilityLabel(), "Follow-up")
             field.hint = "Ask a follow-up"
             palette.apply(StatusEvents.dictation(.segmentDelivered))
             palette.apply(StatusEvents.dictation(.transcribing))
-            XCTAssertNil(field.placeholderString)
+            XCTAssertNil(field.placeholderAttributedString?.string)
             palette.apply(end.map { StatusEvents.dictation($0) })
-            XCTAssertEqual(field.placeholderString, "Ask a follow-up")
+            XCTAssertEqual(field.placeholderAttributedString?.string, "Ask a follow-up")
         }
         palette.apply(StatusEvents.dictation(.recording) { $0.route = .transcriptOnly })
-        XCTAssertEqual(field.placeholderString, "Ask a follow-up")
+        XCTAssertEqual(field.placeholderAttributedString?.string, "Ask a follow-up")
         palette.apply(start)
         let editor = try XCTUnwrap(field.currentEditor())
         editor.string = "And Friday?"
@@ -66,16 +66,35 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertEqual(editor.string, "And Friday?")
     }
 
-    private func show(_ content: some View) throws -> (PalettePanel, NSWindow) {
-        let previous = NSWorkspace.shared.frontmostApplication
-        let existing = Set(NSApp.windows.map(\.windowNumber))
-        let palette = PalettePanel(
-            events: DaemonEvents(), resignedKey: {}, pressed: { _ in false }, followsPointer: { _ in })
-        addTeardownBlock { @MainActor in palette.hide(returningTo: previous) }
-        palette.show(content)
-        let window = try XCTUnwrap(
-            NSApp.windows.first { !existing.contains($0.windowNumber) && $0 is NSPanel && $0.isVisible })
-        return (palette, window)
+    func testTheShadowComesAndGoesWithThePaletteAndTakesNoClicks() async throws {
+        let (palette, window) = try showInPalette(Text("Search"))
+        let shadow = try XCTUnwrap(window.childWindows?.first)
+        XCTAssertTrue(shadow.ignoresMouseEvents)
+        for _ in 0..<2 {
+            XCTAssertEqual(shadow.frame.midX, window.frame.midX)
+            XCTAssertEqual(shadow.frame.midY, window.frame.midY)
+            try await waitOnScreen {
+                let list = CGWindowListCopyWindowInfo(.optionOnScreenBelowWindow, CGWindowID(window.windowNumber))
+                guard let windows = list as? [[CFString: Any]] else { return false }
+                return windows.contains { $0[kCGWindowNumber] as? Int == shadow.windowNumber }
+            }
+            palette.hide(returningTo: nil)
+            XCTAssertFalse(shadow.isVisible)
+            palette.show(Text("Search"))
+        }
+    }
+
+    func testATitlesPlaceholderTakesItsFont() throws {
+        let controller = AppDelegate().palette
+        let (_, window) = try showInPalette(
+            PaletteTitleField(controller: controller, placeholder: "Dictation", style: .headline))
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let field = try XCTUnwrap(window.firstResponder.flatMap { ($0 as? NSTextView)?.delegate as? FocusingTextField })
+        let placeholder = try XCTUnwrap(field.placeholderAttributedString)
+        XCTAssertEqual(
+            placeholder.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, .preferredFont(forTextStyle: .headline)
+        )
     }
 
     private struct FollowUp: NSViewRepresentable {

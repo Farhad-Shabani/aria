@@ -48,8 +48,9 @@ struct SystemTranscriptView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, PageLayout.textInset - PaletteBlockHighlight.inset)
-                .padding(.vertical, PageLayout.verticalInset - PaletteBlockHighlight.inset)
+                .paletteScrollBar()
             }
+            .contentMargins(.vertical, PaletteBlockHighlight.verticalMargin, for: .scrollContent)
             .overlay {
                 if transcript.lines.isEmpty {
                     ContentUnavailableView(
@@ -96,7 +97,7 @@ struct SystemTranscriptView: View {
         HStack(alignment: .firstTextBaseline, spacing: Metrics.stampSpacing) {
             Text(SystemTranscript.shortStamp(line.offsetSeconds))
                 .font(.callout.monospacedDigit())
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .frame(width: Metrics.stampWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 if startsSpeaker {

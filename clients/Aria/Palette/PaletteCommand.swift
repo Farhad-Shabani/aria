@@ -87,8 +87,8 @@ struct PaletteCommand: Equatable, Identifiable {
     }
     static func history(_ section: HistorySection) -> PaletteCommand {
         PaletteCommand(
-            id: "history-\(section)", title: section.historyTitle, symbol: section.symbol, number: nil, chord: nil,
-            keywords: ["history"], action: .showHistory(section))
+            id: "history-\(section)", title: section.title, symbol: section.symbol, number: nil, chord: nil,
+            keywords: ["history", section.searchName], action: .showHistory(section))
     }
     /// No key: clearing everything takes typing its name and confirming.
     static let clearHistory = PaletteCommand(

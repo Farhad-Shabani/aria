@@ -6,7 +6,7 @@ struct PaletteActionsMenu: View {
     private static let rowHeight: CGFloat = 28
     private static let inset: CGFloat = 6
     /// Keeps the menu's corners parallel to a selected row's.
-    private static let cornerRadius = SelectionFill.cornerRadius + inset
+    private static let shape = RoundedRectangle.pane(radius: PaneMetrics.innerRadius + inset)
 
     @ObservedObject var controller: PaletteController
     /// Observed because the actions read history state.
@@ -22,6 +22,7 @@ struct PaletteActionsMenu: View {
             }
         }
         .animation(.paletteQuick, value: controller.model.menuIndex == nil)
+        .paneInk()
     }
 
     private func list(selected: Int) -> some View {
@@ -59,11 +60,15 @@ struct PaletteActionsMenu: View {
         }
         .padding(Self.inset)
         .frame(width: Self.width)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Self.cornerRadius))
-        .overlay { RoundedRectangle(cornerRadius: Self.cornerRadius).strokeBorder(.quaternary) }
+        .background {
+            Self.shape
+                .fill(PaletteGround.night)
+                .background(.regularMaterial, in: Self.shape)
+        }
+        .overlay { Self.shape.strokeBorder(PaneInk.chip) }
         .shadow(radius: 12, y: 4)
-        .padding(.trailing, PaletteBarMetrics.trailing)
-        .padding(.bottom, PaletteBarMetrics.footerHeight + 4)
+        .padding(.trailing, PaletteBarMetrics.listInset)
+        .padding(.bottom, PaletteBarMetrics.barHeight + 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Actions")
     }

@@ -19,9 +19,21 @@ struct PaletteFooter<Note: View, Actions: View>: View {
         // Secondary text is too faint over the audio backdrop.
         .foregroundStyle(audioLevel == nil ? .secondary : .primary)
         .padding(.leading, PaletteBarMetrics.leading)
-        .padding(.trailing, PaletteBarMetrics.trailing)
-        .frame(minHeight: PaletteBarMetrics.footerHeight)
-        .background(alignment: .bottom) { PaletteAudioBackdrop() }
+        // The last key ends where the rows' details do.
+        .padding(.trailing, PaletteBarMetrics.leading - PaletteFooterButton.inset)
+        .frame(minHeight: PaletteBarMetrics.pillHeight)
+        .padding(.bottom, PaletteBarMetrics.listInset)
+        .background(alignment: .bottom) {
+            // Inside the pane's rounded edge, so the rim stays lit.
+            let inset = PaneMetrics.edgeWidth
+            PaletteAudioBackdrop()
+                .clipShape(
+                    UnevenRoundedRectangle(
+                        bottomLeadingRadius: PaneMetrics.radius - inset,
+                        bottomTrailingRadius: PaneMetrics.radius - inset, style: .circular)
+                )
+                .padding([.horizontal, .bottom], inset)
+        }
     }
 }
 
@@ -43,6 +55,8 @@ extension PaletteFooterProgress {
 }
 
 struct PaletteFooterButton: View {
+    static let inset: CGFloat = 6
+
     let title: String
     let key: PaletteKey
     let action: () -> Void
@@ -53,8 +67,8 @@ struct PaletteFooterButton: View {
                 Text(title)
                 PaletteKeyCap(key.label).accessibilityHidden(true)
             }
-            .padding(.horizontal, 6)
-            .frame(minHeight: PaletteBarMetrics.footerHeight)
+            .padding(.horizontal, Self.inset)
+            .frame(minHeight: PaletteBarMetrics.pillHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

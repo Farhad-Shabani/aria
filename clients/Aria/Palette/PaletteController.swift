@@ -408,7 +408,7 @@ final class PaletteController: ObservableObject {
         model.openChat()
     }
 
-    var quoteFits: Bool? { decisions.quoteFits }
+    var askField: PaletteActions.AskField? { decisions.askField }
 
     func returnOnFollowUp() {
         switch decisions.followUpReturn {
@@ -569,7 +569,8 @@ final class PaletteController: ObservableObject {
             model: model, result: promptRun.result, isSystemTranscriptionRunning: systemTranscription.isRunning,
             isStopping: systemTranscription.isStopping,
             transcript: systemTranscription.transcript, detail: history.detail,
-            chat: chats.shown, replying: selectedReplying, history: history.work, hasFrontApp: frontApp != nil,
+            isLoadingDetail: history.isLoadingDetail, chat: chats.shown, chatTakesFollowUp: chats.takesFollowUp,
+            replying: selectedReplying, history: history.work, hasFrontApp: frontApp != nil,
             phonePairingStatus: phonePairing?.status ?? .loading,
             canSwitchPhonePairing: phonePairing?.canSwitch ?? false, isEditingDictionary: dictionaryEdit != nil,
             isChangingUnsaved: unsaved.isChanging)

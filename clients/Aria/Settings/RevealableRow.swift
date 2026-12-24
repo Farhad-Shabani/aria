@@ -42,7 +42,7 @@ private struct RevealableRow: ViewModifier {
             .focused($isFocused)
             .accessibilityFocused($isVoiceOverFocused)
             .id(row)
-            // Gray, like `selectionFill`, reads as a pressed or disabled row.
+            // Gray reads as a pressed or disabled row.
             // The accent reads as found.
             .background {
                 RoundedRectangle(cornerRadius: Self.markCornerRadius)

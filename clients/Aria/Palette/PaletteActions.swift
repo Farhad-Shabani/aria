@@ -11,8 +11,10 @@ struct PaletteActions {
     var transcript = SystemTranscript()
     /// The entry the entry page shows.
     var detail: HistoryItem?
+    var isLoadingDetail = false
     /// The chat the chat page shows.
     var chat: Chat?
+    var chatTakesFollowUp = false
     /// The chat the selected row replies in, which it can stop.
     var replying: Chat?
     var history = HistoryWork()
@@ -166,46 +168,83 @@ struct PaletteActions {
             else { return nil }
             return .type(text)
         case .entry, .result:
-            // Too long to quote turns the field off, so Return does nothing.
-            guard let quote = followUpQuote, quote.utf8.count <= ChatAsk.quoteLimit,
-                let entry = model.page == .entry ? detail?.id : result?.input.id
-            else { return nil }
-            if isTyped { return .start(quote: quote, entry: entry) }
-            return hasFrontApp ? .type(quote) : nil
+            guard let quote = followUpQuote, quote.fits else { return nil }
+            if isTyped { return .start(quote: quote.text, entry: quote.entry) }
+            return hasFrontApp ? .type(quote.text) : nil
         case .commands, .liveTranscript, .phonePairing, .prompt, .unsaved:
             return nil
         }
     }
 
+    struct Quote {
+        enum Source: String {
+            case dictation, transcript, result
+        }
+
+        let text: String
+        let entry: UInt64
+        let source: Source
+
+        var fits: Bool { text.utf8.count <= ChatAsk.quoteLimit }
+    }
+
     /// What a follow-up on the entry or result page quotes: the focused result, else the entry.
     /// A transcript counts only when read in full. A chat's reply has none, since its chat takes
     /// follow-ups.
-    var followUpQuote: String? {
-        let text: String
+    var followUpQuote: Quote? {
+        let quote: Quote
         switch model.page {
         case .entry:
             guard let detail, detail.status != .deletionPending else { return nil }
             if let result = model.focusedResult(on: detail.id) {
-                text = result.text
+                quote = Quote(text: result.text, entry: detail.id, source: .result)
             } else {
                 switch detail.kind {
                 case .ask: return nil
                 case .systemTranscription(_, let read) where read != .whole: return nil
-                case .dictation, .systemTranscription: text = detail.copyText
+                case .systemTranscription:
+                    quote = Quote(text: detail.copyText, entry: detail.id, source: .transcript)
+                case .dictation: quote = Quote(text: detail.copyText, entry: detail.id, source: .dictation)
                 }
             }
         case .result:
-            guard case .replied(let reply)? = result?.state else { return nil }
-            text = reply
+            guard let result, case .replied(let reply) = result.state else { return nil }
+            quote = Quote(text: reply, entry: result.input.id, source: .result)
         case .commands, .chat, .liveTranscript, .phonePairing, .prompt, .unsaved:
             return nil
         }
-        return text.contains { !$0.isWhitespace } ? text : nil
+        return quote.text.contains { !$0.isWhitespace } ? quote : nil
     }
 
-    /// Whether the entry or result page's text fits in a chat's quote. `nil` with no text to quote.
-    var quoteFits: Bool? {
-        followUpQuote.map { $0.utf8.count <= ChatAsk.quoteLimit }
+    enum AskField: Equatable {
+        case on(hint: String)
+        /// Holds its place, so the page doesn't shift once it can take a question.
+        case off(hint: String)
+    }
+
+    /// The field that takes a question about the page. `nil` when nothing on it can be asked about.
+    var askField: AskField? {
+        switch model.page {
+        case .chat:
+            if chat?.isReplying == true { return .off(hint: "Replying…") }
+            return chatTakesFollowUp ? .on(hint: "Ask a follow-up") : .off(hint: "Ask a follow-up")
+        case .entry:
+            guard let detail else { return isLoadingDetail ? .off(hint: "Loading…") : nil }
+            guard detail.status != .deletionPending else { return nil }
+            guard let quote = followUpQuote else {
+                return detail.resultCount > 0 ? .off(hint: "Select a result to ask about it") : nil
+            }
+            return askField(quoting: quote)
+        case .result:
+            if case .running? = result?.state { return .off(hint: "Ask about this result") }
+            return followUpQuote.map(askField(quoting:))
+        case .commands, .liveTranscript, .phonePairing, .prompt, .unsaved:
+            return nil
+        }
+    }
+
+    private func askField(quoting quote: Quote) -> AskField {
+        quote.fits ? .on(hint: "Ask about this \(quote.source.rawValue)") : .off(hint: "Too long to ask about")
     }
 
     func returnTitle(typingInto app: String?) -> String? {

@@ -21,8 +21,8 @@ struct PaletteTitleField: NSViewRepresentable {
 
     func updateNSView(_ field: FocusingTextField, context: Context) {
         context.coordinator.controller = controller
-        field.hint = placeholder
         field.font = .preferredFont(forTextStyle: style)
+        field.setHint(placeholder, in: context.environment)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(controller: controller) }

@@ -37,13 +37,12 @@ struct GeneralSettings: View {
             Section("On Screen") {
                 Toggle(SettingsRow.showStatusPill.title, isOn: $statusPillEnabled)
                     .settingsRow(.showStatusPill)
-                if SettingsRow.glassStatusPill.isAvailable {
+                if SettingsRow.glass.isAvailable {
                     Toggle(isOn: $showsGlass) {
-                        Text(SettingsRow.glassStatusPill.title)
-                        Text("What’s behind the pill shows through it.")
+                        Text(SettingsRow.glass.title)
+                        Text("What’s behind them shows through.")
                     }
-                    .disabled(!statusPillEnabled)
-                    .settingsRow(.glassStatusPill)
+                    .settingsRow(.glass)
                 }
                 Toggle(isOn: $ghostTextEnabled) {
                     Text(SettingsRow.showInlinePreview.title)

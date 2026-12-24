@@ -11,6 +11,10 @@ a [prompt](./privacy.md#prompts) on an entry, Aria sends the entry's text.
 To open the search bar, hold the Aria key and tap **Command**. You can
 [change this shortcut](./settings.md#change-a-shortcut).
 
+On macOS 27 and later, the search bar can be dark glass that shows what's behind
+it. To make it more solid, turn off **Glass status pill and search bar** in
+**Settings → General**.
+
 ## Search
 
 Start typing to see matching commands and history entries. Press **Esc** to go
@@ -21,9 +25,9 @@ To show one kind of history, click its button under the search field:
 | Button | Shows |
 |---|---|
 | **All** | Everything |
-| Microphone | Dictation History |
-| Waveform | Transcription History |
-| Speech bubble | Chat History |
+| Microphone | Dictations |
+| Waveform | Transcriptions |
+| Speech bubble | Chats |
 
 Press **⌃⇥** for the next button, or **⌃⇧⇥** for the one before.
 

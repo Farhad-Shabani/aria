@@ -6,8 +6,10 @@ struct PaletteChatPage: View {
     @ObservedObject var history: HistoryState
 
     var body: some View {
-        PaletteBars {
-            header
+        PaletteAskBars(controller: controller) {
+            title
+        } detail: {
+            Text(place)
         } content: {
             if let chat = chats.shown {
                 PaletteChatDetail(
@@ -20,22 +22,19 @@ struct PaletteChatPage: View {
                     openEntry: controller.openEntry(of:))
             }
         } bottom: {
-            VStack(spacing: 0) {
-                followUp
-                PaletteFooter {
-                    footerNote
-                } actions: {
-                    if controller.model.isRenaming {
-                        PaletteTitleActions(controller: controller)
-                    } else {
-                        let actions = controller.actions
-                        PaletteFooterActions(
-                            actions: actions, perform: controller.perform, toggleMenu: controller.toggleMenu)
-                        if let title = controller.returnTitle {
-                            if !actions.isEmpty { BarDivider() }
-                            PaletteFooterButton(title: title, key: .return) { controller.returnOnFollowUp() }
-                                .disabled(!controller.canReturnOnFollowUp)
-                        }
+            PaletteFooter {
+                footerNote
+            } actions: {
+                if controller.model.isRenaming {
+                    PaletteTitleActions(controller: controller)
+                } else {
+                    let actions = controller.actions
+                    PaletteFooterActions(
+                        actions: actions, perform: controller.perform, toggleMenu: controller.toggleMenu)
+                    if let title = controller.returnTitle {
+                        if !actions.isEmpty { BarDivider() }
+                        PaletteFooterButton(title: title, key: .return) { controller.returnOnFollowUp() }
+                            .disabled(!controller.canReturnOnFollowUp)
                     }
                 }
             }
@@ -49,17 +48,14 @@ struct PaletteChatPage: View {
         }
     }
 
-    private var header: some View {
-        PaletteHeader(back: controller.escape) {
-            let shown = chats.shown
-            let question = shown?.asks.first?.question ?? "Chat"
-            if let key = shown?.key, controller.model.renaming == .chat(key) {
-                PaletteTitleField(controller: controller, placeholder: question, style: .headline)
-            } else {
-                Text(shown?.key?.name ?? question)
-            }
-        } detail: {
-            Text(place)
+    @ViewBuilder
+    private var title: some View {
+        let shown = chats.shown
+        let question = shown?.asks.first?.question ?? "Chat"
+        if let key = shown?.key, controller.model.renaming == .chat(key) {
+            PaletteTitleField(controller: controller, placeholder: question, style: .headline)
+        } else {
+            Text(shown?.key?.name ?? question)
         }
     }
 
@@ -67,13 +63,6 @@ struct PaletteChatPage: View {
         let shown = chats.shown
         let folder = shown?.folder.map { URL(fileURLWithPath: $0).lastPathComponent }
         return [controller.assistantName(of: shown?.key), folder].compactMap(\.self).joined(separator: " · ")
-    }
-
-    private var followUp: some View {
-        PaletteFollowUpRow(
-            // Off while a name is edited, so the name field keeps focus.
-            controller: controller, isEnabled: chats.takesFollowUp && !controller.model.isRenaming,
-            placeholder: chats.shown?.isReplying == true ? "Replying…" : "Ask a follow-up")
     }
 
     @ViewBuilder
@@ -93,17 +82,15 @@ struct PaletteChatPage: View {
 }
 
 private enum Metrics {
-    /// The asks' text starts where a row's text does and ends as far from the right edge.
-    static let textInset =
-        PaletteBarMetrics.leading + PaletteRowMetrics.symbolWidth + PaletteRowMetrics.columnSpacing
     /// Between one ask's highlight and the next's, so each reads as its own exchange.
     static let askGap: CGFloat = 14
+    /// How much shows above an exchange at rest: the last line before it and that line's time.
+    static let earlierPeek: CGFloat = 56
     /// Between a question's highlight and its reply's, so neither covers the other.
     static let replyGap: CGFloat = 2
     static let replyLineSpacing: CGFloat = 3
     /// How far a question's bubble stays from the reply side, so it reads as the person's.
     static let bubbleIndent: CGFloat = 160
-    static let bubbleRadius: CGFloat = 12
     static let bubblePadding = EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12)
     /// Enough to recognize the text. Its own page shows all of it.
     static let quoteLines = 6
@@ -120,68 +107,90 @@ private struct PaletteChatDetail: View {
     let readEarlier: () -> Void
     let retryRead: () -> Void
     let openEntry: (ChatAsk) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let selected = Set(selection.selected(in: chat.asks))
-        let focus = selection.focused(in: chat.asks)
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: Metrics.askGap) {
-                    if let quote = chat.quote {
-                        PaletteQuoteView(quote: quote)
-                            .padding(.horizontal, Metrics.textInset - PaletteBarMetrics.listInset)
-                    }
-                    if readFailed {
-                        Button("Try Again", action: retryRead)
-                            .frame(maxWidth: .infinity)
-                    } else if let older = chat.older {
-                        // Keyed on the cursor, so the next page loads too while the spinner stays in view.
-                        ProgressView()
-                            .controlSize(.small)
-                            .frame(maxWidth: .infinity)
-                            .task(id: older) { readEarlier() }
-                    }
-                    ForEach(chat.asks) { ask in
-                        VStack(alignment: .leading, spacing: Metrics.replyGap) {
-                            message(ask, .question, selected: selected) {
-                                PaletteQuestionView(question: ask.question)
+        let selected = selection.isResting ? [] : Set(selection.selected(in: chat.asks))
+        let focus = selection.isResting ? nil : selection.focused(in: chat.asks)
+        let newest = chat.asks.last?.id
+        let margin = PaletteBlockHighlight.verticalMargin
+        // Room for the newest exchange to rest under the end of the one before.
+        GeometryReader { pane in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: Metrics.askGap) {
+                        if let quote = chat.quote {
+                            PaletteQuoteView(quote: quote)
+                                .padding(.horizontal, PaletteBarMetrics.textStart - PaletteBarMetrics.listInset)
+                        }
+                        if readFailed {
+                            Button("Try Again", action: retryRead)
+                                .frame(maxWidth: .infinity)
+                        } else if chat.older != nil {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity)
+                        }
+                        ForEach(chat.asks) { ask in
+                            VStack(alignment: .leading, spacing: Metrics.replyGap) {
+                                message(ask, .question, selected: selected) { isSelected in
+                                    PaletteQuestionView(question: ask.question, isSelected: isSelected)
+                                }
+                                message(ask, .reply, selected: selected) { _ in
+                                    PaletteReplyView(ask: ask, assistantName: assistantName) { openEntry(ask) }
+                                }
                             }
-                            message(ask, .reply, selected: selected) {
-                                PaletteReplyView(ask: ask, assistantName: assistantName) { openEntry(ask) }
-                            }
+                            .frame(
+                                minHeight: ask.id == newest && !startsAtTop
+                                    ? pane.size.height - Metrics.earlierPeek - 2 * margin : nil,
+                                alignment: .top)
                         }
                     }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, PaletteBarMetrics.listInset)
+                    .textSelection(.enabled)
+                    .paletteScrollBar()
+                    // Nothing comes before the first message, so it starts above the peek's room.
+                    .padding(.top, -Metrics.earlierPeek)
                 }
-                .padding(.horizontal, PaletteBarMetrics.listInset)
-                .padding(.vertical, PageLayout.verticalInset - PaletteBlockHighlight.inset)
-                .textSelection(.enabled)
+                .contentMargins(.top, Metrics.earlierPeek + margin, for: .scrollContent)
+                .contentMargins(.bottom, margin, for: .scrollContent)
+                .modifier(EarlierFade(reach: margin + Metrics.earlierPeek - Metrics.askGap))
+                .modifier(
+                    ChatScrolling(
+                        proxy: proxy, newest: newest, older: chat.older, startsAtTop: startsAtTop,
+                        focus: focus, readEarlier: readEarlier))
             }
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: focus) { _, focus in
-                guard let focus, !selection.isResting else { return }
-                withAnimation(reduceMotion ? nil : .paletteQuick) { proxy.scrollTo(focus) }
-            }
-            .onChange(of: chat.asks.last?.id) { _, last in
-                guard let last else { return }
-                let reply = ChatMessage(ask: last, side: .reply)
-                withAnimation(reduceMotion ? nil : .paletteQuick) { proxy.scrollTo(reply, anchor: .bottom) }
-            }
+            // A scroll view takes its starting place once, so it starts over when the asks come in.
+            .id(chat.asks.isEmpty)
         }
+        // Else a chat opens where the last one was scrolled.
+        .id(chat.id)
     }
 
-    /// Highlighted across the width a selected row takes. A selection resting on the newest reply
-    /// shows no highlight, so a page reads clean until the keys move.
+    /// Nothing but its quote comes before the newest exchange, so both show.
+    private var startsAtTop: Bool { chat.asks.count <= 1 && chat.older == nil }
+
+    /// A question's highlight fits its bubble, and a reply's takes a selected row's width. A selection
+    /// resting on the newest reply shows none, so a page reads clean until the keys move.
     private func message(
         _ ask: ChatAsk, _ side: ChatMessage.Side, selected: Set<ChatMessage>,
-        @ViewBuilder content: () -> some View
+        @ViewBuilder content: (_ isSelected: Bool) -> some View
     ) -> some View {
         let message = ChatMessage(ask: ask.id, side: side)
-        return content()
+        let isSelected = selected.contains(message)
+        let text = content(isSelected)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Metrics.textInset - PaletteBarMetrics.listInset - PaletteBlockHighlight.inset)
-            .modifier(PaletteBlockHighlight(isFocused: !selection.isResting && selected.contains(message)))
-            .id(message)
+            .padding(
+                .horizontal, PaletteBarMetrics.textStart - PaletteBarMetrics.listInset - PaletteBlockHighlight.inset)
+        return Group {
+            switch side {
+            case .question:
+                text.padding(PaletteBlockHighlight.inset).accessibilityAddTraits(isSelected ? .isSelected : [])
+            case .reply:
+                text.modifier(PaletteBlockHighlight(isFocused: isSelected))
+            }
+        }
+        .id(message)
     }
 }
 
@@ -205,13 +214,15 @@ private struct PaletteQuoteView: View {
 
 private struct PaletteQuestionView: View {
     let question: String
+    let isSelected: Bool
 
     var body: some View {
         HStack(spacing: 0) {
             Spacer(minLength: Metrics.bubbleIndent)
             Text(question)
                 .padding(Metrics.bubblePadding)
-                .background(.quinary, in: RoundedRectangle(cornerRadius: Metrics.bubbleRadius, style: .continuous))
+                .selectionFill(isSelected)
+                .background(PaneInk.chip, in: .pane(radius: PaneMetrics.innerRadius))
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("You asked: \(question)")
@@ -275,7 +286,7 @@ private struct PaletteReplyView: View {
             }
         }
         .font(.caption)
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(.secondary)
     }
 }
 

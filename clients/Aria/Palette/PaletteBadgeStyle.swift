@@ -6,7 +6,7 @@ struct PaletteBadgeStyle: ButtonStyle {
         configuration.label
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(.quinary, in: Capsule())
+            .background(PaneInk.chip, in: Capsule())
             .contentShape(Capsule())
     }
 }

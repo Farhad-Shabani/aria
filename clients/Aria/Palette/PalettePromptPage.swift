@@ -6,7 +6,7 @@ struct PalettePromptPage: View {
     @FocusState private var isNameFocused: Bool
 
     var body: some View {
-        PaletteBars {
+        PaletteBars(holdsForm: true) {
             PaletteHeader(back: controller.escape) {
                 Text(draft.isNew ? "New Prompt" : "Edit Prompt")
             }

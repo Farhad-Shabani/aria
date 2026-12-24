@@ -35,6 +35,7 @@ struct PaletteView: View {
             }
         }
         .environment(\.audioLevel, systemTranscription.isRunning ? systemTranscription.level : nil)
+        .environment(\.noticeStyle, AnyShapeStyle(PaneFailure()))
         .frame(width: PalettePanel.size.width, height: PalettePanel.size.height)
     }
 }
