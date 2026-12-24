@@ -776,7 +776,7 @@
       ${ask("Ask about this result")}
       <div class="title"><span class="name">Polish</span><span class="from">${icon("mic")}${esc(ENTRY)}</span></div>
       <div class="body">${esc(POLISHED)}</div>
-      ${footer([["Copy", "⌘C"], ["Actions", "⌘K"], RULE, [`Type into ${esc(app)}`, "↩"]])}`,
+      ${footer([["Copy", "⌘C"], RULE, [`Type into ${esc(app)}`, "↩"]])}`,
     commands: ({ query = "" }) => {
       if (/^\/\S+\s+\S/.test(query)) return `
       <div class="search">${icon("search")}<span>${esc(query)}</span><i class="caret"></i>${control("send")}</div>
@@ -818,7 +818,7 @@
         ${row("textBubble", "Reply", cap(3))}
         ${row("textBubble", "Translate to French", cap(4))}
       </div>
-      ${footer([["Edit Prompt", "⌘E"], ["Actions", "⌘K"], RULE, ["Run Prompt", "↩"]])}`,
+      ${footer([["Run Prompt", "↩"]])}`,
     chat: ({ step = "", app = "Notes" }) => `
       ${step ? ask("Replying…") : ask("Ask a follow-up", control("mic"))}
       <div class="title"><span class="name">${esc(QUESTION)}</span><span class="from">Claude Code · aria</span></div>
