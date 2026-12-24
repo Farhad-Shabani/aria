@@ -330,7 +330,11 @@ pub struct ChatStage {
 pub enum ChatStageKind {
     Working(Step),
     Replied(ChatReply),
-    Failed { code: RpcErrorCode, message: String },
+    Failed {
+        code: RpcErrorCode,
+        message: String,
+        history_entry_id: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

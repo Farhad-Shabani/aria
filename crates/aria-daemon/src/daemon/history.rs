@@ -83,7 +83,7 @@ impl HistoryStore {
         }
     }
 
-    fn opened(&self) -> Option<Arc<Store>> {
+    pub(super) fn opened(&self) -> Option<Arc<Store>> {
         self.storage
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -220,9 +220,6 @@ impl HistoryStore {
         }
     }
 
-    /// Saves an ask that replied and returns its entry's ID. Like `save`, a
-    /// failed save is logged and kept as a warning, never returned to the
-    /// ask, which replies without an ID.
     pub(super) fn save_ask(&self, ask: NewAsk<'_>) -> Option<u64> {
         let saved = self.storage().and_then(|store| store.save_ask(ask));
         match saved {

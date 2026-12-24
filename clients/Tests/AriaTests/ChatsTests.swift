@@ -397,6 +397,29 @@ final class ChatsTests: XCTestCase {
         XCTAssertEqual(chats.shown?.isReplying, false)
     }
 
+    func testAFailedQuestionAppearsOnceRegardlessOfTicketAndHistoryOrder() throws {
+        let page = ChatPage(asks: [Self.saved(4, at: 0), Self.saved(5, at: 1)], older: nil)
+        for (historyFirst, lateTicket) in [(true, false), (false, false), (false, true)] {
+            var chat = Chat(id: 1, key: Self.key, folder: nil)
+            chat.append(ChatAsk(live: 1, question: "And dinner?"))
+            if !lateTicket { chat.started(.live(1), ticket: 7) }
+            if historyFirst { chat.merge(page) }
+            chat.apply(Self.event(7, .failed, entry: 5))
+            if !historyFirst { chat.merge(page) }
+            if lateTicket { chat.started(.live(1), ticket: 7) }
+
+            XCTAssertEqual(chat.asks.map(\.id), [.saved(4), .live(1)])
+            XCTAssertEqual(chat.asks.map(\.question), ["Question 4", "And dinner?"])
+            let ask = try XCTUnwrap(chat.asks.last)
+            XCTAssertEqual(ask.state, .failed(ChatAsk.failed))
+            let entry = try XCTUnwrap(chat.entry(of: ask))
+            XCTAssertEqual(entry.id, 5)
+            XCTAssertEqual(entry.kind, .ask(reply: nil))
+            XCTAssertEqual(entry.text, "And dinner?")
+            XCTAssertEqual(entry.status, .deliveryFailed)
+        }
+    }
+
     func testStopStopsTheChatInTheDaemonButNotBeforeItIsNamed() async {
         let harness = Harness()
         let chats = await starting(harness)
@@ -779,8 +802,13 @@ final class ChatsTests: XCTestCase {
         var chat = Chat(id: 1, key: Self.key, folder: "/code/aria")
         XCTAssertEqual(AskTarget(shown: chat), .followUp(Self.key))
 
-        chat.append(ChatAsk(live: 1, question: "When is lunch?"))
+        chat.append(ChatAsk(live: 1, question: "When is lunch?", created: .distantPast))
+        var cancelled = Self.saved(5, at: 1)
+        cancelled.kind = .ask(reply: nil)
+        cancelled.status = .deliveryFailed
+        chat.merge(ChatPage(asks: [cancelled], older: nil))
 
+        XCTAssertTrue(chat.canStop)
         XCTAssertNil(AskTarget(shown: chat))
     }
 

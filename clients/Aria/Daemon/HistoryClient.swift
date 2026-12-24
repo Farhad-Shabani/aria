@@ -230,7 +230,7 @@ extension HistoryItem {
             isComplete: wire.transcriptionComplete,
             resultCount: Int(wire.resultCount),
             status: wire.deletionPending ? .deletionPending : status,
-            message: wire.hasError ? Self.transcriptionMessage(wire.error.code) : nil,
+            message: wire.hasError ? Self.message(for: wire.error.code, on: kind) : nil,
             storageWarning: wire.hasWarning ? wire.warning : nil,
             audio: audio,
             isRegenerating: wire.regenerating,
@@ -262,10 +262,14 @@ extension HistoryItem {
             }
             return .systemTranscription(transcript: transcript.path, read: read)
         case (.chat, .reply(let reply)?):
-            return .ask(reply: reply)
+            return .ask(reply: reply.isEmpty && wire.hasError ? nil : reply)
         default:
             throw DaemonFailure.invalidResponse
         }
+    }
+
+    private static func message(for code: Aria_Daemon_V1_ErrorCode, on kind: Kind) -> String {
+        if case .ask(reply: nil) = kind { ChatAsk.message(for: code) } else { transcriptionMessage(code) }
     }
 
     private static func transcriptionMessage(_ code: Aria_Daemon_V1_ErrorCode) -> String {

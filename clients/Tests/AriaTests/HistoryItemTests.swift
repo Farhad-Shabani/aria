@@ -40,6 +40,23 @@ final class HistoryItemTests: XCTestCase {
         XCTAssertEqual(try HistoryItem(ask).origin, "aria")
     }
 
+    func testAnAskWithNoReplySaysWhyInTheAssistantsTerms() throws {
+        var ask = Self.wire(.chat)
+        ask.text = "When is lunch?"
+        ask.reply = ""
+        XCTAssertEqual(try HistoryItem(ask).kind, .ask(reply: ""), "a blank reply with no error did come")
+
+        ask.status = .deliveryFailed
+        ask.error.code = .assistantTimeout
+        let unanswered = try HistoryItem(ask)
+
+        XCTAssertEqual(unanswered.kind, .ask(reply: nil))
+        XCTAssertEqual(unanswered.message, ChatAsk.message(for: .assistantTimeout))
+        XCTAssertEqual(
+            ChatAsk(saved: unanswered).state, .failed(ChatAsk.message(for: .assistantTimeout), announce: false))
+        XCTAssertFalse(unanswered.canCopy, "Return opens the chat, since there is no reply to type")
+    }
+
     func testAnAskKeepsTheChatItContinuedAndOnlyAnAskMayHaveOne() throws {
         var ask = Self.wire(.chat)
         ask.reply = "Noon."

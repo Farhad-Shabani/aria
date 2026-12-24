@@ -30,7 +30,7 @@ pub(super) fn run() -> anyhow::Result<()> {
                             reply.text.lines().next().unwrap_or("")
                         )
                     }
-                    ChatStageKind::Failed { code, message } => {
+                    ChatStageKind::Failed { code, message, .. } => {
                         outln!(
                             "chat {ticket} {assistant_name} failed {}: {message}",
                             code.label()

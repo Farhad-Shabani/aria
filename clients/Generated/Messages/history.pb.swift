@@ -198,6 +198,9 @@ public nonisolated enum Aria_Daemon_V1_HistoryStatus: SwiftProtobuf.Enum, Swift.
   case unspecified // = 0
   case success // = 1
   case transcriptionFailed // = 2
+
+  /// The text couldn't be typed. For a CHAT entry with an empty `reply`, no
+  /// reply came.
   case deliveryFailed // = 3
   case recovered // = 4
   case UNRECOGNIZED(Int)
@@ -736,8 +739,8 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
     set {_uniqueStorage()._details = .transcript(newValue)}
   }
 
-  /// A CHAT entry's reply. `text` is the question. List cuts it to 512
-  /// UTF-8 bytes, as it does `text`.
+  /// A CHAT entry's reply. `text` is the question. Empty with `error` set
+  /// when no reply came. List cuts it to 512 UTF-8 bytes, as it does `text`.
   public var reply: String {
     get {
       if case .reply(let v)? = _storage._details {return v}
@@ -841,8 +844,8 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
   /// unless the recording had a problem.
   public nonisolated enum OneOf_Details: Equatable, Sendable {
     case transcript(Aria_Daemon_V1_HistoryTranscript)
-    /// A CHAT entry's reply. `text` is the question. List cuts it to 512
-    /// UTF-8 bytes, as it does `text`.
+    /// A CHAT entry's reply. `text` is the question. Empty with `error` set
+    /// when no reply came. List cuts it to 512 UTF-8 bytes, as it does `text`.
     case reply(String)
     case recordingIssue(Aria_Daemon_V1_HistoryRecordingIssue)
 

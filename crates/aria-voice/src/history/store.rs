@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aria_kit::cancel::CancelToken;
@@ -192,6 +192,7 @@ impl Rows {
 }
 
 pub struct Store {
+    pending: Mutex<Vec<Weak<OnceLock<i64>>>>,
     /// The file, so an error reading kept audio names where it lives.
     database: PathBuf,
     // The one lock also bounds audio copies. Copies need their own admission
@@ -230,20 +231,29 @@ impl Drop for RetryLease {
     }
 }
 
-/// An ask that replied, as history saves it.
+/// Page cursors use IDs, but cancellations can finish out of order.
+#[derive(Debug)]
+pub struct AskSlot {
+    store: Weak<Store>,
+    id: Arc<OnceLock<i64>>,
+    created_at_ms: u64,
+}
+
 pub struct NewAsk<'a> {
+    pub slot: Option<AskSlot>,
     /// The request as asked, before any memory was added to it.
     pub request: &'a str,
     /// The text the ask's chat is about, saved with the chat unless it has one.
     pub quote: Option<&'a Quote>,
-    pub reply: &'a str,
+    /// Without a reply, supply a failure and no resume ID.
+    pub reply: Option<&'a str>,
     pub workdir: &'a Path,
     /// The assistant session the ask continued, so a later ask in it can recall it.
     pub resume: Option<&'a str>,
     pub chat: Option<ChatKey>,
     pub created_at_ms: u64,
     pub duration_ms: u64,
-    /// Why the reply couldn't be typed.
+    /// Can also mean a reply came but couldn't be typed.
     pub failure: Option<RpcFailure>,
 }
 
@@ -316,6 +326,7 @@ impl Store {
         )?;
         remove_plaintext_audio(directory)?;
         let store = Arc::new(Self {
+            pending: Mutex::default(),
             database,
             files: Mutex::new(()),
             state: Mutex::new(State {
@@ -335,7 +346,7 @@ impl Store {
         audio: Option<&[f32]>,
     ) -> Result<HistoryEntry, HistoryError> {
         let mut state = self.lock();
-        self.insert_into(&mut state, entry, audio, None, None)
+        self.insert_into(&mut state, entry, audio, None, None, None)
     }
 
     /// `quote` goes on the entry's chat, unless the chat has one already.
@@ -346,7 +357,14 @@ impl Store {
         audio: Option<&[f32]>,
         resume: Option<&str>,
         quote: Option<&Quote>,
+        slot: Option<AskSlot>,
     ) -> Result<HistoryEntry, HistoryError> {
+        if let Some(slot) = &slot {
+            if !std::ptr::eq(slot.store.as_ptr(), self) {
+                return Err(HistoryError::InvalidRequest);
+            }
+            entry.created_at_ms = slot.created_at_ms;
+        }
         validate_entry(&entry)?;
         self.maintain(state)?;
         let mut copied = match audio {
@@ -397,6 +415,33 @@ impl Store {
             )?;
         }
         let transaction = state.connection.unchecked_transaction()?;
+        let mut reserved = slot.as_ref().and_then(|slot| slot.id.get().copied());
+        let mut earlier = Vec::new();
+        if let Some(slot) = &slot
+            && reserved.is_none()
+        {
+            let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            earlier.extend(
+                pending
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .take_while(|id| !Arc::ptr_eq(id, &slot.id))
+                    .filter(|id| id.get().is_none()),
+            );
+        }
+        // Leave gaps only for asks this one overtook. AUTOINCREMENT then
+        // skips them for every writer, including older daemons.
+        if !earlier.is_empty() {
+            let last: i64 = transaction.query_row(
+                "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='entries'),0)",
+                [],
+                |row| row.get(0),
+            )?;
+            reserved = Some(
+                last.checked_add(earlier.len() as i64 + 1)
+                    .ok_or(HistoryError::InvalidRequest)?,
+            );
+        }
         let app_name = entry.application.as_ref().map(|app| app.name.as_str());
         let bundle_id = entry
             .application
@@ -416,8 +461,8 @@ impl Store {
             )?;
         }
         transaction.execute(
-            "INSERT INTO entries(created,source,app_name,bundle_id,duration,text,complete,status,error,language,own_voice,project,engine,section,title,transcript,reply,resume,assistant,chat_name,audio_issue)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
+            "INSERT INTO entries(created,source,app_name,bundle_id,duration,text,complete,status,error,language,own_voice,project,engine,section,title,transcript,reply,resume,assistant,chat_name,audio_issue,id)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
             params![sql_integer(entry.created_at_ms)?, source_number(entry.source), app_name, bundle_id,
                 entry.duration_ms.map(sql_integer).transpose()?, entry.text, entry.complete, status_number(entry.status),
                 entry.error.as_ref().map(encode_error).transpose()?, dictation.map_or("", |d| d.language.as_str()),
@@ -429,10 +474,16 @@ impl Store {
                 reply(&entry.content), resume,
                 chat.map(|chat| chat.assistant_id.name()),
                 chat.map(|chat| chat.name.as_str()),
-                dictation.and_then(|d| d.recording_issue).map(issue_number)],
+                dictation.and_then(|d| d.recording_issue).map(issue_number), reserved],
         )?;
-        let id = unsigned(transaction.last_insert_rowid(), 0)?;
+        let row = transaction.last_insert_rowid();
+        let id = unsigned(row, 0)?;
         transaction.commit()?;
+        for (offset, pending) in earlier.into_iter().rev().enumerate() {
+            pending
+                .set(row - offset as i64 - 1)
+                .expect("writes hold the store lock");
+        }
         // Its own transaction: an entry whose audio fails is still saved.
         if let Some(wav) = copied
             && let Err(error) = save_audio(state, id, &wav)
@@ -512,8 +563,24 @@ impl Store {
         })
     }
 
+    pub fn reserve_ask(self: &Arc<Self>) -> AskSlot {
+        let id = Arc::new(OnceLock::new());
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.retain(|ask| ask.strong_count() > 0);
+        pending.push(Arc::downgrade(&id));
+        AskSlot {
+            store: Arc::downgrade(self),
+            id,
+            created_at_ms: now_ms(),
+        }
+    }
+
     pub fn save_ask(&self, ask: NewAsk<'_>) -> Result<HistoryEntry, HistoryError> {
+        if ask.reply.is_none() && (ask.failure.is_none() || ask.resume.is_some()) {
+            return Err(HistoryError::InvalidRequest);
+        }
         let NewAsk {
+            slot,
             request,
             quote,
             reply,
@@ -528,7 +595,7 @@ impl Store {
             id: 0,
             title: None,
             content: HistoryContent::Ask {
-                reply: reply.to_owned(),
+                reply: reply.map(str::to_owned),
                 chat,
             },
             created_at_ms,
@@ -548,7 +615,7 @@ impl Store {
             deletion_pending: false,
         };
         let mut state = self.lock();
-        self.insert_into(&mut state, entry, None, resume, quote)
+        self.insert_into(&mut state, entry, None, resume, quote, slot)
     }
 
     /// The newest asks saved under the assistant session `resume` whose
@@ -1375,7 +1442,7 @@ fn transcript_path(content: &HistoryContent) -> Option<&Path> {
 
 fn reply(content: &HistoryContent) -> Option<&str> {
     match content {
-        HistoryContent::Ask { reply, .. } => Some(reply),
+        HistoryContent::Ask { reply, .. } => Some(reply.as_deref().unwrap_or_default()),
         HistoryContent::Dictation(_) | HistoryContent::SystemTranscription { .. } => None,
     }
 }
@@ -1777,6 +1844,10 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
         Some(expires_at_ms) if audio_present => AudioAvailability::Available { expires_at_ms },
         Some(_) | None => AudioAvailability::Unavailable,
     };
+    let error = row
+        .get::<_, Option<String>>(9)?
+        .map(decode_error)
+        .transpose()?;
     let transcript = row
         .get::<_, Option<Vec<u8>>>(19)?
         .map(|bytes| PathBuf::from(OsString::from_vec(bytes)));
@@ -1821,10 +1892,7 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
                     "a history ask's chat is unreadable; reading it without one"
                 );
             }
-            HistoryContent::Ask {
-                reply,
-                chat: chat.flatten(),
-            }
+            HistoryContent::ask(reply, chat.flatten(), error.is_some())
         }
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
@@ -1861,10 +1929,7 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
         complete: row.get(7)?,
         result_count: 0,
         status,
-        error: row
-            .get::<_, Option<String>>(9)?
-            .map(decode_error)
-            .transpose()?,
+        error,
         warning: None,
         deletion_pending: row.get(12)?,
     })
@@ -2196,9 +2261,10 @@ mod tests {
 
     fn new_ask(request: &str) -> NewAsk<'_> {
         NewAsk {
+            slot: None,
             request,
             quote: None,
-            reply: "reply",
+            reply: Some("reply"),
             workdir: Path::new("/project"),
             resume: None,
             chat: None,
@@ -2591,7 +2657,7 @@ mod tests {
         let ask = |request: &str, resume: Option<&str>| {
             store
                 .save_ask(NewAsk {
-                    reply: "ok",
+                    reply: Some("ok"),
                     workdir: Path::new("/p"),
                     resume,
                     ..new_ask(request)
@@ -3134,7 +3200,7 @@ mod tests {
         let (_directory, store) = opened();
         let asked = HistoryEntry {
             content: HistoryContent::Ask {
-                reply: "Tuesday at noon".into(),
+                reply: Some("Tuesday at noon".into()),
                 chat: None,
             },
             ..entry("When is lunch?", HistoryStatus::Success)
@@ -3153,7 +3219,7 @@ mod tests {
         );
         let oversized = HistoryEntry {
             content: HistoryContent::Ask {
-                reply: "x".repeat(MAX_ENTRY_BYTES + 1),
+                reply: Some("x".repeat(MAX_ENTRY_BYTES + 1)),
                 chat: None,
             },
             ..asked
@@ -3162,6 +3228,53 @@ mod tests {
             store.insert(oversized, None),
             Err(HistoryError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn out_of_order_saves_keep_their_place_across_other_writes_and_deletion() {
+        let (_directory, store) = opened();
+        let [first, second, third] = std::array::from_fn(|_| store.reserve_ask());
+        let save = |slot, text| {
+            store
+                .save_ask(NewAsk {
+                    slot: Some(slot),
+                    chat: Some(chat("plans")),
+                    ..new_ask(text)
+                })
+                .unwrap()
+        };
+        let last = save(third, "third");
+        store.delete(last.id).unwrap();
+        let other = store.save_ask(new_ask("other")).unwrap();
+        let middle = save(second, "second");
+        let oldest = save(first, "first");
+        assert!(oldest.id < middle.id && middle.id < last.id && last.id < other.id);
+        assert_eq!(
+            questions(&store.list(&collapsed("", None, 10)).unwrap().entries),
+            ["other", "second"]
+        );
+    }
+
+    #[test]
+    fn an_unanswered_ask_requires_a_failure_and_cannot_resume() {
+        let (_directory, store) = opened();
+        for (failure, resume) in [
+            (None, None),
+            (
+                Some(RpcFailure::new(RpcErrorCode::Cancelled, "cancelled")),
+                Some("session"),
+            ),
+        ] {
+            assert!(matches!(
+                store.save_ask(NewAsk {
+                    reply: None,
+                    failure,
+                    resume,
+                    ..new_ask("When?")
+                }),
+                Err(HistoryError::InvalidRequest)
+            ));
+        }
     }
 
     #[test]

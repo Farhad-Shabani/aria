@@ -31,7 +31,7 @@ struct Chat: Identifiable, Equatable {
         self.quote = quote
     }
 
-    var isReplying: Bool { asks.last?.isRunning == true }
+    var isReplying: Bool { asks.contains(where: \.isRunning) }
 
     /// Whether the ask that quoted history entry `entry` still runs, for that entry's row.
     func isReplying(quoting entry: UInt64) -> Bool {
@@ -44,10 +44,13 @@ struct Chat: Identifiable, Equatable {
     var canStop: Bool { key != nil && isReplying }
 
     func entry(of ask: ChatAsk) -> HistoryItem? {
-        guard let id = ask.entryID, let reply = ask.reply else { return nil }
+        guard let id = ask.entryID else { return nil }
+        let message: String?
+        if case .failed(let reason, _) = ask.state { message = reason } else { message = nil }
         return HistoryItem(
-            id: id, kind: .ask(reply: reply), created: ask.created, project: folder, chat: key,
-            text: ask.question, resultCount: ask.resultCount, status: .success)
+            id: id, kind: .ask(reply: ask.reply), created: ask.created, project: folder, chat: key,
+            text: ask.question, resultCount: ask.resultCount, status: message == nil ? .success : .deliveryFailed,
+            message: message)
     }
 
     mutating func append(_ ask: ChatAsk) {
@@ -82,7 +85,7 @@ struct Chat: Identifiable, Equatable {
         }
         for event in heard {
             for index in asks.indices where listed.contains(asks[index].id) { asks[index].apply(event) }
-            dropSavedCopy(repliedIn: event)
+            dropSavedCopy(endedBy: event)
         }
     }
 
@@ -101,8 +104,6 @@ struct Chat: Identifiable, Equatable {
     mutating func replace(_ ended: Set<ChatAsk.ID>, with page: ChatPage) {
         let known = Set(asks.compactMap(\.entryID))
         var unclaimed = page.asks.filter { !known.contains($0.id) }
-        // The daemon saves only an ask that replied. One that failed, was stopped, or died with
-        // the daemon has no copy, so it stays lost.
         asks.removeAll { ask in
             guard ended.contains(ask.id), let copy = unclaimed.firstIndex(where: { $0.text == ask.question })
             else { return false }
@@ -133,8 +134,9 @@ struct Chat: Identifiable, Equatable {
     mutating func started(_ id: ChatAsk.ID, ticket: UInt64) {
         guard let index = asks.firstIndex(where: { $0.id == id }) else { return }
         asks[index].started(ticket: ticket)
-        // The daemon may have listed this ask before its ticket came. The copy asked here holds its events.
-        asks.removeAll { $0.id == .pending(ticket) }
+        let saved = asks[index].entryID.map(ChatAsk.ID.saved)
+        // The pending and saved copies can both arrive before the ticket.
+        asks.removeAll { $0.id == .pending(ticket) || $0.id == saved }
     }
 
     mutating func fail(_ id: ChatAsk.ID, _ message: String, announce: Bool) {
@@ -145,12 +147,11 @@ struct Chat: Identifiable, Equatable {
     /// `nil` is the stream going away, and every running ask's reply with it.
     mutating func apply(_ event: Aria_Daemon_V1_ChatEvent?) {
         for index in asks.indices { asks[index].apply(event) }
-        dropSavedCopy(repliedIn: event)
+        dropSavedCopy(endedBy: event)
     }
 
-    /// History read before the reply came may already hold the ask that `event` replied to.
-    private mutating func dropSavedCopy(repliedIn event: Aria_Daemon_V1_ChatEvent?) {
-        guard let event, event.stage == .replied, event.hasHistoryEntryID else { return }
+    private mutating func dropSavedCopy(endedBy event: Aria_Daemon_V1_ChatEvent?) {
+        guard let event, event.hasHistoryEntryID else { return }
         let entry = event.historyEntryID
         guard asks.contains(where: { $0.entryID == entry && $0.id != .saved(entry) }) else { return }
         asks.removeAll { $0.id == .saved(entry) }
@@ -226,7 +227,12 @@ struct ChatAsk: Identifiable, Equatable {
         id = .saved(entry.id)
         question = entry.text
         created = entry.created
-        state = .replied(entry.copyText)
+        state =
+            if case .ask(reply: nil) = entry.kind {
+                .failed(entry.message ?? Self.failed, announce: false)
+            } else {
+                .replied(entry.copyText)
+            }
         entryID = entry.id
         resultCount = entry.resultCount
     }
@@ -286,6 +292,7 @@ struct ChatAsk: Identifiable, Equatable {
             entryID = event.hasHistoryEntryID ? event.historyEntryID : nil
         case .failed:
             state = .failed(Self.message(for: event.errorCode))
+            entryID = event.hasHistoryEntryID ? event.historyEntryID : nil
         default:
             break
         }
@@ -305,7 +312,7 @@ struct ChatAsk: Identifiable, Equatable {
         case .promptMissing: "This prompt or skill is no longer available. Choose another one."
         case .promptUnreadable: "Aria can’t read this prompt’s file. Check it in Settings."
         case .busy: "Aria is busy. Ask again in a moment."
-        case .cancelled: "You stopped this question."
+        case .cancelled: "This question was stopped."
         default: failed
         }
     }

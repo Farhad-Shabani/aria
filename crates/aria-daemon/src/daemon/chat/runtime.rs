@@ -37,7 +37,7 @@ use aria_settings::{
     SettingsCache, SettingsStore,
 };
 use aria_voice::config::SpeakerConfig;
-use aria_voice::history::{HistoryContent, HistoryEntry, HistoryError, NewAsk};
+use aria_voice::history::{AskSlot, HistoryContent, HistoryEntry, HistoryError, NewAsk};
 use aria_voice::speaker::{ProfileStore, Role};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -103,16 +103,17 @@ impl ChatJob {
 /// A named chat's folder is read on its turn so an earlier delete is seen.
 #[derive(Debug)]
 pub(in crate::daemon) struct AskJob {
+    slot: Option<AskSlot>,
     text: String,
     guide: Option<Guide>,
     place: Place,
-    assistant_id: AssistantId,
+    pub(super) assistant_id: AssistantId,
     model_id: Option<String>,
     provider: Option<LocalProvider>,
     new_session: bool,
     output_mode: Option<OutputMode>,
     own_voice: bool,
-    tap_cancels: bool,
+    pub(super) tap_cancels: bool,
 }
 
 #[derive(Debug)]
@@ -144,6 +145,17 @@ enum Place {
 }
 
 impl AskJob {
+    pub(super) fn reserve(&mut self, runtime: &ChatRuntime) {
+        self.slot = runtime.history.opened().map(|store| store.reserve_ask());
+    }
+
+    pub(super) fn seed(&self) -> Option<&Path> {
+        match &self.place {
+            Place::Named { workdir, .. } => workdir.as_deref(),
+            Place::Folder { .. } => None,
+        }
+    }
+
     pub(in crate::daemon) fn text(&self) -> &str {
         &self.text
     }
@@ -512,6 +524,7 @@ impl ChatRuntime {
             }
         };
         Ok(AskJob {
+            slot: None,
             text,
             guide,
             place,
@@ -620,18 +633,13 @@ impl ChatRuntime {
     /// no record runs in `requested`, which then becomes its folder.
     fn folder(&self, chat: &ChatKey, requested: Option<PathBuf>) -> Result<PathBuf, ChatError> {
         let key = SessionKey::named(chat);
-        let workdir = match self.folders.recall(&key)? {
-            Some(workdir) => workdir,
-            None => {
-                let requested = requested.ok_or(ChatError::UnknownChat)?;
-                // Checked before it's recorded, so a mistyped folder never
-                // becomes the chat's.
-                require_directory(&requested)?;
-                self.folders.start(key, &requested)?
-            }
-        };
-        require_directory(&workdir)?;
-        Ok(workdir)
+        if let Some(workdir) = self.folders.recall(&key)? {
+            return Ok(workdir);
+        }
+        let requested = requested.ok_or(ChatError::UnknownChat)?;
+        // Check existing folders later so a missing one won't cost the question.
+        require_directory(&requested)?;
+        Ok(self.folders.start(key, &requested)?)
     }
 
     /// Runs one job to its end. Everything a caller learns arrives as an
@@ -668,7 +676,11 @@ impl ChatRuntime {
     ) {
         let assistant_id = job.assistant_id();
         if control.cancellation().is_cancelled() {
-            self.cancel_unstarted(ticket, assistant_id);
+            let saved = match job {
+                ChatJob::Ask(job) => self.save_unstarted(job, None),
+                ChatJob::Prompt(_) => None,
+            };
+            self.cancel_unstarted(ticket, assistant_id, saved);
             return;
         }
         // Read as the run starts rather than at admission, so turning history
@@ -701,7 +713,7 @@ impl ChatRuntime {
     ) {
         let kind = match outcome {
             Ok(kind) => kind,
-            Err(error) => failed(&error),
+            Err(error) => failed(&error, None),
         };
         if let ChatStageKind::Failed { code, .. } = &kind {
             tracing::warn!(%ticket, assistant = assistant_id.name(), code = code.label(), "chat job failed");
@@ -807,12 +819,68 @@ impl ChatRuntime {
     }
 
     /// Ends a chat that never ran, the way a cancelled run ends.
-    pub(in crate::daemon) fn cancel_unstarted(&self, ticket: Ticket, assistant_id: AssistantId) {
+    pub(in crate::daemon) fn cancel_unstarted(
+        &self,
+        ticket: Ticket,
+        assistant_id: AssistantId,
+        history_entry_id: Option<u64>,
+    ) {
         self.emitter.emit(ChatStage {
             ticket,
             assistant_id,
-            kind: failed(&ChatError::Assistant(AssistantError::Cancelled)),
+            kind: failed(&cancelled(), history_entry_id),
         });
+    }
+
+    pub(super) fn save_unstarted(&self, mut job: AskJob, seed: Option<PathBuf>) -> Option<u64> {
+        let save = || -> Result<Option<u64>, ChatError> {
+            let Some(history) = self.enabled_history()? else {
+                return Ok(None);
+            };
+            // Only the running ask may establish a named chat's folder.
+            if let Place::Named { name, workdir } = job.place {
+                let chat = ChatKey {
+                    assistant_id: job.assistant_id,
+                    name,
+                };
+                let Some(workdir) = self
+                    .folders
+                    .recall(&SessionKey::named(&chat))?
+                    .or(seed)
+                    .or(workdir)
+                else {
+                    return Ok(None);
+                };
+                job.place = Place::Folder {
+                    workdir,
+                    name: Some(chat.name),
+                };
+            }
+            let slot = job.slot.take();
+            let request = self.resolve(job)?;
+            let held = request.chat().and_then(|chat| self.held.get(&chat));
+            let now = (SystemTime::now(), Instant::now());
+            Ok(self.save(
+                history,
+                &request,
+                slot,
+                held.as_ref(),
+                Err(&cancelled()),
+                now,
+            ))
+        };
+        save().unwrap_or_else(|error| {
+            let code = RpcErrorCode::from(&error);
+            tracing::warn!(
+                code = code.label(),
+                "a cancelled question could not be saved"
+            );
+            self.history.warn(format!(
+                "A cancelled question could not be saved: {}",
+                code.words()
+            ));
+            None
+        })
     }
 
     /// Forgets the resume id and the folder before the asks go, so a delete
@@ -918,15 +986,85 @@ impl ChatRuntime {
         control: &JobControl,
     ) -> Result<ChatStageKind, ChatError> {
         let guide = job.guide.take();
+        let slot = job.slot.take();
         let request = self.resolve(job)?;
+        let held = request.chat().and_then(|chat| self.held.get(&chat));
+        let started = (SystemTime::now(), Instant::now());
+        let outcome = self.answer(
+            assistant,
+            steps,
+            &request,
+            guide,
+            (history, held.as_ref()),
+            control,
+        );
+        let history_entry_id = history.and_then(|history| {
+            self.save(
+                history,
+                &request,
+                slot,
+                held.as_ref(),
+                outcome.as_ref(),
+                started,
+            )
+        });
+        Ok(match outcome {
+            Ok(answer) => replied(answer.text, answer.delivered, history_entry_id),
+            Err(error) => failed(&error, history_entry_id),
+        })
+    }
+
+    fn save(
+        &self,
+        history: &HistoryStore,
+        request: &ChatRequest,
+        slot: Option<AskSlot>,
+        held: Option<&Quote>,
+        outcome: Result<&Answer, &ChatError>,
+        started: (SystemTime, Instant),
+    ) -> Option<u64> {
+        let (reply, resume, failure) = match outcome {
+            Ok(answer) => (
+                Some(answer.text.as_str()),
+                answer.resume.as_deref(),
+                answer
+                    .delivered
+                    .and_then(Result::err)
+                    .map(|code| RpcFailure::new(code, "the reply couldn't be typed")),
+            ),
+            Err(error) => {
+                let code = RpcErrorCode::from(error);
+                // The error's own text can quote the provider.
+                (None, None, Some(RpcFailure::new(code, code.words())))
+            }
+        };
+        let (created_at_ms, duration_ms) = elapsed_ms(started);
+        history.save_ask(NewAsk {
+            slot,
+            request: &request.text,
+            quote: held,
+            reply,
+            workdir: &request.workdir,
+            resume,
+            chat: request.chat(),
+            created_at_ms,
+            duration_ms,
+            failure,
+        })
+    }
+
+    fn answer<A: Assistant>(
+        &self,
+        assistant: &A,
+        steps: &mut StepRelay<'_>,
+        request: &ChatRequest,
+        guide: Option<Guide>,
+        (history, held): (Option<&HistoryStore>, Option<&Quote>),
+        control: &JobControl,
+    ) -> Result<Answer, ChatError> {
         let cancel = control.cancellation();
         let config = self.chat_config();
-        let started = (SystemTime::now(), Instant::now());
-        if !request.workdir.is_dir() {
-            return Err(ChatError::Assistant(AssistantError::NoWorkdir(
-                request.workdir,
-            )));
-        }
+        require_directory(&request.workdir)?;
         // The target is bound before the assistant runs, so a refusal costs
         // nothing and a window switch during the run is caught at delivery.
         let (delivery, refused) = match request.output_mode {
@@ -950,8 +1088,6 @@ impl ChatRuntime {
         };
 
         let memory = self.memory();
-        let chat = request.chat();
-        let held = chat.as_ref().and_then(|chat| self.held.get(chat));
         let profile = memory
             .as_ref()
             .and_then(|memory| load_profile_block(&memory.dir));
@@ -972,8 +1108,8 @@ impl ChatRuntime {
                 }
             }
             None => {
-                let quote = self.ask_quote(&request, held.as_ref(), history)?;
-                let question = quoted(quote.as_ref(), &request.text);
+                let quote = self.ask_quote(request, held, history)?;
+                let question = quoted(quote.as_deref(), &request.text);
                 TurnInput {
                     text: Cow::Owned(match profile {
                         Some(block) => format!("{block}\n\n{question}"),
@@ -984,11 +1120,11 @@ impl ChatRuntime {
             }
         };
         let Reply { text, resume } =
-            self.turn(assistant, steps, &request, input, config.timeout, cancel)?;
+            self.turn(assistant, steps, request, input, config.timeout, cancel)?;
         if let Some(memory) = &memory
             && request.own_voice
         {
-            self.remember(memory, &request);
+            self.remember(memory, request);
         }
 
         let delivered = match (refused, delivery) {
@@ -996,25 +1132,11 @@ impl ChatRuntime {
             (None, Some(delivery)) => Some(delivery.deliver(&text, &self.typing, control)),
             (None, None) => None,
         };
-        // Saved before the reply goes out, so whoever hears it finds it saved.
-        let history_entry_id = history.and_then(|history| {
-            let failure = delivered
-                .and_then(Result::err)
-                .map(|code| RpcFailure::new(code, "the reply couldn't be typed"));
-            let (created_at_ms, duration_ms) = elapsed_ms(started);
-            history.save_ask(NewAsk {
-                request: &request.text,
-                quote: held.as_ref(),
-                reply: &text,
-                workdir: &request.workdir,
-                resume: resume.as_deref(),
-                chat: chat.clone(),
-                created_at_ms,
-                duration_ms,
-                failure,
-            })
-        });
-        Ok(replied(text, delivered, history_entry_id))
+        Ok(Answer {
+            text,
+            resume,
+            delivered,
+        })
     }
 
     /// No memory, chat, or project: the transcript and the user's
@@ -1050,7 +1172,6 @@ impl ChatRuntime {
             return Err(ChatError::Assistant(AssistantError::Cancelled));
         }
         let delivered = delivery.map(|delivery| delivery.deliver(&text, &self.typing, control));
-        // Saved before the reply goes out, so whoever shows it finds it saved.
         if let (Some(history), Some(entry)) = (history, request.entry)
             && !text.trim().is_empty()
         {
@@ -1176,12 +1297,12 @@ impl ChatRuntime {
 
     /// The chat's quote, for an ask that starts an assistant session: `held`,
     /// else the one history keeps. A resumed session has read it already.
-    fn ask_quote(
+    fn ask_quote<'a>(
         &self,
         request: &ChatRequest,
-        held: Option<&Quote>,
+        held: Option<&'a Quote>,
         history: Option<&HistoryStore>,
-    ) -> Result<Option<Quote>, ChatError> {
+    ) -> Result<Option<Cow<'a, Quote>>, ChatError> {
         let Some(chat) = request.chat() else {
             return Ok(None);
         };
@@ -1189,8 +1310,11 @@ impl ChatRuntime {
             return Ok(None);
         }
         match (held, history) {
-            (Some(held), _) => Ok(Some(held.clone())),
-            (None, Some(history)) => history.chat_quote(&chat).map_err(ChatError::History),
+            (Some(held), _) => Ok(Some(Cow::Borrowed(held))),
+            (None, Some(history)) => Ok(history
+                .chat_quote(&chat)
+                .map_err(ChatError::History)?
+                .map(Cow::Owned)),
             (None, None) => Ok(None),
         }
     }
@@ -1344,16 +1468,21 @@ fn ask(entry: HistoryEntry) -> Option<Ask> {
     match entry.content {
         HistoryContent::Ask { reply, .. } => Some(Ask {
             request: entry.text,
-            reply,
+            reply: reply?,
         }),
         HistoryContent::Dictation(_) | HistoryContent::SystemTranscription { .. } => None,
     }
 }
 
-fn failed(error: &ChatError) -> ChatStageKind {
+fn cancelled() -> ChatError {
+    ChatError::Assistant(AssistantError::Cancelled)
+}
+
+fn failed(error: &ChatError, history_entry_id: Option<u64>) -> ChatStageKind {
     ChatStageKind::Failed {
         code: error.into(),
         message: error_chain(error),
+        history_entry_id,
     }
 }
 
@@ -1530,7 +1659,12 @@ fn elapsed_ms((created, started): (SystemTime, Instant)) -> (u64, u64) {
     (created_at_ms, started.elapsed().as_millis() as u64)
 }
 
-/// A reply, and what became of its delivery when one was asked for.
+struct Answer {
+    text: String,
+    resume: Option<String>,
+    delivered: Option<Result<DeliveryOutcome, RpcErrorCode>>,
+}
+
 fn replied(
     text: String,
     delivered: Option<Result<DeliveryOutcome, RpcErrorCode>>,
@@ -2421,7 +2555,7 @@ pub(super) mod tests {
         assert!(woken.try_recv().is_err());
     }
 
-    fn chats(runtime: &ChatRuntime) -> Vec<HistoryEntry> {
+    pub(in crate::daemon::chat) fn chats(runtime: &ChatRuntime) -> Vec<HistoryEntry> {
         runtime
             .history
             .list(aria_voice::history::HistoryQuery {
@@ -2455,7 +2589,10 @@ pub(super) mod tests {
         assert_eq!(saved.text, "When?", "the memory profile stays out");
         assert_eq!(
             saved.content,
-            HistoryContent::Ask { reply, chat: None },
+            HistoryContent::Ask {
+                reply: Some(reply),
+                chat: None
+            },
             "a directory's own chat is no named one"
         );
         assert_eq!(saved.project.as_deref(), Some(home.path()));
@@ -3011,22 +3148,59 @@ esac
     }
 
     #[test]
-    fn a_chat_with_history_off_or_that_failed_is_not_saved() {
+    fn with_history_off_neither_a_reply_nor_a_failure_is_saved() {
         let home = home_without_history();
-        let (off, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let (replying, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
         let ChatStageKind::Replied(reply) =
-            run(&off, &events, 1, request("hi", home.path(), false))
+            run(&replying, &events, 1, request("hi", home.path(), false))
         else {
             panic!("the ask replies");
         };
-        assert!(chats(&off).is_empty());
+        assert!(chats(&replying).is_empty());
         assert_eq!(reply.history_entry_id, None);
 
-        let home = tempfile::tempdir().expect("a temp home");
+        let home = home_without_history();
         let (failing, events) = failing_runtime(home.path());
         let kind = run(&failing, &events, 1, request("hi", home.path(), false));
-        assert!(matches!(kind, ChatStageKind::Failed { .. }));
+        assert!(matches!(
+            kind,
+            ChatStageKind::Failed {
+                history_entry_id: None,
+                ..
+            }
+        ));
         assert!(chats(&failing).is_empty());
+    }
+
+    #[test]
+    fn an_ask_that_fails_keeps_its_question_in_its_chat_without_the_providers_words() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let (runtime, events) = failing_runtime(home.path());
+
+        let kind = run(&runtime, &events, 1, named("When?", "first", home.path()));
+
+        let ChatStageKind::Failed {
+            code,
+            history_entry_id,
+            ..
+        } = kind
+        else {
+            panic!("unexpected {kind:?}");
+        };
+        let saved = chats(&runtime);
+        let [saved] = saved.as_slice() else {
+            panic!("one chat, got {}", saved.len());
+        };
+        assert_eq!(history_entry_id, Some(saved.id));
+        assert_eq!(saved.text, "When?");
+        assert_eq!(
+            saved.content,
+            HistoryContent::Ask {
+                reply: None,
+                chat: Some(named_key("first")),
+            }
+        );
+        assert_eq!(saved.error, Some(RpcFailure::new(code, code.words())));
     }
 
     fn prompt_file(home: &Path, text: &str) -> PathBuf {
@@ -3041,9 +3215,10 @@ esac
 
     fn saved_entry(runtime: &ChatRuntime, home: &Path, reply: &str) -> u64 {
         runtime.history.save_ask(NewAsk {
+            slot: None,
             request: "When?",
             quote: None,
-            reply,
+            reply: Some(reply),
             workdir: home,
             resume: None,
             chat: None,
@@ -3450,6 +3625,7 @@ esac
     impl From<ChatRequest> for AskJob {
         fn from(request: ChatRequest) -> Self {
             Self {
+                slot: None,
                 text: request.text,
                 guide: None,
                 place: Place::Folder {
@@ -3671,6 +3847,48 @@ esac
     }
 
     #[test]
+    fn cancelling_a_waiting_ask_cannot_choose_the_first_asks_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let (runtime, _) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let name = named_key("plans").name;
+        let first = runtime
+            .prepare_ask(named_call(&name, Some(home.path())))
+            .unwrap();
+        let waiting = runtime
+            .prepare_ask(named_call(&name, Some(other.path())))
+            .unwrap();
+
+        let id = runtime
+            .save_unstarted(waiting, first.seed().map(PathBuf::from))
+            .unwrap();
+        assert_eq!(
+            runtime.history.get(id).unwrap().project.as_deref(),
+            Some(home.path())
+        );
+        assert_eq!(runtime.resolve(first).unwrap().workdir, home.path());
+    }
+
+    #[test]
+    fn a_named_chat_keeps_the_question_when_its_folder_disappears() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let chat = start(&runtime, work.path());
+        work.close().unwrap();
+        let job = runtime.prepare_ask(named_call(&chat.name, None)).unwrap();
+        let ChatStageKind::Failed {
+            code: RpcErrorCode::InvalidRequest,
+            history_entry_id: Some(id),
+            ..
+        } = run(&runtime, &events, 1, job)
+        else {
+            panic!("expected a saved failure");
+        };
+        assert_eq!(runtime.history.get(id).unwrap().content.chat(), Some(&chat));
+    }
+
+    #[test]
     fn a_missing_folder_never_becomes_a_chats_folder() {
         let home = tempfile::tempdir().expect("a temp home");
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
@@ -3793,9 +4011,10 @@ esac
         named_turn(&runtime, &events, 1, &chat, home.path(), false);
         let ghost = named_key("ghost");
         runtime.history.save_ask(NewAsk {
+            slot: None,
             request: "kept by history alone",
             quote: None,
-            reply: "ok",
+            reply: Some("ok"),
             workdir: home.path(),
             resume: None,
             chat: Some(ghost.clone()),
@@ -3941,23 +4160,35 @@ esac
     }
 
     #[test]
-    fn an_unstarted_chat_ends_as_cancelled_under_its_ticket() {
-        let directory = tempfile::tempdir().expect("test directory");
-        let log = Arc::new(Mutex::new(Log::default()));
-        let (runtime, events) = runtime_with(directory.path(), logging_assistants(&log));
+    fn an_ask_cancelled_before_it_ran_keeps_its_question() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let ask = named("When?", "first", home.path());
+        let assistant_id = ask.assistant_id;
 
-        runtime.cancel_unstarted(Ticket(9), AssistantId::Codex);
+        let control = JobControl::never();
+        control.cancel();
+
+        runtime.execute(Ticket(9), ChatJob::Ask(ask.into()), &control);
 
         let stage = events.recv().expect("the refusal arrives");
         assert_eq!(stage.ticket, Ticket(9));
-        assert_eq!(stage.assistant_id, AssistantId::Codex);
-        assert!(matches!(
-            stage.kind,
-            ChatStageKind::Failed {
-                code: RpcErrorCode::Cancelled,
-                ..
-            }
-        ));
+        assert_eq!(stage.assistant_id, assistant_id);
+        let ChatStageKind::Failed {
+            code: RpcErrorCode::Cancelled,
+            history_entry_id,
+            ..
+        } = stage.kind
+        else {
+            panic!("unexpected {stage:?}");
+        };
+        let saved = chats(&runtime);
+        let [saved] = saved.as_slice() else {
+            panic!("one chat, got {}", saved.len());
+        };
+        assert_eq!(history_entry_id, Some(saved.id));
+        assert_eq!(saved.text, "When?");
+        assert_eq!(saved.content.chat(), Some(&named_key("first")));
     }
 
     #[test]
@@ -4110,7 +4341,7 @@ esac
 
         let outcome = run(&failing, &failing_events, 2, request("two", work, false));
 
-        let ChatStageKind::Failed { code, message } = outcome else {
+        let ChatStageKind::Failed { code, message, .. } = outcome else {
             panic!("unexpected {outcome:?}");
         };
         let record = std::fs::read_to_string(work.join(SESSION_FILE)).expect("a record");
@@ -4176,7 +4407,7 @@ esac
     fn an_unchecked_codex_failure_keeps_provider_text_out_of_the_event() {
         let directory = tempfile::tempdir().unwrap();
         let outcome = codex_turn_with_unreadable_credentials(directory.path());
-        let ChatStageKind::Failed { code, message } = outcome else {
+        let ChatStageKind::Failed { code, message, .. } = outcome else {
             panic!("unexpected {outcome:?}");
         };
         assert_eq!(code, RpcErrorCode::AssistantFailed);
@@ -4491,7 +4722,7 @@ esac
         let outcome = run(&runtime, &events, 1, request("hi", work, false));
 
         match outcome {
-            ChatStageKind::Failed { code, message } => {
+            ChatStageKind::Failed { code, message, .. } => {
                 assert_eq!(code, RpcErrorCode::AssistantUnavailable);
                 assert!(message.contains("/nonexistent/claude"), "{message}");
             }
@@ -4613,7 +4844,7 @@ esac
             overrides.execute = Box::new(move |runtime, ticket, job, control| {
                 let _ = started.send(ticket.0);
                 if !park(&release, control.cancellation()) {
-                    runtime.cancel_unstarted(ticket, job.assistant_id());
+                    runtime.cancel_unstarted(ticket, job.assistant_id(), None);
                 }
             });
             overrides.deliver = Some(Box::new(move |_call, control| {

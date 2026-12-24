@@ -56,6 +56,7 @@ mod tests {
         let failed = ChatStageKind::Failed {
             code: RpcErrorCode::AssistantFailed,
             message: String::new(),
+            history_entry_id: None,
         };
 
         assert_eq!(sound_for(&ChatStageKind::Working(Step::Thinking)), None);

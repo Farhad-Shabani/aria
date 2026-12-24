@@ -72,8 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
         events.onChat { [weak self] event in
             self?.chats.apply(event)
-            // A new chat has no row until its first reply is saved.
-            guard let event, event.stage == .replied, event.hasHistoryEntryID else { return }
+            guard let event, event.hasHistoryEntryID else { return }
             self?.history.askSaved()
         }
         events.onStreamOpened { [weak chats] in chats?.reconnected() }

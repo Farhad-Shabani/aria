@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aria_kit::cancel::CancelToken;
@@ -20,7 +21,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use aria_assistant::chat::{DeliverCall, PendingAsk, SessionKey, Ticket};
-use aria_platform::delivery::{DeliveryError, DeliveryOutcome};
+use aria_platform::delivery::DeliveryOutcome;
 use aria_settings::{ChatKey, ChatName};
 
 use super::super::operation::{CallError, Reply, call, cancellable_call, panic_message};
@@ -344,11 +345,12 @@ pub(in crate::daemon) struct ChatActor {
     runtime: Arc<ChatRuntime>,
     escapable: EscapableRuns,
     next_ticket: u64,
-    /// Jobs waiting behind the one running in their lane.
-    lanes: HashMap<Lane, VecDeque<(Ticket, Job)>>,
+    lanes: HashMap<Lane, VecDeque<(Ticket, AskJob)>>,
     running: HashMap<Lane, Running>,
     /// Each job hands back the lanes it held, so they can move on.
     jobs: JoinSet<Held>,
+    saves: JoinSet<()>,
+    saving: HashMap<tokio::task::Id, Lane>,
 }
 
 /// A job's own lane, and the second one a rename holds.
@@ -388,7 +390,7 @@ struct Running {
 /// What a running job is, which decides what a chat's cancel or
 /// listing sees of it.
 enum Kind {
-    Ask { text: String },
+    Ask { text: String, seed: Option<PathBuf> },
     Prompt,
     Deliver,
     Delete,
@@ -400,6 +402,7 @@ impl Kind {
         match job {
             Job::Run(ChatJob::Ask(job)) => Self::Ask {
                 text: job.text().to_owned(),
+                seed: job.seed().map(PathBuf::from),
             },
             Job::Run(ChatJob::Prompt(_)) => Self::Prompt,
             Job::Deliver(_) => Self::Deliver,
@@ -428,6 +431,8 @@ pub(in crate::daemon) fn channel(runtime: Arc<ChatRuntime>) -> (ChatHandle, Chat
             lanes: HashMap::new(),
             running: HashMap::new(),
             jobs: JoinSet::new(),
+            saves: JoinSet::new(),
+            saving: HashMap::new(),
         },
     )
 }
@@ -440,6 +445,7 @@ impl Supervised for ChatActor {
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
+                Some(saved) = self.saves.join_next_with_id() => self.saved(saved),
                 Some(finished) = self.jobs.join_next() => self.finished(finished, &shutdown),
                 Some(command) = self.controls.recv() => self.control(command),
                 submitted = self.submissions.recv() => match submitted {
@@ -457,7 +463,10 @@ impl ChatActor {
         let ticket = Ticket(self.next_ticket);
         self.next_ticket += 1;
         let job = match command {
-            SubmitCommand::Run { job, reply } => {
+            SubmitCommand::Run { mut job, reply } => {
+                if let ChatJob::Ask(ask) = &mut job {
+                    ask.reserve(&self.runtime);
+                }
                 reply.answer(ticket);
                 Job::Run(job)
             }
@@ -467,15 +476,17 @@ impl ChatActor {
         };
         let lane = Lane::of(ticket, &job);
         let second = job.second_lane(&lane);
-        // Nothing waits in a lane with no job running, so checking `running`
-        // also rules out waiting asks.
-        let taken = |lane: &Lane| self.running.contains_key(lane);
+        let taken = |lane: &Lane| {
+            self.running.contains_key(lane) || self.saving.values().any(|key| key == lane)
+        };
         match job {
             Job::Delete(job) if taken(&lane) => job.reply.fail(ChatError::Replying),
             Job::Rename(job) if taken(&lane) || second.as_ref().is_some_and(taken) => {
                 job.reply.fail(ChatError::Replying);
             }
-            job if taken(&lane) => self.lanes.entry(lane).or_default().push_back((ticket, job)),
+            Job::Run(ChatJob::Ask(ask)) if self.running.contains_key(&lane) => {
+                self.lanes.entry(lane).or_default().push_back((ticket, ask));
+            }
             job => self.start(lane, ticket, job, shutdown),
         }
     }
@@ -557,13 +568,15 @@ impl ChatActor {
         if let Some(job) = self.running.values().find(|job| job.ticket == ticket) {
             return job.control.cancel();
         }
-        match self.take_waiting(ticket) {
-            Some(job) => {
-                self.end_waiting(ticket, job);
-                true
-            }
-            None => false,
-        }
+        let Some((lane, index)) = self.lanes.iter().find_map(|(key, lane)| {
+            let index = lane.iter().position(|(queued, _)| *queued == ticket)?;
+            Some((key.clone(), index))
+        }) else {
+            return false;
+        };
+        let (_, ask) = self.take_waiting(&lane, index).expect("found the ticket");
+        self.save_waiting(Some(ticket), ask);
+        true
     }
 
     /// Cancels the running ask, then ends every job waiting behind it.
@@ -577,26 +590,45 @@ impl ChatActor {
             ended += 1;
         }
         for (ticket, job) in self.lanes.remove(lane).into_iter().flatten() {
-            self.end_waiting(ticket, job);
+            self.save_waiting(Some(ticket), job);
             ended += 1;
         }
         ended
     }
 
-    fn end_waiting(&self, ticket: Ticket, job: Job) {
-        match job {
-            Job::Run(job) => self.runtime.cancel_unstarted(ticket, job.assistant_id()),
-            Job::Deliver(job) => job
-                .reply
-                .fail(ChatError::Delivery(DeliveryError::Cancelled)),
-            Job::Delete(job) => job.reply.fail(ChatError::Replying),
-            Job::Rename(job) => job.reply.fail(ChatError::Replying),
+    fn save_waiting(&mut self, ticket: Option<Ticket>, ask: AskJob) {
+        let assistant = ask.assistant_id;
+        let lane = Lane::Session(ask.key());
+        if let Kind::Ask { seed, .. } = &self.running[&lane].kind {
+            let seed = seed.clone();
+            let runtime = Arc::clone(&self.runtime);
+            let task = self.saves.spawn_blocking(move || {
+                let saved = runtime.save_unstarted(ask, seed);
+                if let Some(ticket) = ticket {
+                    runtime.cancel_unstarted(ticket, assistant, saved);
+                }
+            });
+            self.saving.insert(task.id(), lane);
+        } else if let Some(ticket) = ticket {
+            // Saving behind a delete or rename would bring the old name back.
+            self.runtime.cancel_unstarted(ticket, assistant, None);
         }
+    }
+
+    fn saved(&mut self, result: Result<(tokio::task::Id, ()), tokio::task::JoinError>) {
+        let id = match result {
+            Ok((id, ())) => id,
+            Err(error) => {
+                tracing::error!(%error, "saving a cancelled question failed");
+                error.id()
+            }
+        };
+        self.saving.remove(&id);
     }
 
     fn pending(&self, lane: &Lane) -> Vec<PendingAsk> {
         let running = self.running.get(lane).and_then(|job| match &job.kind {
-            Kind::Ask { text } => Some(PendingAsk {
+            Kind::Ask { text, .. } => Some(PendingAsk {
                 ticket: job.ticket,
                 text: text.clone(),
                 running: true,
@@ -608,16 +640,10 @@ impl ChatActor {
             .get(lane)
             .into_iter()
             .flatten()
-            .filter_map(|(ticket, job)| match job {
-                Job::Run(ChatJob::Ask(job)) => Some(PendingAsk {
-                    ticket: *ticket,
-                    text: job.text().to_owned(),
-                    running: false,
-                }),
-                Job::Run(ChatJob::Prompt(_))
-                | Job::Deliver(_)
-                | Job::Delete(_)
-                | Job::Rename(_) => None,
+            .map(|(ticket, ask)| PendingAsk {
+                ticket: *ticket,
+                text: ask.text().to_owned(),
+                running: false,
             });
         running.into_iter().chain(waiting).collect()
     }
@@ -635,21 +661,16 @@ impl ChatActor {
             .lanes
             .values()
             .flatten()
-            .filter(|(_, job)| job.tap_cancels())
+            .filter(|(_, ask)| ask.tap_cancels)
             .map(|(ticket, _)| *ticket);
         running.chain(waiting).max()
     }
 
-    /// Lifts a job out of its lane, dropping a lane that empties.
-    fn take_waiting(&mut self, ticket: Ticket) -> Option<Job> {
-        let (key, index) = self.lanes.iter().find_map(|(key, lane)| {
-            let index = lane.iter().position(|(queued, _)| *queued == ticket)?;
-            Some((key.clone(), index))
-        })?;
-        let lane = self.lanes.get_mut(&key)?;
-        let taken = lane.remove(index).map(|(_, job)| job);
+    fn take_waiting(&mut self, key: &Lane, index: usize) -> Option<(Ticket, AskJob)> {
+        let lane = self.lanes.get_mut(key)?;
+        let taken = lane.remove(index);
         if lane.is_empty() {
-            self.lanes.remove(&key);
+            self.lanes.remove(key);
         }
         taken
     }
@@ -666,25 +687,18 @@ impl ChatActor {
                 return;
             }
         };
+        // Drain needs the owner to decide whether to save the queue.
+        if shutdown.is_cancelled() {
+            return;
+        }
         for key in std::iter::once(held.lane).chain(held.second) {
             self.running.remove(&key);
-            let next = self
-                .lanes
-                .get(&key)
-                .and_then(|lane| lane.front())
-                .map(|(ticket, _)| *ticket)
-                .and_then(|ticket| Some((ticket, self.take_waiting(ticket)?)));
-            if let Some((ticket, job)) = next
-                && !shutdown.is_cancelled()
-            {
-                self.start(key, ticket, job, shutdown);
+            if let Some((ticket, ask)) = self.take_waiting(&key, 0) {
+                self.start(key, ticket, Job::Run(ChatJob::Ask(ask)), shutdown);
             }
         }
     }
 
-    /// Running jobs are cancelled through the shutdown token and waited out. Waiting jobs are
-    /// dropped. Subscribers are gone by now, so nobody could hear a failure event for them. A
-    /// waiting delivery's caller hears Unavailable.
     async fn drain(mut self) {
         self.submissions.close();
         self.controls.close();
@@ -706,13 +720,11 @@ impl ChatActor {
         if waiting > 0 {
             tracing::warn!(waiting, "dropping chat jobs that never started");
         }
-        for (_, job) in self.lanes.drain().flat_map(|(_, lane)| lane) {
-            match job {
-                Job::Run(_) => {}
-                Job::Deliver(job) => job.reply.unavailable(),
-                Job::Delete(job) => job.reply.unavailable(),
-                Job::Rename(job) => job.reply.unavailable(),
-            }
+        for (_, ask) in std::mem::take(&mut self.lanes).into_values().flatten() {
+            self.save_waiting(None, ask);
+        }
+        while let Some(saved) = self.saves.join_next_with_id().await {
+            self.saved(saved);
         }
         while let Some(finished) = self.jobs.join_next().await {
             if let Err(error) = finished {
@@ -730,11 +742,11 @@ mod tests {
     use std::time::Duration;
 
     use aria_assistant::chat::{ChatRequest, ChatStageKind, PromptRequest};
-    use aria_platform::delivery::OutputMode;
+    use aria_platform::delivery::{DeliveryError, OutputMode};
     use aria_settings::rpc::RpcErrorCode;
 
     use super::super::runtime::tests::{
-        DELIVERY, DELIVERY_CANCELLED, ParkedAssistant, request, runtime_with,
+        DELIVERY, DELIVERY_CANCELLED, ParkedAssistant, chats, request, runtime_with,
     };
     use super::*;
 
@@ -745,6 +757,7 @@ mod tests {
     }
 
     struct Harness {
+        runtime: Arc<ChatRuntime>,
         handle: ChatHandle,
         started: Receiver<u64>,
         release: std::sync::mpsc::Sender<()>,
@@ -765,6 +778,10 @@ mod tests {
             let handle = self.handle.clone();
             tokio::spawn(async move { handle.deliver(deliver_call()).await })
         }
+    }
+
+    fn questions(runtime: &ChatRuntime) -> Vec<String> {
+        chats(runtime).into_iter().map(|ask| ask.text).collect()
     }
 
     /// Chats park in the assistant, then reply. Prompt runs fail at once.
@@ -789,10 +806,12 @@ mod tests {
         if parks_every_job {
             runtime = runtime.parking(parked.0, parked.1);
         }
-        let (handle, actor) = channel(Arc::new(runtime));
+        let runtime = Arc::new(runtime);
+        let (handle, actor) = channel(Arc::clone(&runtime));
         let shutdown = CancellationToken::new();
         let actor = tokio::spawn(actor.run(shutdown.clone()));
         Harness {
+            runtime,
             handle,
             started: started_receiver,
             release,
@@ -911,10 +930,12 @@ mod tests {
         // The running chat's opening stage may sit ahead of the refusal.
         let refused = ended_within(&harness, second);
         assert_eq!(refused, Some(RpcErrorCode::Cancelled));
+        assert_eq!(questions(&harness.runtime), ["2"], "its question is kept");
 
         harness.release.send(()).expect("the first is released");
         let replied = replied_within(&harness);
         assert_eq!(replied, Some(Ticket(1)));
+        assert_eq!(questions(&harness.runtime), ["2", "1"], "newest first");
         assert_eq!(
             started_within(&harness.started, Duration::from_millis(200)),
             None,
@@ -1280,7 +1301,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn shutdown_drops_waiting_chats_and_waits_out_the_running_one() {
+    async fn shutdown_starts_no_waiting_chat_and_keeps_every_question() {
         let directory = tempfile::tempdir().expect("test directory");
         let harness = harness(directory.path());
 
@@ -1305,6 +1326,9 @@ mod tests {
             None,
             "the waiting chat never starts"
         );
+        let mut kept = questions(&harness.runtime);
+        kept.sort();
+        assert_eq!(kept, ["1", "2"]);
         assert!(
             harness
                 .handle
@@ -1313,6 +1337,48 @@ mod tests {
                 .is_err(),
             "the handle is closed"
         );
+    }
+
+    #[tokio::test]
+    async fn shutdown_at_handoff_saves_waiting_questions_unless_the_name_is_leaving() {
+        for (kind, saves) in [
+            (Kind::Delete, false),
+            (Kind::Rename, false),
+            (
+                Kind::Ask {
+                    text: "first".into(),
+                    seed: None,
+                },
+                true,
+            ),
+        ] {
+            let directory = tempfile::tempdir().expect("test directory");
+            let (runtime, _events) =
+                runtime_with(directory.path(), |_assistant_id| -> ParkedAssistant {
+                    unreachable!("nothing runs")
+                });
+            let runtime = Arc::new(runtime);
+            let (_handle, mut actor) = channel(Arc::clone(&runtime));
+            let ask = named_job(&plans(), "When?", directory.path());
+            let running = Running {
+                ticket: Ticket(1),
+                kind,
+                tap_cancels: false,
+                control: Arc::new(JobControl::never()),
+            };
+            let lane = Lane::Session(ask.key());
+            actor.running.insert(lane.clone(), running);
+            actor
+                .lanes
+                .entry(lane.clone())
+                .or_default()
+                .push_back((Ticket(2), ask));
+            let shutdown = CancellationToken::new();
+            shutdown.cancel();
+            actor.finished(Ok(Held { lane, second: None }), &shutdown);
+            actor.drain().await;
+            assert_eq!(questions(&runtime).len(), usize::from(saves));
+        }
     }
 
     fn pressed_prompt() -> PromptRequest {
