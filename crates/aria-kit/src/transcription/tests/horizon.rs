@@ -421,6 +421,54 @@ fn words_a_shorter_last_decode_said_again_go_out_where_the_speech_ends() {
     assert_eq!(ended, ["one two", "|"]);
 }
 
+fn on_lead_in(recognizer: Arc<Levels>) -> Transcription<Arc<Levels>, Streaming> {
+    let stream = Stream::Agreement {
+        cadence: Cadence::from_millis(100, 2_000),
+        opening: WindowOpening::OnLeadIn {
+            first_word_tolerance: std::time::Duration::ZERO,
+        },
+    };
+    Transcription::stream(stream, recognizer)
+}
+
+#[test]
+fn a_possible_end_that_becomes_the_recording_end_uses_one_closing_decode() {
+    let recognizer = Arc::new(Levels::default());
+    let transcription = on_lead_in(Arc::clone(&recognizer));
+    let mut operation = transcription.start(&Language::Automatic).unwrap();
+    let (mut recording, mut writer) = crate::audio::Recording::open();
+    writer.push(&speech_noise_speech_audio()[..FIRST_ENDS as usize]);
+    let pending = pulled_within(
+        &mut operation,
+        &mut recording,
+        false,
+        Horizon::MayEndAt(FIRST_ENDS),
+    );
+    assert_eq!(pending, ["|"]);
+    writer.finish();
+    assert_eq!(operation.finish(&mut recording).unwrap().as_str(), "one");
+    assert_eq!(recognizer.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_pause_after_a_full_stride_does_not_confirm_the_stride_again() {
+    let transcription = on_lead_in(Arc::new(Levels::default()));
+    let mut operation = transcription.start(&Language::Automatic).unwrap();
+    let mut audio = speech_noise_speech_audio();
+    audio[FIRST_ENDS as usize..SECOND_STARTS as usize].fill(0.0);
+    let mut recording = RecordingReader::from_samples(&audio);
+    for horizon in [Horizon::Before(FIRST_ENDS), Horizon::MayEndAt(FIRST_ENDS)] {
+        assert_eq!(
+            pulled_within(&mut operation, &mut recording, false, horizon),
+            ["|"]
+        );
+    }
+    assert_eq!(
+        operation.finish(&mut recording).unwrap().as_str(),
+        "one two"
+    );
+}
+
 #[test]
 fn a_pull_that_may_end_decodes_to_the_end_short_of_a_stride() {
     let recognizer = Arc::new(Levels::default());

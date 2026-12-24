@@ -219,7 +219,7 @@ fn a_stream_that_opens_on_a_lead_in_opens_its_lookback_after_the_last_pause() {
     let audio = spoken_audio(&SPOKEN, 7.5);
     let (mut recording, pace) = paced(strides_of(cadence, &audio));
     let run = run(
-        AgreementState::new(cadence, WindowOpening::OnLeadIn),
+        AgreementState::new(cadence, ON_LEAD_IN),
         &mut recording,
         Some(&pace),
         |window| whole_hypothesis(&SPOKEN, window),
@@ -1039,6 +1039,36 @@ fn a_delayed_decode_that_delivers_two_words_together_cuts_no_pause_between_them(
 }
 
 #[test]
+fn impossible_lookback_times_do_not_lose_the_last_buffer_or_a_full_one() {
+    const SPOKEN: [Spoken; 3] = [
+        ("one", 8_000, 0.1, 0.95),
+        ("two", 7_000, 1.01, 1.55),
+        ("three", 6_000, 1.8, 2.2),
+    ];
+    for (words, seconds, expected) in [(2, 1.6, "one two"), (3, 2.3, "one two three")] {
+        let mut recording = recorded(&spoken_audio(&SPOKEN[..words], seconds));
+        recording.fill().unwrap();
+        let run = run(
+            AgreementState::new(cadence(1_000), WindowOpening::Anywhere),
+            &mut recording,
+            None,
+            |window| {
+                let (words, mut timings) = whole_words(&SPOKEN, window);
+                if words == ["one", "two"] {
+                    timings[0] = TimedWord {
+                        start: 0.76,
+                        end: 0.23,
+                    };
+                }
+                Hypothesis::with_words(words.join(" "), timings)
+            },
+            |_| {},
+        );
+        assert_eq!(run.transcript(), expected);
+    }
+}
+
+#[test]
 fn an_untimed_lookback_decode_makes_the_buffers_decode_alone() {
     // The decode that opens on the lookback comes back without
     // timings, so its words can't be split at the cut. Nothing is
@@ -1140,14 +1170,14 @@ fn windows_on_the_lead_in() -> [usize; 3] {
 
 #[test]
 fn a_bounded_stream_that_opens_on_a_lead_in_decodes_a_buffer_from_just_before_its_speech() {
-    let windows = windows_across_a_long_pause(WindowOpening::OnLeadIn, BOUNDED, 0);
+    let windows = windows_across_a_long_pause(ON_LEAD_IN, BOUNDED, 0);
 
     assert_eq!(windows[23..], windows_on_the_lead_in());
 }
 
 #[test]
 fn a_breath_in_the_pause_is_not_the_speech_a_buffer_opens_before() {
-    let windows = windows_across_a_long_pause(WindowOpening::OnLeadIn, BOUNDED, 5);
+    let windows = windows_across_a_long_pause(ON_LEAD_IN, BOUNDED, 5);
 
     assert_eq!(windows[23..], windows_on_the_lead_in());
 }
@@ -1160,7 +1190,7 @@ fn an_unbounded_stream_decodes_a_buffer_from_its_cut_whatever_the_engine_asks() 
     assert_eq!(unbounded(WindowOpening::Anywhere), anywhere);
     // Only the closing decode opens on the pad.
     let (last, during) = anywhere.split_last().unwrap();
-    let on_lead_in = unbounded(WindowOpening::OnLeadIn);
+    let on_lead_in = unbounded(ON_LEAD_IN);
     assert_eq!(on_lead_in[..during.len()], *during);
     assert_eq!(
         on_lead_in[during.len()..],
@@ -1185,7 +1215,7 @@ fn a_stream_that_opens_on_a_lead_in_types_no_word_past_its_speech_however_it_end
             };
             let run = run_within(
                 horizon,
-                AgreementState::new(cadence(20_000), WindowOpening::OnLeadIn),
+                AgreementState::new(cadence(20_000), ON_LEAD_IN),
                 &mut recording,
                 pace.as_ref(),
                 // Like a model that opens on a lead-in, it adds a word past
@@ -2224,7 +2254,7 @@ fn a_short_empty_on_lead_in_press_gets_the_closing_pad_on_tail() {
     let mut saw_pad = false;
 
     let run = run(
-        AgreementState::new(cadence, WindowOpening::OnLeadIn),
+        AgreementState::new(cadence, ON_LEAD_IN),
         &mut recording,
         Some(&pace),
         |window| {

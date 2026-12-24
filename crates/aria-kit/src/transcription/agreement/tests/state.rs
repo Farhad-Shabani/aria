@@ -293,16 +293,13 @@ fn a_lookback_opens_on_the_lead_in_after_the_last_pause_only_when_the_stream_ask
         AgreementState::new(cadence(20_000), opening).lookback_before(cut, &recording, &loudness)
     };
 
-    assert_eq!(
-        opens(WindowOpening::OnLeadIn),
-        reach + 50 * frame - LEAD_IN_SAMPLES
-    );
+    assert_eq!(opens(ON_LEAD_IN), reach + 50 * frame - LEAD_IN_SAMPLES);
     assert_eq!(opens(WindowOpening::Anywhere), cut - LOOKBACK_MIN_SAMPLES);
 }
 
 #[test]
 fn a_lookback_with_no_pause_in_reach_opens_its_least_length_back() {
-    let state = AgreementState::new(cadence(20_000), WindowOpening::OnLeadIn);
+    let state = AgreementState::new(cadence(20_000), ON_LEAD_IN);
     let frame = TRIM_FRAME_SAMPLES as u64;
     let cut = 3 * LOOKBACK_MIN_SAMPLES;
     // The one pause is nearer the cut than a lookback's least length.
@@ -317,7 +314,7 @@ fn a_lookback_with_no_pause_in_reach_opens_its_least_length_back() {
 
 #[test]
 fn a_lookback_never_reaches_into_skipped_audio() {
-    let mut state = AgreementState::new(cadence(5_000), WindowOpening::OnLeadIn);
+    let mut state = AgreementState::new(cadence(5_000), ON_LEAD_IN);
     let start = 2 * LOOKBACK_MIN_SAMPLES;
     let pause = start - 4 * STRIDE as u64..start - STRIDE as u64;
     let (recording, loudness) = heard_with_pauses(5 * LOOKBACK_MIN_SAMPLES, Some(pause));
@@ -428,7 +425,7 @@ fn segments_carry_absolute_sample_spans_from_word_timings() {
 
 #[test]
 fn a_decode_with_impossible_timings_is_heard_untimed() {
-    for opening in [WindowOpening::Anywhere, WindowOpening::OnLeadIn] {
+    for opening in [WindowOpening::Anywhere, ON_LEAD_IN] {
         let mut recording = RecordingReader::from_samples(&[0.5; 16_000]);
         let mut state = AgreementState::new(cadence(5_000), opening);
 
@@ -565,7 +562,8 @@ fn a_decode_after_silence_times_its_words_in_the_audio_and_drops_those_in_the_si
         ))
     };
 
-    let hypothesis = decode_after_silence(&[0.5; 8_000], silence, &mut decode).unwrap();
+    let hypothesis =
+        decode_after_silence(&[0.5; 8_000], silence, Duration::ZERO, &mut decode).unwrap();
 
     assert_eq!(hypothesis.as_str(), "one");
     assert_eq!(
@@ -575,4 +573,123 @@ fn a_decode_after_silence_times_its_words_in_the_audio_and_drops_those_in_the_si
             end: 0.5
         }]
     );
+}
+
+#[test]
+fn a_late_utterance_end_pads_once_even_when_the_unpadded_window_was_empty() {
+    let at = 8_000;
+    for already_heard in [false, true] {
+        let mut state = AgreementState::new(cadence(5_000), ON_LEAD_IN);
+        let mut recording = RecordingReader::from_samples(&[0.5; 16_000]);
+        let mut ordinals = Ordinals::default();
+        let mut padded = 0;
+        let mut pull = |horizon| {
+            let pull = Pull {
+                previews: false,
+                horizon,
+            };
+            let mut segments = Vec::new();
+            while let Some(Pulled::Update(step)) = state
+                .next_within(
+                    &mut recording,
+                    &mut ordinals,
+                    &CancelToken::never(),
+                    pull,
+                    |window| {
+                        if window.starts_with(&[0.0]) {
+                            padded += 1;
+                            Ok(Hypothesis::new("hello"))
+                        } else {
+                            Ok(Hypothesis::new(""))
+                        }
+                    },
+                )
+                .unwrap()
+            {
+                if let Some(TranscriptUpdate::Finalized(segment)) = step.update {
+                    segments.push(segment.into_text());
+                }
+            }
+            segments
+        };
+        if already_heard {
+            assert!(pull(Horizon::Before(at)).is_empty());
+        }
+        assert!(pull(Horizon::MayEndAt(at)).is_empty());
+        assert!(pull(Horizon::MayEndAt(at)).is_empty());
+        assert_eq!(pull(Horizon::EndsAt(at)), ["hello"]);
+        assert!(pull(Horizon::EndsAt(at)).is_empty());
+        assert_eq!(padded, 1);
+    }
+}
+
+#[test]
+fn a_first_word_timed_in_the_pad_belongs_to_the_start_of_real_audio() {
+    let tolerant = WindowOpening::OnLeadIn {
+        first_word_tolerance: Duration::from_millis(200),
+    };
+    for (opening, expected) in [(ON_LEAD_IN, "usual"), (tolerant, "As usual")] {
+        let mut recording = RecordingReader::from_samples(&[0.5; 24_000]);
+        let mut state = AgreementState::new(cadence(5_000), opening);
+        state.skip_before(8_000);
+        let step = state
+            .next_finalized_with(&mut recording, &CancelToken::never(), |_| {
+                Ok(Hypothesis::with_words(
+                    "As usual",
+                    vec![
+                        TimedWord {
+                            start: 0.64,
+                            end: 0.96,
+                        },
+                        TimedWord {
+                            start: 1.125,
+                            end: 2.0,
+                        },
+                    ],
+                ))
+            })
+            .unwrap()
+            .unwrap();
+        let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
+            panic!("the closing decode delivers its words");
+        };
+        assert_eq!(segment.as_str(), expected);
+        let spans = segment.word_spans().unwrap();
+        if opening == tolerant {
+            assert_eq!(spans[0], 8_000..8_000);
+        }
+        assert_eq!(spans.last(), Some(&(10_000..24_000)));
+    }
+}
+
+#[test]
+fn only_the_first_word_can_end_inside_the_models_timing_margin() {
+    for (end, expected, provisional) in [(0.79, "on", 0), (0.80, "go on", 1), (0.96, "go on", 1)] {
+        let hypothesis = decode_after_silence(
+            &[0.5; 8_000],
+            CLOSING_PAD_SAMPLES as usize,
+            Duration::from_millis(200),
+            &mut |_| {
+                Ok(Hypothesis::with_words(
+                    "go hm on",
+                    vec![
+                        TimedWord { start: 0.64, end },
+                        TimedWord {
+                            start: 0.96,
+                            end: 1.0,
+                        },
+                        TimedWord {
+                            start: 1.25,
+                            end: 1.5,
+                        },
+                    ],
+                )
+                .with_provisional_from(1))
+            },
+        )
+        .unwrap();
+        assert_eq!(hypothesis.as_str(), expected);
+        assert_eq!(hypothesis.provisional_from(), Some(provisional));
+        assert_eq!(hypothesis.words()[provisional].start, 0.25);
+    }
 }

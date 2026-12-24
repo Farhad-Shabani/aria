@@ -344,8 +344,8 @@ struct Sim {
 
 const STREAMS: [(WindowOpening, Horizon); 3] = [
     (WindowOpening::Anywhere, Horizon::Unbounded),
-    (WindowOpening::OnLeadIn, BOUNDED),
-    (WindowOpening::OnLeadIn, Horizon::Unbounded),
+    (ON_LEAD_IN, BOUNDED),
+    (ON_LEAD_IN, Horizon::Unbounded),
 ];
 
 /// One seeded run to completion. Windows respect the cap, and

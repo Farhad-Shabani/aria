@@ -26,6 +26,7 @@ mod splice;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration;
 
 #[cfg(all(target_os = "macos", feature = "parakeet-gpu"))]
 use parakeet_rs::ExecutionProvider;
@@ -295,7 +296,10 @@ impl StreamingEngine for Parakeet {
     // that open inside speech, and about 2% of those that open on a lead-in.
     const STREAM: Stream = Stream::Agreement {
         cadence: CADENCE,
-        opening: WindowOpening::OnLeadIn,
+        // On 240 utterance pairs, TDT ended 121 first words 40–200 ms early.
+        opening: WindowOpening::OnLeadIn {
+            first_word_tolerance: Duration::from_millis(200),
+        },
     };
 }
 

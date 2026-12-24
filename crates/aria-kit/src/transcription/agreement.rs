@@ -190,55 +190,65 @@ impl Buffer {
 }
 
 /// Decodes `audio` with `silence` samples of silence before it. Word timings
-/// count from the start of `audio`. A word timed wholly in the silence is
-/// dropped, since nobody spoke there.
+/// count from the start of `audio`. A model can time its first word
+/// before the audio starts. Such a word sits at the opening, not before it.
 fn decode_after_silence(
     audio: &[f32],
     silence: usize,
+    first_word_tolerance: Duration,
     decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
 ) -> Result<Hypothesis, TranscriptionError> {
     if silence == 0 {
         return decode(audio);
     }
-    let mut window = vec![0.0; silence];
+    let mut window = Vec::with_capacity(silence + audio.len());
+    window.resize(silence, 0.0);
     window.extend_from_slice(audio);
-    let hypothesis = decode(&window)?;
-    let texts: Vec<&str> = hypothesis.as_str().split_whitespace().collect();
-    // Unpaired or impossible timings make the decode untimed. It keeps all
-    // its text.
+    let mut hypothesis = decode(&window)?;
     let whole = 0..window.len() as u64;
-    let timed = texts.len() == hypothesis.words().len()
-        && hypothesis
+    if hypothesis.words().is_empty()
+        || hypothesis
             .words()
             .iter()
-            .all(|word| word.span_in(whole.clone()).is_ok());
-    if !timed {
+            .any(|word| word.span_in(whole.clone()).is_err())
+    {
         return Ok(hypothesis);
     }
     let shift = canonical_duration(silence as u64).as_secs_f32();
-    let back = |at: f32| (at - shift).max(0.0);
-    let provisional_from = hypothesis.provisional_from();
-    let mut shifted_provisional = None;
-    let mut kept_texts = Vec::new();
-    let mut kept_words = Vec::new();
-    for (idx, (text, word)) in texts.into_iter().zip(hypothesis.words()).enumerate() {
-        if word.end <= shift {
-            continue;
-        }
-        if shifted_provisional.is_none() && provisional_from.is_some_and(|from| idx >= from) {
-            shifted_provisional = Some(kept_texts.len());
-        }
-        kept_texts.push(text);
-        kept_words.push(TimedWord {
-            start: back(word.start),
-            end: back(word.end),
+    let keep = |idx: usize, word: &TimedWord| {
+        word.end > shift
+            || (idx == 0
+                && !first_word_tolerance.is_zero()
+                && word.end >= shift - first_word_tolerance.as_secs_f32())
+    };
+    if !hypothesis.words.iter().enumerate().all(|(i, w)| keep(i, w)) {
+        let mut text = String::with_capacity(hypothesis.text.len());
+        let mut texts = hypothesis.text.split_whitespace().enumerate();
+        let mut provisional = None;
+        let mut kept = 0;
+        hypothesis.words.retain(|word| {
+            let (i, part) = texts.next().expect("hypothesis pairs words and timings");
+            if !keep(i, word) {
+                return false;
+            }
+            if provisional.is_none() && hypothesis.provisional_from.is_some_and(|from| i >= from) {
+                provisional = Some(kept);
+            }
+            if kept > 0 {
+                text.push(' ');
+            }
+            text.push_str(part);
+            kept += 1;
+            true
         });
+        hypothesis.text = text;
+        hypothesis.provisional_from = provisional;
     }
-    let mut out = Hypothesis::with_words(kept_texts.join(" "), kept_words);
-    if let Some(from) = shifted_provisional {
-        out = out.with_provisional_from(from);
+    for word in &mut hypothesis.words {
+        word.start = (word.start - shift).max(0.0);
+        word.end = (word.end - shift).max(0.0);
     }
-    Ok(out)
+    Ok(hypothesis)
 }
 
 /// The pause a buffer was cut in.
@@ -260,6 +270,12 @@ enum Stride {
     Bounded,
     /// The speech heard ended at this position, and was all decoded.
     Ended(u64),
+}
+
+impl Horizon {
+    fn may_end_at(self, position: u64) -> bool {
+        matches!(self, Self::MayEndAt(at) | Self::EndsAt(at) if at == position)
+    }
 }
 
 impl AgreementState {
@@ -424,10 +440,12 @@ impl AgreementState {
                         &mut decode,
                     )?
                 }
-                // The last decode ran before capture ended, without the pad.
-                // Decode once more, with it.
                 Stride::Tail
                     if self.opening.closing_pad() > 0
+                        && self
+                            .buffer
+                            .last_decoded
+                            .is_none_or(|last| last.silence == 0)
                         && self.buffer.agreement.has_waiting_words() =>
                 {
                     self.step(
@@ -483,6 +501,18 @@ impl AgreementState {
         horizon: Horizon,
     ) -> Result<Stride, TranscriptionError> {
         check_cancelled(cancel)?;
+        // A full stride can reach the boundary before the detector reports it.
+        // Replaying it while the end is tentative could confirm a word twice
+        // on the same audio.
+        if horizon == Horizon::EndsAt(self.decoded_end)
+            && self.opening.closing_pad() > 0
+            && self
+                .buffer
+                .last_decoded
+                .is_some_and(|last| last.silence == 0)
+        {
+            return Ok(Stride::Through(self.decoded_end));
+        }
         let stride_end = self.decoded_end + self.cadence.stride_samples as u64;
         let (target, limit) = match horizon {
             Horizon::Unbounded => (stride_end, u64::MAX),
@@ -513,12 +543,14 @@ impl AgreementState {
     }
 
     fn decode_window(
-        &self,
+        &mut self,
         recording: &RecordingReader,
         window: DecodedWindow,
+        cancel: &CancelToken,
         decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
-    ) -> Result<Hypothesis, TranscriptionError> {
+    ) -> Result<Decoded, TranscriptionError> {
         let span = window.from..window.to;
+        self.buffer.last_decoded = Some(window);
         // A buffer cut can leave only the closing silence of an utterance.
         #[cfg(all(feature = "silero", not(target_family = "wasm")))]
         if let Some(speech) = &self.speech
@@ -526,9 +558,19 @@ impl AgreementState {
             && (speech.is_finished() || speech.reached() >= span.end)
             && speech.speech(&span) == 0
         {
-            return Ok(Hypothesis::new(""));
+            return Ok(Decoded::default());
         }
-        decode_after_silence(recording.span(span), window.silence, decode)
+        let hypothesis = decode_after_silence(
+            recording.span(span),
+            window.silence,
+            self.opening.first_word_tolerance(),
+            decode,
+        )?;
+        check_cancelled(cancel)?;
+        if hypothesis.words().is_empty() && !hypothesis.as_str().is_empty() {
+            self.untimed = true;
+        }
+        Ok(self.words_of(&hypothesis, window.from, window.to))
     }
 
     /// One decode of the buffer up to `available`. A `closing` decode
@@ -567,8 +609,8 @@ impl AgreementState {
         // the buffer on.
         let decoded = available - decode_from;
 
-        // No later stride checks the last word at an utterance boundary either.
-        let silence = if closing || horizon == Horizon::EndsAt(available) {
+        // Confirming a possible end releases waiting words without another decode.
+        let silence = if closing || horizon.may_end_at(available) {
             self.opening.closing_pad()
         } else {
             0
@@ -578,15 +620,10 @@ impl AgreementState {
             to: available,
             silence,
         };
-        let (hypothesis, decode_ms) = timed(|| self.decode_window(recording, window, decode));
-        let hypothesis = hypothesis?;
-        check_cancelled(cancel)?;
         let first_decode = self.buffer.last_decoded.is_none();
-        self.buffer.last_decoded = Some(window);
-        if hypothesis.words().is_empty() && !hypothesis.as_str().trim().is_empty() {
-            self.untimed = true;
-        }
-        let heard = self.read_decode(&hypothesis, decode_from, pause, closing);
+        let (heard, decode_ms) =
+            timed(|| self.decode_buffer(recording, window, pause, closing, cancel, decode));
+        let heard = heard?;
         let heard_count = heard.words().len();
         let buffer_start = self.buffer.start();
         let opening = self.skipped_opening();
@@ -669,37 +706,44 @@ impl AgreementState {
     /// do not align. A lookback decode keeps only the buffer's own words,
     /// and reads the cut from the one before them. Empty when none can go
     /// out.
-    fn read_decode(
+    fn decode_buffer(
         &mut self,
-        hypothesis: &Hypothesis,
-        decoded_from: u64,
+        recording: &RecordingReader,
+        window: DecodedWindow,
         pause: BufferPause,
         closing: bool,
-    ) -> Decoded {
+        cancel: &CancelToken,
+        decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
+    ) -> Result<Decoded, TranscriptionError> {
+        let decoded = self.decode_window(recording, window, cancel, decode)?;
         let pause_end = match pause {
             BufferPause::None => None,
             BufferPause::Unbroken => {
                 tracing::debug!("buffer holds only the pause; decode ignored");
-                return Decoded::default();
+                return Ok(Decoded::default());
             }
             BufferPause::BrokenAt(at) => Some(at),
         };
-        let decoded = self.words_of(hypothesis, decoded_from, self.decoded_end);
-        let decoded = if decoded_from < self.buffer.start() {
-            let window = LookbackWindow {
-                from: decoded_from,
+        let decoded = if window.from < self.buffer.start() {
+            let lookback = LookbackWindow {
+                from: window.from,
                 pause_end,
             };
             match self
                 .buffer
                 .agreement
-                .split_lookback(decoded, window, closing)
+                .split_lookback(decoded, lookback, closing)
             {
                 Ok(decoded) => decoded,
                 Err(UntimedLookback) => {
+                    // A cap or an utterance end can consume this buffer before another stride.
                     tracing::debug!("lookback decode has an untimed word; buffers decode alone");
                     self.untimed = true;
-                    return Decoded::default();
+                    let alone = DecodedWindow {
+                        from: self.buffer.start(),
+                        ..window
+                    };
+                    self.decode_window(recording, alone, cancel, decode)?
                 }
             }
         } else {
@@ -707,9 +751,9 @@ impl AgreementState {
         };
         if crammed(decoded.words()) {
             tracing::debug!(words = decoded.words().len(), "decode invented words");
-            return Decoded::default();
+            return Ok(Decoded::default());
         }
-        decoded
+        Ok(decoded)
     }
 
     fn words_of(&self, hypothesis: &Hypothesis, from: u64, to: u64) -> Decoded {
@@ -1140,12 +1184,7 @@ impl AgreementState {
             silence: self.opening.closing_pad(),
         };
         let combined = if self.buffer.last_decoded != Some(window) && cut < end {
-            let hypothesis = self.decode_window(recording, window, decode)?;
-            check_cancelled(cancel)?;
-            if hypothesis.words().is_empty() && !hypothesis.as_str().trim().is_empty() {
-                self.untimed = true;
-            }
-            let words = self.words_of(&hypothesis, cut, end).words;
+            let words = self.decode_window(recording, window, cancel, decode)?.words;
             let words = if crammed(&words) { Vec::new() } else { words };
             let reheard = strip_delivered_overlap(&self.buffer.agreement.delivered, words);
             splice_reheard(reheard, after_words)
