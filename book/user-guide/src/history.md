@@ -29,13 +29,13 @@ may still [save its own chats](./privacy.md#chats).
 Past a limit, the oldest dictations and chats go first. History skips a
 dictation if you cancel it or Aria detects no speech.
 
-On a Mac, history skips text you dictate entirely into Aria. Chats keep
-questions you send, even without a reply.
-
 ## Find an entry
 
 Open the search bar and type. Text over 64 KiB is too long to type with
 **Return**, so copy it with **⌘C**. For a chat, copy takes the reply.
+
+On a Mac, look under **Chats** for questions you dictate and send, even if
+the assistant doesn't reply.
 
 Search covers only a transcript's first 1 KiB. Its file holds the whole text. To
 find the file, select the entry, press **⌘K**, and choose **Show in Finder**.
