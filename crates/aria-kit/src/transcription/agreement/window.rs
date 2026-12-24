@@ -35,8 +35,8 @@ pub enum WindowOpening {
     /// A stream's closing decode, which releases its unconfirmed words,
     /// opens on the closing pad.
     OnLeadIn {
-        /// Measure how far before real audio the model ends a genuine first
-        /// word on padded windows. Use `Duration::ZERO` for strict timing.
+        /// How early the first word can end relative to the start of real audio.
+        /// With `Duration::ZERO`, the word must end after the padding.
         first_word_tolerance: Duration,
     },
 }

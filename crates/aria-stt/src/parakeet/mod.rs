@@ -296,7 +296,7 @@ impl StreamingEngine for Parakeet {
     // that open inside speech, and about 2% of those that open on a lead-in.
     const STREAM: Stream = Stream::Agreement {
         cadence: CADENCE,
-        // On 240 utterance pairs, TDT ended 121 first words 40–200 ms early.
+        // TDT can place the entire first word in the padding.
         opening: WindowOpening::OnLeadIn {
             first_word_tolerance: Duration::from_millis(200),
         },

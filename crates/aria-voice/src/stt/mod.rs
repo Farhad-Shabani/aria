@@ -54,9 +54,8 @@ impl TryFrom<SttConfig> for EngineConfig {
     }
 }
 
-/// The engine for a pipeline that hears speech with a detector of its own.
-/// Whisper then leaves that check to the detector, which hears quiet speech
-/// in a noisy room where loudness doesn't.
+/// Use only when the pipeline checks for speech. Whisper skips its volume
+/// check so it won't reject quiet speech the detector found.
 pub fn behind_speech_gate(mut engine: EngineConfig) -> EngineConfig {
     if let EngineConfig::Whisper(config) = &mut engine {
         config.speech_check = SpeechCheck::Caller;

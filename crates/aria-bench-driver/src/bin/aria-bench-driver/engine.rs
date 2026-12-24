@@ -178,7 +178,6 @@ impl Prepared {
         self.plan
     }
 
-    /// For a pipeline depth, whose presser always runs a speech detector.
     pub(crate) fn behind_speech_gate(self) -> Self {
         Self {
             config: aria_voice::stt::behind_speech_gate(self.config),

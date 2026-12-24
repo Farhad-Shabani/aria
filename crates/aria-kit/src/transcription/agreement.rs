@@ -189,9 +189,8 @@ impl Buffer {
     }
 }
 
-/// Decodes `audio` with `silence` samples of silence before it. Word timings
-/// count from the start of `audio`. A model can time its first word
-/// before the audio starts. Such a word sits at the opening, not before it.
+/// Valid word times exclude the padding. A first word kept entirely
+/// inside the padding has zero duration at the start of `audio`.
 fn decode_after_silence(
     audio: &[f32],
     silence: usize,
@@ -492,9 +491,8 @@ impl AgreementState {
         horizon: Horizon,
     ) -> Result<Stride, TranscriptionError> {
         check_cancelled(cancel)?;
-        // A full stride can reach the boundary before the detector reports it.
-        // Replaying it while the end is tentative could confirm a word twice
-        // on the same audio.
+        // A stride can reach the end before the detector confirms it.
+        // Replaying it sooner could confirm a word twice on the same audio.
         if horizon == Horizon::EndsAt(self.decoded_end)
             && self.opening.closing_pad() > 0
             && self
@@ -600,7 +598,7 @@ impl AgreementState {
         // the buffer on.
         let decoded = available - decode_from;
 
-        // Confirming a possible end releases waiting words without another decode.
+        // The detector may confirm the end without another decode of this window.
         let at_end =
             matches!(horizon, Horizon::MayEndAt(at) | Horizon::EndsAt(at) if at == available);
         let silence = if closing || at_end {
@@ -729,7 +727,7 @@ impl AgreementState {
             {
                 Ok(decoded) => decoded,
                 Err(UntimedLookback) => {
-                    // A cap or an utterance end can consume this buffer before another stride.
+                    // This buffer may end before another stride can recover the words.
                     tracing::debug!("lookback decode has an untimed word; buffers decode alone");
                     self.untimed = true;
                     let alone = DecodedWindow {

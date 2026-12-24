@@ -6027,8 +6027,6 @@ mod tests {
     fn a_saved_recording_is_decoded_without_the_quiet_before_its_speech() {
         const QUIET: usize = 25 * 16_000;
         const WORD: usize = 2 * 16_000;
-        // Names a word for each level of speech, and one for a second of
-        // quiet it opens on, as a recognizer does.
         fn hear(samples: &[f32]) -> Hypothesis {
             let mut words = Vec::new();
             let mut timings = Vec::new();

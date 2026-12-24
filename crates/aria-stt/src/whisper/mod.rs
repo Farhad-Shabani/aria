@@ -70,17 +70,11 @@ const NO_SPEECH_THRESHOLD: f32 = 0.6;
 const LOG_PROBABILITY_THRESHOLD: f32 = -1.0;
 /// One loudness frame: 512 samples, about 32 ms.
 const LOUDNESS_FRAME_SAMPLES: usize = 512;
-/// Under `SILENCE_FLOOR`, a sound this far over the window's noise is worth
-/// decoding: 10 dB. Whisper puts words to steady noise, and its no-speech
-/// probability reads zero on the default model.
+// Whisper's silence score alone can miss steady noise.
 const SPEECH_OVER_NOISE: f32 = 10.0;
-/// Loudness frames in a row that sound must last: about 96 ms, longer than a
-/// key click.
+// Require sustained sound to exclude brief clicks.
 const SPEECH_FRAMES: usize = 3;
-/// No window under -60 dBFS is decoded, however quiet its noise.
 const QUIETEST_SPEECH: f32 = 1e-6;
-/// The quietest tenth of a window's loudness frames is its noise, and never
-/// the single quietest, which could be a dropout.
 const NOISE_FRAME_DIVISOR: usize = 10;
 /// Metal is the one GPU backend Cargo links, on macOS only.
 const GPU_BACKEND: &str = "Metal";
@@ -123,15 +117,14 @@ impl WhisperConfig {
     }
 }
 
-/// Who keeps audio without speech from the model, which puts words to noise.
+/// Who checks for speech before Whisper decodes a window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SpeechCheck {
-    /// The engine skips windows that are too quiet or don't stand out from
-    /// their own noise. It also skips quiet speech in a noisy room.
+    /// Whisper checks volume. Below the silence floor, quiet speech must
+    /// stand out from the background noise.
     #[default]
     Loudness,
-    /// The caller runs a speech detector and passes only audio near speech.
-    /// The engine decodes it however quiet it is.
+    /// The caller must check for speech. Whisper accepts any nonempty window.
     Caller,
 }
 
@@ -294,8 +287,6 @@ fn decode_threads() -> std::ffi::c_int {
         .unwrap_or(DECODE_THREADS_FALLBACK)
 }
 
-/// Whether a window holds sound worth decoding: one frame over the silence
-/// floor, or a run of quieter frames that stands out from the window's noise.
 fn audible(samples: &[f32]) -> bool {
     let mut powers = Vec::with_capacity(samples.len() / LOUDNESS_FRAME_SAMPLES);
     for frame in samples.chunks(LOUDNESS_FRAME_SAMPLES) {
@@ -319,6 +310,7 @@ fn audible(samples: &[f32]) -> bool {
 
 fn window_noise(powers: &[f32]) -> f32 {
     let mut powers = powers.to_vec();
+    // The quietest frame alone could be a dropout.
     let rank = (powers.len() / NOISE_FRAME_DIVISOR).max(1);
     let (_, noise, _) = powers.select_nth_unstable_by(rank, f32::total_cmp);
     *noise
@@ -418,8 +410,6 @@ mod tests {
         assert_eq!(gpu_backend(), expected);
     }
 
-    /// A second of steady noise at `noise` amplitude, with `frames` loudness
-    /// frames at `sound` amplitude in the middle.
     fn window(noise: f32, sound: f32, frames: usize) -> Vec<f32> {
         let mut samples = vec![noise; 16_000];
         let start = 10 * LOUDNESS_FRAME_SAMPLES;

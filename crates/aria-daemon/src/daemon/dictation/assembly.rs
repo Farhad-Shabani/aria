@@ -315,7 +315,6 @@ fn select_local(
     })
 }
 
-/// Without a gate, the engine keeps its own check for speech.
 fn gated_engine(
     config: SttConfig,
     speech_gate: Option<&SileroVad>,

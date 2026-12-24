@@ -1,6 +1,5 @@
-//! Decodes a recording heard to its end first: a saved one, or a press that
-//! types only the owner's words once it ends. The decoder skips long quiet,
-//! since a recognizer handed audio that holds no speech names words in it.
+//! Decodes recordings after capture ends. Long pauses can make a recognizer
+//! invent words.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -14,10 +13,8 @@ use aria_kit::voice_activity::{SpeechMap, VoiceActivityDetector};
 use super::{SKIPPED_GAP, lead_in, phrases, start_with_lead_in};
 use crate::stt::{Operation, Recognizer, Transcript, TranscriptionError};
 
-/// Where a recording heard to its end holds speech.
 pub(crate) struct Utterances {
     speech: Arc<SpeechMap>,
-    /// How many samples before its speech an utterance is read from.
     lead_in: u64,
 }
 
@@ -29,12 +26,8 @@ impl Utterances {
         }
     }
 
-    /// The spans of `held` a decoder reads: all of it but the quiet of at
-    /// least [`SKIPPED_GAP`].
-    ///
-    /// Shorter quiet stays, even at the start. Skipping it would move every
-    /// window decoded after it, and a recognizer can drop a sentence for
-    /// where its window opens.
+    // Trimming even a short initial pause shifts every later window.
+    // A recognizer can lose a sentence when a window starts mid-word.
     fn spans(&self, held: Range<u64>) -> Vec<Range<u64>> {
         if self.speech.is_broken() {
             return vec![held];
@@ -59,11 +52,9 @@ impl Utterances {
     }
 }
 
-/// Hands each finalized segment to `finalized`. Without `utterances`, it
-/// reads the whole recording.
-///
-/// Only a stream decoded by agreement skips quiet between utterances and
-/// after the last. Any other local engine skips it before the first.
+/// Without a usable speech map, the decoder reads the whole recording.
+/// Only agreement streams can skip gaps after decoding starts.
+/// Other local engines can skip only leading silence.
 pub(crate) fn decode_saved<T: Recognizer>(
     operation: &mut Operation<'_, T>,
     recording: &mut RecordingReader,
@@ -110,7 +101,7 @@ mod tests {
 
     const LEAD_IN: u64 = 16;
     const WORD: u64 = 16_000;
-    /// Where the silence that closes an utterance ends, past its speech.
+    // The detector includes the closing silence in the utterance.
     const CLOSING: u64 = 11_200;
 
     fn detected(quiets: &[u64], trailing: u64) -> (Utterances, Range<u64>) {
