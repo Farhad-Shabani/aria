@@ -30,9 +30,17 @@ enum DictationClient {
         _ = try? await start(stop: .manual, projectDirectory: nil, timeout: pressTimeout, savesToHistory: true)
     }
 
+    static func stop(recordingID: UInt64) async throws {
+        let request = Aria_Daemon_V1_StopDictationRequest.with { $0.recordingID = recordingID }
+        try await DaemonTransport.call { client, options in
+            _ = try await Aria_Daemon_V1_DictationService.Client(wrapping: client)
+                .stop(request: ClientRequest(message: request), options: options) { try $0.message }
+        }
+    }
+
     /// Reads one recording to its outcome. The daemon names the recording as
-    /// it opens, and `onRecording` gets that name on the main actor, so the
-    /// pill can mark it. A stream that ends without an outcome is an
+    /// it opens, and `onRecording` gets that name on the main actor, to mark
+    /// or stop it by. A stream that ends without an outcome is an
     /// `invalidResponse`.
     static func start(
         stop: Stop,
@@ -40,7 +48,8 @@ enum DictationClient {
         timeout: Duration,
         savesToHistory: Bool = false,
         escapeCancels: Bool = false,
-        onRecording: @escaping @MainActor (UInt64) -> Void = { _ in }
+        onRecording: @escaping @MainActor (UInt64) -> Void = { _ in },
+        onTranscribing: @escaping @MainActor () -> Void = {}
     ) async throws -> Outcome {
         var request = Aria_Daemon_V1_StartDictationRequest()
         request.stopMode =
@@ -61,6 +70,8 @@ enum DictationClient {
                         switch message.body {
                         case .progress(let stage) where stage.stage == .recording:
                             await onRecording(stage.recordingID)
+                        case .progress(let stage) where stage.stage == .transcribing:
+                            await onTranscribing()
                         case .progress, nil:
                             continue
                         case .result(let result):

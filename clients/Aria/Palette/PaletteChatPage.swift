@@ -42,6 +42,9 @@ struct PaletteChatPage: View {
         .overlay(alignment: .bottomTrailing) { PaletteActionsMenu(controller: controller, history: history) }
         .confirmingDeletion(of: $controller.chatDeletion, perform: controller.deleteChat)
         .announcingNotes(of: history)
+        .onChange(of: controller.dictation.failure) { _, failure in
+            if let failure { NSAccessibility.announce(failure) }
+        }
         .onChange(of: chats.shown?.asks.last?.state) { old, state in
             guard case .running? = old, let message = state?.announcement else { return }
             NSAccessibility.announce(message)
@@ -67,7 +70,9 @@ struct PaletteChatPage: View {
 
     @ViewBuilder
     private var footerNote: some View {
-        if let failure = chats.lastStop?.failure {
+        if let failure = controller.dictation.failure {
+            NoticeText(notice: failure)
+        } else if let failure = chats.lastStop?.failure {
             NoticeText(notice: failure)
         } else if let error = chats.error {
             NoticeText(notice: error.message)

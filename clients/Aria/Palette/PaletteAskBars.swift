@@ -18,9 +18,8 @@ struct PaletteAskBars<Title: View, Detail: View, Content: View, Bottom: View>: V
                         titleLine
                     }
                 }
-                if controller.model.page == .chat {
-                    PaletteSendButton(title: "Send", action: controller.sendFollowUp)
-                        .disabled(controller.model.isRenaming || !controller.chats.canSend(controller.model.followUp))
+                if let button = controller.inputButton {
+                    PaletteInputButton(controller: controller, button: button)
                 }
             }
         } subheader: {

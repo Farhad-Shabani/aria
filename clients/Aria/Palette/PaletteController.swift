@@ -10,6 +10,7 @@ private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "
 @MainActor
 final class PaletteController: ObservableObject {
     @Published var model = PaletteModel()
+    let dictation: PaletteDictation
     let promptRun: PaletteRun
     /// The entry waiting on its delete to be confirmed.
     @Published var deletion: HistoryItem?
@@ -40,9 +41,7 @@ final class PaletteController: ObservableObject {
     /// Shows in the pill how typing went, once the palette is gone.
     private let delivered: @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void
     private let openedByShortcut: @MainActor () -> Void
-    private let events: DaemonEvents
     private lazy var panel = PalettePanel(
-        events: events,
         resignedKey: { [weak self] in self?.close(returningFocus: false) },
         pressed: { [weak self] event in self?.press(event) ?? false },
         followsPointer: { [weak self] follows in self?.followPointer(follows) })
@@ -54,6 +53,8 @@ final class PaletteController: ObservableObject {
     private var systemTranscriptionChange: AnyCancellable?
     private var transcriptFileChange: AnyCancellable?
     private var visitChange: AnyCancellable?
+    private var dictationChange: AnyCancellable?
+    private var draftChange: AnyCancellable?
     private var transcriptChange: AnyCancellable?
     private var unsavedChange: AnyCancellable?
     private var entriesChange: AnyCancellable?
@@ -87,7 +88,8 @@ final class PaletteController: ObservableObject {
         openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void,
         openSetup: @escaping @MainActor () -> Void,
         delivered: @escaping @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void,
-        openedByShortcut: @escaping @MainActor () -> Void
+        openedByShortcut: @escaping @MainActor () -> Void,
+        dictation: PaletteDictation = PaletteDictation()
     ) {
         self.prompts = prompts
         self.ask = ask
@@ -95,11 +97,11 @@ final class PaletteController: ObservableObject {
         self.history = history
         self.chats = chats
         self.unsaved = unsaved
+        self.dictation = dictation
         self.openSettings = openSettings
         self.announcements = announcements
         self.openSetup = openSetup
         self.openedByShortcut = openedByShortcut
-        self.events = events
         self.setup = setup
         self.settingsHealth = settingsHealth
         self.delivered = delivered
@@ -108,6 +110,11 @@ final class PaletteController: ObservableObject {
                 run: { entry, source in try await ChatClient.runPromptForReply(entry: entry, source: source) },
                 cancel: { ticket in try await ChatClient.cancel(ticket: ticket) }))
         events.onChat { [weak self] event in self?.promptRun.apply(event) }
+        events.onDictation { [weak self] event in
+            guard let self else { return }
+            dictation.apply(event, typesHere: panel.isEditingField)
+        }
+        dictationChange = dictation.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         // A run's reply is saved under its entry, so the entry's count, its
         // open thread, and the chat ask saved as that entry catch up.
         replyChange =
@@ -133,6 +140,11 @@ final class PaletteController: ObservableObject {
             .map { ($0.visit, $0.query) }
             .removeDuplicates(by: ==)
             .sink { [weak self] _ in self?.cancelPageWork() }
+        draftChange =
+            $model
+            .map { ($0.canDictate, $0.listing, $0.followUp) }
+            .removeDuplicates(by: ==)
+            .sink { [weak self] _ in self?.dictation.cancel() }
         systemTranscriptionChange = systemTranscription.$isRunning
             .removeDuplicates()
             .sink { [weak self] isRunning in self?.model.isSystemTranscriptionRunning = isRunning }
@@ -266,12 +278,12 @@ final class PaletteController: ObservableObject {
             startTranscription()
         case .startDictation:
             close()
-            Task { await DictationClient.dictateToHistory() }
+            dictation.afterRecording { Task { await DictationClient.dictateToHistory() } }
         case .startAsk:
             // Closes first, as the Ask shortcut does, so the question starts a chat and the
             // palette opens on it over the app in front.
             close()
-            ask.press()
+            dictation.afterRecording { [ask] in ask.press() }
         case .startChat(let question, let guide):
             startChat(question, context: guide.map(ChatContext.guide))
         case .useGuide(let guide):
@@ -292,7 +304,7 @@ final class PaletteController: ObservableObject {
         case .runPrompt(let id):
             close()
             gesture.chose(id)
-            prompts.press(id, in: frontApp?.bundleIdentifier)
+            dictation.afterRecording { [prompts, frontApp] in prompts.press(id, in: frontApp?.bundleIdentifier) }
         case .openSettings(let destination):
             showSettings(destination)
         case .openSetup:
@@ -410,6 +422,19 @@ final class PaletteController: ObservableObject {
 
     var askField: PaletteActions.AskField? { decisions.askField }
 
+    var inputButton: PaletteActions.InputButton? { decisions.inputButton }
+
+    func toggleDictation() {
+        dictation.toggle { [weak self] text in
+            guard let self else { return }
+            if model.page == .chat {
+                model.followUp = text
+            } else {
+                model.query = text
+            }
+        }
+    }
+
     func sendFollowUp() {
         guard chats.send(model.followUp) else { return }
         model.followUp = ""
@@ -419,6 +444,8 @@ final class PaletteController: ObservableObject {
 
     func returnOnFollowUp() {
         switch decisions.followUpReturn {
+        case .dictation?:
+            toggleDictation()
         case .send?:
             sendFollowUp()
         case .start(let quote, let entry)?:
@@ -462,6 +489,7 @@ final class PaletteController: ObservableObject {
 
     var canReturnOnFollowUp: Bool {
         switch decisions.followUpReturn {
+        case .dictation?: dictation.phase.canToggle
         case .send?: chats.canSend(model.followUp)
         case .start?: starting == nil
         case .type?: !history.isClearing
@@ -485,6 +513,7 @@ final class PaletteController: ObservableObject {
     /// Return: saved text is typed into the app in front, as in a clipboard
     /// history. Anything else, or with no app to type into, is chosen.
     func chooseSelected() {
+        if dictation.phase.takesKeys { return toggleDictation() }
         guard let item = model.selected else { return }
         if case .startChat(let question, nil) = item.command?.action, model.selectedIndex == 0, model.searchesHistory {
             startChat(question, context: nil, checkingHistory: true)
@@ -507,9 +536,11 @@ final class PaletteController: ObservableObject {
         }
     }
 
-    var returnTitle: String? {
-        decisions.returnTitle(typingInto: frontApp?.localizedName)
+    var canChooseSelected: Bool {
+        dictation.phase.takesKeys ? dictation.phase.canToggle : !isStartingChat
     }
+
+    var returnTitle: String? { decisions.returnTitle(typingInto: frontApp?.localizedName) }
 
     /// Opens the selected entry's thread. Returns whether there was one to open.
     func expandThread() -> Bool {
@@ -577,7 +608,7 @@ final class PaletteController: ObservableObject {
             replying: selectedReplying, history: history.work, hasFrontApp: frontApp != nil,
             phonePairingStatus: phonePairing?.status ?? .loading,
             canSwitchPhonePairing: phonePairing?.canSwitch ?? false, isEditingDictionary: dictionaryEdit != nil,
-            isChangingUnsaved: unsaved.isChanging)
+            isChangingUnsaved: unsaved.isChanging, dictation: dictation.phase)
     }
 
     private var selectedReplying: Chat? {
@@ -661,10 +692,12 @@ final class PaletteController: ObservableObject {
         if model.followsPointer != follows { model.followsPointer = follows }
     }
 
-    private func press(_ event: NSEvent) -> Bool {
+    func press(_ event: NSEvent) -> Bool {
         if let index = model.menuIndex {
             return pressMenu(event, at: index)
         }
+        // Held down, the Return that stopped a recording would go on to send its words.
+        if event.isARepeat, model.page != .prompt, PaletteKey.submits(event) { return true }
         if PaletteKey.escape.matches(event) {
             escape()
             return true
@@ -884,6 +917,7 @@ final class PaletteController: ObservableObject {
     }
 
     func escape() {
+        if dictation.phase.takesKeys { return dictation.cancel() }
         // Several messages selected go back to one before the page goes.
         if model.page == .chat, model.messageSelection.collapse(in: chats.shown?.asks ?? []) { return }
         let leavesChat = model.page == .chat
@@ -901,6 +935,7 @@ final class PaletteController: ObservableObject {
 
     private func close(returningFocus: Bool = true) {
         cancelPageWork()
+        dictation.release()
         promptRun.release()
         model.closeMenu()
         deletion = nil
@@ -913,6 +948,7 @@ final class PaletteController: ObservableObject {
 
     /// Closing the palette or leaving the page cancels these, so a follow-up asks nothing.
     private func cancelPageWork() {
+        dictation.cancel()
         typing?.cancel()
         if let starting {
             starting.cancel()

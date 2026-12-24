@@ -21,8 +21,8 @@ struct PaletteCommandsPage: View {
         PaletteBars {
             HStack(spacing: 0) {
                 searchField
-                if let command = controller.model.sendCommand {
-                    PaletteSendButton(title: command.title) { controller.run(command) }
+                if let button = controller.inputButton {
+                    PaletteInputButton(controller: controller, button: button)
                         .disabled(controller.isStartingChat)
                 }
             }
@@ -72,7 +72,7 @@ struct PaletteCommandsPage: View {
                             BarDivider()
                         }
                         PaletteFooterButton(title: primaryAction, key: .return) { controller.chooseSelected() }
-                            .disabled(controller.isStartingChat)
+                            .disabled(!controller.canChooseSelected)
                     }
                 }
             }
@@ -105,6 +105,9 @@ struct PaletteCommandsPage: View {
             guard let item, item.id != announcedID else { return }
             announcedID = item.id
             if previous != item { announce(item.summary) }
+        }
+        .onChange(of: controller.dictation.failure) { _, failure in
+            if let failure { announce(failure) }
         }
         .onChange(of: controller.model.promptFailure) { _, failure in
             if let failure { announce(failure.message) }
@@ -351,7 +354,9 @@ struct PaletteCommandsPage: View {
 
     @ViewBuilder
     private var footerNote: some View {
-        if controller.isStartingChat {
+        if let failure = controller.dictation.failure {
+            NoticeText(notice: failure)
+        } else if controller.isStartingChat {
             PaletteFooterProgress("Starting chat…")
         } else if controller.model.chatGuide != nil {
             Text("Esc to go back")

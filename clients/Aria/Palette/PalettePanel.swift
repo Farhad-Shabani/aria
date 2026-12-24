@@ -16,12 +16,6 @@ final class PalettePanel {
     private let panes = PalettePanesView()
     private let host = NSHostingView(rootView: AnyView(EmptyView()))
     private var content = AnyView(EmptyView())
-    private weak var dictationField: FocusingTextField? {
-        didSet {
-            oldValue?.isDictating = false
-            dictationField?.isDictating = true
-        }
-    }
 
     /// - Parameters:
     ///   - resignedKey: Called when clicking elsewhere takes the keys away,
@@ -31,14 +25,12 @@ final class PalettePanel {
     ///   - followsPointer: `true` on a pointer move and `false` on a key press or a left or
     ///     right click, before the views see the event.
     init(
-        events: DaemonEvents,
         resignedKey: @escaping @MainActor () -> Void,
         pressed: @escaping @MainActor (NSEvent) -> Bool,
         followsPointer: @escaping @MainActor (Bool) -> Void
     ) {
         panel = KeyPanel(resignedKey: resignedKey, pressed: pressed, followsPointer: followsPointer)
         configure()
-        events.onDictation { [weak self] event in self?.apply(event) }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil,
@@ -50,20 +42,11 @@ final class PalettePanel {
         }
     }
 
-    func apply(_ event: Aria_Daemon_V1_DictationEvent?) {
-        switch event?.stage {
-        case .recording:
-            let editor = panel.firstResponder as? NSTextView
-            dictationField =
-                event?.route == .deliver && panel.isKeyWindow ? editor?.delegate as? FocusingTextField : nil
-        case .delivered, .failed, .cancelled, nil:
-            dictationField = nil
-        default:
-            break
-        }
-    }
-
     var isVisible: Bool { panel.isVisible }
+
+    var isEditingField: Bool {
+        panel.isKeyWindow && (panel.firstResponder as? NSText)?.delegate is FocusingTextField
+    }
 
     func show(_ content: some View) {
         self.content = AnyView(content)
@@ -111,7 +94,6 @@ final class PalettePanel {
 
     func hide(returningTo application: NSRunningApplication?) {
         let hadFocus = panel.isKeyWindow
-        dictationField = nil
         panel.orderOut(nil)
         content = AnyView(EmptyView())
         host.rootView = content

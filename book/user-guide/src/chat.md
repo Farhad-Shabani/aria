@@ -49,7 +49,8 @@ Ask again to continue. Close the search bar to start a new chat.
 To reopen a saved chat on your Mac:
 
 1. Select it under **Chats** in the search bar and press **⌘↩**.
-2. Type or dictate your question.
+2. Type your question or click the microphone to
+   [dictate it](./search-bar.md#search).
 3. Click the up arrow or press **Return** to send.
 
 The same assistant answers in the same folder.

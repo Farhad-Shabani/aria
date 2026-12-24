@@ -553,13 +553,21 @@ struct PaletteModel: Equatable {
         return .startChat(query, assistantName: assistantName, guide: chatGuide)
     }
 
+    private var canStartChat: Bool {
+        page == .commands && !isRenaming && section == nil && input == nil && (listing == nil || chatGuide != nil)
+    }
+
+    var canDictate: Bool {
+        if page == .chat { return !isRenaming && !followUp.contains { !$0.isWhitespace } }
+        return canStartChat && newChat == nil
+    }
+
     var sendCommand: PaletteCommand? {
-        guard page == .commands, !isRenaming, section == nil, input == nil else { return nil }
+        guard canStartChat else { return nil }
         if commandSearch.searchesCommandsOnly {
             guard let command = selected?.command, case .startChat = command.action else { return nil }
             return command
         }
-        guard listing == nil || chatGuide != nil else { return nil }
         return newChat
     }
 

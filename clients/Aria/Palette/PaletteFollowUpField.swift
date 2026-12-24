@@ -23,8 +23,8 @@ struct PaletteFollowUpField: NSViewRepresentable {
             case .off(let hint): (hint, false)
             }
         field.isEnabled = isEnabled
-        field.setHint(hint, in: context.environment)
-        if field.stringValue != controller.model.followUp { field.stringValue = controller.model.followUp }
+        field.setHint(hint, in: context.environment, isDictating: controller.dictation.phase.daemonDelivers)
+        field.updateText(controller.model.followUp)
         if isEnabled { field.restoreFocus() }
     }
 

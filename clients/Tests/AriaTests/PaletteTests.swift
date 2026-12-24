@@ -851,6 +851,17 @@ final class PaletteTests: XCTestCase {
     }
 
     @MainActor
+    func testTypingContinuesAfterTextAriaPutInTheField() async throws {
+        try await withSearchField { controller, editor, host in
+            controller.model.query = "release"
+            host.layoutSubtreeIfNeeded()
+            try await waitForViews { editor.string == "release" }
+            editor.insertText(" notes", replacementRange: editor.selectedRange())
+            XCTAssertEqual(controller.model.query, "release notes")
+        }
+    }
+
+    @MainActor
     func testSlashKeepsTheFieldFocusedAndReturnRunsTheFilteredCommand() async throws {
         try await withSearchField { controller, editor, host in
             let owner: AnyObject? = editor.delegate
@@ -1194,10 +1205,12 @@ final class PaletteTests: XCTestCase {
             XCTAssertNil(model.sendCommand, query)
         }
         model.show(section: .dictation)
+        XCTAssertFalse(model.canDictate)
         model.query = "lunch"
         XCTAssertNil(model.sendCommand)
         model.show(section: nil)
         model.attach(Self.entry(1, at: 100))
+        XCTAssertFalse(model.canDictate)
         model.query = "Summarize"
         XCTAssertNil(model.sendCommand)
     }
@@ -1207,6 +1220,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.sendCommand?.action, .startChat("When is lunch?"))
         let guide = ChatGuide.skill(name: "draft", assistantID: .codex)
         model.use(guide)
+        XCTAssertTrue(model.canDictate)
         XCTAssertNil(model.sendCommand)
         model.query = "Reply to Sam"
         XCTAssertEqual(model.sendCommand?.action, .startChat("Reply to Sam", guide: guide))

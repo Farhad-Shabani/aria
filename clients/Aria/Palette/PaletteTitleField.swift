@@ -22,7 +22,7 @@ struct PaletteTitleField: NSViewRepresentable {
     func updateNSView(_ field: FocusingTextField, context: Context) {
         context.coordinator.controller = controller
         field.font = .preferredFont(forTextStyle: style)
-        field.setHint(placeholder, in: context.environment)
+        field.setHint(placeholder, in: context.environment, isDictating: controller.dictation.phase.daemonDelivers)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(controller: controller) }
