@@ -1,5 +1,11 @@
 import SwiftUI
 
+extension NSAppearance {
+    var paneScheme: ColorScheme {
+        bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
+    }
+}
+
 extension EnvironmentValues {
     @Entry fileprivate(set) var paletteGround = PaletteGround.frost
 }
@@ -16,8 +22,9 @@ enum PaletteGround {
     /// Frost, with stronger ink on it.
     case highContrast
 
-    /// The brand's night laid over a blur, which alone is too light for ink.
-    static let night = BrandColor.deep.color.opacity(0.6)
+    static func tint(for scheme: ColorScheme) -> Color {
+        scheme == .light ? .white.opacity(0.76) : BrandColor.deep.color.opacity(0.6)
+    }
 
     @MainActor static var current: PaletteGround {
         let workspace = NSWorkspace.shared

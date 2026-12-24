@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The tide's shape and color, in points.
+/// The tide's shape and motion, in points.
 private enum TideTuning {
     static let height: CGFloat = 56
     /// How high the tide settles in silence, from the bottom: inside
@@ -16,8 +16,6 @@ private enum TideTuning {
     /// The share the waves keep in silence, so the surface is never a ruled line.
     static let restShare = 0.2
     static let segmentCount = 48
-    /// The site's glow mixed into its paper. Primary text reads about 7 : 1 on it.
-    static let fill = Color(red: 0.204, green: 0.306, blue: 0.278)
     /// The tide's opacity in silence and at full height.
     static let quietOpacity = 0.5
     /// Edge blur in silence and at full height: a soft haze that firms with sound.
@@ -55,8 +53,13 @@ private final class TideModel {
 struct PaletteTide: View {
     let level: LiveLevel
 
+    static func fill(in scheme: ColorScheme) -> Color {
+        scheme == .light ? Color(red: 0.62, green: 0.86, blue: 0.8) : Color(red: 0.204, green: 0.306, blue: 0.278)
+    }
+
     @State private var model = TideModel()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         TimelineView(.animation(minimumInterval: TideTuning.frameInterval)) { context in
@@ -87,8 +90,9 @@ struct PaletteTide: View {
             share: { max(motion.share(at: $0), TideTuning.restShare) },
             geometry: geometry)
         let top = geometry.middle - geometry.spread - geometry.maxHeight
+        let fill = Self.fill(in: scheme)
         let shading = GraphicsContext.Shading.linearGradient(
-            Gradient(colors: [TideTuning.fill.opacity(0.7), TideTuning.fill]),
+            Gradient(colors: [fill.opacity(0.7), fill]),
             startPoint: CGPoint(x: 0, y: top),
             endPoint: CGPoint(x: 0, y: size.height)
         )

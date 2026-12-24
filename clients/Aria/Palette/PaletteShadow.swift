@@ -33,14 +33,13 @@ final class PaletteShadow: NSWindow {
     }
 }
 
-/// Matches the system's shadow, as measured on macOS 27.
+/// The dark look matches the system's shadow, as measured on macOS 27.
 private final class PaletteShadowView: NSView {
     private static let blur: CGFloat = 8
     private static let drop: CGFloat = 4.5
-    private static let opacity: Float = 0.29
     private static let rimWidth: CGFloat = 0.6
-    private static let rimOpacity: CGFloat = 0.85
 
+    private let dropShadow = CALayer()
     private let rim = CAShapeLayer()
     private let cut = CAShapeLayer()
 
@@ -50,15 +49,12 @@ private final class PaletteShadowView: NSView {
         let shape = CGMutablePath()
         for pane in [panes.field, panes.page] { shape.addPath(.rounded(pane, radius: PaneMetrics.radius)) }
 
-        let shadow = CALayer()
-        shadow.shadowPath = shape
-        shadow.shadowRadius = Self.blur
-        shadow.shadowOffset = CGSize(width: 0, height: Self.drop)
-        shadow.shadowOpacity = Self.opacity
+        dropShadow.shadowPath = shape
+        dropShadow.shadowRadius = Self.blur
+        dropShadow.shadowOffset = CGSize(width: 0, height: Self.drop)
 
         rim.path = shape
         rim.fillColor = nil
-        rim.strokeColor = NSColor.black.withAlphaComponent(Self.rimOpacity).cgColor
         // Half of it falls inside the panes, where it's cut out.
         rim.lineWidth = Self.rimWidth * 2
 
@@ -70,16 +66,28 @@ private final class PaletteShadowView: NSView {
         cut.fillRule = .evenOdd
 
         let drawing = CALayer()
-        for sublayer in [shadow, rim] { drawing.addSublayer(sublayer) }
-        for layer in [shadow, rim, cut, drawing] { layer.frame = bounds }
+        for sublayer in [dropShadow, rim] { drawing.addSublayer(sublayer) }
+        for layer in [dropShadow, rim, cut, drawing] { layer.frame = bounds }
         drawing.mask = cut
         layer?.addSublayer(drawing)
+        updateShadow()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateShadow()
+    }
+
+    private func updateShadow() {
+        let light = effectiveAppearance.paneScheme == .light
+        dropShadow.shadowOpacity = light ? 0.21 : 0.29
+        rim.strokeColor = NSColor.black.withAlphaComponent(light ? 0.28 : 0.85).cgColor
+    }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()

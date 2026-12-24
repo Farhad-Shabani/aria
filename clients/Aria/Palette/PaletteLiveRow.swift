@@ -11,6 +11,7 @@ struct PaletteLiveRow: View {
     let show: () -> Void
     let stop: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
     @State private var isHoveringRecord = false
 
     var body: some View {
@@ -49,7 +50,8 @@ struct PaletteLiveRow: View {
             Button(action: stop) {
                 Image(systemName: isHoveringRecord ? "stop.circle.fill" : "record.circle")
                     .font(.title3)
-                    .foregroundStyle(.red)
+                    // The system's red is too pale to stand out on light glass.
+                    .foregroundStyle(scheme == .light ? Color(red: 0.78, green: 0, blue: 0.08) : .red)
                     .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && !isHoveringRecord)
                     .frame(width: Self.recordSide, height: Self.recordSide)
                     .contentShape(Circle())

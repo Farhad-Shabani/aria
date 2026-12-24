@@ -51,7 +51,7 @@ private struct PaletteSelectionHighlight: View {
     private var highlight: some View {
         if ground == .glass {
             GlassRow()
-                .overlay { LitSelection(light: .onGlassRow) }
+                .overlay { LitSelection(surface: .glassRow) }
         } else {
             Color.clear.selectionFill(true)
         }

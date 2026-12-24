@@ -132,8 +132,6 @@ final class PalettePanel {
         // Clicks on the glass and between its panes stay here. Left alone, a
         // clear pixel passes its click to the window behind.
         panel.ignoresMouseEvents = false
-        // The ground is dark in either mode, so the text must be light.
-        panel.appearance = NSAppearance(named: .darkAqua)
 
         surface.wantsLayer = true
         host.sizingOptions = []

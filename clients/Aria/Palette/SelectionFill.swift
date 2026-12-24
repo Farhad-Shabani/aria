@@ -12,7 +12,7 @@ private struct SelectionFill: View {
 
     var body: some View {
         if ground == .glass {
-            LitSelection(light: .onPane)
+            LitSelection(surface: .pane)
         } else {
             RoundedRectangle.pane(radius: PaneMetrics.innerRadius).fill(PaneInk.selection)
         }
@@ -20,23 +20,37 @@ private struct SelectionFill: View {
 }
 
 struct LitSelection: View {
-    struct Light {
-        let top, bottom: Double
+    enum Surface {
+        case pane
+        case glassRow
 
-        static let onPane = Light(top: 0.12, bottom: 0.05)
-        /// Fainter, since the row's glass is already the brighter one.
-        static let onGlassRow = Light(top: 0.085, bottom: 0.045)
+        func light(in scheme: ColorScheme) -> (top: Double, bottom: Double) {
+            switch (self, scheme) {
+            case (.pane, .light): (0.95, 0.6)
+            case (.glassRow, .light): (0.75, 0.1)
+            // Fainter, since the row's glass is already the brighter one.
+            case (.glassRow, _): (0.085, 0.045)
+            case (.pane, _): (0.12, 0.05)
+            }
+        }
     }
 
-    let light: Light
+    let surface: Surface
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let light = surface.light(in: scheme)
+        // White on white glass needs a shadow to show. A glass row casts its own.
+        let castsShadow = scheme == .light && surface == .pane
         RoundedRectangle.pane(radius: PaneMetrics.innerRadius)
             .fill(
                 LinearGradient(
                     colors: [.white.opacity(light.top), .white.opacity(light.bottom)], startPoint: .top,
-                    endPoint: .bottom)
+                    endPoint: .bottom
+                )
+                .shadow(.inner(color: .black.opacity(scheme == .light ? 0.2 : 0), radius: 2.5))
             )
-            .overlay { LitEdge.row }
+            .shadow(color: .black.opacity(castsShadow ? 0.18 : 0), radius: 4, y: 2)
+            .overlay { scheme == .light ? LitEdge.pearlRow : .row }
     }
 }

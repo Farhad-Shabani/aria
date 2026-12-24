@@ -1,21 +1,33 @@
 import SwiftUI
 
-/// Smoked glass for a surface full of small text. It stays dark over any
-/// backdrop, so unlike the pill it needs no second look.
-enum GlassPane {
+struct GlassPane {
     /// Surfaces of one window share a capture of what's behind it, so none
     /// shows another through itself.
     static let group = "aria.pane"
 
-    static let ground = Brightness(scale: 0.23, lift: 0.03)
-    static let clearerGround = Brightness(scale: 0.27, lift: 0.04)
-    static let rim = Brightness(scale: 0.42, lift: 0.02)
+    let ground: Brightness
+    let row: Brightness
+    let rim: Brightness
+
+    init(_ scheme: ColorScheme) {
+        // Keep the desktop's colors, but limit how dark or bright it can get behind small text.
+        if scheme == .light {
+            ground = Brightness(scale: 0.14, lift: 0.82, saturation: 2.6)
+            row = Brightness(scale: 0.27, lift: 0.62, saturation: 2.8)
+            rim = Brightness(scale: 0.38, lift: 0.5, saturation: 1.8)
+        } else {
+            ground = Brightness(scale: 0.23, lift: 0.03, saturation: 1.5)
+            row = Brightness(scale: 0.27, lift: 0.04, saturation: 1.5)
+            rim = Brightness(scale: 0.42, lift: 0.02, saturation: 1.4)
+        }
+    }
 
     struct Brightness {
         let scale: Float
         let lift: Float
+        let saturation: CGFloat
 
-        var filter: WindowServerGlass.Filter { .light(scale, lift: lift) }
+        var filters: [WindowServerGlass.Filter] { [.saturate(saturation), .light(scale, lift: lift)] }
     }
 }
 
@@ -25,16 +37,16 @@ final class GlassPaneView: NSView {
     private let bent = WindowServerGlass.makeBackdrop(group: GlassPane.group)
     private let core = WindowServerGlass.makeBackdrop(group: GlassPane.group)
 
-    init(blur: CGFloat) {
+    init(blur: CGFloat, glass: GlassPane) {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = true
         layer?.cornerRadius = Self.radius
         core.mask = CALayer()
         WindowServerGlass.setFilters(
-            [.blur(radius: 1.4, fillsEdges: true), .saturate(1.4), GlassPane.rim.filter], on: bent)
+            [.blur(radius: 1.4, fillsEdges: true)] + glass.rim.filters, on: bent)
         WindowServerGlass.setFilters(
-            [.blur(radius: blur, fillsEdges: true), .saturate(1.5), GlassPane.ground.filter], on: core)
+            [.blur(radius: blur, fillsEdges: true)] + glass.ground.filters, on: core)
         for backdrop in [bent, core] { layer?.addSublayer(backdrop) }
     }
 
@@ -69,7 +81,9 @@ final class GlassPaneView: NSView {
 struct GlassRow: NSViewRepresentable {
     func makeNSView(context: Context) -> GlassRowView { GlassRowView() }
 
-    func updateNSView(_ view: GlassRowView, context: Context) {}
+    func updateNSView(_ view: GlassRowView, context: Context) {
+        view.scheme = context.environment.colorScheme
+    }
 }
 
 final class GlassRowView: NSView {
@@ -79,17 +93,23 @@ final class GlassRowView: NSView {
     private let dropShadow = CALayer()
     private let backdrop = WindowServerGlass.makeBackdrop(group: GlassPane.group)
 
+    var scheme: ColorScheme? {
+        didSet {
+            guard let scheme, scheme != oldValue else { return }
+            dropShadow.shadowOpacity = scheme == .light ? 0.42 : 0.45
+            WindowServerGlass.setFilters(
+                [.blur(radius: 9, fillsEdges: true)] + GlassPane(scheme).row.filters, on: backdrop)
+        }
+    }
+
     init() {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = false
-        dropShadow.shadowOpacity = 0.45
         dropShadow.shadowRadius = 6
         dropShadow.shadowOffset = CGSize(width: 0, height: 3)
         backdrop.cornerRadius = PaneMetrics.innerRadius
         backdrop.masksToBounds = true
-        WindowServerGlass.setFilters(
-            [.blur(radius: 9, fillsEdges: true), .saturate(1.5), GlassPane.clearerGround.filter], on: backdrop)
         for sublayer in [dropShadow, backdrop] { layer?.addSublayer(sublayer) }
     }
 

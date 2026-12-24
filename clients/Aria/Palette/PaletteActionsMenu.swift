@@ -12,6 +12,7 @@ struct PaletteActionsMenu: View {
     /// Observed because the actions read history state.
     @ObservedObject var history: HistoryState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Group {
@@ -52,7 +53,7 @@ struct PaletteActionsMenu: View {
             if controller.model.page == .commands {
                 Text("⌘1–9 runs that prompt on this.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PaneInk.dim)
                     .padding(.horizontal, 8)
                     .padding(.top, 6)
                     .padding(.bottom, 2)
@@ -62,11 +63,11 @@ struct PaletteActionsMenu: View {
         .frame(width: Self.width)
         .background {
             Self.shape
-                .fill(PaletteGround.night)
+                .fill(PaletteGround.tint(for: scheme))
                 .background(.regularMaterial, in: Self.shape)
         }
         .overlay { Self.shape.strokeBorder(PaneInk.chip) }
-        .shadow(radius: 12, y: 4)
+        .shadow(color: .black.opacity(scheme == .light ? 0.2 : 0.33), radius: 12, y: 4)
         .padding(.trailing, PaletteBarMetrics.listInset)
         .padding(.bottom, PaletteBarMetrics.barHeight + 4)
         .accessibilityElement(children: .contain)

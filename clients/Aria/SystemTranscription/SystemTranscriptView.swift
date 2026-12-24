@@ -97,13 +97,13 @@ struct SystemTranscriptView: View {
         HStack(alignment: .firstTextBaseline, spacing: Metrics.stampSpacing) {
             Text(SystemTranscript.shortStamp(line.offsetSeconds))
                 .font(.callout.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PaneInk.dim)
                 .frame(width: Metrics.stampWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 if startsSpeaker {
                     Text(line.speakerLabel)
                         .font(.callout.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(PaneInk.dim)
                 }
                 Text(line.text)
                     .font(Metrics.text)

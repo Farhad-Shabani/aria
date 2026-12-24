@@ -201,7 +201,7 @@ struct PaletteCommandsPage: View {
                             if let day = PaletteModel.dayStarting(at: index, in: items) {
                                 Text(HistoryDay.title(for: day))
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(PaneInk.dim)
                                     .padding(.horizontal, PaletteRowMetrics.padding)
                                     .padding(.top, index == 0 ? 0 : 10)
                                     .padding(.bottom, 4)

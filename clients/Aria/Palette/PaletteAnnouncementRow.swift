@@ -10,8 +10,8 @@ struct PaletteAnnouncementRow: View {
             Button(action: open) {
                 HStack {
                     UnreadDot()
-                    Text(item.summary).foregroundStyle(.secondary)
-                    Text("Review").foregroundStyle(.tint).fixedSize()
+                    Text(item.summary).foregroundStyle(PaneInk.dim)
+                    Text("Review").fixedSize()
                 }
                 .contentShape(Rectangle())
             }

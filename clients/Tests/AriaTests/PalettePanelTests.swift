@@ -32,6 +32,30 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
     }
 
+    func testOpenPaletteFollowsTheMacAppearance() async throws {
+        let original = NSApp.appearance
+        defer { NSApp.appearance = original }
+        NSApp.appearance = NSAppearance(named: .aqua)
+        let controller = AppDelegate().palette
+        let (_, window) = try showInPalette(PaletteSearchField(controller: controller, placeholder: "Search"))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let field = try XCTUnwrap(window.contentView?.firstDescendant(FocusingTextField.self))
+        func hintBrightness() -> CGFloat? {
+            let color = field.placeholderAttributedString?.attribute(.foregroundColor, at: 0, effectiveRange: nil)
+            return (color as? NSColor)?.usingColorSpace(.sRGB)?.brightnessComponent
+        }
+        let panes = try XCTUnwrap(window.contentView?.firstDescendant(PalettePanesView.self))
+        let shadow = try XCTUnwrap(
+            window.childWindows?.first { $0 is PaletteShadow }?.contentView?.subviews.first?.layer?.firstCastingShadow)
+        try await waitOnScreen { (hintBrightness() ?? 1) < 0.2 }
+        let lightPanes = panes.subviews
+        let lightShadow = shadow.shadowOpacity
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        try await waitOnScreen { (hintBrightness() ?? 0) > 0.8 }
+        try await waitOnScreen { shadow.shadowOpacity > lightShadow }
+        try await waitOnScreen { !panes.subviews.contains(where: lightPanes.contains) }
+    }
+
     func testDictationLeavesTheCaretClearUntilTheLastWordsLand() throws {
         let field = FocusingTextField()
         field.setAccessibilityLabel("Follow-up")
@@ -102,5 +126,11 @@ final class PalettePanelTests: XCTestCase {
 
         func makeNSView(context: Context) -> FocusingTextField { field }
         func updateNSView(_ field: FocusingTextField, context: Context) { field.hint = "Ask a follow-up" }
+    }
+}
+
+extension CALayer {
+    fileprivate var firstCastingShadow: CALayer? {
+        shadowPath != nil ? self : sublayers?.lazy.compactMap(\.firstCastingShadow).first
     }
 }

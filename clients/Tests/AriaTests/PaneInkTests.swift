@@ -3,39 +3,34 @@ import XCTest
 
 @testable import Aria
 
-extension GlassPane.Brightness {
-    /// Over white, before any sheen or selection on top.
-    fileprivate var peak: Double { Double(scale + lift) }
-}
-
 @MainActor
 final class PaneInkTests: XCTestCase {
-    /// Over a white page, at the middle of the search field, where the sheen still shows.
-    private static let ground = lit(
-        GlassPane.ground.peak,
-        by: PaneSheen.strength * Double(1 - PaletteBarMetrics.headerHeight / 2 / (PaneSheen.depth * Glow.reach)))
-    private static let selections = [
-        lit(GlassPane.ground.peak, by: LitSelection.Light.onPane.top),
-        // A row's one line sits at its middle.
-        lit(
-            GlassPane.clearerGround.peak,
-            by: (LitSelection.Light.onGlassRow.top + LitSelection.Light.onGlassRow.bottom) / 2),
-    ]
-
-    func testTextReadsOverTheBrightestGlass() {
-        for ink in [PaneInk.dim.resolve, PaneInk.placeholder.resolve, PaneFailure().resolve] {
-            XCTAssertGreaterThanOrEqual(contrast(of: ink, on: Self.ground), 4.5)
-            for selection in Self.selections {
-                XCTAssertGreaterThanOrEqual(contrast(of: ink, on: selection, isHighlighted: true), 4.5)
-            }
-        }
+    func testLightTextReadsOverSmokedGlassOnWhite() {
+        let glass = GlassPane(.dark)
+        let ground = Double(glass.ground.scale + glass.ground.lift)
+        let row = Double(glass.row.scale + glass.row.lift)
+        // The pills are the highest text, so they get the most sheen.
+        let pills = PaletteBarMetrics.listInset + PaletteBarMetrics.pillHeight / 2
+        let fade = Double(pills / (PaneSheen.depth * Glow.reach))
+        let sheen = PaneSheen.strength(in: .dark) * (1 - fade)
+        checkInk(.dark, on: ground + (1 - ground) * sheen)
+        checkInk(.dark, on: ground + (1 - ground) * LitSelection.Surface.pane.light(in: .dark).top, selected: true)
+        let light = LitSelection.Surface.glassRow.light(in: .dark)
+        checkInk(.dark, on: row + (1 - row) * (light.top + light.bottom) / 2, selected: true)
     }
 
-    func testTextOnAChipReadsOverTheBrightestGlass() {
-        for (ground, isHighlighted) in [(Self.ground, false)] + Self.selections.map({ ($0, true) }) {
-            let chip = blend(PaneInk.chip.resolve, over: ground, isHighlighted: isHighlighted)[1]
-            XCTAssertGreaterThanOrEqual(
-                contrast(of: PaneInk.onChip.resolve, on: chip, isHighlighted: isHighlighted), 4.5)
+    func testDarkTextReadsOverPearlGlassOnBlack() {
+        let glass = GlassPane(.light)
+        let ground = Double(glass.ground.lift)
+        checkInk(.light, on: ground)
+        checkInk(.light, on: ground, selected: true)
+        checkInk(.light, on: Double(glass.row.lift), selected: true)
+    }
+
+    func testTextReadsOverTheTide() {
+        for scheme in [ColorScheme.light, .dark] {
+            let fill = PaletteTide.fill(in: scheme).resolve(in: EnvironmentValues())
+            checkInk(scheme, on: [fill.red, fill.green, fill.blue].map(Double.init))
         }
     }
 
@@ -48,25 +43,36 @@ final class PaneInkTests: XCTestCase {
         }
     }
 
-    private static func lit(_ ground: Double, by white: Double) -> Double { ground + (1 - ground) * white }
-
-    /// The contrast of a style's color over a gray ground.
-    private func contrast(
-        of resolve: (EnvironmentValues) -> Color, on ground: Double, isHighlighted: Bool = false
-    ) -> Double {
-        let color = blend(resolve, over: ground, isHighlighted: isHighlighted)
-        return (luminance(color) + 0.05) / (luminance([ground, ground, ground]) + 0.05)
+    private func checkInk(
+        _ scheme: ColorScheme, on gray: Double, selected: Bool = false, file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        checkInk(scheme, on: [gray, gray, gray], selected: selected, file: file, line: line)
     }
 
-    private func blend(
-        _ resolve: (EnvironmentValues) -> Color, over ground: Double, isHighlighted: Bool
-    ) -> [Double] {
+    private func checkInk(
+        _ scheme: ColorScheme, on ground: [Double], selected: Bool = false, file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
         var environment = EnvironmentValues()
-        environment.isOnPaneHighlight = isHighlighted
-        let color = resolve(environment).resolve(in: environment)
-        return [color.red, color.green, color.blue].map {
-            Double($0) * Double(color.opacity) + ground * (1 - Double(color.opacity))
+        environment.colorScheme = scheme
+        environment.isOnPaneHighlight = selected
+        func blend(_ ink: (EnvironmentValues) -> Color, over background: [Double]) -> [Double] {
+            let color = ink(environment).resolve(in: environment)
+            return zip([color.red, color.green, color.blue], background).map {
+                Double($0) * Double(color.opacity) + $1 * (1 - Double(color.opacity))
+            }
         }
+        func check(_ ink: (EnvironmentValues) -> Color, on background: [Double]) {
+            let text = luminance(blend(ink, over: background))
+            let surface = luminance(background)
+            let ratio = scheme == .dark ? (text + 0.05) / (surface + 0.05) : (surface + 0.05) / (text + 0.05)
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, file: file, line: line)
+        }
+        for ink in [PaneInk.text.resolve, PaneInk.dim.resolve, PaneInk.placeholder.resolve, PaneFailure().resolve] {
+            check(ink, on: ground)
+        }
+        check(PaneInk.onChip.resolve, on: blend(PaneInk.chip.resolve, over: ground))
     }
 
     private func luminance(_ color: [Double]) -> Double {

@@ -29,8 +29,8 @@ struct PairingSteps: View {
                 if let phonePairedAt, context.date < phonePairedAt.addingTimeInterval(Self.pairedNoticeLifetime) {
                     Text("A phone paired just now.")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
                         .padding(.leading, Self.stepTextInset)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -44,8 +44,9 @@ struct PairingSteps: View {
         HStack(spacing: Self.stepSpacing) {
             Text("\(number)")
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
                 .frame(width: Self.stepNumberSide, height: Self.stepNumberSide)
+                // On the frame, not the text, so the search bar's ink reaches it: see `paneInk()`.
+                .foregroundStyle(.secondary)
                 .overlay { Circle().strokeBorder(.tertiary) }
             content()
         }

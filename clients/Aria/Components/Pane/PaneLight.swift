@@ -1,20 +1,28 @@
 import SwiftUI
 
 struct PaneLight: View {
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         PaneSheen()
-            .overlay { LitEdge.pane }
+            .overlay { scheme == .light ? LitEdge.pearlPane : .pane }
     }
 }
 
 struct PaneSheen: View {
     static let depth: CGFloat = 80
-    static let strength = 0.13
+
+    @Environment(\.colorScheme) private var scheme
+
+    static func strength(in scheme: ColorScheme) -> Double { scheme == .light ? 0.6 : 0.13 }
 
     var body: some View {
         GeometryReader { proxy in
-            Glow(strength: Self.strength, size: CGSize(width: proxy.size.width * 1.6, height: Self.depth * 2))
-                .position(x: proxy.size.width / 2, y: 0)
+            Glow(
+                strength: Self.strength(in: scheme),
+                size: CGSize(width: proxy.size.width * 1.6, height: Self.depth * 2)
+            )
+            .position(x: proxy.size.width / 2, y: 0)
         }
         .clipShape(.pane(radius: PaneMetrics.radius))
         .allowsHitTesting(false)
@@ -45,6 +53,13 @@ struct LitEdge: View {
     static let row = LitEdge(
         radius: PaneMetrics.innerRadius, top: 0.22, middle: 0.05, bottom: 0.15, middleAt: 0.55, width: 1,
         glint: 0.62, glintSize: CGSize(width: 360, height: 80), glintAt: 0, glintInset: 22, farGlint: 0)
+    static let pearlPane = LitEdge(
+        radius: PaneMetrics.radius, top: 0.95, middle: 0.5, bottom: 0.8, middleAt: 0.45, width: PaneMetrics.edgeWidth,
+        glint: 1, glintSize: CGSize(width: 320, height: 110), glintAt: 0.18, glintInset: PaneMetrics.radius,
+        farGlint: 1)
+    static let pearlRow = LitEdge(
+        radius: PaneMetrics.innerRadius, top: 0.9, middle: 0.45, bottom: 0.85, middleAt: 0.55, width: 1,
+        glint: 1, glintSize: CGSize(width: 360, height: 80), glintAt: 0, glintInset: 22, farGlint: 0)
 
     var body: some View {
         GeometryReader { proxy in

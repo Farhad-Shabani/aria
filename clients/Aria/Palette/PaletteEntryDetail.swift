@@ -27,7 +27,7 @@ struct PaletteEntryDetail: View {
                 VStack(alignment: .leading, spacing: 12) {
                     explanation
                     if let warning = entry.warning {
-                        Text(warning).foregroundStyle(.secondary)
+                        Text(warning).foregroundStyle(PaneInk.dim)
                     }
                     content
                         .textSelection(.enabled)
@@ -59,7 +59,7 @@ struct PaletteEntryDetail: View {
             Text(entry.text)
         case .systemTranscription(let transcript, let read):
             if let note = Self.note(transcript: transcript, read: read) {
-                Text(note).foregroundStyle(.secondary)
+                Text(note).foregroundStyle(PaneInk.dim)
             }
             Text(entry.text)
         case .ask(let reply):
@@ -89,19 +89,19 @@ struct PaletteEntryDetail: View {
             Label("Couldn’t Transcribe", systemImage: "exclamationmark.triangle")
                 .font(.headline)
             Text(entry.message ?? "Aria couldn’t finish transcribing this recording.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PaneInk.dim)
             if let note = entry.audioNote {
-                Text(note).foregroundStyle(.secondary)
+                Text(note).foregroundStyle(PaneInk.dim)
             }
             if !entry.text.isEmpty {
-                Text("Incomplete text").font(.caption).foregroundStyle(.secondary)
+                Text("Incomplete text").font(.caption).foregroundStyle(PaneInk.dim)
             }
         case .deliveryFailed:
             Text("Aria couldn’t type the text. You can copy it below.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PaneInk.dim)
         case .deletionPending:
             Text("Deletion is pending. Aria will finish removing this entry and its recording.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PaneInk.dim)
         case .success, .recovered:
             EmptyView()
         }

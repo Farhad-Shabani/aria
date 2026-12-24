@@ -33,6 +33,11 @@ final class PalettePanesView: NSView {
 
     override var isFlipped: Bool { true }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        makePanes()
+    }
+
     override func layout() {
         super.layout()
         (field.frame, page.frame) = Self.frames(in: bounds)
@@ -47,13 +52,15 @@ final class PalettePanesView: NSView {
 
     private func makePanes() {
         for pane in subviews { pane.removeFromSuperview() }
+        let scheme = effectiveAppearance.paneScheme
         if ground == .glass {
-            field = GlassPaneView(blur: Self.fieldBlur)
-            page = GlassPaneView(blur: Self.pageBlur)
+            let glass = GlassPane(scheme)
+            field = GlassPaneView(blur: Self.fieldBlur, glass: glass)
+            page = GlassPaneView(blur: Self.pageBlur, glass: glass)
         } else {
-            let edge = ground == .highContrast ? BrandColor.ink.color.opacity(0.4) : BrandColor.hairline
-            field = FrostPaneView(edge: edge)
-            page = FrostPaneView(edge: edge)
+            let edge = BrandColor.text(in: scheme).color.opacity(ground == .highContrast ? 0.4 : 0.1)
+            field = FrostPaneView(scheme: scheme, edge: edge)
+            page = FrostPaneView(scheme: scheme, edge: edge)
         }
         addSubview(field)
         addSubview(page)
@@ -62,11 +69,11 @@ final class PalettePanesView: NSView {
 }
 
 private final class FrostPaneView: NSVisualEffectView {
-    private let dim = CALayer()
+    private let tint = CALayer()
 
-    init(edge: Color) {
+    init(scheme: ColorScheme, edge: Color) {
         super.init(frame: .zero)
-        material = .hudWindow
+        material = scheme == .light ? .popover : .hudWindow
         blendingMode = .behindWindow
         state = .active
         wantsLayer = true
@@ -74,8 +81,8 @@ private final class FrostPaneView: NSVisualEffectView {
         layer?.masksToBounds = true
         layer?.borderWidth = 1
         layer?.borderColor = NSColor(edge).cgColor
-        dim.backgroundColor = NSColor(PaletteGround.night).cgColor
-        layer?.addSublayer(dim)
+        tint.backgroundColor = NSColor(PaletteGround.tint(for: scheme)).cgColor
+        layer?.addSublayer(tint)
     }
 
     @available(*, unavailable)
@@ -83,6 +90,6 @@ private final class FrostPaneView: NSVisualEffectView {
 
     override func layout() {
         super.layout()
-        dim.frame = bounds
+        tint.frame = bounds
     }
 }

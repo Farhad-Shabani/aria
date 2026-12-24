@@ -200,7 +200,7 @@ private struct PaletteQuoteView: View {
 
     var body: some View {
         Text(quote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(PaneInk.dim)
             .lineLimit(Metrics.quoteLines)
             .padding(.leading, Metrics.quoteIndent)
             .overlay(alignment: .leading) {
