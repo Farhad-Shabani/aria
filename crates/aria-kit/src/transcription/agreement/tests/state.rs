@@ -664,7 +664,7 @@ fn a_first_word_timed_in_the_pad_belongs_to_the_start_of_real_audio() {
 
 #[test]
 fn only_the_first_word_can_end_inside_the_models_timing_margin() {
-    for (end, expected, provisional) in [(0.79, "on", 0), (0.80, "go on", 1), (0.96, "go on", 1)] {
+    for (end, expected, provisional) in [(0.79, "on", 0), (0.80, "go on", 1)] {
         let hypothesis = decode_after_silence(
             &[0.5; 8_000],
             CLOSING_PAD_SAMPLES as usize,

@@ -103,53 +103,38 @@ pub(crate) fn decode_saved<T: Recognizer>(
 
 #[cfg(test)]
 mod tests {
-    use aria_kit::speaker::{TurnFeed, VoiceprintTracker};
     use aria_kit::voice_activity::SpeechDetector;
 
     use super::*;
     use crate::dictation::testing::Loud;
-    use crate::speaker::testing::Voice;
 
     const LEAD_IN: u64 = 16;
     const WORD: u64 = 16_000;
     /// Where the silence that closes an utterance ends, past its speech.
     const CLOSING: u64 = 11_200;
 
-    /// The spans read of a recording made of `(quiet, word)` runs, then
-    /// `rest` samples of quiet.
-    fn spans(quiets: &[u64], rest: u64, broken: bool) -> (Vec<Range<u64>>, u64) {
+    fn detected(quiets: &[u64], trailing: u64) -> (Utterances, Range<u64>) {
         let mut audio = Vec::new();
         for &quiet in quiets {
             audio.resize(audio.len() + quiet as usize, 0.0);
             audio.resize(audio.len() + WORD as usize, 0.5);
         }
-        audio.resize(audio.len() + rest as usize, 0.0);
-        let mut recording = RecordingReader::from_samples(&audio);
-        let speech = SpeechDetector::new(Loud, 0);
-        let mut feed =
-            TurnFeed::start(&mut recording, speech, None::<VoiceprintTracker<'_, Voice>>);
-        feed.hear_rest();
-        let mut speech = feed.speech().clone();
-        if broken {
-            speech.break_off();
-        }
-        let utterances = Utterances::heard_by::<Loud>(Arc::new(speech));
-        let end = audio.len() as u64;
-        (utterances.spans(0..end), end)
+        audio.resize(audio.len() + trailing as usize, 0.0);
+        let mut detector = SpeechDetector::new(Loud, 0);
+        detector.hear(&audio).unwrap();
+        let utterances = Utterances::heard_by::<Loud>(Arc::new(detector.map().clone()));
+        (utterances, 0..audio.len() as u64)
     }
 
     #[test]
     fn long_quiet_is_skipped_before_between_and_after_speech() {
-        let (spans, _) = spans(
-            &[SKIPPED_GAP, CLOSING + SKIPPED_GAP],
-            CLOSING + SKIPPED_GAP,
-            false,
-        );
+        let (utterances, held) =
+            detected(&[SKIPPED_GAP, CLOSING + SKIPPED_GAP], CLOSING + SKIPPED_GAP);
 
         let first = SKIPPED_GAP;
         let second = first + WORD + CLOSING + SKIPPED_GAP;
         assert_eq!(
-            spans,
+            utterances.spans(held),
             [
                 first - LEAD_IN..first + WORD + CLOSING,
                 second - LEAD_IN..second + WORD + CLOSING,
@@ -159,15 +144,9 @@ mod tests {
 
     #[test]
     fn lead_in_never_reaches_before_the_gap() {
-        let mut audio = vec![0.0; SKIPPED_GAP as usize];
-        audio.extend(vec![0.5; WORD as usize]);
-        let mut detector = SpeechDetector::new(Loud, 0);
-        detector.hear(&audio).unwrap();
-        let utterances = Utterances {
-            speech: Arc::new(detector.map().clone()),
-            lead_in: 4 * WORD,
-        };
-        let held = 0..audio.len() as u64;
+        let (mut utterances, held) = detected(&[SKIPPED_GAP], 0);
+        utterances.lead_in = 4 * WORD;
+
         assert_eq!(utterances.spans(held.clone()), std::slice::from_ref(&held));
     }
 
@@ -175,15 +154,16 @@ mod tests {
     fn shorter_quiet_leaves_the_recording_whole() {
         let short = SKIPPED_GAP - 4;
 
-        let (spans, end) = spans(&[short, CLOSING + short], CLOSING + short, false);
+        let (utterances, held) = detected(&[short, CLOSING + short], CLOSING + short);
 
-        assert_eq!(spans, std::slice::from_ref(&(0..end)));
+        assert_eq!(utterances.spans(held.clone()), std::slice::from_ref(&held));
     }
 
     #[test]
     fn a_recording_that_could_not_be_judged_is_read_whole() {
-        let (spans, end) = spans(&[2 * SKIPPED_GAP], 0, true);
+        let (mut utterances, held) = detected(&[2 * SKIPPED_GAP], 0);
+        Arc::make_mut(&mut utterances.speech).break_off();
 
-        assert_eq!(spans, std::slice::from_ref(&(0..end)));
+        assert_eq!(utterances.spans(held.clone()), std::slice::from_ref(&held));
     }
 }

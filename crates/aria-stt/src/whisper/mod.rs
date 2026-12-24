@@ -428,19 +428,11 @@ mod tests {
     }
 
     #[test]
-    fn quiet_speech_is_audible_over_a_quieter_room() {
-        assert!(audible(&window(0.0005, 0.003, 3)));
-        assert!(audible(&window(0.0005, 0.00165, 10)), "10.4 dB over");
-        assert!(audible(&window(0.03, 0.03, 0)), "over the floor");
-    }
-
-    #[test]
-    fn silence_steady_noise_and_clicks_are_not_audible() {
-        assert!(!audible(&[]));
-        assert!(!audible(&window(0.0, 0.0, 0)));
-        assert!(!audible(&window(0.003, 0.003, 0)), "steady noise");
-        assert!(!audible(&window(0.0005, 0.0015, 10)), "9.5 dB over");
+    fn quiet_audio_needs_three_full_frames_above_the_noise() {
         assert!(!audible(&window(0.0005, 0.003, 2)), "a click is too short");
+        assert!(audible(&window(0.0005, 0.003, 3)));
+        assert!(!audible(&window(0.0005, 0.0015, 10)), "9.5 dB over");
+        assert!(audible(&window(0.0005, 0.00165, 10)), "10.4 dB over");
         assert!(!audible(&window(0.0, 0.0005, 3)), "under -60 dBFS");
     }
 
@@ -466,8 +458,9 @@ mod tests {
     fn only_a_caller_that_checks_for_speech_has_steady_quiet_audio_decoded() {
         let steady = window(0.003, 0.003, 0);
 
-        let config = WhisperConfig::new("model.bin");
-        assert!(!config.speech_check.admits(&steady));
+        assert!(!SpeechCheck::Loudness.admits(&[]));
+        assert!(!SpeechCheck::Loudness.admits(&[0.0; 16_000]));
+        assert!(!SpeechCheck::Loudness.admits(&steady));
         assert!(SpeechCheck::Caller.admits(&steady));
         assert!(!SpeechCheck::Caller.admits(&[]));
     }

@@ -6046,13 +6046,7 @@ mod tests {
             timed(&words.join(" "), &timings)
         }
         fn check<M: Mode>(name: &str, transcription: Transcription<impl Recognizer, M>) {
-            let audio = [
-                vec![0.0; QUIET],
-                vec![0.5; WORD],
-                vec![0.0; QUIET],
-                vec![0.6; WORD],
-            ]
-            .concat();
+            let audio = runs_of(&[(0.0, QUIET), (0.5, WORD), (0.0, QUIET), (0.6, WORD)]);
             let pipeline =
                 filtered_pipeline((), diarizer(VoiceByLevel), transcription, UnreachableSink);
             for own_voice_only in [false, true] {
