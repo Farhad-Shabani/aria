@@ -2,6 +2,9 @@ import SwiftUI
 
 struct GlassPane {
     static let group = "aria.pane"
+    /// Sharing `group` makes the wide blur flicker over a page that keeps changing.
+    static let rimGroup = "aria.pane.rim"
+    static let captureScale: CGFloat = 0.25
 
     let ground: Brightness
     let row: Brightness
@@ -31,8 +34,9 @@ struct GlassPane {
 final class GlassPaneView: NSView {
     private static let radius = PaneMetrics.radius
 
-    private let bent = WindowServerGlass.makeBackdrop(group: GlassPane.group)
-    private let core = WindowServerGlass.makeBackdrop(group: GlassPane.group)
+    private let capture = WindowServerGlass.makeCapture(group: GlassPane.group, scale: GlassPane.captureScale)
+    private let bent = WindowServerGlass.makeBackdrop(group: GlassPane.rimGroup)
+    private let core = WindowServerGlass.makeBackdrop(group: GlassPane.group, scale: GlassPane.captureScale)
 
     init(blur: CGFloat, glass: GlassPane) {
         super.init(frame: .zero)
@@ -44,7 +48,8 @@ final class GlassPaneView: NSView {
             [.blur(radius: 1.4, fillsEdges: true)] + glass.rim.filters, on: bent)
         WindowServerGlass.setFilters(
             [.blur(radius: blur, fillsEdges: true)] + glass.ground.filters, on: core)
-        for backdrop in [bent, core] { layer?.addSublayer(backdrop) }
+        // The capture goes first, or the wide blur picks up the rim.
+        for backdrop in [capture, bent, core] { layer?.addSublayer(backdrop) }
     }
 
     @available(*, unavailable)
@@ -57,7 +62,7 @@ final class GlassPaneView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        for backdrop in [bent, core] { backdrop.frame = bounds }
+        for backdrop in [capture, bent, core] { backdrop.frame = bounds }
         core.mask?.frame = bounds
         guard bounds.height >= Self.radius * 2, bounds.width >= Self.radius * 2 else { return }
 
@@ -87,7 +92,7 @@ final class GlassRowView: NSView {
     private static let shadowInset: CGFloat = 4
 
     private let dropShadow = CALayer()
-    private let backdrop = WindowServerGlass.makeBackdrop(group: GlassPane.group)
+    private let backdrop = WindowServerGlass.makeBackdrop(group: GlassPane.group, scale: GlassPane.captureScale)
 
     var scheme: ColorScheme? {
         didSet {
