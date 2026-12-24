@@ -30,7 +30,7 @@ use aria_kit::audio::{
     canonical_duration,
 };
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
-use aria_platform::delivery::{Caret, Destination, Placement};
+use aria_platform::delivery::{Application, Caret, Destination, Placement};
 use aria_primitives::error_chain;
 use aria_segmentation::pyannote::Pyannote;
 use aria_settings::StreamingSupport;
@@ -734,6 +734,21 @@ where
             control.request_recording_stop();
         }
         sinks.set_project(names.project().as_deref());
+        let target = sinks.target_application().cloned();
+        let typed = result
+            .is_ok()
+            .then(|| sinks.typed_application())
+            .flatten()
+            .map(|app| match &target {
+                Some(target) if target == app => std::borrow::Cow::Borrowed(target),
+                _ => std::borrow::Cow::Owned(app.clone()),
+            });
+        if let Some(target) = &target {
+            sinks.set_application(target);
+        }
+        if let Some(typed) = typed {
+            sinks.typed_into(&typed);
+        }
         sinks.recording_finished(&mut whole, result.as_ref().map(|_| ()));
         if let Ok(transcript) = &result {
             // The stop cue plays on this stage, so the sound must be back first.
@@ -2002,6 +2017,28 @@ where
     fn set_project(&mut self, project: Option<&Path>) {
         self.0.set_project(project);
         self.1.set_project(project);
+    }
+
+    fn target_application(&self) -> Option<&Application> {
+        self.0
+            .target_application()
+            .or_else(|| self.1.target_application())
+    }
+
+    fn set_application(&mut self, application: &Application) {
+        self.0.set_application(application);
+        self.1.set_application(application);
+    }
+
+    fn typed_application(&self) -> Option<&Application> {
+        self.0
+            .typed_application()
+            .or_else(|| self.1.typed_application())
+    }
+
+    fn typed_into(&mut self, application: &Application) {
+        self.0.typed_into(application);
+        self.1.typed_into(application);
     }
 
     fn dictation_finished(&mut self, result: Result<(), &DictationError>) -> usize {
@@ -7644,6 +7681,96 @@ mod tests {
         assert!(matches!(result, Err(DictationError::Cancelled)));
         assert_eq!(*finished.lock().unwrap(), [false], "history saves nothing");
         assert_eq!(stages.iter().last(), Some(DictationStage::Cancelled));
+    }
+
+    #[test]
+    fn history_learns_the_target_app_and_that_it_took_the_text_only_on_success() {
+        struct Listener(Vec<String>);
+
+        impl TranscriptSink for Listener {
+            type Error = DictationError;
+
+            fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+                Ok(())
+            }
+
+            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+                Ok(())
+            }
+
+            fn set_application(&mut self, application: &Application) {
+                self.0.push(format!("for {}", application.name));
+            }
+
+            fn typed_into(&mut self, application: &Application) {
+                self.0.push(format!("typed into {}", application.name));
+            }
+
+            fn recording_finished(
+                &mut self,
+                _recording: &mut RecordingReader,
+                _result: Result<(), &DictationError>,
+            ) {
+                self.0.push("finished".into());
+            }
+        }
+
+        struct Typist {
+            application: Application,
+            fails: bool,
+        }
+
+        impl TranscriptSink for Typist {
+            type Error = DictationError;
+
+            fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+                Ok(())
+            }
+
+            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+                if self.fails {
+                    return Err(DictationError::DeliveryTargetChanged);
+                }
+                Ok(())
+            }
+
+            fn target_application(&self) -> Option<&Application> {
+                Some(&self.application)
+            }
+
+            fn typed_application(&self) -> Option<&Application> {
+                Some(&self.application)
+            }
+        }
+
+        for (fails, expected) in [
+            (false, &["for Notes", "typed into Notes", "finished"][..]),
+            (true, &["for Notes", "finished"]),
+        ] {
+            let typist = Typist {
+                application: Application {
+                    name: "Notes".into(),
+                    bundle_id: None,
+                },
+                fails,
+            };
+            let (events, _stages) = stage_events();
+            let (_directory, capture) = capture();
+            let pipeline = DictationPipeline::new(
+                capture,
+                Transcription::complete(Answering("hello")),
+                (Listener(Vec::new()), typist),
+            );
+
+            let result = pipeline.run_observed(
+                settings(DeliveryMode::Complete, OutputMode::Insert),
+                &events,
+            );
+
+            assert_eq!(result.is_err(), fails);
+            let (listener, _) = &*pipeline.sinks();
+            assert_eq!(listener.0, expected);
+        }
     }
 
     #[test]

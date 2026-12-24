@@ -368,9 +368,8 @@ message RelayEvent {
   // what it heard. With auto-stop on, the same time without speech ends it
   // too.
   uint32 quiet_limit_ms = 8;
-  // On COMPLETED: whether the Mac's history keeps this text, as
-  // `Settings.history_enabled` read when the recording started. A phone
-  // keeps its own copy only when it does. Absent from a Mac before it said.
+  // On COMPLETED, the setting at recording start, not proof the Mac saved
+  // this text. Only true permits a phone copy. Absent on older Macs.
   optional bool history_enabled = 9;
 }
 

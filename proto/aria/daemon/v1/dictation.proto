@@ -28,7 +28,8 @@ message StartDictationRequest {
   StopMode stop_mode = 1;
   // Where the text goes besides back to the caller. Required.
   oneof route {
-    // Typed or copied, and saved to history when history is on.
+    // Type or copy. When enabled, history skips text typed entirely
+    // into Aria if it's still in front when dictation ends.
     DeliverRoute deliver = 2;
     // Handed back only: neither typed nor saved.
     TranscriptOnlyRoute transcript_only = 3;
