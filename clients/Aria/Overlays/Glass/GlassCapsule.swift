@@ -6,9 +6,6 @@ extension EnvironmentValues {
 }
 
 enum GlassCapsule {
-    static let enabledKey = "statusPillGlassEnabled"
-    static let isEnabledByDefault = true
-
     struct Under<Floor: View>: View {
         let look: GlassLook
         let model: GlassLookModel

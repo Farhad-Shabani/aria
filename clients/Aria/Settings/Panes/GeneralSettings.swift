@@ -10,8 +10,8 @@ struct GeneralSettings: View {
     @StateObject private var loginItem = LoginItem()
     @AppStorage(StatusController.enabledKey)
     private var statusPillEnabled = StatusController.isEnabledByDefault
-    @AppStorage(GlassCapsule.enabledKey)
-    private var showsGlass = GlassCapsule.isEnabledByDefault
+    @AppStorage(GlassSetting.enabledKey)
+    private var showsGlass = GlassSetting.isEnabledByDefault
     @AppStorage(GhostController.enabledKey)
     private var ghostTextEnabled = GhostController.isEnabledByDefault
     @AppStorage(CaptionState.enabledKey)
