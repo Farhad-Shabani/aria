@@ -31,8 +31,8 @@ struct SetupView: View {
                         .transition(change.transition)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                StepDots(state: state)
-                    .padding(.vertical, 18)
+                StepDashes(state: state)
+                    .padding(.vertical, 15)
                     .opacity(state.step.stage == nil ? 0 : 1)
                     .disabled(state.step.stage == nil)
                     .accessibilityHidden(state.step.stage == nil)
