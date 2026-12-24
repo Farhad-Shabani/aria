@@ -32,6 +32,6 @@ final class PaletteScrollBarTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         host.rootView = Fixture(height: 900, isHidden: false)
         let scroll = try XCTUnwrap(host.firstDescendant(NSScrollView.self))
-        try await waitOnScreen { scroll.verticalScroller?.controlSize == .small }
+        try await waitForViews { scroll.verticalScroller?.controlSize == .small }
     }
 }

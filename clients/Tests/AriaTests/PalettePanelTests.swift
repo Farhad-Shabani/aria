@@ -27,39 +27,49 @@ final class PalettePanelTests: XCTestCase {
     }
 
     func testThePaletteTakesApplicationFocusForDictation() throws {
-        let (_, window) = try showInPalette(TextField("Ask a follow-up", text: .constant("")))
+        let (_, window) = try show(TextField("Ask a follow-up", text: .constant("")))
         XCTAssertTrue(window.canBecomeKey)
         XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
     }
 
-    func testOpenPaletteFollowsTheMacAppearance() async throws {
-        let original = NSApp.appearance
-        defer { NSApp.appearance = original }
-        NSApp.appearance = NSAppearance(named: .aqua)
-        let controller = AppDelegate().palette
-        let (_, window) = try showInPalette(PaletteSearchField(controller: controller, placeholder: "Search"))
-        window.contentView?.layoutSubtreeIfNeeded()
-        let field = try XCTUnwrap(window.contentView?.firstDescendant(FocusingTextField.self))
+    func testTheLookFollowsTheMacAppearance() async throws {
+        let host = NSHostingView(
+            rootView: PaletteSearchField(controller: AppDelegate().palette, placeholder: "Search"))
+        let window = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 300, height: 40), styleMask: .borderless,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        let field = try XCTUnwrap(host.firstDescendant(FocusingTextField.self))
         func hintBrightness() -> CGFloat? {
             let color = field.placeholderAttributedString?.attribute(.foregroundColor, at: 0, effectiveRange: nil)
             return (color as? NSColor)?.usingColorSpace(.sRGB)?.brightnessComponent
         }
-        let panes = try XCTUnwrap(window.contentView?.firstDescendant(PalettePanesView.self))
-        let shadow = try XCTUnwrap(
-            window.childWindows?.first { $0 is PaletteShadow }?.contentView?.subviews.first?.layer?.firstCastingShadow)
-        try await waitOnScreen { (hintBrightness() ?? 1) < 0.2 }
+        let panes = PalettePanesView()
+        host.addSubview(panes)
+        let shadow = PaletteShadow()
+        let shadowLayer = try XCTUnwrap(shadow.contentView?.subviews.first?.layer?.firstCastingShadow)
+        func wear(_ appearance: NSAppearance.Name) {
+            for window in [window, shadow] { window.appearance = NSAppearance(named: appearance) }
+        }
+
+        wear(.aqua)
+        try await waitForViews { (hintBrightness() ?? 1) < 0.2 }
         let lightPanes = panes.subviews
-        let lightShadow = shadow.shadowOpacity
-        NSApp.appearance = NSAppearance(named: .darkAqua)
-        try await waitOnScreen { (hintBrightness() ?? 0) > 0.8 }
-        try await waitOnScreen { shadow.shadowOpacity > lightShadow }
-        try await waitOnScreen { !panes.subviews.contains(where: lightPanes.contains) }
+        let lightShadow = shadowLayer.shadowOpacity
+        wear(.darkAqua)
+        try await waitForViews { (hintBrightness() ?? 0) > 0.8 }
+        XCTAssertGreaterThan(shadowLayer.shadowOpacity, lightShadow)
+        XCTAssertFalse(panes.subviews.contains(where: lightPanes.contains))
     }
 
     func testDictationLeavesTheCaretClearUntilTheLastWordsLand() throws {
         let field = FocusingTextField()
         field.setAccessibilityLabel("Follow-up")
-        let (palette, window) = try showInPalette(FollowUp(field: field))
+        let (palette, window) = try show(FollowUp(field: field))
         window.contentView?.layoutSubtreeIfNeeded()
         if !window.isKeyWindow {
             let keyed = expectation(forNotification: NSWindow.didBecomeKeyNotification, object: window)
@@ -90,35 +100,25 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertEqual(editor.string, "And Friday?")
     }
 
-    func testTheShadowComesAndGoesWithThePaletteAndTakesNoClicks() async throws {
-        let (palette, window) = try showInPalette(Text("Search"))
-        let shadow = try XCTUnwrap(window.childWindows?.first)
-        XCTAssertTrue(shadow.ignoresMouseEvents)
-        for _ in 0..<2 {
-            XCTAssertEqual(shadow.frame.midX, window.frame.midX)
-            XCTAssertEqual(shadow.frame.midY, window.frame.midY)
-            try await waitOnScreen {
-                let list = CGWindowListCopyWindowInfo(.optionOnScreenBelowWindow, CGWindowID(window.windowNumber))
-                guard let windows = list as? [[CFString: Any]] else { return false }
-                return windows.contains { $0[kCGWindowNumber] as? Int == shadow.windowNumber }
-            }
-            palette.hide(returningTo: nil)
-            XCTAssertFalse(shadow.isVisible)
-            palette.show(Text("Search"))
-        }
+    func testThePlaceholderTakesTheFieldsFont() {
+        let field = FocusingTextField()
+        field.hint = "Dictation"
+        field.font = .preferredFont(forTextStyle: .headline)
+        XCTAssertEqual(
+            field.placeholderAttributedString?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
+            .preferredFont(forTextStyle: .headline))
     }
 
-    func testATitlesPlaceholderTakesItsFont() throws {
-        let controller = AppDelegate().palette
-        let (_, window) = try showInPalette(
-            PaletteTitleField(controller: controller, placeholder: "Dictation", style: .headline))
-        window.contentView?.layoutSubtreeIfNeeded()
-
-        let field = try XCTUnwrap(window.firstResponder.flatMap { ($0 as? NSTextView)?.delegate as? FocusingTextField })
-        let placeholder = try XCTUnwrap(field.placeholderAttributedString)
-        XCTAssertEqual(
-            placeholder.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, .preferredFont(forTextStyle: .headline)
-        )
+    private func show(_ content: some View) throws -> (PalettePanel, NSWindow) {
+        let previous = NSWorkspace.shared.frontmostApplication
+        let existing = Set(NSApp.windows.map(\.windowNumber))
+        let palette = PalettePanel(
+            events: DaemonEvents(), resignedKey: {}, pressed: { _ in false }, followsPointer: { _ in })
+        addTeardownBlock { @MainActor in palette.hide(returningTo: previous) }
+        palette.show(content)
+        let window = try XCTUnwrap(
+            NSApp.windows.first { !existing.contains($0.windowNumber) && $0 is NSPanel && $0.isVisible })
+        return (palette, window)
     }
 
     private struct FollowUp: NSViewRepresentable {

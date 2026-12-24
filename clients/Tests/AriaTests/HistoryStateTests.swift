@@ -239,9 +239,14 @@ final class HistoryStateTests: XCTestCase {
             throw HistoryFailure.failed
         }
     ) -> PaletteController {
+        let app = AppDelegate()
         var effects = Chats.Effects.live
         effects.resolve = resolve
-        let controller = paletteController(history: history, chats: Chats(effects: effects))
+        let controller = PaletteController(
+            prompts: app.promptHotkeys, ask: app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
+            history: history, chats: Chats(effects: effects), unsaved: app.unsavedTranscripts, events: DaemonEvents(),
+            setup: app.setupStatus, settingsHealth: app.settingsHealth, announcements: app.announcements,
+            openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {})
         controller.model.keepsHistory = keepsHistory
         return controller
     }
