@@ -363,6 +363,7 @@ final class PaletteTests: XCTestCase {
         let resting = PaletteActions(model: model, detail: detail, hasFrontApp: true)
         XCTAssertEqual(resting.followUpReturn, .type("Text 2"))
         XCTAssertEqual(resting.returnTitle(typingInto: "Notes"), "Type into Notes")
+        XCTAssertEqual(resting.askField, .on(hint: "Ask about this dictation"))
 
         model.followUp = "Make it shorter"
         XCTAssertEqual(
@@ -372,6 +373,7 @@ final class PaletteTests: XCTestCase {
         let onResult = PaletteActions(model: model, detail: detail, hasFrontApp: false)
         XCTAssertEqual(
             onResult.followUpReturn, .start(quote: "Short.", entry: 2), "the focused result, with no app in front")
+        XCTAssertEqual(onResult.askField, .on(hint: "Ask about this result"))
         XCTAssertEqual(onResult.returnTitle(typingInto: nil), "Ask")
     }
 
@@ -397,6 +399,9 @@ final class PaletteTests: XCTestCase {
         ask.kind = .ask(reply: "Noon.")
 
         XCTAssertNil(PaletteActions(model: model, detail: ask, hasFrontApp: true).followUpQuote)
+        XCTAssertEqual(
+            PaletteActions(model: model, detail: ask).askField, .off(hint: "Select a result to ask about it"),
+            "the field stays while the keys move between the reply and its results")
         model.moveDetailFocus(by: 1, on: 2)
         XCTAssertEqual(
             PaletteActions(model: model, detail: ask, hasFrontApp: true).followUpReturn,
@@ -415,13 +420,13 @@ final class PaletteTests: XCTestCase {
         let tooLong = PaletteActions(model: model, detail: long, hasFrontApp: true)
         let partlyRead = PaletteActions(model: model, detail: partial, hasFrontApp: true)
 
-        XCTAssertEqual(tooLong.quoteFits, false)
+        XCTAssertEqual(tooLong.askField, .off(hint: "Too long to ask about"))
         XCTAssertNil(tooLong.followUpReturn)
         model.followUp = ""
         XCTAssertNil(
             PaletteActions(model: model, detail: long, hasFrontApp: true).followUpReturn,
             "too long to type, so Return offers nothing")
-        XCTAssertNil(partlyRead.quoteFits)
+        XCTAssertNil(partlyRead.askField, "the title keeps the top, with nothing to ask about")
         XCTAssertNil(partlyRead.followUpReturn)
     }
 
@@ -651,6 +656,21 @@ final class PaletteTests: XCTestCase {
             HistorySection.allCases.map { .showHistory($0) } + [.clearHistory])
     }
 
+    func testASectionsFormerNameFindsItRatherThanStartingAChat() {
+        var model = openModel()
+        model.keepsHistory = true
+        for (name, section) in [
+            ("Dictation History", HistorySection.dictation), ("transcription history", .systemTranscription),
+            ("chat hist", .chat),
+        ] {
+            model.query = name
+            XCTAssertEqual(model.selected?.command?.action, .showHistory(section))
+        }
+        model.replace(skills: [.skill(name: "chat", assistantID: .claudeCode)])
+        model.query = "/chat history"
+        XCTAssertEqual(model.selected?.command?.action, .showHistory(.chat), "not a message to the skill")
+    }
+
     func testTheAskCommandNamesTheChosenAssistant() {
         var model = openModel()
         let askTitle = { model.commands.first { $0.action == .startAsk }?.title }
@@ -830,7 +850,8 @@ final class PaletteTests: XCTestCase {
         try await withSearchField { controller, editor, host in
             let owner: AnyObject? = editor.delegate
             let field = try XCTUnwrap(owner as? FocusingTextField)
-            XCTAssertEqual(field.placeholderString, "Type / for commands, search history, or start a chat")
+            XCTAssertEqual(
+                field.placeholderAttributedString?.string, "Type / for commands, search history, or start a chat")
             for text in ["/", "model"] {
                 editor.insertText(text, replacementRange: editor.selectedRange())
                 host.layoutSubtreeIfNeeded()
@@ -865,8 +886,98 @@ final class PaletteTests: XCTestCase {
     }
 
     @MainActor
+    private func settle(_ host: NSView, for duration: Duration) async throws {
+        try await Task.sleep(for: duration)
+        host.layoutSubtreeIfNeeded()
+    }
+
+    @MainActor
+    func testSlashShowsTheFirstCommandAfterTheListHasScrolled() async throws {
+        // A short list hides scroll position errors because it always starts at the top.
+        let skills = (1...30).map { ChatGuide.skill(name: "skill-\($0)", assistantID: .claudeCode) }
+        try await withSearchField(skills: skills) { controller, _, host in
+            controller.model.replace(skills: skills)
+            let entries = (0..<10).map { Self.entry(UInt64(10 - $0), at: 1_000_000 - Double($0) * 9000) }
+            controller.model.replace(history: .init(query: "", section: nil, items: entries))
+            let list = try XCTUnwrap(host.firstDescendant(NSScrollView.self))
+            try await settle(host, for: .milliseconds(300))
+            controller.model.moveSelection(by: 9)
+            try await settle(host, for: .milliseconds(300))
+            XCTAssertGreaterThan(list.contentView.bounds.minY + list.contentInsets.top, PaletteBarMetrics.listInset)
+            controller.model.query = "/"
+            try await settle(host, for: .milliseconds(300))
+            XCTAssertEqual(controller.model.selected, controller.model.items.first)
+            let gap = -list.contentView.bounds.minY
+            XCTAssertEqual(gap, PaletteBarMetrics.listInset, accuracy: 0.5)
+        }
+    }
+
+    @MainActor
+    func testTheHighlightFollowsTheSelectedRow() async throws {
+        try await withSearchField(ground: .glass) { controller, _, host in
+            controller.model.query = "/"
+            @MainActor func highlight() async throws -> CGRect {
+                try await settle(host, for: .milliseconds(400))
+                let row = try XCTUnwrap(host.firstDescendant(GlassRowView.self))
+                return row.convert(row.bounds, to: host)
+            }
+            let first = try await highlight()
+            controller.model.moveSelection(by: 2)
+            let third = try await highlight()
+
+            XCTAssertEqual(first.height, PaletteRowMetrics.height, accuracy: 0.5)
+            XCTAssertEqual(third.minY - first.minY, 2 * PaletteRowMetrics.height, accuracy: 0.5)
+        }
+    }
+
+    @MainActor
+    func testTheHighlightKeepsClearOfThePillsWhereverTheListScrolls() async throws {
+        try await withSearchField(ground: .glass) { controller, _, host in
+            let entries = (0..<20).map { Self.entry(UInt64(20 - $0), at: 1_000_000 - Double($0) * 9000) }
+            controller.model.replace(history: .init(query: "", section: nil, items: entries))
+            let list = try XCTUnwrap(host.firstDescendant(NSScrollView.self))
+            @MainActor func gap() async throws -> CGFloat {
+                try await settle(host, for: .milliseconds(120))
+                let row = try XCTUnwrap(host.firstDescendant(GlassRowView.self))
+                return row.convert(row.bounds, to: host).minY - list.convert(list.bounds, to: host).minY
+            }
+            _ = try await gap()
+            controller.model.moveSelection(by: 15)
+            _ = try await gap()
+            for _ in 0..<15 {
+                controller.model.moveSelection(by: -1)
+                let gap = try await gap()
+                XCTAssertGreaterThanOrEqual(gap, PaletteBarMetrics.listInset - 0.5)
+            }
+
+            let rest = list.contentView.bounds.minY
+            let below = try await gap()
+            list.contentView.scroll(to: CGPoint(x: 0, y: rest + below))
+            list.reflectScrolledClipView(list.contentView)
+            let scrolled = try await gap()
+            XCTAssertGreaterThan(scrolled, 0)
+        }
+    }
+
+    @MainActor
+    func testPaletteGroundRespectsTheGlassChoiceAndAccessibilitySettings() {
+        XCTAssertEqual(
+            PaletteGround(isGlassEnabled: true, reduceTransparency: false, increaseContrast: false),
+            WindowServerGlass.isAvailable ? .glass : .frost)
+        XCTAssertEqual(
+            PaletteGround(isGlassEnabled: true, reduceTransparency: true, increaseContrast: false), .frost)
+        XCTAssertEqual(
+            PaletteGround(isGlassEnabled: true, reduceTransparency: false, increaseContrast: true), .highContrast)
+        XCTAssertEqual(
+            PaletteGround(isGlassEnabled: true, reduceTransparency: true, increaseContrast: true), .highContrast)
+        XCTAssertEqual(
+            PaletteGround(isGlassEnabled: false, reduceTransparency: false, increaseContrast: false), .frost)
+    }
+
+    @MainActor
     private func withSearchField(
-        skills: [ChatGuide] = [], _ check: @MainActor (PaletteController, NSTextView, NSView) async throws -> Void
+        skills: [ChatGuide] = [], ground: PaletteGround = .frost,
+        _ check: @MainActor (PaletteController, NSTextView, NSView) async throws -> Void
     ) async throws {
         let app = AppDelegate()
         let controller = app.palette
@@ -877,7 +988,8 @@ final class PaletteTests: XCTestCase {
             rootView: PaletteCommandsPage(
                 controller: controller, systemTranscription: app.systemTranscriptionStatus, history: app.history,
                 unsaved: app.unsavedTranscripts, chats: app.chats, microphones: controller.microphones,
-                listSkills: { skills }, announce: { _ in }))
+                listSkills: { skills }, announce: { _ in }
+            ).paletteGround(ground))
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: PalettePanel.size),
             styleMask: .borderless, backing: .buffered, defer: false)

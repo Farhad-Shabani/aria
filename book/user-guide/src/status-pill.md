@@ -13,8 +13,8 @@ happening. Its color tells the state:
 - **Gray:** stopped short, such as with no text field.
 - **White exclamation point:** something went wrong.
 
-On macOS 27 and later, the pill is clear glass that shows what's behind it. To
-make it solid, turn off **Glass status pill** in **Settings → General**.
+If the pill is too transparent, turn off **Glass status pill and search bar**
+in **Settings → General**.
 
 ## While you dictate
 

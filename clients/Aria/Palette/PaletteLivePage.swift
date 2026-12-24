@@ -110,7 +110,7 @@ struct UnlabeledSpeakersNote: View {
     var body: some View {
         HStack(spacing: 8) {
             Label(SystemTranscriptionStatus.unlabeledNote, systemImage: "person.2.slash")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PaneInk.dim)
             Spacer(minLength: 8)
             switch fix {
             case .download:
@@ -118,7 +118,7 @@ struct UnlabeledSpeakersNote: View {
                     .buttonStyle(.link)
             case .nextTranscription:
                 Text("Your next transcription labels speakers.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PaneInk.dim)
             case .settingsFile:
                 Button("Open Settings File", action: openSettingsFile)
                     .buttonStyle(.link)

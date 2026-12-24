@@ -412,7 +412,7 @@ final class Chats: ObservableObject {
             defer { if !Task.isCancelled { rereading = nil } }
             do {
                 let page = try await effects.read(key, nil)
-                guard !Task.isCancelled, shown?.key == key else { return }
+                guard !Task.isCancelled else { return }
                 changeShown { $0.replace(ended, with: page) }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -428,10 +428,10 @@ final class Chats: ObservableObject {
             defer { if !Task.isCancelled { reading = nil } }
             do {
                 let page = try await effects.read(key, before)
-                guard !Task.isCancelled, shown?.key == key else { return }
+                guard !Task.isCancelled else { return }
                 changeShown { $0.merge(page) }
             } catch {
-                guard !Task.isCancelled, shown?.key == key else { return }
+                guard !Task.isCancelled else { return }
                 // Nothing saved yet, such as an ask still replying in a chat just begun.
                 if error as? HistoryFailure == .missing { return }
                 self.error = error as? HistoryFailure ?? .failed

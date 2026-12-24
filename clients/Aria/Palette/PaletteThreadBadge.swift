@@ -11,7 +11,7 @@ struct PaletteThreadBadge: View {
             Image(systemName: isOpen ? "chevron.down" : "chevron.forward")
                 .imageScale(.small)
                 .font(.caption.weight(.bold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PaneInk.onChip)
         }
         .buttonStyle(.paletteBadge)
         .help(isOpen ? "Hide Results (←)" : "Show Results (→)")

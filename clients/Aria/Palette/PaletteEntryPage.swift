@@ -5,18 +5,17 @@ struct PaletteEntryPage: View {
     @ObservedObject var history: HistoryState
 
     var body: some View {
-        PaletteBars {
-            header
+        PaletteAskBars(controller: controller) {
+            title
+        } detail: {
+            if let entry = history.detail { Text(entry.placeAndTime) }
         } content: {
             content.disabled(history.isClearing)
         } bottom: {
-            VStack(spacing: 0) {
-                PaletteTextFollowUp(controller: controller)
-                PaletteFooter {
-                    footerNote
-                } actions: {
-                    actions
-                }
+            PaletteFooter {
+                footerNote
+            } actions: {
+                actions
             }
         }
         .onChange(of: history.selectedID) { _, id in
@@ -27,17 +26,12 @@ struct PaletteEntryPage: View {
         .announcingNotes(of: history)
     }
 
-    private var header: some View {
-        PaletteHeader(back: controller.escape) {
-            if let entry = history.detail, entry.id == controller.model.renamingID {
-                PaletteTitleField(controller: controller, placeholder: entry.kind.title, style: .headline)
-            } else {
-                Text(history.detail.map { $0.title ?? $0.kind.title } ?? "History")
-            }
-        } detail: {
-            if let entry = history.detail {
-                Text(entry.created.formatted(date: .abbreviated, time: .shortened))
-            }
+    @ViewBuilder
+    private var title: some View {
+        if let entry = history.detail, entry.id == controller.model.renamingID {
+            PaletteTitleField(controller: controller, placeholder: entry.kind.title, style: .headline)
+        } else {
+            Text(history.detail.map { $0.title ?? $0.kind.title } ?? "History")
         }
     }
 

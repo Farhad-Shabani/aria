@@ -16,15 +16,16 @@ struct StatusPillView: View {
     let level: LiveLevel
     @ObservedObject var glass: GlassLookModel
 
-    @AppStorage(GlassCapsule.enabledKey) private var isGlassEnabled = GlassCapsule.isEnabledByDefault
+    @AppStorage(GlassSetting.enabledKey) private var isGlassEnabled = GlassSetting.isEnabledByDefault
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let state = pill.state
         let label = pill.label
-        let showsGlass =
-            isGlassEnabled && WindowServerGlass.isAvailable && !reduceTransparency && contrast != .increased
+        let showsGlass = GlassSetting.showsGlass(
+            isEnabled: isGlassEnabled, reduceTransparency: reduceTransparency,
+            increaseContrast: contrast == .increased)
         let look = showsGlass ? glass.look : nil
         HStack(spacing: 7) {
             Mark(

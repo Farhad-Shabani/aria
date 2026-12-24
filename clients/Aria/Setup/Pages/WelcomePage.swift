@@ -3,16 +3,18 @@ import SwiftUI
 /// Says what Aria gives, as Apple's own welcome screens do. Setup's chores
 /// wait for Customize….
 struct WelcomePage: View {
+    private static let step = SetupState.Step.welcome
+
     @ObservedObject var state: SetupState
     @ScaledMetric(relativeTo: .body) private var symbolHeight: CGFloat = 22
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(state.step.title)
+            Text(Self.step.title)
                 .setupTitle()
-            if let caption = state.step.caption {
+            if let caption = Self.step.caption {
                 Text(caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PaneInk.dim)
                     .padding(.top, SetupMetrics.titleGap)
             }
             HStack(alignment: .top, spacing: 16) {
@@ -46,8 +48,8 @@ struct WelcomePage: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(SetupMetrics.rowInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: SetupMetrics.cardRadius))
-        .overlay(RoundedRectangle(cornerRadius: SetupMetrics.cardRadius).strokeBorder(BrandColor.hairline))
+        .background { PaneLight() }
+        .background(.ultraThinMaterial, in: .pane(radius: PaneMetrics.radius))
         .accessibilityElement(children: .combine)
     }
 }

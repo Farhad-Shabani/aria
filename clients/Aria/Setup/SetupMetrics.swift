@@ -2,9 +2,8 @@ import SwiftUI
 
 /// Sizes setup's pages share, so a change to one reaches them all.
 enum SetupMetrics {
-    static let cardRadius: CGFloat = 14
     /// Buttons and fields.
-    static let controlRadius: CGFloat = 8
+    static let controlRadius: CGFloat = 12
     static let rowInset: CGFloat = 16
     static let rowPadding: CGFloat = 10
     /// A `StepDrawing`'s canvas, and the least height a card leaves for any

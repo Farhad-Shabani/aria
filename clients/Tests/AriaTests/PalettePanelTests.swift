@@ -32,6 +32,40 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
     }
 
+    func testTheLookFollowsTheMacAppearance() async throws {
+        let host = NSHostingView(
+            rootView: PaletteSearchField(controller: AppDelegate().palette, placeholder: "Search"))
+        let window = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 300, height: 40), styleMask: .borderless,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        let field = try XCTUnwrap(host.firstDescendant(FocusingTextField.self))
+        func hintBrightness() -> CGFloat? {
+            let color = field.placeholderAttributedString?.attribute(.foregroundColor, at: 0, effectiveRange: nil)
+            return (color as? NSColor)?.usingColorSpace(.sRGB)?.brightnessComponent
+        }
+        let panes = PalettePanesView()
+        host.addSubview(panes)
+        let shadow = PaletteShadow()
+        let shadowLayer = try XCTUnwrap(shadow.contentView?.subviews.first?.layer?.firstCastingShadow)
+        func wear(_ appearance: NSAppearance.Name) {
+            for window in [window, shadow] { window.appearance = NSAppearance(named: appearance) }
+        }
+
+        wear(.aqua)
+        try await waitForViews { (hintBrightness() ?? 1) < 0.2 }
+        let lightPanes = panes.subviews
+        let lightShadow = shadowLayer.shadowOpacity
+        wear(.darkAqua)
+        try await waitForViews { (hintBrightness() ?? 0) > 0.8 }
+        XCTAssertGreaterThan(shadowLayer.shadowOpacity, lightShadow)
+        XCTAssertFalse(panes.subviews.contains(where: lightPanes.contains))
+    }
+
     func testDictationLeavesTheCaretClearUntilTheLastWordsLand() throws {
         let field = FocusingTextField()
         field.setAccessibilityLabel("Follow-up")
@@ -44,26 +78,35 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertTrue(field.window === window)
         XCTAssertTrue(window.isKeyWindow)
         XCTAssertNotNil(field.currentEditor())
-        XCTAssertEqual(field.placeholderString, "Ask a follow-up")
+        XCTAssertEqual(field.placeholderAttributedString?.string, "Ask a follow-up")
         let start = StatusEvents.dictation(.recording) { $0.route = .deliver }
         for end in [Aria_Daemon_V1_DictationStage.delivered, .failed, .cancelled, nil] {
             palette.apply(start)
-            XCTAssertNil(field.placeholderString)
+            XCTAssertNil(field.placeholderAttributedString?.string)
             XCTAssertEqual(field.accessibilityLabel(), "Follow-up")
             field.hint = "Ask a follow-up"
             palette.apply(StatusEvents.dictation(.segmentDelivered))
             palette.apply(StatusEvents.dictation(.transcribing))
-            XCTAssertNil(field.placeholderString)
+            XCTAssertNil(field.placeholderAttributedString?.string)
             palette.apply(end.map { StatusEvents.dictation($0) })
-            XCTAssertEqual(field.placeholderString, "Ask a follow-up")
+            XCTAssertEqual(field.placeholderAttributedString?.string, "Ask a follow-up")
         }
         palette.apply(StatusEvents.dictation(.recording) { $0.route = .transcriptOnly })
-        XCTAssertEqual(field.placeholderString, "Ask a follow-up")
+        XCTAssertEqual(field.placeholderAttributedString?.string, "Ask a follow-up")
         palette.apply(start)
         let editor = try XCTUnwrap(field.currentEditor())
         editor.string = "And Friday?"
         palette.apply(StatusEvents.dictation(.delivered))
         XCTAssertEqual(editor.string, "And Friday?")
+    }
+
+    func testThePlaceholderTakesTheFieldsFont() {
+        let field = FocusingTextField()
+        field.hint = "Dictation"
+        field.font = .preferredFont(forTextStyle: .headline)
+        XCTAssertEqual(
+            field.placeholderAttributedString?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
+            .preferredFont(forTextStyle: .headline))
     }
 
     private func show(_ content: some View) throws -> (PalettePanel, NSWindow) {
@@ -83,5 +126,11 @@ final class PalettePanelTests: XCTestCase {
 
         func makeNSView(context: Context) -> FocusingTextField { field }
         func updateNSView(_ field: FocusingTextField, context: Context) { field.hint = "Ask a follow-up" }
+    }
+}
+
+extension CALayer {
+    fileprivate var firstCastingShadow: CALayer? {
+        shadowPath != nil ? self : sublayers?.lazy.compactMap(\.firstCastingShadow).first
     }
 }

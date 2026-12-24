@@ -26,23 +26,15 @@ struct PaletteSectionPills: View {
                     Text("All")
                 }
             }
-            .frame(minWidth: 18)
-            .foregroundStyle(isSelected ? AnyShapeStyle(.background) : AnyShapeStyle(.secondary))
-            .paletteCapsule(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.quinary))
+            .foregroundStyle(isSelected ? AnyShapeStyle(.background) : AnyShapeStyle(PaneInk.onChip))
+            .font(.callout)
+            .frame(width: 40, height: PaletteBarMetrics.pillHeight)
+            .background(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(PaneInk.chip), in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(section?.historyTitle ?? "All History")
-        .accessibilityLabel(section?.historyTitle ?? "All History")
+        .help(section?.title ?? "All History")
+        .accessibilityLabel(section?.title ?? "All History")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-extension View {
-    func paletteCapsule(_ fill: AnyShapeStyle = AnyShapeStyle(.quinary)) -> some View {
-        font(.callout)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(fill, in: Capsule())
     }
 }

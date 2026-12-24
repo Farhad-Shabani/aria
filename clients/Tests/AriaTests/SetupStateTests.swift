@@ -773,7 +773,7 @@ final class SetupStateTests: XCTestCase {
         await waitUntil { state.step == .voice }
     }
 
-    func testTheDotsReturnOnlyToStepsWalkedSinceTheInstall() async {
+    func testTheDashesReturnOnlyToStepsWalkedSinceTheInstall() async {
         let harness = Harness()
         let state = await walkToTryOut(harness)
         state.next()

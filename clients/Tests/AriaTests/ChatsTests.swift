@@ -121,10 +121,11 @@ final class ChatsTests: XCTestCase {
         return chats
     }
 
-    private func opened(_ harness: Harness, keepsHistory: Bool) -> Chats {
+    private func opened(_ harness: Harness, keepsHistory: Bool) async -> Chats {
         let chats = Chats(effects: harness.effects)
         chats.keepsHistory = keepsHistory
         chats.open(Self.key, folder: "/code/aria")
+        if keepsHistory { await waitUntil { harness.page != nil } }
         return chats
     }
 
@@ -205,7 +206,7 @@ final class ChatsTests: XCTestCase {
 
     func testARefusedTypedFollowUpReportsTheChatErrorWithoutFolderAdvice() async throws {
         let harness = Harness()
-        let chats = opened(harness, keepsHistory: false)
+        let chats = await opened(harness, keepsHistory: false)
 
         XCTAssertTrue(chats.send("And dinner?"))
         await waitUntil { !harness.tickets.isEmpty }
@@ -252,7 +253,7 @@ final class ChatsTests: XCTestCase {
     func testOpeningShowsTheAsksTheDaemonStillRunsAfterTheSavedOnes() async {
         let harness = Harness()
         harness.holdsLists = true
-        let chats = opened(harness, keepsHistory: true)
+        let chats = await opened(harness, keepsHistory: true)
         await waitUntil { harness.lists.count == 1 && harness.page != nil }
 
         harness.lists[0].resume(
@@ -273,7 +274,7 @@ final class ChatsTests: XCTestCase {
     func testWithHistoryOffOpeningStillShowsTheAsksTheDaemonRuns() async {
         let harness = Harness()
         harness.holdsLists = true
-        let chats = opened(harness, keepsHistory: false)
+        let chats = await opened(harness, keepsHistory: false)
         await waitUntil { harness.lists.count == 1 }
 
         harness.lists[0].resume(returning: [Self.pending(8, "And dinner?", running: true)])
@@ -286,7 +287,7 @@ final class ChatsTests: XCTestCase {
     func testAnAskThatRepliesWhileItIsListedShowsItsReply() async {
         let harness = Harness()
         harness.holdsLists = true
-        let chats = opened(harness, keepsHistory: false)
+        let chats = await opened(harness, keepsHistory: false)
         await waitUntil { harness.lists.count == 1 }
 
         chats.apply(Self.event(8, .replied, text: "Seven."))
@@ -298,7 +299,7 @@ final class ChatsTests: XCTestCase {
     func testAnAskTheDaemonListsBeforeItsTicketComesShowsOnce() async {
         let harness = Harness()
         harness.holdsLists = true
-        let chats = opened(harness, keepsHistory: false)
+        let chats = await opened(harness, keepsHistory: false)
         await waitUntil { harness.lists.count == 1 }
         XCTAssertTrue(chats.send("And dinner?"))
         await waitUntil { harness.tickets.count == 1 }
@@ -361,8 +362,7 @@ final class ChatsTests: XCTestCase {
 
     func testSavedAsksMergeWithTheOnesAskedHereByTheirEntry() async {
         let harness = Harness()
-        let chats = opened(harness, keepsHistory: true)
-        await waitUntil { harness.page != nil }
+        let chats = await opened(harness, keepsHistory: true)
         XCTAssertTrue(chats.send("And dinner?"))
         await waitUntil { harness.tickets.count == 1 }
         harness.tickets[0].resume(returning: 7)
@@ -381,8 +381,7 @@ final class ChatsTests: XCTestCase {
 
     func testASavedCopyReadBeforeTheReplyGivesWayToTheAskAskedHere() async {
         let harness = Harness()
-        let chats = opened(harness, keepsHistory: true)
-        await waitUntil { harness.page != nil }
+        let chats = await opened(harness, keepsHistory: true)
         XCTAssertTrue(chats.send("And dinner?"))
         await waitUntil { harness.tickets.count == 1 }
         harness.tickets[0].resume(returning: 7)
@@ -443,7 +442,7 @@ final class ChatsTests: XCTestCase {
 
     func testAnEarlierReadThatFailedReadsTheSamePageAgain() async {
         let harness = Harness()
-        let chats = opened(harness, keepsHistory: true)
+        let chats = await opened(harness, keepsHistory: true)
         await waitUntil { harness.reads.count == 1 }
         harness.page?.resume(returning: ChatPage(asks: [Self.saved(5, at: 1)], older: 5))
         await waitUntil { chats.shown?.older == 5 }
@@ -790,7 +789,7 @@ final class ChatsTests: XCTestCase {
     }
 
     func testARenameMovesTheShownChatAndItsRecordingToTheNewName() async throws {
-        let chats = opened(Harness(), keepsHistory: false)
+        let chats = await opened(Harness(), keepsHistory: false)
         let renamed = ChatKey(assistantID: .claudeCode, name: "Lunch plans")
         let submitted = try await chats.askSpoken(
             .followUp(Self.key),
@@ -806,5 +805,13 @@ final class ChatsTests: XCTestCase {
             }, onFailure: { _ in XCTFail() })
         XCTAssertFalse(submitted)
         XCTAssertTrue(chats.takesFollowUp)
+    }
+
+    func testARenameKeepsThePageBeingRead() async {
+        let harness = Harness()
+        let chats = await opened(harness, keepsHistory: true)
+        chats.renamed(Self.key, to: ChatKey(assistantID: .claudeCode, name: "Lunch plans"))
+        harness.page?.resume(returning: ChatPage(asks: [], older: 3))
+        await waitUntil { chats.shown?.older == 3 }
     }
 }

@@ -25,15 +25,14 @@ struct SetupView: View {
                 mood: seaMood, progress: seaProgress, news: horizonNews,
                 isListening: state.voiceSampling?.isListening == true)
             VStack(spacing: 0) {
-                // Outgoing and incoming pages overlap here. Keyed by order, so Done keeps Open Aria's page.
                 ZStack {
                     page
-                        .id(state.step.order)
-                        .transition(transition)
+                        .id(pageID)
+                        .transition(change.transition)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                StepDots(state: state)
-                    .padding(.vertical, 18)
+                StepDashes(state: state)
+                    .padding(.vertical, 15)
                     .opacity(state.step.stage == nil ? 0 : 1)
                     .disabled(state.step.stage == nil)
                     .accessibilityHidden(state.step.stage == nil)
@@ -71,21 +70,23 @@ struct SetupView: View {
             hero { WelcomePage(state: state) }
         case .failed(let message):
             hero { FailedPage(message: message) }
-        case .choices:
-            step { EnginesPage(state: state) }
-        case .applying:
-            step { InstallingPage(state: state) }
-        case .grant:
-            step { GrantPage(ariaKey: state.ariaKeyState) }
-        case .voice:
-            step { VoicePage(state: state) }
-        case .tryOut:
-            step { TryOutPage(state: state, ariaKey: ariaKey, askCombo: askCombo) }
-        case .phone:
-            step { PhonePage(phase: phonePhase, pairing: pairing) }
-        case .openAria, .done:
-            step { OpenAriaPage(state: state, shortcut: openAriaShortcut) }
+        case .choices, .applying, .grant, .voice, .tryOut, .phone, .openAria, .done:
+            cardPage
         }
+    }
+
+    /// A shared page identity prevents overlapping cards during transitions.
+    /// Reduce Motion uses separate pages so the card fades instead of resizing.
+    private var pageID: Int {
+        switch state.step {
+        case .inspecting, .intro, .welcome, .failed: state.step.order
+        case .choices, .applying, .grant, .voice, .tryOut, .phone, .openAria, .done:
+            reduceMotion ? state.step.order : SetupProgress.Stage.engines.rawValue
+        }
+    }
+
+    private var change: StepChange {
+        StepChange(page: state.step.order, slide: reduceMotion ? 0 : state.isMovingForward ? 12 : -12)
     }
 
     private func hero(@ViewBuilder content: () -> some View) -> some View {
@@ -96,33 +97,50 @@ struct SetupView: View {
         .padding(.horizontal, Self.margin)
     }
 
-    private func step(@ViewBuilder card: () -> some View) -> some View {
+    private var cardPage: some View {
         HStack(spacing: Self.columnGap) {
-            VStack(alignment: .leading, spacing: 0) {
-                // Back floats above the title, so the words center on the card and its drawing.
-                Text(state.step.title)
-                    .setupTitle()
-                    .overlay(alignment: .topLeading) {
-                        back.alignmentGuide(.top) { $0[.bottom] + Self.backGap }
-                    }
-                if let caption = state.step.caption {
-                    Text(markdown: caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, SetupMetrics.titleGap)
-                }
-                HStack(spacing: Self.actionGap) { actions }
-                    .padding(.top, 22)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(width: Self.columnWidth, alignment: .leading)
-            SetupCard(drawingStandsAbove: drawsKeys) {
+            StepSwap(change: change) { words }
+                .frame(width: Self.columnWidth, alignment: .leading)
+            SetupCard(change: change, drawingStandsAbove: drawsKeys) {
                 drawing
             } content: {
-                card()
+                card
             }
         }
         .padding(.horizontal, Self.margin)
         .padding(.top, 8)
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(state.step.title)
+                .setupTitle()
+                .overlay(alignment: .topLeading) {
+                    back.alignmentGuide(.top) { $0[.bottom] + Self.backGap }
+                }
+            if let caption = state.step.caption {
+                Text(markdown: caption)
+                    .foregroundStyle(PaneInk.dim)
+                    .padding(.top, SetupMetrics.titleGap)
+            }
+            HStack(spacing: Self.actionGap) { actions }
+                .padding(.top, 22)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: Self.columnWidth, alignment: .leading)
+    }
+
+    @ViewBuilder private var card: some View {
+        switch state.step {
+        case .choices: EnginesPage(state: state)
+        case .applying: InstallingPage(state: state)
+        case .grant: GrantPage(ariaKey: state.ariaKeyState)
+        case .voice: VoicePage(state: state)
+        case .tryOut: TryOutPage(state: state, ariaKey: ariaKey, askCombo: askCombo)
+        case .phone: PhonePage(phase: phonePhase, pairing: pairing)
+        case .openAria, .done: OpenAriaPage(state: state, shortcut: openAriaShortcut)
+        case .inspecting, .intro, .welcome, .failed: EmptyView()
+        }
     }
 
     @ViewBuilder private var drawing: some View {
@@ -278,14 +296,5 @@ struct SetupView: View {
         .opacity(state.canGoBack ? 1 : 0)
         .disabled(!state.canGoBack)
         .accessibilityHidden(!state.canGoBack)
-    }
-
-    private var transition: AnyTransition {
-        if reduceMotion { return .opacity }
-        let shift: CGFloat = state.isMovingForward ? 12 : -12
-        return .asymmetric(
-            insertion: .opacity.combined(with: .offset(x: shift)),
-            removal: .opacity.combined(with: .offset(x: -shift))
-        )
     }
 }

@@ -10,12 +10,12 @@ struct PaletteKeyCap: View {
         Text(key)
             .font(.caption.weight(.semibold))
             .monospacedDigit()
-            .foregroundStyle(.secondary)
+            .foregroundStyle(PaneInk.onChip)
             // A two-glyph key such as ⌘↩ would otherwise wrap in a tight footer.
             .fixedSize()
             .padding(.horizontal, 4)
             .frame(minWidth: Self.minSide, minHeight: Self.minSide)
-            .background(.quinary, in: RoundedRectangle(cornerRadius: Self.cornerRadius))
+            .background(PaneInk.chip, in: RoundedRectangle(cornerRadius: Self.cornerRadius))
     }
 }
 

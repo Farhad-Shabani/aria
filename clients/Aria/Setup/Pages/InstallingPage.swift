@@ -10,7 +10,8 @@ struct InstallingPage: View {
                     LabeledContent {
                         mark(row.progress)
                     } label: {
-                        Text(row.title).foregroundStyle(row.progress == .pending ? .secondary : .primary)
+                        Text(row.title).foregroundStyle(
+                            row.progress == .pending ? AnyShapeStyle(PaneInk.dim) : AnyShapeStyle(.primary))
                     }
                     .accessibilityValue(spoken(row.progress))
                     if row.step == .models, let transfer = state.runningDownload {
@@ -76,7 +77,7 @@ private struct StatusMark: View {
 
     var body: some View {
         Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
-            .foregroundStyle(isDone ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            .foregroundStyle(isDone ? AnyShapeStyle(.tint) : AnyShapeStyle(PaneInk.dim))
             .accessibilityHidden(true)
     }
 }

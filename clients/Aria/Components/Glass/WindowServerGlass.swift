@@ -9,10 +9,11 @@ import AppKit
 @MainActor
 enum WindowServerGlass {
     enum Filter {
-        case blur(radius: CGFloat)
+        /// The blur fades at the edges unless `fillsEdges` is true.
+        case blur(radius: CGFloat, fillsEdges: Bool = false)
         case saturate(CGFloat)
-        /// Scales red, green and blue.
-        case light(Float)
+        /// Scales red, green and blue, then adds `lift` to each.
+        case light(Float, lift: Float = 0)
         /// Replaces each point with a gray: its brightness, 0 to 1, through
         /// a Bézier with these four values.
         case brightnessCurve([Double])
@@ -135,17 +136,18 @@ enum WindowServerGlass {
                 as? NSObject
         else { return nil }
         switch filter {
-        case .blur(let radius):
+        case .blur(let radius, let fillsEdges):
             made.setValue(radius, forKey: "inputRadius")
+            made.setValue(fillsEdges, forKey: "inputNormalizeEdges")
         case .saturate(let amount):
             made.setValue(amount, forKey: "inputAmount")
-        case .light(let scale):
+        case .light(let scale, let lift):
             // Rows for red, green, blue and alpha, each as weights for
             // r, g, b, a and a constant.
             var matrix: [Float] = [
-                scale, 0, 0, 0, 0,
-                0, scale, 0, 0, 0,
-                0, 0, scale, 0, 0,
+                scale, 0, 0, 0, lift,
+                0, scale, 0, 0, lift,
+                0, 0, scale, 0, lift,
                 0, 0, 0, 1, 0,
             ]
             made.setValue(

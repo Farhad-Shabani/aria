@@ -9,12 +9,17 @@ extension ShapeStyle where Self == Color {
     static var voice: Color { .purple }
 }
 
+extension EnvironmentValues {
+    @Entry var noticeStyle = AnyShapeStyle(.failure)
+}
+
 struct NoticeText: View {
     let notice: String?
+    @Environment(\.noticeStyle) private var style
 
     var body: some View {
         if let notice {
-            Text(markdown: notice).foregroundStyle(.failure)
+            Text(markdown: notice).foregroundStyle(style)
         }
     }
 }

@@ -48,7 +48,7 @@ Skills don't give your assistant permission to edit files.
 Ask again to continue. Close the search bar to start a new chat.
 To reopen a saved chat on your Mac:
 
-1. Select it under **Chat History** in the search bar and press **⌘↩**.
+1. Select it under **Chats** in the search bar and press **⌘↩**.
 2. Type or dictate your question.
 3. Press **Return**.
 

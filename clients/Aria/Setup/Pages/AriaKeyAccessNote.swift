@@ -13,6 +13,6 @@ struct AriaKeyAccessNote: View {
                 )
             }
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(PaneInk.dim)
     }
 }

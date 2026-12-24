@@ -9,39 +9,40 @@ private enum Layout {
     static let drawingGap: CGFloat = 10
 }
 
-/// A step's card: its controls, with the step's drawing resting on its top
-/// edge. The edge and the glass fade out under the drawing. The card fits
-/// its controls, and they scroll once they need more room than the window has.
 struct SetupCard<Drawing: View, Content: View>: View {
+    let change: StepChange
     /// A drawing wider than the edge's fade, as a keyboard is, stands above
     /// the card so it doesn't cross the edge.
     var drawingStandsAbove = false
     @ViewBuilder let drawing: Drawing
     @ViewBuilder let content: Content
 
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: SetupMetrics.cardRadius) }
+    private var shape: RoundedRectangle { .pane(radius: PaneMetrics.radius) }
 
     var body: some View {
         VStack(spacing: drawingStandsAbove ? Layout.drawingGap : -Layout.drawingOverlap) {
             // Only the controls give way to a short window, never the drawing.
-            drawing
-                .frame(maxWidth: .infinity, minHeight: SetupMetrics.drawingSize.height)
-                .fixedSize(horizontal: false, vertical: true)
-                .background {
-                    EllipticalGradient(colors: [BrandColor.silver.color.opacity(0.055), .clear])
-                        .frame(width: SetupMetrics.drawingSize.width * 1.4)
-                        .padding(.vertical, -12)
-                }
-                .zIndex(1)
-            // A scroll view fills the height it's offered, so it only takes over when the rows don't fit.
-            ViewThatFits(in: .vertical) {
-                rows
-                ScrollView { rows }
+            StepSwap(change: change) {
+                drawing.frame(maxWidth: .infinity, minHeight: SetupMetrics.drawingSize.height)
             }
-            .padding(.top, drawingStandsAbove ? 0 : Layout.drawingOverlap - SetupMetrics.rowPadding)
+            .fixedSize(horizontal: false, vertical: true)
+            .background {
+                EllipticalGradient(colors: [BrandColor.silver.color.opacity(0.055), .clear])
+                    .frame(width: SetupMetrics.drawingSize.width * 1.4)
+                    .padding(.vertical, -12)
+            }
+            .zIndex(1)
+            // A scroll view fills the height it's offered, so it only takes over when the rows don't fit.
+            StepSwap(change: change) {
+                ViewThatFits(in: .vertical) {
+                    rows
+                    ScrollView { rows }
+                }
+                .padding(.top, drawingStandsAbove ? 0 : Layout.drawingOverlap - SetupMetrics.rowPadding)
+            }
             .clipShape(shape)
             .background {
-                shape.fill(.ultraThinMaterial).mask {
+                shape.fill(.ultraThinMaterial).overlay { PaneSheen() }.mask {
                     VStack(spacing: 0) {
                         LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                             .frame(height: drawingStandsAbove ? 0 : Layout.glassFade)
@@ -50,7 +51,7 @@ struct SetupCard<Drawing: View, Content: View>: View {
                 }
             }
             .overlay {
-                shape.strokeBorder(BrandColor.hairline).mask {
+                LitEdge.pane.mask {
                     VStack(spacing: 0) {
                         LinearGradient(
                             stops: [
@@ -59,7 +60,7 @@ struct SetupCard<Drawing: View, Content: View>: View {
                                 .init(color: .black, location: 0.84), .init(color: .black, location: 1),
                             ], startPoint: .leading, endPoint: .trailing
                         )
-                        .frame(height: SetupMetrics.cardRadius)
+                        .frame(height: PaneMetrics.radius)
                         Rectangle()
                     }
                 }
@@ -85,7 +86,7 @@ private struct CardLabeledContentStyle: LabeledContentStyle {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             configuration.label
             Spacer(minLength: 0)
-            configuration.content.foregroundStyle(.secondary)
+            configuration.content.foregroundStyle(PaneInk.dim)
         }
     }
 }

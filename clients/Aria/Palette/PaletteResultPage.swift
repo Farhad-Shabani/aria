@@ -6,22 +6,23 @@ struct PaletteResultPage: View {
     @ObservedObject var history: HistoryState
 
     var body: some View {
-        PaletteBars {
-            header
+        PaletteAskBars(controller: controller) {
+            Text(run.result?.promptName ?? "Prompt")
+        } detail: {
+            if let input = run.result?.input {
+                Label(input.name, systemImage: input.kind.symbol)
+            }
         } content: {
             content
         } bottom: {
-            VStack(spacing: 0) {
-                PaletteTextFollowUp(controller: controller)
-                PaletteFooter {
-                    if let error = history.error {
-                        NoticeText(notice: error.message)
-                    } else if let notice = history.notice {
-                        Text(notice)
-                    }
-                } actions: {
-                    actions
+            PaletteFooter {
+                if let error = history.error {
+                    NoticeText(notice: error.message)
+                } else if let notice = history.notice {
+                    Text(notice)
                 }
+            } actions: {
+                actions
             }
         }
         .announcingNotes(of: history)
@@ -30,16 +31,6 @@ struct PaletteResultPage: View {
             case .replied?: NSAccessibility.announce("Result ready")
             case .failed(let failure)?: NSAccessibility.announce(failure.message)
             case .running?, nil: break
-            }
-        }
-    }
-
-    private var header: some View {
-        PaletteHeader(back: controller.escape) {
-            Text(run.result?.promptName ?? "Prompt")
-        } detail: {
-            if let input = run.result?.input {
-                Label(input.name, systemImage: input.kind.symbol)
             }
         }
     }
@@ -56,6 +47,7 @@ struct PaletteResultPage: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, PageLayout.textInset)
                     .padding(.vertical, PageLayout.verticalInset)
+                    .paletteScrollBar()
             }
         case .failed(let failure)?:
             NoticeText(notice: failure.message)

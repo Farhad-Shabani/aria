@@ -1,18 +1,29 @@
 import AppKit
+import SwiftUI
 
 /// A borderless one-line field that takes the keys, with its text selected, as soon as it is in a
 /// window.
 final class FocusingTextField: NSTextField {
     // Ghost text overlaps the placeholder until dictation inserts the first words.
     var hint: String? {
-        didSet { if !isDictating { placeholderString = hint } }
+        didSet { if hint != oldValue { refreshHint() } }
     }
 
     var isDictating = false {
-        didSet {
-            placeholderString = isDictating ? nil : hint
-            inlineHint?.isHidden = isDictating
-        }
+        didSet { refreshHint() }
+    }
+
+    private var hintColor = NSColor.placeholderTextColor {
+        didSet { if hintColor != oldValue { refreshHint() } }
+    }
+
+    func setHint(_ text: String, in environment: EnvironmentValues) {
+        hintColor = NSColor(PaneInk.placeholder.resolve(in: environment))
+        hint = text
+    }
+
+    override var font: NSFont? {
+        didSet { refreshHint() }
     }
 
     // AppKit hides the placeholder once a search prefix occupies the field.
@@ -25,15 +36,26 @@ final class FocusingTextField: NSTextField {
             guard showsHintAfterText, let hint, let font else { return }
             let label = NSTextField(labelWithString: hint)
             label.font = font
-            label.textColor = .placeholderTextColor
             label.setAccessibilityElement(false)
-            label.isHidden = isDictating
             label.translatesAutoresizingMaskIntoConstraints = false
             addSubview(label)
             let width = ((stringValue + " ") as NSString).size(withAttributes: [.font: font]).width
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: width).isActive = true
             label.firstBaselineAnchor.constraint(equalTo: firstBaselineAnchor).isActive = true
             inlineHint = label
+            refreshHint()
+        }
+    }
+
+    private func refreshHint() {
+        inlineHint?.textColor = hintColor
+        inlineHint?.isHidden = isDictating
+        placeholderAttributedString = (isDictating ? nil : hint).map {
+            NSAttributedString(
+                string: $0,
+                attributes: [
+                    .foregroundColor: hintColor, .font: font ?? .preferredFont(forTextStyle: .body),
+                ])
         }
     }
 

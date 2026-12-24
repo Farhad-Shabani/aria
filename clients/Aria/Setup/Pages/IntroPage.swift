@@ -35,7 +35,6 @@ struct IntroPage: View {
     /// How long the finished intro rests, so the tagline is read.
     private static let hold = Duration.seconds(1.4)
     private static let departure = Animation.easeIn(duration: 0.45)
-    /// The next page starts arriving before this one is gone.
     private static let nextAfter = Duration.seconds(0.3)
 
     var body: some View {

@@ -21,9 +21,9 @@ To show one kind of history, click its button under the search field:
 | Button | Shows |
 |---|---|
 | **All** | Everything |
-| Microphone | Dictation History |
-| Waveform | Transcription History |
-| Speech bubble | Chat History |
+| Microphone | Dictations |
+| Waveform | Transcriptions |
+| Speech bubble | Chats |
 
 Press **⌃⇥** for the next button, or **⌃⇧⇥** for the one before.
 

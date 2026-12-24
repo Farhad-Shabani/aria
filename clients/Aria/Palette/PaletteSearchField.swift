@@ -21,7 +21,7 @@ struct PaletteSearchField: NSViewRepresentable {
 
     func updateNSView(_ field: FocusingTextField, context: Context) {
         context.coordinator.controller = controller
-        field.hint = placeholder
+        field.setHint(placeholder, in: context.environment)
         field.setAccessibilityLabel(placeholder)
         if field.stringValue != controller.model.query { field.stringValue = controller.model.query }
         field.showsHintAfterText = controller.model.commandSearch.searchesCommandsOnly && controller.model.query == "/"

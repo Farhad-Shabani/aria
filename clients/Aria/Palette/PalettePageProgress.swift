@@ -6,7 +6,7 @@ struct PalettePageProgress: View {
     var body: some View {
         VStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text(title).foregroundStyle(.secondary)
+            Text(title).foregroundStyle(PaneInk.dim)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

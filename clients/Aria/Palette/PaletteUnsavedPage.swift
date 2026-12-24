@@ -70,13 +70,14 @@ struct PaletteUnsavedPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if case .truncated = text {
-                        Text(PaletteEntryDetail.cutShortNote(file: transcript.path)).foregroundStyle(.secondary)
+                        Text(PaletteEntryDetail.cutShortNote(file: transcript.path)).foregroundStyle(PaneInk.dim)
                     }
                     Text(words).textSelection(.enabled)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, PageLayout.textInset)
                 .padding(.vertical, PageLayout.verticalInset)
+                .paletteScrollBar()
             }
         }
     }

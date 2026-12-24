@@ -36,7 +36,7 @@ final class SettingsSearchTests: XCTestCase {
     }
 
     func testARowThisMacCanNotUseIsNotFound() {
-        XCTAssertEqual(SettingsSearch.results(for: "glass", isAvailable: { $0 != .glassStatusPill }), [])
+        XCTAssertEqual(SettingsSearch.results(for: "glass", isAvailable: { $0 != .glass }), [])
     }
 
     func testResultsFollowSidebarOrderAndPageOrder() {

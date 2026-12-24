@@ -29,7 +29,8 @@ struct PaletteRow<Content: View, Accessory: View>: View {
         .padding(.leading, PaletteRowMetrics.padding + indent)
         .padding(.trailing, PaletteRowMetrics.padding)
         .frame(minHeight: PaletteRowMetrics.height)
-        .selectionFill(isSelected)
+        .environment(\.isOnPaneHighlight, isSelected)
+        .reportsSelectedRow(isSelected)
     }
 
     private var label: some View {

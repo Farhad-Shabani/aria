@@ -29,8 +29,8 @@ struct PairingSteps: View {
                 if let phonePairedAt, context.date < phonePairedAt.addingTimeInterval(Self.pairedNoticeLifetime) {
                     Text("A phone paired just now.")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
                         .padding(.leading, Self.stepTextInset)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -44,8 +44,9 @@ struct PairingSteps: View {
         HStack(spacing: Self.stepSpacing) {
             Text("\(number)")
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
                 .frame(width: Self.stepNumberSide, height: Self.stepNumberSide)
+                // Applying `.secondary` directly to the text bypasses the pane's secondary color.
+                .foregroundStyle(.secondary)
                 .overlay { Circle().strokeBorder(.tertiary) }
             content()
         }

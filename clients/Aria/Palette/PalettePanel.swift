@@ -4,17 +4,18 @@ import SwiftUI
 @MainActor
 final class PalettePanel {
     static let size = NSSize(width: 760, height: 480)
-    private static let cornerRadius: CGFloat = 14
     /// How far above the screen's middle the panel sits, as a share of the space above it when
     /// centered, as Spotlight does.
     private static let lift: CGFloat = 0.35
-    /// The brand's night laid over the blur, so the palette reads darker than
-    /// the material alone.
-    private static let tint = NSColor(BrandColor.deep.color.opacity(0.6))
-    private static let edge = NSColor(BrandColor.hairline)
+    private static let settleDuration: TimeInterval = 0.26
+    private static let settleRise: CGFloat = 6
 
     private let panel: KeyPanel
+    private let shadow = PaletteShadow()
+    private let surface = NSView(frame: NSRect(origin: .zero, size: PalettePanel.size))
+    private let panes = PalettePanesView()
     private let host = NSHostingView(rootView: AnyView(EmptyView()))
+    private var content = AnyView(EmptyView())
     private weak var dictationField: FocusingTextField? {
         didSet {
             oldValue?.isDictating = false
@@ -38,6 +39,15 @@ final class PalettePanel {
         panel = KeyPanel(resignedKey: resignedKey, pressed: pressed, followsPointer: followsPointer)
         configure()
         events.onDictation { [weak self] event in self?.apply(event) }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self, self.isVisible { self.render() }
+            }
+        }
     }
 
     func apply(_ event: Aria_Daemon_V1_DictationEvent?) {
@@ -56,11 +66,40 @@ final class PalettePanel {
     var isVisible: Bool { panel.isVisible }
 
     func show(_ content: some View) {
-        host.rootView = AnyView(content)
+        self.content = AnyView(content)
+        render()
         position()
         // Dictation targets the active app, not just the window receiving keys.
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        settle()
+    }
+
+    private func render() {
+        panes.ground = .current
+        host.rootView = AnyView(content.paletteGround(panes.ground))
+    }
+
+    private func settle() {
+        guard panes.ground == .glass, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        for case let view? in [surface, shadow.contentView] {
+            view.layer?.add(entrance(of: view), forKey: "settle")
+        }
+    }
+
+    private func entrance(of view: NSView) -> CAAnimation {
+        let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let rise = CABasicAnimation(keyPath: "sublayerTransform")
+        var start = CATransform3DMakeTranslation(middle.x, middle.y - Self.settleRise, 0)
+        start = CATransform3DScale(start, 0.975, 0.975, 1)
+        rise.fromValue = CATransform3DTranslate(start, -middle.x, -middle.y, 0)
+        let appear = CABasicAnimation(keyPath: "opacity")
+        appear.fromValue = 0
+        let entrance = CAAnimationGroup()
+        entrance.animations = [rise, appear]
+        entrance.duration = Self.settleDuration
+        entrance.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+        return entrance
     }
 
     /// Shows an open or save panel as a sheet, so the palette stays open while the user chooses.
@@ -74,43 +113,34 @@ final class PalettePanel {
         let hadFocus = panel.isKeyWindow
         dictationField = nil
         panel.orderOut(nil)
-        host.rootView = AnyView(EmptyView())
+        content = AnyView(EmptyView())
+        host.rootView = content
         if hadFocus { application?.activate() }
     }
 
     private func configure() {
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.level = .floating
+        shadow.level = panel.level
         panel.isMovableByWindowBackground = false
         panel.hidesOnDeactivate = false
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        // The tint keeps the glass dark in either mode, so the text must be light.
-        panel.appearance = NSAppearance(named: .darkAqua)
+        shadow.collectionBehavior = panel.collectionBehavior.union(.ignoresCycle)
+        // Transparent gaps can pass clicks to the window behind the panel.
+        panel.ignoresMouseEvents = false
 
-        let blur = NSVisualEffectView(frame: NSRect(origin: .zero, size: Self.size))
-        blur.material = .hudWindow
-        blur.blendingMode = .behindWindow
-        blur.state = .active
-        blur.wantsLayer = true
-        blur.layer?.cornerRadius = Self.cornerRadius
-        blur.layer?.masksToBounds = true
-        blur.layer?.borderWidth = 1
-        blur.layer?.borderColor = Self.edge.cgColor
-
-        let dim = NSView(frame: blur.bounds)
-        dim.wantsLayer = true
-        dim.layer?.backgroundColor = Self.tint.cgColor
-        dim.autoresizingMask = [.width, .height]
-        blur.addSubview(dim)
-
+        surface.wantsLayer = true
         host.sizingOptions = []
-        host.frame = blur.bounds
-        host.autoresizingMask = [.width, .height]
-        blur.addSubview(host)
-        panel.contentView = blur
+        for view in [panes, host] {
+            view.frame = surface.bounds
+            view.autoresizingMask = [.width, .height]
+            surface.addSubview(view)
+        }
+        panel.contentView = surface
+        panel.addChildWindow(shadow, ordered: .below)
     }
 
     var hasSelection: Bool { panel.hasSelection }
@@ -124,6 +154,7 @@ final class PalettePanel {
             y: frame.minY + spare / 2 + spare * Self.lift / 2
         )
         panel.setFrame(NSRect(origin: origin, size: Self.size), display: true)
+        shadow.follow(panel.frame)
     }
 }
 

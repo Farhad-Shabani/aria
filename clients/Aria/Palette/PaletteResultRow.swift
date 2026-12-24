@@ -11,7 +11,7 @@ struct PaletteResultRow: View {
         ) {
             HStack(spacing: 8) {
                 Text(result.promptName).fixedSize()
-                Text(firstLine).foregroundStyle(.secondary)
+                Text(firstLine).foregroundStyle(PaneInk.dim)
             }
             .paletteRowText()
             Text(HistoryDay.time(of: result.created))

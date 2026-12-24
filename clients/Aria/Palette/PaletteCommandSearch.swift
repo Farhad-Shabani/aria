@@ -20,7 +20,7 @@ struct PaletteCommandSearch {
         var exactKeywords: [PaletteCommand] = []
         var matches: [PaletteCommand] = []
         for command in commands {
-            if command.keywords.contains(where: { $0.localizedCaseInsensitiveCompare(term) == .orderedSame }) {
+            if command.hasKeyword(term) {
                 exactKeywords.append(command)
             } else if command.title.localizedStandardContains(term)
                 || command.keywords.contains(where: { $0.localizedStandardContains(term) })
@@ -37,6 +37,7 @@ struct PaletteCommandSearch {
         var matches: [PaletteCommand] = []
         var longest = term.startIndex
         for command in commands {
+            if command.hasKeyword(term) { return [] }
             guard let prefix = term.range(of: command.title, options: [.anchored, .caseInsensitive]) else { continue }
             let end = prefix.upperBound
             // A full command title takes precedence over a shorter skill name.
@@ -50,5 +51,11 @@ struct PaletteCommandSearch {
             matches.append(.useGuide(guide, message: String(message)))
         }
         return matches
+    }
+}
+
+extension PaletteCommand {
+    fileprivate func hasKeyword(_ term: String) -> Bool {
+        keywords.contains { $0.localizedCaseInsensitiveCompare(term) == .orderedSame }
     }
 }

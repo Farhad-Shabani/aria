@@ -108,8 +108,11 @@ final class HistoryItemTests: XCTestCase {
         var wire = Self.wire(.dictation)
         wire.source = .relay
         wire.status = .transcriptionFailed
+        wire.text = "cut short"
+        wire.transcriptionComplete = false
         let item = try HistoryItem(wire)
-        XCTAssertEqual(item.facts, "iPhone or Apple Watch")
+        XCTAssertEqual(item.facts, "")
+        XCTAssertTrue(item.placeAndTime.hasPrefix("iPhone or Apple Watch · "))
         XCTAssertEqual(item.source, .relay)
         XCTAssertEqual(item.source.title, "iPhone or Apple Watch")
         XCTAssertFalse(item.canRegenerate)

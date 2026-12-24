@@ -22,7 +22,6 @@ final class GlassUnderView: NSView {
     private let fill = CALayer()
     private let brightness: BackdropBrightness
     private var look: GlassLook?
-    private var meshWidth: CGFloat?
     private var featherKey: (height: CGFloat, scale: CGFloat)?
 
     init(onBrightness: @escaping @MainActor @Sendable (Double) -> Void) {
@@ -51,7 +50,7 @@ final class GlassUnderView: NSView {
         lens.masksToBounds = true
         WindowServerGlass.trackBrightness(of: gauge, delegate: brightness)
         lens.addSublayer(gauge)
-        WindowServerGlass.setFilters([.blur(radius: GlassLens.edgeBlur), .saturate(1.3)], on: bent)
+        WindowServerGlass.setFilters([.blur(radius: 0.8), .saturate(1.3)], on: bent)
         lens.addSublayer(bent)
         for core in cores {
             core.contrast.compositingFilter = GlassStyle.of(core.look).contrastBlend
@@ -100,6 +99,7 @@ final class GlassUnderView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let bounds = bounds
+        let resized = bent.bounds.size != bounds.size
         let coreLayers = cores.flatMap(\.layers)
         for layer in [shadows, shadowCut, lens, gauge, bent, fill] + shadowCasters + coreLayers
             + coreLayers.compactMap(\.mask)
@@ -110,9 +110,8 @@ final class GlassUnderView: NSView {
         fill.cornerRadius = bounds.height / 2
         guard bounds.height > 0, bounds.width >= bounds.height else { return }
 
-        let lensShape = GlassLens(height: bounds.height)
-        if meshWidth != bounds.width {
-            meshWidth = bounds.width
+        let lensShape = GlassLens.capsule(height: bounds.height)
+        if resized {
             WindowServerGlass.setMesh(lensShape.mesh(width: bounds.width), on: bent)
         }
         layOutCores(lensShape)
@@ -140,23 +139,13 @@ final class GlassUnderView: NSView {
         let height = bounds.height
         if let featherKey, featherKey.height == height, featherKey.scale == scale { return }
         featherKey = (height, scale)
-        let feather = lensShape.feather(scale: scale)
-        let pixels = feather.alpha.flatMap { [$0, $0, $0, $0] }
-        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-            let image = CGImage(
-                width: feather.width, height: feather.height, bitsPerComponent: 8, bitsPerPixel: 32,
-                bytesPerRow: feather.width * 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: provider,
-                decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        else { return }
-        let middle = CGRect(x: lensShape.radius / (height + 1), y: 0, width: 1 / (height + 1), height: 1)
-        let blur = WindowServerGlass.Filter.blur(radius: lensShape.coreBlur)
+        let blur = WindowServerGlass.Filter.blur(radius: height * 0.2)
+        let feather = lensShape.featherImage(scale: scale)
         for core in cores {
             for mask in core.layers.compactMap(\.mask) {
-                mask.contents = image
+                mask.contents = feather
                 mask.contentsScale = scale
-                mask.contentsCenter = middle
+                mask.contentsCenter = lensShape.stretch
             }
             let style = GlassStyle.of(core.look)
             WindowServerGlass.setFilters([blur, .light(style.coreLight), .saturate(1.4)], on: core.core)
