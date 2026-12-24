@@ -1272,6 +1272,7 @@ fn write_transcript(pasteboard: &NSPasteboard, text: &str) -> Result<(), Deliver
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anchor::Spot;
 
     const TEST_TRANSCRIPT: &str = "private transcript";
     const TEST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1696,7 +1697,7 @@ mod tests {
         caret::Focus {
             application: cidre::ax::UiElement::with_app_pid(1),
             element: cidre::ax::UiElement::with_app_pid(element_pid),
-            selection: Some(cidre::cf::Range { loc: 0, len: 0 }),
+            shown: caret::ShownCaret::Selection(cidre::cf::Range { loc: 0, len: 0 }),
         }
     }
 
@@ -1708,15 +1709,15 @@ mod tests {
         let mut anchoring = Anchoring::Pending;
         let mut focus = text_field(1);
         let elsewhere = text_field(2);
-        assert_eq!(destination.field.offset(&elsewhere), Some(0));
+        assert_eq!(destination.field.spot(&elsewhere), Some(Spot::Offset(0)));
         anchoring.start(Ok(text_field(1)), &prepared.destination().unwrap().field);
-        assert_eq!(destination.field.offset(&elsewhere), None);
-        focus.selection = Some(cidre::cf::Range { loc: 8, len: 0 });
-        assert_eq!(destination.field.offset(&focus), Some(8));
-        focus.selection = Some(cidre::cf::Range { loc: 8, len: 3 });
-        assert_eq!(destination.field.offset(&focus), None);
-        focus.selection = None;
-        assert_eq!(destination.field.offset(&focus), None);
+        assert_eq!(destination.field.spot(&elsewhere), None);
+        focus.shown = caret::ShownCaret::Selection(cidre::cf::Range { loc: 8, len: 0 });
+        assert_eq!(destination.field.spot(&focus), Some(Spot::Offset(8)));
+        focus.shown = caret::ShownCaret::Selection(cidre::cf::Range { loc: 8, len: 3 });
+        assert_eq!(destination.field.spot(&focus), None);
+        focus.shown = caret::ShownCaret::Unknown;
+        assert_eq!(destination.field.spot(&focus), None);
     }
 
     #[test]
@@ -1732,8 +1733,11 @@ mod tests {
         )
         .unwrap();
         let elsewhere = text_field(2);
-        assert_eq!(destination.field.offset(&elsewhere), None);
-        assert_eq!(destination.field.offset(&text_field(1)), Some(0));
+        assert_eq!(destination.field.spot(&elsewhere), None);
+        assert_eq!(
+            destination.field.spot(&text_field(1)),
+            Some(Spot::Offset(0))
+        );
     }
 
     #[test]

@@ -1,7 +1,5 @@
-//! Keeps streamed typing in the element it started in. A later segment types
-//! only while that element holds focus and, where it shows a caret, while the
-//! caret sits right after the text typed last. A native document that hides
-//! its text shows none, so only its identity is checked.
+//! Without a reliable caret offset, streamed typing checks the field's identity.
+//! If focus is unreadable, only a pinned paste can proceed.
 //!
 //! The caller can follow a moved caret if nothing is selected. The first
 //! segment can replace text selected when the press began. Later segments
@@ -25,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use cidre::{arc, ax, cf};
 
-use super::caret::{self, Focus, Refusal};
+use super::caret::{self, Focus, Refusal, ShownCaret};
 use super::{element, placement};
 use crate::delivery::{DeliveryError, Rect};
 
@@ -46,6 +44,12 @@ const MIN_ENDING_UNITS: usize = 3;
 #[derive(Default)]
 pub(super) struct RecordingField(OnceLock<Mutex<arc::R<ax::UiElement>>>);
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Spot {
+    Offset(cf::Index),
+    Element,
+}
+
 impl RecordingField {
     pub(super) fn position(&self, process: u32, in_front: impl Fn() -> bool) -> Option<Rect> {
         if !in_front() {
@@ -53,30 +57,38 @@ impl RecordingField {
         }
         let deadline = Instant::now() + placement::READ_BUDGET;
         let focus = caret::read_focus(process, deadline).ok()?;
-        self.measure(&focus, |offset| {
-            let rect = placement::caret(&focus.element, offset, deadline)?;
+        self.measure(&focus, |spot| {
+            let rect = match spot {
+                Spot::Offset(offset) => placement::caret(&focus.element, offset, deadline)?,
+                Spot::Element => placement::element_caret(&focus.element, deadline)?,
+            };
             let now = element::focused_element(&focus.application, deadline).ok()?;
             (now.equal(&focus.element) && in_front()).then_some(rect)
         })
     }
 
-    fn measure(&self, focus: &Focus, read: impl FnOnce(cf::Index) -> Option<Rect>) -> Option<Rect> {
+    fn measure(&self, focus: &Focus, read: impl FnOnce(Spot) -> Option<Rect>) -> Option<Rect> {
         let was_bound = self.0.get().is_some();
-        let rect = read(self.offset(focus)?)?;
+        let rect = read(self.spot(focus)?)?;
         if !was_bound {
-            self.offset(focus)?;
+            self.spot(focus)?;
         }
         Some(rect)
     }
 
-    pub(super) fn offset(&self, focus: &Focus) -> Option<cf::Index> {
-        let selection = focus.selection.filter(|selection| selection.len == 0)?;
+    pub(super) fn spot(&self, focus: &Focus) -> Option<Spot> {
         if let Some(field) = self.0.get()
             && !field.try_lock().ok()?.equal(&focus.element)
         {
             return None;
         }
-        Some(selection.loc)
+        match focus.shown {
+            ShownCaret::Element => Some(Spot::Element),
+            ShownCaret::Selection(selection) if selection.len == 0 => {
+                Some(Spot::Offset(selection.loc))
+            }
+            ShownCaret::Selection(_) | ShownCaret::Unknown => None,
+        }
     }
 }
 
@@ -104,7 +116,7 @@ impl Anchoring {
             // read after one that failed, or came from behind, may see a
             // selection made since.
             (Self::Pending, Ok(focus)) => {
-                let chosen = focus.selection.filter(|selection| selection.len > 0);
+                let chosen = focus.selection().filter(|selection| selection.len > 0);
                 *self = Self::Anchored(Anchor {
                     chosen: Cell::new(chosen),
                     ..Anchor::bind(focus, field)
@@ -151,8 +163,7 @@ impl Anchoring {
         }
     }
 
-    /// Before pressing the person's Return: only where the text went, with
-    /// the caret after it where one shows. A press never bound refuses it.
+    /// The route still checks the target when the field was unavailable.
     fn before_return(&mut self) -> Result<(), DeliveryError> {
         match self {
             Self::Anchored(anchor) => anchor.check(Post::Return),
@@ -181,7 +192,7 @@ impl Anchoring {
             Self::Anchored(anchor) => anchor.resting_caret(deadline),
             Self::Pending | Self::Away => {
                 let focus = caret::read_focus(process, deadline).ok()?;
-                let selection = focus.selection.filter(|selection| selection.len == 0)?;
+                let selection = focus.selection().filter(|selection| selection.len == 0)?;
                 Some((focus.element, selection.loc))
             }
             Self::Unavailable => None,
@@ -253,7 +264,7 @@ impl Anchoring {
         match (&mut *self, look) {
             (Self::Anchored(anchor), LastLook::Caret(caret)) => anchor.follow(caret),
             (Self::Pending | Self::Away | Self::Unavailable, LastLook::Bind(focus)) => {
-                let selected = focus.selection.is_some_and(|selection| selection.len > 0);
+                let selected = focus.selection().is_some_and(|selection| selection.len > 0);
                 *self = Self::Anchored(Anchor::bind(focus, field));
                 if selected {
                     return Err(text_selected());
@@ -307,13 +318,10 @@ pub(super) enum LastLook {
     Caret(cf::Index),
 }
 
-/// The element a press types into. Every check asks that it still has
-/// focus; where it shows a caret, the caret must sit after the typed text.
 pub struct Anchor {
     application: arc::R<ax::UiElement>,
     element: arc::R<ax::UiElement>,
     watch: Option<Watch>,
-    /// Absent while the element has shown no caret.
     caret: Option<CaretTrack>,
     /// The selection the press's first read saw, which the person chose to
     /// dictate over. The first text types over it, and over no other. Any
@@ -493,13 +501,14 @@ impl CaretTrack {
 impl Anchor {
     fn bind(focus: Focus, field: &RecordingField) -> Self {
         field.0.get_or_init(|| Mutex::new(focus.element.clone()));
+        let caret = focus
+            .selection()
+            .map(|selection| CaretTrack::new(selection.loc));
         Self {
             application: focus.application,
             element: focus.element,
             watch: None,
-            caret: focus
-                .selection
-                .map(|selection| CaretTrack::new(selection.loc)),
+            caret,
             chosen: Cell::new(None),
         }
     }
@@ -510,8 +519,8 @@ impl Anchor {
         if !self.element.equal(&focus.element) {
             return;
         }
-        self.sees(focus.selection);
-        match (&mut self.caret, focus.selection) {
+        self.sees(focus.selection());
+        match (&mut self.caret, focus.selection()) {
             (Some(track), Some(selection)) if track.ending.is_none() => {
                 *track = CaretTrack::new(selection.loc);
             }
@@ -568,8 +577,6 @@ impl Anchor {
     }
 
     fn check_position(&mut self, insertion: Post, deadline: Instant) -> Result<(), DeliveryError> {
-        // Before any text, and where no caret shows, only the element can be
-        // checked.
         let Some(
             track @ CaretTrack {
                 ending: Some(ending),
@@ -627,9 +634,6 @@ impl Anchor {
             .settle(settled, insertion)
     }
 
-    /// One look with no wait, since `check` already waited for the app.
-    /// Returns the caret typing continues from, where one shows. Each
-    /// insertion meets the rule its earlier check applied.
     fn look(
         &self,
         focus: &Focus,
@@ -639,17 +643,17 @@ impl Anchor {
         if !self.element.equal(&focus.element) {
             return Err(target_changed("another element took focus"));
         }
-        self.sees(focus.selection);
-        if let Some(selection) = focus.selection.filter(|selection| selection.len > 0)
+        self.sees(focus.selection());
+        if let Some(selection) = focus.selection().filter(|selection| selection.len > 0)
             && !self.may_type_over(selection, insertion)
         {
             return Err(text_selected());
         }
         let Some(track) = &self.caret else {
-            return Ok(focus.selection.map(|selection| selection.loc));
+            return Ok(focus.selection().map(|selection| selection.loc));
         };
         let selection = focus
-            .selection
+            .selection()
             .ok_or_else(|| target_changed("the field stopped showing its caret"))?;
         let Some(ending) = &track.ending else {
             return Ok(Some(selection.loc));
@@ -739,7 +743,7 @@ impl Anchor {
             return Ok(false);
         };
         let selection = focus
-            .selection
+            .selection()
             .ok_or_else(|| target_changed("the field stopped showing its caret"))?;
         let Some(caret) = track.moved_to(selection)? else {
             return Ok(false);
@@ -1301,13 +1305,13 @@ mod tests {
             panic!("a text field answers the look");
         };
 
-        assert_eq!(field.offset(&focus(2, caret(0))), Some(0));
+        assert_eq!(field.spot(&focus(2, caret(0))), Some(Spot::Offset(0)));
         assert!(matches!(
             anchoring.accept(look, &field),
             Err(DeliveryError::TextSelected)
         ));
-        assert_eq!(field.offset(&focus(2, caret(0))), None);
-        assert_eq!(field.offset(&focus(1, caret(5))), Some(5));
+        assert_eq!(field.spot(&focus(2, caret(0))), None);
+        assert_eq!(field.spot(&focus(1, caret(5))), Some(Spot::Offset(5)));
         let elsewhere = anchoring.look(Ok(focus(2, caret(0))), Post::Segment, soon());
         assert!(matches!(elsewhere, Err(DeliveryError::TargetChanged)));
     }
@@ -1364,7 +1368,7 @@ mod tests {
         Focus {
             application: ax::UiElement::with_app_pid(pid),
             element: ax::UiElement::with_app_pid(pid),
-            selection: Some(selection),
+            shown: ShownCaret::Selection(selection),
         }
     }
 
@@ -1372,7 +1376,7 @@ mod tests {
     /// text reports.
     fn document(pid: i32) -> Focus {
         Focus {
-            selection: None,
+            shown: ShownCaret::Unknown,
             ..focus(pid, caret(0))
         }
     }
@@ -1397,6 +1401,19 @@ mod tests {
             });
             assert_eq!(measured, expected);
         }
+    }
+
+    #[test]
+    fn a_web_terminals_recording_caret_is_its_bound_input() {
+        let field = RecordingField::default();
+        let input = |pid| Focus {
+            shown: ShownCaret::Element,
+            ..focus(pid, caret(0))
+        };
+        Anchoring::Pending.start(Ok(input(1)), &field);
+
+        assert_eq!(field.spot(&input(1)), Some(Spot::Element));
+        assert_eq!(field.spot(&input(2)), None);
     }
 
     #[test]
@@ -1761,13 +1778,13 @@ mod tests {
         assert!(anchoring.is_unavailable());
         anchoring.start(Err(Refusal::Unreadable("too slow")), &field);
         assert!(anchoring.is_unavailable());
-        assert_eq!(field.offset(&elsewhere), Some(0));
+        assert_eq!(field.spot(&elsewhere), Some(Spot::Offset(0)));
         anchoring.start(Ok(focus(1, caret(3))), &field);
         assert!(matches!(anchoring, Anchoring::Anchored(_)));
-        assert_eq!(field.offset(&elsewhere), None);
+        assert_eq!(field.spot(&elsewhere), None);
         anchoring.start(Err(Refusal::Unreadable("too slow")), &field);
         assert!(matches!(anchoring, Anchoring::Anchored(_)));
-        assert_eq!(field.offset(&elsewhere), None);
+        assert_eq!(field.spot(&elsewhere), None);
     }
 
     #[test]
