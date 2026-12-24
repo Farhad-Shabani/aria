@@ -13,17 +13,14 @@ extension View {
         anchorPreference(key: SelectedRowKey.self, value: .bounds) { isSelected ? $0 : nil }
     }
 
-    /// The highlight jumps to the selected row, since a slide lags behind a held
-    /// arrow key.
-    ///
-    /// Goes outside the page's fade, since glass can't show through a mask.
+    /// Animating the highlight makes it lag behind repeated arrow keys.
+    /// Apply the highlight outside the fade mask so the glass stays visible.
     func paletteSelectionHighlight() -> some View {
         backgroundPreferenceValue(SelectedRowKey.self) { PaletteSelectionHighlight(row: $0) }
     }
 }
 
 private struct PaletteSelectionHighlight: View {
-    /// Kept between it and the pills or footer as its row scrolls out under them.
     private static let gap = PaletteBarMetrics.listInset / 2
 
     let row: Anchor<CGRect>?
@@ -35,7 +32,6 @@ private struct PaletteSelectionHighlight: View {
                 let row = proxy[row]
                 let shown = row.intersection(
                     CGRect(origin: .zero, size: proxy.size).insetBy(dx: 0, dy: Self.gap))
-                // Any shorter, its corners would meet.
                 if shown.height >= PaneMetrics.innerRadius * 2 {
                     highlight
                         .frame(width: shown.width, height: shown.height)

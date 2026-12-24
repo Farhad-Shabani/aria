@@ -19,8 +19,7 @@ extension View {
         font(.callout).foregroundStyle(PaneInk.dim)
     }
 
-    /// A text field whose hairline edge brightens while it has focus. AppKit draws the system focus
-    /// ring where the field stood when focus arrived, so on a page sliding in, the ring stays behind.
+    /// AppKit leaves the focus ring where the field first gains focus during a slide.
     func setupField(isFocused: Bool) -> some View {
         textFieldStyle(.plain)
             .focusEffectDisabled()

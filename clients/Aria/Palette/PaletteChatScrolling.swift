@@ -1,10 +1,8 @@
 import SwiftUI
 
-/// Holds a message in place, at first the newest question, until the reader scrolls. An exchange
-/// rests right under the end of the one before it.
 struct ChatScrolling: ViewModifier {
     private enum Place {
-        /// Layout starts at the oldest ask, so being near it means nothing yet.
+        /// The initial layout can put the oldest message in view before the opening scroll.
         case opening
         case holds(ChatMessage)
         case reader
@@ -12,13 +10,12 @@ struct ChatScrolling: ViewModifier {
 
     let proxy: ScrollViewProxy
     let newest: ChatAsk.ID?
-    /// The cursor for the asks not read yet.
     let older: UInt64?
     let startsAtTop: Bool
     let focus: ChatMessage?
     let readEarlier: () -> Void
     @State private var place = Place.opening
-    /// Never read. Binding it makes SwiftUI keep the reader's place as older asks come in above.
+    /// The binding keeps the visible message in place when older messages load above it.
     @State private var position = ScrollPosition(idType: ChatAsk.ID.self)
     @State private var onScreen: Set<ChatAsk.ID> = []
     @State private var isMoving = false
@@ -34,10 +31,10 @@ struct ChatScrolling: ViewModifier {
             }
             .onChange(of: newest, initial: true) { old, new in
                 guard let new else { return }
-                // Once laid out: a scroll stops at the end of what the stack held before.
+                // Scrolling before layout stops at the previous end of the list.
                 Task { hold(ChatMessage(ask: new, side: .question), animated: old != nil && old != new) }
             }
-            // The lazy stack only guesses at asks it hasn't built, so a scroll can land off its mark.
+            // The lazy stack estimates offscreen heights, so the target can move after layout.
             .onScrollGeometryChange(for: CGFloat.self) {
                 $0.contentSize.height
             } action: { _, _ in
@@ -62,7 +59,7 @@ struct ChatScrolling: ViewModifier {
             }
     }
 
-    /// Not mid-scroll, when asks that come in leave the lazy stack at a guessed offset.
+    /// Loading older messages mid-scroll can shift the visible text.
     private var wantedPage: UInt64? {
         let isSettled =
             switch place {
@@ -86,13 +83,12 @@ struct ChatScrolling: ViewModifier {
         if message.side == .reply, onScreen.contains(message.ask) {
             proxy.scrollTo(message)
         } else if !startsAtTop {
-            // A reply's exchange comes first, since the lazy stack can't find a message it hasn't built.
+            // Scroll to the exchange first so the lazy stack creates the reply.
             proxy.scrollTo(message.ask, anchor: .top)
         }
     }
 }
 
-/// Fades what's above an exchange at rest. It grows with the scroll, so the first message stays clear.
 struct EarlierFade: ViewModifier {
     let reach: CGFloat
     @State private var height: CGFloat = 0
@@ -111,7 +107,6 @@ struct EarlierFade: ViewModifier {
                             .frame(height: height)
                         Color.black
                     }
-                    // The scroll bar's.
                     Color.black.frame(width: PaletteBarMetrics.listInset)
                 }
             }

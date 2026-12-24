@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension View {
-    /// Goes on what scrolls. SwiftUI's `controlSize` leaves a scroll bar alone.
+    /// Apply to the scrolling content so the modifier can find the enclosing scroll view.
     func paletteScrollBar() -> some View {
         background(PaletteScrollBar().accessibilityHidden(true))
     }
@@ -14,7 +14,7 @@ private struct PaletteScrollBar: NSViewRepresentable {
     private final class Finder: NSView {
         private var bar: NSKeyValueObservation?
 
-        /// The scroll view can make its bar later, once it has one to show.
+        /// AppKit can create the scroller after the view enters the window.
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             bar = enclosingScrollView?.observe(\.verticalScroller, options: .initial) { scroll, _ in

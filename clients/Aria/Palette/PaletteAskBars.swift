@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// The bars of a page whose text takes a question. The field keeps the place search has, so the
-/// title sits under it. With nothing to ask about, the title takes that place.
 struct PaletteAskBars<Title: View, Detail: View, Content: View, Bottom: View>: View {
     @ObservedObject var controller: PaletteController
     @ViewBuilder let title: Title

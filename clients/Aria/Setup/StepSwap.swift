@@ -1,12 +1,10 @@
 import SwiftUI
 
-/// A move from one setup page to another.
 struct StepChange {
     let page: Int
-    /// How far the incoming page slides in from the right, or from the left when negative.
     let slide: CGFloat
 
-    /// The outgoing page is gone before the incoming one shows, so their words never cross.
+    /// The incoming fade must wait for the outgoing text to disappear.
     var transition: AnyTransition {
         .asymmetric(
             insertion: .opacity.combined(with: .offset(x: slide))
@@ -15,7 +13,6 @@ struct StepChange {
     }
 }
 
-/// The part of a page that changes with the step, inside one that stays.
 struct StepSwap<Content: View>: View {
     let change: StepChange
     @ViewBuilder let content: Content

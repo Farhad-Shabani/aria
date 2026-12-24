@@ -10,7 +10,6 @@ extension ShapeStyle where Self == Color {
 }
 
 extension EnvironmentValues {
-    /// For a ground on which `failure` doesn't read.
     @Entry var noticeStyle = AnyShapeStyle(.failure)
 }
 

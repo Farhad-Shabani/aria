@@ -4,26 +4,22 @@ import Foundation
 struct GlassLens {
     let height: CGFloat
     let radius: CGFloat
-    /// How far in from the rim the bend reaches. No deeper than `radius`.
+    /// The bezel must not extend past the corner radius.
     let bezel: CGFloat
-    /// How far in the rim itself reads from.
+    /// The rim samples the image `bend` points inward.
     let bend: CGFloat
-    /// The blurred core fades in between these depths, so the rim stays clear.
     let featherFrom: CGFloat
     let featherTo: CGFloat
     private let cells: Cells
 
     private enum Cells {
-        /// Vertices sit densely across the round ends, where the bend changes fastest. The straight
-        /// middle bends only up and down, so one cell spans it at any width.
+        /// The straight middle bends only vertically, so it needs no extra columns.
         case everywhere
-        /// Rings around the rim. The window server redraws every cell when anything over the glass
-        /// changes, so covering a whole pane in small cells makes typing stutter.
+        /// A dense mesh across the whole pane slows typing.
         case rim
     }
 
-    /// Where a layer reads a point from and where it draws it, as fractions
-    /// of the layer's size.
+    /// Both points use fractions of the layer's width and height.
     struct Vertex {
         var from: CGPoint
         var to: CGPoint
@@ -32,13 +28,12 @@ struct GlassLens {
     struct Mesh {
         let columns: Int
         let rows: Int
-        /// Row by row, `columns` to a row.
+        /// Vertices run in row-major order.
         let vertices: [Vertex]
     }
 
-    /// How far inside the rounded edge a point lies, negative outside and
-    /// never more than `radius`, and the unit direction out toward the edge.
-    /// At the full depth there is no direction.
+    /// Depth is negative outside the lens and stops at the corner radius.
+    /// At that depth, `out` is zero instead of a unit vector.
     func depth(of point: CGPoint, in size: CGSize) -> (depth: CGFloat, out: CGVector) {
         let x = point.x - min(max(point.x, radius), size.width - radius)
         let y = point.y - min(max(point.y, radius), size.height - radius)
@@ -73,13 +68,12 @@ struct GlassLens {
     private func rimMesh(width: CGFloat) -> Mesh {
         let size = CGSize(width: width, height: height)
         let arcSteps = 6
-        // Starts outside the edge, so a cell's straight side can't cut inside the curve.
+        // The outer ring extends past the curve so straight edges don't clip the corners.
         let depths = [-1, 0, bezel * 0.25, bezel * 0.5, bezel * 0.75, bezel]
         let centers = [
             CGPoint(x: radius, y: radius), CGPoint(x: width - radius, y: radius),
             CGPoint(x: width - radius, y: height - radius), CGPoint(x: radius, y: height - radius),
         ]
-        // Clockwise from the left edge's top.
         var spokes: [(center: CGPoint, angle: CGFloat)] = []
         for (corner, center) in centers.enumerated() {
             for step in 0...arcSteps {
@@ -102,8 +96,7 @@ struct GlassLens {
         let (depth, out) = depth(of: point, in: size)
         var from = point
         if depth < bezel {
-            // Left to grow past 1 outside the edge, so a cell that straddles it
-            // keeps the bend's slope up to it.
+            // Clamping `k` outside the rim flattens the bend in cells that cross it.
             let k = 1 - depth / bezel
             from.x -= out.dx * k * k * bend
             from.y -= out.dy * k * k * bend
@@ -113,8 +106,7 @@ struct GlassLens {
             to: CGPoint(x: point.x / size.width, y: point.y / height))
     }
 
-    /// The core's alpha, row by row from the top, over the smallest shape with
-    /// a point of straight edge. Stretching `stretch` fits any width.
+    /// The mask stores alpha from the top row down. Use `stretch` to fit the lens.
     func feather(scale: CGFloat) -> (width: Int, height: Int, alpha: [UInt8]) {
         let size = featherSize
         let width = Int((size.width * scale).rounded())
@@ -143,8 +135,7 @@ struct GlassLens {
             decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
-    /// The part of `feather` that stretches, as fractions of its size. A
-    /// capsule has no straight edge down its ends, so it only stretches wider.
+    /// The rectangle uses fractions of the mask size. Capsules stretch only horizontally.
     var stretch: CGRect {
         let size = featherSize
         let x = radius / size.width
@@ -160,14 +151,12 @@ struct GlassLens {
 }
 
 extension GlassLens {
-    /// The status pill's capsule, whose bend grows with its height.
     static func capsule(height: CGFloat) -> GlassLens {
         GlassLens(
             height: height, radius: height / 2, bezel: height * 0.28, bend: height * 0.17,
             featherFrom: height * 0.06, featherTo: height * 0.28, cells: .everywhere)
     }
 
-    /// A thin rim, since small text runs close to a pane's edge.
     static func pane(height: CGFloat, radius: CGFloat) -> GlassLens {
         GlassLens(
             height: height, radius: radius, bezel: 10, bend: 9, featherFrom: 1, featherTo: 8, cells: .rim)

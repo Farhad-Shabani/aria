@@ -1,11 +1,7 @@
 import AppKit
 
-/// The palette's shadow, drawn once in a window behind it.
-///
-/// The system's own follows a window's shape. Around two panes the window server works it out again
-/// on every change, which took more than the glass on each key typed.
+/// A separate window avoids recalculating the pane shadows on every keystroke.
 final class PaletteShadow: NSWindow {
-    /// Room for the blur below, where it reaches furthest.
     private static let margin: CGFloat = 36
 
     init() {
@@ -33,7 +29,6 @@ final class PaletteShadow: NSWindow {
     }
 }
 
-/// The dark look matches the system's shadow, as measured on macOS 27.
 private final class PaletteShadowView: NSView {
     private static let blur: CGFloat = 8
     private static let drop: CGFloat = 4.5
@@ -55,10 +50,10 @@ private final class PaletteShadowView: NSView {
 
         rim.path = shape
         rim.fillColor = nil
-        // Half of it falls inside the panes, where it's cut out.
+        // The mask cuts away the inner half of the stroke.
         rim.lineWidth = Self.rimWidth * 2
 
-        // The glass shows what's behind it, so nothing may be drawn there.
+        // The shadow would show through the glass inside the panes.
         let outside = CGMutablePath()
         outside.addRect(bounds)
         outside.addPath(shape)

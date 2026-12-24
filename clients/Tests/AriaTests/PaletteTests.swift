@@ -893,7 +893,7 @@ final class PaletteTests: XCTestCase {
 
     @MainActor
     func testSlashShowsTheFirstCommandAfterTheListHasScrolled() async throws {
-        // Enough to scroll the command list, or it can't come to rest anywhere but its top.
+        // A short list hides scroll position errors because it always starts at the top.
         let skills = (1...30).map { ChatGuide.skill(name: "skill-\($0)", assistantID: .claudeCode) }
         try await withSearchField(skills: skills) { controller, _, host in
             controller.model.replace(skills: skills)
@@ -907,7 +907,6 @@ final class PaletteTests: XCTestCase {
             controller.model.query = "/"
             try await settle(host, for: .milliseconds(300))
             XCTAssertEqual(controller.model.selected, controller.model.items.first)
-            // Its highlight keeps clear of the pane's edge.
             let gap = -list.contentView.bounds.minY
             XCTAssertEqual(gap, PaletteBarMetrics.listInset, accuracy: 0.5)
         }
@@ -951,7 +950,6 @@ final class PaletteTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(gap, PaletteBarMetrics.listInset - 0.5)
             }
 
-            // As a wheel scrolls it, with no key to bring the row back.
             let rest = list.contentView.bounds.minY
             let below = try await gap()
             list.contentView.scroll(to: CGPoint(x: 0, y: rest + below))

@@ -1,7 +1,4 @@
 struct SetupProgress {
-    /// The dashes under setup's pages. Each title is a noun VoiceOver reads for
-    /// its dash; the page's own title says what the person does there. Done
-    /// and failure sit outside them.
     enum Stage: Int, CaseIterable {
         case welcome
         case engines

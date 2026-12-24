@@ -9,7 +9,7 @@ import AppKit
 @MainActor
 enum WindowServerGlass {
     enum Filter {
-        /// Fades out toward the layer's edges, unless it `fillsEdges`.
+        /// The blur fades at the edges unless `fillsEdges` is true.
         case blur(radius: CGFloat, fillsEdges: Bool = false)
         case saturate(CGFloat)
         /// Scales red, green and blue, then adds `lift` to each.

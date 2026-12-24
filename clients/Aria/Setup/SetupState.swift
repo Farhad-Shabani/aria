@@ -55,7 +55,6 @@ final class SetupState: ObservableObject {
         let at: Date
     }
 
-    /// The steps after the install, which Back and the dashes can return to.
     private static let revisitable: Set<Step> = [.grant, .voice, .tryOut, .phone, .openAria]
 
     struct InstallRow: Equatable {

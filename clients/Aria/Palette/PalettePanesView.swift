@@ -1,10 +1,7 @@
 import SwiftUI
 
-/// What the palette's text sits on: a capsule for the search field or a page's
-/// title, and a pane under it for the rest.
 final class PalettePanesView: NSView {
     private static let fieldBlur: CGFloat = 16
-    /// Wide enough that no letters behind the page's small text show.
     private static let pageBlur: CGFloat = 34
 
     var ground = PaletteGround.current {
@@ -12,7 +9,6 @@ final class PalettePanesView: NSView {
     }
     private var field = NSView()
     private var page = NSView()
-    /// The light line the system draws inside the edge of a window with its shadow.
     private let rims = [CALayer(), CALayer()]
 
     init() {
@@ -44,7 +40,7 @@ final class PalettePanesView: NSView {
         for (rim, pane) in zip(rims, [field, page]) { rim.frame = pane.frame }
     }
 
-    /// With y down.
+    /// The y-axis points down.
     static func frames(in bounds: CGRect) -> (field: CGRect, page: CGRect) {
         let (field, rest) = bounds.divided(atDistance: PaletteBarMetrics.headerHeight, from: .minYEdge)
         return (field, rest.divided(atDistance: PaletteBarMetrics.paneGap, from: .minYEdge).remainder)

@@ -35,13 +35,10 @@ struct LitEdge: View {
     private let top, middle, bottom: Double
     private let middleAt: Double
     private let width: CGFloat
-    /// The bright spot on the top edge.
     private let glint: Double
     private let glintSize: CGSize
-    /// How far along the edge it sits, as a share of the width and at the least.
     private let glintAt: CGFloat
     private let glintInset: CGFloat
-    /// Where the light leaves, at the far corner.
     private let farGlint: Double
 
     private static let farGlintSize = CGSize(width: 440, height: 180)
@@ -84,7 +81,6 @@ struct LitEdge: View {
 }
 
 struct Glow: View {
-    /// Where it ends, as a share of its half-size.
     static let reach = 0.72
 
     let strength: Double

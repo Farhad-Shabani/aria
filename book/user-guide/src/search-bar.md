@@ -11,10 +11,6 @@ a [prompt](./privacy.md#prompts) on an entry, Aria sends the entry's text.
 To open the search bar, hold the Aria key and tap **Command**. You can
 [change this shortcut](./settings.md#change-a-shortcut).
 
-The search bar follows your Mac’s light or dark appearance. On macOS 27 and
-later, its glass shows what’s behind it. To make it more solid, turn off
-**Glass status pill and search bar** in **Settings → General**.
-
 ## Search
 
 Start typing to see matching commands and history entries. Press **Esc** to go

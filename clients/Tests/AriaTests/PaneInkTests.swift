@@ -9,7 +9,6 @@ final class PaneInkTests: XCTestCase {
         let glass = GlassPane(.dark)
         let ground = Double(glass.ground.scale + glass.ground.lift)
         let row = Double(glass.row.scale + glass.row.lift)
-        // The pills are the highest text, so they get the most sheen.
         let pills = PaletteBarMetrics.listInset + PaletteBarMetrics.pillHeight / 2
         let fade = Double(pills / (PaneSheen.depth * Glow.reach))
         let sheen = PaneSheen.strength(in: .dark) * (1 - fade)

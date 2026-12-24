@@ -218,11 +218,10 @@ struct PaletteActions {
 
     enum AskField: Equatable {
         case on(hint: String)
-        /// Holds its place, so the page doesn't shift once it can take a question.
+        /// A disabled field keeps the page from shifting when input becomes available.
         case off(hint: String)
     }
 
-    /// The field that takes a question about the page. `nil` when nothing on it can be asked about.
     var askField: AskField? {
         switch model.page {
         case .chat:

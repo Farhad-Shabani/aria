@@ -1,7 +1,6 @@
 import SwiftUI
 
 extension EnvironmentValues {
-    /// A selected row or block needs more contrast than its pane.
     @Entry var isOnPaneHighlight = false
     @Entry var usesStrongInk = false
 }
@@ -9,7 +8,6 @@ extension EnvironmentValues {
 struct PaneInk: ShapeStyle {
     private let share: Double
     private let onHighlight: Double
-    /// The least it gets when strong.
     private let strong: Double
 
     static let text = PaneInk(share: 1, onHighlight: 1, strong: 1)
@@ -37,11 +35,9 @@ struct PaneFailure: ShapeStyle {
 }
 
 extension View {
-    /// Not around a form or its controls: macOS draws their subtitles, dividers
-    /// and buttons from the style around them, and ink washes those out.
-    ///
-    /// A `Text` that styles itself `.secondary` draws `text` at half strength, too
-    /// faint to read here. Give it `PaneInk.dim`, or style the view around it.
+    /// Applying this style to a form washes out its controls.
+    /// On `Text`, `.secondary` dims the primary color instead of using `PaneInk.dim`.
+    /// Apply `.secondary` to the container or use `PaneInk.dim` on the text.
     func paneInk() -> some View {
         foregroundStyle(PaneInk.text, PaneInk.dim, PaneInk.mark)
     }

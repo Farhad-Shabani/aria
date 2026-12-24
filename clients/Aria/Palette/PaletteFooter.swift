@@ -19,12 +19,10 @@ struct PaletteFooter<Note: View, Actions: View>: View {
         // Secondary text is too faint over the audio backdrop.
         .foregroundStyle(audioLevel == nil ? .secondary : .primary)
         .padding(.leading, PaletteBarMetrics.leading)
-        // The last key ends where the rows' details do.
         .padding(.trailing, PaletteBarMetrics.leading - PaletteFooterButton.inset)
         .frame(minHeight: PaletteBarMetrics.pillHeight)
         .padding(.bottom, PaletteBarMetrics.listInset)
         .background(alignment: .bottom) {
-            // Inside the pane's rounded edge, so the rim stays lit.
             let inset = PaneMetrics.edgeWidth
             PaletteAudioBackdrop()
                 .clipShape(

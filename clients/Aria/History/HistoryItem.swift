@@ -12,7 +12,7 @@ enum HistorySection: Equatable, Sendable, CaseIterable {
         }
     }
 
-    /// Its longer, older name, which people still type.
+    /// Keep the full phrase searchable even when the label omits “history”.
     var searchName: String {
         switch self {
         case .dictation: "dictation history"

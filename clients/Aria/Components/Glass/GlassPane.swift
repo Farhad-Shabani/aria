@@ -1,8 +1,6 @@
 import SwiftUI
 
 struct GlassPane {
-    /// Surfaces of one window share a capture of what's behind it, so none
-    /// shows another through itself.
     static let group = "aria.pane"
 
     let ground: Brightness
@@ -10,7 +8,6 @@ struct GlassPane {
     let rim: Brightness
 
     init(_ scheme: ColorScheme) {
-        // Keep the desktop's colors, but limit how dark or bright it can get behind small text.
         if scheme == .light {
             ground = Brightness(scale: 0.14, lift: 0.82, saturation: 2.6)
             row = Brightness(scale: 0.27, lift: 0.62, saturation: 2.8)
@@ -87,7 +84,6 @@ struct GlassRow: NSViewRepresentable {
 }
 
 final class GlassRowView: NSView {
-    /// How far the shadow draws in, so it shows only below the row.
     private static let shadowInset: CGFloat = 4
 
     private let dropShadow = CALayer()
@@ -126,7 +122,6 @@ final class GlassRowView: NSView {
         for sublayer in [dropShadow, backdrop] { sublayer.frame = bounds }
         let cast = bounds.insetBy(dx: Self.shadowInset, dy: Self.shadowInset)
         let castRadius = PaneMetrics.innerRadius - Self.shadowInset
-        // A path can't round corners wider than itself.
         guard cast.width >= castRadius * 2, cast.height >= castRadius * 2 else { return }
         dropShadow.shadowPath = .rounded(cast, radius: castRadius)
     }

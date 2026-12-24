@@ -60,7 +60,7 @@ final class GlassLensTests: XCTestCase {
         let pane = GlassLens.pane(height: 200, radius: 20)
         let size = CGSize(width: 300, height: 200)
         let mesh = pane.mesh(width: size.width)
-        // Each cell costs the window server time on every key typed.
+        // The cell limit protects typing speed.
         XCTAssertLessThan((mesh.columns - 1) * (mesh.rows - 1), 200)
         for vertex in mesh.vertices {
             let to = CGPoint(x: vertex.to.x * size.width, y: vertex.to.y * size.height)

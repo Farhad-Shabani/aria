@@ -222,8 +222,7 @@ struct PaletteCommandsPage: View {
                 .padding(.horizontal, PaletteBarMetrics.listInset)
                 .paletteScrollBar()
             }
-            // Not padding, which scrolling to a row would leave out, so its
-            // highlight would touch the pane's edge.
+            // Scrolling to a row respects content margins but ignores list padding.
             .contentMargins(.vertical, PaletteBarMetrics.listInset, for: .scrollContent)
             .overlay {
                 if controller.model.items.isEmpty && (!controller.model.searchesHistory || !history.isLoading) {

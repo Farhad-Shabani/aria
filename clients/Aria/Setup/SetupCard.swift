@@ -9,10 +9,6 @@ private enum Layout {
     static let drawingGap: CGFloat = 10
 }
 
-/// A step's card: its controls, with the step's drawing resting on its top
-/// edge. The edge and the glass fade out under the drawing. The card fits
-/// its controls, and they scroll once they need more room than the window has.
-/// The glass stays from step to step and takes each one's size.
 struct SetupCard<Drawing: View, Content: View>: View {
     let change: StepChange
     /// A drawing wider than the edge's fade, as a keyboard is, stands above

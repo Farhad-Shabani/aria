@@ -28,7 +28,6 @@ struct LitSelection: View {
             switch (self, scheme) {
             case (.pane, .light): (0.95, 0.6)
             case (.glassRow, .light): (0.75, 0.1)
-            // Fainter, since the row's glass is already the brighter one.
             case (.glassRow, _): (0.085, 0.045)
             case (.pane, _): (0.12, 0.05)
             }
@@ -40,7 +39,7 @@ struct LitSelection: View {
 
     var body: some View {
         let light = surface.light(in: scheme)
-        // White on white glass needs a shadow to show. A glass row casts its own.
+        // Glass rows already cast a shadow.
         let castsShadow = scheme == .light && surface == .pane
         RoundedRectangle.pane(radius: PaneMetrics.innerRadius)
             .fill(

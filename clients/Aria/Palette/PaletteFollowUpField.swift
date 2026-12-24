@@ -19,7 +19,6 @@ struct PaletteFollowUpField: NSViewRepresentable {
         context.coordinator.controller = controller
         let (hint, isEnabled) =
             switch self.field {
-            // Off while a name is edited, so the name field keeps focus.
             case .on(let hint): (hint, !controller.model.isRenaming)
             case .off(let hint): (hint, false)
             }

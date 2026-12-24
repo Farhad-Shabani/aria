@@ -129,8 +129,7 @@ final class PalettePanel {
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         shadow.collectionBehavior = panel.collectionBehavior.union(.ignoresCycle)
-        // Clicks on the glass and between its panes stay here. Left alone, a
-        // clear pixel passes its click to the window behind.
+        // Transparent gaps can pass clicks to the window behind the panel.
         panel.ignoresMouseEvents = false
 
         surface.wantsLayer = true

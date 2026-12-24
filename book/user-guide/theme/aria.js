@@ -642,7 +642,6 @@
         --row-edge: linear-gradient(rgba(255,255,255,.9), rgba(255,255,255,.45) 55%, rgba(255,255,255,.85)); --row-bevel: inset 0 0 4px rgba(0,0,0,.18); --item-shadow: 0 2px 6px -2px rgba(0,0,0,.3);
         --glass: rgba(243,243,243,.8); --menu: rgba(249,248,245,.97); --shadow: rgba(0,0,0,.36); --menu-shadow: rgba(0,0,0,.2); }
     }
-    /* The glass, from GlassPane.swift. The tint stands in for its brightness limits, so the text always reads. */
     .search, .head, .page { position: relative; border-radius: 25px; box-shadow: 0 18px 44px -8px var(--shadow), var(--bevel);
       background: radial-gradient(80% 80px at 50% 0, rgba(255,255,255,var(--sheen)), transparent), var(--glass);
       -webkit-backdrop-filter: blur(16px) saturate(var(--saturate)); backdrop-filter: blur(16px) saturate(var(--saturate)); }

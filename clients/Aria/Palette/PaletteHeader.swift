@@ -23,7 +23,6 @@ extension PaletteHeader where Detail == EmptyView {
 }
 
 struct PaletteBackBar<Content: View>: View {
-    /// As far from the end as from the top, so Back sits in the middle of the capsule's curve.
     private static var inset: CGFloat { (PaletteBarMetrics.headerHeight - PaletteBackButton.side) / 2 }
 
     let back: () -> Void

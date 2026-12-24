@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// The tide's shape and motion, in points.
 private enum TideTuning {
     static let height: CGFloat = 56
     /// How high the tide settles in silence, from the bottom: inside

@@ -84,7 +84,6 @@ struct PaletteChatPage: View {
 private enum Metrics {
     /// Between one ask's highlight and the next's, so each reads as its own exchange.
     static let askGap: CGFloat = 14
-    /// How much shows above an exchange at rest: the last line before it and that line's time.
     static let earlierPeek: CGFloat = 56
     /// Between a question's highlight and its reply's, so neither covers the other.
     static let replyGap: CGFloat = 2
@@ -113,7 +112,6 @@ private struct PaletteChatDetail: View {
         let focus = selection.isResting ? nil : selection.focused(in: chat.asks)
         let newest = chat.asks.last?.id
         let margin = PaletteBlockHighlight.verticalMargin
-        // Room for the newest exchange to rest under the end of the one before.
         GeometryReader { pane in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -149,7 +147,6 @@ private struct PaletteChatDetail: View {
                     .padding(.horizontal, PaletteBarMetrics.listInset)
                     .textSelection(.enabled)
                     .paletteScrollBar()
-                    // Nothing comes before the first message, so it starts above the peek's room.
                     .padding(.top, -Metrics.earlierPeek)
                 }
                 .contentMargins(.top, Metrics.earlierPeek + margin, for: .scrollContent)
@@ -160,18 +157,15 @@ private struct PaletteChatDetail: View {
                         proxy: proxy, newest: newest, older: chat.older, startsAtTop: startsAtTop,
                         focus: focus, readEarlier: readEarlier))
             }
-            // A scroll view takes its starting place once, so it starts over when the asks come in.
+            // SwiftUI applies the initial scroll position only once, even if the chat loads later.
             .id(chat.asks.isEmpty)
         }
-        // Else a chat opens where the last one was scrolled.
+        // Without a new identity, the next chat inherits the scroll position.
         .id(chat.id)
     }
 
-    /// Nothing but its quote comes before the newest exchange, so both show.
     private var startsAtTop: Bool { chat.asks.count <= 1 && chat.older == nil }
 
-    /// A question's highlight fits its bubble, and a reply's takes a selected row's width. A selection
-    /// resting on the newest reply shows none, so a page reads clean until the keys move.
     private func message(
         _ ask: ChatAsk, _ side: ChatMessage.Side, selected: Set<ChatMessage>,
         @ViewBuilder content: (_ isSelected: Bool) -> some View

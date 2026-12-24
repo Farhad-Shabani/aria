@@ -19,7 +19,6 @@ extension View {
 enum PaletteGround {
     case glass
     case frost
-    /// Frost, with stronger ink on it.
     case highContrast
 
     static func tint(for scheme: ColorScheme) -> Color {

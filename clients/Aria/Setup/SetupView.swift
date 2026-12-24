@@ -75,8 +75,8 @@ struct SetupView: View {
         }
     }
 
-    /// Steps with a card share one page, so its glass reshapes instead of two cards showing at once.
-    /// Reduce Motion fades whole pages, so nothing moves.
+    /// A shared page identity prevents overlapping cards during transitions.
+    /// Reduce Motion uses separate pages so the card fades instead of resizing.
     private var pageID: Int {
         switch state.step {
         case .inspecting, .intro, .welcome, .failed: state.step.order
@@ -85,7 +85,6 @@ struct SetupView: View {
         }
     }
 
-    /// Keyed by order, so Done keeps Open Aria's page.
     private var change: StepChange {
         StepChange(page: state.step.order, slide: reduceMotion ? 0 : state.isMovingForward ? 12 : -12)
     }
@@ -114,7 +113,6 @@ struct SetupView: View {
 
     private var words: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Back floats above the title, so the words center on the card and its drawing.
             Text(state.step.title)
                 .setupTitle()
                 .overlay(alignment: .topLeading) {

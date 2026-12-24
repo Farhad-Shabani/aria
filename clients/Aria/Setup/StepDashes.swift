@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Where setup stands, one dash per stage. The current one opens into two hairline waves, after the
-/// logo's. A dash for a step walked since the install goes back to it.
 struct StepDashes: View {
     private static let dash: CGFloat = 8
     private static let openDash: CGFloat = 32
@@ -22,7 +20,7 @@ struct StepDashes: View {
                         width: (status == .current ? Self.openDash : Self.dash) * scale, height: Self.height * scale
                     )
                     .padding(.horizontal, Self.gap / 2 * scale)
-                    // Over the mark, so becoming a button doesn't replace it halfway through opening.
+                    // Wrapping the mark in a conditional button would restart its animation.
                     .overlay { target(stage, status) }
             }
         }
@@ -33,7 +31,7 @@ struct StepDashes: View {
         let isOpen = status == .current
         let style = StrokeStyle(lineWidth: Self.lineWidth * scale, lineCap: .round, lineJoin: .round)
         return ZStack {
-            // Hidden while closed, where both lie on one line and see-through ink would double.
+            // The strands overlap when flat, so drawing both would change the dash's opacity.
             Strand(index: 1, opening: isOpen ? 1 : 0)
                 .stroke(Self.color(of: status), style: style)
                 .opacity(isOpen ? 0.6 : 0)
@@ -61,7 +59,7 @@ struct StepDashes: View {
     private static func color(of status: SetupProgress.Status) -> Color {
         switch status {
         case .current: BrandColor.glow.color
-        // Bright means behind, so the dim ones count what's left.
+        // Skipped steps look finished so only the remaining steps look dim.
         case .done, .skipped: BrandColor.ink.color.opacity(0.75)
         case .upcoming: BrandColor.ink.color.opacity(0.4)
         case .failed: .failure
@@ -79,16 +77,13 @@ struct StepDashes: View {
     }
 }
 
-/// One of the mark's two hairlines: a flat dash at `opening` 0, a full wave at 1. Both meet at the ends.
 private struct Strand: Shape {
-    /// 0 for the upper, 1 for the lower.
     let index: Int
     var opening: Double
 
-    /// Shares of the height.
     private static let waveHeight = 0.27
     private static let spread = 0.2
-    /// How far the lower one runs ahead, in radians, so the gap holds where the wave is steep.
+    /// The lower wave leads by this angle in radians to keep the strands apart on steep slopes.
     private static let lead = 0.45
     private static let segmentCount = 40
 

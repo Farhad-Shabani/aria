@@ -45,7 +45,7 @@ struct PairingSteps: View {
             Text("\(number)")
                 .font(.caption.monospacedDigit())
                 .frame(width: Self.stepNumberSide, height: Self.stepNumberSide)
-                // On the frame, not the text, so the search bar's ink reaches it: see `paneInk()`.
+                // Applying `.secondary` directly to the text bypasses the pane's secondary color.
                 .foregroundStyle(.secondary)
                 .overlay { Circle().strokeBorder(.tertiary) }
             content()
