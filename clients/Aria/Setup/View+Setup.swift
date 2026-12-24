@@ -11,18 +11,16 @@ extension View {
     }
 
     func setupTitle() -> some View {
-        font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        font(.largeTitle.weight(.semibold)).foregroundStyle(BrandColor.ink).accessibilityAddTraits(.isHeader)
     }
 
     /// A note under a control, as a form's footer reads.
     func setupNote() -> some View {
-        font(.callout).foregroundStyle(.secondary)
+        font(.callout).foregroundStyle(PaneInk.dim)
     }
 
-    /// A text field edged like a card, its hairline brightening while it has
-    /// focus. AppKit draws the system focus ring where the field stood when
-    /// focus arrived, so on a page sliding in it would stay behind; this edge
-    /// moves with the field.
+    /// A text field whose hairline edge brightens while it has focus. AppKit draws the system focus
+    /// ring where the field stood when focus arrived, so on a page sliding in, the ring stays behind.
     func setupField(isFocused: Bool) -> some View {
         textFieldStyle(.plain)
             .focusEffectDisabled()
@@ -63,7 +61,7 @@ private struct QuietButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(BrandColor.ink.color.opacity(configuration.isPressed ? 1 : 0.66))
+            .foregroundStyle(configuration.isPressed ? AnyShapeStyle(BrandColor.ink) : AnyShapeStyle(PaneInk.dim))
             .padding(.vertical, 8)
             .opacity(isEnabled ? 1 : SetupMetrics.disabledOpacity)
             .contentShape(Rectangle())

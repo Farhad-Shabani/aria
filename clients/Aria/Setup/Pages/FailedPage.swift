@@ -7,12 +7,12 @@ struct FailedPage: View {
         VStack(spacing: SetupMetrics.titleGap) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.largeTitle)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PaneInk.dim)
                 .accessibilityHidden(true)
             Text(SetupState.Step.failed(message).title)
                 .setupTitle()
             Text(markdown: message)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PaneInk.dim)
                 .multilineTextAlignment(.center)
                 .textSelection(.enabled)
         }

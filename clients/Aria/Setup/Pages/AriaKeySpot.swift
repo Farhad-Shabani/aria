@@ -234,27 +234,28 @@ private struct OpenedAria: View {
     let unit: CGFloat
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: unit * 0.2, style: .continuous)
-        VStack(spacing: 0) {
+        let pane = MiniaturePane(radius: unit * 0.22)
+        VStack(spacing: unit * 0.07) {
             HStack(spacing: unit * 0.12) {
                 Image(systemName: "magnifyingglass")
                     .font(.caption2)
                     .foregroundStyle(ink(0.55))
                 line(width: 1.3, opacity: 0.25)
             }
-            .frame(maxWidth: .infinity, minHeight: unit * 0.46, alignment: .leading)
             .padding(.horizontal, unit * 0.16)
-            Rectangle().fill(BrandColor.hairline).frame(height: 1)
+            .frame(maxWidth: .infinity, minHeight: unit * 0.44, alignment: .leading)
+            .modifier(pane)
             VStack(spacing: unit * 0.04) {
                 result(width: 1.7, isPicked: true)
                 result(width: 2.1, isPicked: false)
                 result(width: 1.3, isPicked: false)
             }
-            .padding(unit * 0.1)
+            .padding(unit * 0.08)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .modifier(pane)
         }
         .frame(width: unit * Self.size.width, height: unit * Self.size.height, alignment: .top)
-        .background(BrandColor.paper.color, in: shape)
-        .overlay(shape.strokeBorder(ink(0.3)))
+        .compositingGroup()
         .shadow(color: .black.opacity(0.5), radius: unit * 0.25, y: unit * 0.1)
         .accessibilityHidden(true)
     }
@@ -269,7 +270,7 @@ private struct OpenedAria: View {
         .frame(maxWidth: .infinity, minHeight: unit * 0.34, alignment: .leading)
         .padding(.horizontal, unit * 0.08)
         .background(
-            isPicked ? ink(0.07) : .clear, in: RoundedRectangle(cornerRadius: unit * 0.1, style: .continuous))
+            isPicked ? ink(0.07) : .clear, in: RoundedRectangle(cornerRadius: unit * 0.14, style: .continuous))
     }
 
     private func line(width: CGFloat, opacity: Double) -> some View {
@@ -278,6 +279,17 @@ private struct OpenedAria: View {
 
     private func ink(_ opacity: Double) -> Color {
         BrandColor.ink.color.opacity(opacity)
+    }
+}
+
+private struct MiniaturePane: ViewModifier {
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle.pane(radius: radius)
+        content
+            .background(BrandColor.paper.color, in: shape)
+            .overlay { shape.strokeBorder(BrandColor.ink.color.opacity(0.3)) }
     }
 }
 

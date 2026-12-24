@@ -15,7 +15,7 @@ struct GrantPage: View {
             CardRow(isDivided: true) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Aria").fontWeight(.medium)
-                    Text(detail).foregroundStyle(.secondary)
+                    Text(detail).foregroundStyle(PaneInk.dim)
                 }
             }
             CardRow {
@@ -26,7 +26,7 @@ struct GrantPage: View {
                         ProgressLabel("Waiting")
                     }
                 } label: {
-                    Text("Privacy & Security > \(ariaKey.privacyPane)").foregroundStyle(.secondary)
+                    Text("Privacy & Security > \(ariaKey.privacyPane)").foregroundStyle(PaneInk.dim)
                 }
             }
             if !isAllowed {

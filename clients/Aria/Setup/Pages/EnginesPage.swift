@@ -35,7 +35,8 @@ struct EnginesPage: View {
                 } else if let chosen, !chosen.availabilityDetail.isEmpty {
                     Text(chosen.availabilityDetail)
                         .font(.callout)
-                        .foregroundStyle(chosen.availability == .unsupported ? Color.failure : Color.secondary)
+                        .foregroundStyle(
+                            chosen.availability == .unsupported ? AnyShapeStyle(.failure) : AnyShapeStyle(PaneInk.dim))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -67,7 +68,7 @@ private struct GroupTitle: View {
     var body: some View {
         Text(title)
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(PaneInk.dim)
             .accessibilityAddTraits(.isHeader)
     }
 }

@@ -22,7 +22,7 @@ struct PhonePage: View {
                 CardRow {
                     VStack(spacing: 4) {
                         Text("Your iPhone Is Paired").font(.headline)
-                        Text("Your Apple Watch works through it, too.").foregroundStyle(.secondary)
+                        Text("Your Apple Watch works through it, too.").foregroundStyle(PaneInk.dim)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -79,7 +79,7 @@ private struct PerkLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             configuration.icon
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PaneInk.dim)
                 .frame(width: 18)
             configuration.title
         }
