@@ -322,7 +322,7 @@ fn run_chat(session: &DaemonSession, command: ChatCommand) -> anyhow::Result<()>
                             "{}\t{}\n{}",
                             ask.id,
                             ask.text,
-                            reply(ask).unwrap_or_default()
+                            reply(ask).unwrap_or("(no reply)")
                         )
                     }))
                     .collect();
@@ -377,7 +377,7 @@ fn chat_asks(
 fn reply(entry: &aria_voice::history::HistoryEntry) -> Option<&str> {
     use aria_voice::history::HistoryContent;
     match &entry.content {
-        HistoryContent::Ask { reply, .. } => Some(reply),
+        HistoryContent::Ask { reply, .. } => reply.as_deref(),
         HistoryContent::Dictation(_) | HistoryContent::SystemTranscription { .. } => None,
     }
 }
@@ -737,7 +737,7 @@ mod tests {
             id: 7,
             title: None,
             content: HistoryContent::Ask {
-                reply: "Friday.".to_owned(),
+                reply: Some("Friday.".to_owned()),
                 chat: name.map(|name| ChatKey {
                     assistant_id: AssistantId::Codex,
                     name: ChatName::new(name).unwrap(),

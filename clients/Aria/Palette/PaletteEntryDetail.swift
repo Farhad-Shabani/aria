@@ -65,7 +65,7 @@ struct PaletteEntryDetail: View {
         case .ask(let reply):
             VStack(alignment: .leading, spacing: 12) {
                 Text(entry.text).font(.headline)
-                Text(reply)
+                if let reply { Text(reply) }
             }
         }
     }
@@ -80,6 +80,11 @@ struct PaletteEntryDetail: View {
 
     static func cutShortNote(file: URL) -> String {
         "This is the first 1 MB. The whole transcript is in \(file.lastPathComponent)."
+    }
+
+    private var couldNotDeliver: String {
+        if case .ask(reply: nil) = entry.kind { return entry.message ?? ChatAsk.failed }
+        return "Aria couldn’t type the text. You can copy it below."
     }
 
     @ViewBuilder
@@ -97,7 +102,7 @@ struct PaletteEntryDetail: View {
                 Text("Incomplete text").font(.caption).foregroundStyle(PaneInk.dim)
             }
         case .deliveryFailed:
-            Text("Aria couldn’t type the text. You can copy it below.")
+            Text(couldNotDeliver)
                 .foregroundStyle(PaneInk.dim)
         case .deletionPending:
             Text("Deletion is pending. Aria will finish removing this entry and its recording.")

@@ -34,6 +34,9 @@ dictation if you cancel it or Aria detects no speech.
 Open the search bar and type. Text over 64 KiB is too long to type with
 **Return**, so copy it with **⌘C**. For a chat, copy takes the reply.
 
+On a Mac, look under **Chats** for questions you dictate and send, even if
+the assistant doesn't reply.
+
 Search covers only a transcript's first 1 KiB. Its file holds the whole text. To
 find the file, select the entry, press **⌘K**, and choose **Show in Finder**.
 
@@ -64,7 +67,7 @@ project folder. If that folder is gone, turn project vocabulary off.
 
 By default, history keeps audio only for failed dictations, and transcribing
 again deletes it once it works. **A kept recording can include background speech
-and voices left out of the text.** To keep every recording for 24 hours, turn on
+and voices left out of the text.** To keep audio for saved dictations, turn on
 **Settings → Privacy → Keep audio for 24 hours**, or run:
 
 ```sh

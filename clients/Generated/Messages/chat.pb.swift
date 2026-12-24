@@ -960,9 +960,9 @@ public nonisolated struct Aria_Daemon_V1_RunPromptRequest: Sendable {
     set {input = .text(newValue)}
   }
 
-  /// A history entry's full text: a chat's reply, a transcript
-  /// file, or else the entry's text. The reply is saved under the entry
-  /// when history is on. A missing entry is HISTORY_MISSING.
+  /// Uses the full entry or transcript. For chats, uses the reply or,
+  /// if unanswered, the question. Missing entry: HISTORY_MISSING.
+  /// With history on, saved results belong to this entry.
   public var historyEntryID: UInt64 {
     get {
       if case .historyEntryID(let v)? = input {return v}
@@ -1021,9 +1021,9 @@ public nonisolated struct Aria_Daemon_V1_RunPromptRequest: Sendable {
   /// Required.
   public nonisolated enum OneOf_Input: Equatable, Sendable {
     case text(String)
-    /// A history entry's full text: a chat's reply, a transcript
-    /// file, or else the entry's text. The reply is saved under the entry
-    /// when history is on. A missing entry is HISTORY_MISSING.
+    /// Uses the full entry or transcript. For chats, uses the reply or,
+    /// if unanswered, the question. Missing entry: HISTORY_MISSING.
+    /// With history on, saved results belong to this entry.
     case historyEntryID(UInt64)
 
   }
@@ -1517,8 +1517,8 @@ public nonisolated struct Aria_Daemon_V1_ChatEvent: Sendable {
   /// The failure, in words; only on FAILED.
   public var errorMessage: String = String()
 
-  /// On REPLIED: the history entry the ask was saved as. Absent when history
-  /// is off, the save failed, or the run was a prompt run.
+  /// On REPLIED or FAILED, the saved question's ID, if any. Even a question
+  /// cancelled before the assistant starts can have one. Prompt runs have none.
   public var historyEntryID: UInt64 {
     get {_historyEntryID ?? 0}
     set {_historyEntryID = newValue}

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 struct PaletteKey: Equatable {
     /// Text selected on the page takes ⌘C first.
@@ -47,5 +48,13 @@ struct PaletteKey: Equatable {
     func matches(_ event: NSEvent) -> Bool {
         event.modifierFlags.intersection(Self.chordModifiers) == modifiers
             && event.charactersIgnoringModifiers?.lowercased().first == character
+    }
+
+    // Aria sends dictated digits with the A key's code.
+    static func digit(of event: NSEvent) -> Int? {
+        guard Int(event.keyCode) != kVK_ANSI_A, let character = event.charactersIgnoringModifiers?.first,
+            character.isASCII
+        else { return nil }
+        return character.wholeNumberValue
     }
 }

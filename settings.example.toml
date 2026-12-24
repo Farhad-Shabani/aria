@@ -66,7 +66,7 @@ enabled = true
 [history]
 # Saves history. Off, a Mac Audio transcript waits unsaved until you save or discard it.
 enabled = true
-# Keeps each recording's audio for 24 hours.
+# Keeps audio for saved dictations for up to 24 hours.
 keep_audio = false
 
 [transcription]

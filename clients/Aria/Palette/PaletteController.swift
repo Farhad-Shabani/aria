@@ -761,9 +761,7 @@ final class PaletteController: ObservableObject {
     /// A digit runs its prompt by dictation, or on the prompt input. With ⌘, it runs on the
     /// selected entry. Returns whether one ran.
     private func runNumber(_ event: NSEvent) -> Bool {
-        guard !model.isRenaming, let character = event.charactersIgnoringModifiers?.first,
-            let number = character.wholeNumberValue, character.isASCII
-        else { return false }
+        guard !model.isRenaming, let number = PaletteKey.digit(of: event) else { return false }
         switch event.modifierFlags.intersection(PaletteKey.chordModifiers) {
         case .command:
             guard let run = model.prompt(forNumber: number) else { return false }

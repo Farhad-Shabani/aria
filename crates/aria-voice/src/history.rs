@@ -2,7 +2,7 @@ mod store;
 
 pub use store::transcripts::TRANSCRIPTION_INTERRUPTED;
 pub(crate) use store::transcripts::{CreateError, OwnedFiles};
-pub use store::{DB_FILE, DIRECTORY, MAX_ENTRY_BYTES, NewAsk, RetryLease, Store};
+pub use store::{AskSlot, DB_FILE, DIRECTORY, MAX_ENTRY_BYTES, NewAsk, RetryLease, Store};
 
 use aria_primitives::Cause;
 use std::borrow::Cow;
@@ -70,12 +70,10 @@ impl HistoryEntry {
         })
     }
 
-    /// What a prompt run on the entry reads: a chat's reply, else its text,
-    /// with a system transcription's transcript read in full. A part of a
-    /// transcript is refused, since the result is saved as covering the entry.
+    /// Refuse partial transcripts because the result covers the whole entry.
     pub fn prompt_text(self) -> Result<String, HistoryError> {
         let text = match self.content {
-            HistoryContent::Ask { reply, .. } => reply,
+            HistoryContent::Ask { reply, .. } => reply.unwrap_or(self.text),
             HistoryContent::SystemTranscription {
                 read: Some(TranscriptRead::Whole),
                 ..
@@ -118,13 +116,22 @@ pub enum HistoryContent {
     },
     /// A question to the assistant, in the entry's text, and its reply.
     Ask {
-        reply: String,
+        reply: Option<String>,
         /// `None` for an ask in its folder's own chat.
         chat: Option<ChatKey>,
     },
 }
 
 impl HistoryContent {
+    /// Older clients require a reply string even for unanswered questions.
+    pub fn ask(reply: String, chat: Option<ChatKey>, has_error: bool) -> Self {
+        let is_missing = reply.is_empty() && has_error;
+        Self::Ask {
+            reply: (!is_missing).then_some(reply),
+            chat,
+        }
+    }
+
     pub fn section(&self) -> HistorySection {
         match self {
             Self::Dictation(_) => HistorySection::Dictation,
@@ -491,7 +498,14 @@ mod tests {
     fn a_prompt_reads_an_asks_reply_and_any_other_entrys_text() {
         let ask = HistoryEntry {
             content: HistoryContent::Ask {
-                reply: "Friday.".into(),
+                reply: Some("Friday.".into()),
+                chat: None,
+            },
+            ..entry("When?")
+        };
+        let unanswered = HistoryEntry {
+            content: HistoryContent::Ask {
+                reply: None,
                 chat: None,
             },
             ..entry("When?")
@@ -505,6 +519,7 @@ mod tests {
         };
 
         assert_eq!(ask.prompt_text().unwrap(), "Friday.");
+        assert_eq!(unanswered.prompt_text().unwrap(), "When?");
         assert_eq!(whole.prompt_text().unwrap(), "[00:00:01] Ship it.");
         assert_eq!(entry("Hello").prompt_text().unwrap(), "Hello");
     }
@@ -513,7 +528,7 @@ mod tests {
     fn a_prompt_cannot_read_a_blank_entry() {
         let blank_chat = HistoryEntry {
             content: HistoryContent::Ask {
-                reply: " \n".into(),
+                reply: Some(" \n".into()),
                 chat: None,
             },
             ..entry("When?")

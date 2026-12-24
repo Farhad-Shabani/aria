@@ -11,7 +11,8 @@ use super::{
 };
 use aria_kit::transcription::Writing;
 use aria_platform::delivery::{
-    Caret, DeliveryError, Finished, Input, OutputMode, Placement, TargetPolicy, TextDelivery,
+    Application, Caret, DeliveryError, Finished, Input, OutputMode, Placement, TargetPolicy,
+    TextDelivery,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -639,6 +640,23 @@ where
 
     fn delivered(&self) -> Option<Delivered> {
         self.session.as_ref()?.delivered
+    }
+
+    fn target_application(&self) -> Option<&Application> {
+        let session = self.session.as_ref()?;
+        self.delivery.target_application(&session.target.prepared)
+    }
+
+    fn typed_application(&self) -> Option<&Application> {
+        let session = self.session.as_ref()?;
+        if session.delivered?.outcome != DeliveryOutcome::Inserted
+            || !matches!(session.stage, Stage::Finished | Stage::Offer)
+        {
+            return None;
+        }
+        let application = self.target_application()?;
+        // A focus change can send the last keys to another app.
+        (self.delivery.frontmost().as_ref() == Some(application)).then_some(application)
     }
 
     fn held(&self) -> Held {
@@ -1405,6 +1423,73 @@ mod tests {
                 })
             );
         }
+    }
+
+    fn started_in(
+        front: &Application,
+        delivery: DeliveryMode,
+        output: OutputMode,
+    ) -> Cursor<Wandering> {
+        let mut cursor = Cursor::new(wandering(&CallLog::default()));
+        *cursor.delivery.front.lock().unwrap() = Some(front.clone());
+        cursor
+            .dictation_started(
+                &settings(delivery, output),
+                &ExecutionControl::for_test(StopMode::Manual),
+            )
+            .unwrap();
+        cursor
+    }
+
+    #[test]
+    fn only_text_typed_whole_names_its_app() {
+        let notes = app("Notes", "com.apple.Notes");
+        for (delivery, output, leaves, expected) in [
+            (DeliveryMode::Complete, OutputMode::Insert, false, true),
+            (DeliveryMode::Complete, OutputMode::Copy, false, false),
+            (DeliveryMode::Streaming, OutputMode::Insert, false, true),
+            (DeliveryMode::Streaming, OutputMode::Insert, true, false),
+        ] {
+            let mut cursor = started_in(&notes, delivery, output);
+            cursor.segment(Utterance::anonymous("hello")).unwrap();
+            if leaves {
+                cursor.delivery.leave(|| DeliveryError::TargetChanged);
+            }
+            cursor.segment(Utterance::anonymous("there")).unwrap();
+            cursor
+                .completed(Utterance::anonymous("hello there"))
+                .unwrap();
+
+            assert_eq!(
+                cursor.typed_application(),
+                expected.then_some(&notes),
+                "{delivery:?} {output:?}, leaves: {leaves}"
+            );
+        }
+    }
+
+    #[test]
+    fn switching_apps_keeps_the_target_but_cannot_confirm_delivery() {
+        let notes = app("Notes", "com.apple.Notes");
+        let mut cursor = started_in(&notes, DeliveryMode::Complete, OutputMode::Insert);
+        cursor.completed(Utterance::anonymous("hello")).unwrap();
+
+        *cursor.delivery.front.lock().unwrap() = Some(app("Slack", "com.tinyspeck.slackmacgap"));
+
+        assert_eq!(cursor.target_application(), Some(&notes));
+        assert_eq!(cursor.typed_application(), None);
+    }
+
+    #[test]
+    fn a_press_that_fails_partway_names_no_app() {
+        let notes = app("Notes", "com.apple.Notes");
+        let mut cursor = started_in(&notes, DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
+        cursor.segment(Utterance::anonymous("hello")).unwrap();
+        cursor.delivery.leave(|| DeliveryError::TargetChanged);
+
+        cursor.segment(Utterance::anonymous("there")).unwrap_err();
+
+        assert_eq!(cursor.typed_application(), None);
     }
 
     #[test]

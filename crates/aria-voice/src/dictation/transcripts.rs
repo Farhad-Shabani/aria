@@ -234,6 +234,16 @@ pub trait TranscriptSink {
         None
     }
 
+    /// The intended app, even if the text went to the clipboard instead.
+    fn target_application(&self) -> Option<&Application> {
+        None
+    }
+
+    /// Only if every word was typed and the target is still in front.
+    fn typed_application(&self) -> Option<&Application> {
+        None
+    }
+
     /// Report only unsent words, not an insertion still under observation.
     fn held(&self) -> Held {
         Held::Nothing
@@ -276,6 +286,12 @@ pub trait TranscriptSink {
 
     /// The press's project root, once its transcription ends.
     fn set_project(&mut self, _project: Option<&std::path::Path>) {}
+
+    /// The target can differ from the app in front when recording began.
+    fn set_application(&mut self, _application: &Application) {}
+
+    /// Only on success, before [`Self::recording_finished`].
+    fn typed_into(&mut self, _application: &Application) {}
 
     /// Return the number of queued segments posted during cleanup, not earlier.
     fn dictation_finished(&mut self, _result: Result<(), &super::DictationError>) -> usize {

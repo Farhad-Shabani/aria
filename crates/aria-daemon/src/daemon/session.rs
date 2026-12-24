@@ -596,7 +596,7 @@ fn reply_from(
         match stage.kind {
             ChatStageKind::Working(..) => {}
             ChatStageKind::Replied(reply) => return Ok(reply),
-            ChatStageKind::Failed { code, message } => {
+            ChatStageKind::Failed { code, message, .. } => {
                 return Err(ReplyError::Failed(RpcFailure::new(code, message)));
             }
         }

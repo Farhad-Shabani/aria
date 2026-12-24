@@ -255,6 +255,11 @@ final class PaletteTests: XCTestCase {
         XCTAssertTrue(PaletteKey.next.matches(Self.key("n", [.control, .capsLock])))
     }
 
+    func testOnlyAPressedDigitKeyIsADigitNotDictatedText() {
+        XCTAssertEqual(PaletteKey.digit(of: Self.key("2", [], code: 19)), 2)
+        XCTAssertNil(PaletteKey.digit(of: Self.key("2", [], code: 0)))
+    }
+
     private static let utc: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt

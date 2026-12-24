@@ -722,9 +722,8 @@ public nonisolated struct Aria_Daemon_V1_RelayEvent: Sendable {
   /// too.
   public var quietLimitMs: UInt32 = 0
 
-  /// On COMPLETED: whether the Mac's history keeps this text, as
-  /// `Settings.history_enabled` read when the recording started. A phone
-  /// keeps its own copy only when it does. Absent from a Mac before it said.
+  /// On COMPLETED, the setting at recording start, not proof the Mac saved
+  /// this text. Only true permits a phone copy. Absent on older Macs.
   public var historyEnabled: Bool {
     get {_historyEnabled ?? false}
     set {_historyEnabled = newValue}

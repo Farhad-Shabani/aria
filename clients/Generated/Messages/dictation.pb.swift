@@ -514,7 +514,8 @@ public nonisolated struct Aria_Daemon_V1_StartDictationRequest: Sendable {
   /// Where the text goes besides back to the caller. Required.
   public var route: Aria_Daemon_V1_StartDictationRequest.OneOf_Route? = nil
 
-  /// Typed or copied, and saved to history when history is on.
+  /// Type or copy. When enabled, history skips text typed entirely
+  /// into Aria if it's still in front when dictation ends.
   public var deliver: Aria_Daemon_V1_DeliverRoute {
     get {
       if case .deliver(let v)? = route {return v}
@@ -568,7 +569,8 @@ public nonisolated struct Aria_Daemon_V1_StartDictationRequest: Sendable {
 
   /// Where the text goes besides back to the caller. Required.
   public nonisolated enum OneOf_Route: Equatable, Sendable {
-    /// Typed or copied, and saved to history when history is on.
+    /// Type or copy. When enabled, history skips text typed entirely
+    /// into Aria if it's still in front when dictation ends.
     case deliver(Aria_Daemon_V1_DeliverRoute)
     /// Handed back only: neither typed nor saved.
     case transcriptOnly(Aria_Daemon_V1_TranscriptOnlyRoute)

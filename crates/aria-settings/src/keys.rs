@@ -177,7 +177,7 @@ keys! {
     HistoryEnabled: "history.enabled", Live, Phone, [], Kind::Bool, Some("true"),
         "Saves history. Off, a Mac Audio transcript waits unsaved until you save or discard it.";
     HistoryKeepAudio: "history.keep_audio", Live, Phone, [], Kind::Bool, Some("false"),
-        "Keeps each recording's audio for 24 hours.";
+        "Keeps audio for saved dictations for up to 24 hours.";
     SystemTranscriptionBackend: "transcription.backend", Live, Mac, [], Kind::Choice(backend::STREAMING), None,
         "Transcribes your Mac's audio with an engine that streams.";
     SystemTranscriptionModel: "transcription.model", Live, Mac, [], Kind::Path, None,

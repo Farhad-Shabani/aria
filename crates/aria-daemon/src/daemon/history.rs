@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aria_kit::audio::RecordingReader;
-use aria_platform::delivery::Caret;
+use aria_platform::delivery::{Application, Caret};
 use aria_platform::sqlite::AtRestError;
 use aria_primitives::error_chain;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
@@ -18,6 +18,8 @@ use aria_voice::history::{
 };
 
 use super::storage::StorageKey;
+
+const MAC_APP_BUNDLE_ID: &str = "io.github.farhad-shabani.aria.mac";
 
 pub(super) struct HistoryStore {
     directory: PathBuf,
@@ -81,7 +83,7 @@ impl HistoryStore {
         }
     }
 
-    fn opened(&self) -> Option<Arc<Store>> {
+    pub(super) fn opened(&self) -> Option<Arc<Store>> {
         self.storage
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -218,9 +220,6 @@ impl HistoryStore {
         }
     }
 
-    /// Saves an ask that replied and returns its entry's ID. Like `save`, a
-    /// failed save is logged and kept as a warning, never returned to the
-    /// ask, which replies without an ID.
     pub(super) fn save_ask(&self, ask: NewAsk<'_>) -> Option<u64> {
         let saved = self.storage().and_then(|store| store.save_ask(ask));
         match saved {
@@ -350,6 +349,19 @@ impl TranscriptSink for History {
     fn set_project(&mut self, project: Option<&Path>) {
         if let Some(entry) = &mut self.live {
             entry.project = project.map(Path::to_path_buf);
+        }
+    }
+
+    fn set_application(&mut self, application: &Application) {
+        if let Some(entry) = &mut self.live {
+            entry.application = Some(application.clone());
+        }
+    }
+
+    fn typed_into(&mut self, application: &Application) {
+        // A dictation copy would survive deleting the chat.
+        if application.bundle_id.as_deref() == Some(MAC_APP_BUNDLE_ID) {
+            self.live = None;
         }
     }
 
@@ -785,28 +797,78 @@ mod tests {
         assert_eq!(kept, ["history.db", "history.lock"]);
     }
 
-    #[test]
-    fn a_dictation_saved_but_not_typed_keeps_its_text_and_names_no_app() {
+    fn dictation(
+        settings: &DictationSettings,
+        text: &str,
+        delivery: impl FnOnce(&mut History),
+    ) -> Vec<HistoryEntry> {
         let directory = tempfile::tempdir().unwrap();
         let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.dictation_started(
+        sink.dictation_started(settings, &ExecutionControl::for_test(StopMode::Manual))
+            .unwrap();
+        sink.completed(Utterance::anonymous(text)).unwrap();
+        delivery(&mut sink);
+        sink.recording_finished(&mut recording, Ok(()));
+        entries(&saved)
+    }
+
+    #[test]
+    fn text_typed_into_aria_is_not_saved_even_with_audio_on() {
+        for (bundle_id, saves) in [
+            (Some(MAC_APP_BUNDLE_ID), false),
+            (Some("com.apple.Notes"), true),
+            (None, true),
+        ] {
+            let settings = DictationSettings {
+                history_keep_audio: true,
+                ..settings()
+            };
+            let saved = dictation(&settings, "a question", |sink| {
+                sink.typed_into(&Application {
+                    name: "App".into(),
+                    bundle_id: bundle_id.map(Into::into),
+                });
+            });
+            assert_eq!(saved.len(), usize::from(saves), "{bundle_id:?}");
+        }
+    }
+
+    #[test]
+    fn a_dictation_saved_but_not_typed_keeps_its_text_and_names_no_app() {
+        let saved = dictation(
             &DictationSettings {
                 route: TranscriptRoute::HistoryOnly,
-                application: Some(aria_platform::delivery::Application {
+                application: Some(Application {
                     name: "Behind the palette".into(),
                     bundle_id: None,
                 }),
                 ..settings()
             },
-            &ExecutionControl::for_test(StopMode::Manual),
-        )
-        .unwrap();
-        sink.completed(Utterance::anonymous("kept words")).unwrap();
-        sink.recording_finished(&mut recording, Ok(()));
+            "kept words",
+            |_| {},
+        );
+        assert_eq!(saved[0].text, "kept words");
+        assert_eq!(saved[0].application, None);
+    }
 
-        let entry = &entries(&saved)[0];
-        assert_eq!(entry.text, "kept words");
-        assert_eq!(entry.application, None);
+    #[test]
+    fn an_entry_names_the_app_the_text_went_to_over_the_one_in_front_at_the_start() {
+        let app = |name: &str| Application {
+            name: name.into(),
+            bundle_id: None,
+        };
+        for (target, expected) in [(Some("Slack"), "Slack"), (None, "Notes")] {
+            let settings = DictationSettings {
+                application: Some(app("Notes")),
+                ..settings()
+            };
+            let saved = dictation(&settings, "hello", |sink| {
+                if let Some(target) = target {
+                    sink.set_application(&app(target));
+                }
+            });
+            assert_eq!(saved[0].application, Some(app(expected)));
+        }
     }
 
     /// A press that found no project records none, even with a fallback

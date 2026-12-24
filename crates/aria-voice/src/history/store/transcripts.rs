@@ -149,6 +149,7 @@ impl Store {
             None,
             None,
             None,
+            None,
         )?;
         state.recording.insert(entry.id);
         Ok(Some(entry))

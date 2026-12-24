@@ -162,8 +162,8 @@ message HistoryEntry {
   // unless the recording had a problem.
   oneof details {
     HistoryTranscript transcript = 11;
-    // A CHAT entry's reply. `text` is the question. List cuts it to 512
-    // UTF-8 bytes, as it does `text`.
+    // A CHAT entry's reply. `text` is the question. Empty with `error` set
+    // when no reply came. List cuts it to 512 UTF-8 bytes, as it does `text`.
     string reply = 12;
     HistoryRecordingIssue recording_issue = 25;
   }
@@ -240,6 +240,8 @@ enum HistoryStatus {
   HISTORY_STATUS_UNSPECIFIED = 0;
   HISTORY_STATUS_SUCCESS = 1;
   HISTORY_STATUS_TRANSCRIPTION_FAILED = 2;
+  // The text couldn't be typed. For a CHAT entry with an empty `reply`, no
+  // reply came.
   HISTORY_STATUS_DELIVERY_FAILED = 3;
   HISTORY_STATUS_RECOVERED = 4;
 }

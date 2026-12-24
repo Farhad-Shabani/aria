@@ -782,7 +782,11 @@ impl From<ChatStage> for wire::ChatEvent {
                 copied,
                 history_entry_id,
             },
-            ChatStageKind::Failed { code, message } => Self {
+            ChatStageKind::Failed {
+                code,
+                message,
+                history_entry_id,
+            } => Self {
                 stage: wire::ChatStage::Failed as i32,
                 error_code: error_code_to_wire(code),
                 ticket,
@@ -792,7 +796,7 @@ impl From<ChatStage> for wire::ChatEvent {
                 step: 0,
                 skill: String::new(),
                 copied: false,
-                history_entry_id: None,
+                history_entry_id,
             },
         }
     }
@@ -818,6 +822,7 @@ impl TryFrom<&wire::ChatEvent> for ChatStage {
             Ok(wire::ChatStage::Failed) => ChatStageKind::Failed {
                 code: error_code_from_wire(event.error_code)?,
                 message: event.error_message.clone(),
+                history_entry_id: event.history_entry_id.map(history_id).transpose()?,
             },
             Ok(wire::ChatStage::Unspecified) | Err(..) => {
                 return Err(ProtocolError::InvalidEnum {
@@ -2385,6 +2390,7 @@ fn history_content(
     details: Option<wire::history_entry::Details>,
     chat: Option<wire::ChatKey>,
     mut dictation: aria_voice::history::DictationContent,
+    has_error: bool,
 ) -> Result<aria_voice::history::HistoryContent, ProtocolError> {
     use aria_voice::history::{HistoryContent, HistorySection, TranscriptRead};
     use wire::history_entry::Details;
@@ -2419,7 +2425,7 @@ fn history_content(
             })
         }
         (HistorySection::Chat, Some(Details::Reply(reply)), chat) => {
-            Ok(HistoryContent::Ask { reply, chat })
+            Ok(HistoryContent::ask(reply, chat, has_error))
         }
         _ => Err(ProtocolError::InvalidHistory("details")),
     }
@@ -2442,7 +2448,9 @@ fn history_details(
     use aria_voice::history::HistoryContent;
     match content {
         HistoryContent::Dictation(_) => None,
-        HistoryContent::Ask { reply, .. } => Some(wire::history_entry::Details::Reply(reply)),
+        HistoryContent::Ask { reply, .. } => Some(wire::history_entry::Details::Reply(
+            reply.unwrap_or_default(),
+        )),
         HistoryContent::SystemTranscription { transcript, read } => Some(
             wire::history_entry::Details::Transcript(wire::HistoryTranscript {
                 path: transcript.to_string_lossy().into_owned(),
@@ -2531,7 +2539,13 @@ impl TryFrom<wire::HistoryEntry> for aria_voice::history::HistoryEntry {
         Ok(Self {
             id: entry.id,
             title: history_title(entry.title.as_deref(), "title")?,
-            content: history_content(entry.section, entry.details, entry.chat, dictation)?,
+            content: history_content(
+                entry.section,
+                entry.details,
+                entry.chat,
+                dictation,
+                entry.error.is_some(),
+            )?,
             created_at_ms: millis(
                 since_epoch(entry.create_time, "create_time")?,
                 "create_time",
@@ -5443,10 +5457,12 @@ mod tests {
             ChatStageKind::Failed {
                 code: RpcErrorCode::AssistantUnavailable,
                 message: "claude is missing".to_owned(),
+                history_entry_id: Some(13),
             },
             ChatStageKind::Failed {
                 code: RpcErrorCode::Unknown(9_999),
                 message: String::new(),
+                history_entry_id: None,
             },
         ];
 
@@ -7141,7 +7157,7 @@ mod history_tests {
     fn list_cuts_a_chat_reply_as_it_cuts_the_question() {
         let mut entry = entry();
         entry.content = aria_voice::history::HistoryContent::Ask {
-            reply: "é".repeat(300),
+            reply: Some("é".repeat(300)),
             chat: None,
         };
         let page = aria_voice::history::HistoryPage {
@@ -7159,11 +7175,35 @@ mod history_tests {
     }
 
     #[test]
+    fn an_ask_with_no_reply_crosses_the_wire_as_an_empty_one_older_apps_can_read() {
+        use aria_voice::history::HistoryContent;
+        let unanswered = HistoryEntry {
+            content: HistoryContent::Ask {
+                reply: None,
+                chat: None,
+            },
+            error: Some(RpcFailure::new(RpcErrorCode::AssistantTimeout, "timeout")),
+            ..entry()
+        };
+
+        let wire = wire::HistoryEntry::from(unanswered.clone());
+
+        assert_eq!(
+            wire.details,
+            Some(wire::history_entry::Details::Reply(String::new()))
+        );
+        assert_eq!(
+            HistoryEntry::try_from(wire).unwrap().content,
+            unanswered.content
+        );
+    }
+
+    #[test]
     fn an_ask_entry_keeps_its_chat_across_the_wire_and_a_bad_chat_is_refused() {
         use aria_voice::history::HistoryContent;
         let mut ask = entry();
         ask.content = HistoryContent::Ask {
-            reply: "Friday.".to_owned(),
+            reply: Some("Friday.".to_owned()),
             chat: Some(ChatKey {
                 assistant_id: AssistantId::Codex,
                 name: ChatName::new("first").expect("a valid name"),

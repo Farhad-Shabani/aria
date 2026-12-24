@@ -67,8 +67,7 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
         /// A system transcription of the Mac’s audio. `text` is its transcript, or only its start when `read` isn't
         /// `.whole`.
         case systemTranscription(transcript: String, read: TranscriptRead?)
-        /// `text` is the question.
-        case ask(reply: String)
+        case ask(reply: String?)
 
         var title: String {
             switch self {
@@ -160,7 +159,7 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
     }
 
     var copyText: String {
-        if case .ask(let reply) = kind { reply } else { text }
+        if case .ask(let reply) = kind { reply ?? "" } else { text }
     }
 
     var canCopy: Bool { !copyText.isEmpty && status != .deletionPending }

@@ -103,7 +103,7 @@ impl From<DictationRoute> for TranscriptRoute {
 /// Where a dictation's transcript goes besides back to the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranscriptRoute {
-    /// Typed or copied as the settings say, and saved to history.
+    /// Type or copy. History skips confirmed delivery into Aria itself.
     Deliver,
     /// Not typed and not saved.
     TranscriptOnly,
