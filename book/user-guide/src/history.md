@@ -29,20 +29,16 @@ may still [save its own chats](./privacy.md#chats).
 Past a limit, the oldest dictations and chats go first. History skips a
 dictation if you cancel it or Aria detects no speech.
 
-Your Mac skips dictations typed entirely into Aria if it's still in front
-when dictation ends. If you switch apps sooner, History may keep the text.
-With **Save history** on, chats keep sent questions even without a reply.
-
-For dictations from your iPhone or Watch, deleting a chat on your Mac
-doesn't delete the text from Recents on your iPhone.
+On a Mac, history skips text you dictate entirely into Aria. Chats keep
+questions you send, even without a reply.
 
 ## Find an entry
 
 Open the search bar and type. Text over 64 KiB is too long to type with
 **Return**, so copy it with **⌘C**. For a chat, copy takes the reply.
 
-Search covers only a transcript's first 1 KiB. To find the file with the whole
-text, select the entry, press **⌘K**, and choose **Show in Finder**.
+Search covers only a transcript's first 1 KiB. Its file holds the whole text. To
+find the file, select the entry, press **⌘K**, and choose **Show in Finder**.
 
 ## Dictate into history
 
@@ -52,12 +48,12 @@ on.
 
 ## Run a prompt
 
-Select an entry and press **⇥**. **Esc** cancels the run. Closing the
-[search bar](./search-bar.md) lets it finish.
+Select an entry and press **⇥**, as [the search bar](./search-bar.md) shows.
+**Esc** cancels the run. Closing the search bar lets it finish.
 
-Press **→** to show saved results under an entry and **←** to hide them.
-With **Save history** on, Aria keeps up to 20 results per entry and 8 MiB
-across all entries. Search doesn't cover results.
+While **Save history** is on, each result stays under its entry. An entry with
+results shows a chevron. Press **→** to show them and **←** to hide them. An
+entry keeps its 20 newest results. Search doesn't cover results.
 
 ## Transcribe again {#retry}
 
@@ -71,8 +67,8 @@ project folder. If that folder is gone, turn project vocabulary off.
 
 By default, history keeps audio only for failed dictations, and transcribing
 again deletes it once it works. **A kept recording can include background speech
-and voices left out of the text.** To keep audio for saved dictations for up
-to 24 hours, turn on **Settings → Privacy → Keep audio for 24 hours**, or run:
+and voices left out of the text.** To keep audio for saved dictations, turn on
+**Settings → Privacy → Keep audio for 24 hours**, or run:
 
 ```sh
 aria settings set history.keep_audio on
