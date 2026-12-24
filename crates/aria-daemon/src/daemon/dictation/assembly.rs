@@ -1130,7 +1130,7 @@ pub(in crate::daemon::dictation) mod tests {
         slot.execute(
             settings(),
             PressAudio::Captured,
-            &ExecutionControl::for_test(StopMode::OnSilence),
+            &ExecutionControl::for_test(),
             &DictationEventEmitter::unsubscribed(),
         )
         .map(|executed| executed.result.text)

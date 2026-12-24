@@ -211,7 +211,7 @@ where
             .hearing_speech(Some(self.vad));
         let policy = DictationPolicy::new(DEFAULT_OVERALL_TIMEOUT)
             .expect("the product's default timeout is a valid limit");
-        let control = ExecutionControl::unattended(StopMode::Manual, policy);
+        let control = ExecutionControl::unattended(policy);
         let events = DictationEventEmitter::unsubscribed();
         let settings = self.settings.clone();
         let started = starting();

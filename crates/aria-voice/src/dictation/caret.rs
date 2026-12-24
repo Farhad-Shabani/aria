@@ -203,7 +203,7 @@ impl Overlay {
 mod tests {
     use super::*;
     use crate::dictation::execution::RecordingGuard;
-    use crate::dictation::{DeliveryMode, StopMode, TranscriptRoute};
+    use crate::dictation::{DeliveryMode, TranscriptRoute};
 
     const TIMEOUT: Duration = Duration::from_secs(2);
     const CARET: Rect = Rect {
@@ -214,7 +214,7 @@ mod tests {
     };
 
     fn press(events: &DictationEventEmitter) -> (Arc<ExecutionControl>, RecordingGuard) {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let guard = control
             .start_recording(DeliveryMode::Complete, TranscriptRoute::Deliver, events)
             .unwrap();

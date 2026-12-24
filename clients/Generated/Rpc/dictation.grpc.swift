@@ -78,7 +78,7 @@ extension Aria_Daemon_V1_DictationService {
         /// > Record one utterance, transcribe, deliver. Progress arrives as it
         /// > happens, best-effort; one `result` or `stop_accepted` ends the press,
         /// > and progress may still trail it. Read to the outcome. A Manual-mode
-        /// > `Start` during a Manual-mode dictation stops it, answered with
+        /// > `Start` while a dictation records stops it, answered with
         /// > `stop_accepted`; any other overlap is refused as RESOURCE_EXHAUSTED.
         /// > Cancel by cancelling the RPC or disconnecting.
         ///
@@ -150,7 +150,7 @@ extension Aria_Daemon_V1_DictationService {
         /// > Record one utterance, transcribe, deliver. Progress arrives as it
         /// > happens, best-effort; one `result` or `stop_accepted` ends the press,
         /// > and progress may still trail it. Read to the outcome. A Manual-mode
-        /// > `Start` during a Manual-mode dictation stops it, answered with
+        /// > `Start` while a dictation records stops it, answered with
         /// > `stop_accepted`; any other overlap is refused as RESOURCE_EXHAUSTED.
         /// > Cancel by cancelling the RPC or disconnecting.
         ///
@@ -230,7 +230,7 @@ extension Aria_Daemon_V1_DictationService.ClientProtocol {
     /// > Record one utterance, transcribe, deliver. Progress arrives as it
     /// > happens, best-effort; one `result` or `stop_accepted` ends the press,
     /// > and progress may still trail it. Read to the outcome. A Manual-mode
-    /// > `Start` during a Manual-mode dictation stops it, answered with
+    /// > `Start` while a dictation records stops it, answered with
     /// > `stop_accepted`; any other overlap is refused as RESOURCE_EXHAUSTED.
     /// > Cancel by cancelling the RPC or disconnecting.
     ///
@@ -299,7 +299,7 @@ extension Aria_Daemon_V1_DictationService.ClientProtocol {
     /// > Record one utterance, transcribe, deliver. Progress arrives as it
     /// > happens, best-effort; one `result` or `stop_accepted` ends the press,
     /// > and progress may still trail it. Read to the outcome. A Manual-mode
-    /// > `Start` during a Manual-mode dictation stops it, answered with
+    /// > `Start` while a dictation records stops it, answered with
     /// > `stop_accepted`; any other overlap is refused as RESOURCE_EXHAUSTED.
     /// > Cancel by cancelling the RPC or disconnecting.
     ///

@@ -24,8 +24,7 @@ pub struct Gate {
     released: Condvar,
 }
 
-/// What is recording. A dictation is kept whole because a second manual press
-/// is how the first one is stopped.
+/// What is recording. A dictation is kept whole so a manual press can stop it.
 enum Holder {
     Dictation(Arc<ExecutionControl>),
     /// Ends on its own terms: a stop names a recording, and an enrollment
@@ -46,8 +45,8 @@ enum Holder {
 pub(crate) enum Admitted {
     /// The microphone is this dictation's until the claim drops.
     Claimed(Claim),
-    /// A manual-stop dictation was recording, and this press ended it. No
-    /// new dictation starts; the running one goes on to transcribe.
+    /// A dictation was recording, and this manual press ended it. No new
+    /// dictation starts; the running one goes on to transcribe.
     StopAccepted,
     /// Something else is recording.
     Busy,
@@ -70,9 +69,10 @@ impl Gate {
         })
     }
 
-    /// Admits a dictation, applying the rule that a manual press interrupts a
-    /// manual recording. The decision is made under the lock, so a dictation
-    /// that ends mid-decision cannot have the next one stopped in its place.
+    /// Admits a dictation, applying the rule that a manual press ends the one
+    /// recording, even if silence would. The decision is made under the lock,
+    /// so a dictation that ends mid-decision cannot have the next one stopped
+    /// in its place.
     pub(crate) fn admit_dictation(
         self: &Arc<Self>,
         stop_mode: StopMode,
@@ -109,9 +109,7 @@ impl Gate {
         }
         match holder.as_ref() {
             Some(Holder::Dictation(running))
-                if running.stop_mode() == StopMode::Manual
-                    && stop_mode == StopMode::Manual
-                    && running.request_recording_stop() =>
+                if stop_mode == StopMode::Manual && running.request_recording_stop() =>
             {
                 Admitted::StopAccepted
             }
@@ -292,15 +290,14 @@ mod tests {
 
     use super::*;
 
-    fn control(stop_mode: StopMode) -> Arc<ExecutionControl> {
-        ExecutionControl::for_test(stop_mode)
+    fn control() -> Arc<ExecutionControl> {
+        ExecutionControl::for_test()
     }
 
     #[test]
     fn an_engine_swap_waits_for_the_recording_then_holds_the_gate() {
         let gate = Gate::new();
-        let Admitted::Claimed(recording) =
-            gate.admit_dictation(StopMode::OnSilence, control(StopMode::OnSilence))
+        let Admitted::Claimed(recording) = gate.admit_dictation(StopMode::OnSilence, control())
         else {
             panic!("an idle microphone admits a dictation");
         };
@@ -313,8 +310,7 @@ mod tests {
             let claim = swap.join().unwrap();
             assert!(claim.is_some());
             assert!(gate.admit_enrollment().is_none());
-            let press = scope
-                .spawn(|| gate.admit_dictation(StopMode::OnSilence, control(StopMode::OnSilence)));
+            let press = scope.spawn(|| gate.admit_dictation(StopMode::OnSilence, control()));
             thread::sleep(Duration::from_millis(50));
             assert!(!press.is_finished(), "a press waits for the swap to finish");
             drop(claim);
@@ -341,8 +337,7 @@ mod tests {
         let gate = Gate::new();
         let swap = gate.try_admit_engine_swap().unwrap();
         let cancellation = CancelToken::new();
-        let next =
-            ExecutionControl::for_test_with_cancellation(StopMode::Manual, cancellation.clone());
+        let next = ExecutionControl::for_test_with_cancellation(cancellation.clone());
 
         thread::scope(|scope| {
             let waiting = scope.spawn(|| gate.admit_dictation(StopMode::Manual, next));
@@ -362,7 +357,7 @@ mod tests {
         let swap = gate.try_admit_engine_swap().unwrap();
 
         thread::scope(|scope| {
-            let pushed = scope.spawn(|| gate.admit_pushed(control(StopMode::Manual)));
+            let pushed = scope.spawn(|| gate.admit_pushed(control()));
             thread::sleep(Duration::from_millis(30));
             assert!(!pushed.is_finished());
             drop(swap);
@@ -375,8 +370,7 @@ mod tests {
         let gate = Gate::new();
         let swap = gate.try_admit_engine_swap().unwrap();
         let cancellation = CancelToken::new();
-        let next =
-            ExecutionControl::for_test_with_cancellation(StopMode::Manual, cancellation.clone());
+        let next = ExecutionControl::for_test_with_cancellation(cancellation.clone());
 
         thread::scope(|scope| {
             let pushed = scope.spawn(|| gate.admit_pushed(next));
@@ -406,18 +400,13 @@ mod tests {
     #[test]
     fn a_pushed_press_never_takes_a_busy_microphone() {
         let gate = Gate::new();
-        let Admitted::Claimed(press) =
-            gate.admit_dictation(StopMode::Manual, control(StopMode::Manual))
-        else {
+        let Admitted::Claimed(press) = gate.admit_dictation(StopMode::Manual, control()) else {
             panic!("an idle microphone admits a dictation");
         };
-        assert!(matches!(
-            gate.admit_pushed(control(StopMode::Manual)),
-            PushedAdmitted::Busy
-        ));
+        assert!(matches!(gate.admit_pushed(control()), PushedAdmitted::Busy));
         drop(press);
         assert!(matches!(
-            gate.admit_pushed(control(StopMode::Manual)),
+            gate.admit_pushed(control()),
             PushedAdmitted::Claimed(_)
         ));
     }
@@ -425,7 +414,7 @@ mod tests {
     #[test]
     fn the_keyboard_stops_a_pushed_press() {
         let gate = Gate::new();
-        let pushed = control(StopMode::Manual);
+        let pushed = control();
         let PushedAdmitted::Claimed(_claim) = gate.admit_pushed(Arc::clone(&pushed)) else {
             panic!("an idle microphone admits a pushed press");
         };
@@ -439,7 +428,7 @@ mod tests {
 
         assert!(gate.active_dictation().is_some(), "Escape reaches it");
         assert!(matches!(
-            gate.admit_dictation(StopMode::Manual, control(StopMode::Manual)),
+            gate.admit_dictation(StopMode::Manual, control()),
             Admitted::StopAccepted
         ));
     }
@@ -448,7 +437,7 @@ mod tests {
     fn an_idle_microphone_admits_a_dictation() {
         let gate = Gate::new();
         assert!(matches!(
-            gate.admit_dictation(StopMode::OnSilence, control(StopMode::OnSilence)),
+            gate.admit_dictation(StopMode::OnSilence, control()),
             Admitted::Claimed(_)
         ));
     }
@@ -456,19 +445,16 @@ mod tests {
     fn cancelling(gate: &Arc<Gate>) -> (Admitted, mpsc::Receiver<thread::ThreadId>) {
         let cancellation = CancelToken::new();
         let (observed, checking) = mpsc::channel();
-        let running = ExecutionControl::for_test_with_cancellation(
-            StopMode::Manual,
-            CancelToken::from_fn({
-                let cancellation = cancellation.clone();
-                move || {
-                    let cancelled = cancellation.is_cancelled();
-                    if cancelled {
-                        let _ = observed.send(thread::current().id());
-                    }
-                    cancelled
+        let running = ExecutionControl::for_test_with_cancellation(CancelToken::from_fn({
+            let cancellation = cancellation.clone();
+            move || {
+                let cancelled = cancellation.is_cancelled();
+                if cancelled {
+                    let _ = observed.send(thread::current().id());
                 }
-            }),
-        );
+                cancelled
+            }
+        }));
         let first = gate.admit_dictation(StopMode::Manual, running);
         assert!(matches!(first, Admitted::Claimed(_)));
         cancellation.cancel();
@@ -479,7 +465,7 @@ mod tests {
     fn competing_waiters_do_not_stop_the_recording_that_wins() {
         let gate = Gate::new();
         let (first, checking) = cancelling(&gate);
-        let controls = [control(StopMode::Manual), control(StopMode::Manual)];
+        let controls = [control(), control()];
         let _recordings: Vec<_> = controls
             .iter()
             .map(|control| {
@@ -538,8 +524,7 @@ mod tests {
         let gate = Gate::new();
         let (first, checking) = cancelling(&gate);
         let cancellation = CancelToken::new();
-        let next =
-            ExecutionControl::for_test_with_cancellation(StopMode::Manual, cancellation.clone());
+        let next = ExecutionControl::for_test_with_cancellation(cancellation.clone());
         thread::scope(|scope| {
             let waiting = scope.spawn(|| gate.admit_dictation(StopMode::Manual, next));
             checking.recv_timeout(EDGE_WAIT).unwrap();
@@ -559,7 +544,7 @@ mod tests {
         assert!(gate.admit_return_press().is_none());
         assert!(gate.admit_enrollment().is_none());
         assert!(matches!(
-            gate.admit_dictation(StopMode::Manual, control(StopMode::Manual)),
+            gate.admit_dictation(StopMode::Manual, control()),
             Admitted::Busy
         ));
         assert!(!gate.stop_recording(RecordingId(0)));
@@ -570,7 +555,7 @@ mod tests {
     #[test]
     fn a_claim_releases_the_microphone_when_it_drops() {
         let gate = Gate::new();
-        drop(gate.admit_dictation(StopMode::OnSilence, control(StopMode::OnSilence)));
+        drop(gate.admit_dictation(StopMode::OnSilence, control()));
         assert!(gate.admit_enrollment().is_some());
     }
 
@@ -579,7 +564,7 @@ mod tests {
         let gate = Gate::new();
         let _enrolling = gate.admit_enrollment().expect("the microphone is idle");
         assert!(matches!(
-            gate.admit_dictation(StopMode::OnSilence, control(StopMode::OnSilence)),
+            gate.admit_dictation(StopMode::OnSilence, control()),
             Admitted::Busy
         ));
     }
@@ -587,7 +572,7 @@ mod tests {
     #[test]
     fn a_dictation_keeps_an_enrollment_out() {
         let gate = Gate::new();
-        let _dictating = gate.admit_dictation(StopMode::OnSilence, control(StopMode::OnSilence));
+        let _dictating = gate.admit_dictation(StopMode::OnSilence, control());
         assert!(gate.admit_enrollment().is_none());
     }
 
@@ -599,19 +584,18 @@ mod tests {
     }
 
     #[test]
-    fn a_second_manual_press_stops_the_recording_instead_of_starting_one() {
+    fn a_manual_press_stops_any_recording_and_then_starts_none_while_it_transcribes() {
         let gate = Gate::new();
-        let (running, _recording) = recording(StopMode::Manual);
-        let _dictating = gate.admit_dictation(StopMode::Manual, Arc::clone(&running));
+        let (running, _recording) = recording();
+        let _dictating = gate.admit_dictation(StopMode::OnSilence, running);
+        let press = || gate.admit_dictation(StopMode::Manual, control());
 
-        assert!(matches!(
-            gate.admit_dictation(StopMode::Manual, control(StopMode::Manual)),
-            Admitted::StopAccepted
-        ));
+        assert!(matches!(press(), Admitted::StopAccepted));
+        assert!(matches!(press(), Admitted::Busy));
     }
 
-    fn recording(stop_mode: StopMode) -> (Arc<ExecutionControl>, impl Sized) {
-        let dictation = control(stop_mode);
+    fn recording() -> (Arc<ExecutionControl>, impl Sized) {
+        let dictation = control();
         let recording = dictation
             .start_recording(
                 aria_settings::DeliveryMode::Streaming,
@@ -634,22 +618,21 @@ mod tests {
         );
         drop(enrolling);
 
-        let dictation = control(StopMode::Manual);
+        let dictation = control();
         let _dictating = gate.admit_dictation(StopMode::Manual, Arc::clone(&dictation));
-        let active = gate.active_dictation().expect("a dictation holds it");
-        assert_eq!(active.stop_mode(), StopMode::Manual);
+        assert!(gate.active_dictation().is_some(), "a dictation holds it");
     }
 
     #[test]
     fn a_stale_look_never_stops_the_next_dictation() {
         let gate = Gate::new();
-        let (first, _first_recording) = recording(StopMode::Manual);
+        let (first, _first_recording) = recording();
         let Admitted::Claimed(claim) = gate.admit_dictation(StopMode::Manual, first) else {
             panic!("an idle microphone admits a dictation");
         };
         let stale = gate.active_dictation().unwrap();
         drop(claim);
-        let (second, _second_recording) = recording(StopMode::Manual);
+        let (second, _second_recording) = recording();
         let _dictating = gate.admit_dictation(StopMode::Manual, second);
 
         stale.stop_recording();
@@ -670,7 +653,7 @@ mod tests {
         let pressing = gate.admit_return_press().expect("the microphone is idle");
         assert!(gate.admit_return_press().is_none(), "one at a time");
         assert!(matches!(
-            gate.admit_dictation(StopMode::Manual, control(StopMode::Manual)),
+            gate.admit_dictation(StopMode::Manual, control()),
             Admitted::Busy
         ));
 
@@ -689,7 +672,7 @@ mod tests {
         let typing = gate.admit_phone_text().expect("the microphone is idle");
         assert!(gate.admit_phone_text().is_none(), "one at a time");
         assert!(matches!(
-            gate.admit_dictation(StopMode::Manual, control(StopMode::Manual)),
+            gate.admit_dictation(StopMode::Manual, control()),
             Admitted::Busy
         ));
 
@@ -712,13 +695,10 @@ mod tests {
         assert!(gate.admit_phone_text().is_none());
         assert!(gate.admit_return_press().is_none());
         assert!(matches!(
-            gate.admit_dictation(StopMode::Manual, control(StopMode::Manual)),
+            gate.admit_dictation(StopMode::Manual, control()),
             Admitted::Busy
         ));
-        assert!(matches!(
-            gate.admit_pushed(control(StopMode::Manual)),
-            PushedAdmitted::Busy
-        ));
+        assert!(matches!(gate.admit_pushed(control()), PushedAdmitted::Busy));
         drop(removing);
 
         assert!(gate.admit_phone_text().is_some());
@@ -750,7 +730,7 @@ mod tests {
     #[test]
     fn a_stop_names_the_recording_it_ends() {
         let gate = Gate::new();
-        let (running, _recording) = recording(StopMode::OnSilence);
+        let (running, _recording) = recording();
         let _dictating = gate.admit_dictation(StopMode::OnSilence, Arc::clone(&running));
 
         assert!(!gate.stop_recording(RecordingId(7)));

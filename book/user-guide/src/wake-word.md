@@ -38,10 +38,10 @@ phrase, plus its `melspectrogram.onnx` and `embedding_model.onnx` files.
    ```
 
 You should see `listening`. Click into a text field, say your phrase, then your
-sentence, and pause. The text arrives once recording stops, as your
-[**Output**](./macos.md#output-and-delivery) setting says. On a Mac, typing
-needs [**Device Control and Data Access**](./permissions.md) (**Accessibility**
-before macOS 27).
+sentence, and pause or tap the Aria key. The text arrives once recording stops,
+as your [**Output**](./macos.md#output-and-delivery) setting says. On a Mac,
+typing needs [**Device Control and Data Access**](./permissions.md)
+(**Accessibility** before macOS 27).
 
 ## Tune it
 

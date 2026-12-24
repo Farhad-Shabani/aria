@@ -473,7 +473,7 @@ mod tests {
         let mut sink = History::new(Arc::clone(&saved), "test");
         let mut settings = settings();
         settings.history_keep_audio = false;
-        sink.dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+        sink.dictation_started(&settings, &ExecutionControl::for_test())
             .unwrap();
         (saved, sink)
     }
@@ -517,7 +517,7 @@ mod tests {
             let (saved, mut sink, mut recording) = sink(directory.path(), "test", 16_000);
             let mut settings = settings();
             settings.history_keep_audio = retain_audio;
-            sink.dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+            sink.dictation_started(&settings, &ExecutionControl::for_test())
                 .unwrap();
             sink.segment(Utterance::anonymous("hello")).unwrap();
             sink.segment(Utterance::anonymous("world")).unwrap();
@@ -564,7 +564,7 @@ mod tests {
         let (saved, mut sink, mut recording) = sink(directory.path(), "test", 16_000);
         let mut settings = settings();
         settings.own_voice_only = true;
-        sink.dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+        sink.dictation_started(&settings, &ExecutionControl::for_test())
             .unwrap();
         sink.segment(Utterance::anonymous("accepted")).unwrap();
         sink.segment(Utterance::anonymous("partial")).unwrap();
@@ -727,7 +727,7 @@ mod tests {
     fn partial_text_is_spaced_as_it_was_typed() {
         let directory = tempfile::tempdir().unwrap();
         let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.dictation_started(&settings(), &ExecutionControl::for_test(StopMode::Manual))
+        sink.dictation_started(&settings(), &ExecutionControl::for_test())
             .unwrap();
         for text in ["we should", ". Ship it", "."] {
             sink.segment(Utterance::anonymous(text)).unwrap();
@@ -749,7 +749,7 @@ mod tests {
     fn interrupted_stream_keeps_audio_when_delivery_fails_before_completion() {
         let directory = tempfile::tempdir().unwrap();
         let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.dictation_started(&settings(), &ExecutionControl::for_test(StopMode::Manual))
+        sink.dictation_started(&settings(), &ExecutionControl::for_test())
             .unwrap();
         sink.segment(Utterance::anonymous("partial")).unwrap();
         sink.recording_finished(&mut recording, Err(&DictationError::DeliveryTargetChanged));
@@ -782,7 +782,7 @@ mod tests {
                 TranscriptRoute::Deliver
             };
             let mut recording = RecordingReader::from_samples(&[0.25; 1_600]);
-            sink.dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+            sink.dictation_started(&settings, &ExecutionControl::for_test())
                 .unwrap();
             sink.segment(Utterance::anonymous("partial")).unwrap();
             sink.recording_finished(&mut recording, failure.as_ref().map_or(Ok(()), Err));
@@ -804,7 +804,7 @@ mod tests {
     ) -> Vec<HistoryEntry> {
         let directory = tempfile::tempdir().unwrap();
         let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.dictation_started(settings, &ExecutionControl::for_test(StopMode::Manual))
+        sink.dictation_started(settings, &ExecutionControl::for_test())
             .unwrap();
         sink.completed(Utterance::anonymous(text)).unwrap();
         delivery(&mut sink);
@@ -893,7 +893,7 @@ mod tests {
         ];
         for (project, result) in presses {
             let mut recording = RecordingReader::from_samples(&[0.25; 1_600]);
-            sink.dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+            sink.dictation_started(&settings, &ExecutionControl::for_test())
                 .unwrap();
             sink.segment(Utterance::anonymous("words")).unwrap();
             sink.set_project(project);
@@ -919,7 +919,7 @@ mod tests {
                 source: HistorySource::Relay,
                 ..settings()
             },
-            &ExecutionControl::for_test(StopMode::Manual),
+            &ExecutionControl::for_test(),
         )
         .unwrap();
         sink.served_by("parakeet");
@@ -935,7 +935,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join(".aria"), "blocked").unwrap();
         let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.dictation_started(&settings(), &ExecutionControl::for_test(StopMode::Manual))
+        sink.dictation_started(&settings(), &ExecutionControl::for_test())
             .unwrap();
         sink.completed(Utterance::anonymous("delivered words"))
             .unwrap();
@@ -958,7 +958,7 @@ mod tests {
     fn oversized_transcript_warns_instead_of_saving_truncated_text() {
         let directory = tempfile::tempdir().unwrap();
         let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.dictation_started(&settings(), &ExecutionControl::for_test(StopMode::Manual))
+        sink.dictation_started(&settings(), &ExecutionControl::for_test())
             .unwrap();
         sink.segment(Utterance::anonymous("partial")).unwrap();
         sink.completed(Utterance::anonymous(&"x".repeat(MAX_ENTRY_BYTES + 1)))

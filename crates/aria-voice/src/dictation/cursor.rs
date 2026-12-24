@@ -752,7 +752,6 @@ fn paced_unit(input: Input, settings: &DictationSettings) -> Unit {
 
 #[cfg(test)]
 mod tests {
-    use crate::dictation::StopMode;
     use crate::dictation::testing::{
         CallLog, FieldWithText, PlacedDelivery, RecordingDelivery, TYPED_PROCESS, settings,
     };
@@ -973,7 +972,7 @@ mod tests {
         let delivery = wandering(&log);
         *delivery.caret.lock().unwrap() = caret;
         let mut cursor = Cursor::new(delivery);
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(&settings(DeliveryMode::Streaming, output), &control)
             .unwrap();
@@ -984,7 +983,7 @@ mod tests {
     fn left_after(mode: OutputMode, first: Utterance<'_>) -> (CallLog, Cursor<Wandering>) {
         let log = CallLog::default();
         let mut cursor = Cursor::new(wandering(&log));
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(&settings(DeliveryMode::Streaming, mode), &control)
             .unwrap();
@@ -1060,7 +1059,7 @@ mod tests {
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
             )
             .unwrap();
         cursor.segment(Utterance::anonymous("hello")).unwrap();
@@ -1119,10 +1118,7 @@ mod tests {
         ] {
             let mut cursor = Cursor::new(wandering(&CallLog::default()));
             cursor
-                .dictation_started(
-                    &settings(mode, output),
-                    &ExecutionControl::for_test(StopMode::Manual),
-                )
+                .dictation_started(&settings(mode, output), &ExecutionControl::for_test())
                 .unwrap();
             assert_eq!(
                 cursor
@@ -1144,7 +1140,7 @@ mod tests {
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::InsertOrCopy);
         settings.target.overridden_for = Some("com.notes".into());
         cursor
-            .dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+            .dictation_started(&settings, &ExecutionControl::for_test())
             .unwrap();
         cursor.segment(Utterance::anonymous("hello")).unwrap();
         *cursor.delivery.front.lock().unwrap() = Some(app("Safari", "com.safari"));
@@ -1167,7 +1163,7 @@ mod tests {
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::InsertOrCopy);
         settings.target.excluded = vec!["com.secret".into()];
         cursor
-            .dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+            .dictation_started(&settings, &ExecutionControl::for_test())
             .unwrap();
         *cursor.delivery.front.lock().unwrap() = Some(app("Vault", "com.secret"));
 
@@ -1404,7 +1400,7 @@ mod tests {
             let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
             settings.history_enabled = history;
             cursor
-                .dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+                .dictation_started(&settings, &ExecutionControl::for_test())
                 .unwrap();
             cursor.segment(Utterance::anonymous("hello")).unwrap();
             cursor.delivery.leave(|| DeliveryError::TargetChanged);
@@ -1433,10 +1429,7 @@ mod tests {
         let mut cursor = Cursor::new(wandering(&CallLog::default()));
         *cursor.delivery.front.lock().unwrap() = Some(front.clone());
         cursor
-            .dictation_started(
-                &settings(delivery, output),
-                &ExecutionControl::for_test(StopMode::Manual),
-            )
+            .dictation_started(&settings(delivery, output), &ExecutionControl::for_test())
             .unwrap();
         cursor
     }
@@ -1499,7 +1492,7 @@ mod tests {
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         settings.target.excluded = vec!["com.secret".into()];
         cursor
-            .dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual))
+            .dictation_started(&settings, &ExecutionControl::for_test())
             .unwrap();
         *cursor.delivery.front.lock().unwrap() = Some(app("Vault", "com.secret"));
 
@@ -1679,7 +1672,7 @@ mod tests {
     ) -> (CallLog, Cursor<Wandering>, Arc<ExecutionControl>) {
         let log = CallLog::default();
         let mut cursor = Cursor::new(wandering(&log));
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(&settings(DeliveryMode::Streaming, output), &control)
             .unwrap();
@@ -1858,7 +1851,7 @@ mod tests {
         let log = CallLog::default();
         let mut cursor = Cursor::new(wandering(&log));
         *cursor.delivery.front.lock().unwrap() = Some(app("Messages", "com.apple.MobileSMS"));
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit),
@@ -1952,7 +1945,7 @@ mod tests {
     fn auto_submit_follows_complete_or_streaming_delivery_once() {
         for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
             let (log, mut cursor) = cursor();
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             cursor
                 .dictation_started(&settings(mode, OutputMode::InsertAndSubmit), &control)
                 .unwrap();
@@ -1994,7 +1987,7 @@ mod tests {
     #[test]
     fn nothing_is_typed_when_the_overridden_app_is_not_in_front() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let settings = DictationSettings {
             target: aria_platform::delivery::TargetPolicy {
                 overridden_for: Some("com.example.not-in-front".into()),
@@ -2014,7 +2007,7 @@ mod tests {
     #[test]
     fn failed_streaming_delivery_prevents_submission_at_completion() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit),
@@ -2036,7 +2029,7 @@ mod tests {
     #[test]
     fn a_refused_submission_keeps_the_text_and_drops_the_return() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit),
@@ -2063,7 +2056,7 @@ mod tests {
     #[test]
     fn a_return_taken_mid_stream_is_pressed_after_the_last_text() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
@@ -2099,7 +2092,7 @@ mod tests {
     #[test]
     fn failed_delivery_lets_the_next_return_through() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
@@ -2118,7 +2111,7 @@ mod tests {
     #[test]
     fn a_taken_return_under_submission_presses_return_once() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Complete, OutputMode::InsertAndSubmit),
@@ -2140,7 +2133,7 @@ mod tests {
     fn a_return_during_field_binding_stays_with_the_original_field() {
         for text in [None, Some("hello")] {
             let log = CallLog::default();
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let active = ActiveDictation::new(Arc::clone(&control));
             let mut delivery = wandering(&log);
             delivery.on_bind = Some(Box::new(move |_| {
@@ -2170,7 +2163,7 @@ mod tests {
     #[test]
     fn a_return_taken_before_any_text_is_still_pressed() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
@@ -2220,7 +2213,7 @@ mod tests {
     #[test]
     fn a_failed_transcription_drops_its_return() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
@@ -2240,7 +2233,7 @@ mod tests {
     #[test]
     fn a_complete_press_that_typed_nothing_drops_its_return() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Complete, OutputMode::Insert),
@@ -2259,8 +2252,7 @@ mod tests {
     fn a_cancelled_press_drops_its_return() {
         let (log, mut cursor) = cursor();
         let cancel = aria_kit::cancel::CancelToken::new();
-        let control =
-            ExecutionControl::for_test_with_cancellation(StopMode::Manual, cancel.clone());
+        let control = ExecutionControl::for_test_with_cancellation(cancel.clone());
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
@@ -2287,10 +2279,7 @@ mod tests {
 
     #[test]
     fn text_typed_into_its_field_offers_return_once() {
-        let (log, mut cursor) = started(
-            OutputMode::Insert,
-            &ExecutionControl::for_test(StopMode::Manual),
-        );
+        let (log, mut cursor) = started(OutputMode::Insert, &ExecutionControl::for_test());
         cursor.completed(Utterance::anonymous("hello")).unwrap();
         cursor.dictation_finished(Ok(()));
 
@@ -2316,7 +2305,7 @@ mod tests {
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
             )
             .unwrap();
         cursor.segment(streamed("hello")).unwrap();
@@ -2341,7 +2330,7 @@ mod tests {
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Complete, OutputMode::Insert),
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
             )
             .unwrap();
         // Where the text went, not where the person looks once it landed.
@@ -2363,7 +2352,7 @@ mod tests {
             OutputMode::Copy,
             OutputMode::InsertOrCopy,
         ] {
-            let (_log, mut cursor) = started(mode, &ExecutionControl::for_test(StopMode::Manual));
+            let (_log, mut cursor) = started(mode, &ExecutionControl::for_test());
             cursor.completed(Utterance::anonymous("hello")).unwrap();
             cursor.dictation_finished(Ok(()));
 
@@ -2377,7 +2366,7 @@ mod tests {
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Complete, OutputMode::Insert),
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
             )
             .unwrap();
         cursor.completed(Utterance::anonymous("hello")).unwrap();
@@ -2388,7 +2377,7 @@ mod tests {
 
     #[test]
     fn a_taken_return_leaves_no_return_offer() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let (log, mut cursor) = started(OutputMode::Insert, &control);
         assert!(control.take_return());
 
@@ -2401,10 +2390,7 @@ mod tests {
 
     #[test]
     fn a_dictation_that_failed_after_typing_offers_no_return() {
-        let (_log, mut cursor) = started(
-            OutputMode::Insert,
-            &ExecutionControl::for_test(StopMode::Manual),
-        );
+        let (_log, mut cursor) = started(OutputMode::Insert, &ExecutionControl::for_test());
         cursor.completed(Utterance::anonymous("hello")).unwrap();
 
         cursor.dictation_finished(Err(&DictationError::Cancelled));
@@ -2414,17 +2400,14 @@ mod tests {
 
     #[test]
     fn the_next_dictation_drops_an_unpressed_return_offer() {
-        let (log, mut cursor) = started(
-            OutputMode::Insert,
-            &ExecutionControl::for_test(StopMode::Manual),
-        );
+        let (log, mut cursor) = started(OutputMode::Insert, &ExecutionControl::for_test());
         cursor.completed(Utterance::anonymous("hello")).unwrap();
         cursor.dictation_finished(Ok(()));
 
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Complete, OutputMode::Insert),
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
             )
             .unwrap();
 
@@ -2434,10 +2417,7 @@ mod tests {
 
     #[test]
     fn a_return_offer_after_the_field_left_is_refused() {
-        let (log, mut cursor) = started(
-            OutputMode::Insert,
-            &ExecutionControl::for_test(StopMode::Manual),
-        );
+        let (log, mut cursor) = started(OutputMode::Insert, &ExecutionControl::for_test());
         cursor.completed(Utterance::anonymous("hello")).unwrap();
         cursor.dictation_finished(Ok(()));
         let late = cursor.take_return_offer().expect("typed text offers one");
@@ -2455,7 +2435,7 @@ mod tests {
     #[test]
     fn with_return_sends_off_return_reaches_the_app() {
         let (_log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let off = DictationSettings {
             return_sends: false,
             ..settings(DeliveryMode::Streaming, OutputMode::Insert)
@@ -2468,7 +2448,7 @@ mod tests {
     #[test]
     fn a_press_that_only_copies_leaves_return_alone() {
         let (_log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Complete, OutputMode::Copy),
@@ -2538,7 +2518,7 @@ mod tests {
         }
 
         let mut cursor = Cursor::new(ClipboardFallback);
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Complete, OutputMode::InsertOrCopy),
@@ -2557,7 +2537,7 @@ mod tests {
 
     #[test]
     fn placement_is_reported_only_while_streaming() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         for (mode, placed) in [
             (DeliveryMode::Streaming, true),
             (DeliveryMode::Complete, false),
@@ -2617,7 +2597,7 @@ mod tests {
     #[test]
     fn a_transcript_only_press_prepares_and_types_nothing() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         settings.route = crate::dictation::TranscriptRoute::TranscriptOnly;
 
@@ -2633,7 +2613,7 @@ mod tests {
     #[test]
     fn streaming_types_each_segment_with_a_space_after_the_first() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
 
         cursor
             .dictation_started(
@@ -2656,7 +2636,7 @@ mod tests {
     #[test]
     fn complete_types_only_the_whole_transcript() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
 
         cursor
             .dictation_started(
@@ -2685,7 +2665,7 @@ mod tests {
     #[test]
     fn streaming_refuses_copy_mode_before_any_text() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
 
         let started = cursor.dictation_started(
             &settings(DeliveryMode::Streaming, OutputMode::Copy),
@@ -2699,7 +2679,7 @@ mod tests {
     #[test]
     fn a_new_dictation_starts_without_a_space() {
         let (log, mut cursor) = cursor();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let streaming = settings(DeliveryMode::Streaming, OutputMode::Insert);
 
         cursor.dictation_started(&streaming, &control).unwrap();
@@ -2737,7 +2717,7 @@ mod tests {
             log.clone(),
             Caret::between(before, after),
         ));
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         cursor
             .dictation_started(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
@@ -2761,8 +2741,7 @@ mod tests {
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         settings.target.excluded = vec!["com.secret".into()];
 
-        let started =
-            cursor.dictation_started(&settings, &ExecutionControl::for_test(StopMode::Manual));
+        let started = cursor.dictation_started(&settings, &ExecutionControl::for_test());
 
         assert!(matches!(started, Err(DeliveryError::ApplicationExcluded)));
         assert!(log.entries().is_empty());
@@ -2948,7 +2927,7 @@ mod tests {
         }
 
         fn stream_through(cursor: &mut Cursor<Streamed>) {
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             cursor
                 .dictation_started(
                     &settings(DeliveryMode::Streaming, OutputMode::Insert),
@@ -3026,7 +3005,7 @@ mod tests {
             let mut delivery = wandering(&log);
             delivery.paces = Some(Input::Field);
             let (mut cursor, watch) = watched(delivery);
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
             settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
             cursor.dictation_started(&settings, &control).unwrap();
@@ -3071,7 +3050,7 @@ mod tests {
             cursor
                 .dictation_started(
                     &settings(DeliveryMode::Streaming, OutputMode::Insert),
-                    &ExecutionControl::for_test(StopMode::Manual),
+                    &ExecutionControl::for_test(),
                 )
                 .unwrap();
             watch
@@ -3107,7 +3086,7 @@ mod tests {
             cursor
                 .dictation_started(
                     &settings(DeliveryMode::Streaming, OutputMode::Insert),
-                    &ExecutionControl::for_test(StopMode::Manual),
+                    &ExecutionControl::for_test(),
                 )
                 .unwrap();
             cursor.segment(piece("hello", 0)).unwrap();
@@ -3144,7 +3123,7 @@ mod tests {
             cursor
                 .dictation_started(
                     &settings(DeliveryMode::Streaming, OutputMode::InsertOrCopy),
-                    &ExecutionControl::for_test(StopMode::Manual),
+                    &ExecutionControl::for_test(),
                 )
                 .unwrap();
             cursor.delivery.leave(|| DeliveryError::TargetChanged);
@@ -3175,7 +3154,7 @@ mod tests {
                 cursor
                     .dictation_started(
                         &settings(DeliveryMode::Streaming, OutputMode::Insert),
-                        &ExecutionControl::for_test(StopMode::Manual),
+                        &ExecutionControl::for_test(),
                     )
                     .unwrap();
                 cursor.segment(Utterance::anonymous("hello")).unwrap();
@@ -3205,7 +3184,7 @@ mod tests {
         let mut delivery = wandering(&log);
         delivery.paces = Some(input);
         let mut cursor = Cursor::new(delivery);
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         if prose {
             settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
@@ -3537,7 +3516,7 @@ mod tests {
         let mut delivery = wandering(&log);
         delivery.paces = Some(Input::Field);
         let mut cursor = Cursor::new(delivery);
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
         settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
         cursor.dictation_started(&settings, &control).unwrap();

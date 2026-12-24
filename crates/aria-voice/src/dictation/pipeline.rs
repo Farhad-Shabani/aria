@@ -2528,7 +2528,7 @@ mod tests {
             self.execute(
                 settings,
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 events,
                 &mut FixedNames(Arc::default()),
             )
@@ -2744,7 +2744,7 @@ mod tests {
     #[test]
     fn provisional_captions_replace_and_clear_without_reaching_sinks() {
         let (events, snapshots) = caption_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
@@ -2769,7 +2769,7 @@ mod tests {
     #[test]
     fn a_published_segment_clears_the_provisional_caption() {
         let (events, snapshots) = caption_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
@@ -2794,7 +2794,7 @@ mod tests {
         let text = format!("old{}", "é🦀".repeat(2048));
         assert_eq!(caption_suffix(&text).as_ref(), "é🦀".repeat(1024));
         let (events, snapshots) = caption_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
@@ -3198,7 +3198,7 @@ mod tests {
             }
         }
 
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let pipeline = filtered_pipeline(
             Disconnected,
             diarizer(Voice(OWN)),
@@ -3281,7 +3281,7 @@ mod tests {
             .execute(
                 settings(DeliveryMode::Complete, OutputMode::Insert),
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &DictationEventEmitter::unsubscribed(),
                 &mut FixedNames(Arc::default()),
             )
@@ -3553,7 +3553,7 @@ mod tests {
                 )
                 .unwrap(),
             );
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
 
             let result = pipeline.execute(
@@ -3630,7 +3630,7 @@ mod tests {
                         .execute(
                             settings(DeliveryMode::Streaming, OutputMode::Insert),
                             PressAudio::Captured,
-                            &ExecutionControl::for_test(StopMode::Manual),
+                            &ExecutionControl::for_test(),
                             &DictationEventEmitter::unsubscribed(),
                             &mut FixedNames(vocabulary.cloned().unwrap_or_default()),
                         )
@@ -3713,7 +3713,7 @@ mod tests {
             .execute(
                 settings,
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &DictationEventEmitter::unsubscribed(),
                 &mut FixedNames(Arc::default()),
             )
@@ -3969,7 +3969,7 @@ mod tests {
             .execute(
                 settings(DeliveryMode::Complete, OutputMode::Insert),
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &DictationEventEmitter::unsubscribed(),
                 &mut FixedNames(personal(&["Qwen", "tmux"])),
             )
@@ -4133,7 +4133,7 @@ mod tests {
             .execute(
                 settings(DeliveryMode::Streaming, OutputMode::Insert),
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &DictationEventEmitter::unsubscribed(),
                 &mut names,
             )
@@ -4167,7 +4167,7 @@ mod tests {
             .execute(
                 settings(DeliveryMode::Complete, OutputMode::Insert),
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &DictationEventEmitter::unsubscribed(),
                 &mut names,
             )
@@ -4201,7 +4201,7 @@ mod tests {
         let result = pipeline.execute(
             settings(DeliveryMode::Streaming, OutputMode::Insert),
             PressAudio::Captured,
-            &ExecutionControl::for_test(StopMode::Manual),
+            &ExecutionControl::for_test(),
             &DictationEventEmitter::unsubscribed(),
             &mut names,
         );
@@ -4223,7 +4223,7 @@ mod tests {
             .execute(
                 streaming(),
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &DictationEventEmitter::unsubscribed(),
                 &mut names,
             )
@@ -4255,7 +4255,7 @@ mod tests {
             .execute(
                 streaming(),
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &events,
                 &mut names,
             )
@@ -4295,7 +4295,7 @@ mod tests {
                 .execute(
                     settings(DeliveryMode::Complete, OutputMode::Insert),
                     PressAudio::Captured,
-                    &ExecutionControl::for_test(StopMode::Manual),
+                    &ExecutionControl::for_test(),
                     &events,
                     &mut names,
                 )
@@ -4327,7 +4327,7 @@ mod tests {
             .execute(
                 own_voice_only(settings(DeliveryMode::Complete, OutputMode::Insert)),
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &events,
                 &mut names,
             )
@@ -4367,7 +4367,7 @@ mod tests {
             .execute(
                 streaming(),
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &DictationEventEmitter::unsubscribed(),
                 &mut names,
             )
@@ -4394,7 +4394,7 @@ mod tests {
             .execute(
                 settings(DeliveryMode::Complete, OutputMode::Insert),
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &DictationEventEmitter::unsubscribed(),
                 &mut names,
             )
@@ -4545,7 +4545,7 @@ mod tests {
                     .execute(
                         settings(mode, OutputMode::Insert),
                         PressAudio::Captured,
-                        &ExecutionControl::for_test(StopMode::Manual),
+                        &ExecutionControl::for_test(),
                         &DictationEventEmitter::unsubscribed(),
                         &mut FixedNames(matcher.cloned().unwrap_or_default()),
                     )
@@ -4918,7 +4918,7 @@ mod tests {
                 )
                 .unwrap(),
             );
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let settings = with_cleanup(
                 settings(DeliveryMode::Streaming, OutputMode::Insert),
                 true,
@@ -4940,7 +4940,7 @@ mod tests {
     #[test]
     fn streaming_completion_keeps_segment_corrections_across_the_final_drain() {
         for fail in [false, true] {
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let events = DictationEventEmitter::unsubscribed();
             let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
             let mut published =
@@ -5013,7 +5013,7 @@ mod tests {
     #[test]
     fn streaming_ghosts_preview_at_the_caret_and_clear_once_typed() {
         let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         published.delivery.provisional("turn lift", &sinks);
@@ -5039,7 +5039,7 @@ mod tests {
     fn streaming_ghost_spaces_after_typed_or_existing_words() {
         for output in [OutputMode::Insert, OutputMode::InsertAndSubmit] {
             let (events, ghosts) = ghost_events();
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let mut sinks =
                 paced_sinks(|log| PacedDelivery::new(log).with_caret(Caret::between("hello", "")));
             let mut published = start_stream(output, &mut sinks, &control, &events);
@@ -5067,7 +5067,7 @@ mod tests {
     #[test]
     fn deferred_words_stay_in_the_ghost_until_they_are_typed() {
         let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
@@ -5088,7 +5088,7 @@ mod tests {
     #[test]
     fn a_filler_only_segment_clears_the_provisional_caption() {
         let (events, snapshots) = caption_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
@@ -5109,7 +5109,7 @@ mod tests {
         let emitter = DictationEventEmitter::forwarded_by(move |event| {
             let _ = events.send(event);
         });
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &emitter);
 
@@ -5155,7 +5155,7 @@ mod tests {
     #[test]
     fn deferred_words_leave_the_ghost_when_a_pause_types_them() {
         let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
@@ -5174,7 +5174,7 @@ mod tests {
     #[test]
     fn the_caption_shows_deferred_words_as_provisional() {
         let (events, snapshots) = caption_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
@@ -5214,7 +5214,7 @@ mod tests {
     #[test]
     fn paced_letters_solidify_in_the_ghost_where_it_was_placed() {
         let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let settings = DictationSettings {
             application: Some(aria_platform::delivery::Application {
                 name: "Slack".into(),
@@ -5258,7 +5258,7 @@ mod tests {
                 shown.push(format!("ghost:{}:{}", ghost.typed_scalars, ghost.text));
             }
         });
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log.clone())));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         let start = Instant::now();
@@ -5308,7 +5308,7 @@ mod tests {
     #[test]
     fn a_lagging_transition_recovers_ghost_placement_before_pacing_the_next_segment() {
         let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let settings = DictationSettings {
             application: Some(aria_platform::delivery::Application {
                 name: "Slack".into(),
@@ -5352,7 +5352,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let pending = Arc::new(AtomicBool::new(false));
         let focused = Arc::new(AtomicBool::new(true));
         let mut sinks = paced_sinks(|log| {
@@ -5387,7 +5387,7 @@ mod tests {
     #[test]
     fn segments_while_waiting_on_the_person_emit_no_ghost() {
         let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut sinks = (
             CallLog::default().history(),
             Cursor::new(FailsAfter {
@@ -5410,7 +5410,7 @@ mod tests {
     #[test]
     fn a_paced_segment_counts_as_delivered_once_its_last_letter_types() {
         let (events, stages) = stage_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut sinks = paced_sinks(PacedDelivery::new);
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
@@ -5429,7 +5429,7 @@ mod tests {
     #[test]
     fn a_segment_that_fails_to_type_clears_its_ghost_for_good() {
         let (events, ghosts) = ghost_events();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let mut sinks = (
             CallLog::default().history(),
             Cursor::new(FailsAfter {
@@ -6505,7 +6505,7 @@ mod tests {
 
     #[test]
     fn a_segment_decoded_while_focus_is_away_is_queued_and_recording_goes_on() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
         let log = CallLog::default();
         let mut sinks = (
@@ -6643,7 +6643,7 @@ mod tests {
 
     #[test]
     fn queued_text_types_on_a_silent_return_at_most_once_per_interval() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
         let (mut published, mut sinks, _) = retry_stream(&control, &events, &[1, 2]);
         for text in ["red", "green"] {
@@ -6677,7 +6677,7 @@ mod tests {
 
     #[test]
     fn a_segment_held_for_confirmation_is_not_reported_waiting() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
         let (mut published, mut sinks, pending) = retry_stream(&control, &events, &[]);
         publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
@@ -6701,7 +6701,7 @@ mod tests {
 
     #[test]
     fn a_single_wait_ends_with_one_delivery_per_queued_segment() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
         let (mut published, mut sinks, _) = retry_stream(&control, &events, &[0, 1]);
         for text in ["red", "green"] {
@@ -6776,7 +6776,7 @@ mod tests {
     #[test]
     fn completion_reports_each_pending_segment_only_if_it_typed() {
         for (away, expected) in [(&[][..], 3), (&[1][..], 1)] {
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let (events, stages) = stage_events();
             let (mut published, mut sinks, pending) = retry_stream(&control, &events, away);
             publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
@@ -6803,7 +6803,7 @@ mod tests {
     #[test]
     fn a_press_ending_away_from_its_field_reports_its_words_kept() {
         for typed in [0, 1] {
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let events = DictationEventEmitter::unsubscribed();
             let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
             let mut published =
@@ -6925,7 +6925,7 @@ mod tests {
     #[test]
     fn a_refused_closing_mark_behind_a_pending_post_fails_only_with_unsent_words() {
         for unsent in [false, true] {
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let events = DictationEventEmitter::unsubscribed();
             let field = AwayFor {
                 away: &[1],
@@ -6956,7 +6956,7 @@ mod tests {
 
     #[test]
     fn a_closing_mark_behind_a_pending_post_reaches_history_once_and_types_before_completion() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let log = CallLog::default();
         let field = AwayFor::default();
@@ -6979,7 +6979,7 @@ mod tests {
         let refusals: [fn() -> DeliveryError; 2] =
             [|| DeliveryError::CaretMoved, || DeliveryError::TextSelected];
         for refuse in refusals {
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let (events, stages) = stage_events();
             let mut field = AnswersInTurn::new(vec![
                 None,
@@ -7008,7 +7008,7 @@ mod tests {
 
     #[test]
     fn a_mark_left_at_the_old_caret_is_not_announced_as_delivered() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
         let log = CallLog::default();
         let field = AnswersInTurn::new(vec![None, Some(|| DeliveryError::CaretMoved)]);
@@ -7034,7 +7034,7 @@ mod tests {
 
     #[test]
     fn a_refused_period_is_not_retried_as_words_at_completion() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let mut sinks = Cursor::new(AnswersInTurn::new(vec![
             None,
@@ -7057,7 +7057,7 @@ mod tests {
 
     #[test]
     fn queued_words_lost_with_the_closing_mark_fail_the_press() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let field = AnswersInTurn::new(vec![
             None,
@@ -7083,7 +7083,7 @@ mod tests {
 
     #[test]
     fn no_text_field_after_typed_text_reads_as_stopped_partway() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
         let mut published =
@@ -7113,7 +7113,7 @@ mod tests {
 
     #[test]
     fn a_caret_moved_by_hand_keeps_the_press_going() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let field = AnswersInTurn::new(vec![None, Some(|| DeliveryError::CaretMoved)]);
         let mut sinks = (CallLog::default().history(), Cursor::new(field));
@@ -7133,7 +7133,7 @@ mod tests {
 
     #[test]
     fn words_needing_the_person_again_are_reported_waiting_again() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
         let (mut published, mut sinks, pending) = retry_stream(&control, &events, &[1, 3]);
         for text in ["red", "green", "blue"] {
@@ -7165,7 +7165,7 @@ mod tests {
 
     #[test]
     fn a_streamed_segment_of_only_fillers_is_neither_typed_nor_kept() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let mut published =
@@ -7190,7 +7190,7 @@ mod tests {
 
     #[test]
     fn a_mark_read_on_a_filler_cleanup_took_out_is_not_typed() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let mut published =
@@ -7267,7 +7267,7 @@ mod tests {
     #[test]
     fn each_streamed_segment_logs_where_its_words_end() {
         let captured = CapturedLogs::start(tracing::Level::INFO);
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = streaming();
         let mut published =
@@ -7300,7 +7300,7 @@ mod tests {
 
     #[test]
     fn a_short_silence_does_not_end_a_streamed_sentence() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let mut published =
@@ -7348,7 +7348,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_press_owes_no_closing_period() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = streaming();
         let log = CallLog::default();
@@ -7389,7 +7389,7 @@ mod tests {
             }
         }
 
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let mut published =
@@ -7431,7 +7431,7 @@ mod tests {
 
     #[test]
     fn held_words_are_published_once_the_speaker_pauses() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let log = CallLog::default();
@@ -7456,7 +7456,7 @@ mod tests {
             &["open src", "forward slash main"],
         ];
         for segments in splits {
-            let control = ExecutionControl::for_test(StopMode::Manual);
+            let control = ExecutionControl::for_test();
             let events = DictationEventEmitter::unsubscribed();
             let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
             let log = CallLog::default();
@@ -7488,7 +7488,7 @@ mod tests {
 
     #[test]
     fn the_closing_mark_leaves_the_space_before_the_text_after_the_caret_to_the_end() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let log = CallLog::default();
@@ -7512,7 +7512,7 @@ mod tests {
 
     #[test]
     fn a_pause_leaves_a_slash_waiting_for_its_word() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let log = CallLog::default();
@@ -7531,7 +7531,7 @@ mod tests {
 
     #[test]
     fn without_a_speech_map_held_words_wait_out_the_clock() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let log = CallLog::default();
@@ -7551,7 +7551,7 @@ mod tests {
 
     #[test]
     fn a_segment_cancelled_while_rewritten_leaves_the_held_words_held() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = streaming();
         let log = CallLog::default();
@@ -7640,7 +7640,7 @@ mod tests {
             }
         }
 
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let log = CallLog::default();
         let (_directory, capture) = judged_capture();
         let pipeline = DictationPipeline::new(
@@ -7902,7 +7902,7 @@ mod tests {
             .execute(
                 streaming(),
                 PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &DictationEventEmitter::unsubscribed(),
                 &mut FixedNames(Arc::default()),
             )
@@ -7913,7 +7913,7 @@ mod tests {
 
     #[test]
     fn complete_delivery_keeps_held_words_through_a_pause() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         let log = CallLog::default();
@@ -7929,7 +7929,7 @@ mod tests {
 
     #[test]
     fn complete_delivery_keeps_a_held_mark_whatever_the_next_reading() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         let log = CallLog::default();
@@ -8182,7 +8182,7 @@ mod tests {
             use aria_kit::marks::Mark;
 
             for (cleaned, per_word) in [("It is fine", true), ("it was fine", false)] {
-                let control = ExecutionControl::for_test(StopMode::Manual);
+                let control = ExecutionControl::for_test();
                 let events = DictationEventEmitter::unsubscribed();
                 let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
                 let mut published =
@@ -8230,7 +8230,7 @@ mod tests {
             }
         }
 
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let mut published =
@@ -8252,7 +8252,7 @@ mod tests {
 
     #[test]
     fn complete_delivery_publishes_segments_unjoined() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         let mut published =
@@ -8649,7 +8649,6 @@ mod tests {
 
         let gate = Gate::new();
         let control = ExecutionControl::for_test_lasting(
-            StopMode::Manual,
             EscapeRule::Cancels,
             aria_kit::cancel::CancelToken::new(),
             std::time::Duration::from_secs(5),
@@ -9375,7 +9374,7 @@ mod tests {
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
             CallLog::default().failing_cursor(),
         );
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let started = std::time::Instant::now();
 
         let result = pipeline.execute(

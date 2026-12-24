@@ -156,7 +156,7 @@ impl WakeTrigger {
             stop_mode: StopMode::OnSilence,
             route: aria_voice::dictation::DictationRoute::Deliver(DictationOverrides {
                 output_mode: None,
-                // Hands-free: always one insert at silence, never live keystrokes.
+                // Hands-free: one insert once recording stops, never live keystrokes.
                 delivery_mode: Some(DeliveryMode::Complete),
             }),
             project: aria_voice::dictation::ProjectChoice::Default,

@@ -384,7 +384,6 @@ pub struct ExecutionControl {
     pub(super) undo: std::sync::OnceLock<Arc<Undo>>,
     id: RecordingId,
     origin: RecordingOrigin,
-    stop_mode: StopMode,
     pub(super) escape: EscapeRule,
     /// The caller's cancellation. The dictation never fires it.
     caller: CancelToken,
@@ -415,7 +414,6 @@ impl ExecutionControl {
     fn new(
         id: RecordingId,
         origin: RecordingOrigin,
-        stop_mode: StopMode,
         escape: EscapeRule,
         cancellation: CancelToken,
         deadline: Deadline,
@@ -425,7 +423,6 @@ impl ExecutionControl {
             undo: Default::default(),
             id,
             origin,
-            stop_mode,
             escape,
             caller: cancellation,
             settlement: AtomicU8::new(Settlement::Open as u8),
@@ -446,11 +443,10 @@ impl ExecutionControl {
 
     /// A press no person drives, such as a replay: no Escape of theirs
     /// cancels it, and it mutes no other app.
-    pub fn unattended(stop_mode: StopMode, policy: DictationPolicy) -> Arc<Self> {
+    pub fn unattended(policy: DictationPolicy) -> Arc<Self> {
         Arc::new(Self::new(
             RecordingId(0),
             RecordingOrigin::Local,
-            stop_mode,
             EscapeRule::Passes,
             CancelToken::new(),
             policy.deadline(),
@@ -459,26 +455,17 @@ impl ExecutionControl {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn for_test(stop_mode: StopMode) -> Arc<Self> {
-        Self::for_test_with_cancellation(stop_mode, CancelToken::new())
+    pub fn for_test() -> Arc<Self> {
+        Self::for_test_with_cancellation(CancelToken::new())
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn for_test_with_cancellation(
-        stop_mode: StopMode,
-        cancellation: CancelToken,
-    ) -> Arc<Self> {
-        Self::for_test_lasting(
-            stop_mode,
-            EscapeRule::Passes,
-            cancellation,
-            Duration::from_secs(5),
-        )
+    pub(crate) fn for_test_with_cancellation(cancellation: CancelToken) -> Arc<Self> {
+        Self::for_test_lasting(EscapeRule::Passes, cancellation, Duration::from_secs(5))
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn for_test_lasting(
-        stop_mode: StopMode,
         escape: EscapeRule,
         cancellation: CancelToken,
         overall: Duration,
@@ -487,7 +474,6 @@ impl ExecutionControl {
         Arc::new(Self::new(
             RecordingId(0),
             RecordingOrigin::Local,
-            stop_mode,
             escape,
             cancellation,
             policy.deadline(),
@@ -500,7 +486,6 @@ impl ExecutionControl {
         Arc::new(Self::new(
             RecordingId(0),
             RecordingOrigin::Remote(Some(device)),
-            StopMode::Manual,
             EscapeRule::Cancels,
             CancelToken::new(),
             Deadline::never(),
@@ -514,10 +499,6 @@ impl ExecutionControl {
 
     pub(crate) fn origin(&self) -> RecordingOrigin {
         self.origin
-    }
-
-    pub(crate) fn stop_mode(&self) -> StopMode {
-        self.stop_mode
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -752,10 +733,6 @@ pub struct ActiveDictation {
 impl ActiveDictation {
     pub(crate) fn new(control: Arc<ExecutionControl>) -> Self {
         Self { control }
-    }
-
-    pub fn stop_mode(&self) -> StopMode {
-        self.control.stop_mode
     }
 
     /// Still capturing, with no stop asked for yet.
@@ -1017,7 +994,6 @@ where
         let control = Arc::new(ExecutionControl::new(
             take_recording_id(&mut self.counter()),
             RecordingOrigin::Remote(device),
-            settings.stop_mode,
             EscapeRule::Cancels,
             cancellation,
             self.policy.deadline(),
@@ -1077,7 +1053,6 @@ where
         let control = Arc::new(ExecutionControl::new(
             take_recording_id(&mut self.counter()),
             RecordingOrigin::Local,
-            settings.stop_mode,
             escape,
             cancellation,
             self.policy.deadline(),
@@ -1366,7 +1341,6 @@ mod tests {
     #[test]
     fn an_escape_after_the_result_cancels_nothing() {
         let control = ExecutionControl::for_test_lasting(
-            StopMode::Manual,
             EscapeRule::Cancels,
             CancelToken::new(),
             Duration::from_secs(5),
@@ -1701,7 +1675,7 @@ mod tests {
     #[test]
     fn the_recording_scope_announces_both_of_its_ends() {
         let (events, stages) = announcing();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
 
         let guard = control
             .start_recording(
@@ -1732,8 +1706,7 @@ mod tests {
     fn a_cancelled_recording_does_not_pretend_to_recognize() {
         let (events, stages) = announcing();
         let cancel = CancelToken::new();
-        let control =
-            ExecutionControl::for_test_with_cancellation(StopMode::Manual, cancel.clone());
+        let control = ExecutionControl::for_test_with_cancellation(cancel.clone());
 
         let guard = control
             .start_recording(
@@ -1759,7 +1732,7 @@ mod tests {
     #[test]
     fn a_capture_that_never_ran_does_not_pretend_to_recognize() {
         let (events, stages) = announcing();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
 
         let guard = control
             .start_recording(
@@ -1789,7 +1762,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_capture_that_never_lets_go_still_gets_its_sound_back() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         OutputSlot::hold(&control.output, fake_output(&writes));
         let stuck = control
@@ -1812,7 +1785,6 @@ mod tests {
         let mut control = ExecutionControl::new(
             RecordingId(0),
             RecordingOrigin::Local,
-            StopMode::Manual,
             EscapeRule::Passes,
             CancelToken::new(),
             Deadline::after(Duration::from_secs(5)),
@@ -1944,7 +1916,6 @@ mod tests {
             let control = Arc::new(ExecutionControl::new(
                 RecordingId(0),
                 RecordingOrigin::Local,
-                StopMode::Manual,
                 EscapeRule::Passes,
                 cancellation.clone(),
                 Deadline::after(timeout),
@@ -2045,7 +2016,7 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(*writes.lock().unwrap(), [1, 0]);
 
-        let next = ExecutionControl::for_test(StopMode::Manual);
+        let next = ExecutionControl::for_test();
         let Admitted::Claimed(_claim) =
             microphone.admit_dictation(StopMode::Manual, Arc::clone(&next))
         else {
@@ -2138,7 +2109,7 @@ mod tests {
 
     #[test]
     fn a_taken_return_dropped_before_its_press_stays_dropped() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let armed = control.arm_return(1);
         assert!(control.take_return());
 
@@ -2150,7 +2121,7 @@ mod tests {
 
     #[test]
     fn a_refused_submission_drops_its_return_once_typing_ended() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         drop(control.arm_return(1));
 
         control.drop_submitted_return();
@@ -2163,14 +2134,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "a Return was dropped while typing still held it")]
     fn a_submitted_return_is_never_dropped_while_typing_holds_return() {
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let _armed = control.arm_return(1);
 
         control.drop_submitted_return();
     }
     #[test]
     fn a_dictation_types_into_its_app_until_typing_ends() {
-        let dictation = ExecutionControl::for_test(StopMode::Manual);
+        let dictation = ExecutionControl::for_test();
         let _recording = dictation
             .start_recording(
                 DeliveryMode::Streaming,
@@ -2201,26 +2172,26 @@ mod tests {
 
     #[test]
     fn a_taken_return_ends_any_recording() {
-        let on_silence = ExecutionControl::for_test(StopMode::OnSilence);
-        let _recording = on_silence
+        let dictation = ExecutionControl::for_test();
+        let _recording = dictation
             .start_recording(
                 DeliveryMode::Streaming,
                 crate::dictation::TranscriptRoute::Deliver,
                 &DictationEventEmitter::unsubscribed(),
             )
             .expect("recording starts");
-        let _armed = on_silence.arm_return(TYPED_PROCESS);
+        let _armed = dictation.arm_return(TYPED_PROCESS);
 
-        assert!(ActiveDictation::new(Arc::clone(&on_silence)).take_return());
+        assert!(ActiveDictation::new(Arc::clone(&dictation)).take_return());
         assert!(
-            !on_silence.request_recording_stop(),
+            !dictation.request_recording_stop(),
             "the Return already asked recording to stop"
         );
     }
 
     #[test]
     fn a_dropped_dictation_lets_return_through() {
-        let dictation = ExecutionControl::for_test(StopMode::Manual);
+        let dictation = ExecutionControl::for_test();
         drop(dictation.arm_return(TYPED_PROCESS));
 
         let active = ActiveDictation::new(Arc::clone(&dictation));

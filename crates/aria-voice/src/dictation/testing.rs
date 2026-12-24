@@ -765,7 +765,6 @@ pub fn recording_started(edges: &mpsc::Receiver<Edge>) -> RecordingId {
 /// Builds an active dictation in a chosen state, for code that only reads
 /// one, such as the key router.
 pub struct ActiveDictationBuilder {
-    stop_mode: StopMode,
     recording: bool,
     target_process: Option<u32>,
     escape: super::EscapeRule,
@@ -781,10 +780,9 @@ pub struct BuiltDictation {
     _armed: Option<super::execution::ArmedReturn>,
 }
 
-impl ActiveDictationBuilder {
-    pub fn new(stop_mode: StopMode) -> Self {
+impl Default for ActiveDictationBuilder {
+    fn default() -> Self {
         Self {
-            stop_mode,
             recording: false,
             target_process: None,
             escape: super::EscapeRule::Passes,
@@ -792,7 +790,9 @@ impl ActiveDictationBuilder {
             out_of_time: false,
         }
     }
+}
 
+impl ActiveDictationBuilder {
     pub fn with_recording(mut self) -> Self {
         self.recording = true;
         self
@@ -825,12 +825,8 @@ impl ActiveDictationBuilder {
         } else {
             Duration::from_secs(5)
         };
-        let control = ExecutionControl::for_test_lasting(
-            self.stop_mode,
-            self.escape,
-            cancellation.clone(),
-            overall,
-        );
+        let control =
+            ExecutionControl::for_test_lasting(self.escape, cancellation.clone(), overall);
         let recording = self.recording.then(|| {
             control
                 .start_recording(

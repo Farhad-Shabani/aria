@@ -238,12 +238,8 @@ mod tests {
         escape: EscapeRule,
         output: OutputMode,
     ) -> (Arc<ExecutionControl>, Arc<Claim>) {
-        let control = ExecutionControl::for_test_lasting(
-            StopMode::Manual,
-            escape,
-            CancelToken::new(),
-            Duration::from_secs(2),
-        );
+        let control =
+            ExecutionControl::for_test_lasting(escape, CancelToken::new(), Duration::from_secs(2));
         let Admitted::Claimed(claim) = gate.admit_dictation(StopMode::Manual, control.clone())
         else {
             panic!("dictation refused");

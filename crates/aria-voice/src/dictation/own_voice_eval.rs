@@ -8,7 +8,7 @@ mod tracker;
 use super::testing::settings;
 use super::{
     Cursor, DeliveryMode, DictationError, DictationEvent, DictationEventEmitter, DictationPipeline,
-    DictationStage, ExecutionControl, HeardSpeaker, StopMode,
+    DictationStage, ExecutionControl, HeardSpeaker,
 };
 use crate::config::SpeakerConfig;
 use crate::speaker::Diarizer;
@@ -1041,7 +1041,6 @@ fn dictate(speaker: &SpeakerConfig, wav: &Path, parakeet: &Arc<Parakeet>, press:
         settings,
         crate::dictation::PressAudio::Captured,
         &ExecutionControl::for_test_lasting(
-            StopMode::Manual,
             crate::dictation::EscapeRule::Passes,
             CancelToken::new(),
             Duration::from_secs(120),
