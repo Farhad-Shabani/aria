@@ -44,36 +44,52 @@ const MIN_ENDING_UNITS: usize = 3;
 #[derive(Default)]
 pub(super) struct RecordingField(OnceLock<Mutex<arc::R<ax::UiElement>>>);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Spot {
     Offset(cf::Index),
     Element,
 }
 
 impl RecordingField {
-    pub(super) fn position(&self, process: u32, in_front: impl Fn() -> bool) -> Option<Rect> {
+    pub(super) fn position(
+        &self,
+        process: u32,
+        in_front: impl Fn() -> bool,
+    ) -> Result<(Spot, Rect), Refusal> {
+        const BEHIND: Refusal = Refusal::NoText("another app is in front");
+        const UNMEASURED: Refusal = Refusal::Unreadable("caret position unreadable");
         if !in_front() {
-            return None;
+            return Err(BEHIND);
         }
         let deadline = Instant::now() + placement::READ_BUDGET;
-        let focus = caret::read_focus(process, deadline).ok()?;
+        let focus = caret::read_focus(process, deadline)?;
         self.measure(&focus, |spot| {
             let rect = match spot {
-                Spot::Offset(offset) => placement::caret(&focus.element, offset, deadline)?,
-                Spot::Element => placement::element_caret(&focus.element, deadline)?,
-            };
-            let now = element::focused_element(&focus.application, deadline).ok()?;
-            (now.equal(&focus.element) && in_front()).then_some(rect)
+                Spot::Offset(offset) => placement::caret(&focus.element, offset, deadline),
+                Spot::Element => placement::element_caret(&focus.element, deadline),
+            }
+            .ok_or(UNMEASURED)?;
+            focus.check_focus(deadline)?;
+            if !in_front() {
+                return Err(BEHIND);
+            }
+            Ok(rect)
         })
     }
 
-    fn measure(&self, focus: &Focus, read: impl FnOnce(Spot) -> Option<Rect>) -> Option<Rect> {
+    fn measure(
+        &self,
+        focus: &Focus,
+        read: impl FnOnce(Spot) -> Result<Rect, Refusal>,
+    ) -> Result<(Spot, Rect), Refusal> {
+        const ELSEWHERE: Refusal = Refusal::NoText("no caret in the dictated field");
         let was_bound = self.0.get().is_some();
-        let rect = read(self.spot(focus)?)?;
+        let spot = self.spot(focus).ok_or(ELSEWHERE)?;
+        let rect = read(spot)?;
         if !was_bound {
-            self.spot(focus)?;
+            self.spot(focus).ok_or(ELSEWHERE)?;
         }
-        Some(rect)
+        Ok((spot, rect))
     }
 
     pub(super) fn spot(&self, focus: &Focus) -> Option<Spot> {
@@ -1397,9 +1413,9 @@ mod tests {
             let field = RecordingField::default();
             let measured = field.measure(&focus(1, caret(4)), |_| {
                 Anchoring::Pending.start(Ok(focus(bound, caret(4))), &field);
-                Some(rect)
+                Ok(rect)
             });
-            assert_eq!(measured, expected);
+            assert_eq!(measured.ok().map(|(_, rect)| rect), expected);
         }
     }
 

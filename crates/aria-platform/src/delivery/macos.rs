@@ -28,8 +28,9 @@ mod terminal;
 mod undo;
 mod window;
 
-use anchor::{Anchoring, FocusLoss, LastLook, Observation, Post, RecordingField};
+use anchor::{Anchoring, FocusLoss, LastLook, Observation, Post, RecordingField, Spot};
 use paste::{Front, Paste, Tab};
+use terminal::web::WebCursor;
 pub use undo::DictationUndo;
 
 /// Typing waits on the text field read. An app's first answer took over
@@ -194,11 +195,20 @@ impl Destination {
             Some(Focused::Paste(paste)) => Some(paste.recording_cursor()),
             _ => None,
         };
+        let mut web = WebCursor::new(process);
         Some(move |cancel: &CancelToken| {
             autoreleasepool(|_| {
                 let in_front = || insertable(observe()).ok() == Some(process);
                 let Some(refresh) = &mut terminal else {
-                    return CaretUpdate::Overlay(field.position(process, in_front));
+                    let position = field.position(process, in_front);
+                    match position {
+                        Ok((Spot::Element, _)) => web.mark(cancel),
+                        // Restoring after a failed read would make the cursor flicker.
+                        Err(caret::Refusal::Unreadable(_)) => {}
+                        Ok((Spot::Offset(_), _)) | Err(caret::Refusal::NoText(_)) => web.restore(),
+                    }
+                    let tip = position.ok().filter(|_| !web.is_red());
+                    return CaretUpdate::Overlay(tip.map(|(_, rect)| rect));
                 };
                 if refresh(in_front(), cancel) {
                     CaretUpdate::Native
@@ -1272,7 +1282,6 @@ fn write_transcript(pasteboard: &NSPasteboard, text: &str) -> Result<(), Deliver
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anchor::Spot;
 
     const TEST_TRANSCRIPT: &str = "private transcript";
     const TEST_TIMEOUT: Duration = Duration::from_secs(2);
