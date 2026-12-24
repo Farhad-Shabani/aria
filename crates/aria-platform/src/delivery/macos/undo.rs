@@ -303,7 +303,7 @@ impl DictationUndo {
             if !eligible {
                 return Ok(false);
             }
-            if element::selection(&focus.element, deadline).ok() != focus.selection {
+            if element::selection(&focus.element, deadline).ok() != focus.selection() {
                 return Err(caret::Refusal::Unreadable(
                     "selection changed during the read",
                 ));
@@ -322,8 +322,8 @@ impl DictationUndo {
         if self.is_discarded() {
             return Ok(());
         }
-        let Some(selection) = focus.selection.filter(|selection| selection.len == 0) else {
-            self.discard_for(if focus.selection.is_some() {
+        let Some(selection) = focus.selection().filter(|selection| selection.len == 0) else {
+            self.discard_for(if focus.selection().is_some() {
                 "selection not empty before post"
             } else {
                 "caret unreadable before post"
@@ -568,7 +568,7 @@ impl Insertion {
             Ok(focus) => focus,
             Err(error) => return undo.refused(error.reason()),
         };
-        let Some(caret) = focus.selection else {
+        let Some(caret) = focus.selection() else {
             return undo.refused("caret unreadable at undo");
         };
         if !focus.element.equal(&self.field) {
@@ -780,7 +780,7 @@ mod tests {
         caret::Focus {
             application: ax::UiElement::with_app_pid(pid),
             element: ax::UiElement::with_app_pid(pid),
-            selection: Some(cf::Range { loc, len: 0 }),
+            shown: caret::ShownCaret::Selection(cf::Range { loc, len: 0 }),
         }
     }
 
@@ -792,12 +792,17 @@ mod tests {
         undo
     }
 
-    #[test]
-    fn a_field_without_a_readable_caret_never_starts_undo() {
+    fn watching() -> DictationUndo {
         let undo = DictationUndo::default();
         undo.watching(Watch::for_test());
+        undo
+    }
+
+    #[test]
+    fn a_field_without_a_readable_caret_never_starts_undo() {
+        let undo = watching();
         let mut field = focus(1, 0);
-        field.selection = None;
+        field.shown = caret::ShownCaret::Unknown;
         undo.before_post_with(1, &field, || panic!("no text range to replace"))
             .unwrap();
         assert!(undo.is_discarded());
@@ -805,8 +810,7 @@ mod tests {
 
     #[test]
     fn an_unsupported_field_never_claims_undo_even_for_a_later_segment() {
-        let undo = DictationUndo::default();
-        undo.watching(Watch::for_test());
+        let undo = watching();
         undo.before_post_with(1, &focus(1, 7), || Ok(false))
             .unwrap();
         assert!(undo.is_discarded());
@@ -914,8 +918,7 @@ mod tests {
 
     #[test]
     fn undo_requires_the_exact_formatting_seen_while_typing() {
-        let undo = DictationUndo::default();
-        undo.watching(Watch::for_test());
+        let undo = watching();
         undo.before_post_with(1, &focus(1, 7), || Ok(true)).unwrap();
         undo.posted("it");
         undo.posted("'s ");
@@ -992,7 +995,7 @@ mod tests {
     #[test]
     fn another_field_a_moved_caret_or_a_selection_spends_the_whole_press() {
         let mut selected = focus(1, 12);
-        selected.selection.as_mut().unwrap().len = 2;
+        selected.shown = caret::ShownCaret::Selection(cf::Range { loc: 12, len: 2 });
         for (changed, reason) in [
             (focus(2, 12), "field changed between posts"),
             (focus(1, 13), "caret mismatch between posts"),

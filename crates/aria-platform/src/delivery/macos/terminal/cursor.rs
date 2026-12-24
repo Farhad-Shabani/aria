@@ -14,7 +14,7 @@ use aria_primitives::process::ChildProcess;
 use super::super::time_left;
 use super::{Client, is_private_socket, run_tmux};
 
-const RED: &str = "#ff3b30";
+pub(super) const RED: &str = "#ff3b30";
 const BUDGET: Duration = Duration::from_millis(250);
 const EXPIRY: Duration = Duration::from_millis(1250);
 const OWNER: &str = "@aria-recording-cursor";

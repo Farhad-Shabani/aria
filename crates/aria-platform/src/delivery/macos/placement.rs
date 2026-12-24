@@ -68,6 +68,10 @@ pub(super) fn caret(field: &ax::UiElement, offset: cf::Index, deadline: Instant)
     measure(field, offset, deadline, |caret, _, _| caret)
 }
 
+pub(super) fn element_caret(field: &ax::UiElement, deadline: Instant) -> Option<Rect> {
+    frame(field, deadline).filter(plausible)
+}
+
 #[derive(Clone, Copy)]
 enum Preceding {
     Text,

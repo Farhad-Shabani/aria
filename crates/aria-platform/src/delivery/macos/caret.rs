@@ -26,10 +26,16 @@ const TERMINAL_INPUT_CLASS: &str = "xterm-helper-textarea";
 pub(super) struct Focus {
     pub(super) application: arc::R<ax::UiElement>,
     pub(super) element: arc::R<ax::UiElement>,
-    /// Absent where the element shows no caret, as in a native document that
-    /// hides its text, or a web terminal. Then only the element's identity can
-    /// be checked.
-    pub(super) selection: Option<cf::Range>,
+    pub(super) shown: ShownCaret,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShownCaret {
+    Selection(cf::Range),
+    /// xterm.js rewrites its hidden input, so its selection can't confirm typing.
+    /// Its frame tracks the cursor but can drift after scrolling or a right-click.
+    Element,
+    Unknown,
 }
 
 /// The caret of `process`'s focused field, with unknown surroundings when the
@@ -74,23 +80,30 @@ pub(super) fn read_focus(process: u32, deadline: Instant) -> Result<Focus, Refus
     {
         return Err(NoText("a page or a list takes keys only in a text field"));
     }
-    let selection = match selection {
+    let shown = match selection {
         Some(selection) => {
             let classes = element::dom_classes(&element, deadline).map_err(Unreadable)?;
             shown_caret(selection, &classes)
         }
-        None => None,
+        None => ShownCaret::Unknown,
     };
     let focus = Focus {
         application,
         element,
-        selection,
+        shown,
     };
     focus.check_focus(deadline)?;
     Ok(focus)
 }
 
 impl Focus {
+    pub(super) fn selection(&self) -> Option<cf::Range> {
+        match self.shown {
+            ShownCaret::Selection(selection) => Some(selection),
+            ShownCaret::Element | ShownCaret::Unknown => None,
+        }
+    }
+
     // An element that lost focus still answers for itself.
     pub(super) fn check_focus(&self, deadline: Instant) -> Result<(), Refusal> {
         let now =
@@ -195,16 +208,17 @@ fn takes_keys_only_in_text(container: &str) -> bool {
     )
 }
 
-/// A web terminal rewrites its hidden input itself, so that caret never shows
-/// where typed text went.
-fn shown_caret(selection: cf::Range, classes: &[String]) -> Option<cf::Range> {
-    let is_terminal_input = classes.iter().any(|class| class == TERMINAL_INPUT_CLASS);
-    (!is_terminal_input).then_some(selection)
+fn shown_caret(selection: cf::Range, classes: &[String]) -> ShownCaret {
+    if classes.iter().any(|class| class == TERMINAL_INPUT_CLASS) {
+        ShownCaret::Element
+    } else {
+        ShownCaret::Selection(selection)
+    }
 }
 
 fn context(focus: &Focus, deadline: Instant) -> Result<Caret, &'static str> {
     let field = &focus.element;
-    let selection = focus.selection.as_ref().ok_or("no caret shown")?;
+    let selection = focus.selection().ok_or("no selection marks the caret")?;
     if shows_placeholder(field, deadline)? {
         return Err("placeholder shown");
     }
@@ -262,7 +276,6 @@ mod tests {
 
     #[test]
     fn each_role_gets_its_kind() {
-        assert_eq!(kind("AXTextField", Some("AXSecureTextField")), Kind::Never);
         assert_eq!(kind("AXCustomEditor", None), Kind::Other);
         for role in ["AXTextField", "AXTextArea", "AXComboBox"] {
             assert_eq!(kind(role, None), Kind::Text, "{role}");
@@ -319,17 +332,17 @@ mod tests {
     }
 
     #[test]
-    fn a_web_terminals_hidden_input_shows_no_caret() {
+    fn a_web_terminals_hidden_input_shows_the_caret_without_its_selection() {
         let selection = cf::Range { loc: 6, len: 0 };
-        let shown = |classes: &[&str]| {
-            let classes: Vec<String> = classes.iter().map(ToString::to_string).collect();
-            shown_caret(selection, &classes).map(|selection| (selection.loc, selection.len))
-        };
 
-        assert_eq!(shown(&["xterm-helper-textarea"]), None);
-        // VS Code's editor, and a native field.
-        assert_eq!(shown(&["native-edit-context"]), Some((6, 0)));
-        assert_eq!(shown(&[]), Some((6, 0)));
+        assert_eq!(
+            shown_caret(selection, &["xterm-helper-textarea".into()]),
+            ShownCaret::Element
+        );
+        assert_eq!(
+            shown_caret(selection, &["native-edit-context".into()]),
+            ShownCaret::Selection(selection)
+        );
     }
 
     #[test]

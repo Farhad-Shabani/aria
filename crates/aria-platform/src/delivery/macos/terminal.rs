@@ -1,6 +1,7 @@
 mod acl;
 pub(super) mod cursor;
 pub(super) mod proc_info;
+pub(super) mod web;
 
 use std::ffi::OsStr;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
