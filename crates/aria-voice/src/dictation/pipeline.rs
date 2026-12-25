@@ -7,8 +7,7 @@ use aria_kit::cancel::CancelToken;
 #[cfg(feature = "latency-bench")]
 use aria_kit::marks;
 use aria_kit::segmentation::Segmenter;
-use aria_kit::speaker::Embedder;
-use aria_kit::speaker::{Admission, Gate, Released, Speaker, Timeline, TurnFeed};
+use aria_kit::speaker::{Admission, Embedder, Gate, Released, Speaker, Timeline, TurnFeed};
 use aria_kit::transcription::Heard;
 use aria_kit::transcription::layer::Layer;
 use aria_kit::transcription::{
@@ -18,8 +17,8 @@ use aria_kit::transcription::{
 use aria_kit::voice_activity::{SileroVad, SpeechDetector, VoiceActivityDetector};
 
 use crate::hearing::{
-    Board, Decoding, Event, Hearing, HearingError, Pause, TrackingError, Utterances, decode_saved,
-    hear_saved, hear_to_end,
+    Board, Decoding, Event, Hearing, HearingError, LeadingSilence, Pause, TrackingError,
+    Utterances, decode_saved, hear_saved, hear_to_end,
 };
 use crate::speaker::{Diarizer, Label, Profile, SpeakerName, VoiceprintTracker};
 use crate::stt::{
@@ -222,6 +221,11 @@ struct CompleteDecode {
     segments: Vec<Heard>,
     transcript: Transcript,
     served_by: Option<&'static str>,
+}
+
+struct Readers<'r> {
+    live: &'r mut RecordingReader,
+    whole: &'r mut RecordingReader,
 }
 
 impl<C, T, M: Mode, S> DictationPipeline<C, SileroVad, WeSpeaker, Pyannote, T, M, (), S> {
@@ -549,7 +553,7 @@ where
         }
         check_cancelled(cancel)?;
         let mut gated = kept_recording(&kept)?;
-        let operation = self.transcription.start_with(language, cancel)?;
+        let operation = self.transcription.start_whole(language, cancel)?;
         self.decode_admitted(operation, &mut gated, source)
     }
 
@@ -687,7 +691,10 @@ where
                 );
                 self.hear(
                     &settings,
-                    &mut recording,
+                    Readers {
+                        live: &mut recording,
+                        whole: &mut whole,
+                    },
                     control,
                     events,
                     sinks,
@@ -802,7 +809,10 @@ where
     fn hear<N: PressNames>(
         &self,
         settings: &DictationSettings,
-        recording: &mut RecordingReader,
+        Readers {
+            live: recording,
+            whole,
+        }: Readers<'_>,
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
         sinks: &mut S,
@@ -823,11 +833,17 @@ where
         self.transcription
             .favor(&applied_favored, &cancel)
             .map_err(started)?;
-        let operation = self
-            .transcription
-            .start_with(&settings.stt_language, &cancel)
-            .map_err(started)?;
         let streaming = settings.delivery_mode == DeliveryMode::Streaming;
+        let operation = if settings.own_voice_only && !streaming {
+            self.transcription
+                .start_whole(&settings.stt_language, &cancel)
+                .map_err(started)?
+        } else {
+            self.transcription
+                .start_with(&settings.stt_language, &cancel)
+                .map_err(started)?
+        };
+        let delegated = operation.served_by().is_some();
         if (!settings.own_voice_only || streaming)
             && let Some(engine) = operation.served_by()
         {
@@ -899,19 +915,23 @@ where
                 Event::Timeline(timeline) => announced.update(&timeline, events),
                 Event::Preview(shown) => published.delivery.provisional(&shown, sinks),
                 Event::Idle => {}
-                Event::Released(released) => {
-                    deliver(published, sinks, released)?;
-                }
+                Event::Released(released) => deliver(published, sinks, released)?,
             }
             published.ends.names.announce();
             published.delivery.advance(Instant::now(), sinks);
             Ok(())
         };
         let ended = std::thread::scope(|scope| {
+            let leading = if M::INCREMENTAL || delegated {
+                LeadingSilence::Skip
+            } else {
+                LeadingSilence::KeepShort
+            };
             let decoding = Decoding {
                 operation,
                 recording: &mut *recording,
                 previews,
+                leading,
             };
             let mut hearing = Hearing::start(scope, decoding, feed, admission, &board, &cancel)
                 .map_err(|error| failed(error, &mut published))?;
@@ -959,20 +979,65 @@ where
             }
         };
         let finished = match settings.delivery_mode {
-            DeliveryMode::Complete => self
-                .rewrites
-                .finish(
-                    ended.transcript,
-                    settings.correction(Some(published.ends.vocabulary())),
-                    &cancel,
-                )
-                .map_err(started)?,
+            DeliveryMode::Complete => {
+                let favored = Some(published.ends.names.press.favored())
+                    .filter(|newest| *newest != applied_favored);
+                let transcript = self
+                    .with_full_context(whole, settings, favored, control)
+                    .unwrap_or(ended.transcript);
+                check_cancelled(&cancel).map_err(started)?;
+                self.rewrites
+                    .finish(
+                        transcript,
+                        settings.correction(Some(published.ends.vocabulary())),
+                        &cancel,
+                    )
+                    .map_err(started)?
+            }
             DeliveryMode::Streaming => CorrectedTranscript {
                 transcript: ended.transcript,
                 attachment: Attachment::default(),
             },
         };
         published.finish(finished, ended.own_voice, sinks)
+    }
+
+    fn with_full_context(
+        &self,
+        whole: &mut RecordingReader,
+        settings: &DictationSettings,
+        favored: Option<FavoredWords>,
+        control: &Arc<ExecutionControl>,
+    ) -> Option<Transcript> {
+        let in_time = half_budget(control);
+        match self.decode_whole(whole, settings, favored, &in_time) {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                if !control.is_cancelled() {
+                    tracing::warn!(%error, "the whole decode failed; the streamed words stay");
+                }
+                None
+            }
+        }
+    }
+
+    fn decode_whole(
+        &self,
+        whole: &mut RecordingReader,
+        settings: &DictationSettings,
+        favored: Option<FavoredWords>,
+        cancel: &CancelToken,
+    ) -> Result<Option<Transcript>, TranscriptionError> {
+        let Some(mut operation) = self
+            .transcription
+            .start_full_context(&settings.stt_language, cancel)?
+        else {
+            return Ok(None);
+        };
+        if let Some(favored) = favored {
+            self.transcription.favor(&favored, cancel)?;
+        }
+        operation.finish(whole).map(Some)
     }
 
     /// Complete delivery with only the owner's words: the turn thread hears
@@ -1759,6 +1824,18 @@ impl Delivery<'_> {
             self.events.emit(ghost);
         }
     }
+}
+
+const FULL_CONTEXT_MAX_BUDGET: Duration = Duration::from_secs(15);
+
+fn half_budget(control: &Arc<ExecutionControl>) -> CancelToken {
+    let until = control
+        .remaining()
+        .map(|left| Instant::now() + (left / 2).min(FULL_CONTEXT_MAX_BUDGET));
+    let control = Arc::clone(control);
+    CancelToken::from_fn(move || {
+        control.is_cancelled() || until.is_some_and(|until| Instant::now() >= until)
+    })
 }
 
 fn log_transcription_error(
@@ -2737,6 +2814,168 @@ mod tests {
         );
     }
 
+    fn late_speech() -> Finished {
+        Finished(
+            (0..80_000)
+                .map(|at| if at < 16_000 { 0.0 } else { 0.1 })
+                .collect(),
+        )
+    }
+
+    fn hearing_better_whole(
+        whole: &'static str,
+        windows: Arc<Mutex<Vec<usize>>>,
+    ) -> Transcription<impl Recognizer, Streaming> {
+        let engine = Hypotheses(move |samples: &[f32]| {
+            windows.lock().unwrap().push(samples.len());
+            let heard = samples.len() >= 64_000;
+            Ok(Hypothesis::new(if heard { whole } else { "turn lift" }))
+        });
+        Transcription::agreement(Cadence::from_millis(500, 1_000), engine)
+    }
+
+    #[test]
+    fn complete_delivery_types_what_the_engine_hears_in_the_whole_press() {
+        let windows = Arc::default();
+        let log = CallLog::default();
+        let capture = late_speech();
+        let engine = hearing_better_whole("turn left", Arc::clone(&windows));
+        let pipeline = DictationPipeline::new(capture, engine, (log.history(), log.cursor()))
+            .hearing_speech(Some(Loud));
+
+        let result = pipeline
+            .run(settings(DeliveryMode::Complete, OutputMode::Insert))
+            .unwrap();
+
+        assert_eq!(result.text, "turn left");
+        assert_eq!(delivered(&log.entries()), "turn left");
+        let last = *windows.lock().unwrap().last().unwrap();
+        assert_eq!(last, 80_000, "the opening the detector missed counts");
+    }
+
+    #[test]
+    fn streaming_delivery_never_decodes_the_whole_press() {
+        let windows: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let log = CallLog::default();
+        let capture = late_speech();
+        let engine = hearing_better_whole("turn left", Arc::clone(&windows));
+        let pipeline = DictationPipeline::new(capture, engine, (log.history(), log.cursor()))
+            .hearing_speech(Some(Loud));
+
+        pipeline.run(streaming()).unwrap();
+
+        assert!(windows.lock().unwrap().iter().all(|&heard| heard < 64_000));
+    }
+
+    struct WholeDecode<F>(F);
+
+    impl<F> Recognizer for WholeDecode<F>
+    where
+        F: Fn(&CancelToken) -> Result<Hypothesis, TranscriptionError> + Send + Sync + 'static,
+    {
+        fn validate_language(
+            &self,
+            _: &Language,
+            _: &CancelToken,
+        ) -> Result<(), TranscriptionError> {
+            Ok(())
+        }
+
+        fn recognize_with(
+            &self,
+            samples: &[f32],
+            _: &Language,
+            cancel: &CancelToken,
+        ) -> Result<Hypothesis, TranscriptionError> {
+            if samples.len() >= 64_000 {
+                (self.0)(cancel)
+            } else {
+                Ok(Hypothesis::new("turn lift"))
+            }
+        }
+    }
+
+    fn complete_press(
+        whole: impl Fn(&CancelToken) -> Result<Hypothesis, TranscriptionError> + Send + Sync + 'static,
+        control: &Arc<ExecutionControl>,
+    ) -> Result<Executed, DictationError> {
+        let engine = Transcription::agreement(Cadence::from_millis(500, 1_000), WholeDecode(whole));
+        DictationPipeline::new(late_speech(), engine, CallLog::default().history())
+            .hearing_speech(Some(Loud))
+            .execute(
+                settings(DeliveryMode::Complete, OutputMode::Insert),
+                PressAudio::Captured,
+                control,
+                &DictationEventEmitter::unsubscribed(),
+                &mut FixedNames(Arc::default()),
+            )
+    }
+
+    #[test]
+    fn a_whole_decode_that_fails_or_hears_nothing_keeps_the_streamed_words() {
+        let empty = |_: &CancelToken| Ok(Hypothesis::new(""));
+        let failed = |_: &CancelToken| {
+            Err(TranscriptionError::Inference {
+                backend: "test",
+                source: aria_kit::backend::BackendError::Engine("out of memory".into()),
+            })
+        };
+
+        assert!(
+            complete_press(empty, &ExecutionControl::for_test())
+                .unwrap()
+                .result
+                .text
+                .starts_with("turn lift")
+        );
+        assert!(
+            complete_press(failed, &ExecutionControl::for_test())
+                .unwrap()
+                .result
+                .text
+                .starts_with("turn lift")
+        );
+    }
+
+    #[test]
+    fn a_whole_decode_that_would_use_up_the_press_leaves_time_to_deliver() {
+        let endless = |cancel: &CancelToken| {
+            while !cancel.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TranscriptionError::Cancelled)
+        };
+
+        let executed = complete_press(endless, &ExecutionControl::for_test());
+
+        assert!(executed.unwrap().result.text.starts_with("turn lift"));
+    }
+
+    #[test]
+    fn an_engine_that_decodes_at_the_end_hears_a_press_from_its_start_and_no_silent_one() {
+        let windows: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let engine = || {
+            let windows = Arc::clone(&windows);
+            Transcription::complete(Hypotheses(move |samples: &[f32]| {
+                windows.lock().unwrap().push(samples.len());
+                Ok(Hypothesis::new("hello"))
+            }))
+        };
+        let capture = late_speech();
+
+        let (heard, _) = press(capture, engine(), Some(Loud), DeliveryMode::Complete);
+        let (silent, _) = press(
+            Finished(vec![0.0; 80_000]),
+            engine(),
+            Some(Loud),
+            DeliveryMode::Complete,
+        );
+
+        assert_eq!(heard.unwrap().text, "hello");
+        assert!(matches!(silent, Err(DictationError::NoSpeech)));
+        assert_eq!(*windows.lock().unwrap(), [80_000]);
+    }
+
     #[test]
     fn provisional_captions_replace_and_clear_without_reaching_sinks() {
         let (events, snapshots) = caption_events();
@@ -3510,6 +3749,7 @@ mod tests {
                 Stream::Agreement {
                     cadence: Cadence::from_millis(100, 20_000),
                     opening: WindowOpening::Anywhere,
+                    decodes_any_length: true,
                 },
                 "run db2",
                 &[
@@ -3612,6 +3852,7 @@ mod tests {
                                 Stream::Agreement {
                                     cadence: Cadence::from_millis(100, 20_000),
                                     opening: WindowOpening::Anywhere,
+                                    decodes_any_length: true,
                                 }
                             },
                             Answering("please open aria dash stt now"),
@@ -4169,6 +4410,29 @@ mod tests {
             )
             .unwrap();
         assert_eq!(*complete_log.lock().unwrap(), ["favor:Qwen|", "decode"]);
+    }
+
+    #[test]
+    fn a_whole_decode_favors_the_names_that_got_ready_since_the_stream_began() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let engine = RecordingFavorRecognizer {
+            log: Arc::clone(&log),
+            fail_on_project: false,
+        };
+        let pipeline = DictationPipeline::new(
+            late_speech(),
+            Transcription::agreement(Cadence::from_millis(500, 20_000), engine),
+            CallLog::default().history(),
+        );
+
+        pipeline.with_full_context(
+            &mut RecordingReader::from_samples(&[0.1; 16_000]),
+            &settings(DeliveryMode::Complete, OutputMode::Insert),
+            Some(personal(&["Qwen"]).favored()),
+            &ExecutionControl::for_test(),
+        );
+
+        assert_eq!(*log.lock().unwrap(), ["favor:Qwen|", "decode"]);
     }
 
     #[test]
@@ -4896,6 +5160,7 @@ mod tests {
                     Stream::Agreement {
                         cadence: Cadence::from_millis(100, 20_000),
                         opening: WindowOpening::Anywhere,
+                        decodes_any_length: true,
                     },
                     Answering(heard),
                 ),
@@ -7905,6 +8170,17 @@ mod tests {
             .unwrap();
 
         assert_eq!(*seen.lock().unwrap(), Some((0, 64_000)));
+
+        // The decode of the whole press leaves them every sample too.
+        let capture = late_speech();
+        let engine = hearing_better_whole("turn left", Arc::default());
+        let pipeline = DictationPipeline::new(capture, engine, WholeRecording(Arc::clone(&seen)))
+            .hearing_speech(Some(Loud));
+        pipeline
+            .run(settings(DeliveryMode::Complete, OutputMode::Insert))
+            .unwrap();
+
+        assert_eq!(*seen.lock().unwrap(), Some((0, 80_000)));
     }
 
     #[test]
@@ -8429,25 +8705,19 @@ mod tests {
     }
 
     #[test]
-    fn the_silence_before_the_speech_is_never_decoded() {
-        for delivery in [DeliveryMode::Streaming, DeliveryMode::Complete] {
-            let mut audio = vec![0.0; 8000];
-            audio.extend(SPEECH);
-            let (engine, _decodes) = guessing_in_silence();
-            let (result, log) = press(
-                Finished(audio),
-                Transcription::agreement(Cadence::from_millis(100, 20_000), engine),
-                Some(Loud),
-                delivery,
-            );
+    fn a_stream_never_decodes_the_silence_before_the_speech() {
+        let mut audio = vec![0.0; 8000];
+        audio.extend(SPEECH);
+        let (engine, _decodes) = guessing_in_silence();
+        let (result, log) = press(
+            Finished(audio),
+            Transcription::agreement(Cadence::from_millis(100, 20_000), engine),
+            Some(Loud),
+            DeliveryMode::Streaming,
+        );
 
-            assert_eq!(
-                result.expect("the press is heard").text,
-                "hello",
-                "{delivery:?}"
-            );
-            assert_eq!(delivered(&log), "hello", "{delivery:?}");
-        }
+        assert_eq!(result.expect("the press is heard").text, "hello");
+        assert_eq!(delivered(&log), "hello");
     }
 
     /// Hears speech in any sound, as [`Loud`] does, in frames of `FRAME`

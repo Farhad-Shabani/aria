@@ -13,7 +13,7 @@ use aria_kit::voice_activity::{SpeechDetector, VoiceActivityDetector};
 use aria_stt::EngineConfig;
 
 use crate::config::{SpeakerConfig, SystemTranscriptionConfig, SystemTranscriptionEngine};
-use crate::hearing::{Board, Decoding, Event, Hearing, HearingError};
+use crate::hearing::{Board, Decoding, Event, Hearing, HearingError, LeadingSilence};
 use crate::stt::{Language, Recognizer, Stream, Streaming, Transcription, TranscriptionError};
 use aria_kit::audio::RecordingReader;
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
@@ -247,6 +247,7 @@ impl Session<'_> {
                 operation,
                 recording: &mut recording,
                 previews: false,
+                leading: LeadingSilence::Skip,
             };
             let hearing = Hearing::start(scope, decoding, feed, Admission::Spoken, &board, &cancel);
             let heard_all = match hearing {

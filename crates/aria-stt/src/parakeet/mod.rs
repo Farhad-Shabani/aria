@@ -370,6 +370,7 @@ impl StreamingEngine for Parakeet {
     const STREAM: Stream = Stream::Agreement {
         cadence: CADENCE,
         opening: OPENING,
+        decodes_any_length: true,
     };
 }
 

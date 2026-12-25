@@ -427,6 +427,7 @@ fn on_lead_in(recognizer: Arc<Levels>) -> Transcription<Arc<Levels>, Streaming> 
         opening: WindowOpening::OnLeadIn {
             first_word_tolerance: std::time::Duration::ZERO,
         },
+        decodes_any_length: true,
     };
     Transcription::stream(stream, recognizer)
 }

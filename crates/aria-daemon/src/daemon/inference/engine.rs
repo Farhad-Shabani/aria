@@ -104,8 +104,12 @@ impl Engine {
                 streaming = Transcription::stream(stream, Arc::clone(&self.recognizer));
                 streaming.start_with(&start.language, cancel)
             }
+            (Strategy::Whole, Some(stream)) => {
+                streaming = Transcription::stream(stream, Arc::clone(&self.recognizer));
+                streaming.start_whole(&start.language, cancel)
+            }
             // `prepare` refuses streaming from an engine without a stream.
-            (Strategy::Whole, _) | (Strategy::Streaming, None) => {
+            (Strategy::Whole, None) | (Strategy::Streaming, None) => {
                 whole = Transcription::complete(Arc::clone(&self.recognizer));
                 whole.start_with(&start.language, cancel)
             }
@@ -390,6 +394,7 @@ mod tests {
             Some(Stream::Agreement {
                 cadence: Cadence::from_millis(100, 500),
                 opening: WindowOpening::Anywhere,
+                decodes_any_length: true,
             }),
             Box::new(Constant),
         );
@@ -412,5 +417,62 @@ mod tests {
             panic!("first emitted event is an update");
         };
         assert_eq!(decoded_to, 8_000);
+    }
+
+    #[test]
+    fn whole_request_on_lead_in_stream_engine_preserves_closing_pad() {
+        use aria_kit::transcription::{Cadence, Hypothesis, Language, WindowOpening};
+        use std::sync::Mutex;
+
+        struct RecordingLengths(Arc<Mutex<Vec<usize>>>);
+
+        impl Recognizer for RecordingLengths {
+            fn validate_language(
+                &self,
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                Ok(())
+            }
+
+            fn recognize_with(
+                &self,
+                samples: &[f32],
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<Hypothesis, TranscriptionError> {
+                self.0.lock().unwrap().push(samples.len());
+                Ok(Hypothesis::new("hello"))
+            }
+        }
+
+        let lengths = Arc::new(Mutex::new(Vec::new()));
+        let engine = Engine::new(
+            "parakeet",
+            Some(Stream::Agreement {
+                cadence: Cadence::from_millis(100, 500),
+                opening: WindowOpening::OnLeadIn {
+                    first_word_tolerance: Duration::ZERO,
+                },
+                decodes_any_length: true,
+            }),
+            Box::new(RecordingLengths(Arc::clone(&lengths))),
+        );
+        let (prepared, mut writer) = engine
+            .prepare(Start {
+                engine: "parakeet".into(),
+                language: Language::Automatic,
+                strategy: Strategy::Whole,
+            })
+            .unwrap();
+        writer.push(&[0.5; 16_000]);
+        writer.finish();
+        let (events, _receiver) = mpsc::channel(32);
+
+        let completion = engine
+            .recognize(prepared, &events, &CancelToken::never())
+            .unwrap();
+        assert_eq!(completion.text, "hello");
+        assert_eq!(*lengths.lock().unwrap(), vec![32_000]);
     }
 }

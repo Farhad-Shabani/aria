@@ -941,6 +941,7 @@ mod tests {
             Some(Stream::Agreement {
                 cadence: Cadence::from_millis(100, 1000),
                 opening: WindowOpening::Anywhere,
+                decodes_any_length: true,
             }),
             Box::new(Agreement),
             Arc::new(Observed::default()),
