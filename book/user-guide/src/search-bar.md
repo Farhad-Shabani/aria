@@ -16,10 +16,9 @@ To open the search bar, hold the Aria key and tap **Command**. You can
 Start typing to see matching commands and history entries. Press **Esc** to go
 back a step or close the search bar.
 
-With **All** selected, click the microphone (**Dictate**) in the empty search
-field and speak. To stop, tap the Aria key, click the square, press **Return**,
-or just pause. Aria puts your words in the field without sending them to your
-assistant. Press **Esc** while recording to cancel.
+With **All** selected, click the microphone in the empty search field and speak.
+Pause or tap the Aria key to stop. Press **Esc** to cancel.
+Aria searches without sending your words to your assistant.
 
 To show one kind of history, click its button under the search field:
 
@@ -44,20 +43,19 @@ search bar instead.
 To keep questions on your computer,
 [use a local model](./chat.md#use-a-local-model).
 
-1. With **All** selected, type or [dictate your question](#search).
-2. Click the up arrow at the right of the search field.
+1. With **All** selected, type or dictate your question.
+2. Click the up arrow in the search field to send it.
 
-To use the keyboard, select **Start New Chat** below the matches and press
-**Return**. If nothing matches, Aria selects **Start New Chat** for you.
+To send with the keyboard, select **Start New Chat** and press **Return**.
 
-Type `/` and choose a saved prompt or personal skill. Type or dictate your
-message, then press **Return**. If you know its name, type it after `/` and
-add your message instead.
+To use a saved prompt or personal skill, type `/` and choose one. Then type
+or dictate your message and press **Return**.
 
 Unlike a [prompt shortcut](./prompts.md#use-a-prompt), a prompt in chat
 doesn't limit [access to project files](./privacy.md#chats).
 
-<aria-window view="home" query="/draft Thank Sam for the update" label="The up arrow starts a chat with Claude Code using the draft skill."></aria-window>
+<aria-window view="home" query="/draft Thank Sam for the update"
+  label="The draft skill and the message on one line."></aria-window>
 
 ## Act on an entry
 
