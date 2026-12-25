@@ -30,9 +30,9 @@
 
 use std::path::PathBuf;
 
-use parakeet_rs::{ExecutionConfig, NemotronHandle, TokenInfo};
+use parakeet_rs::{NemotronHandle, TokenInfo};
 
-use aria_kit::backend::onnx::{environment, without_environment_providers};
+use aria_kit::backend::onnx::environment;
 use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
@@ -40,6 +40,8 @@ use aria_kit::transcription::{
     TimedWord, TranscriptionError, check_cancelled, english_only, validate_model_directory,
     word_timings,
 };
+
+use crate::execution::on_cpu;
 
 /// Names this engine under `stt.backend` and in its own errors.
 pub const NAME: &str = "nemotron";
@@ -145,7 +147,7 @@ impl Engine for Nemotron {
             environment().map_err(|source| load_error(BackendError::engine(source)))?;
         let handle = NemotronHandle::from_pretrained(
             &directory,
-            Some(execution().with_environment(environment)),
+            Some(on_cpu().with_environment(environment)),
         )
         .map_err(|source| load_error(BackendError::engine(source)))?;
         if handle.chunk_samples() != CHUNK_SAMPLES {
@@ -208,14 +210,6 @@ impl Recognizer for Nemotron {
 /// Silence fed after the audio, in chunks: the right context that lets the
 /// model release the words it holds back.
 const FLUSH_CHUNKS: usize = 1;
-
-/// Use available CPU parallelism instead of the bindings' four-thread default.
-fn execution() -> ExecutionConfig {
-    let threads = std::thread::available_parallelism().map_or(4, usize::from);
-    ExecutionConfig::new()
-        .with_intra_threads(threads)
-        .with_custom_configure(without_environment_providers)
-}
 
 /// One live decode: the bindings' own stream state over the shared model.
 struct NemotronStream {

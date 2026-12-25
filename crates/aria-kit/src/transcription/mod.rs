@@ -27,7 +27,7 @@ pub use sentences::{
     ClosingMark, HeardBoundary, MarkedWord, Punctuated, SentenceBoundary, SentenceEnds,
     ends_sentence, without_closing_mark, without_owed_mark,
 };
-pub use spacing::{Attachment, Caret, Ending, Lead, Spacing};
+pub use spacing::{Attachment, Caret, Ending, Lead, Spacing, unspaced_script};
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use crate::audio::{CANONICAL_SAMPLE_RATE, CaptureError, RecordingReader};
 use crate::backend::{BackendError, ModelDownload, ModelError};
 use crate::cancel::CancelToken;
-pub use agreement::{Cadence, WindowOpening};
+pub use agreement::{Cadence, WindowOpening, decode_after_silence};
 pub(crate) use origin::Sources;
 use origin::{Ordinals, Origin};
 pub use session::Session;

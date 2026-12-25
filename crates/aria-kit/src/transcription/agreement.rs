@@ -85,6 +85,8 @@ const HEARD_MARGIN_FRAMES: usize = 3;
 /// next buffer hears that word whole rather than a fragment of it: 240 ms,
 /// past a timing's error and most of a short word.
 const CUT_OVERLAP_SAMPLES: u64 = canonical_samples(Duration::from_millis(240));
+/// How early a decode may time a word.
+const EARLY_TIMING_SAMPLES: u64 = canonical_samples(Duration::from_millis(240));
 /// Delivered words the next buffer keeps in mind, so the ones its opening
 /// hears again are not said twice.
 const CARRIED_WORDS: usize = 4;
@@ -192,9 +194,26 @@ impl Buffer {
     }
 }
 
+/// Decodes `audio` with `silence` samples of silence before it. Word timings
+/// count from the start of `audio`. A word timed well inside the silence is
+/// dropped, since nobody spoke there. One that ends just before `audio` is
+/// its first word, timed early.
+pub fn decode_after_silence(
+    audio: &[f32],
+    silence: usize,
+    decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
+) -> Result<Hypothesis, TranscriptionError> {
+    decode_after_silence_with_tolerance(
+        audio,
+        silence,
+        canonical_duration(EARLY_TIMING_SAMPLES),
+        decode,
+    )
+}
+
 /// Valid word times exclude the padding. A first word kept entirely
 /// inside the padding has zero duration at the start of `audio`.
-fn decode_after_silence(
+fn decode_after_silence_with_tolerance(
     audio: &[f32],
     silence: usize,
     first_word_tolerance: Duration,
@@ -553,7 +572,7 @@ impl AgreementState {
         {
             return Ok(Decoded::default());
         }
-        let hypothesis = decode_after_silence(
+        let hypothesis = decode_after_silence_with_tolerance(
             recording.span(span),
             window.silence,
             self.opening.first_word_tolerance(),

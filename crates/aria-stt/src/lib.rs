@@ -22,6 +22,15 @@
 ))]
 mod engine;
 
+#[cfg(all(
+    any(feature = "nemotron", feature = "parakeet"),
+    not(target_family = "wasm")
+))]
+mod execution;
+
+#[cfg(all(feature = "parakeet", not(target_family = "wasm")))]
+mod windows;
+
 pub use aria_kit::transcription::prelude;
 pub use aria_kit::transcription::prelude::*;
 #[cfg(all(
