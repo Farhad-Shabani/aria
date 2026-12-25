@@ -9,7 +9,7 @@ use crate::audio::canonical_samples;
 #[cfg(feature = "latency-bench")]
 use crate::marks;
 use crate::speaker::Label;
-use crate::transcription::{Heard, HeardBoundary};
+use crate::transcription::{DroppedWords, Heard, HeardBoundary};
 use crate::voice_activity::SpeechMap;
 
 /// Under [`Admission::Spoken`], a segment with less speech than this, whose
@@ -192,7 +192,10 @@ impl Gate {
             if spoken {
                 let mut heard = heard;
                 if std::mem::take(&mut self.dropped_since_release) {
-                    heard.segment = heard.segment.with_boundary_before(HeardBoundary::Unknown);
+                    heard.segment = heard
+                        .segment
+                        .with_boundary_before(HeardBoundary::Unknown)
+                        .with_dropped_words(DroppedWords::Before);
                 }
                 decision.released.push(Released::new(heard, timeline));
             } else {
@@ -205,7 +208,7 @@ impl Gate {
 
     /// Releases admitted words in order; broken tracking discards the queue.
     fn release_owner(&mut self, timeline: &Timeline, decision: &mut Decision) {
-        while let Some(mut heard) = self.held.pop_front() {
+        while let Some(heard) = self.held.pop_front() {
             if timeline.is_broken() {
                 tracing::debug!("segment not delivered: nothing can be judged");
                 decision.dropped.push(heard);
@@ -216,25 +219,44 @@ impl Gate {
                 self.held.push_front(heard);
                 break;
             };
-            let Some(mut segment) = heard.segment.keeping(&keep) else {
+            let runs = kept_runs(&keep);
+            if runs.is_empty() {
                 tracing::debug!("segment in another voice not delivered");
                 decision.dropped.push(heard);
                 self.dropped_since_release = true;
                 continue;
-            };
-            if segment.word_spans().is_some() {
-                heard.span = segment.span();
-                heard.window = segment.span().unwrap_or(heard.window);
             }
-            if std::mem::take(&mut self.dropped_since_release) {
-                segment = segment.with_boundary_before(HeardBoundary::Unknown);
-            } else if std::mem::take(&mut self.tail_dropped) {
-                let before = segment.boundary_before().clone().unmarked();
-                segment = segment.with_boundary_before(before);
+            for run in runs {
+                let kept: Vec<bool> = (0..keep.len()).map(|word| run.contains(&word)).collect();
+                let Some(mut segment) = heard.segment.keeping(&kept) else {
+                    continue;
+                };
+                let segment_dropped = std::mem::take(&mut self.dropped_since_release);
+                let tail_dropped = std::mem::take(&mut self.tail_dropped);
+                if segment_dropped {
+                    segment = segment.with_boundary_before(HeardBoundary::Unknown);
+                } else if tail_dropped {
+                    let before = segment.boundary_before().clone().unmarked();
+                    segment = segment.with_boundary_before(before);
+                }
+                if segment_dropped || tail_dropped || run.start > 0 {
+                    segment = segment.with_dropped_words(DroppedWords::Before);
+                }
+                let (span, window) = if segment.word_spans().is_some() {
+                    let span = segment.span();
+                    let window = span.clone().unwrap_or_else(|| heard.window.clone());
+                    (span, window)
+                } else {
+                    (heard.span.clone(), heard.window.clone())
+                };
+                let released = Heard {
+                    segment,
+                    span,
+                    window,
+                };
+                decision.released.push(Released::new(released, timeline));
             }
-            self.tail_dropped = segment.word_spans().is_some() && keep.last() == Some(&false);
-            heard.segment = segment;
-            decision.released.push(Released::new(heard, timeline));
+            self.tail_dropped = heard.segment.word_spans().is_some() && keep.last() == Some(&false);
         }
     }
 
@@ -317,6 +339,17 @@ fn word_admissions(timeline: &Timeline, heard: &Heard, from: u64) -> Option<Vec<
             .wholly_admitted(&heard.window)
             .map(|owner| vec![owner]),
     }
+}
+
+fn kept_runs(keep: &[bool]) -> Vec<Range<usize>> {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for word in (0..keep.len()).filter(|word| keep[*word]) {
+        match runs.last_mut().filter(|run| run.end == word) {
+            Some(run) => run.end += 1,
+            None => runs.push(word..word + 1),
+        }
+    }
+    runs
 }
 
 fn word_admission(
@@ -697,6 +730,104 @@ mod tests {
     }
 
     #[test]
+    fn words_around_another_voice_go_out_apart() {
+        use crate::transcription::TranscriptSegment;
+
+        let timeline = finished_timeline(
+            &[
+                (seconds(0.0, 1.0), Judgment::Owner),
+                (seconds(1.0, 2.0), Judgment::Other),
+                (seconds(2.0, 3.0), Judgment::Owner),
+            ],
+            3 * SECOND as u64,
+        );
+        let segment = TranscriptSegment::new("like it really it works", Some(seconds(0.0, 2.8)))
+            .unwrap()
+            .with_word_spans(vec![
+                seconds(0.0, 0.4),
+                seconds(0.4, 0.9),
+                seconds(1.2, 1.8),
+                seconds(2.1, 2.4),
+                seconds(2.4, 2.8),
+            ])
+            .unwrap()
+            .with_boundary_before(HeardBoundary::GoesOn);
+        let mut held = Gate::new(Admission::OwnerOnly, 0);
+        held.hold(Heard {
+            span: segment.span(),
+            window: seconds(0.0, 3.0),
+            segment,
+        });
+
+        let released: Vec<_> = release(&mut held, &timeline)
+            .iter()
+            .map(|heard| {
+                let segment = &heard.segment;
+                (
+                    segment.as_str().to_owned(),
+                    segment.boundary_before().clone(),
+                    segment.dropped_words(),
+                    heard.window.clone(),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            released,
+            [
+                (
+                    "like it".to_owned(),
+                    HeardBoundary::GoesOn,
+                    DroppedWords::Nowhere,
+                    seconds(0.0, 0.9)
+                ),
+                (
+                    "it works".to_owned(),
+                    HeardBoundary::Unknown,
+                    DroppedWords::Before,
+                    seconds(2.1, 2.8)
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_release_after_dropped_words_says_so() {
+        let timeline = finished_timeline(
+            &[
+                (seconds(0.0, 2.0), Judgment::Owner),
+                (seconds(2.0, 3.0), Judgment::Other),
+                (seconds(3.0, 5.0), Judgment::Owner),
+            ],
+            5 * SECOND as u64,
+        );
+        let mut held = Gate::new(Admission::OwnerOnly, 0);
+        held.hold(heard_text("I like it", seconds(0.0, 1.0)));
+        held.hold(heard_text("a lot", seconds(1.0, 1.8)));
+        held.hold(heard_text("really", seconds(2.2, 2.8)));
+        held.hold(heard_text("it works", seconds(3.2, 4.0)));
+        held.hold(heard_text("well", seconds(4.0, 4.8)));
+
+        let released: Vec<_> = release(&mut held, &timeline)
+            .iter()
+            .map(|heard| {
+                let segment = &heard.segment;
+                (segment.as_str().to_owned(), segment.dropped_words())
+            })
+            .collect();
+
+        assert_eq!(
+            released,
+            [
+                ("I like it".to_owned(), DroppedWords::Nowhere),
+                ("a lot".to_owned(), DroppedWords::Nowhere),
+                ("it works".to_owned(), DroppedWords::Before),
+                ("well".to_owned(), DroppedWords::Nowhere),
+            ]
+        );
+    }
+
+    #[test]
     fn a_release_after_a_segment_lost_its_last_words_loses_the_mark_read_on_them() {
         use crate::transcription::{ClosingMark, MarkedWord, TranscriptSegment};
 
@@ -749,5 +880,6 @@ mod tests {
             .collect();
         assert_eq!(texts, ["I said no", "left"]);
         assert_eq!(released[1].segment.boundary_before(), &HeardBoundary::Ended);
+        assert_eq!(released[1].segment.dropped_words(), DroppedWords::Before);
     }
 }

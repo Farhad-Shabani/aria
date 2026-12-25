@@ -7,12 +7,14 @@ use aria_kit::cancel::CancelToken;
 #[cfg(feature = "latency-bench")]
 use aria_kit::marks;
 use aria_kit::segmentation::Segmenter;
-use aria_kit::speaker::{Admission, Embedder, Gate, Released, Speaker, Timeline, TurnFeed};
+use aria_kit::speaker::{
+    Admission, Embedder, Gate, KeptAudio, Released, Speaker, Timeline, TurnFeed,
+};
 use aria_kit::transcription::Heard;
 use aria_kit::transcription::layer::Layer;
 use aria_kit::transcription::{
-    Attachment, FavoredWords, SegmentCorrector, Sourced, SourcedEnd, Spacing, Writing,
-    check_cancelled,
+    Attachment, DroppedWords, FavoredWords, SegmentCorrector, Sourced, SourcedEnd, Spacing,
+    Writing, check_cancelled,
 };
 use aria_kit::voice_activity::{SileroVad, SpeechDetector, VoiceActivityDetector};
 
@@ -536,7 +538,7 @@ where
             .wholly_admitted(&source)
             .ok_or(DictationError::Speaker(TrackingError::Failed))?;
         let kept = timeline.admitted_audio(retained.samples(), source.start);
-        if kept.is_empty() {
+        if kept.samples.is_empty() {
             return Err(DictationError::NoSpeech);
         }
         // A delegated engine runs off this computer. The privacy guide promises
@@ -548,8 +550,7 @@ where
                 .ok_or(DictationError::Speaker(TrackingError::Failed))?;
             if !wholly_owner {
                 let owner = timeline.owner_audio(retained.samples(), source.start);
-                let mut gated = kept_recording(&owner)?;
-                return self.decode_admitted(operation, &mut gated, source);
+                return self.decode_kept(operation, &owner, source);
             }
         }
         let decoded = self.collect_completed(operation, recording, Some(utterances))?;
@@ -564,22 +565,28 @@ where
             return Ok(decoded);
         }
         check_cancelled(cancel)?;
-        let mut gated = kept_recording(&kept)?;
         let operation = self.transcription.start_whole(language, cancel)?;
-        self.decode_admitted(operation, &mut gated, source)
+        self.decode_kept(operation, &kept, source)
     }
 
-    /// Decodes audio already cut to the owner's turns. Its timing is relative
+    /// Decodes audio already cut to the turns kept. Its timing is relative
     /// to the cut, so only the original source bounds survive.
-    fn decode_admitted(
+    fn decode_kept(
         &self,
         operation: Operation<'_, T>,
-        gated: &mut RecordingReader,
+        kept: &KeptAudio,
         source: std::ops::Range<u64>,
     ) -> Result<CompleteDecode, DictationError> {
-        let decoded = self.collect_completed(operation, gated, None)?;
+        let mut recording = kept_recording(&kept.samples)?;
+        let decoded = self.collect_completed(operation, &mut recording, None)?;
+        let dropped_words = if kept.is_spliced {
+            DroppedWords::Inside
+        } else {
+            DroppedWords::Nowhere
+        };
         let segment = TranscriptSegment::new(decoded.transcript.as_str(), None)?
-            .with_source_window(source.clone())?;
+            .with_source_window(source.clone())?
+            .with_dropped_words(dropped_words);
         Ok(CompleteDecode {
             segments: vec![Heard {
                 segment,

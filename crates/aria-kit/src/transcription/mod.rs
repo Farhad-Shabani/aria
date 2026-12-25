@@ -1239,6 +1239,18 @@ pub enum TranscriptUpdate {
     },
 }
 
+/// Where words were dropped around a segment: another voice's, or ones with no
+/// speech under them. Nothing repeats across them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DroppedWords {
+    #[default]
+    Nowhere,
+    /// Between the last words released and these.
+    Before,
+    /// Somewhere among these words, as after audio was cut out between them.
+    Inside,
+}
+
 #[derive(Clone)]
 pub struct TranscriptSegment {
     text: String,
@@ -1249,6 +1261,7 @@ pub struct TranscriptSegment {
     /// Cleared whenever the text is rewritten.
     word_spans: Option<Vec<std::ops::Range<u64>>>,
     boundary_before: HeardBoundary,
+    dropped_words: DroppedWords,
     origin: Origin,
 }
 
@@ -1267,6 +1280,7 @@ impl TranscriptSegment {
             word_spans: None,
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
+            dropped_words: DroppedWords::Nowhere,
             origin: Origin::default(),
         })
     }
@@ -1279,6 +1293,7 @@ impl TranscriptSegment {
             word_spans: None,
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
+            dropped_words: DroppedWords::Nowhere,
             origin: Origin::default(),
         })
     }
@@ -1293,6 +1308,7 @@ impl TranscriptSegment {
             word_spans: Some(words.iter().map(|(_, span)| span.clone()).collect()),
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
+            dropped_words: DroppedWords::Nowhere,
             origin: Origin::default(),
         })
     }
@@ -1332,6 +1348,16 @@ impl TranscriptSegment {
     #[must_use]
     pub fn with_boundary_before(mut self, boundary: HeardBoundary) -> Self {
         self.boundary_before = boundary;
+        self
+    }
+
+    pub fn dropped_words(&self) -> DroppedWords {
+        self.dropped_words
+    }
+
+    #[must_use]
+    pub fn with_dropped_words(mut self, dropped_words: DroppedWords) -> Self {
+        self.dropped_words = dropped_words;
         self
     }
 

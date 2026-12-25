@@ -122,6 +122,7 @@ pub(super) fn evaluate(speaker: &SpeakerConfig, wav: &Path, truth: &Truth) -> (V
                 &recording.samples()[span.start as usize..span.end as usize],
                 span.start,
             )
+            .samples
             .len() as u64
     };
     let mut total = Admitted::default();

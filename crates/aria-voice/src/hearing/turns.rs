@@ -326,9 +326,9 @@ mod tests {
             feed.hear_rest();
             let whole_pass = feed.timeline().expect("a tracker runs");
             assert!(!whole_pass.is_broken());
-            let whole = whole_pass.admitted_audio(&audio, 0);
+            let whole = whole_pass.admitted_audio(&audio, 0).samples;
             assert!(!whole.is_empty() && whole.len() < audio.len());
-            assert_eq!(timeline.admitted_audio(&audio, 0), whole);
+            assert_eq!(timeline.admitted_audio(&audio, 0).samples, whole);
         }
     }
 
