@@ -139,8 +139,9 @@
   // The pictures stay dark in every theme, so none glares on a dark page.
   // Behind them, the landing page's light on its horizon. The pill reads the
   // plain color at the end (brightBehind).
-  const GROUND = `radial-gradient(42% 26% at 72% 68%, rgba(150,240,215,.2), transparent), radial-gradient(90% 34% at 60% 70%, rgba(150,240,215,.1), transparent),
-    linear-gradient(#0c0e10, #10171a 66%, #090b0c 78%) #0c0e10`;
+  const GROUND = `background: radial-gradient(42% 26% at 72% 68%, rgba(150,240,215,.2), transparent), radial-gradient(90% 34% at 60% 70%, rgba(150,240,215,.1), transparent),
+    linear-gradient(#0c0e10, #10171a 66%, #090b0c 78%) #0c0e10;
+    box-shadow: inset 0 0 0 1px rgba(236,235,231,.08);`;
   const LIGHTS = '<div class="lights"><i></i><i></i><i></i></div>';
   const LIGHTS_CSS = `.lights i { border-radius: 50%; background: #ec6765; } .lights i:nth-child(2) { background: #f5cc45; } .lights i:nth-child(3) { background: #65c466; }`;
 
@@ -484,7 +485,7 @@
 
   const SCENE_CSS = `
     :host { display: block; margin: 1.6em 0; container-type: inline-size; }
-    .scene { position: relative; border-radius: 14px; overflow: hidden; background: ${GROUND}; box-shadow: inset 0 0 0 1px rgba(236,235,231,.08);
+    .scene { position: relative; border-radius: 14px; overflow: hidden; ${GROUND}
       padding: 12px 26px 24px; aspect-ratio: 4 / 3; display: flex; flex-direction: column; box-sizing: border-box; font: 13px/1.45 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
     .main { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
     .palette { position: absolute; left: 50%; top: 0; width: 760px; transform: translateX(-50%) scale(calc(var(--k, .7) * .97)); transform-origin: top center;
@@ -720,24 +721,19 @@
   // text styles: title3 15, body 13, headline 13 bold, callout 12, caption 10.
   const WINDOW_CSS = `
     :host { display: block; margin: 1.6em 0; }
-    .backdrop { border-radius: 14px; padding: 28px; overflow: hidden; background: ${GROUND}; box-shadow: inset 0 0 0 1px rgba(236,235,231,.08); }
+    .backdrop { border-radius: 14px; padding: 28px; overflow: hidden; ${GROUND} }
     .bare { padding: 0; background: none; box-shadow: none; border-radius: 0; overflow: visible; }
     :host([bare]) { margin: 0; }
     .panel { position: relative; max-width: 760px; height: 480px; display: flex; flex-direction: column; gap: 8px; margin: 0 auto;
-      --ink: 236,235,231;
-      --edge: linear-gradient(rgba(255,255,255,.4), rgba(255,255,255,.08) 45%, rgba(255,255,255,.2));
-      --row: linear-gradient(rgba(255,255,255,.17), rgba(255,255,255,.12)); --item: linear-gradient(rgba(255,255,255,.12), rgba(255,255,255,.05));
-      --row-edge: linear-gradient(rgba(255,255,255,.22), rgba(255,255,255,.05) 55%, rgba(255,255,255,.15));
-      --glass: rgba(19,19,20,.84); --menu: rgba(26,26,27,.97); --shadow: rgba(0,0,0,.5); --menu-shadow: rgba(0,0,0,.33);
-      --secondary: rgba(var(--ink),.76); --tag: rgba(var(--ink),.1); color: rgb(var(--ink));
+      --ink: 236,235,231; --secondary: rgba(var(--ink),.76); --tag: rgba(var(--ink),.1); color: rgb(var(--ink));
       font: 13px/1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
-    .search, .head, .page { position: relative; border-radius: 25px; box-shadow: 0 18px 44px -8px var(--shadow);
-      background: radial-gradient(80% 80px at 50% 0, rgba(255,255,255,.1), transparent), var(--glass);
+    .search, .head, .page { position: relative; border-radius: 25px; box-shadow: 0 18px 44px -8px rgba(0,0,0,.5);
+      background: radial-gradient(80% 80px at 50% 0, rgba(255,255,255,.1), transparent), rgba(19,19,20,.84);
       -webkit-backdrop-filter: blur(16px) saturate(1.5); backdrop-filter: blur(16px) saturate(1.5); }
     .page { flex: 1; min-height: 0; display: flex; flex-direction: column;
       -webkit-backdrop-filter: blur(34px) saturate(1.5); backdrop-filter: blur(34px) saturate(1.5); }
     :is(.search, .head, .page, .row.sel, .item.sel)::after { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.2px; pointer-events: none;
-      background: radial-gradient(160px 55px at 18% 0, rgba(255,255,255,.7), transparent 72%), var(--edge);
+      background: radial-gradient(160px 55px at 18% 0, rgba(255,255,255,.7), transparent 72%), linear-gradient(rgba(255,255,255,.4), rgba(255,255,255,.08) 45%, rgba(255,255,255,.2));
       -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
     .search, .head { flex: none; display: flex; align-items: center; height: 50px; padding: 0 20px; }
     .search { gap: 10px; font-size: 15px; }
@@ -764,8 +760,8 @@
     .day:first-child { padding-top: 0; }
     .day { padding: 10px 10px 4px; font-size: 10px; font-weight: 600; color: var(--secondary); }
     .row { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 15px; }
-    .row.sel { position: relative; background: var(--row); box-shadow: 0 3px 12px -4px rgba(0,0,0,.45); }
-    :is(.row, .item).sel::after { padding: 1px; background: radial-gradient(180px 40px at 22px 0, rgba(255,255,255,.62), transparent 72%), var(--row-edge); }
+    .row.sel { position: relative; background: linear-gradient(rgba(255,255,255,.17), rgba(255,255,255,.12)); box-shadow: 0 3px 12px -4px rgba(0,0,0,.45); }
+    :is(.row, .item).sel::after { padding: 1px; background: radial-gradient(180px 40px at 22px 0, rgba(255,255,255,.62), transparent 72%), linear-gradient(rgba(255,255,255,.22), rgba(255,255,255,.05) 55%, rgba(255,255,255,.15)); }
     .row.sel :is(.icon, .detail) { color: rgba(var(--ink),.92); }
     .row.sel .cap { color: rgb(var(--ink)); }
     .row .icon { width: 16px; height: 16px; flex: none; color: var(--secondary); margin: 0 2px; }
@@ -779,9 +775,9 @@
     .footer .rule { width: .5px; height: 16px; background: rgba(var(--ink),.15); }
     .footer .cap { font-weight: 500; }
     .menu { position: absolute; right: 10px; bottom: 36px; width: 260px; padding: 6px; box-sizing: border-box; border-radius: 21px; font-size: 13px;
-      background: var(--menu); box-shadow: 0 4px 24px var(--menu-shadow), inset 0 0 0 1px var(--tag); }
+      background: rgba(26,26,27,.97); box-shadow: 0 4px 24px rgba(0,0,0,.33), inset 0 0 0 1px var(--tag); }
     .menu .item { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 0 8px; border-radius: 15px; }
-    .menu .item.sel { position: relative; background: var(--item); }
+    .menu .item.sel { position: relative; background: linear-gradient(rgba(255,255,255,.12), rgba(255,255,255,.05)); }
     .menu .note { padding: 6px 8px 2px; font-size: 10px; color: var(--secondary); }
     .title { flex: none; display: flex; align-items: center; gap: 10px; height: 22px; padding: 10px 20px 0; }
     .back { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0 1px 3px 0; box-sizing: border-box; border-radius: 50%;
@@ -958,7 +954,7 @@
       this.attachShadow({ mode: "open" }).innerHTML = `<style>
         :host { display: block; margin: 1.6em 0; }
         .backdrop { display: flex; justify-content: flex-end; padding: 0; border-radius: 14px; overflow: hidden;
-          background: ${GROUND}; box-shadow: inset 0 0 0 1px rgba(236,235,231,.08); }
+          ${GROUND} }
         .bar { position: absolute; left: 0; right: 0; top: 0; height: 26px; display: flex; justify-content: flex-end; align-items: center; gap: 16px;
           padding: 0 18px; background: rgba(30,30,32,.75); color: #ecebe7; font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
         .wrap { position: relative; width: 100%; padding: 34px 28px 28px; display: flex; justify-content: flex-end; }
