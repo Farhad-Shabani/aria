@@ -1,5 +1,7 @@
 # Third-party notices
 
+## OpenAI Whisper mel filter bank
+
 `src/whisper_candle/melfilters.bytes` is OpenAI Whisper's 80-band mel filter
 bank. It is a verbatim copy of the file in
 [Candle's Whisper example](https://github.com/huggingface/candle/tree/main/candle-examples/examples/whisper),
