@@ -713,6 +713,39 @@ impl DictationExecutor for RecordsUntilStopped {
     }
 }
 
+pub struct CrashesAfterRecording;
+
+impl DictationExecutor for CrashesAfterRecording {
+    fn execute(
+        &self,
+        settings: DictationSettings,
+        _audio: super::PressAudio,
+        control: &Arc<ExecutionControl>,
+        events: &DictationEventEmitter,
+    ) -> Result<Executed, DictationError> {
+        let recording = control.start_recording(
+            aria_settings::DeliveryMode::Complete,
+            settings.route,
+            events,
+        )?;
+        recording.should_stop();
+        drop(recording);
+        panic!("the executor crashed");
+    }
+
+    fn transcribe(
+        &self,
+        _recording: &mut RecordingReader,
+        _language: &Language,
+        _own_voice_only: bool,
+        _project: Option<&aria_settings::Directory>,
+        _cleanup: &super::Cleanup,
+        _cancel: &CancelToken,
+    ) -> Result<Transcribed, DictationError> {
+        panic!("the executor crashed");
+    }
+}
+
 /// Records the auto-stop and Escape rule each press runs with, then
 /// ends the press with no speech.
 #[derive(Clone, Default)]

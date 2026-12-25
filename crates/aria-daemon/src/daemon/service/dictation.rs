@@ -138,7 +138,8 @@ mod tests {
     use aria_settings::rpc::RpcErrorCode;
     use aria_voice::dictation::EscapeRule;
     use aria_voice::dictation::testing::{
-        EDGE_WAIT, Edge, HEARD, PressSpy, RecordsUntilStopped, recording_started,
+        CrashesAfterRecording, EDGE_WAIT, Edge, HEARD, PressSpy, RecordsUntilStopped,
+        recording_started,
     };
 
     fn transcript_only(stop_mode: StopMode) -> DictationRequest {
@@ -190,6 +191,32 @@ mod tests {
             .expect("a failed press leaves the daemon usable");
         drop(session);
         daemon.stop();
+    }
+
+    #[test]
+    fn every_client_hears_a_crashed_press_end_and_the_next_one_runs() {
+        let daemon = HostedDaemon::scripted(CrashesAfterRecording);
+        let session = daemon.session();
+        let watcher = daemon.session().events().expect("a watcher subscribes");
+
+        for _press in 0..2 {
+            let error = session
+                .request_dictation(transcript_only(StopMode::Manual), |_| {})
+                .expect_err("the press crashed");
+            assert_eq!(rpc_code(&error), RpcErrorCode::Internal);
+        }
+        drop(session);
+        daemon.stop();
+
+        let stages: Vec<_> = watcher
+            .map_while(Result::ok)
+            .filter_map(|event| match event {
+                DaemonEvent::Dictation(stage) => Some(stage.label()),
+                _ => None,
+            })
+            .collect();
+        let press = ["recording", "transcribing", "failed"];
+        assert_eq!(stages, [press, press].concat());
     }
 
     #[test]

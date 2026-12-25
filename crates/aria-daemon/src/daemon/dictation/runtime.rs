@@ -428,11 +428,6 @@ impl DictationRuntime {
         Ok(snapshot.settings)
     }
 
-    /// Announces a failure the pipeline never saw: a relay job that panicked.
-    pub(in crate::daemon) fn announce_failure(&self, code: RpcErrorCode) {
-        self.emitter.emit(DictationStage::Failed(code));
-    }
-
     /// Runs a press on the audio `feed` brings as a phone or watch records,
     /// from `device`. Escape or a manual press on the Mac stops it.
     /// `after_text` runs before the press frees the microphone.

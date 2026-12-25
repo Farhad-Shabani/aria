@@ -612,11 +612,7 @@ where
             events.emit(CaptionSnapshot::empty(control.recording_id(), true));
         }
         if let Err(error) = &result {
-            // Capture may still be letting go. The terminal stage waits for
-            // it, so it never lands ahead of the `Transcribing` the guard
-            // announces.
-            control.await_capture_release();
-            events.emit(DictationStage::ended_by(error.into()));
+            control.announce_end(DictationStage::ended_by(error.into()), events);
         }
         // After the terminal stage, so the overlay shows it last. A
         // cancelled press says only that: nobody waits on its Return.
@@ -755,12 +751,10 @@ where
         }
         sinks.recording_finished(&mut whole, result.as_ref().map(|_| ()));
         if let Ok(transcript) = &result {
-            // The stop cue plays on this stage, so the sound must be back first.
-            control.await_capture_release();
-            events.emit(DictationStage::delivered(
-                sinks.delivered(),
-                &transcript.text,
-            ));
+            control.announce_end(
+                DictationStage::delivered(sinks.delivered(), &transcript.text),
+                events,
+            );
         }
         result
     }
