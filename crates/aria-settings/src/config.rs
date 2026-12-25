@@ -211,14 +211,26 @@ const MODELS_DIR: &str = ".aria/models";
 pub mod model_folder {
     pub const WHISPER: &str = "whisper";
     pub const WHISPER_CANDLE: &str = "whisper-candle/tiny.en";
-    pub const PARAKEET: &str = "parakeet/parakeet-tdt-0.6b-v3-w8";
-    // Previous default folder, kept for fallback on existing installs.
+    pub const PARAKEET: &str = "parakeet/parakeet-ultra-w8";
+    pub const PARAKEET_W8: &str = "parakeet/parakeet-tdt-0.6b-v3-w8";
+    pub const PARAKEET_W8_FILES: &[&str] = &[
+        "encoder-model.onnx",
+        "encoder-model.onnx.data",
+        "decoder_joint-model.onnx",
+        "decoder_joint-model.onnx.data",
+        "vocab.txt",
+    ];
     pub const PARAKEET_FP32: &str = "parakeet/parakeet-tdt-0.6b-v3";
     pub const PARAKEET_FP32_FILES: &[&str] = &[
         "encoder-model.onnx",
         "encoder-model.onnx.data",
         "decoder_joint-model.onnx",
         "vocab.txt",
+    ];
+    // Previous default folders, newest first, kept for fallback on existing installs.
+    pub const PARAKEET_LEGACY: &[(&str, &[&str])] = &[
+        (PARAKEET_W8, PARAKEET_W8_FILES),
+        (PARAKEET_FP32, PARAKEET_FP32_FILES),
     ];
     pub const MOONSHINE: &str = "moonshine/base";
     pub const NEMOTRON: &str = "nemotron/nemotron-speech-streaming-en-0.6b";
