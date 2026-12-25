@@ -502,34 +502,35 @@
     .cast .kc { animation: kc .3s ease-out; }
     @keyframes kc { from { transform: scale(.9); opacity: .4; } }
     @media (prefers-reduced-motion: reduce) { .kc { animation: none; } }
-    /* Small Notes and Mail windows, at macOS 27's sizes and dark colors. */
+    /* Notes and Mail in macOS 27's dark colors. Their controls are scaled down to suit the small window; the typed text isn't. */
     .window { --second: rgba(255,255,255,.55); --hair: rgba(255,255,255,.12); position: relative; width: 88%; height: 76%; display: flex; flex-direction: column; box-sizing: border-box;
-      border-radius: 16px; color: rgba(255,255,255,.85); background: #1e1e1e; overflow: hidden; transition: opacity .25s;
+      border-radius: 12px; color: rgba(255,255,255,.85); background: #1e1e1e; overflow: hidden; transition: opacity .25s;
       box-shadow: inset 0 0 0 .5px rgba(255,255,255,.14), 0 0 0 .5px rgba(0,0,0,.8), 0 22px 60px rgba(0,0,0,.55); }
-    .lights { position: absolute; left: 19px; top: 19px; display: flex; gap: 9px; }
-    .lights i { width: 14px; height: 14px; }
+    .lights { position: absolute; left: 14px; top: 14px; display: flex; gap: 6px; }
+    .lights i { width: 10px; height: 10px; }
     ${LIGHTS_CSS}
     /* Buttons that don't fit wrap out of sight, as macOS drops them from a narrow window's toolbar. */
-    .toolbar { flex: none; box-sizing: border-box; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px 8px; height: 52px; padding: 8px 8px 0 92px; overflow: hidden; }
-    .capsule { flex: none; display: flex; height: 36px; border-radius: 18px; background: rgba(255,255,255,.1); box-shadow: inset 0 .5px 0 rgba(255,255,255,.16), 0 0 0 .5px rgba(0,0,0,.3); }
-    .capsule svg { width: 20px; height: 20px; padding: 8px; fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; }
+    .toolbar { flex: none; box-sizing: border-box; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px 8px; height: 38px; padding: 7px 7px 0 68px; overflow: hidden; }
+    .capsule { flex: none; display: flex; height: 24px; border-radius: 12px; color: var(--second); background: rgba(255,255,255,.06); }
+    .capsule svg { width: 14px; height: 14px; padding: 5px; fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; }
     .capsule text { fill: currentColor; stroke: none; font-size: 15.5px; }
     .capsule .dots { stroke-width: 2.4; }
     .capsule.send { background: #0091ff; color: #fff; }
     /* Reversed, so Send is the last to go. */
     .Mail .toolbar { flex-direction: row-reverse; border-bottom: 1px solid var(--hair); }
-    .field { flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 36px; margin-left: 20px; border-bottom: 1px solid var(--hair); color: var(--second); }
+    .field { flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 6px; height: 28px; margin-left: 20px; font-size: 12px; border-bottom: 1px solid var(--hair); color: var(--second); }
     .field span { color: rgba(255,255,255,.85); }
     .field .to { padding: 0 6px; border-radius: 3px; background: rgba(0,145,255,.36); }
     .text { padding: 14px 20px 0; font-size: 15px; }
     .Notes .text { --caret: #ffd600; padding-top: 6px; }
-    .when { text-align: center; font-size: 12px; color: rgba(255,255,255,.42); }
+    .when { text-align: center; font-size: 10px; color: rgba(255,255,255,.42); }
     .text b { display: block; margin: 6px 0 2px; font-size: 19px; line-height: 24px; }
     /* The lines must not rebalance as words arrive, or a word jumps to the next line and back. */
     .doc { text-wrap: wrap; }
     /* Keeps a line in the empty document, so the cursor doesn't drop when the first word comes. */
     .doc::before { content: "\\200b"; }
     .ghost { color: rgba(236,235,231,.4); }
+    .ghost.unheard { visibility: hidden; }
     .ghost > span { animation: heard .12s linear backwards; }
     @keyframes heard { from { opacity: 0; } }
     /* Takes no room, since it moves through words as they are typed. */
@@ -539,11 +540,12 @@
     /* The red mark at the cursor's foot while a dictation records (RecordingCaretController.swift). */
     .caret.rec::after { content: ""; position: absolute; top: calc(var(--h) - 5px); left: -1px; width: 2px; height: 5px; border-radius: 1px; background: linear-gradient(to top, #ff4245 30%, transparent); }
     @media (prefers-reduced-motion: reduce) { .ghost > span, .caret::before { animation: none; } }
+    .paused .caret::before { animation: none; }
     .keys { display: flex; gap: 6px; }
     .stage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; min-height: 58px; margin-top: 14px; }
     .stage aria-pill { grid-column: 2; justify-self: center; align-self: end; margin-bottom: -4px; transition: opacity .3s; }
     .stage .keys { grid-column: 3; justify-self: end; align-self: end; margin: 0 0 -4px; }
-    @container (max-width: 560px) { .stage { grid-template-columns: 1fr; justify-items: center; gap: 16px; } .stage aria-pill, .stage .keys { grid-column: 1; justify-self: center; } .stage aria-pill { margin-bottom: 0; } .stage .keys { grid-row: 1; } .stage .keys, .stage .cast { zoom: .72; } .stage .cast { grid-column: 1; justify-self: center; grid-row: 1; } .scene { aspect-ratio: 3 / 4; } .window { width: 100%; height: 80%; } .scene .caption { justify-content: flex-start; padding: 0 72px 0 0; text-align: left; } }
+    @container (max-width: 560px) { .stage { grid-template-columns: 1fr; justify-items: center; gap: 16px; } .stage aria-pill, .stage .keys { grid-column: 1; justify-self: center; } .stage aria-pill { margin-bottom: 0; } .stage .keys { grid-row: 1; } .stage .keys, .stage .cast { zoom: .72; } .stage .cast { grid-column: 1; justify-self: center; grid-row: 1; } .scene { aspect-ratio: 3 / 4; } .window { flex: none; width: 100%; height: auto; min-height: 80%; padding-bottom: 8px; } .scene .caption { justify-content: flex-start; padding: 0 72px 0 0; text-align: left; } }
     .caption { display: flex; align-items: center; justify-content: center; min-height: 2.9em; margin: 0 0 12px; padding: 0 76px; text-align: center; color: rgba(236,235,231,.82); font-size: 13px; }
     button { position: absolute; top: 10px; right: 10px; border: 0; border-radius: 6px; padding: 4px 9px; cursor: pointer;
       font: 12px -apple-system, system-ui, sans-serif; color: rgba(236,235,231,.75); background: rgba(236,235,231,.1); }
@@ -575,7 +577,7 @@
   };
   const capsule = (names, cls = "") => `<span class="capsule${cls}">${names.map((n) => `<svg viewBox="0 0 20 20" aria-hidden="true">${TOOL[n]}</svg>`).join("")}</span>`;
   // The typed letters, the cursor, the letters still to type, and the words only heard.
-  const DOC = '<div class="doc" aria-live="off"><span></span><i class="caret"></i><span class="ghost"></span><span class="ghost"></span></div>';
+  const DOC = '<div class="doc"><span></span><i class="caret"></i><span class="ghost"></span><span class="ghost"></span></div>';
   // What stands around the typed text in each app.
   const APPS = {
     Notes: `<div class="toolbar">${capsule(["compose"])}${capsule(["format", "checklist", "table", "clip"])}${capsule(["share", "more"])}</div>
@@ -596,7 +598,7 @@
         <div class="scene${scene.hideApp ? " tall" : ""}">
           <button type="button" aria-label="Pause">Pause</button>
           <div class="caption"></div>
-          <div class="main"><div class="window ${scene.app}">${LIGHTS}${APPS[scene.app]}</div>${scene.steps.some((s) => s.window) ? `<div class="palette"><aria-window view="home" app="${esc(scene.app)}" bare></aria-window></div>` : ""}</div>
+          <div class="main"><div class="window ${scene.app}" aria-hidden="true">${LIGHTS}${APPS[scene.app]}</div>${scene.steps.some((s) => s.window) ? `<div class="palette"><aria-window view="home" app="${esc(scene.app)}" bare></aria-window></div>` : ""}</div>
           <div class="stage"><aria-pill style="opacity:0"></aria-pill>${scene.steps.some((s) => s.cast) ? '<div class="cast" aria-hidden="true"></div>' : keyRow(keyset)}</div>
         </div>`;
       const $ = (s) => this.shadowRoot.querySelector(s);
@@ -628,6 +630,7 @@
       this.button.textContent = this.playing ? "Pause" : "Play";
       this.button.setAttribute("aria-label", this.playing ? "Pause" : "Play");
       this.pill.paused = !this.playing;
+      this.main.classList.toggle("paused", !this.playing);
     }
     showPill(shown) {
       this.pill.style.opacity = shown ? 1 : 0;
@@ -656,7 +659,10 @@
         // Put back, it starts its blink again, so it holds steady while letters land.
         this.doc.insertBefore(caret, dueEl);
       }
-      dueEl.textContent = text.slice(ink.length, due);
+      const rest = text.slice(ink.length, due);
+      if (dueEl.textContent !== rest) dueEl.textContent = rest;
+      // Only words heard while speaking show faint. Others keep their room, so a half-typed word doesn't jump lines.
+      dueEl.classList.toggle("unheard", typed > heard);
       // Words already showing stay in place, so only a newly heard one fades in.
       for (const el of [...heardEl.children]) if (el.dataset.i < typed || el.dataset.i >= heard) el.remove();
       for (let i = typed + heardEl.children.length; i < heard; i++) {
@@ -674,6 +680,7 @@
         this.state = { typed: 0, heard: 0 };
         this.letters = 0;
         this.pressAt = undefined;
+        this.pillAttrs = undefined;
         this.showPill(false);
         if (this.palette) { this.palette.classList.remove("on"); this.main.classList.remove("covered"); }
         if (this.window) { this.window.setAttribute("view", "home"); this.window.setAttribute("query", ""); this.window.removeAttribute("menu"); this.window.removeAttribute("step"); }
