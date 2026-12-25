@@ -6,6 +6,7 @@ import XCTest
 extension PaletteController {
     static func stub(
         history: HistoryState? = nil, chats: Chats? = nil, ask: PressController? = nil,
+        unsaved: UnsavedTranscripts? = nil,
         dictation: PaletteDictation = PaletteDictation(),
         allSettings: AllSettings = .stub(),
         openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void = { _ in }
@@ -13,11 +14,25 @@ extension PaletteController {
         let app = AppDelegate()
         return PaletteController(
             prompts: app.promptHotkeys, ask: ask ?? app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
-            history: history ?? app.history, chats: chats ?? app.chats, unsaved: app.unsavedTranscripts,
+            history: history ?? app.history, chats: chats ?? app.chats, unsaved: unsaved ?? app.unsavedTranscripts,
             events: DaemonEvents(),
             setup: app.setupStatus, allSettings: allSettings,
             announcements: app.announcements, openSettings: openSettings, openSetup: {}, delivered: { _ in },
             openedByShortcut: {}, dictation: dictation)
+    }
+}
+
+extension PaletteModel {
+    mutating func receiveCodex() throws {
+        let visit = try XCTUnwrap(catalogVisit)
+        try receive(
+            ModelCatalog.Group(
+                .with {
+                    $0.assistant.id = .codex
+                    $0.assistant.name = "Codex"
+                    $0.assistant.status = .ready
+                    $0.sources = [.init()]
+                }), from: visit)
     }
 }
 

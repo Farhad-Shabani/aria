@@ -37,6 +37,7 @@ struct PaletteModel: Equatable {
     private(set) var page = PalettePage.commands {
         didSet {
             menuIndex = nil
+            transcriptConfirmation = nil
             visit.number += 1
         }
     }
@@ -51,15 +52,8 @@ struct PaletteModel: Equatable {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
-            matchRows()
-            if listing == .models {
-                modelSaveFailure = nil
-                matchModels()
-            }
-            selectedIndex = restingIndex
-            menuIndex = nil
+            restartSearch()
             dictionaryNotice = nil
-            dropThread()
         }
     }
     /// A running session pins its row first, where the selection starts.
@@ -71,8 +65,10 @@ struct PaletteModel: Equatable {
     /// Pinned at the top of the commands page, under a running session's row, whether or not
     /// history is on. Oldest first.
     private(set) var unsaved: [UnsavedTranscript] = []
-    /// Whether the discard confirmation shows, from Discard or from leaving an unsaved transcript's page.
-    var isConfirmingTranscriptDiscard = false
+    enum TranscriptDestination {
+        case previousSearch, mainSearch
+    }
+    var transcriptConfirmation: TranscriptDestination?
     /// `nil` until read, when every word typed counts as unlisted.
     private var dictionary: ListedWords?
     var dictionaryWords: [String]? { dictionary?.words }
@@ -102,6 +98,11 @@ struct PaletteModel: Equatable {
         if case .entry(let id) = renaming { id } else { nil }
     }
     var renamingTitle = ""
+    private struct HistoryPick: Equatable {
+        let search: String
+        let command: HistorySection
+    }
+    private var historyPick: HistoryPick?
     private(set) var historySection: HistorySection?
     /// The one section the list keeps to. `nil` shows every section.
     private(set) var section: PaletteSection? {
@@ -134,7 +135,6 @@ struct PaletteModel: Equatable {
 
     private struct OpenList: Equatable {
         let listing: Listing
-        /// Esc brings it back.
         let replacedSearch: String
         let setting: Setting.ID?
         var section: PaletteSection?
@@ -164,7 +164,10 @@ struct PaletteModel: Equatable {
         if case .entry(let entry) = control.kind { return entry.hint }
         return nil
     }
-    private var catalog: ModelCatalog?
+    private var catalog: ModelCatalog? {
+        didSet { modelSections = catalog.map(PaletteSectionList.models) }
+    }
+    private var modelSections: PaletteSectionList?
     private var modelItems: [PaletteItem] = []
     var catalogVisit: Visit? { listing == .models && page == .commands ? visit : nil }
     private(set) var isLoadingModels = false
@@ -246,26 +249,33 @@ struct PaletteModel: Equatable {
     /// Starts afresh each time the palette opens.
     mutating func reset(prompts: [Aria_Daemon_V1_Prompt], isSystemTranscriptionRunning: Bool) {
         self.prompts = Self.commands(for: prompts)
-        followsPointer = false
         self.isSystemTranscriptionRunning = isSystemTranscriptionRunning
+        clearSkills()
+        resetNavigation()
+    }
+
+    private mutating func resetNavigation() {
+        followsPointer = false
         page = .commands
         openLists = []
         askedSetting = nil
         clearModels()
+        historyPick = nil
+        historySection = nil
+        attachment = nil
         query = ""
         selectedIndex = 0
-        historySection = nil
+        textFollowUp = ""
+        lineSelection = LineSelection()
+        focusedResultID = nil
         isConfirmingClear = false
         isConfirmingDiscard = false
-        isConfirmingTranscriptDiscard = false
         waitingDraft = nil
         editFailure = nil
         renaming = nil
-        attachment = nil
         dictionaryNotice = nil
         dropThread()
         leaveChat()
-        clearSkills()
     }
 
     mutating func beginDictionaryRead() -> Int {
@@ -367,25 +377,23 @@ struct PaletteModel: Equatable {
     /// Follows the daemon's list while the palette is open. The selection stays on its row. A page
     /// whose transcript left the list goes back to the commands page. The live page of a session
     /// that ended unsaved opens that session's unsaved transcript.
-    mutating func replace(unsaved: [UnsavedTranscript]) {
+    mutating func replace(unsaved: [UnsavedTranscript], destination: TranscriptDestination = .previousSearch) {
         keepingSelection { $0.unsaved = unsaved }
         switch page {
         case .unsaved(let shown)
         where !unsaved.contains(where: { $0.name == shown.name }):
-            show(.commands)
+            switch destination {
+            case .previousSearch: show(.commands)
+            case .mainSearch: resetNavigation()
+            }
         case .liveTranscript where !isSystemTranscriptionRunning:
             guard let file = transcriptFile?.standardizedFileURL,
                 let ended = unsaved.first(where: { $0.path.standardizedFileURL == file })
             else { return }
-            open(unsaved: ended)
+            show(.unsaved(ended))
         default:
             break
         }
-    }
-
-    mutating func open(unsaved transcript: UnsavedTranscript) {
-        show(.unsaved(transcript))
-        isConfirmingTranscriptDiscard = false
     }
 
     /// Whether `entry` is the running session's, which the live page shows as it grows.
@@ -421,9 +429,9 @@ struct PaletteModel: Equatable {
 
     mutating func leaveList() {
         guard let list = openLists.popLast() else { return }
+        if list.listing == .models { clearModels() }
         query = list.replacedSearch
         matchRows()
-        if list.listing == .models { clearModels() }
         if let setting = list.setting {
             selectCommand { $0.setting == setting }
             return
@@ -459,6 +467,9 @@ struct PaletteModel: Equatable {
     mutating func receive(_ group: ModelCatalog.Group, from visit: Visit) {
         guard catalogVisit == visit else { return }
         catalog?.receive(group)
+        if section?.assistantID == group.assistant.id {
+            section = .models(group.assistant.id, name: group.assistant.name)
+        }
         refreshModels()
     }
 
@@ -486,9 +497,14 @@ struct PaletteModel: Equatable {
 
     private mutating func matchModels() {
         guard let catalog else { return }
-        modelItems = catalog.choices(matching: query).map { .command(.model($0)) }
-        modelItems += commandSearch.results(in: catalog.notices.map(PaletteCommand.modelNotice)).map(
-            PaletteItem.command)
+        let assistant = section?.assistantID
+        modelItems = catalog.choices(matching: query, assistant: assistant).map {
+            .command(.model($0, showsAssistant: assistant == nil))
+        }
+        let notices = catalog.notices.compactMap { notice in
+            assistant == nil || notice.assistantID == assistant ? PaletteCommand.modelNotice(notice) : nil
+        }
+        modelItems += commandSearch.results(in: notices).map(PaletteItem.command)
     }
 
     /// Lists your dictionary's words, the first selected.
@@ -981,25 +997,46 @@ struct PaletteModel: Equatable {
 
     var sectionList: PaletteSectionList? {
         if listing == .settings { return .settings }
+        if listing == .models { return modelSections }
         return keepsHistory && searchesHistory ? .history : nil
     }
 
     /// Moves to the next section pill, or the previous one, wrapping round
     /// past All. Returns whether the pills could move.
     mutating func cycleSection(by step: Int) -> Bool {
-        guard page == .commands, !isRenaming, let sectionList else { return false }
-        let order: [PaletteSection?] = [nil] + sectionList.sections
-        let index = order.firstIndex(of: section) ?? 0
-        show(section: order[(index + step + order.count) % order.count])
+        guard page == .commands, !isRenaming, let sectionList, !sectionList.sections.isEmpty else { return false }
+        let sections = sectionList.sections
+        let count = sections.count + 1
+        let index = section.flatMap { sections.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        let next = (index + step % count + count) % count
+        show(section: next == 0 ? nil : sections[next - 1])
         return true
+    }
+
+    mutating func listHistory(_ section: HistorySection) {
+        historyPick = HistoryPick(search: query, command: section)
+        show(section: .history(section))
     }
 
     /// Keeps the list to one section, or to none.
     mutating func show(section: PaletteSection?) {
+        if listing == nil, section == nil { historyPick = nil }
         self.section = section
+        if sectionList?.keepsSearch != true, !query.isEmpty {
+            query = ""
+        } else {
+            restartSearch()
+        }
+    }
+
+    private mutating func restartSearch() {
         dropThread()
-        if sectionList?.keepsSearch != true { query = "" }
-        matchRows()
+        if listing == .models {
+            modelSaveFailure = nil
+            matchModels()
+        } else {
+            matchRows()
+        }
         selectedIndex = restingIndex
         menuIndex = nil
     }
@@ -1060,14 +1097,15 @@ struct PaletteModel: Equatable {
         focusedResultID = order[min(max(index + step, 0), order.count - 1)]
     }
 
-    /// The palette's shortcut, pressed while it's open. Returns whether it closes: an unsaved
-    /// transcript asks first, as Escape does.
-    mutating func requestClose() -> Bool {
-        if case .unsaved = page {
-            isConfirmingTranscriptDiscard = true
-            return false
-        }
-        return true
+    mutating func requestClose(afterTranscript destination: TranscriptDestination = .previousSearch) -> Bool {
+        guard case .unsaved = page else { return true }
+        transcriptConfirmation = destination
+        return false
+    }
+
+    mutating func returnToSearch() {
+        guard requestClose(afterTranscript: .mainSearch) else { return }
+        resetNavigation()
     }
 
     /// Returns whether the palette closes.
@@ -1112,12 +1150,17 @@ struct PaletteModel: Equatable {
             if returnsToChat { page = .chat }
             return false
         }
-        if section != nil {
-            show(section: nil)
-            return false
-        }
         if !openLists.isEmpty {
             leaveList()
+            return false
+        }
+        if historySection != nil {
+            let pick = historyPick
+            show(section: nil)
+            if let pick {
+                query = pick.search
+                selectCommand { $0.action == .showHistory(pick.command) }
+            }
             return false
         }
         return true

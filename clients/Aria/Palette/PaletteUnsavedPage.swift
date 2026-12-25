@@ -37,13 +37,16 @@ struct PaletteUnsavedPage: View {
             text = await unsaved.text(of: transcript)
         }
         .confirmationDialog(
-            "Discard This Transcript?", isPresented: $controller.model.isConfirmingTranscriptDiscard,
-            titleVisibility: .visible
-        ) {
-            Button("Save…") { controller.saveShownTranscript() }
-            Button("Discard", role: .destructive) { controller.discardShownTranscript() }
+            "Discard This Transcript?",
+            isPresented: Binding(
+                get: { controller.model.transcriptConfirmation != nil },
+                set: { if !$0 { controller.model.transcriptConfirmation = nil } }),
+            titleVisibility: .visible, presenting: controller.model.transcriptConfirmation
+        ) { destination in
+            Button("Save…") { controller.saveShownTranscript(returningTo: destination) }
+            Button("Discard", role: .destructive) { controller.finishTranscript(.discard, returningTo: destination) }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("Its transcript file will be deleted. This can’t be undone.")
         }
         .onChange(of: unsaved.error) { _, error in

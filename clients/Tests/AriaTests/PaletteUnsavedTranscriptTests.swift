@@ -27,7 +27,7 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
             model.replace(history: .init(query: "", section: nil, items: history))
         }
         model.replace(unsaved: unsaved)
-        if let shown { model.open(unsaved: shown) }
+        if let shown { model.show(.unsaved(shown)) }
         return model
     }
 
@@ -98,17 +98,77 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
         var model = openModel(unsaved: [transcript], opening: transcript)
 
         XCTAssertFalse(model.escape())
-        model.isConfirmingTranscriptDiscard = false
+        XCTAssertEqual(model.transcriptConfirmation, .previousSearch)
+        model.transcriptConfirmation = nil
         XCTAssertFalse(model.requestClose())
+        XCTAssertEqual(model.transcriptConfirmation, .previousSearch)
+        model.transcriptConfirmation = nil
+        model.returnToSearch()
 
-        XCTAssertTrue(model.isConfirmingTranscriptDiscard)
+        XCTAssertEqual(model.transcriptConfirmation, .mainSearch)
         XCTAssertEqual(model.page, .unsaved(transcript))
+    }
+
+    @MainActor
+    func testCommandEscapeClearsTheSearchOnlyWhenTheTranscriptIsRemoved() async throws {
+        let transcript = Self.transcript("a.txt")
+        let folder = transcript.path.deletingLastPathComponent()
+        let copy = URL(filePath: "/Notes/a.txt")
+        var fails = true
+        var exported: URL?
+        let unsaved = UnsavedTranscripts(
+            effects: .init(
+                list: { .init(transcripts: [transcript], isHistoryFull: false, unsavedDir: folder) },
+                discard: { _ in if fails { throw DaemonFailure.unavailable } },
+                read: { _ in
+                    XCTFail("Unexpected read")
+                    return .unreadable
+                },
+                export: { _, file in exported = file }))
+        let controller = PaletteController.stub(unsaved: unsaved)
+        let home = Self.key("\u{1B}", .command, code: 53)
+        func confirm(_ action: PaletteController.TranscriptAction) throws {
+            let destination = try XCTUnwrap(controller.model.transcriptConfirmation)
+            controller.model.transcriptConfirmation = nil
+            controller.finishTranscript(action, returningTo: destination)
+        }
+
+        await unsaved.refresh()
+        controller.model.query = "unsaved"
+        controller.choose(.unsaved(transcript))
+        XCTAssertTrue(controller.press(home))
+        controller.model.transcriptConfirmation = nil
+        XCTAssertEqual(controller.model.page, .unsaved(transcript))
+        XCTAssertEqual(controller.model.query, "unsaved")
+
+        XCTAssertTrue(controller.press(home))
+        try confirm(.discard)
+        try await waitForViews { unsaved.error != nil }
+        XCTAssertEqual(controller.model.page, .unsaved(transcript))
+        XCTAssertEqual(controller.model.query, "unsaved")
+
+        fails = false
+        controller.escape()
+        try confirm(.discard)
+        try await waitForViews { controller.model.page == .commands }
+        XCTAssertEqual(controller.model.query, "unsaved")
+
+        for action in [PaletteController.TranscriptAction.discard, .save(copy)] {
+            await unsaved.refresh()
+            controller.model.query = "unsaved"
+            controller.choose(.unsaved(transcript))
+            XCTAssertTrue(controller.press(home))
+            try confirm(action)
+            try await waitForViews { controller.model.page == .commands }
+            XCTAssertEqual(controller.model.query, "")
+        }
+        XCTAssertEqual(exported, copy)
     }
 
     func testAPageWhoseTranscriptLeftTheListGoesBackToTheCommands() {
         let kept = Self.transcript("b.txt")
         var model = openModel(unsaved: [Self.transcript("a.txt"), kept])
-        model.open(unsaved: Self.transcript("a.txt"))
+        model.show(.unsaved(Self.transcript("a.txt")))
 
         model.replace(unsaved: [kept])
 

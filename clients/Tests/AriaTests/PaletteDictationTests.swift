@@ -212,7 +212,9 @@ final class PaletteDictationTests: XCTestCase {
         let guide = ChatGuide.skill(name: "draft", assistantID: .codex)
         let changes: [(startsInChat: Bool, apply: (PaletteController) -> Void)] = [
             (false, { $0.model.query = "typed" }), (false, { $0.model.use(guide) }),
-            (false, { $0.model.openChat() }), (false, { $0.escape() }), (true, { $0.model.followUp = " " }),
+            (false, { $0.model.openChat() }), (false, { $0.escape() }),
+            (true, { XCTAssertTrue($0.press(Self.key("\u{1B}", .command))) }),
+            (true, { $0.model.followUp = " " }),
         ]
         for change in changes {
             let gate = Gate()

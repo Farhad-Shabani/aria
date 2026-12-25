@@ -112,7 +112,8 @@ final class ModelCatalogTests: XCTestCase {
         catalog.receive(try group(.claudeCode, "Claude Code", [failed]))
         XCTAssertEqual(catalog.choices(matching: "Claude").map(\.name), ["Assistant Default", "org/model:tag"])
         XCTAssertEqual(catalog.choices(matching: "").filter(\.isChosen).map(\.name), ["org/model:tag"])
-        XCTAssertEqual(catalog.notices, [.init(source: "Claude Code", status: "Couldn’t load models")])
+        XCTAssertEqual(
+            catalog.notices, [.init(assistantID: .claudeCode, source: "Claude Code", status: "Couldn’t load models")])
     }
 
     func testUnreadyAssistantsAndFailedServersDoNotHideOtherChoices() throws {
@@ -127,8 +128,8 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertEqual(
             catalog.notices,
             [
-                .init(source: "Codex", status: "Signed out"),
-                .init(source: "Local · 127.0.0.1:9876", status: "Couldn’t load models"),
+                .init(assistantID: .codex, source: "Codex", status: "Signed out"),
+                .init(assistantID: .localModel, source: "Local · 127.0.0.1:9876", status: "Couldn’t load models"),
             ])
     }
 
@@ -229,6 +230,40 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertEqual(palette.selected?.command?.title, "qwen")
     }
 
+    func testModelPillsKeepTheSearchAsAssistantsArrive() throws {
+        let controller = PaletteController.stub()
+        let next = Self.key("\t", .control, code: 48)
+        let previous = Self.key("\u{19}", [.control, .shift], code: 48)
+        controller.model.listModels(selection: .init(saved(.claudeCode, "fast")))
+        let visit = try XCTUnwrap(controller.model.catalogVisit)
+        XCTAssertEqual(controller.model.sectionList?.title(of: controller.model.section), "All Models")
+        controller.model.receive(try group(.codex, "Codex", [source(nil, "fast")]), from: visit)
+        controller.model.query = "fast"
+        XCTAssertTrue(controller.press(next))
+        XCTAssertEqual(controller.model.section?.title, "Codex")
+        let codex = try XCTUnwrap(controller.model.selected)
+        controller.model.receive(try group(.claudeCode, "Claude Code", [source(nil, "fast")]), from: visit)
+        controller.model.receive(try group(.antigravity, "Antigravity", [], status: .signedOut), from: visit)
+        XCTAssertEqual(controller.model.items, [codex])
+        XCTAssertTrue(controller.press(previous))
+        XCTAssertEqual(controller.model.section?.title, "Claude Code")
+        XCTAssertEqual(controller.model.query, "fast")
+        XCTAssertEqual(controller.model.items.map(\.spokenTitle), ["fast, chosen"])
+        XCTAssertTrue(controller.press(previous))
+        XCTAssertNil(controller.model.section)
+        XCTAssertEqual(controller.model.items.map(\.spokenTitle), ["fast, Codex", "fast, Claude Code, chosen"])
+        XCTAssertTrue(controller.press(previous))
+        XCTAssertTrue(controller.model.items.isEmpty)
+        controller.escape()
+        XCTAssertEqual(controller.model.items.map(\.spokenTitle), ["Antigravity, Signed out"])
+        XCTAssertTrue(controller.press(next))
+        XCTAssertNil(controller.model.section)
+        XCTAssertEqual(controller.model.selected?.spokenTitle, "fast, Claude Code, chosen")
+        XCTAssertTrue(controller.press(previous))
+        XCTAssertTrue(controller.press(next))
+        XCTAssertNil(controller.model.section)
+    }
+
     func testReopeningAfterAnUnfilteredModelChoiceReturnsToTheFirstRow() throws {
         var palette = PaletteModel()
         palette.reset(prompts: [], isSystemTranscriptionRunning: false)
@@ -313,6 +348,12 @@ final class ModelCatalogTests: XCTestCase {
             try group(.localModel, "Local Provider", [source(first, "qwen"), source(second, "qwen")]), from: visit)
         controller.model.receive(try group(.antigravity, "Antigravity", [], status: .unchecked), from: visit)
         controller.model.finishModels(from: visit)
+        let sections = try XCTUnwrap(controller.model.sectionList?.sections)
+        let icons = try sections.map { section in
+            let icon = try XCTUnwrap(section.icon, section.title)
+            return try XCTUnwrap(ImageRenderer(content: icon).nsImage?.tiffRepresentation, section.title)
+        }
+        XCTAssertEqual(Set(icons).count, 4, "Each assistant must be recognizable without a label.")
         var spoken: [String] = []
         let host = NSHostingView(
             rootView: PaletteCommandsPage(
@@ -354,6 +395,18 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertEqual(spoken.last, "Discovery failed")
         XCTAssertFalse(controller.model.areModelsUnavailable)
         controller.model.query = ""
+        XCTAssertTrue(controller.model.cycleSection(by: 1))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(spoken.last, "Claude Code, Assistant Default")
+        XCTAssertTrue(controller.model.cycleSection(by: 2))
+        XCTAssertEqual(controller.model.section?.pillTitle, "Antigravity")
+        XCTAssertTrue(controller.model.cycleSection(by: 1))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.model.section?.pillTitle, "Local")
+        XCTAssertEqual(controller.model.sectionList?.title(of: controller.model.section), "Local Provider")
+        XCTAssertEqual(
+            controller.model.items.map(\.spokenTitle),
+            ["qwen, Local Provider · 127.0.0.1:9876, chosen", "qwen, Local Provider · [::1]:9876"])
         controller.model.moveSelection(by: 1)
         controller.chooseSelected()
         XCTAssertEqual(controller.changingServer?.endpoint, second)

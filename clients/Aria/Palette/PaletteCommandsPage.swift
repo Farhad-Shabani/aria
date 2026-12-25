@@ -182,7 +182,7 @@ struct PaletteCommandsPage: View {
                     .help("Esc goes back.")
             } else if let section = controller.model.section {
                 PaletteTag(title: section.title, symbol: nil)
-                    .help("Esc shows everything again.")
+                    .help("Esc goes back.")
             }
             PaletteSearchField(controller: controller, placeholder: placeholder)
             if controller.model.sectionList == nil { announcement }
@@ -249,10 +249,10 @@ struct PaletteCommandsPage: View {
             .onChange(of: Place(controller.model)) { previous, place in
                 history.forgetCopied()
                 if let id = place.rowID { proxy.scrollTo(id) }
-                if previous.list != place.list {
+                if previous.listTitle != place.listTitle {
                     unspokenSection = nil
                 } else if previous.section != place.section {
-                    unspokenSection = place.list?.title(of: place.section)
+                    unspokenSection = controller.model.sectionList?.title(of: place.section)
                 }
                 guard previous.rowID != place.rowID || unspokenSection != nil else { return }
                 // Said with its first row, since a second announcement cuts off the first.
@@ -458,13 +458,13 @@ private struct DictionaryNoticeText: View {
 
 /// Where the selection is, which VoiceOver can't follow while focus stays in the field.
 private struct Place: Equatable {
-    let list: PaletteSectionList?
+    let listTitle: String?
     let section: PaletteSection?
     let rowID: PaletteItem.ID?
     let awaitsHistory: Bool
 
     init(_ model: PaletteModel) {
-        list = model.sectionList
+        listTitle = model.sectionList?.title
         section = model.section
         rowID = model.selected?.id
         awaitsHistory = model.awaitsHistory

@@ -62,6 +62,7 @@ final class PaletteController: ObservableObject {
     private var draftChange: AnyCancellable?
     private var transcriptChange: AnyCancellable?
     private var unsavedChange: AnyCancellable?
+    private var transcriptExit: (visit: PaletteModel.Visit, destination: PaletteModel.TranscriptDestination)?
     private var entriesChange: AnyCancellable?
     private var openedEntryChange: AnyCancellable?
     private var filterChange: AnyCancellable?
@@ -195,7 +196,11 @@ final class PaletteController: ObservableObject {
             .removeDuplicates()
             .sink { [weak self] in self?.model.replace(upgrade: $0) }
         unsavedChange = unsaved.$transcripts
-            .sink { [weak self] transcripts in self?.model.replace(unsaved: transcripts) }
+            .sink { [weak self] transcripts in
+                guard let self else { return }
+                let destination = transcriptExit.flatMap { $0.visit == model.visit ? $0.destination : nil }
+                model.replace(unsaved: transcripts, destination: destination ?? .previousSearch)
+            }
         entriesChange = history.$results
             .sink { [weak self] results in self?.model.replace(history: results?.byDay) }
         // A page whose entry is gone closes. The hop lets the page and the history settle first,
@@ -343,7 +348,7 @@ final class PaletteController: ObservableObject {
         case .useGuide(let guide):
             model.use(guide)
         case .showHistory(let section):
-            model.show(section: .history(section))
+            model.listHistory(section)
         case .clearHistory:
             model.isConfirmingClear = true
         case .newPrompt:
@@ -459,7 +464,7 @@ final class PaletteController: ObservableObject {
             openEntry(entry.id)
         case .unsaved(let transcript):
             unsaved.clearError()
-            model.open(unsaved: transcript)
+            model.show(.unsaved(transcript))
         case .chat(let chat):
             chats.open(chat.key, folder: chat.newest.project)
             showChat()
@@ -738,30 +743,39 @@ final class PaletteController: ObservableObject {
         case .showInFinder(let file):
             close(returningFocus: false)
             NSWorkspace.shared.activateFileViewerSelecting([file])
-        case .saveTranscript(let transcript): save(transcript)
-        case .discardTranscript: model.isConfirmingTranscriptDiscard = true
+        case .saveTranscript: saveShownTranscript(returningTo: .previousSearch)
+        case .discardTranscript: model.transcriptConfirmation = .previousSearch
         }
     }
 
-    private func save(_ transcript: UnsavedTranscript) {
+    func saveShownTranscript(returningTo destination: PaletteModel.TranscriptDestination) {
+        guard case .unsaved(let transcript) = model.page else { return }
+        let visit = model.visit
         Task {
             let savePanel = NSSavePanel()
             savePanel.nameFieldStringValue = transcript.path.lastPathComponent
             savePanel.allowedContentTypes = [.plainText]
             savePanel.canCreateDirectories = true
-            guard let destination = await panel.choose(savePanel) else { return }
-            await unsaved.save(transcript, to: destination)
+            guard let file = await panel.choose(savePanel), model.visit == visit else { return }
+            finishTranscript(.save(file), returningTo: destination)
         }
     }
 
-    func discardShownTranscript() {
-        guard case .unsaved(let transcript) = model.page else { return }
-        Task { await unsaved.discard(transcript) }
+    enum TranscriptAction {
+        case save(URL)
+        case discard
     }
 
-    func saveShownTranscript() {
-        guard case .unsaved(let transcript) = model.page else { return }
-        save(transcript)
+    func finishTranscript(_ action: TranscriptAction, returningTo destination: PaletteModel.TranscriptDestination) {
+        guard case .unsaved(let transcript) = model.page, transcriptExit == nil else { return }
+        transcriptExit = (model.visit, destination)
+        Task {
+            defer { transcriptExit = nil }
+            switch action {
+            case .save(let file): await unsaved.save(transcript, to: file)
+            case .discard: await unsaved.discard(transcript)
+            }
+        }
     }
 
     func toggleMenu() {
@@ -781,6 +795,10 @@ final class PaletteController: ObservableObject {
     }
 
     func press(_ event: NSEvent) -> Bool {
+        if PaletteKey.returnToSearch.matches(event) {
+            if !event.isARepeat { returnToSearch() }
+            return true
+        }
         if let index = model.menuIndex {
             return pressMenu(event, at: index)
         }
@@ -1044,6 +1062,15 @@ final class PaletteController: ObservableObject {
 
     func stopTranscription() {
         Task { await systemTranscription.stop() }
+    }
+
+    private func returnToSearch() {
+        let leavesChat = model.returnsToChat
+        if model.page == .result { promptRun.cancel() }
+        model.returnToSearch()
+        guard model.page == .commands else { return }
+        chats.close()
+        if leavesChat, history.isOpen { history.refresh() }
     }
 
     func escape() {
