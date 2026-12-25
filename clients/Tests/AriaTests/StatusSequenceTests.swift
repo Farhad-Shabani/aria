@@ -278,19 +278,98 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertNil(status.controller.askFailure)
     }
 
-    func testAChatReplyReplacesARecordingThatDoesNotComeBack() {
+    func testAChatReplyDuringAPressWaitsForThePressToEnd() {
         let status = StatusHarness()
         status.receive(Events.chat(.working, ticket: 1))
         let second = status.clock.now
         status.receive(Events.chat(.working, ticket: 2))
         status.receive(Events.dictation(.recording, recording: 1))
-        XCTAssertEqual(status.controller.live, .recording(since: status.clock.now))
+        let started = status.clock.now
 
         status.receive(Events.chat(.replied, ticket: 1))
-        XCTAssertEqual(status.controller.live, .replied(copied: false))
+        status.clock.advance(by: 6)
+        XCTAssertEqual(status.controller.live, .recording(since: started))
+        status.receive(Events.dictation(.transcribing, recording: 1))
+        XCTAssertEqual(status.controller.live, .transcribing)
 
+        status.receive(Events.delivered(recording: 1, outcome: .inserted, words: 3))
+        XCTAssertEqual(status.controller.live, .delivered(.inserted, words: 3))
+        status.clock.advance(by: 1.3)
+        XCTAssertEqual(status.controller.live, .replied(copied: false))
         status.clock.advance(by: 1.3)
         XCTAssertEqual(status.controller.live, .asking("thinking", since: second))
+    }
+
+    func testAPromptTurnedDownDuringAPressWaitsForThePressToEnd() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording, recording: 1))
+        status.refuse(prompt: "Polish")
+        XCTAssertEqual(status.controller.live?.isRecording, true)
+
+        status.receive(Events.dictation(.cancelled, recording: 1))
+        status.clock.advance(by: 0.9)
+        XCTAssertEqual(status.shown?.label, "Polish · file unavailable")
+    }
+
+    func testEveryOutcomeDuringAPressShowsOnceItEnds() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording, recording: 1))
+        status.refuse(prompt: "Polish")
+        status.refuse(prompt: "Polish")
+        status.receive(Events.chat(.replied, ticket: 9))
+
+        status.receive(Events.delivered(recording: 1, outcome: .inserted, words: 3))
+        status.clock.advance(by: 1.3)
+        XCTAssertEqual(status.shown?.label, "Polish · file unavailable")
+        status.clock.advance(by: 5.1)
+        XCTAssertEqual(status.controller.live, .replied(copied: false), "a repeated refusal shows once")
+        status.clock.advance(by: 1.3)
+        XCTAssertNil(status.controller.live)
+    }
+
+    func testAnUndoReportsThenGivesWayToTheRefusalThatWaited() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording, recording: 1))
+        status.refuse(prompt: "Polish")
+        status.receive(Events.dictation(.cancelled, recording: 1))
+        status.clock.advance(by: 0.9)
+        XCTAssertEqual(status.shown?.label, "Polish · file unavailable")
+
+        status.receive(Events.dictation(.undone, recording: 1))
+        XCTAssertEqual(status.controller.live, .undone)
+        status.clock.advance(by: 1.3)
+        XCTAssertEqual(status.shown?.label, "Polish · file unavailable")
+    }
+
+    func testACopyOverAWaitingReplyLeavesOnlyThatItCame() {
+        let status = StatusHarness()
+        status.receive(Events.dictation(.recording, recording: 1))
+        status.controller.noteDelivery(.success(.copied))
+        var reply = Events.chat(.replied, ticket: 9)
+        reply.copied = true
+        status.receive(reply)
+
+        status.receive(Events.delivered(recording: 1, outcome: .copied, words: 3))
+        status.clock.advance(by: 4.1)
+
+        XCTAssertEqual(status.controller.live, .replied(copied: false), "Command-V pastes the dictation now")
+        status.clock.advance(by: 1.3)
+        XCTAssertNil(status.controller.live)
+    }
+
+    func testAnOutcomeWhileAnAskIsStartingLeavesItsGlow() {
+        let status = StatusHarness()
+        status.controller.askFeedback(.preparing)
+        status.receive(Events.chat(.replied, ticket: 9))
+        status.refuse(prompt: "Polish")
+        XCTAssertEqual(status.shown?.label, "starting ask")
+
+        status.receive(Events.dictation(.recording, recording: 5) { $0.route = .transcriptOnly })
+        status.controller.askFeedback(.recording(5))
+        XCTAssertEqual(status.shown?.glows, true)
+
+        status.receive(Events.delivered(recording: 5, outcome: .inserted, words: 2))
+        XCTAssertEqual(status.controller.live, .replied(copied: false))
     }
 
     func testADroppedReturnBuildsOnlyOnTheForeground() {
@@ -315,6 +394,7 @@ final class StatusSequenceTests: XCTestCase {
         status.controller.askFeedback(.recording(5))
         status.receive(Events.dictation(.recording, recording: 5))
         XCTAssertEqual(status.shown?.glows, true)
+        status.receive(Events.delivered(recording: 5, outcome: .inserted, words: 2))
         status.receive(Events.chat(.replied, ticket: 9))
         XCTAssertEqual(status.controller.live, .replied(copied: false))
 
@@ -335,20 +415,18 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertNil(status.shown)
     }
 
-    func testARejectedClearKeepsTheRefusalsOwnExpiry() {
+    func testARefusalThatBeatsItsPressesLastEventShowsForItsWholeLife() {
         let status = StatusHarness()
         status.receive(Events.dictation(.recording, recording: 7) { $0.route = .transcriptOnly })
         status.receive(Events.dictation(.transcribing, recording: 7))
         status.refuse(prompt: "Polish")
-        let refusal = status.controller.live
-        XCTAssertEqual(refusal, .failed("Polish · file unavailable"))
+        XCTAssertEqual(status.controller.live, .transcribing)
 
         status.clock.advance(by: 4)
         status.receive(Events.delivered(recording: 7, outcome: .inserted, words: 2))
-        XCTAssertEqual(status.controller.live, refusal)
-
-        status.clock.advance(by: 0.9)
-        XCTAssertEqual(status.controller.live, refusal)
+        XCTAssertEqual(status.controller.live, .failed("Polish · file unavailable"))
+        status.clock.advance(by: 4.9)
+        XCTAssertEqual(status.controller.live, .failed("Polish · file unavailable"))
         status.clock.advance(by: 0.2)
         XCTAssertNil(status.controller.live)
     }

@@ -41,14 +41,14 @@ struct ChatPill: Equatable {
     }
 
     static func ending(_ chat: Aria_Daemon_V1_ChatEvent) -> PillChange? {
-        PillState(ended: chat).map { .show($0, run: .ticket(chat.ticket)) }
+        PillState(ended: chat).map { .outcome($0, run: .ticket(chat.ticket)) }
     }
 
     static func delivered(_ outcome: Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> PillChange? {
         switch outcome {
-        case .success(.copied): .show(.replied(copied: true), run: nil)
+        case .success(.copied): .outcome(.replied(copied: true), run: nil)
         case .success: nil
-        case .failure: .show(.failed("couldn’t type"), run: nil)
+        case .failure: .outcome(.failed("couldn’t type"), run: nil)
         }
     }
 }
