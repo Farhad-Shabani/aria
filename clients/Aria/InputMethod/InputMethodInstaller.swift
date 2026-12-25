@@ -79,7 +79,8 @@ enum InputMethodInstaller {
         case done
     }
 
-    /// Enabling can make macOS ask the person, so Aria does it only once.
+    /// Enabling can make macOS ask the person, so Aria does it only once per
+    /// installed input method.
     static func nextStep(isEnabled: Bool, isSelected: Bool, hasAsked: Bool) -> Step {
         if !isEnabled { return hasAsked ? .awaitApproval : .enable }
         return isSelected ? .done : .select

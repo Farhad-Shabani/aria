@@ -13,9 +13,9 @@ enum SelfRemoval {
 
     static func run() async {
         let bundle = Bundle.main.bundleURL
-        guard isInstalledCopy(bundle) else { return }
+        guard isInLibrary(bundle) else { return }
         do {
-            try await waitUntilMissing(checkingEvery: interval) { isInstalled(at: ariaCopies()) }
+            try await waitUntilMissing(checkingEvery: interval) { isAriaPresent(at: ariaCopies()) }
             try FileManager.default.removeItem(at: bundle)
         } catch {
             log.error("The input method stays: \(String(describing: error), privacy: .private)")
@@ -26,17 +26,17 @@ enum SelfRemoval {
     }
 
     /// Aria's app and its build folders hold copies that must stay.
-    static func isInstalledCopy(_ bundle: URL) -> Bool {
+    private static func isInLibrary(_ bundle: URL) -> Bool {
         let library = URL.libraryDirectory.appending(path: "Input Methods")
         return bundle.deletingLastPathComponent().standardizedFileURL.path == library.standardizedFileURL.path
     }
 
     /// An update takes Aria away for a moment, so two checks in a row must
     /// miss it.
-    static func waitUntilMissing(checkingEvery interval: Duration, isInstalled: () -> Bool) async throws {
+    private static func waitUntilMissing(checkingEvery interval: Duration, isAriaPresent: () -> Bool) async throws {
         var wasMissing = false
         while true {
-            let isMissing = !isInstalled()
+            let isMissing = !isAriaPresent()
             if isMissing && wasMissing { return }
             wasMissing = isMissing
             // Time asleep doesn't count, since an update sleeps too.
@@ -44,7 +44,7 @@ enum SelfRemoval {
         }
     }
 
-    static func isInstalled(at copies: [URL]) -> Bool {
+    private static func isAriaPresent(at copies: [URL]) -> Bool {
         copies.contains { copy in
             FileManager.default.fileExists(atPath: copy.path)
                 && !copy.pathComponents.contains { $0 == ".Trash" || $0 == ".Trashes" }
