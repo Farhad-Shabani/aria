@@ -132,6 +132,9 @@ pub enum TapNotice {
     EscapeReleased,
     Edit,
     Other,
+    /// A click, or a key from the person or another program, is about to reach
+    /// the app. A key waits until the observer returns.
+    Passing,
     Reset,
 }
 

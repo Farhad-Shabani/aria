@@ -29,8 +29,10 @@ mod undo;
 mod window;
 
 use anchor::{Anchoring, FocusLoss, LastLook, Observation, Post, RecordingField, Spot};
+use caret::ShownCaret;
 use paste::{Front, Paste, Tab};
 use terminal::web::WebCursor;
+use undo::Backspace;
 pub use undo::{Deselect, DictationUndo};
 
 /// Typing waits on the text field read. An app's first answer took over
@@ -120,6 +122,7 @@ pub struct InsertionTarget {
     process: u32,
     application: Option<Application>,
     route: Route,
+    undo: Option<DictationUndo>,
     captured: Instant,
     field: Arc<RecordingField>,
 }
@@ -127,7 +130,7 @@ pub struct InsertionTarget {
 impl InsertionTarget {
     fn send(&self, text: &str, timeout: Duration) -> Result<(), Undelivered> {
         let result = self.route.send(self.process, text, timeout);
-        if let Some(undo) = self.route.undo() {
+        if let Some(undo) = &self.undo {
             match &result {
                 Ok(()) => undo.posted(text),
                 Err(_) => undo.discard_for("post failed"),
@@ -137,7 +140,11 @@ impl InsertionTarget {
     }
 
     fn reserve_return(&self) -> Result<(), DeliveryError> {
-        if self.route.undo().is_some_and(|undo| !undo.reserve_return()) {
+        if self
+            .undo
+            .as_ref()
+            .is_some_and(|undo| !undo.reserve_return())
+        {
             return Err(DeliveryError::SubmissionSpent);
         }
         Ok(())
@@ -155,8 +162,8 @@ impl InsertionTarget {
             error => error,
         })?;
         let observation = match self.route {
-            Route::Field { .. } | Route::Terminal(_) => observation,
-            Route::Paste(_) | Route::Tmux { .. } => Observation::OnNextPost,
+            Route::Field(_) | Route::Terminal(_) => observation,
+            Route::Paste(_) | Route::Tmux(_) => Observation::OnNextPost,
         };
         anchoring.after_typing(text, observation);
         Ok(outcome)
@@ -172,6 +179,7 @@ impl InsertionTarget {
             process,
             application,
             route,
+            undo: None,
             captured: Instant::now(),
             field: Arc::default(),
         }
@@ -258,18 +266,12 @@ fn in_time(
 
 /// How text travels to its app, chosen as the press starts.
 enum Route {
-    Field {
-        focused: Option<Focused>,
-        undo: Option<DictationUndo>,
-    },
+    Field(Option<Focused>),
     Terminal(Option<Focused>),
     /// A modal editor reads a paste as text in any mode, where keys would
     /// run as its commands.
     Paste(Paste),
-    Tmux {
-        pane: paste::TmuxPane,
-        undo: Option<DictationUndo>,
-    },
+    Tmux(paste::TmuxPane),
 }
 
 #[derive(Clone)]
@@ -288,7 +290,7 @@ impl Route {
         let tab = match bundle_id {
             Some(bundle_id) => match Front::of(process, bundle_id) {
                 Front::Paste(Paste::Tmux(pane)) => {
-                    return Self::Tmux { pane, undo: None };
+                    return Self::Tmux(pane);
                 }
                 Front::Paste(paste) => return Self::Paste(paste),
                 Front::Keys(tab) => tab,
@@ -308,17 +310,7 @@ impl Route {
         if bundle_id.is_some_and(paste::is_terminal) {
             Self::Terminal(focused)
         } else {
-            Self::Field {
-                focused,
-                undo: None,
-            }
-        }
-    }
-
-    fn undo(&self) -> Option<&DictationUndo> {
-        match self {
-            Self::Field { undo, .. } | Self::Tmux { undo, .. } => undo.as_ref(),
-            Self::Terminal(_) | Self::Paste(_) => None,
+            Self::Field(focused)
         }
     }
 
@@ -326,7 +318,7 @@ impl Route {
     /// only into a text field, and a tmux paste finds its pane again.
     fn lets_text_wait(&self) -> bool {
         match self {
-            Self::Field { .. } | Self::Terminal(_) | Self::Tmux { .. } => true,
+            Self::Field(_) | Self::Terminal(_) | Self::Tmux(_) => true,
             Self::Paste(paste) => paste.pins_target(),
         }
     }
@@ -334,8 +326,8 @@ impl Route {
     fn paces(&self) -> Option<Input> {
         match self {
             Self::Terminal(_) => Some(Input::Shell),
-            Self::Field { .. } => Some(Input::Field),
-            Self::Tmux { pane, .. } => pane.is_ghostty().then_some(Input::Shell),
+            Self::Field(_) => Some(Input::Field),
+            Self::Tmux(pane) => pane.is_ghostty().then_some(Input::Shell),
             Self::Paste(paste) => paste.paces_letters().then_some(Input::Shell),
         }
     }
@@ -344,8 +336,8 @@ impl Route {
     /// route pins nothing. Its text field is checked as it posts.
     fn check_pin(&self, process: u32) -> Result<(), DeliveryError> {
         match self {
-            Self::Field { .. } | Self::Terminal(_) => Ok(()),
-            Self::Tmux { pane, .. } => pane.check_pin(),
+            Self::Field(_) | Self::Terminal(_) => Ok(()),
+            Self::Tmux(pane) => pane.check_pin(),
             Self::Paste(paste) => paste.check_pin(process),
         }
     }
@@ -356,10 +348,17 @@ impl Route {
         &self,
         process: u32,
         press: Option<(&Anchoring, Post)>,
+        undo: Option<&DictationUndo>,
     ) -> Result<Option<LastLook>, DeliveryError> {
         match self {
-            Self::Field { .. } | Self::Terminal(_) => check_text_field(process, press, self.undo()),
-            Self::Tmux { pane, undo } => {
+            Self::Field(_) => check_text_field(process, press, undo),
+            Self::Terminal(_) => {
+                if let Some(undo) = undo {
+                    undo.before_screen_post(process, || Backspace::Posted);
+                }
+                check_text_field(process, press, None)
+            }
+            Self::Tmux(pane) => {
                 pane.check_pin()?;
                 if let Some(undo) = undo {
                     undo.before_tmux_post(process, pane);
@@ -367,6 +366,9 @@ impl Route {
                 Ok(None)
             }
             Self::Paste(paste) => {
+                if let (Paste::Ghostty(terminal), Some(undo)) = (paste, undo) {
+                    undo.before_screen_post(process, || Backspace::Ghostty(terminal.clone()));
+                }
                 paste.check_pin(process)?;
                 Ok(None)
             }
@@ -380,8 +382,8 @@ impl Route {
             }
             // Posted events can't be recalled, so a failure partway through
             // may have typed some of the text.
-            Self::Field { .. } | Self::Terminal(_) => post(text).map_err(Undelivered::Uncertain),
-            Self::Tmux { pane, .. } => pane.paste(text, timeout),
+            Self::Field(_) | Self::Terminal(_) => post(text).map_err(Undelivered::Uncertain),
+            Self::Tmux(pane) => pane.paste(text, timeout),
             Self::Paste(paste) => paste.send(process, text, timeout),
         }
     }
@@ -546,15 +548,8 @@ impl TextDelivery for MacOsTextDelivery {
             | MacOsDeliveryTarget::ApplicationOrClipboard(destination) => destination,
             MacOsDeliveryTarget::Clipboard => return undo.discard_for("clipboard"),
         };
-        match &mut destination.route {
-            Route::Field { undo: slot, .. } | Route::Tmux { undo: slot, .. } => {
-                *slot = Some(undo.clone());
-                undo.prepare(destination.process);
-            }
-            Route::Paste(_) | Route::Terminal(_) => {
-                undo.discard_for("terminal without a pinned tmux pane");
-            }
-        }
+        destination.undo = Some(undo.clone());
+        undo.prepare(destination.process);
     }
 
     fn finish(
@@ -726,9 +721,9 @@ impl TextDelivery for MacOsTextDelivery {
     fn destination(&self, prepared: &Self::Prepared) -> Option<Destination> {
         let target = prepared.destination()?;
         let focused = match &target.route {
-            Route::Field { focused, .. } | Route::Terminal(focused) => focused.clone(),
+            Route::Field(focused) | Route::Terminal(focused) => focused.clone(),
             Route::Paste(paste) => Some(Focused::Paste(paste.clone())),
-            Route::Tmux { pane, .. } => Some(Focused::Paste(Paste::Tmux(pane.clone()))),
+            Route::Tmux(pane) => Some(Focused::Paste(Paste::Tmux(pane.clone()))),
         };
         Some(Destination {
             process: target.process,
@@ -845,8 +840,12 @@ fn check_text_field(
     let deadline = Instant::now() + FIELD_BUDGET;
     let focus = caret::read_focus(process, deadline)
         .and_then(|mut focus| {
-            if let Some(undo) = undo {
-                undo.before_post(process, &mut focus, deadline)?;
+            match undo {
+                Some(undo) if focus.shown == ShownCaret::Element => {
+                    undo.before_cursor_post(process, &focus, deadline);
+                }
+                Some(undo) => undo.before_post(process, &mut focus, deadline)?,
+                None => {}
             }
             Ok(focus)
         })
@@ -964,11 +963,13 @@ fn guard(
     observe: impl Fn() -> Facts,
 ) -> Result<(), DeliveryError> {
     guard_with(destination, press, should_cancel, observe, |press| {
-        destination.route.check_focus(destination.process, press)
+        destination
+            .route
+            .check_focus(destination.process, press, destination.undo.as_ref())
     })
     .inspect_err(|error| {
         if !matches!(error, DeliveryError::Cancelled)
-            && let Some(undo) = destination.route.undo()
+            && let Some(undo) = &destination.undo
         {
             undo.discard_for(match error {
                 DeliveryError::CaretMoved => "caret moved before post",
@@ -1223,7 +1224,7 @@ fn unicode_chunks(text: &str) -> Vec<Vec<u16>> {
 /// Sent to the session rather than to the process the caller checked:
 /// `CGEventPostToPid` would bind delivery to that process, but measured on
 /// macOS 26 its events never arrive. Passes the daemon's own hotkey tap, which
-/// ignores key-downs whose source PID is not 0 (`hotkey/macos.rs`).
+/// ignores key-downs that carry the daemon's process ID (`hotkey/macos.rs`).
 #[allow(
     unsafe_code,
     reason = "attaching the unicode string is a raw-pointer C call; the \
@@ -1292,10 +1293,8 @@ mod tests {
         InsertionTarget {
             process: PREPARED_TARGET,
             application: None,
-            route: Route::Field {
-                focused: None,
-                undo: None,
-            },
+            route: Route::Field(None),
+            undo: None,
             captured: Instant::now(),
             field: Arc::default(),
         }
@@ -1349,10 +1348,7 @@ mod tests {
         let delivery = MacOsTextDelivery::new(TEST_TIMEOUT).unwrap();
         let undo = DictationUndo::default();
         let mut target = keys();
-        target.route = Route::Field {
-            focused: None,
-            undo: Some(undo.clone()),
-        };
+        target.undo = Some(undo.clone());
         let prepared = MacOsDeliveryTarget::application(target);
         let field = std::sync::Arc::new(std::sync::Mutex::new(String::from("Draft: words")));
         undo.record_test_insertion(field.clone(), "words");
@@ -1806,7 +1802,7 @@ mod tests {
         if secure_input_enabled() {
             return;
         }
-        let result = keys().route.check_focus(std::process::id(), None);
+        let result = keys().route.check_focus(std::process::id(), None, None);
 
         assert!(matches!(result, Err(DeliveryError::FocusUnreadable)));
     }

@@ -22,6 +22,8 @@ pub(super) const BUNDLE_ID: &str = "com.mitchellh.ghostty";
 const SUITE: u32 = code(b"Ghst");
 const INPUT_TEXT: u32 = code(b"InTx");
 const INPUT_TARGET: u32 = code(b"GItT");
+const SEND_KEY: u32 = code(b"SKey");
+const KEY_TARGET: u32 = code(b"GKeT");
 const TERMINAL: u32 = code(b"Gtrm");
 const FRONT_WINDOW: u32 = code(b"GFWn");
 const SELECTED_TAB: u32 = code(b"GWsT");
@@ -78,6 +80,25 @@ impl Terminal {
         scripting::send(&event, timeout)
             .map(drop)
             .map_err(scripting::sent_error)
+    }
+
+    /// Reaches this terminal even after focus moves to another.
+    pub(in crate::delivery::macos) fn press_backspace(
+        &self,
+        process: u32,
+        timeout: Duration,
+    ) -> Result<(), &'static str> {
+        let target = scripting::target(process)?;
+        let terminal = self.specifier().ok_or("terminal unaddressable")?;
+        let event = scripting::event(SUITE, SEND_KEY, &target);
+        event.setParamDescriptor_forKeyword(
+            &NSAppleEventDescriptor::descriptorWithString(&NSString::from_str("backspace")),
+            DIRECT_OBJECT,
+        );
+        event.setParamDescriptor_forKeyword(&terminal, KEY_TARGET);
+        scripting::send(&event, timeout)
+            .map(drop)
+            .map_err(|_| "Ghostty did not take the backspace")
     }
 
     // Delivery pins no pane here, so tmux inside answers with the pane active

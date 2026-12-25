@@ -553,10 +553,7 @@ mod tests {
                 .unwrap(),
             pane: "%0".into(),
         };
-        let route = Route::Tmux {
-            pane: pane.clone(),
-            undo: None,
-        };
+        let route = Route::Tmux(pane.clone());
         assert_eq!(route.paces(), Some(Input::Shell));
         assert!(route.lets_text_wait());
         let current = || {

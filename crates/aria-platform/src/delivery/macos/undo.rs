@@ -7,14 +7,21 @@ use aria_primitives::cancel::CancelToken;
 use cidre::{arc, ax, cf};
 use objc2::rc::autoreleasepool;
 
-use super::{caret, element, insertable, observe};
+use super::{caret, element, insertable, observe, placement};
 use crate::delivery::{MAX_TEXT_BYTES, UndoOutcome};
 
+mod cursor;
 mod deselect;
+mod screen;
+mod terminal;
 mod tmux;
 mod watch;
+use cursor::CursorInsertion;
 pub use deselect::Deselect;
 use deselect::LeftSelection;
+pub(super) use screen::Backspace;
+use screen::ScreenInsertion;
+use terminal::Terminal;
 use tmux::TmuxInsertion;
 use watch::Watch;
 
@@ -79,9 +86,9 @@ enum Candidate {
     #[default]
     Empty,
     Watching(Watch),
-    CapturingTmux,
+    CapturingTerminal,
     Tracking(Insertion),
-    TrackingTmux(Box<TmuxInsertion>),
+    TrackingTerminal(Terminal),
     #[cfg(feature = "test-util")]
     TestField(Arc<Mutex<String>>, String),
     Verifying {
@@ -130,6 +137,21 @@ impl DictationUndo {
         if !self.is_discarded() {
             Watch::start(process, self);
         }
+    }
+
+    /// Runs before a key reaches the app, and as a click does. Gives up on a
+    /// terminal whose caret can move without a trace. True when that ended the
+    /// undo.
+    pub fn before_passing(&self) -> bool {
+        let ends = self.update(|candidate| match candidate {
+            Candidate::CapturingTerminal => true,
+            Candidate::TrackingTerminal(terminal) => !terminal.reports_caret(),
+            _ => false,
+        });
+        if ends {
+            self.discard_for("a key or click during dictation");
+        }
+        ends
     }
 
     fn watching(&self, watch: Watch) -> bool {
@@ -198,9 +220,11 @@ impl DictationUndo {
         // AX supplies the newly focused element. Reading focus now could see
         // the original field again, losing the intervening switch.
         let allowed = self.update(|candidate| match candidate {
-            Candidate::Watching(_) | Candidate::CapturingTmux => true,
+            Candidate::Watching(_) | Candidate::CapturingTerminal => true,
             Candidate::Tracking(insertion) => insertion.field.equal(element),
-            Candidate::TrackingTmux(insertion) => insertion.matches_field(element),
+            Candidate::TrackingTerminal(terminal) => {
+                terminal.field().is_some_and(|field| field.equal(element))
+            }
             Candidate::Verifying { field } | Candidate::Removing { field, .. } => {
                 field.as_ref().is_some_and(|tracked| tracked.equal(element))
             }
@@ -320,6 +344,15 @@ impl DictationUndo {
     pub(super) fn discard_for(&self, reason: &'static str) {
         self.refused(reason);
         self.discard();
+    }
+
+    fn is_interrupted(&self, in_front: impl Fn() -> bool) -> bool {
+        self.is_discarded() || !in_front()
+    }
+
+    /// The person may act while this waits for the lock.
+    fn reserve_edit_while(&self, in_front: impl Fn() -> bool) -> bool {
+        !self.is_interrupted(&in_front) && self.reserve_edit() && !self.is_interrupted(&in_front)
     }
 
     fn clear(&self) {
@@ -455,6 +488,45 @@ impl DictationUndo {
     }
 
     pub(super) fn before_tmux_post(&self, process: u32, pane: &super::paste::TmuxPane) {
+        self.capture_once(|watch| {
+            let deadline = Instant::now() + tmux::INITIAL_CAPTURE_BUDGET;
+            TmuxInsertion::capture_initial(watch, process, pane, deadline, self.cancel())
+                .map(|insertion| Terminal::Tmux(Box::new(insertion)))
+        });
+    }
+
+    /// xterm.js keeps its input on the cursor, so the element's frame shows
+    /// where typing goes.
+    pub(super) fn before_cursor_post(&self, process: u32, focus: &caret::Focus, deadline: Instant) {
+        if self.is_discarded() {
+            return;
+        }
+        let Some(cursor) = placement::element_caret(&focus.element, deadline) else {
+            return self.discard_for("terminal cursor unreadable");
+        };
+        let is_tracked = self.update(|candidate| match candidate {
+            Candidate::TrackingTerminal(terminal) => {
+                terminal.follow(cursor);
+                true
+            }
+            _ => false,
+        });
+        if !is_tracked {
+            self.capture_once(|watch| {
+                let insertion = CursorInsertion::new(watch, process, focus, cursor);
+                Ok(Terminal::Cursor(insertion))
+            });
+        }
+    }
+
+    pub(super) fn before_screen_post(&self, process: u32, backspace: impl FnOnce() -> Backspace) {
+        self.capture_once(|watch| {
+            ScreenInsertion::capture(watch, process, backspace()).map(Terminal::Screen)
+        });
+    }
+
+    /// A capture after the first post would include the dictated words.
+    fn capture_once(&self, capture: impl FnOnce(Watch) -> Result<Terminal, &'static str>) {
         if self.is_discarded() {
             return;
         }
@@ -465,13 +537,13 @@ impl DictationUndo {
             match candidate {
                 Candidate::Watching(_) => {
                     let Candidate::Watching(watch) =
-                        std::mem::replace(candidate, Candidate::CapturingTmux)
+                        std::mem::replace(candidate, Candidate::CapturingTerminal)
                     else {
                         unreachable!()
                     };
                     Some(watch)
                 }
-                Candidate::TrackingTmux(_) | Candidate::Removing { .. } => None,
+                Candidate::TrackingTerminal(_) | Candidate::Removing { .. } => None,
                 _ => {
                     self.discard_for("observer not ready at first post");
                     None
@@ -481,12 +553,11 @@ impl DictationUndo {
         let Some(watch) = watch else {
             return;
         };
-        let deadline = Instant::now() + tmux::INITIAL_CAPTURE_BUDGET;
-        match TmuxInsertion::capture_initial(watch, process, pane, deadline, self.cancel()) {
-            Ok(insertion) => {
+        match capture(watch) {
+            Ok(terminal) => {
                 self.update(|candidate| {
-                    if !self.is_discarded() && matches!(candidate, Candidate::CapturingTmux) {
-                        *candidate = Candidate::TrackingTmux(Box::new(insertion));
+                    if !self.is_discarded() && matches!(candidate, Candidate::CapturingTerminal) {
+                        *candidate = Candidate::TrackingTerminal(terminal);
                     }
                 });
             }
@@ -504,8 +575,8 @@ impl DictationUndo {
                     self.discard_for("insertion too large");
                 }
             }
-            Candidate::TrackingTmux(insertion) => {
-                if let Err(reason) = insertion.append(text) {
+            Candidate::TrackingTerminal(terminal) => {
+                if let Err(reason) = terminal.append(text) {
                     self.discard_for(reason);
                 }
             }
@@ -522,7 +593,9 @@ impl DictationUndo {
                 Candidate::Tracking(insertion) if !insertion.text.is_empty() => {
                     Some(insertion.field.retained())
                 }
-                Candidate::TrackingTmux(insertion) if insertion.has_text() => insertion.field(),
+                Candidate::TrackingTerminal(terminal) if terminal.has_text() => {
+                    terminal.field().map(ax::UiElement::retained)
+                }
                 #[cfg(feature = "test-util")]
                 Candidate::TestField(..) => None,
                 _ => return None,
@@ -534,7 +607,9 @@ impl DictationUndo {
     pub fn undo(&self) -> UndoOutcome {
         let outcome = match self.take() {
             Some(Candidate::Tracking(insertion)) => autoreleasepool(|_| insertion.remove(self)),
-            Some(Candidate::TrackingTmux(insertion)) => autoreleasepool(|_| insertion.remove(self)),
+            Some(Candidate::TrackingTerminal(terminal)) => {
+                autoreleasepool(|_| terminal.remove(self))
+            }
             #[cfg(feature = "test-util")]
             Some(Candidate::TestField(field, text)) => {
                 let mut value = field.lock().unwrap();
@@ -1040,6 +1115,12 @@ mod tests {
         undo
     }
 
+    pub(super) fn undo_taken() -> DictationUndo {
+        let undo = DictationUndo::default();
+        *undo.0.candidate.lock().unwrap() = Candidate::Verifying { field: None };
+        undo
+    }
+
     fn watching() -> DictationUndo {
         let undo = DictationUndo::default();
         undo.watching(Watch::for_test());
@@ -1103,6 +1184,19 @@ mod tests {
             panic!("missing insertion")
         };
         insertion
+    }
+
+    #[test]
+    fn a_key_or_click_ends_undo_only_where_a_moved_caret_leaves_no_trace() {
+        for (candidate, ends) in [
+            (Candidate::CapturingTerminal, true),
+            (Candidate::Watching(Watch::for_test()), false),
+        ] {
+            let undo = DictationUndo::default();
+            *undo.0.candidate.lock().unwrap() = candidate;
+            assert_eq!(undo.before_passing(), ends);
+            assert_eq!(undo.is_discarded(), ends);
+        }
     }
 
     #[test]

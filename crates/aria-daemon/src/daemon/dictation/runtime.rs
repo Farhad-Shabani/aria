@@ -344,6 +344,12 @@ impl DictationRuntime {
         }
     }
 
+    pub(in crate::daemon) fn input_passing(&self) {
+        if let Some(undo) = self.active_undo() {
+            undo.before_passing();
+        }
+    }
+
     pub(in crate::daemon) fn interrupt_undo(&self) {
         if let Some(undo) = self.active_undo() {
             undo.interrupt();

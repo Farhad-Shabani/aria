@@ -240,6 +240,15 @@ pub(super) fn is_selected_text_settable(
         .map_err(|_| "selected text settability unreadable")
 }
 
+pub(super) fn text(element: &ax::UiElement, deadline: Instant) -> Result<String, &'static str> {
+    limit(element, deadline)?;
+    element
+        .attr_value(ax::attr::value())
+        .ok()
+        .and_then(|value| value.try_as_string().map(|text| text.to_string()))
+        .ok_or("text unreadable")
+}
+
 /// The field's length in UTF-16 units.
 pub(super) fn field_length(field: &ax::UiElement, deadline: Instant) -> Result<i64, &'static str> {
     limit(field, deadline)?;

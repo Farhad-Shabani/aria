@@ -69,8 +69,8 @@ stay on your computer.
   Aria key lets every program you run read every key and send input.
 - **Focused text fields on a Mac:** Aria reads text beside the cursor for
   spacing, streaming, and inline previews. For [undo](./macos.md#cancel-with-esc),
-  Aria reads the text it typed and, in tmux, the visible pane. Aria skips
-  password fields and never saves or logs what it reads.
+  Aria reads the text it typed and, in a terminal, the screen and sometimes its
+  scrollback. Aria skips password fields and never saves or logs what it reads.
 
 ## Chats
 

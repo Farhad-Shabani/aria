@@ -170,6 +170,12 @@ impl Undo {
         }
     }
 
+    pub fn before_passing(&self) {
+        if self.insertion.before_passing() {
+            self.edited();
+        }
+    }
+
     pub(super) fn cancelled(&self, id: RecordingId, events: &DictationEventEmitter) {
         if !self.inserted.load(Ordering::Relaxed) {
             return self.discard();

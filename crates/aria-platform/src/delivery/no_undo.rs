@@ -35,6 +35,10 @@ impl DictationUndo {
         }
     }
 
+    pub fn before_passing(&self) -> bool {
+        false
+    }
+
     pub fn undo(&self) -> UndoOutcome {
         #[cfg(feature = "test-util")]
         {

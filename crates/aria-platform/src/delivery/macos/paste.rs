@@ -16,6 +16,7 @@ mod ghostty;
 mod key_window;
 mod scripting;
 mod tmux;
+pub(super) use ghostty::Terminal as GhosttyTerminal;
 pub(super) use tmux::Pane as TmuxPane;
 
 #[derive(Clone, Copy)]

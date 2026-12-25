@@ -3,13 +3,13 @@ use std::time::{Duration, Instant};
 
 use aria_primitives::cancel::CancelToken;
 use cidre::{arc, ax};
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
 use super::super::paste::{BackspaceError, TmuxPane};
 use super::super::{element, insertable, observe};
+use super::terminal::{append_typed, probe_count};
 use super::{DictationUndo, Watch, in_front};
-use crate::delivery::{MAX_TEXT_BYTES, UndoOutcome};
+use crate::delivery::UndoOutcome;
 
 pub(super) const INITIAL_CAPTURE_BUDGET: Duration = Duration::from_millis(200);
 const SETTLE_BUDGET: Duration = Duration::from_millis(250);
@@ -18,7 +18,6 @@ const CONFIRM_BASE_BUDGET: Duration = Duration::from_millis(400);
 const CONFIRM_MAX_BUDGET: Duration = Duration::from_millis(1000);
 const POLL_INTERVAL: Duration = Duration::from_millis(15);
 const TMUX_CALL_TIMEOUT: Duration = Duration::from_millis(150);
-const MAX_TRAILING_SPACES_FOR_PROBE: usize = 4;
 
 const GUARD_FIELDS: &str = "#{pid}|#{session_id}|#{window_id}|#{pane_id}|#{pane_active}|#{window_active}|\
  #{pane_in_mode}|#{pane_input_off}|#{pane_dead}|#{pane_synchronized}|\
@@ -132,14 +131,8 @@ impl TmuxInsertion {
         })
     }
 
-    pub(super) fn field(&self) -> Option<arc::R<ax::UiElement>> {
-        self.field.as_ref().map(|field| field.retained())
-    }
-
-    pub(super) fn matches_field(&self, element: &ax::UiElement) -> bool {
-        self.field
-            .as_ref()
-            .is_some_and(|field| field.equal(element))
+    pub(super) fn field(&self) -> Option<&ax::UiElement> {
+        self.field.as_deref()
     }
 
     pub(super) fn has_text(&self) -> bool {
@@ -147,16 +140,7 @@ impl TmuxInsertion {
     }
 
     pub(super) fn append(&mut self, text: &str) -> Result<(), &'static str> {
-        if text.len() > MAX_TEXT_BYTES - self.text.len() {
-            return Err("insertion too large");
-        }
-        if !text.chars().all(|ch| {
-            !ch.is_control() && UnicodeWidthChar::width(ch).is_some_and(|w| w == 1 || w == 2)
-        }) {
-            return Err("non-undoable terminal characters");
-        }
-        self.text.push_str(text);
-        Ok(())
+        append_typed(&mut self.text, text)
     }
 
     pub(super) fn remove(&self, undo: &DictationUndo) -> UndoOutcome {
@@ -204,15 +188,13 @@ where
     B: FnMut(&str, usize, Duration) -> Result<(), BackspaceError>,
 {
     fn remove(&mut self, initial: &InitialAnchor, text: &str) -> UndoOutcome {
-        let Some(probe) = probe_count(text) else {
-            self.undo.refused("insertion cannot be probed safely");
-            return UndoOutcome::Refused;
+        let probe = match probe_count(text) {
+            Ok(probe) => probe,
+            Err(reason) => {
+                self.undo.refused(reason);
+                return UndoOutcome::Refused;
+            }
         };
-        if !UnicodeSegmentation::graphemes(text, true).all(|g| g.chars().count() == 1) {
-            self.undo
-                .refused("multi-scalar grapheme in terminal insertion");
-            return UndoOutcome::Refused;
-        }
         let total = text.chars().count();
         let after_probe_text = text
             .char_indices()
@@ -233,12 +215,7 @@ where
             return UndoOutcome::Refused;
         };
 
-        if self.undo.is_discarded()
-            || !(self.in_front)()
-            || !self.undo.reserve_edit()
-            || self.undo.is_discarded()
-            || !(self.in_front)()
-        {
+        if !self.undo.reserve_edit_while(&self.in_front) {
             self.undo.refused("interrupted before tmux deletion");
             return UndoOutcome::Refused;
         }
@@ -285,7 +262,7 @@ where
             return UndoOutcome::Removed;
         }
 
-        if self.undo.is_discarded() || !(self.in_front)() {
+        if self.undo.is_interrupted(&self.in_front) {
             self.undo.refused("interrupted after tmux probe");
             return UndoOutcome::Unconfirmed;
         }
@@ -600,20 +577,6 @@ fn parse_flag(value: &str) -> Result<bool, &'static str> {
     }
 }
 
-// Cross trailing spaces plus the last non-space char so Vim Normal mode
-// (which moves left without deleting) leaves a visible char after the cursor.
-fn probe_count(text: &str) -> Option<usize> {
-    let total = text.chars().count();
-    if total == 0 {
-        return None;
-    }
-    let trailing_spaces = text.chars().rev().take_while(|&c| c == ' ').count();
-    if trailing_spaces >= total || trailing_spaces > MAX_TRAILING_SPACES_FOR_PROBE {
-        return None;
-    }
-    Some(trailing_spaces + 1)
-}
-
 fn probe_after_matches(actual: &str, probe_after: &str, initial_after: &str) -> bool {
     if actual == probe_after {
         return true;
@@ -794,7 +757,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::*;
-    use crate::delivery::macos::undo::Candidate;
+    use crate::delivery::macos::undo::tests::undo_taken;
     use unicode_width::UnicodeWidthStr;
 
     fn padded(text: &str, width: usize) -> String {
@@ -841,12 +804,6 @@ mod tests {
     ) -> InitialAnchor {
         let snap = snapshot_with(width, rows, cursor_x, cursor_y);
         InitialAnchor::from_snapshot(&snap, 42, "%0").unwrap()
-    }
-
-    fn undo_taken() -> DictationUndo {
-        let undo = DictationUndo::default();
-        *undo.0.candidate.lock().unwrap() = Candidate::Verifying { field: None };
-        undo
     }
 
     fn run_remover(
