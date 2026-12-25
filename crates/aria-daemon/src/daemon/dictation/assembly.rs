@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
 use aria_kit::primitives::slot::Slot;
-use aria_kit::voice_activity::SileroVad;
+use aria_kit::voice_activity::{LeveledVad, SileroVad};
 
 use super::super::capture::{CaptureBackend, PreparedCapture};
 use super::super::hosted::Hosting;
@@ -52,8 +52,16 @@ type Sinks = (History, Cursor<PlatformTextDelivery>);
 
 struct EngineExecution<T: Recognizer, M: Mode> {
     engine: &'static str,
-    pipeline:
-        DictationPipeline<Arc<CaptureBackend>, SileroVad, WeSpeaker, Pyannote, T, M, (), Sinks>,
+    pipeline: DictationPipeline<
+        Arc<CaptureBackend>,
+        LeveledVad<SileroVad>,
+        WeSpeaker,
+        Pyannote,
+        T,
+        M,
+        (),
+        Sinks,
+    >,
     wake: Option<WakeWordControl>,
     /// Read before every press: a voice enrolled since the daemon started
     /// must be recognized without restarting it.
@@ -360,7 +368,7 @@ impl ExecutionParts {
                 transcription,
                 (History::new(self.transcripts, engine), cursor),
             )
-            .hearing_speech(speech_gate)
+            .hearing_speech(speech_gate.map(LeveledVad::new))
             .tracking_voices_on_first_use(
                 move || speaker::tracking_diarizer(&diarizer_config),
                 move || speaker::tracking_segmenter(&segmenter_config),
@@ -991,7 +999,7 @@ impl Retry<'_> {
             (None, None)
         };
         DictationPipeline::new((), transcription, ())
-            .hearing_speech(self.speech_gate)
+            .hearing_speech(self.speech_gate.map(LeveledVad::new))
             .tracking_voices(diarizer, segmenter)
             .rewriting(Rewrites::from_home(&self.setup.home))
             .transcribe(

@@ -1,4 +1,5 @@
 use super::{HEARD_MARGIN_FRAMES, SILENCE_FLOOR, TRIM_FRAME_SAMPLES};
+use crate::audio::adaptive_power_lift_with_noise;
 
 /// A pause must run this many frames before a cut trusts it: about 416 ms,
 /// longer than a stop closure.
@@ -7,9 +8,6 @@ pub(super) const TRIM_SILENCE_FRAMES: usize = 13;
 /// frame. In a noisy room nothing falls under it and every trim becomes a
 /// cap-forced cut.
 const TRIM_QUIET_FRACTION: f32 = 0.05;
-/// A buffer's quietest tenth of frames is its room noise. The single
-/// quietest frame could be a dropout.
-const NOISE_FRAME_DIVISOR: usize = 10;
 /// The margin over room noise a speech frame needs: 6 dB.
 const SPEECH_OVER_NOISE: f32 = 4.0;
 /// Frames in a row over a pause that break it from under the floor: about
@@ -21,16 +19,6 @@ const QUIETEST_SPEECH: f32 = 1e-6;
 /// A lookback may open after a pause of this many frames without speech:
 /// about 160 ms, longer than a stop closure inside a word.
 const LOOKBACK_PAUSE_FRAMES: usize = 5;
-
-fn room_noise(squares: &[f32]) -> f32 {
-    if squares.is_empty() {
-        return 0.0;
-    }
-    let mut powers = squares.to_vec();
-    let rank = powers.len() / NOISE_FRAME_DIVISOR;
-    let (_, noise, _) = powers.select_nth_unstable_by(rank, f32::total_cmp);
-    *noise
-}
 
 /// Where a buffer's frames sit in the stream.
 #[derive(Clone, Copy)]
@@ -73,14 +61,21 @@ pub(super) struct Pause {
 pub(super) struct Loudness {
     pub(super) squares: Vec<f32>,
     pub(super) loudest: f32,
+    pub(super) floor: f32,
     quiet: f32,
+    quietest: f32,
     /// A soft sentence after one loud word is quiet beside that word, yet
     /// still speech.
     speech: f32,
 }
 
 impl Loudness {
+    #[cfg(test)]
     pub(super) fn of(buffer: &[f32]) -> Self {
+        Self::of_with_peak(buffer, &mut 0.0)
+    }
+
+    pub(super) fn of_with_peak(buffer: &[f32], press_peak: &mut f32) -> Self {
         let squares: Vec<f32> = buffer
             .chunks(TRIM_FRAME_SAMPLES)
             .filter(|frame| frame.len() == TRIM_FRAME_SAMPLES)
@@ -90,16 +85,21 @@ impl Loudness {
             .collect();
         let loudest = squares.iter().copied().fold(0.0_f32, f32::max);
         let quiet = loudest * TRIM_QUIET_FRACTION;
-        // Capped at `quiet` above `QUIETEST_SPEECH` so loud speech counts as
+        let (lift, noise) = adaptive_power_lift_with_noise(&squares, press_peak);
+        let floor = SILENCE_FLOOR / lift;
+        let quietest = QUIETEST_SPEECH / lift;
+        // Capped at `quiet` above `quietest` so loud speech counts as
         // speech while dither never does.
-        let speech = (room_noise(&squares) * SPEECH_OVER_NOISE)
-            .max(SILENCE_FLOOR)
+        let speech = (noise * SPEECH_OVER_NOISE)
+            .max(floor)
             .min(quiet)
-            .max(QUIETEST_SPEECH);
+            .max(quietest);
         Self {
             squares,
             loudest,
+            floor,
             quiet,
+            quietest,
             speech,
         }
     }
@@ -134,12 +134,12 @@ impl Loudness {
     /// above the room noise also counts when a distant voice stays below
     /// the ordinary speech floor.
     pub(super) fn end_of_pause(&self, level: f32) -> Option<usize> {
-        let ceiling = (level * SPEECH_OVER_NOISE).clamp(QUIETEST_SPEECH, SILENCE_FLOOR);
+        let ceiling = (level * SPEECH_OVER_NOISE).clamp(self.quietest, self.floor);
         let mut run = 0;
         for (frame, &power) in self.squares.iter().enumerate() {
             if power > ceiling {
                 run += 1;
-                if power > SILENCE_FLOOR || run == PAUSE_BREAK_FRAMES {
+                if power > self.floor || run == PAUSE_BREAK_FRAMES {
                     return Some((frame + 1 - run) * TRIM_FRAME_SAMPLES);
                 }
             } else {

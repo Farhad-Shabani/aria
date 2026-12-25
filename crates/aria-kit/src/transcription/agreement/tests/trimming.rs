@@ -2224,7 +2224,7 @@ fn an_untimed_final_redecode_keeps_words_that_match_earlier_delivered_text() {
 #[test]
 fn sub_floor_silence_does_not_trigger_a_final_redecode() {
     let mut samples = vec![0.0_f32; sample_at(0.5)];
-    samples.extend(vec![0.001_f32; sample_at(1.0)]);
+    samples.extend(vec![0.0001_f32; sample_at(1.0)]);
     let mut recording = RecordingReader::from_samples(&samples);
     let mut calls = 0;
 
@@ -2241,6 +2241,27 @@ fn sub_floor_silence_does_not_trigger_a_final_redecode() {
 
     assert_eq!(calls, 1);
     assert_eq!(run.final_transcript, None);
+}
+
+#[test]
+fn quiet_speech_in_a_quiet_room_triggers_a_final_redecode() {
+    let mut samples = vec![0.0_f32; sample_at(0.5)];
+    samples.extend(vec![0.001_f32; sample_at(1.0)]);
+    let mut recording = RecordingReader::from_samples(&samples);
+    let mut calls = 0;
+
+    let _ = run(
+        AgreementState::new(Cadence::from_millis(100, 20_000), WindowOpening::Anywhere),
+        &mut recording,
+        None,
+        |_| {
+            calls += 1;
+            Hypothesis::new("")
+        },
+        |_| {},
+    );
+
+    assert_eq!(calls, 2);
 }
 
 #[test]

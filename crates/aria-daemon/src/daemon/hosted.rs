@@ -6,7 +6,7 @@ use aria_kit::audio::{CaptureError, RecordingMode, RecordingReader, Source, Stop
 #[cfg(feature = "latency-bench")]
 use aria_kit::audio::{MicrophoneError, PushedCapture, PushedFeed};
 #[cfg(feature = "latency-bench")]
-use aria_kit::voice_activity::SileroVad;
+use aria_kit::voice_activity::{LeveledVad, SileroVad};
 use aria_platform::delivery::TextDelivery;
 #[cfg(feature = "latency-bench")]
 use aria_settings::config::ConfigError;
@@ -71,7 +71,7 @@ impl Hosting {
 
 #[cfg(feature = "latency-bench")]
 pub(in crate::daemon) struct Hosted {
-    capture: PushedCapture<SileroVad>,
+    capture: PushedCapture<LeveledVad<SileroVad>>,
     presses: HostedCapture,
 }
 
@@ -100,7 +100,7 @@ impl Hosted {
             DictationInitializationError::Capture(MicrophoneError::VoiceActivity(error).into())
         })?;
         Ok(Some(Self {
-            capture: PushedCapture::new(recording_timeout, vad),
+            capture: PushedCapture::new(recording_timeout, LeveledVad::new(vad)),
             presses,
         }))
     }
@@ -175,7 +175,7 @@ impl HostedCapture {
 
     fn start(
         &self,
-        capture: &PushedCapture<SileroVad>,
+        capture: &PushedCapture<LeveledVad<SileroVad>>,
         mode: RecordingMode,
         stop: StopSignal,
     ) -> Result<RecordingReader, CaptureError> {

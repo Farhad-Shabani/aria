@@ -137,6 +137,9 @@ pub struct AgreementState {
     /// The engine times no words, so a lookback can't be split off. Every
     /// buffer from here on decodes alone.
     untimed: bool,
+    /// Sustained speech peak seen across this stream, so adaptive thresholds
+    /// help quiet speakers without amplifying long pauses after normal speech.
+    press_peak: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -286,6 +289,7 @@ impl AgreementState {
             pending_preview: None,
             finished: false,
             untimed: false,
+            press_peak: 0.0,
         }
     }
 
@@ -586,7 +590,10 @@ impl AgreementState {
         let behind =
             available.saturating_sub(self.decoded_end + self.cadence.stride_samples as u64);
         self.decoded_end = available;
-        let loudness = Loudness::of(recording.span(self.buffer.start()..available));
+        let loudness = Loudness::of_with_peak(
+            recording.span(self.buffer.start()..available),
+            &mut self.press_peak,
+        );
         let pause = self.buffer.pause(&loudness);
         // The decode opens on the lookback until the buffer has delivered
         // its first words.
@@ -1024,7 +1031,7 @@ impl AgreementState {
     /// audio, so scanning starts at delivered speech (or buffer start).
     /// `reheard_skipped` only masks frames once this buffer has been decoded.
     fn skipped_speech_at_end(&self, loudness: &Loudness) -> Option<u64> {
-        if self.untimed || loudness.loudest <= SILENCE_FLOOR {
+        if self.untimed || loudness.loudest <= loudness.floor {
             return None;
         }
         let undelivered = self.buffer.agreement.undelivered_timed()?;
@@ -1127,7 +1134,10 @@ impl AgreementState {
         let (loudness, pause) = match measured {
             Some(measured) => measured,
             None => {
-                owned_loudness = Loudness::of(recording.span(self.buffer.start()..end));
+                owned_loudness = Loudness::of_with_peak(
+                    recording.span(self.buffer.start()..end),
+                    &mut self.press_peak,
+                );
                 let pause = self.buffer.pause(&owned_loudness);
                 (&owned_loudness, pause)
             }
