@@ -30,28 +30,9 @@ pub(super) struct Focus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum UnsettableSelection {
-    Editable,
-    Highlight { fixed_caret: cf::Index },
-}
-
-impl UnsettableSelection {
-    pub(super) fn highlight(
-        self,
-        selection: cf::Range,
-        settable: impl FnOnce() -> Option<bool>,
-    ) -> Option<cf::Index> {
-        let Self::Highlight { fixed_caret } = self else {
-            return None;
-        };
-        (selection.len > 0 && settable() == Some(false)).then_some(fixed_caret)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ShownCaret {
     Selection(cf::Range),
-    Highlight(cf::Index),
+    Blocked,
     /// xterm.js rewrites its hidden input, so its selection can't confirm typing.
     /// Its frame tracks the cursor but can drift after scrolling or a right-click.
     Element,
@@ -60,12 +41,9 @@ pub(super) enum ShownCaret {
 
 /// The caret of `process`'s focused field, with unknown surroundings when the
 /// field hides them, is secure, or answers too slowly.
-pub(super) fn read(
-    process: u32,
-    unsettable: UnsettableSelection,
-) -> (Caret, Result<Focus, Refusal>) {
+pub(super) fn read(process: u32) -> (Caret, Result<Focus, Refusal>) {
     let deadline = Instant::now() + READ_BUDGET;
-    let focus = read_focus_with(process, unsettable, deadline);
+    let focus = read_focus(process, deadline);
     let caret = focus
         .as_ref()
         .map_err(|refusal| refusal.reason())
@@ -80,14 +58,6 @@ pub(super) fn read(
 /// Refuses a focus that takes no text: a password field, a control, or
 /// anything in a web page or a list short of a text field.
 pub(super) fn read_focus(process: u32, deadline: Instant) -> Result<Focus, Refusal> {
-    read_focus_with(process, UnsettableSelection::Editable, deadline)
-}
-
-pub(super) fn read_focus_with(
-    process: u32,
-    unsettable: UnsettableSelection,
-    deadline: Instant,
-) -> Result<Focus, Refusal> {
     use Refusal::{NoText, Unreadable};
     // `prepare` checked this before recording; it may have turned on since.
     if super::secure_input_enabled() {
@@ -100,25 +70,27 @@ pub(super) fn read_focus_with(
         .ok_or(NoText("nothing has focus"))?;
     let role = element::role(&element, deadline).map_err(Unreadable)?;
     let subrole = element::subrole(&element, deadline).map_err(Unreadable)?;
-    let selection = match kind(&role, subrole.as_deref()) {
+    let shown = match kind(&role, subrole.as_deref()) {
         Kind::Never => return Err(NoText("focus takes no text")),
-        Kind::Text => element::selection(&element, deadline).ok(),
-        Kind::Other => None,
-    };
-    if selection.is_none()
-        && element::has_ancestor(&element, &application, takes_keys_only_in_text, deadline)
-            .map_err(Unreadable)?
-    {
-        return Err(NoText("a page or a list takes keys only in a text field"));
-    }
-    let shown = match selection {
-        Some(selection) => {
+        Kind::Text => {
             let classes = element::dom_classes(&element, deadline).map_err(Unreadable)?;
-            shown_caret(unsettable, selection, &classes, || {
-                element::is_selection_settable(&element, deadline).ok()
-            })
+            let selection = element::selection(&element, deadline).map_err(Unreadable)?;
+            shown_caret(
+                selection,
+                &classes,
+                || element::is_selection_settable(&element, deadline),
+                || element::is_selected_text_settable(&element, deadline),
+                || element::single_selection(&element, selection, deadline),
+            )
         }
-        None => ShownCaret::Unknown,
+        Kind::Other => {
+            if element::has_ancestor(&element, &application, takes_keys_only_in_text, deadline)
+                .map_err(Unreadable)?
+            {
+                return Err(NoText("a page or a list takes keys only in a text field"));
+            }
+            ShownCaret::Unknown
+        }
     };
     let focus = Focus {
         application,
@@ -133,8 +105,12 @@ impl Focus {
     pub(super) fn selection(&self) -> Option<cf::Range> {
         match self.shown {
             ShownCaret::Selection(selection) => Some(selection),
-            ShownCaret::Highlight(_) | ShownCaret::Element | ShownCaret::Unknown => None,
+            ShownCaret::Blocked | ShownCaret::Element | ShownCaret::Unknown => None,
         }
+    }
+
+    pub(super) fn needs_clear_selection(&self) -> bool {
+        self.shown == ShownCaret::Blocked || self.selection().is_some_and(|range| range.len > 0)
     }
 
     // An element that lost focus still answers for itself.
@@ -242,15 +218,24 @@ fn takes_keys_only_in_text(container: &str) -> bool {
 }
 
 fn shown_caret(
-    unsettable: UnsettableSelection,
     selection: cf::Range,
     classes: &[String],
-    settable: impl FnOnce() -> Option<bool>,
+    range_writable: impl FnOnce() -> Result<bool, &'static str>,
+    text_writable: impl FnOnce() -> Result<bool, &'static str>,
+    confirm: impl FnOnce() -> Option<bool>,
 ) -> ShownCaret {
-    if classes.iter().any(|class| class == TERMINAL_INPUT_CLASS) {
+    let hidden = classes.iter().any(|class| class == TERMINAL_INPUT_CLASS);
+    // A screen highlight and unfinished input-method text can report the
+    // same range. Only an editor that can replace it gets a choice to bind.
+    if selection.len > 0 && (hidden || range_writable() != Ok(true) || text_writable() != Ok(true))
+    {
+        return ShownCaret::Blocked;
+    }
+    if confirm() != Some(true) {
+        return ShownCaret::Blocked;
+    }
+    if hidden {
         ShownCaret::Element
-    } else if let Some(fixed_caret) = unsettable.highlight(selection, settable) {
-        ShownCaret::Highlight(fixed_caret)
     } else {
         ShownCaret::Selection(selection)
     }
@@ -372,77 +357,86 @@ mod tests {
     }
 
     #[test]
-    fn a_web_terminals_hidden_input_shows_the_caret_without_its_selection() {
-        let selection = cf::Range { loc: 6, len: 3 };
-
-        assert_eq!(
+    fn a_web_terminal_exposes_a_position_only_without_a_selection() {
+        let shown = |len| {
             shown_caret(
-                UnsettableSelection::Highlight { fixed_caret: 0 },
-                selection,
+                cf::Range { loc: 6, len },
                 &["xterm-helper-textarea".into()],
-                || panic!("hidden terminal input never asks settability"),
-            ),
-            ShownCaret::Element
-        );
-        assert_eq!(
-            shown_caret(
-                UnsettableSelection::Editable,
-                selection,
-                &["native-edit-context".into()],
-                || Some(false),
-            ),
-            ShownCaret::Selection(selection)
-        );
+                || Ok(true),
+                || Ok(true),
+                || Some(true),
+            )
+        };
+        assert_eq!(shown(0), ShownCaret::Element);
+        assert_eq!(shown(3), ShownCaret::Blocked);
     }
 
     #[test]
-    fn only_selected_text_a_screen_cannot_set_is_a_highlight() {
-        for unsettable in [
-            UnsettableSelection::Highlight { fixed_caret: 0 },
-            UnsettableSelection::Editable,
-        ] {
-            for len in [0, 3] {
-                for settable in [Some(false), Some(true), None] {
-                    let selection = cf::Range { loc: 6, len };
-                    let asks =
-                        matches!(unsettable, UnsettableSelection::Highlight { .. }) && len > 0;
-                    let shown = shown_caret(unsettable, selection, &[], || {
-                        assert!(asks, "{unsettable:?} with {len} selected is never asked");
-                        settable
-                    });
-                    let expected = if asks && settable == Some(false) {
-                        ShownCaret::Highlight(0)
-                    } else {
-                        ShownCaret::Selection(selection)
-                    };
-                    assert_eq!(shown, expected, "{unsettable:?}, {len}, {settable:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn an_unsettable_editable_selection_stops_the_return() {
+    fn a_verified_selection_is_replaced_once_and_the_new_caret_confirms_return() {
         use super::super::{Anchoring, Observation, Post};
 
-        let focus = |loc, len| Focus {
+        let chosen = cf::Range { loc: 6, len: 3 };
+        let after = cf::Range { loc: 11, len: 0 };
+        let focus = |first, next| Focus {
             application: ax::UiElement::with_app_pid(1),
             element: ax::UiElement::with_app_pid(1),
-            shown: shown_caret(
-                UnsettableSelection::Editable,
-                cf::Range { loc, len },
-                &[],
-                || Some(false),
-            ),
+            shown: shown_caret(first, &[], || Ok(true), || Ok(true), || Some(first == next)),
         };
+        let field = Default::default();
         let mut press = Anchoring::Pending;
-        press.start(Ok(focus(3, 0)), &Default::default());
+        press.start(Ok(focus(chosen, chosen)), &field);
+        let look = press.look(Ok(focus(chosen, chosen)), Post::Segment, Instant::now());
+        press.accept(look.unwrap().unwrap(), &field).unwrap();
         press.after_typing("hello", Observation::OnNextPost);
+        for (first, next) in [(chosen, chosen), (after, chosen), (chosen, after)] {
+            assert!(matches!(
+                press.look(Ok(focus(first, next)), Post::Return, Instant::now()),
+                Err(DeliveryError::TextSelected)
+            ));
+        }
+        assert!(matches!(
+            press.look(Ok(focus(after, after)), Post::Return, Instant::now()),
+            Ok(Some(super::super::LastLook::Caret(11)))
+        ));
+    }
 
-        let deadline = Instant::now() + READ_BUDGET;
-        let composition = press.look(Ok(focus(8, 2)), Post::Return, deadline);
+    #[test]
+    fn only_a_stable_writable_selection_can_be_chosen_for_replacement() {
+        use super::super::{Anchoring, Post};
 
-        assert!(matches!(composition, Err(DeliveryError::TextSelected)));
+        let selection = cf::Range { loc: 6, len: 3 };
+        let focus = |shown| Focus {
+            application: ax::UiElement::with_app_pid(1),
+            element: ax::UiElement::with_app_pid(1),
+            shown,
+        };
+        let yes = Ok(true);
+        let unknown = Err("no answer");
+        let editable = shown_caret(selection, &[], || yes, || yes, || Some(true));
+        for (range, text, stable) in [
+            (Ok(false), yes, Some(true)),
+            (unknown, yes, Some(true)),
+            (yes, Ok(false), Some(true)),
+            (yes, unknown, Some(true)),
+            (yes, yes, Some(false)),
+            (yes, yes, None),
+        ] {
+            let uncertain = shown_caret(selection, &[], || range, || text, || stable);
+            for (first, last) in [(editable, uncertain), (uncertain, editable)] {
+                let mut press = Anchoring::Pending;
+                press.start(Ok(focus(first)), &Default::default());
+                for post in [Post::Segment, Post::ClosingSpace, Post::Return] {
+                    assert!(matches!(
+                        press.look(Ok(focus(last)), post, Instant::now()),
+                        Err(DeliveryError::TextSelected)
+                    ));
+                }
+                assert!(matches!(
+                    press.look(Ok(focus(editable)), Post::Segment, Instant::now()),
+                    Err(DeliveryError::TextSelected)
+                ));
+            }
+        }
     }
 
     #[test]

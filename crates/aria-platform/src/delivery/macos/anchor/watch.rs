@@ -8,7 +8,7 @@ use aria_primitives::cancel::CancelToken;
 use cidre::{arc, ax, cf};
 
 use super::super::{front_process_id, secure_input_enabled};
-use super::{CATCH_UP_BUDGET, FocusLoss, POLL_INTERVAL, element, selection_end, units_of};
+use super::{CATCH_UP_BUDGET, FocusLoss, POLL_INTERVAL, element, units_of};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Evidence {
@@ -335,10 +335,10 @@ impl<'r> Landing<'r> {
 
     fn check<F: FieldView>(&mut self, field: &F) -> Option<Evidence> {
         let selection = field.selection()?;
-        if selection.loc == self.expected
-            && (selection.len == 0
-                || selection_end(selection).is_some_and(|end| field.length() == Some(end)))
-        {
+        if selection.len > 0 {
+            return Some(Evidence::Unconfirmed);
+        }
+        if selection.loc == self.expected {
             return Some(Evidence::Landed(Seen::Caret));
         }
         if self.first_check == FirstCheck::EndsUnsettable
@@ -500,7 +500,7 @@ mod tests {
 
         for post in [Post::Segment, Post::ClosingSpace, Post::Return] {
             assert!(matches!(
-                anchor.check(post, super::super::caret::UnsettableSelection::Editable),
+                anchor.check(post),
                 Err(DeliveryError::TargetChanged)
             ));
         }
@@ -545,7 +545,6 @@ mod tests {
         for (tracking, first_check) in [
             (Tracking::Caret, Some(FirstCheck::KeepsPolling)),
             (Tracking::Untested(0), Some(FirstCheck::EndsUnsettable)),
-            (Tracking::FixedCaret(0), Some(FirstCheck::EndsUnsettable)),
             (Tracking::Field, None),
         ] {
             let (watch, next_request) = posted_requests();
@@ -565,16 +564,6 @@ mod tests {
                 assert!(!anchoring.insertion_pending());
             }
         }
-
-        let (watch, _) = posted_requests();
-        let mut anchor = anchor_with(CaretTrack::from_highlight(0));
-        anchor.watch = Some(watch);
-        anchor.after_typing(
-            "hello",
-            super::super::Observation::Background(FocusLoss::Recheck),
-        );
-        anchor.after_closing_space(" ");
-        assert!(!anchor.watch.as_mut().unwrap().poll_pending());
     }
 
     #[test]
@@ -663,16 +652,16 @@ mod tests {
                 caret,
             ),
             (
-                "inline completion selects the rest",
+                "a selection to the end does not confirm a landing",
                 KeepsPolling,
                 &[FakeField::caret(5, 3).text(8, "")],
-                caret,
+                Some(Evidence::Unconfirmed),
             ),
             (
                 "a selection short of the end",
                 KeepsPolling,
                 &[FakeField::caret(5, 2).text(8, "")],
-                None,
+                Some(Evidence::Unconfirmed),
             ),
             (
                 "unsettable caret on the first check",

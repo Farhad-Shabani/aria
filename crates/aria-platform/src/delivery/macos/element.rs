@@ -214,10 +214,31 @@ pub(super) fn selection(
         .attr_value(ax::attr::selected_text_range())
         .map_err(|_| "no selection")?;
     let selection = selection_range(&selection).ok_or("selection is not a range")?;
-    if selection.loc < 0 || selection.len < 0 {
+    if selection.loc < 0 || selection.len < 0 || selection.loc.checked_add(selection.len).is_none()
+    {
         return Err("selection out of range");
     }
     Ok(selection)
+}
+
+pub(super) fn single_selection(
+    field: &ax::UiElement,
+    expected: cf::Range,
+    deadline: Instant,
+) -> Option<bool> {
+    limit(field, deadline).ok()?;
+    // AXSelectedTextRange alone can describe only the primary selection.
+    match field.attr_value(ax::attr::selected_text_ranges()) {
+        Ok(ranges) => {
+            let mut ranges = items(&ranges)?;
+            if ax_value(ranges.next()?)?.cf_range()? != expected || ranges.next().is_some() {
+                return Some(false);
+            }
+        }
+        Err(error) if is_absent(error) => {}
+        Err(_) => return None,
+    }
+    Some(selection(field, deadline).ok()? == expected)
 }
 
 pub(super) fn is_selection_settable(

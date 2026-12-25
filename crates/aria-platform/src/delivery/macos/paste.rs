@@ -48,12 +48,6 @@ pub(super) fn is_terminal(bundle_id: &str) -> bool {
         )
 }
 
-/// Ghostty reports screen highlights as unsettable selections and offset `0` when clear.
-/// kitty marks unfinished input-method text the same way, where Return commits it.
-pub(super) fn screen_highlight_fixed_caret(bundle_id: &str) -> Option<cf::Index> {
-    (bundle_id == ghostty::BUNDLE_ID).then_some(0)
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Unpasted {
     /// Paste wasn't pressed, so nothing reached the app.
