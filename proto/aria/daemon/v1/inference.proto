@@ -113,6 +113,10 @@ message InferenceSegment {
   // closing_mark_before. A mark without it comes from a sender that
   // predates this field, and is not typed.
   optional string marked_word_before = 7;
+  // Whether the decode wrote a comma after the word before the segment.
+  // Present only when sentence_ended_before is false. Absent then, the sender
+  // predates this field and may have heard one.
+  optional bool comma_before = 8;
 }
 
 enum ClosingMark {

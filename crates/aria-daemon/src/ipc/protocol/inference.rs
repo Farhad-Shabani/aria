@@ -146,11 +146,19 @@ impl From<Event> for wire::InferenceResponse {
                     }
                     TranscriptUpdate::Finalized(segment) => {
                         let marked = segment.boundary_before().marked_word();
+                        let comma_before = match segment.boundary_before() {
+                            HeardBoundary::GoesOn => Some(false),
+                            HeardBoundary::GoesOnAfterComma => Some(true),
+                            HeardBoundary::Unknown
+                            | HeardBoundary::Ended
+                            | HeardBoundary::Marked(_) => None,
+                        };
                         wire::inference_update::Body::Finalized(wire::InferenceSegment {
                             sentence_ended_before: segment.sentence_ended_before(),
                             closing_mark_before: marked
                                 .map(|marked| wire_closing_mark(marked.mark()).into()),
                             marked_word_before: marked.map(|marked| marked.word().to_owned()),
+                            comma_before,
                             source_window: segment.source_window().map(wire_span),
                             words: segment
                                 .word_spans()
@@ -271,9 +279,15 @@ fn finalized(
         segment.sentence_ended_before,
         segment.closing_mark_before,
         segment.marked_word_before,
+        segment.comma_before,
     ) {
-        (ended, None, None) => ended.into(),
-        (Some(true), Some(mark), word) => match marked_word(mark, word)? {
+        (Some(false), None, None, Some(false)) => HeardBoundary::GoesOn,
+        // A sender that predates the comma may have heard one. Reading one that
+        // isn't there only keeps a repeat, and missing one drops a meant word.
+        (Some(false), None, None, Some(true) | None) => HeardBoundary::GoesOnAfterComma,
+        (None, None, None, None) => HeardBoundary::Unknown,
+        (Some(true), None, None, None) => HeardBoundary::Ended,
+        (Some(true), Some(mark), word, None) => match marked_word(mark, word)? {
             Some(marked) => HeardBoundary::Marked(marked),
             None => HeardBoundary::Ended,
         },
@@ -476,6 +490,7 @@ mod tests {
         for boundary in [
             HeardBoundary::Unknown,
             HeardBoundary::GoesOn,
+            HeardBoundary::GoesOnAfterComma,
             HeardBoundary::Ended,
             marked.clone(),
         ] {
@@ -490,6 +505,18 @@ mod tests {
             Some(false)
         );
         assert_eq!(finalized_mut(&mut goes_on).closing_mark_before, None);
+
+        let mut older = goes_on;
+        finalized_mut(&mut older).comma_before = None;
+        assert_eq!(
+            decoded_segment(older).boundary_before(),
+            &HeardBoundary::GoesOnAfterComma
+        );
+        for boundary in [HeardBoundary::Unknown, HeardBoundary::Ended, marked.clone()] {
+            let mut invalid = sent(boundary.clone());
+            finalized_mut(&mut invalid).comma_before = Some(true);
+            assert!(Event::try_from(invalid).is_err(), "{boundary:?}");
+        }
 
         let question = sent(marked);
         assert_eq!(
@@ -571,6 +598,7 @@ mod tests {
                     sentence_ended_before: None,
                     closing_mark_before: None,
                     marked_word_before: None,
+                    comma_before: None,
                     source_window: None,
                     words: Vec::new(),
                     span: Some(wire::InferenceSpan {

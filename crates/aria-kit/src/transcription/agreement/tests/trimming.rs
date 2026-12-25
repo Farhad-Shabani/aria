@@ -361,12 +361,13 @@ fn only_a_closing_repeat_covering_the_waiting_audio_retracts_the_tail(
 }
 
 #[rstest::rstest]
-#[case::continues("one", Some(false))]
-#[case::ends("one.", Some(true))]
-#[case::unknown("", None)]
+#[case::continues("one", HeardBoundary::GoesOn)]
+#[case::continues_after_a_comma("one,", HeardBoundary::GoesOnAfterComma)]
+#[case::ends("one.", HeardBoundary::Ended)]
+#[case::unknown("", HeardBoundary::Unknown)]
 fn a_waiting_tail_uses_the_last_lookback_even_when_it_adds_no_words(
     #[case] last: &str,
-    #[case] ended: Option<bool>,
+    #[case] heard: HeardBoundary,
 ) {
     const SPOKEN: [Spoken; 2] = across_pause("one.", "two", 1.5, 1.9);
     let run = replay(cadence(20_000), &SPOKEN, 2.1, |window| {
@@ -379,7 +380,7 @@ fn a_waiting_tail_uses_the_last_lookback_even_when_it_adds_no_words(
         }
     });
     assert_eq!(run.segments, ["one.", "two"]);
-    assert_eq!(run.ended_before, [HeardBoundary::Unknown, ended.into()]);
+    assert_eq!(run.ended_before, [HeardBoundary::Unknown, heard]);
 }
 
 #[test]

@@ -47,6 +47,9 @@ pub enum HeardBoundary {
     Unknown,
     /// The sentence before goes on into the segment.
     GoesOn,
+    /// As [`GoesOn`](Self::GoesOn), after a comma. It names no word, since a
+    /// comma read on the wrong word only keeps a repeat.
+    GoesOnAfterComma,
     /// A sentence ended, and the decode wrote no mark there, or none known
     /// to be on a word that went out.
     Ended,
@@ -63,6 +66,9 @@ pub enum SentenceBoundary {
     Unknown,
     /// The sentence before goes on into the text.
     GoesOn,
+    /// As [`GoesOn`](Self::GoesOn), after a comma, so words said again there
+    /// may be meant: "if you do, do it today".
+    GoesOnAfterComma,
     /// A sentence ended, with no mark to type there.
     Ended,
     /// A sentence ended on the last word typed, which this mark closes.
@@ -134,16 +140,6 @@ impl std::fmt::Debug for MarkedWord {
     }
 }
 
-impl From<Option<bool>> for HeardBoundary {
-    fn from(ended: Option<bool>) -> Self {
-        match ended {
-            None => Self::Unknown,
-            Some(false) => Self::GoesOn,
-            Some(true) => Self::Ended,
-        }
-    }
-}
-
 impl HeardBoundary {
     /// How a decode that wrote `text` before a segment heard the boundary:
     /// ended by the one mark that closes `text`, and going on after a mark
@@ -151,6 +147,7 @@ impl HeardBoundary {
     pub(crate) fn after(text: &str) -> Self {
         match closing(text) {
             Some((word, mark)) => Self::Marked(MarkedWord::new(word, mark)),
+            None if text.ends_with(',') => Self::GoesOnAfterComma,
             None => Self::GoesOn,
         }
     }
@@ -160,7 +157,7 @@ impl HeardBoundary {
     pub fn ended(&self) -> Option<bool> {
         match self {
             Self::Unknown => None,
-            Self::GoesOn => Some(false),
+            Self::GoesOn | Self::GoesOnAfterComma => Some(false),
             Self::Ended | Self::Marked(_) => Some(true),
         }
     }
@@ -168,7 +165,7 @@ impl HeardBoundary {
     pub fn marked_word(&self) -> Option<&MarkedWord> {
         match self {
             Self::Marked(marked) => Some(marked),
-            Self::Unknown | Self::GoesOn | Self::Ended => None,
+            Self::Unknown | Self::GoesOn | Self::GoesOnAfterComma | Self::Ended => None,
         }
     }
 
@@ -186,6 +183,7 @@ impl HeardBoundary {
         match self {
             Self::Unknown => SentenceBoundary::Unknown,
             Self::GoesOn => SentenceBoundary::GoesOn,
+            Self::GoesOnAfterComma => SentenceBoundary::GoesOnAfterComma,
             Self::Marked(marked) if marked.is(last_word) => SentenceBoundary::Marked(marked.mark),
             Self::Ended | Self::Marked(_) => SentenceBoundary::Ended,
         }
@@ -196,6 +194,7 @@ impl SentenceBoundary {
     pub(crate) fn after(text: &str) -> Self {
         match closing(text) {
             Some((_, mark)) => Self::Marked(mark),
+            None if text.ends_with(',') => Self::GoesOnAfterComma,
             None => Self::GoesOn,
         }
     }
@@ -301,7 +300,7 @@ impl SentenceEnds {
     pub(crate) fn reads_on(&self, before: SentenceBoundary) -> bool {
         match before {
             SentenceBoundary::Unknown => !self.is_deferring(),
-            SentenceBoundary::GoesOn => true,
+            SentenceBoundary::GoesOn | SentenceBoundary::GoesOnAfterComma => true,
             SentenceBoundary::Ended | SentenceBoundary::Marked(_) => false,
         }
     }
@@ -319,7 +318,10 @@ impl SentenceEnds {
 /// so that sentence's closing mark drops. Only a reading says so: without
 /// one, the mark stays as the recognizer wrote it.
 pub(crate) fn goes_on(before: SentenceBoundary) -> bool {
-    before == SentenceBoundary::GoesOn
+    matches!(
+        before,
+        SentenceBoundary::GoesOn | SentenceBoundary::GoesOnAfterComma
+    )
 }
 
 /// A letter or digit of a script written with spaces between words, the

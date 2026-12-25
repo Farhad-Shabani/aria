@@ -482,9 +482,17 @@ pub(super) mod tests {
     use super::super::vocabulary::{PersonalRules, Term};
     use super::*;
 
+    fn boundary(sentence_ended_before: Option<bool>) -> HeardBoundary {
+        match sentence_ended_before {
+            None => HeardBoundary::Unknown,
+            Some(false) => HeardBoundary::GoesOn,
+            Some(true) => HeardBoundary::Ended,
+        }
+    }
+
     fn typed(corrector: &mut SegmentCorrector<'_>, segment: &str, ended: Option<bool>) -> String {
         corrector
-            .push(segment, &ended.into())
+            .push(segment, &boundary(ended))
             .map(|punctuated| punctuated.text)
             .unwrap_or_default()
     }
@@ -667,7 +675,7 @@ pub(super) mod tests {
         let _ = corrector.push("use H T T P", &HeardBoundary::Unknown);
 
         let next = corrector
-            .push("S now", &sentence_ended_before.into())
+            .push("S now", &boundary(sentence_ended_before))
             .unwrap();
 
         assert_eq!(next.text, typed);
@@ -702,7 +710,7 @@ pub(super) mod tests {
     ) -> String {
         let mut corrector = SegmentCorrector::new(vocabulary).with_writing(writing);
         for (piece, sentence_ended_before) in pieces {
-            let _ = corrector.push(piece, &(*sentence_ended_before).into());
+            let _ = corrector.push(piece, &boundary(*sentence_ended_before));
         }
         corrector.finish().text
     }
