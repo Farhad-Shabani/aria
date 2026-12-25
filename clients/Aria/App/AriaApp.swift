@@ -1,6 +1,5 @@
 import SwiftUI
 
-@main
 struct AriaApp: App {
     private static let userGuide = "https://ariavoice.dev/user-guide/"
 

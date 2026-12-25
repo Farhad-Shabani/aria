@@ -137,5 +137,7 @@ schemes:
       # writes lists and units its own way.
       language: en
       region: US
+      environmentVariables:
+        ARIA_TEST_HOST: "1"
       targets:
         - AriaTests
