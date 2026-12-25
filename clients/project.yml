@@ -119,6 +119,7 @@ targets:
     sources:
       - path: Tests/AriaTests
       - path: InputMethod/Composer.swift
+      - path: InputMethod/SelfRemoval.swift
     dependencies:
       - target: Aria
     settings:
