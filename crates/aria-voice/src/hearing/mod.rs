@@ -896,8 +896,6 @@ mod tests {
                 &cancel,
             )
             .unwrap();
-            // Leave capture open through the silence so the decoder waits for
-            // more speech.
             writer.push(&[0.5; SECOND as usize]);
             writer.push(&[0.0; 6 * SECOND as usize]);
 

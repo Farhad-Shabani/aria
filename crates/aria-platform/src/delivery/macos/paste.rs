@@ -48,9 +48,8 @@ pub(super) fn is_terminal(bundle_id: &str) -> bool {
         )
 }
 
-/// Only Ghostty reports highlighted screen text as an unsettable selection,
-/// and `(0, 0)` once nothing is highlighted. kitty reports an input method's
-/// composition as an unsettable selection too, where Return commits it.
+/// Ghostty reports screen highlights as unsettable selections and offset `0` when clear.
+/// kitty marks unfinished input-method text the same way, where Return commits it.
 pub(super) fn screen_highlight_fixed_caret(bundle_id: &str) -> Option<cf::Index> {
     (bundle_id == ghostty::BUNDLE_ID).then_some(0)
 }

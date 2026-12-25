@@ -228,8 +228,6 @@ impl InsertionTarget {
         }
     }
 
-    /// The last look before text or a Return posts. `press` is absent for a
-    /// target that types once.
     fn check_focus(
         &self,
         press: Option<(&Anchoring, Post)>,

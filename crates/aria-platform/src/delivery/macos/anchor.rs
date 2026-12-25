@@ -403,9 +403,6 @@ impl Post {
 
 #[derive(Debug, PartialEq, Eq)]
 struct CaretTrack {
-    /// Expected UTF-16 offset after the typed text. A press that starts on a
-    /// highlight leaves this `None`, so the typed ending must confirm the
-    /// caret.
     expected: Option<cf::Index>,
     /// The end of the text typed last. `None` before the first segment.
     ending: Option<String>,
@@ -417,8 +414,6 @@ enum Tracking {
     /// Holds the caret's offset before the first segment, until a check
     /// judges it.
     Untested(cf::Index),
-    /// The field cannot set its selection, so only this offset counts as a
-    /// fixed caret. Any other offset means the caret moves with text.
     FixedCaret(cf::Index),
     /// The caret moves with typed text, so it shows where typing goes.
     Caret,
@@ -467,7 +462,7 @@ impl CaretTrack {
         if selection.len == 0 && self.tracking == Tracking::FixedCaret(selection.loc) {
             return Verdict::Fixed;
         }
-        // The same ending may already have been there before the first post.
+        // The same ending may already sit before the first post.
         if selection.len == 0 && self.is_unconfirmed_start(selection.loc) {
             return Verdict::Behind(selection.loc);
         }
@@ -675,8 +670,6 @@ impl Anchor {
         }
     }
 
-    // Before typing, discard any track. An earlier read may have stored the
-    // highlight's offset as the caret.
     fn see_highlight(&mut self, fixed_caret: cf::Index) {
         match &mut self.caret {
             Some(track) if track.ending.is_some() => track.see_highlight(),
@@ -812,8 +805,8 @@ impl Anchor {
             .settle(settled, insertion)
     }
 
-    /// Observe before marking the caret as moving. Otherwise, undo back to a
-    /// start that followed the same words passes as landed text.
+    /// Observes before marking the caret as moving.
+    /// Otherwise, undoing to a start after matching words passes as landed.
     fn check_landed_with(
         &mut self,
         seen: Seen,
@@ -910,7 +903,7 @@ impl Anchor {
             return false;
         }
         match &self.caret {
-            // `verdict` rejects any selection other than an inline completion.
+            // Only inline completions pass the selection check that follows.
             Some(CaretTrack {
                 ending: Some(_),
                 tracking,
@@ -1735,8 +1728,6 @@ mod tests {
 
             assert!(matches!(looked, Err(DeliveryError::TextSelected)));
         }
-        // Unsettable selections outside Ghostty (like kitty's IME composition)
-        // must fail even after fixed-caret tracking falls back to the field.
         for post in [Post::Segment, Post::Return] {
             let looked =
                 field.look_with(&focus(1, selection), post, soon(), || Ok(false), |_| Ok(()));

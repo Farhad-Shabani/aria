@@ -31,11 +31,7 @@ pub(super) struct Focus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum UnsettableSelection {
-    /// Typing or Return acts on the selection (the default, including IME
-    /// compositions in kitty).
     Editable,
-    /// Highlights terminal output that typing never replaces, and reports
-    /// `fixed_caret` once nothing is highlighted.
     Highlight { fixed_caret: cf::Index },
 }
 
@@ -55,8 +51,6 @@ impl UnsettableSelection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ShownCaret {
     Selection(cf::Range),
-    /// Highlighted terminal output that typing never replaces; holds the
-    /// offset the terminal reports once nothing is highlighted.
     Highlight(cf::Index),
     /// xterm.js rewrites its hidden input, so its selection can't confirm typing.
     /// Its frame tracks the cursor but can drift after scrolling or a right-click.
