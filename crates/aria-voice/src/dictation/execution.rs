@@ -233,6 +233,9 @@ pub enum DictationError {
 
     #[error("text delivery failed: {0}")]
     Delivery(#[source] aria_platform::delivery::DeliveryError),
+
+    #[error("the dictation crashed")]
+    Crashed,
 }
 
 impl From<aria_platform::delivery::DeliveryError> for DictationError {
@@ -298,7 +301,7 @@ impl From<&DictationError> for RpcErrorCode {
     fn from(error: &DictationError) -> Self {
         match error {
             DictationError::Busy => Self::Busy,
-            DictationError::RecordingAlreadyStarted => Self::Internal,
+            DictationError::RecordingAlreadyStarted | DictationError::Crashed => Self::Internal,
             DictationError::StreamingDeliveryUnavailable => Self::InvalidRequest,
             DictationError::Cancelled => Self::Cancelled,
             DictationError::OverallTimeout(_) => Self::OverallTimeout,
@@ -521,6 +524,21 @@ impl ExecutionControl {
         !self.should_stop() && self.settle(Settlement::Cancelled)
     }
 
+    /// Runs `work`. A crash in it ends the press as any failure does, or as
+    /// the cancellation the person had already asked for.
+    pub(crate) fn catching_crash<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, DictationError>,
+    ) -> Result<T, DictationError> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_crash| {
+            Err(if self.is_cancelled() {
+                DictationError::Cancelled
+            } else {
+                DictationError::Crashed
+            })
+        })
+    }
+
     /// Settles the dictation with its result. False when Escape cancelled
     /// it first: the result is then dropped.
     pub(crate) fn finish(&self) -> bool {
@@ -626,6 +644,10 @@ impl ExecutionControl {
                 Ordering::Acquire,
             )
             .is_ok()
+    }
+
+    fn recording_started(&self) -> bool {
+        self.recording_state.load(Ordering::Acquire) != RecordingState::NotStarted as u8
     }
 
     /// Holds Return back until the returned value disarms or drops, so
@@ -964,19 +986,17 @@ where
             control,
             discard: true,
         };
-        let execute = std::panic::AssertUnwindSafe(|| {
-            self.executor.execute(settings, audio, control, events)
-        });
-        let result = std::panic::catch_unwind(execute).unwrap_or_else(|crash| {
-            // `claim` is still held. The terminal stage names no recording,
-            // so one sent after the claim drops would end the next press.
-            if control.is_cancelled() {
-                control.announce_terminal_stage(DictationStage::Cancelled, events);
-                return Err(DictationError::Cancelled);
-            }
-            control.announce_terminal_stage(DictationStage::Failed(RpcErrorCode::Internal), events);
-            std::panic::resume_unwind(crash)
-        });
+        let result =
+            control.catching_crash(|| self.executor.execute(settings, audio, control, events));
+        // The executor announces how its press ended. One that failed past
+        // that, as a crash in its own cleanup does, left a recording open.
+        // `claim` is still held: the stage names no recording, so one sent
+        // after the claim drops would end the next press.
+        if let Err(error) = &result
+            && control.recording_started()
+        {
+            control.announce_terminal_stage(DictationStage::ended_by(error.into()), events);
+        }
         if matches!(&result, Err(DictationError::Cancelled))
             && let Some(undo) = control.undo.get()
         {
@@ -2051,15 +2071,13 @@ mod tests {
             Arc::clone(&microphone),
         );
         let (events, stages) = announcing();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            coordinator.execute(
-                settings(StopMode::Manual),
-                EscapeRule::Passes,
-                CancelToken::new(),
-                &events,
-            )
-        }));
-        assert!(result.is_err());
+        let result = coordinator.execute(
+            settings(StopMode::Manual),
+            EscapeRule::Passes,
+            CancelToken::new(),
+            &events,
+        );
+        assert!(matches!(result, Err(DictationError::Crashed)));
         assert_eq!(*writes.lock().unwrap(), [1, 0]);
 
         let next = ExecutionControl::for_test();
@@ -2103,10 +2121,7 @@ mod tests {
             &DictationCoordinator<crate::dictation::testing::CrashesAfterRecording>,
             &DictationEventEmitter,
         ) -> Result<(), DictationError>,
-    ) -> (
-        Vec<&'static str>,
-        thread::Result<Result<(), DictationError>>,
-    ) {
+    ) -> (Vec<&'static str>, Result<(), DictationError>) {
         let microphone = Gate::new();
         let heard = Arc::new(Mutex::new(Vec::new()));
         let events = DictationEventEmitter::forwarded_by({
@@ -2131,9 +2146,7 @@ mod tests {
             Arc::clone(&microphone),
         );
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            press(&coordinator, &events)
-        }));
+        let outcome = press(&coordinator, &events);
 
         let heard = heard.lock().unwrap().clone();
         (heard, outcome)
@@ -2170,8 +2183,8 @@ mod tests {
 
         assert_eq!(local, ["recording", "transcribing", "failed"]);
         assert_eq!(pushed, local);
-        assert!(local_outcome.is_err());
-        assert!(pushed_outcome.is_err());
+        assert!(matches!(local_outcome, Err(DictationError::Crashed)));
+        assert!(matches!(pushed_outcome, Err(DictationError::Crashed)));
     }
 
     #[test]
@@ -2191,7 +2204,7 @@ mod tests {
         );
 
         assert_eq!(stages, ["recording", "cancelled"]);
-        assert!(matches!(outcome, Ok(Err(DictationError::Cancelled))));
+        assert!(matches!(outcome, Err(DictationError::Cancelled)));
     }
 
     #[test]
@@ -2257,15 +2270,13 @@ mod tests {
             },
             Gate::new(),
         );
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            coordinator.execute(
-                crate::dictation::testing::settings(DeliveryMode::Streaming, OutputMode::Insert),
-                EscapeRule::Cancels,
-                CancelToken::new(),
-                &DictationEventEmitter::unsubscribed(),
-            )
-        }));
-        assert!(result.is_err());
+        let result = coordinator.execute(
+            crate::dictation::testing::settings(DeliveryMode::Streaming, OutputMode::Insert),
+            EscapeRule::Cancels,
+            CancelToken::new(),
+            &DictationEventEmitter::unsubscribed(),
+        );
+        assert!(matches!(result, Err(DictationError::Crashed)));
         assert!(coordinator.active_undo().is_none());
         assert_eq!(Arc::strong_count(&field), 1);
         assert_eq!(*field.lock().unwrap(), "Draft: words");

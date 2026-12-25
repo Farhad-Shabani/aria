@@ -664,7 +664,9 @@ where
             self.rewrites.prepare(&settings.cleanup);
         }
 
-        let result = (|| {
+        // A crash ends as a failure, so what follows a failed press follows
+        // it too: history keeps the recording, and the sinks hear the end.
+        let result = control.catching_crash(|| {
             let heard = {
                 // Held while the press is heard: the meter ends with capture,
                 // and the pill has its next stage to draw by then.
@@ -723,7 +725,7 @@ where
                 text: finished.transcript.into_text(),
                 own_voice,
             })
-        })();
+        });
         // Settle cancellation before history can save audio from a failed recording.
         let result = if control.is_cancelled() || !control.finish() {
             Err(DictationError::Cancelled)
@@ -9352,10 +9354,12 @@ mod tests {
         );
     }
 
-    /// Refuses a press as it starts, or crashes on its first words.
+    /// Refuses a press as it starts, or crashes: on its first words, or as
+    /// it starts once the person has cancelled it.
     enum EndsEarly {
         Refusing,
         Crashing,
+        CrashingAfterEscape,
     }
 
     impl TranscriptSink for EndsEarly {
@@ -9364,11 +9368,15 @@ mod tests {
         fn dictation_started(
             &mut self,
             _settings: &DictationSettings,
-            _control: &Arc<ExecutionControl>,
+            control: &Arc<ExecutionControl>,
         ) -> Result<(), DictationError> {
             match self {
                 Self::Refusing => Err(DictationError::Busy),
                 Self::Crashing => Ok(()),
+                Self::CrashingAfterEscape => {
+                    assert!(control.cancel());
+                    panic!("the sink crashed")
+                }
             }
         }
 
@@ -9384,7 +9392,7 @@ mod tests {
     /// How a streaming press into `sinks` ends, and whether that came soon.
     /// Its recording is realtime and longer than the press's 5 s budget, so
     /// only a stop ends capture before the bound.
-    fn early_end<S>(sinks: S) -> (std::thread::Result<Result<Executed, DictationError>>, bool)
+    fn early_end<S>(sinks: S) -> (Result<Executed, DictationError>, bool)
     where
         S: TranscriptSink,
         S::Error: Into<DictationError>,
@@ -9404,15 +9412,13 @@ mod tests {
         let control = ExecutionControl::for_test();
         let started = std::time::Instant::now();
 
-        let ended = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            pipeline.execute(
-                settings(DeliveryMode::Streaming, OutputMode::Insert),
-                PressAudio::Captured,
-                &control,
-                &DictationEventEmitter::unsubscribed(),
-                &mut FixedNames(Arc::default()),
-            )
-        }));
+        let ended = pipeline.execute(
+            settings(DeliveryMode::Streaming, OutputMode::Insert),
+            PressAudio::Captured,
+            &control,
+            &DictationEventEmitter::unsubscribed(),
+            &mut FixedNames(Arc::default()),
+        );
 
         (ended, started.elapsed() < Duration::from_secs(2))
     }
@@ -9420,16 +9426,56 @@ mod tests {
     #[test]
     fn every_early_end_stops_the_recording() {
         let (refused, soon) = early_end(EndsEarly::Refusing);
-        assert!(matches!(refused, Ok(Err(DictationError::Busy))));
+        assert!(matches!(refused, Err(DictationError::Busy)));
         assert!(soon, "a refused start");
 
         let (failed, soon) = early_end(CallLog::default().failing_cursor());
-        assert!(matches!(failed, Ok(Err(DictationError::Delivery(_)))));
+        assert!(matches!(failed, Err(DictationError::Delivery(_))));
         assert!(soon, "a failed delivery");
 
         let (crashed, soon) = early_end(EndsEarly::Crashing);
-        assert!(crashed.is_err());
+        assert!(matches!(crashed, Err(DictationError::Crashed)));
         assert!(soon, "a crash");
+
+        let (cancelled, soon) = early_end(EndsEarly::CrashingAfterEscape);
+        assert!(matches!(cancelled, Err(DictationError::Cancelled)));
+        assert!(soon, "a crash after Escape");
+    }
+
+    #[test]
+    fn a_crash_ends_like_any_failed_press() {
+        let (_directory, capture) = capture();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::complete(Answering("hello")),
+            EndsEarly::Crashing,
+        );
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let events = DictationEventEmitter::forwarded_by({
+            let heard = Arc::clone(&heard);
+            move |event| match event {
+                super::super::DictationEvent::Stage(stage) => {
+                    heard.lock().unwrap().push(stage.label());
+                }
+                super::super::DictationEvent::Caption(caption) if caption.ended => {
+                    heard.lock().unwrap().push("captions ended");
+                }
+                _ => {}
+            }
+        });
+
+        let result = pipeline.run_observed(
+            settings(DeliveryMode::Complete, OutputMode::Insert),
+            &events,
+        );
+
+        assert!(matches!(result, Err(DictationError::Crashed)));
+        assert!(
+            heard
+                .lock()
+                .unwrap()
+                .ends_with(&["captions ended", "failed"])
+        );
     }
 
     #[test]
