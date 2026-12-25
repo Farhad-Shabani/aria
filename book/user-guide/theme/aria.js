@@ -137,8 +137,7 @@
 
   // ---------------------------------------------------------------- ground
   // The pictures stay dark in every theme, so none glares on a dark page.
-  // Behind them, the landing page's light on its horizon. The pill reads the
-  // plain color at the end (brightBehind).
+  // The plain color at the end tells brightBehind that the ground is dark.
   const GROUND = `background: radial-gradient(42% 26% at 72% 68%, rgba(150,240,215,.2), transparent), radial-gradient(90% 34% at 60% 70%, rgba(150,240,215,.1), transparent),
     linear-gradient(#0c0e10, #10171a 66%, #090b0c 78%) #0c0e10;
     box-shadow: inset 0 0 0 1px rgba(236,235,231,.08);`;
@@ -504,21 +503,21 @@
     .cast .kc { animation: kc .3s ease-out; }
     @keyframes kc { from { transform: scale(.9); opacity: .4; } }
     @media (prefers-reduced-motion: reduce) { .kc { animation: none; } }
-    /* Notes and Mail in macOS 27's dark colors. Their controls are scaled down to suit the small window; the typed text isn't. */
+    /* The controls are smaller than in the real Notes and Mail, so the typed text stands out. */
     .window { --second: rgba(255,255,255,.55); --hair: rgba(255,255,255,.12); position: relative; width: 88%; height: 76%; display: flex; flex-direction: column; box-sizing: border-box;
       border-radius: 12px; color: rgba(255,255,255,.85); background: #1e1e1e; overflow: hidden; transition: opacity .25s;
       box-shadow: inset 0 0 0 .5px rgba(255,255,255,.14), 0 0 0 .5px rgba(0,0,0,.8), 0 22px 60px rgba(0,0,0,.55); }
     .lights { position: absolute; left: 14px; top: 14px; display: flex; gap: 6px; }
     .lights i { width: 10px; height: 10px; }
     ${LIGHTS_CSS}
-    /* Buttons that don't fit wrap out of sight, as macOS drops them from a narrow window's toolbar. */
+    /* Buttons that don't fit wrap below the edge, out of sight. */
     .toolbar { flex: none; box-sizing: border-box; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px 8px; height: 38px; padding: 7px 7px 0 68px; overflow: hidden; }
     .capsule { flex: none; display: flex; height: 24px; border-radius: 12px; color: var(--second); background: rgba(255,255,255,.06); }
     .capsule svg { width: 14px; height: 14px; padding: 5px; fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; }
     .capsule text { fill: currentColor; stroke: none; font-size: 15.5px; }
     .capsule .dots { stroke-width: 2.4; }
     .capsule.send { background: #0091ff; color: #fff; }
-    /* Reversed, so Send is the last to go. */
+    /* Reversed, so Send is the last button to wrap out of sight. */
     .Mail .toolbar { flex-direction: row-reverse; border-bottom: 1px solid var(--hair); }
     .field { flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 6px; height: 28px; margin-left: 20px; font-size: 12px; border-bottom: 1px solid var(--hair); color: var(--second); }
     .field span { color: rgba(255,255,255,.85); }
@@ -580,7 +579,6 @@
   const capsule = (names, cls = "") => `<span class="capsule${cls}">${names.map((n) => `<svg viewBox="0 0 20 20" aria-hidden="true">${TOOL[n]}</svg>`).join("")}</span>`;
   // The typed letters, the cursor, the letters still to type, and the words only heard.
   const DOC = '<div class="doc"><span></span><i class="caret"></i><span class="ghost"></span><span class="ghost"></span></div>';
-  // What stands around the typed text in each app.
   const APPS = {
     Notes: `<div class="toolbar">${capsule(["compose"])}${capsule(["format", "checklist", "table", "clip"])}${capsule(["share", "more"])}</div>
       <div class="text"><div class="when">December 20, 2026 at 9:41 AM</div><b>Release plan</b>${DOC}</div>`,
@@ -651,19 +649,19 @@
       this.write();
     }
 
-    // Shows the typed letters, the cursor, the letters still to type, then the words only heard.
     write() {
       const { typed, heard } = this.state, text = this.words.join(" "), due = this.words.slice(0, typed).join(" ").length;
       this.letters = reduceMotion.matches ? due : Math.min(this.letters, due);
       const ink = text.slice(0, Math.floor(this.letters)), [inkEl, caret, dueEl, heardEl] = this.doc.children;
       if (inkEl.textContent !== ink) {
         inkEl.textContent = ink;
-        // Put back, it starts its blink again, so it holds steady while letters land.
+        // Reinserting the cursor restarts its blink, so it stays solid while letters land.
         this.doc.insertBefore(caret, dueEl);
       }
       const rest = text.slice(ink.length, due);
       if (dueEl.textContent !== rest) dueEl.textContent = rest;
-      // Only words heard while speaking show faint. Others keep their room, so a half-typed word doesn't jump lines.
+      // Only words heard while dictating show faint. The rest are hidden but keep
+      // their space, so a half-typed word doesn't jump lines.
       dueEl.classList.toggle("unheard", typed > heard);
       // Words already showing stay in place, so only a newly heard one fades in.
       for (const el of [...heardEl.children]) if (el.dataset.i < typed || el.dataset.i >= heard) el.remove();
@@ -708,7 +706,7 @@
         for (const [n, v] of Object.entries(this.pillAttrs)) this.pill.setAttribute(n, v);
         this.showPill(true);
       }
-      // A question or a prompt records too, but its words don't land at the cursor.
+      // A question or a prompt records too, but its spoken words don't land at the cursor.
       const { state, glow, prompt } = this.pillAttrs || {};
       this.doc.querySelector(".caret").classList.toggle("rec", state === "recording" && glow === undefined && !prompt);
       this.write();
