@@ -215,7 +215,7 @@ private struct MenuBarLabel: View {
                 poller.startPolling()
                 controller.trackHotkeys(settings)
                 controller.palette.track(poller, phonePairing: phonePairing)
-                controller.systemTranscriptionStatus.isAriaTurnedOff = { [weak poller] in poller?.isTurnedOff == true }
+                controller.systemTranscriptionStatus.isAriaTurnedOff = { [poller] in poller.isTurnedOff }
                 Task { await settings.sync() }
                 let health = controller.settingsHealth
                 Task { await health.refresh() }
