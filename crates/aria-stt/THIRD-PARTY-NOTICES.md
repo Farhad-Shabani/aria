@@ -33,8 +33,8 @@ SOFTWARE.
 
 ## Parakeet TDT 0.6B v3
 
-`src/parakeet/encoder-graph.onnx` is the encoder graph of NVIDIA's
-[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3),
+`src/parakeet/encoder-graph.onnx` is a modified copy of the encoder graph of
+NVIDIA's [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3),
 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It holds no
 trained weights.
 

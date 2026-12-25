@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(dir=source.parent) as folder:
     onnxruntime.InferenceSession(shapeless, options, providers=["CPUExecutionProvider"])
     simplified = folded.read_bytes()
 
-# Joining two serialized messages merges them. A test looks for this digest.
+# Joining two serialized messages merges them.
 origin = onnx.StringStringEntryProto(key="simplified_from", value=digest)
 simplified += onnx.ModelProto(metadata_props=[origin]).SerializeToString()
 (PARAKEET / "encoder-graph.onnx").write_bytes(simplified)

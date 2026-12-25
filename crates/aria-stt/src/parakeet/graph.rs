@@ -5,12 +5,11 @@ use sha2::{Digest, Sha256};
 use super::{ENCODER_FILE, ENCODER_WEIGHTS_FILE};
 
 /// The encoder graph with its constants folded and no shapes on its inputs,
-/// made by `scripts/parakeet-graph.py`. It reads the same weights and gives the
-/// same output.
+/// made by `scripts/parakeet-graph.py`. It reads the same weights.
 ///
 /// From the input shapes, ONNX Runtime works out a shape for every tensor, then
-/// compares each one with every freed buffer to find one to reuse. That took
-/// about half of a load.
+/// compares each one with every freed buffer to find one to reuse. In a graph
+/// this large, that takes much of the load.
 const SIMPLIFIED: &[u8] = include_bytes!("encoder-graph.onnx");
 
 /// SHA-256 of the graph [`SIMPLIFIED`] was made from. Any other graph may lay
@@ -18,7 +17,6 @@ const SIMPLIFIED: &[u8] = include_bytes!("encoder-graph.onnx");
 const SIMPLIFIED_FROM: &str = "4f04458dbde6d477c578de713e378243434b5ec86b17685a286228ce135a030f";
 const SIMPLIFIED_FROM_BYTES: u64 = 879_150;
 
-/// The graph to run in place of the one in `directory`, if there is one.
 pub(super) fn simplified(directory: &Path) -> Option<&'static [u8]> {
     let path = directory.join(ENCODER_FILE);
     // The size rules out most other graphs, which can be large, without a read.
@@ -125,7 +123,7 @@ mod tests {
             )
             .unwrap();
         }
-        // An empty `producer_version` changes the file's hash and nothing else.
+        // An empty `producer_version` changes the file, not what it computes.
         let path = original.path().join(ENCODER_FILE);
         let mut graph = std::fs::read(&path).unwrap();
         graph.extend([0x1a, 0]);

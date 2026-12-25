@@ -13,8 +13,8 @@ const LONGEST_READ: u64 = 1 << 30;
 /// session loads.
 ///
 /// ONNX Runtime touches the weights a page at a time, so a file that macOS has
-/// dropped from memory comes back in small reads. Asking for all of it at once
-/// reads it at the disk's full speed.
+/// dropped from memory comes back in small reads. Asking for it ahead brings it
+/// back in large ones.
 ///
 /// ONNX Runtime maps each tensor on its own, privately, and unmaps it once the
 /// GPU has a copy. macOS walks every cached page of the file for the first
@@ -60,10 +60,10 @@ fn read_ahead(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-#[allow(unsafe_code, reason = "mapping a file has no safe binding")]
+#[allow(unsafe_code, reason = "a private map has no safe binding")]
 fn map_privately(file: &File) -> io::Result<MmapRaw> {
-    // SAFETY: the map becomes raw at once, so no reference into it exists for a
-    // change to the file underneath to invalidate.
+    // SAFETY: the map becomes raw at once, so nothing borrows bytes that a
+    // change to the file could alter.
     unsafe { MmapOptions::new().map_copy(file) }.map(MmapRaw::from)
 }
 
@@ -94,7 +94,6 @@ mod tests {
         assert_eq!(HeldWeights::map(directory.path())._maps.len(), 1);
     }
 
-    /// How much of `map` from the byte `from` on is in memory.
     #[allow(unsafe_code, reason = "mincore has no safe binding")]
     fn share_in_memory(map: &MmapRaw, from: usize) -> f64 {
         let length = map.len() - from;
@@ -141,7 +140,7 @@ mod tests {
         std::fs::write(&path, vec![1_u8; 128 << 20]).unwrap();
         let file = File::open(&path).unwrap();
 
-        // The quickest of a few rounds, so a busy machine can't decide it.
+        // The quickest of a few rounds, so one slow moment doesn't decide it.
         let (alone, held) = (0..5)
             .map(|_| {
                 let alone = time_to_map_each_tensor(&file);
