@@ -2,8 +2,8 @@ import Foundation
 
 @main
 enum Launch {
-    /// The tests run inside the app. Hosting them in the real one would open a second Aria beside
-    /// the person's own, on the same shortcuts and daemon. The scheme sets this for tests only.
+    /// The tests run inside the app. The real one would open a second Aria beside the person's own,
+    /// on the same shortcuts and daemon.
     static var isTestHost: Bool {
         ProcessInfo.processInfo.environment["ARIA_TEST_HOST"] != nil
     }
