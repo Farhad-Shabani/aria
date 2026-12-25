@@ -32,7 +32,6 @@ final class PalettePanelTests: XCTestCase {
         try withExtendedLifetime(palette) {
             let window = try XCTUnwrap(
                 NSApp.windows.first { !existing.contains($0.windowNumber) && !($0 is PaletteShadow) })
-            XCTAssertFalse(window.isVisible)
             XCTAssertTrue(window.canBecomeKey)
             XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
         }

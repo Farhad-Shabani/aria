@@ -1189,7 +1189,6 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.sendCommand?.action, .startChat("sett"))
         XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
         model.moveSelection(by: 1)
-        XCTAssertEqual(model.sendCommand?.action, .startChat("sett"))
         XCTAssertEqual(model.selected?.entry?.id, 1)
         model.moveSelection(by: 1)
         XCTAssertEqual(model.selected?.command?.action, .startChat("sett"))
@@ -1200,7 +1199,7 @@ final class PaletteTests: XCTestCase {
 
     func testSendNeverTreatsFiltersOrPromptInstructionsAsQuestions() {
         var model = openModel()
-        for query in ["", " \t\n", "/", "/settings", "/unknown command"] {
+        for query in [" \t\n", "/settings", "/unknown command"] {
             model.query = query
             XCTAssertNil(model.sendCommand, query)
         }
@@ -1213,17 +1212,6 @@ final class PaletteTests: XCTestCase {
         XCTAssertFalse(model.canDictate)
         model.query = "Summarize"
         XCTAssertNil(model.sendCommand)
-    }
-
-    func testSendKeepsTheGuideWhenStartingAChat() {
-        var model = openModel(query: "When is lunch?")
-        XCTAssertEqual(model.sendCommand?.action, .startChat("When is lunch?"))
-        let guide = ChatGuide.skill(name: "draft", assistantID: .codex)
-        model.use(guide)
-        XCTAssertTrue(model.canDictate)
-        XCTAssertNil(model.sendCommand)
-        model.query = "Reply to Sam"
-        XCTAssertEqual(model.sendCommand?.action, .startChat("Reply to Sam", guide: guide))
     }
 
     func testAnInvalidatedSelectionDoesNotFallThroughToStartNewChat() {

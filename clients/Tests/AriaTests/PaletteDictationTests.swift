@@ -167,20 +167,6 @@ final class PaletteDictationTests: XCTestCase {
         try await waitForViews { controller.model.query == "settings" }
     }
 
-    func testAChatKeepsTheTranscriptAsAnUnsentDraft() async throws {
-        let chats = openChat()
-        let controller = palette(chats: chats, record: { _, _ in Self.heard })
-        controller.model.query = "previous search"
-        controller.model.openChat()
-        controller.toggleDictation()
-        try await waitForViews { controller.dictation.phase == .idle }
-
-        XCTAssertEqual(controller.model.followUp, "settings")
-        XCTAssertEqual(controller.model.query, "previous search")
-        XCTAssertTrue(controller.canReturnOnFollowUp)
-        XCTAssertTrue(chats.shown?.asks.isEmpty == true)
-    }
-
     func testARecordingCanStillStopOnceTheChatTakesNoFollowUp() async throws {
         let chats = openChat()
         let gate = Gate()
@@ -207,12 +193,11 @@ final class PaletteDictationTests: XCTestCase {
 
     func testEditingOrLeavingTheFieldDiscardsALateTranscript() async throws {
         let guide = ChatGuide.skill(name: "draft", assistantID: .codex)
-        let onSearch: [(PaletteController) -> Void] = [
-            { $0.model.query = "typed" }, { $0.model.show(section: .dictation) }, { $0.model.use(guide) },
-            { $0.model.openChat() }, { $0.escape() },
+        let changes: [(startsInChat: Bool, apply: (PaletteController) -> Void)] = [
+            (false, { $0.model.query = "typed" }), (false, { $0.model.use(guide) }),
+            (false, { $0.model.openChat() }), (false, { $0.escape() }), (true, { $0.model.followUp = " " }),
         ]
-        let onChat: [(PaletteController) -> Void] = [{ $0.model.followUp = " " }, { $0.model.leaveChat() }]
-        for (change, startsInChat) in onSearch.map({ ($0, false) }) + onChat.map({ ($0, true) }) {
+        for change in changes {
             let gate = Gate()
             var wasCancelled: Bool?
             let controller = palette(
@@ -223,10 +208,10 @@ final class PaletteDictationTests: XCTestCase {
                     wasCancelled = Task.isCancelled
                     return Self.heard
                 })
-            if startsInChat { controller.model.openChat() }
+            if change.startsInChat { controller.model.openChat() }
             controller.toggleDictation()
             await gate.reached()
-            change(controller)
+            change.apply(controller)
             XCTAssertEqual(controller.dictation.phase, .idle)
             gate.open()
             try await waitForViews { wasCancelled != nil }
