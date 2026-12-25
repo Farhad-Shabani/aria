@@ -49,8 +49,8 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
         var withoutHistory = openModel(unsaved: [unsaved])
         var withHistory = openModel(unsaved: [unsaved], history: [Self.entry(1)])
 
-        withoutHistory.isSystemTranscriptionRunning = true
-        withHistory.isSystemTranscriptionRunning = true
+        withoutHistory.replace(isSystemTranscriptionRunning: true)
+        withHistory.replace(isSystemTranscriptionRunning: true)
 
         for model in [withoutHistory, withHistory] {
             XCTAssertEqual(model.items.first?.command?.action, .showLiveTranscript)
@@ -116,14 +116,14 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
     func testTheLivePageMovesToTheTranscriptItsEndedSessionLeftUnsaved() {
         let ended = Self.transcript("ended.txt")
         var model = openModel(unsaved: [])
-        model.isSystemTranscriptionRunning = true
+        model.replace(isSystemTranscriptionRunning: true)
         model.transcriptFile = ended.path
         model.show(.liveTranscript)
 
         model.replace(unsaved: [ended])
         XCTAssertEqual(model.page, .liveTranscript, "A running session stays live")
 
-        model.isSystemTranscriptionRunning = false
+        model.replace(isSystemTranscriptionRunning: false)
         model.replace(unsaved: [Self.transcript("other.txt")])
         XCTAssertEqual(model.page, .liveTranscript, "Another file isn't this session's")
 
@@ -140,7 +140,7 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
         let other = Self.entry(2, transcript: "/transcripts/old.txt")
         XCTAssertFalse(model.isLive(live), "No session runs")
 
-        model.isSystemTranscriptionRunning = true
+        model.replace(isSystemTranscriptionRunning: true)
 
         XCTAssertTrue(model.isLive(live))
         XCTAssertFalse(model.isLive(other))

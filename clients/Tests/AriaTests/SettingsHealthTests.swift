@@ -105,10 +105,10 @@ final class SettingsHealthTests: XCTestCase {
         let placeless = Data(#"{"valid":false,"error":{"message":"x","line":null,"column":null}}"#.utf8)
         let valid = Data(#"{"valid":true,"error":null}"#.utf8)
 
-        XCTAssertEqual(InvalidSettings(checkOutput: invalid), InvalidSettings(line: 4))
-        XCTAssertEqual(InvalidSettings(checkOutput: placeless), InvalidSettings(line: nil))
-        XCTAssertNil(InvalidSettings(checkOutput: valid))
-        XCTAssertNil(InvalidSettings(checkOutput: Data("nonsense".utf8)))
+        XCTAssertEqual(try InvalidSettings(checkOutput: invalid), InvalidSettings(line: 4))
+        XCTAssertEqual(try InvalidSettings(checkOutput: placeless), InvalidSettings(line: nil))
+        XCTAssertNil(try InvalidSettings(checkOutput: valid))
+        XCTAssertThrowsError(try InvalidSettings(checkOutput: Data("nonsense".utf8)))
     }
 
     // MARK: Following the daemon

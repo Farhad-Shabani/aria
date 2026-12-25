@@ -35,9 +35,11 @@ enum SetupItem: Hashable {
     ) -> [SetupItem] {
         var items: [SetupItem] = []
         switch startFailure {
-        case .backgroundItemOff: items.append(.backgroundService)
-        case .settingsInvalid(let invalid): items.append(.settingsFileStopsStart(line: invalid.line))
-        case .start, .stop, .restart, .stillRunning, .unresponsive, .sttModelMissing, nil:
+        case .blocked(.backgroundItemOff): items.append(.backgroundService)
+        case .blocked(.settingsInvalid(let invalid)): items.append(.settingsFileStopsStart(line: invalid.line))
+        // The inspection lists the server and the speech model.
+        case .blocked(.serverUnpaired), .blocked(.sttModelMissing), .start, .stop, .restart, .stillRunning,
+            .unresponsive, .stopped, nil:
             if let settingsStatus, settingsStatus.hasFault {
                 let fault = settingsStatus.fault
                 items.append(.settingsFileIgnored(line: fault.hasPosition ? Int(fault.position.line) : nil))
@@ -73,7 +75,7 @@ enum SetupItem: Hashable {
             line.map { "Line \($0) isn’t valid, so Aria is using your last saved settings." }
                 ?? "Your settings file isn’t valid, so Aria is using your last saved settings."
         case .server:
-            "Aria can’t start until your Mac is paired with your server."
+            "Your Mac isn’t paired with your server, so Aria can’t start. Turn off **Recognize speech on your server**, then pair again."
         case .speechModel:
             "Download it so Aria can turn your voice into text."
         case .ariaKey(.needsInputMonitoring):

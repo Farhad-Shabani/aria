@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var expiryTimer: Timer?
     private var daemonSettings: DaemonSettings?
     private var askChordChange: AnyCancellable?
+    private var systemTranscriptionFailure: AnyCancellable?
     private(set) lazy var palette = PaletteController(
         prompts: promptHotkeys, ask: askShortcut, systemTranscription: systemTranscriptionStatus, history: history,
         chats: chats, unsaved: unsavedTranscripts, events: events,
@@ -88,6 +89,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let event, [.started, .stopped, .failed].contains(event.stage) else { return }
             self?.history.systemTranscriptionChanged()
         }
+        // Spoken here, since the palette and the menu are usually closed when a session fails.
+        systemTranscriptionFailure = systemTranscriptionStatus.$ending
+            .compactMap { $0?.failure?.message }
+            .sink { NSAccessibility.announce($0) }
     }
 
     /// Before the first snapshot no action holds a combo, so nothing runs.

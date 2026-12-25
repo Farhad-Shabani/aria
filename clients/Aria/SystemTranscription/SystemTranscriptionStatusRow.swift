@@ -37,6 +37,15 @@ struct SystemTranscriptionStatusRow: View {
             }
             .padding(.horizontal, 8)
             .announcingStopFailure(of: status)
+        } else if let failure = status.failure {
+            VStack(alignment: .leading, spacing: 4) {
+                MenuFailure(
+                    message: failure.message, dismissTitle: "Dismiss transcription error",
+                    dismiss: status.dismissFailure)
+                if failure.opensSystemSettings {
+                    Button("Open System Settings", action: SetupClient.openSystemAudioSettings)
+                }
+            }
         }
     }
 

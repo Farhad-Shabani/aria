@@ -10,19 +10,26 @@ enum DaemonState: Equatable {
     case working
 }
 
+enum DaemonLiveness {
+    case notRunning
+    /// Its socket accepts, but no ready answer came. It can also be shutting
+    /// down, or too busy to answer in time.
+    case starting
+    case ready
+}
+
 protocol DaemonControlling: Sendable {
     func retireLegacyService() async throws
-    func isRunning() async -> Bool
+    func liveness() async -> DaemonLiveness
     /// The daemon process is gone: nothing holds its lock.
     func hasExited() async -> Bool
     func start() async throws
     func stop() async throws
+    func isBackgroundItemOff() async -> Bool
     /// What's wrong with the settings file, read with no daemon. Nil when it
-    /// is valid or the check couldn't run.
-    func invalidSettings() async -> InvalidSettings?
-    /// Whether setup still has to download the speech model. False when
-    /// the check couldn't run.
-    func isMissingSttModel() async -> Bool
+    /// is valid.
+    func invalidSettings() async throws -> InvalidSettings?
+    func inspection() async throws -> Aria_Setup_V1_Inspection
 }
 
 enum DaemonProcessError: LocalizedError {
@@ -166,23 +173,13 @@ struct DaemonProcess: DaemonControlling {
         try await run(try ariaBinary(), ["settings", "create"])
     }
 
-    func invalidSettings() async -> InvalidSettings? {
-        do {
-            let output = try await ChildProcess.run(try Self.ariaBinary(), ["settings", "check", "--json"])
-            return InvalidSettings(checkOutput: output.stdout)
-        } catch {
-            log.error("Settings check failed: \(error.localizedDescription, privacy: .private)")
-            return nil
-        }
+    func invalidSettings() async throws -> InvalidSettings? {
+        let output = try await ChildProcess.run(try Self.ariaBinary(), ["settings", "check", "--json"])
+        return try InvalidSettings(checkOutput: output.stdout)
     }
 
-    func isMissingSttModel() async -> Bool {
-        do {
-            return SetupStatus.isMissingSttModel(in: try await SetupClient.inspect())
-        } catch {
-            log.error("Setup inspection failed: \(String(describing: error), privacy: .private)")
-            return false
-        }
+    func inspection() async throws -> Aria_Setup_V1_Inspection {
+        try await SetupClient.inspect()
     }
 
     static func setPhonePairing(_ enabled: Bool) async throws {
@@ -249,11 +246,14 @@ struct DaemonProcess: DaemonControlling {
         defaults.set(true, forKey: Self.legacyRetiredKey)
     }
 
-    func isRunning() async -> Bool {
-        let path = RuntimeFiles.daemonSocketURL.path
-        return await Task.detached(priority: .utility) {
-            socketAccepts(path: path)
-        }.value
+    func liveness() async -> DaemonLiveness {
+        await HealthClient.liveness()
+    }
+
+    func isBackgroundItemOff() async -> Bool {
+        let method = try? Self.startMethod(
+            agentStatus: Self.agent.status, jobLoaded: true, override: Self.daemonBinaryOverride())
+        return method == nil
     }
 
     func hasExited() async -> Bool {
@@ -461,33 +461,4 @@ struct DaemonProcess: DaemonControlling {
         let path = String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
         return URL(fileURLWithPath: path).lastPathComponent == "aria"
     }
-}
-
-/// Blocking connect probe — a listener that accepts is a live daemon.
-/// Call off the main thread.
-private func socketAccepts(path: String) -> Bool {
-    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else { return false }
-    defer { close(fd) }
-
-    var timeout = timeval(tv_sec: 2, tv_usec: 0)
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-
-    var addr = sockaddr_un()
-    addr.sun_family = sa_family_t(AF_UNIX)
-    let fits = withUnsafeMutableBytes(of: &addr.sun_path) { raw -> Bool in
-        let bytes = Array(path.utf8)
-        guard bytes.count < raw.count else { return false }
-        raw.copyBytes(from: bytes)
-        return true
-    }
-    guard fits else { return false }
-
-    let result = withUnsafePointer(to: &addr) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-        }
-    }
-    return result == 0
 }

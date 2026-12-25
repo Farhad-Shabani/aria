@@ -86,9 +86,11 @@ final class HistoryStateTests: XCTestCase {
         XCTFail("State did not settle", file: file, line: line)
     }
 
-    private func refreshed(_ effects: HistoryState.Effects) async -> HistoryState {
+    private func refreshed(_ effects: HistoryState.Effects, opening id: UInt64 = 2) async -> HistoryState {
         let state = HistoryState(effects: effects)
         state.refresh()
+        await waitUntil { !state.items.isEmpty }
+        state.openEntry(id)
         await waitUntil { state.detail != nil }
         return state
     }
@@ -128,15 +130,15 @@ final class HistoryStateTests: XCTestCase {
         XCTAssertEqual(state.items.map(\.chat), [renamed, renamed, nil])
     }
 
-    func testRefreshPreservesSelectionAndFetchesFullText() async {
+    func testARefreshReadsTheOpenEntryAgain() async {
         let harness = Harness()
         let state = await refreshed(harness.effects)
-        state.select(1)
+        state.openEntry(1)
         await waitUntil { state.detail?.id == 1 }
         harness.entries[1].text = "Full updated text"
         state.refresh()
         await waitUntil { state.detail?.text == "Full updated text" }
-        XCTAssertEqual(state.selectedID, 1)
+        XCTAssertEqual(state.openedID, 1)
         state.close()
     }
 
@@ -155,7 +157,7 @@ final class HistoryStateTests: XCTestCase {
         XCTAssertEqual(lists, 0, "a closed window has nothing to refresh")
 
         state.open()
-        await waitUntil { state.detail != nil }
+        await waitUntil { !state.items.isEmpty }
         XCTAssertEqual(lists, 1)
         state.dictationEnded()
         await waitUntil { lists == 2 }
@@ -224,7 +226,7 @@ final class HistoryStateTests: XCTestCase {
         state.refresh()
         await waitUntil { continuations.count == 2 }
         continuations[1].resume(returning: HistoryPage(items: [Self.item(1)]))
-        await waitUntil { state.detail?.id == 1 }
+        await waitUntil { state.items.map(\.id) == [1] }
         continuations[0].resume(returning: HistoryPage(items: [Self.item(2)]))
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(state.items.map(\.id), [1])
@@ -289,15 +291,13 @@ final class HistoryStateTests: XCTestCase {
         controller.model.query = "Text"
         history.open(query: controller.model.query)
         defer { history.close() }
-        await waitUntil { history.detail != nil }
+        await waitUntil { !history.items.isEmpty }
         controller.model.moveSelection(by: 1)
         XCTAssertEqual(controller.model.selected?.entry?.id, 1)
 
         harness.listFailure = .storage
         history.askSaved()
         await waitUntil { history.error == .storage }
-        XCTAssertNil(history.selectedID)
-        XCTAssertNil(history.detail)
         XCTAssertTrue(controller.model.items.compactMap(\.historyItem).isEmpty)
         XCTAssertEqual(controller.model.selected?.command?.action, .startChat("Text"))
         controller.chooseSelected()
@@ -311,7 +311,7 @@ final class HistoryStateTests: XCTestCase {
         let controller = palette(history: history)
         history.open()
         defer { history.close() }
-        await waitUntil { history.detail != nil }
+        await waitUntil { !history.items.isEmpty }
         controller.model.query = String(repeating: "a", count: HistoryState.maximumQueryBytes + 1)
         await waitUntil { history.error == .queryTooLong }
         harness.listFailure = .storage
@@ -383,7 +383,7 @@ final class HistoryStateTests: XCTestCase {
         XCTAssertNil(controller.chats.shown)
     }
 
-    func testRefreshKeepsSelectionBeyondFirstPage() async {
+    func testARefreshKeepsEveryPageItListed() async {
         let harness = Harness()
         var effects = harness.effects
         effects.list = { _, _, before in
@@ -394,12 +394,192 @@ final class HistoryStateTests: XCTestCase {
         let state = await refreshed(effects)
         state.loadMore(after: 2)
         await waitUntil { state.items.count == 2 }
-        state.select(1)
+        state.openEntry(1)
         await waitUntil { state.detail?.id == 1 }
         state.refresh()
         await waitUntil { !state.isLoading && state.detail?.id == 1 }
         XCTAssertEqual(state.items.map(\.id), [2, 1])
-        XCTAssertEqual(state.selectedID, 1)
+        XCTAssertEqual(state.openedID, 1)
+        state.close()
+    }
+
+    private func paged(_ count: UInt64, reads: @escaping () -> Void = {}) -> HistoryState.Effects {
+        var effects = Harness().effects
+        effects.list = { _, _, before in
+            reads()
+            let ids = (1..<(before ?? count + 1)).reversed().prefix(50)
+            return HistoryPage(items: ids.map(Self.item), next: (ids.last ?? 1) > 1 ? ids.last : nil)
+        }
+        effects.get = { Self.item($0) }
+        return effects
+    }
+
+    func testARefreshKeepsThePalettesRowPastTheFirstPage() async {
+        let state = HistoryState(effects: paged(120))
+        let controller = palette(history: state)
+        state.open()
+        await waitUntil { state.items.count == 50 && !state.isLoading }
+        state.loadMore(after: 71)
+        await waitUntil { state.items.count == 100 }
+        controller.model.select("entry-30")
+        XCTAssertEqual(controller.model.selected?.entry?.id, 30)
+
+        state.dictationEnded()
+        await waitUntil { !state.isLoading }
+
+        XCTAssertEqual(controller.model.selected?.entry?.id, 30)
+        XCTAssertEqual(state.items.count, 100)
+        state.close()
+    }
+
+    func testANewSearchAndAReopenedListReadOnePage() async {
+        var reads = 0
+        let state = HistoryState(effects: paged(120, reads: { reads += 1 }))
+        state.open()
+        await waitUntil { state.items.count == 50 && !state.isLoading }
+        state.loadMore(after: 71)
+        await waitUntil { state.items.count == 100 }
+
+        reads = 0
+        state.filter(query: "", section: .dictation)
+        await waitUntil { state.results?.section == .dictation }
+        XCTAssertEqual(reads, 1)
+
+        state.close()
+        reads = 0
+        state.open()
+        await waitUntil { state.results?.section == nil && !state.isLoading }
+        XCTAssertEqual(reads, 1)
+        state.close()
+    }
+
+    func testARefreshKeepsAnOpenQuestionTheListLeavesOut() async {
+        let harness = Harness()
+        var effects = harness.effects
+        effects.list = { _, _, _ in HistoryPage(items: [harness.entries[0]]) }
+        let state = await refreshed(effects)
+        state.openEntry(1)
+        await waitUntil { state.detail?.id == 1 }
+
+        state.refresh()
+        await waitUntil { !state.isLoading }
+
+        XCTAssertEqual(state.openedID, 1)
+        XCTAssertEqual(state.detail?.id, 1)
+        state.close()
+    }
+
+    func testAnOpenQuestionDeletedElsewhereClosesOnTheNextRefresh() async {
+        let harness = Harness()
+        var effects = harness.effects
+        effects.list = { _, _, _ in HistoryPage(items: [harness.entries[0]]) }
+        let state = await refreshed(effects)
+        state.openEntry(1)
+        await waitUntil { state.detail?.id == 1 }
+        harness.entries.removeAll { $0.id == 1 }
+
+        state.refresh()
+        await waitUntil { state.error == .missing }
+
+        XCTAssertNil(state.openedID)
+        state.close()
+    }
+
+    func testDeletingAChatAfterReadingItsOlderQuestionReportsNoError() async {
+        let harness = Harness()
+        var newest = Self.item(3)
+        newest.chat = Self.chat
+        var older = Self.item(1)
+        older.chat = Self.chat
+        harness.entries = [newest, harness.entries[0], older]
+        var effects = harness.effects
+        effects.list = { _, _, _ in HistoryPage(items: harness.entries.filter { $0.id != 1 }) }
+        let state = HistoryState(effects: effects)
+        let controller = palette(history: state)
+        state.open()
+        await waitUntil { state.items.count == 2 }
+        state.openEntry(1)
+        controller.model.open(entry: 1)
+        await waitUntil { state.detail?.id == 1 }
+        controller.model.show(.chat)
+
+        state.deleteChat(Self.chat)
+
+        await waitUntil { !state.isLoading && state.items.map(\.id) == [2] }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertNil(state.error)
+        state.close()
+    }
+
+    func testAFailedRefreshKeepsTheOpenEntry() async {
+        let harness = Harness()
+        let state = await refreshed(harness.effects)
+        harness.listFailure = .storage
+
+        state.dictationEnded()
+        state.refresh()
+        await waitUntil { state.error == .storage }
+
+        XCTAssertEqual(state.openedID, 2)
+        XCTAssertEqual(state.detail?.id, 2)
+        XCTAssertTrue(state.items.isEmpty, "a search never trusts rows it couldn't read again")
+        state.close()
+    }
+
+    func testAPageWhoseEntryIsGoneCloses() async {
+        let harness = Harness()
+        let state = await refreshed(harness.effects)
+        let controller = palette(history: state)
+        state.openEntry(1)
+        controller.model.open(entry: 1)
+        await waitUntil { state.detail?.id == 1 }
+
+        state.delete(1)
+        await waitUntil { controller.model.page == .commands }
+        XCTAssertNil(state.openedID)
+
+        state.openEntry(2)
+        controller.model.open(entry: 2)
+        harness.entries.removeAll()
+        state.refresh()
+        await waitUntil { controller.model.page == .commands }
+        XCTAssertEqual(state.error, .missing)
+        state.close()
+    }
+
+    func testAnEntryDoesNotOpenWhileHistoryClears() async throws {
+        let harness = Harness()
+        var clear: CheckedContinuation<HistoryClearResult, Error>?
+        var effects = harness.effects
+        effects.clear = { try await withCheckedThrowingContinuation { clear = $0 } }
+        let state = HistoryState(effects: effects)
+        let controller = palette(history: state)
+        state.open()
+        await waitUntil { state.items.count == 2 }
+        state.clear()
+        await waitUntil { clear != nil }
+
+        controller.choose(try XCTUnwrap(controller.model.items.first { $0.entry != nil }))
+
+        XCTAssertEqual(controller.model.page, .commands)
+        clear?.resume(throwing: HistoryFailure.storage)
+        await waitUntil { !state.isClearing }
+        state.close()
+    }
+
+    func testAnEntryNobodyOpenedIsNeverRead() async {
+        var reads = 0
+        var effects = Harness().effects
+        effects.get = { id in
+            reads += 1
+            return Self.item(id)
+        }
+        let state = HistoryState(effects: effects)
+        state.open()
+        await waitUntil { state.items.count == 2 }
+        for _ in 0..<20 { await Task.yield() }
+
+        XCTAssertEqual(reads, 0)
         state.close()
     }
 
@@ -433,9 +613,9 @@ final class HistoryStateTests: XCTestCase {
         var effects = harness.effects
         effects.get = { id in try await withCheckedThrowingContinuation { reads[id] = $0 } }
         let state = HistoryState(effects: effects)
-        state.refresh()
+        state.openEntry(2)
         await waitUntil { reads[2] != nil }
-        state.select(1)
+        state.openEntry(1)
         await waitUntil { reads[1] != nil }
         reads[1]?.resume(returning: Self.item(1))
         await waitUntil { state.detail?.id == 1 }
@@ -449,19 +629,25 @@ final class HistoryStateTests: XCTestCase {
         let harness = Harness()
         harness.deletionFails = true
         let state = await refreshed(harness.effects)
-        state.delete(2) { _ in XCTFail("a failed delete reports no deletion") }
+        state.delete(2)
         await waitUntil { state.error == .storage }
         XCTAssertEqual(state.items.map(\.id), [2, 1])
-        XCTAssertEqual(state.selectedID, 2)
+        XCTAssertEqual(state.openedID, 2)
         state.close()
     }
 
-    func testDeleteSelectsNeighborAfterAcknowledgement() async {
+    func testDeletingTheOpenEntryClosesItAndDeletingAnotherDoesNot() async {
         let harness = Harness()
         let state = await refreshed(harness.effects)
+
+        state.delete(1)
+        await waitUntil { state.items.map(\.id) == [2] && state.deletingID == nil }
+        XCTAssertEqual(state.openedID, 2)
+
         state.delete(2)
-        await waitUntil { state.detail?.id == 1 }
-        XCTAssertEqual(state.items.map(\.id), [1])
+        await waitUntil { state.items.isEmpty && state.deletingID == nil }
+        XCTAssertNil(state.openedID)
+        XCTAssertNil(state.detail)
         state.close()
     }
 
@@ -469,10 +655,10 @@ final class HistoryStateTests: XCTestCase {
         let harness = Harness()
         let state = await refreshed(harness.effects)
         harness.entries.removeAll { $0.id == 1 }
-        state.select(1)
+        state.openEntry(1)
         await waitUntil { state.error == .missing }
         XCTAssertEqual(state.items.map(\.id), [2])
-        XCTAssertNil(state.selectedID)
+        XCTAssertNil(state.openedID)
         XCTAssertNil(state.detail)
         state.close()
     }
@@ -502,7 +688,7 @@ final class HistoryStateTests: XCTestCase {
         XCTAssertEqual(harness.clearCalls, 0)
         state.delete(2)
         XCTAssertNil(state.deletingID)
-        state.select(1)
+        state.openEntry(1)
         await waitUntil { state.detail?.id == 1 }
         harness.entries[0].text = "Recovered text"
         harness.entries[0].status = .recovered
@@ -575,7 +761,7 @@ final class HistoryStateTests: XCTestCase {
         }
         effects.waitForRegenerate = { try await withCheckedThrowingContinuation { poll = $0 } }
         let state = HistoryState(effects: effects)
-        state.refresh()
+        state.openEntry(2)
         await waitUntil { poll != nil }
         state.close()
         poll?.resume()
@@ -608,7 +794,7 @@ final class HistoryStateTests: XCTestCase {
         var ask = Self.item(3)
         ask.kind = .ask(reply: "The reply")
         harness.entries = [ask]
-        let state = await refreshed(harness.effects)
+        let state = await refreshed(harness.effects, opening: 3)
 
         state.copy()
 
@@ -652,21 +838,6 @@ final class HistoryStateTests: XCTestCase {
         await waitUntil { state.items.map(\.id) == [1] && state.deletingID == nil }
         XCTAssertEqual(harness.entries.map(\.id), [1])
         XCTAssertTrue(wasDeleted, "the chat's copies go too")
-        state.close()
-    }
-
-    func testADeletedEntryReportsWhetherItWasSelected() async {
-        let harness = Harness()
-        let state = await refreshed(harness.effects)
-        XCTAssertEqual(state.selectedID, 2)
-
-        var reports: [Bool] = []
-        state.delete(1) { reports.append($0) }
-        await waitUntil { state.items.map(\.id) == [2] && state.deletingID == nil }
-        state.delete(2) { reports.append($0) }
-        await waitUntil { state.items.isEmpty && state.deletingID == nil }
-
-        XCTAssertEqual(reports, [false, true])
         state.close()
     }
 
@@ -786,15 +957,15 @@ final class HistoryStateTests: XCTestCase {
         let state = HistoryState(effects: effects)
         state.filter(query: "Text", section: nil)
         state.refresh()
-        await waitUntil { state.detail?.id == 2 }
+        await waitUntil { state.items.count == 1 }
         state.loadMore(after: 2)
         await waitUntil { state.items.count == 2 }
-        state.select(1)
+        state.openEntry(1)
         await waitUntil { state.detail?.id == 1 }
         state.clear()
         await waitUntil { harness.clearCalls == 1 && !state.isClearing && !state.isLoading }
         XCTAssertTrue(state.items.isEmpty)
-        XCTAssertNil(state.selectedID)
+        XCTAssertNil(state.openedID)
         XCTAssertNil(state.detail)
         XCTAssertEqual(requests.last?.0, "Text")
         XCTAssertNil(requests.last?.1)
@@ -829,6 +1000,8 @@ final class HistoryStateTests: XCTestCase {
         state.refresh()
         await waitUntil { lists.count == 1 }
         lists[0].resume(returning: HistoryPage(items: harness.entries, next: 1))
+        await waitUntil { state.items.count == 2 }
+        state.openEntry(2)
         await waitUntil { read != nil }
         state.refresh()
         await waitUntil { lists.count == 2 }
@@ -839,12 +1012,12 @@ final class HistoryStateTests: XCTestCase {
         state.regenerate()
         state.refresh()
         state.loadMore(after: 1)
-        state.select(1)
+        state.openEntry(1)
         XCTAssertTrue(state.isClearing)
         XCTAssertFalse(state.canClear)
         XCTAssertNil(state.deletingID)
         XCTAssertNil(state.regeneratingID)
-        XCTAssertEqual(state.selectedID, 2)
+        XCTAssertEqual(state.openedID, 2)
         XCTAssertEqual(lists.count, 2)
         clear?.resume(returning: HistoryClearResult(deletedEntries: 2, isCleanupPending: false))
         await waitUntil { lists.count == 3 }
@@ -855,7 +1028,7 @@ final class HistoryStateTests: XCTestCase {
         for _ in 0..<20 { await Task.yield() }
         XCTAssertTrue(state.items.isEmpty)
         XCTAssertNil(state.detail)
-        XCTAssertNil(state.selectedID)
+        XCTAssertNil(state.openedID)
         state.close()
     }
 
@@ -863,11 +1036,13 @@ final class HistoryStateTests: XCTestCase {
         for failure in [HistoryFailure.busy, .storage, .clearUncertain, .unsupported] {
             let harness = Harness()
             harness.clearFailure = failure
-            let state = await refreshed(harness.effects)
+            let state = HistoryState(effects: harness.effects)
+            state.refresh()
+            await waitUntil { state.items.count == 2 }
             harness.entries = [Self.item(1)]
             state.clear()
             await waitUntil {
-                harness.clearCalls == 1 && !state.isClearing && !state.isLoading && state.detail?.id == 1
+                harness.clearCalls == 1 && !state.isClearing && !state.isLoading && state.items.count == 1
             }
             XCTAssertEqual(state.error, failure)
             XCTAssertEqual(state.items.map(\.id), [1])
@@ -918,7 +1093,7 @@ final class HistoryStateTests: XCTestCase {
         XCTAssertFalse(state.isClearing)
         XCTAssertEqual(state.error, .clearUncertain)
         state.refresh()
-        await waitUntil { state.detail != nil }
+        await waitUntil { !state.items.isEmpty }
         XCTAssertEqual(state.error, .clearUncertain)
         state.clear()
         await waitUntil { clears.count == 2 }

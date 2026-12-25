@@ -175,18 +175,8 @@ private struct AskFailureRow: View {
     var body: some View {
         if let failure = status.askFailure {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .top) {
-                    Text(failure.message)
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Button("Dismiss", systemImage: "xmark", action: status.dismissAskFailure)
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Dismiss Ask error")
-                        .help("Dismiss Ask error")
-                }
-                .padding(.horizontal, 8)
+                MenuFailure(
+                    message: failure.message, dismissTitle: "Dismiss Ask error", dismiss: status.dismissAskFailure)
                 if failure.opensSettingsFile {
                     Button("Open Settings File", action: openSettingsFile)
                 }
@@ -208,6 +198,7 @@ private struct MenuBarLabel: View {
     var body: some View {
         let state = MenuBarState(
             daemon: poller.state, pill: status.live, isSystemTranscriptionRunning: systemTranscriptionStatus.isRunning,
+            didSystemTranscriptionFail: systemTranscriptionStatus.failure != nil,
             isUpdateAvailable: updates.isUpdateAvailable)
         Image(nsImage: MenuBarMark.image(state))
             .accessibilityLabel(state.accessibilityLabel)
@@ -224,6 +215,7 @@ private struct MenuBarLabel: View {
                 poller.startPolling()
                 controller.trackHotkeys(settings)
                 controller.palette.track(poller, phonePairing: phonePairing)
+                controller.systemTranscriptionStatus.isAriaTurnedOff = { [weak poller] in poller?.isTurnedOff == true }
                 Task { await settings.sync() }
                 let health = controller.settingsHealth
                 Task { await health.refresh() }
@@ -283,7 +275,7 @@ private struct MenuAnnouncementRow: View {
                     }
                 }
                 .accessibilityHint("Opens \(item.destination.title) in Settings.")
-                DismissAnnouncementButton { announcements.dismiss(item) }
+                DismissButton(title: "Dismiss announcement") { announcements.dismiss(item) }
                     .padding(.horizontal, 8)
             }
         }

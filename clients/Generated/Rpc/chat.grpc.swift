@@ -683,8 +683,9 @@ extension Aria_Daemon_V1_ChatService {
         /// > Save a prompt: its file first, then its entry in the prompt list, so a
         /// > failed write leaves the list as it was. The daemon rereads settings.toml and
         /// > changes only this entry, so another client's edits to other prompts
-        /// > survive. A full list is PROMPTS_FULL, and a file that can't be
-        /// > written PROMPT_WRITE_FAILED. Served on the unix socket only.
+        /// > survive. A full list is PROMPTS_FULL, a file that can't be written
+        /// > PROMPT_WRITE_FAILED, and one that no longer holds `expected`
+        /// > PROMPT_CHANGED. Served on the unix socket only.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_SavePromptRequest` message.
@@ -1332,8 +1333,9 @@ extension Aria_Daemon_V1_ChatService {
         /// > Save a prompt: its file first, then its entry in the prompt list, so a
         /// > failed write leaves the list as it was. The daemon rereads settings.toml and
         /// > changes only this entry, so another client's edits to other prompts
-        /// > survive. A full list is PROMPTS_FULL, and a file that can't be
-        /// > written PROMPT_WRITE_FAILED. Served on the unix socket only.
+        /// > survive. A full list is PROMPTS_FULL, a file that can't be written
+        /// > PROMPT_WRITE_FAILED, and one that no longer holds `expected`
+        /// > PROMPT_CHANGED. Served on the unix socket only.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_SavePromptRequest` message.
@@ -1938,8 +1940,9 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
     /// > Save a prompt: its file first, then its entry in the prompt list, so a
     /// > failed write leaves the list as it was. The daemon rereads settings.toml and
     /// > changes only this entry, so another client's edits to other prompts
-    /// > survive. A full list is PROMPTS_FULL, and a file that can't be
-    /// > written PROMPT_WRITE_FAILED. Served on the unix socket only.
+    /// > survive. A full list is PROMPTS_FULL, a file that can't be written
+    /// > PROMPT_WRITE_FAILED, and one that no longer holds `expected`
+    /// > PROMPT_CHANGED. Served on the unix socket only.
     ///
     /// - Parameters:
     ///   - request: A request containing a single `Aria_Daemon_V1_SavePromptRequest` message.
@@ -2583,8 +2586,9 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
     /// > Save a prompt: its file first, then its entry in the prompt list, so a
     /// > failed write leaves the list as it was. The daemon rereads settings.toml and
     /// > changes only this entry, so another client's edits to other prompts
-    /// > survive. A full list is PROMPTS_FULL, and a file that can't be
-    /// > written PROMPT_WRITE_FAILED. Served on the unix socket only.
+    /// > survive. A full list is PROMPTS_FULL, a file that can't be written
+    /// > PROMPT_WRITE_FAILED, and one that no longer holds `expected`
+    /// > PROMPT_CHANGED. Served on the unix socket only.
     ///
     /// - Parameters:
     ///   - message: request message to send.

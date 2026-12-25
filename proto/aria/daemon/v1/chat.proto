@@ -69,8 +69,9 @@ service ChatService {
   // Save a prompt: its file first, then its entry in the prompt list, so a
   // failed write leaves the list as it was. The daemon rereads settings.toml and
   // changes only this entry, so another client's edits to other prompts
-  // survive. A full list is PROMPTS_FULL, and a file that can't be
-  // written PROMPT_WRITE_FAILED. Served on the unix socket only.
+  // survive. A full list is PROMPTS_FULL, a file that can't be written
+  // PROMPT_WRITE_FAILED, and one that no longer holds `expected`
+  // PROMPT_CHANGED. Served on the unix socket only.
   rpc SavePrompt(SavePromptRequest) returns (SavePromptResponse);
   // Read a prompt's instructions as a run reads them, for an editor to show.
   // A file over 16 KiB, not UTF-8, or not a regular file is
@@ -341,6 +342,14 @@ message SavePromptRequest {
   // file whole, and a symlinked file keeps its link. Absent leaves the file
   // as it is. A new file needs it.
   optional string instructions = 5;
+  // What the file held when the edit began, as GetPrompt gave it. The save is
+  // refused if the file holds anything else by now, except the new text.
+  // Absent replaces whatever it holds. Meaningful only with `instructions`
+  // for a file that exists or was chosen.
+  oneof expected {
+    string expected_instructions = 6;
+    bool expected_missing = 7;
+  }
 }
 
 message SavePromptResponse {

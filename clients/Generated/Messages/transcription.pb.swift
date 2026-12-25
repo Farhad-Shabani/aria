@@ -491,6 +491,10 @@ public nonisolated struct Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: S
     set {ending = .stopReason(newValue)}
   }
 
+  /// Why it failed. Set only with `error_message`, and UNSPECIFIED from a
+  /// daemon that does not say.
+  public var errorCode: Aria_Daemon_V1_ErrorCode = .unspecified
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   /// How the last session ended, when it ended on its own after Start
@@ -1092,7 +1096,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusRequest: SwiftP
 
 nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetSystemTranscriptionStatusResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}transcript_path\0\u{3}error_message\0\u{3}speaker_model_missing\0\u{3}stop_reason\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}transcript_path\0\u{3}error_message\0\u{3}speaker_model_missing\0\u{3}stop_reason\0\u{3}error_code\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1119,6 +1123,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
           self.ending = .stopReason(v)
         }
       }()
+      case 6: try { try decoder.decodeSingularEnumField(value: &self.errorCode) }()
       default: break
       }
     }
@@ -1144,6 +1149,9 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
     try { if case .stopReason(let v)? = self.ending {
       try visitor.visitSingularEnumField(value: v, fieldNumber: 5)
     } }()
+    if self.errorCode != .unspecified {
+      try visitor.visitSingularEnumField(value: self.errorCode, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1152,6 +1160,7 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
     if lhs.transcriptPath != rhs.transcriptPath {return false}
     if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
     if lhs.ending != rhs.ending {return false}
+    if lhs.errorCode != rhs.errorCode {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

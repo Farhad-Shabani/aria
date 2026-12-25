@@ -33,7 +33,7 @@ struct PalettePromptPage: View {
             "Discard Changes?", isPresented: $controller.model.isConfirmingDiscard, titleVisibility: .visible
         ) {
             Button("Discard", role: .destructive) { controller.model.discardDraft() }
-            Button("Keep Editing", role: .cancel) { controller.model.keepDraft() }
+            Button("Keep Editing", role: .cancel) { controller.keepDraft() }
         } message: {
             Text(draft.isNew ? "This prompt won’t be saved." : "Your changes to this prompt won’t be saved.")
         }

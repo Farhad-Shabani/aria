@@ -31,7 +31,9 @@ struct PaletteView: View {
                     PalettePromptPage(controller: controller, draft: draft)
                 }
             case .unsaved(let transcript):
-                PaletteUnsavedPage(controller: controller, unsaved: unsaved, transcript: transcript)
+                PaletteUnsavedPage(
+                    controller: controller, unsaved: unsaved, systemTranscription: systemTranscription,
+                    transcript: transcript)
             }
         }
         .environment(\.audioLevel, systemTranscription.isRunning ? systemTranscription.level : nil)

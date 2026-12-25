@@ -401,6 +401,10 @@ struct PaletteCommandsPage: View {
         } else if let failure = unsaved.listFailure {
             // Unsaved transcripts appear when history is off, so this outranks it.
             NoticeText(notice: failure)
+        } else if let failure = systemTranscription.failure, history.error == nil, history.notice == nil,
+            !history.isClearing
+        {
+            TranscriptionFailureNote(failure: failure, dismiss: systemTranscription.dismissFailure)
         } else if !controller.model.keepsHistory {
             Text(LocalizedStringKey(PaletteModel.historyOffNotice))
         } else if let error = history.error {

@@ -11,7 +11,10 @@ enum MenuBarState: Equatable {
     case attention
     case updateAvailable
 
-    init(daemon: DaemonState, pill: PillState?, isSystemTranscriptionRunning: Bool, isUpdateAvailable: Bool) {
+    init(
+        daemon: DaemonState, pill: PillState?, isSystemTranscriptionRunning: Bool, didSystemTranscriptionFail: Bool,
+        isUpdateAvailable: Bool
+    ) {
         switch (daemon, pill) {
         case (.stopped, _): self = .stopped
         case (.working, _): self = .switching
@@ -24,6 +27,8 @@ enum MenuBarState: Equatable {
             (.running, .returnDropped), (.running, .undoRefused), (.running, nil):
             if isSystemTranscriptionRunning {
                 self = .transcribingSystemAudio
+            } else if didSystemTranscriptionFail {
+                self = .attention
             } else {
                 self = isUpdateAvailable ? .updateAvailable : .ready
             }

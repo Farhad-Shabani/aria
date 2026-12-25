@@ -163,18 +163,29 @@ final class SystemTranscriptionStatusTests: XCTestCase {
         status.handle(nil)
     }
 
-    func testALostStreamStopsReconciling() async {
-        let daemon = ScriptedDaemon(reads: [true])
+    func testALostStreamWithNoSessionStopsReconciling() async {
+        let daemon = ScriptedDaemon(reads: [false])
         let status = reconciled(by: daemon)
         status.startReconciling()
-        await settled { status.isRunning }
+        await settled { daemon.readCount >= 1 }
         status.handle(nil)
         let readsWhenLost = daemon.readCount
 
         try? await Task.sleep(for: .milliseconds(50))
 
-        XCTAssertFalse(status.isRunning)
         XCTAssertLessThanOrEqual(daemon.readCount, readsWhenLost + 1)
+    }
+
+    func testALostStreamStillShowsASessionTheDaemonRuns() async {
+        let status = reconciled(by: ScriptedDaemon(reads: [true]))
+        status.handle(event(.started))
+
+        status.handle(nil)
+        XCTAssertFalse(status.isRunning)
+
+        await settled { status.isRunning }
+        XCTAssertTrue(status.isRunning)
+        XCTAssertNil(status.failure)
     }
 
     private func reconciled(by daemon: ScriptedDaemon) -> SystemTranscriptionStatus {
@@ -302,6 +313,175 @@ final class SystemTranscriptionStatusTests: XCTestCase {
         })
         await status.catchUp()
         XCTAssertTrue(status.wasAutoStopped, "its STOPPED went out before Aria listened")
+    }
+
+    private func failed(_ code: Aria_Daemon_V1_ErrorCode) -> Aria_Daemon_V1_SystemTranscriptionEvent {
+        var failed = event(.failed)
+        failed.errorCode = code
+        return failed
+    }
+
+    func testAFailedSessionSaysSoUntilTheNextRuns() {
+        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        status.handle(event(.started))
+        status.handle(failed(.systemTranscriptionCaptureFailed))
+        XCTAssertEqual(status.failure, .other)
+
+        status.handle(event(.started))
+        XCTAssertNil(status.failure)
+        status.handle(failed(.systemTranscriptionPermissionDenied))
+        XCTAssertEqual(status.failure, .permissionDenied)
+    }
+
+    private func ended(_ code: Aria_Daemon_V1_ErrorCode) -> SystemTranscriptionSnapshot {
+        .init(isRunning: false, transcriptFile: nil, isUnlabeled: false, ending: .failed(code))
+    }
+
+    func testAReadReportsAFailureOnce() async {
+        let denied = ended(.systemTranscriptionPermissionDenied)
+        let status = SystemTranscriptionStatus(readStatus: { denied })
+        await status.catchUp()
+        XCTAssertEqual(status.failure, .permissionDenied, "its FAILED went out before Aria listened")
+
+        status.dismissFailure()
+        await status.catchUp()
+        XCTAssertNil(status.failure, "dismissed")
+    }
+
+    func testAReadWithNoCodeKeepsTheStreamsReason() async {
+        let uncoded = ended(.unspecified)
+        let status = SystemTranscriptionStatus(readStatus: { uncoded })
+        status.handle(event(.started))
+        status.handle(failed(.systemTranscriptionPermissionDenied))
+
+        await status.catchUp()
+
+        XCTAssertEqual(status.failure, .permissionDenied)
+    }
+
+    func testALaterSessionsFailureShowsAfterAnEarlierOneWasDismissed() async {
+        let denied = ended(.systemTranscriptionPermissionDenied)
+        let status = SystemTranscriptionStatus(readStatus: { denied })
+        status.handle(event(.started))
+        status.handle(failed(.systemTranscriptionCaptureFailed))
+        status.dismissFailure()
+        status.handle(nil)
+
+        await status.catchUp()
+
+        XCTAssertEqual(status.failure, .permissionDenied, "it ran and failed while the stream was down")
+    }
+
+    func testASessionTheDaemonLostShowsOnce() async {
+        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        status.handle(event(.started))
+        status.handle(nil)
+        XCTAssertNil(status.failure, "the session can still be running")
+        status.handle(nil)
+
+        await status.catchUp()
+        XCTAssertEqual(status.failure, .lost)
+
+        status.dismissFailure()
+        await status.catchUp()
+        XCTAssertNil(status.failure)
+    }
+
+    func testASessionIsLostAtOnceWhenItsDaemonStaysDown() async {
+        let status = SystemTranscriptionStatus(readStatus: { throw DaemonFailure.unavailable })
+        status.handle(event(.started))
+
+        status.handle(nil)
+
+        await settled { status.failure != nil }
+        XCTAssertEqual(status.failure, .lost, "no other stream opens to say so")
+    }
+
+    func testAStopAskedForHereIsNeverALostSession() async {
+        let stopping = AsyncStream<Void>.makeStream()
+        let finishing = AsyncStream<Void>.makeStream()
+        let status = SystemTranscriptionStatus(
+            readStatus: { .idle },
+            stopSession: {
+                stopping.continuation.yield()
+                for await _ in finishing.stream { break }
+            })
+        status.handle(event(.started))
+
+        async let stopped: Void = status.stop()
+        for await _ in stopping.stream { break }
+        status.handle(nil)
+        finishing.continuation.yield()
+        await stopped
+        await status.catchUp()
+
+        XCTAssertNil(status.failure)
+    }
+
+    func testTurningAriaOffIsNeverALostSession() async {
+        let control = FakeDaemonControl()
+        control.running = true
+        let poller = StatusPoller(client: control, probeInterval: .milliseconds(1))
+        await poller.pollOnce()
+        let status = SystemTranscriptionStatus(readStatus: { throw DaemonFailure.unavailable })
+        status.isAriaTurnedOff = { poller.isTurnedOff }
+        status.handle(event(.started))
+
+        await poller.toggle()
+        status.handle(nil)
+        await status.catchUp()
+
+        XCTAssertFalse(status.isRunning)
+        XCTAssertNil(status.failure)
+    }
+
+    func testASessionThatOutlivesTheStreamIsNotLost() async {
+        let daemon = ScriptedDaemon(reads: [true, false])
+        let status = SystemTranscriptionStatus(readStatus: { daemon.read() })
+        status.handle(event(.started))
+        status.handle(nil)
+
+        await status.catchUp()
+        XCTAssertTrue(status.isRunning)
+        await status.catchUp()
+
+        XCTAssertNil(status.failure, "it stopped as asked, and the read came before the stage")
+    }
+
+    func testALaterSessionsEndingReplacesAnEarlierFailure() async {
+        let status = SystemTranscriptionStatus(readStatus: {
+            .init(isRunning: false, transcriptFile: nil, isUnlabeled: false, ending: .autoStopped)
+        })
+        status.handle(event(.started))
+        status.handle(failed(.systemTranscriptionCaptureFailed))
+        status.handle(nil)
+
+        await status.catchUp()
+
+        XCTAssertNil(status.failure, "it ran and ended while the stream was down")
+        XCTAssertTrue(status.wasAutoStopped)
+    }
+
+    func testAFailureThatBeatsStartsReplyStands() async {
+        let replying = AsyncStream<Void>.makeStream()
+        let starting = AsyncStream<Void>.makeStream()
+        let status = SystemTranscriptionStatus(
+            readStatus: { .idle },
+            startSession: {
+                starting.continuation.yield()
+                for await _ in replying.stream { break }
+                return .init(isUnlabeled: false)
+            })
+
+        async let started: Void = status.start()
+        for await _ in starting.stream { break }
+        status.handle(event(.started))
+        status.handle(failed(.systemTranscriptionPermissionDenied))
+        replying.continuation.yield()
+        await started
+
+        XCTAssertFalse(status.isRunning)
+        XCTAssertEqual(status.failure, .permissionDenied)
     }
 
     func testASessionJoinedLateDatesItsStartFromTheFirstOffset() {

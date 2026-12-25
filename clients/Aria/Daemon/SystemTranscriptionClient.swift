@@ -15,7 +15,7 @@ struct SystemTranscriptionSnapshot: Sendable, Equatable {
 enum SystemTranscriptionEnding: Sendable, Equatable {
     case stopped
     case autoStopped
-    case failed
+    case failed(Aria_Daemon_V1_ErrorCode)
 }
 
 struct SystemTranscriptionStarted: Sendable, Equatable {
@@ -58,7 +58,7 @@ enum SystemTranscriptionClient {
         switch message.ending {
         case .stopReason(.autoStop): .autoStopped
         case .stopReason: .stopped
-        case .errorMessage: .failed
+        case .errorMessage: .failed(message.errorCode)
         case nil: nil
         }
     }

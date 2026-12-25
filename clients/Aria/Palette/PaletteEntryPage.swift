@@ -18,9 +18,6 @@ struct PaletteEntryPage: View {
                 actions
             }
         }
-        .onChange(of: history.selectedID) { _, id in
-            if id == nil { controller.model.show(.commands) }
-        }
         .overlay(alignment: .bottomTrailing) { PaletteActionsMenu(controller: controller, history: history) }
         .confirmingDeletion(of: $controller.deletion, perform: controller.delete)
         .announcingNotes(of: history)

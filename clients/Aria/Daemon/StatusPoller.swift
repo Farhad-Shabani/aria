@@ -3,6 +3,13 @@ import os
 
 private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "StatusPoller")
 
+enum StartBlocker: Equatable {
+    case backgroundItemOff
+    case settingsInvalid(InvalidSettings)
+    case serverUnpaired
+    case sttModelMissing
+}
+
 /// Why the last start or stop went wrong, in words a user can act on. The
 /// underlying error goes to the log.
 enum DaemonControlFailure: Equatable {
@@ -11,13 +18,11 @@ enum DaemonControlFailure: Equatable {
     case restart
     case stillRunning
     case unresponsive
-    case backgroundItemOff
-    case settingsInvalid(InvalidSettings)
-    case sttModelMissing
+    case stopped
+    case blocked(StartBlocker)
 
-    /// Aria turned off in Login Items is a setup step, not a generic failure.
     static func starting(_ error: any Error, otherwise failure: Self) -> Self {
-        if case DaemonProcessError.agentDisabled = error { return .backgroundItemOff }
+        if case DaemonProcessError.agentDisabled = error { return .blocked(.backgroundItemOff) }
         return failure
     }
 
@@ -29,7 +34,8 @@ enum DaemonControlFailure: Equatable {
         case .restart: "Aria couldn’t restart. Run `aria doctor` in Terminal to see why."
         case .stillRunning: "Aria didn’t stop in time. Try again."
         case .unresponsive: "Aria started but didn’t respond. Run `aria doctor` in Terminal to see why."
-        case .backgroundItemOff, .settingsInvalid, .sttModelMissing: nil
+        case .stopped: "Aria stopped. Turn it on again."
+        case .blocked: nil
         }
     }
 }
@@ -42,10 +48,20 @@ final class StatusPoller: ObservableObject {
     @Published private(set) var state: DaemonState = .stopped
     @Published private(set) var failure: DaemonControlFailure?
 
+    private enum Command { case start, stop }
+
     private let client: any DaemonControlling
     /// How often a start or stop is checked for, up to 20 times.
     private let probeInterval: Duration
     private var timer: Timer?
+    /// The last start or stop asked for here, until it lands. Whatever ends or starts the daemon
+    /// later has another cause, such as `aria service stop`.
+    private var lastCommand: Command?
+    /// Goes up with every start or stop, so an answer that one overtook is dropped.
+    private var commandsSent = 0
+    /// A restart from outside leaves Aria gone for up to 5 seconds and looks like a stop meanwhile.
+    private static let pollsBeforeExplaining = 3
+    private var pollsGone = 0
 
     init(client: any DaemonControlling, probeInterval: Duration = .milliseconds(500)) {
         self.client = client
@@ -67,12 +83,32 @@ final class StatusPoller: ObservableObject {
 
     func pollOnce() async {
         guard state != .working else { return }
-        let running = await client.isRunning()
-        guard state != .working else { return }
-        if running && state == .stopped {
-            failure = nil
+        let sent = commandsSent
+        let liveness = await client.liveness()
+        guard sent == commandsSent else { return }
+        switch liveness {
+        case .ready:
+            // A slow start can answer after its failure was shown.
+            if state == .stopped || failure == .unresponsive { failure = nil }
+            state = .running
+            startLanded()
+            pollsGone = 0
+        case .starting: break
+        case .notRunning:
+            let wasTurnedOff = lastCommand == .stop
+            if wasTurnedOff { lastCommand = nil }
+            if state == .running {
+                state = .stopped
+                pollsGone = wasTurnedOff ? 0 : 1
+            } else if pollsGone > 0 {
+                pollsGone += 1
+                guard pollsGone == Self.pollsBeforeExplaining else { return }
+                pollsGone = 0
+                await explainStop()
+            } else {
+                await startOnceUnblocked()
+            }
         }
-        state = running ? .running : .stopped
     }
 
     /// The app open means the daemon runs: a stopped daemon is started once,
@@ -94,13 +130,13 @@ final class StatusPoller: ObservableObject {
     func toggle() async {
         guard state != .working else { return }
         let shouldStart = state != .running
-        state = .working
-        failure = nil
+        send(shouldStart ? .start : .stop)
+        let blocker = shouldStart ? (try? await self.blocker()) : nil
         do {
             if shouldStart {
                 try await client.start()
-                state = await awaitRunning() ? .running : .stopped
-                await explainFailedStart()
+                state = await awaitRunning()
+                await explainStop(blockedBy: blocker)
             } else {
                 try await client.stop()
                 state = .stopped
@@ -110,22 +146,85 @@ final class StatusPoller: ObservableObject {
                 "Daemon \(shouldStart ? "start" : "stop", privacy: .public) failed: \(error.localizedDescription, privacy: .private)"
             )
             failure = shouldStart ? .starting(error, otherwise: .start) : .stop
-            let running = await client.isRunning()
-            state = running ? .running : .stopped
-            if shouldStart { await explainFailedStart() }
+            state = await stateAfterFailure()
+            if shouldStart {
+                await explainStop(blockedBy: blocker)
+            } else if state == .running {
+                lastCommand = nil
+            }
         }
     }
 
-    /// An invalid file or a missing speech model stops the daemon at
-    /// startup, which the generic failure can't explain. A Login Items failure
-    /// keeps its own message, since nothing ran.
-    private func explainFailedStart() async {
-        guard state != .running, failure != .backgroundItemOff else { return }
-        if let invalid = await client.invalidSettings() {
-            failure = .settingsInvalid(invalid)
-        } else if await client.isMissingSttModel() {
-            failure = .sttModelMissing
+    /// Whether Aria was just turned off here, until the daemon is gone.
+    var isTurnedOff: Bool { lastCommand == .stop }
+
+    private func send(_ command: Command) {
+        lastCommand = command
+        commandsSent += 1
+        state = .working
+        failure = nil
+        pollsGone = 0
+    }
+
+    private func startLanded() {
+        if lastCommand == .start { lastCommand = nil }
+    }
+
+    /// A daemon that holds its socket without answering still runs, so the
+    /// switch can stop it.
+    private func stateAfterFailure() async -> DaemonState {
+        await client.liveness() == .notRunning ? .stopped : .running
+    }
+
+    /// Checks what blocks a start before it tries one, since a start clears
+    /// the failure, and with it the step that explains it. A check that can't
+    /// run says nothing, so the step stays.
+    private func startOnceUnblocked() async {
+        guard case .blocked = failure else { return }
+        let sent = commandsSent
+        let blocker: StartBlocker?
+        do {
+            blocker = try await self.blocker()
+        } catch {
+            log.error("Checking what blocks a start failed: \(String(describing: error), privacy: .private)")
+            return
         }
+        guard sent == commandsSent, state == .stopped else { return }
+        if let blocker {
+            if failure != .blocked(blocker) { failure = .blocked(blocker) }
+        } else if lastCommand == .start {
+            await toggle()
+        } else {
+            failure = .stopped
+        }
+    }
+
+    /// `known` blocked the start as it began. A person can fix it before the start gives up, and the
+    /// next poll then starts Aria.
+    private func explainStop(blockedBy known: StartBlocker? = nil) async {
+        guard state == .stopped else { return }
+        let sent = commandsSent
+        var blocker: StartBlocker?
+        do {
+            blocker = try await self.blocker()
+        } catch {
+            log.error("Explaining a stop failed: \(String(describing: error), privacy: .private)")
+        }
+        guard sent == commandsSent, state == .stopped else { return }
+        if let blocker = blocker ?? known {
+            failure = .blocked(blocker)
+        } else if failure == nil {
+            failure = .stopped
+        }
+    }
+
+    /// In the order they stop a start.
+    private func blocker() async throws -> StartBlocker? {
+        if await client.isBackgroundItemOff() { return .backgroundItemOff }
+        if let invalid = try await client.invalidSettings() { return .settingsInvalid(invalid) }
+        let inspection = try await client.inspection()
+        if SetupStatus.isServerUnpaired(in: inspection) { return .serverUnpaired }
+        return SetupStatus.isMissingSttModel(in: inspection) ? .sttModelMissing : nil
     }
 
     enum RestartFailure: LocalizedError {
@@ -143,8 +242,7 @@ final class StatusPoller: ObservableObject {
     /// A daemon that won't exit is left running.
     func restart() async throws {
         guard state != .working else { throw RestartFailure.busy }
-        state = .working
-        failure = nil
+        send(.start)
         if await !client.hasExited() {
             do {
                 try await client.stop()
@@ -155,19 +253,20 @@ final class StatusPoller: ObservableObject {
         }
         guard await awaitExit() else {
             failure = .stillRunning
-            state = await client.isRunning() ? .running : .stopped
+            state = await stateAfterFailure()
             throw RestartFailure.stillRunning
         }
+        let blocker = try? await self.blocker()
         do {
             try await client.start()
             failure = nil
-            state = await awaitRunning() ? .running : .stopped
+            state = await awaitRunning()
         } catch {
             log.error("Daemon start after restart failed: \(error.localizedDescription, privacy: .private)")
             failure = .starting(error, otherwise: .restart)
-            state = await client.isRunning() ? .running : .stopped
+            state = await stateAfterFailure()
         }
-        await explainFailedStart()
+        await explainStop(blockedBy: blocker)
     }
 
     private func awaitExit() async -> Bool {
@@ -178,15 +277,18 @@ final class StatusPoller: ObservableObject {
         return false
     }
 
-    /// A launch returns before the daemon listens. `working` holds until
-    /// the socket accepts, so `running` means settings can be read.
-    private func awaitRunning() async -> Bool {
+    /// A launch returns before the daemon serves, so `working` holds until it
+    /// answers or the probes run out.
+    private func awaitRunning() async -> DaemonState {
         for _ in 0..<20 {
-            if await client.isRunning() { return true }
+            if await client.liveness() == .ready {
+                startLanded()
+                return .running
+            }
             try? await Task.sleep(for: probeInterval)
         }
-        log.error("Daemon launched but its socket never accepted")
+        log.error("Daemon launched but never answered")
         failure = .unresponsive
-        return false
+        return await stateAfterFailure()
     }
 }

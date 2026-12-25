@@ -4,6 +4,7 @@ import SwiftUI
 struct PaletteUnsavedPage: View {
     @ObservedObject var controller: PaletteController
     @ObservedObject var unsaved: UnsavedTranscripts
+    @ObservedObject var systemTranscription: SystemTranscriptionStatus
     let transcript: UnsavedTranscript
     @State private var text: UnsavedTranscriptText?
 
@@ -20,6 +21,8 @@ struct PaletteUnsavedPage: View {
             PaletteFooter {
                 if let error = unsaved.error {
                     NoticeText(notice: error)
+                } else if let failure = systemTranscription.failure, isLastSession {
+                    TranscriptionFailureNote(failure: failure, dismiss: systemTranscription.dismissFailure)
                 } else if unsaved.isHistoryFull && controller.model.keepsHistory {
                     Text(UnsavedTranscripts.historyFullNotice)
                 }
@@ -46,6 +49,10 @@ struct PaletteUnsavedPage: View {
         .onChange(of: unsaved.error) { _, error in
             if let error { NSAccessibility.announce(error) }
         }
+    }
+
+    private var isLastSession: Bool {
+        systemTranscription.transcriptFile?.standardizedFileURL == transcript.path.standardizedFileURL
     }
 
     private var detail: String {

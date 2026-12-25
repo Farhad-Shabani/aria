@@ -52,7 +52,7 @@ final class StatusController: ObservableObject {
         }
         refusalsChange = effects.refusals.sink { [weak self] refusal in
             MainActor.assumeIsolated {
-                self?.apply(.show(.refused(prompt: refusal.prompt, failure: refusal.failure), run: nil))
+                self?.apply(.outcome(.refused(prompt: refusal.prompt, failure: refusal.failure), run: nil))
             }
         }
         NotificationCenter.default.addObserver(
@@ -88,14 +88,18 @@ final class StatusController: ObservableObject {
     private func apply(_ change: PillChange?) {
         // The microphone, voice or Ask glow can change without replacing the foreground.
         guard let change else { return render() }
-        guard case .changed(let next) = picker.apply(change) else { return }
+        show(picker.apply(change))
+    }
+
+    private func show(_ change: PillPicker.ForegroundChange) {
+        guard case .changed(let next) = change else { return }
         expiry?.cancel()
         expiry = nil
         render()
         guard let next else { return }
         expiry = effects.schedule(next.life) { [weak self] in
-            self?.picker.expire(next)
-            self?.render()
+            guard let self else { return }
+            show(picker.expire(next))
         }
     }
 

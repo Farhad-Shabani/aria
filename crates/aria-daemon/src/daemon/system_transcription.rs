@@ -269,7 +269,7 @@ impl SystemTranscriptionState {
                 speaker_model: *speaker_model,
                 ended: Some(match &ending.outcome {
                     Ok(reason) => Ended::Stopped(*reason),
-                    Err(failure) => Ended::Failed(failure.to_string()),
+                    Err(failure) => Ended::Failed(failure.clone()),
                 }),
             },
         }

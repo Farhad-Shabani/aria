@@ -57,11 +57,15 @@ final class PromptDraftTests: XCTestCase {
         var draft = PromptDraft(editing: entry, contents: .text("Fix it."))
         draft.name = "Polish more"
         XCTAssertEqual(draft.saveRequest.id, entry.id)
-        XCTAssertEqual(draft.saveRequest.file, "/p/polish.md")
+        XCTAssertEqual(draft.saveRequest.name, "Polish more")
+        XCTAssertFalse(draft.saveRequest.hasFile)
         XCTAssertFalse(draft.saveRequest.hasInstructions)
 
+        draft.name = entry.name
         draft.instructions = "Fix it well."
+        XCTAssertFalse(draft.saveRequest.hasName)
         XCTAssertEqual(draft.saveRequest.instructions, "Fix it well.")
+        XCTAssertEqual(draft.saveRequest.expected, .expectedInstructions("Fix it."))
     }
 
     func testAChosenFileIsUsedInPlaceAndNamesABlankPrompt() {
@@ -80,6 +84,7 @@ final class PromptDraftTests: XCTestCase {
         draft.instructions = "Fix it."
 
         XCTAssertEqual(draft.saveRequest.instructions, "Fix it.")
+        XCTAssertEqual(draft.saveRequest.expected, .expectedMissing(true))
     }
 
     func testSaveWaitsForANameAndInstructionsTheDaemonAndRunWouldTake() {
@@ -145,6 +150,7 @@ final class PromptDraftTests: XCTestCase {
         XCTAssertEqual(PromptDraft.Failure(.unavailable), .offline)
         XCTAssertEqual(PromptDraft.Failure(.refused(.promptMissing)), .missing)
         XCTAssertEqual(PromptDraft.Failure(.refused(.promptUnreadable)), .unreadable)
+        XCTAssertEqual(PromptDraft.Failure(.refused(.promptChanged)), .changed)
 
         draft.name = String(repeating: "é", count: 65)
         XCTAssertNil(draft.failure)
@@ -163,8 +169,10 @@ final class PromptDraftTests: XCTestCase {
         draft.didSave(saved, as: response)
 
         XCTAssertEqual(draft.saveRequest.id, "made")
-        XCTAssertEqual(draft.saveRequest.file, "/p/Summary.md")
+        XCTAssertEqual(draft.file?.path, "/p/Summary.md")
+        XCTAssertFalse(draft.saveRequest.hasFile)
         XCTAssertEqual(draft.saveRequest.instructions, "Three short bullets.")
+        XCTAssertEqual(draft.saveRequest.expected, .expectedInstructions("Three bullets."))
         XCTAssertTrue(draft.hasChanges)
         draft.instructions = "Three bullets."
         XCTAssertFalse(draft.hasChanges)
@@ -178,5 +186,99 @@ final class PromptDraftTests: XCTestCase {
         XCTAssertTrue(draft.hasChanges)
         draft.instructions = "Fix it."
         XCTAssertFalse(draft.hasChanges)
+    }
+
+    func testADraftFollowsItsPromptAndKeepsItsOwnEdits() {
+        var entry = Self.entry()
+        var draft = PromptDraft(editing: entry, contents: .text("Fix it."))
+        draft.instructions = "Fix it now."
+        entry.name = "Polish more"
+        entry.kind = .compose
+
+        draft.update(from: entry)
+
+        XCTAssertEqual(draft.name, "Polish more")
+        XCTAssertEqual(draft.saveRequest.kind, .compose)
+        XCTAssertFalse(draft.saveRequest.hasName)
+
+        draft.name = "Mine"
+        entry.name = "Theirs"
+        draft.update(from: entry)
+        XCTAssertEqual(draft.saveRequest.name, "Mine")
+        XCTAssertEqual(draft.instructions, "Fix it now.")
+    }
+
+    func testADraftWarnsBeforeItReplacesANewerFile() {
+        var draft = PromptDraft(editing: Self.entry(), contents: .text("Fix it."))
+        draft.reread(.text("Fix it twice."))
+        XCTAssertEqual(draft.instructions, "Fix it twice.", "nothing was edited here")
+        XCTAssertNil(draft.note)
+
+        draft.instructions = "Fix it now."
+        draft.reread(.text("Fix it twice."))
+        XCTAssertNil(draft.note, "the file is as it was")
+
+        draft.reread(.text("Fix it well."))
+        XCTAssertEqual(draft.instructions, "Fix it now.")
+        XCTAssertNotNil(draft.note)
+        XCTAssertEqual(draft.saveRequest.expected, .expectedInstructions("Fix it well."))
+
+        draft.instructions = "Fix it well."
+        XCTAssertNil(draft.note, "nothing left to replace")
+        XCTAssertFalse(draft.hasChanges)
+    }
+
+    func testARenameMadeElsewhereDuringASaveIsNotAnEditHere() {
+        var entry = Self.entry()
+        var draft = PromptDraft(editing: entry, contents: .text("Fix it."))
+        draft.instructions = "Fix it now."
+        let saved = draft
+        entry.name = "Theirs"
+        draft.update(from: entry)
+
+        draft.didSave(saved, as: .with { $0.file = entry.file })
+
+        XCTAssertEqual(draft.name, "Theirs")
+        XCTAssertFalse(draft.hasChanges)
+    }
+
+    func testTextThisDraftWroteItselfIsNoNewerFile() {
+        var draft = PromptDraft(editing: Self.entry(), contents: .text("Fix it."))
+        draft.instructions = "Fix it now."
+        let sent = draft.instructions
+        draft.instructions = "Fix it now, please."
+
+        draft.reread(.text("Fix it now."), sent: sent)
+
+        XCTAssertNil(draft.note, "the save that failed had written it")
+        XCTAssertEqual(draft.saveRequest.expected, .expectedInstructions("Fix it now."))
+    }
+
+    func testARereadKeepsWhyASaveFailed() {
+        var draft = PromptDraft(editing: Self.entry(), contents: .text("Fix it."))
+        draft.name = "Polish more"
+        draft.fail(.unreadable)
+
+        draft.reread(.missing)
+        XCTAssertEqual(draft.failure, .unreadable)
+
+        draft.instructions = "Fix it now."
+        XCTAssertNil(draft.failure)
+    }
+
+    func testAnotherChosenFileOutlastsAMoveAndASave() {
+        var entry = Self.entry()
+        var draft = PromptDraft(editing: entry, contents: .text("Fix it."))
+        let saved = draft
+        draft.choose(URL(filePath: "/p/other.md"), contents: .text("Other."))
+        entry.file = "/p/moved.md"
+
+        draft.update(from: entry)
+        XCTAssertEqual(draft.saveRequest.file, "/p/other.md")
+
+        draft.didSave(saved, as: .with { $0.file = "/p/moved.md" })
+        XCTAssertEqual(draft.saveRequest.file, "/p/other.md")
+        XCTAssertEqual(draft.instructions, "Other.")
+        XCTAssertFalse(draft.saveRequest.hasInstructions)
     }
 }

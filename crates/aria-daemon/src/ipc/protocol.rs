@@ -15,7 +15,7 @@ use aria_assistant::chat::{
     ModelSource, PendingAsk, PromptCall, PromptChoice, PromptInput, SignInMethod, SignInProgress,
     Step, Ticket,
 };
-use aria_assistant::prompts::{NewSource, PromptContents, PromptDraft, PromptSource};
+use aria_assistant::prompts::{NewSource, PromptContents, PromptDraft, PromptSource, Replacement};
 use aria_kit::audio::{
     AutoStop, AutoStopError, InputDevice, InputDeviceId, RecordingIssue, SilenceDuration,
     SilenceDurationError,
@@ -201,9 +201,9 @@ fn grpc_code(code: RpcErrorCode) -> tonic::Code {
         RpcErrorCode::SystemTranscriptionPermissionDenied | RpcErrorCode::PermissionDenied => {
             tonic::Code::PermissionDenied
         }
-        RpcErrorCode::DeliveryTargetChanged | RpcErrorCode::DeliveryInterrupted => {
-            tonic::Code::Aborted
-        }
+        RpcErrorCode::DeliveryTargetChanged
+        | RpcErrorCode::DeliveryInterrupted
+        | RpcErrorCode::PromptChanged => tonic::Code::Aborted,
         RpcErrorCode::Internal
         | RpcErrorCode::CaptureFailed
         | RpcErrorCode::TranscriptionFailed
@@ -1121,20 +1121,25 @@ impl TryFrom<wire::SavePromptRequest> for PromptDraft {
         let kind = decode_enum::<wire::PromptKind>(request.kind, "prompt kind")?;
         let instructions = request.instructions.map(Instructions::new).transpose()?;
         let name = request.name;
+        let expected = request.expected.map(PromptContents::try_from).transpose()?;
+        let replacement = |instructions| Replacement {
+            instructions,
+            expected,
+        };
         if let Some(id) = id {
             return Ok(Self::Edit {
                 id,
                 name,
                 kind: Some(kind),
                 file,
-                instructions,
+                instructions: instructions.map(replacement),
             });
         }
         let source = match file {
             Some(file) => NewSource::Chosen {
                 file,
                 name,
-                instructions,
+                instructions: instructions.map(replacement),
             },
             None => NewSource::Written {
                 name: name.ok_or(ProtocolError::MissingBody(
@@ -1144,6 +1149,24 @@ impl TryFrom<wire::SavePromptRequest> for PromptDraft {
             },
         };
         Ok(Self::New { kind, source })
+    }
+}
+
+impl TryFrom<wire::save_prompt_request::Expected> for PromptContents {
+    type Error = ProtocolError;
+
+    fn try_from(expected: wire::save_prompt_request::Expected) -> Result<Self, Self::Error> {
+        use wire::save_prompt_request::Expected;
+        match expected {
+            Expected::ExpectedInstructions(text) if text.is_empty() => Ok(Self::Instructions(text)),
+            Expected::ExpectedInstructions(text) => {
+                Ok(Self::Instructions(Instructions::new(text)?.into_string()))
+            }
+            Expected::ExpectedMissing(true) => Ok(Self::Missing),
+            Expected::ExpectedMissing(false) => {
+                Err(ProtocolError::MissingBody("the expected contents"))
+            }
+        }
     }
 }
 
@@ -1632,6 +1655,10 @@ impl From<wire::StopSystemTranscriptionResponse> for SystemTranscriptionStopped 
 
 impl From<SystemTranscriptionSnapshot> for wire::GetSystemTranscriptionStatusResponse {
     fn from(snapshot: SystemTranscriptionSnapshot) -> Self {
+        let error_code = match &snapshot.ended {
+            Some(Ended::Failed(failure)) => error_code_to_wire(failure.code),
+            Some(Ended::Stopped(_)) | None => wire::ErrorCode::Unspecified as i32,
+        };
         Self {
             running: snapshot.running,
             transcript_path: snapshot.transcript.display().to_string(),
@@ -1640,14 +1667,17 @@ impl From<SystemTranscriptionSnapshot> for wire::GetSystemTranscriptionStatusRes
                 Ended::Stopped(reason) => {
                     StatusEnding::StopReason(stop_reason_to_wire(reason) as i32)
                 }
-                Ended::Failed(message) => StatusEnding::ErrorMessage(message),
+                Ended::Failed(failure) => StatusEnding::ErrorMessage(failure.to_string()),
             }),
+            error_code,
         }
     }
 }
 
 impl From<wire::GetSystemTranscriptionStatusResponse> for SystemTranscriptionSnapshot {
     fn from(response: wire::GetSystemTranscriptionStatusResponse) -> Self {
+        let code = error_code_from_wire(response.error_code)
+            .unwrap_or(RpcErrorCode::Unknown(response.error_code));
         Self {
             running: response.running,
             transcript: response.transcript_path.into(),
@@ -1656,7 +1686,9 @@ impl From<wire::GetSystemTranscriptionStatusResponse> for SystemTranscriptionSna
                 StatusEnding::StopReason(reason) => {
                     stop_reason_from_wire(reason).map(Ended::Stopped)
                 }
-                StatusEnding::ErrorMessage(message) => Some(Ended::Failed(message)),
+                StatusEnding::ErrorMessage(message) => {
+                    Some(Ended::Failed(RpcFailure::new(code, message)))
+                }
             }),
         }
     }
@@ -4433,6 +4465,7 @@ pub(crate) fn error_code_to_wire(code: RpcErrorCode) -> i32 {
         RpcErrorCode::PromptsFull => wire::ErrorCode::PromptsFull,
         RpcErrorCode::PromptWriteFailed => wire::ErrorCode::PromptWriteFailed,
         RpcErrorCode::ChatNameTaken => wire::ErrorCode::ChatNameTaken,
+        RpcErrorCode::PromptChanged => wire::ErrorCode::PromptChanged,
         RpcErrorCode::SpeakerModelMissing => wire::ErrorCode::SpeakerModelMissing,
         RpcErrorCode::SpeakerAlreadyEnrolled => wire::ErrorCode::SpeakerAlreadyEnrolled,
         RpcErrorCode::SpeakerNotEnrolled => wire::ErrorCode::SpeakerNotEnrolled,
@@ -4499,6 +4532,7 @@ pub(crate) fn error_code_from_wire(code: i32) -> Result<RpcErrorCode, ProtocolEr
         Ok(wire::ErrorCode::PromptsFull) => RpcErrorCode::PromptsFull,
         Ok(wire::ErrorCode::PromptWriteFailed) => RpcErrorCode::PromptWriteFailed,
         Ok(wire::ErrorCode::ChatNameTaken) => RpcErrorCode::ChatNameTaken,
+        Ok(wire::ErrorCode::PromptChanged) => RpcErrorCode::PromptChanged,
         Ok(wire::ErrorCode::SpeakerModelMissing) => RpcErrorCode::SpeakerModelMissing,
         Ok(wire::ErrorCode::SpeakerAlreadyEnrolled) => RpcErrorCode::SpeakerAlreadyEnrolled,
         Ok(wire::ErrorCode::SpeakerNotEnrolled) => RpcErrorCode::SpeakerNotEnrolled,
@@ -5121,7 +5155,10 @@ mod tests {
             ))
             .ended
         };
-        let failed = Ended::Failed("screen recording is not allowed".to_owned());
+        let failed = Ended::Failed(RpcFailure::new(
+            RpcErrorCode::SystemTranscriptionPermissionDenied,
+            "screen recording is not allowed",
+        ));
 
         assert_eq!(ended(Some(failed.clone())), Some(failed));
         assert_eq!(
@@ -6535,6 +6572,7 @@ mod tests {
             (RpcErrorCode::PromptsFull, 306),
             (RpcErrorCode::PromptWriteFailed, 307),
             (RpcErrorCode::ChatNameTaken, 308),
+            (RpcErrorCode::PromptChanged, 309),
         ] {
             assert_eq!(error_code_to_wire(code), number);
             assert_eq!(error_code_from_wire(number).expect("known"), code);
@@ -6620,6 +6658,7 @@ mod tests {
             kind: wire::PromptKind::Compose as i32,
             file: file.map(str::to_owned),
             instructions: Some("Three bullets.".to_owned()),
+            expected: None,
         };
 
         assert!(matches!(
@@ -6697,6 +6736,38 @@ mod tests {
                 instructions: None,
                 ..
             }
+        ));
+
+        let decode = |expected| {
+            let mut request = request("Summary", Some("/notes/summary.md"));
+            request.expected = Some(expected);
+            PromptDraft::try_from(request).map(|draft| match draft {
+                PromptDraft::New {
+                    source: NewSource::Chosen { instructions, .. },
+                    ..
+                } => instructions.and_then(|replacement| replacement.expected),
+                other => panic!("a request with a file and no ID names it: {other:?}"),
+            })
+        };
+        let text = |text: String| wire::save_prompt_request::Expected::ExpectedInstructions(text);
+        let missing = wire::save_prompt_request::Expected::ExpectedMissing;
+        assert_eq!(
+            decode(missing(true)).expect("decodes"),
+            Some(PromptContents::Missing)
+        );
+        for held in ["", "Two bullets.\n"] {
+            assert_eq!(
+                decode(text(held.to_owned())).expect("decodes"),
+                Some(PromptContents::Instructions(held.to_owned()))
+            );
+        }
+        assert!(matches!(
+            decode(text("a".repeat(16 * 1024 + 1))),
+            Err(ProtocolError::InvalidInstructions(_))
+        ));
+        assert!(matches!(
+            decode(missing(false)),
+            Err(ProtocolError::MissingBody(_))
         ));
     }
 

@@ -139,6 +139,9 @@ message GetSystemTranscriptionStatusResponse {
     string error_message = 3;
     SystemTranscriptionStopReason stop_reason = 5;
   }
+  // Why it failed. Set only with `error_message`, and UNSPECIFIED from a
+  // daemon that does not say.
+  ErrorCode error_code = 6;
 }
 
 message SystemTranscriptionEvent {

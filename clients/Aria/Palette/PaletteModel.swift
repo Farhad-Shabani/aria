@@ -65,13 +65,7 @@ struct PaletteModel: Equatable {
         }
     }
     /// A running session pins its row first, where the selection starts.
-    var isSystemTranscriptionRunning = false {
-        didSet {
-            guard listing == nil else { return }
-            selectedIndex = 0
-            menuIndex = nil
-        }
-    }
+    private(set) var isSystemTranscriptionRunning = false
     /// The running session's file, or the last one's.
     var transcriptFile: URL?
     /// While off, no saved entry or history command shows.
@@ -276,6 +270,11 @@ struct PaletteModel: Equatable {
         }
     }
 
+    mutating func replace(isSystemTranscriptionRunning isRunning: Bool) {
+        keepingSelection { $0.isSystemTranscriptionRunning = isRunning }
+        if listing == nil { menuIndex = nil }
+    }
+
     /// Follows settings while the palette is open. The selection stays on its row.
     mutating func replace(prompts: [Aria_Daemon_V1_Prompt]) {
         let selectedID = selected?.id
@@ -421,15 +420,18 @@ struct PaletteModel: Equatable {
         menuIndex = nil
     }
 
-    /// Shows `draft`, unless a kept draft for the same prompt exists and `replacing` is off. A kept
-    /// draft with changes is discarded only once the user says so.
+    /// Shows `draft`, unless a draft for the same prompt is kept and `replacing` is off. Any other
+    /// kept draft with changes is discarded only once the user says so.
     mutating func open(_ draft: PromptDraft, replacing: Bool = false) {
         show(.prompt)
         guard let kept = self.draft else {
             self.draft = draft
             return
         }
-        if !replacing && kept.id == draft.id { return }
+        if !replacing && kept.id == draft.id {
+            if kept.file == draft.file { self.draft?.reread(draft.contents) }
+            return
+        }
         if kept.hasChanges {
             waitingDraft = draft
             isConfirmingDiscard = true
@@ -463,16 +465,17 @@ struct PaletteModel: Equatable {
         editFailure = EditFailure(failure: failure, rowID: rowID)
     }
 
-    /// Applies how the save of `saved` ended. An unchanged draft closes. One changed meanwhile
-    /// stays, now editing the saved prompt. A draft opened in its place is left alone.
+    /// Applies how the save of `saved` ended. A draft with nothing left to save closes. One changed
+    /// meanwhile stays, now editing the saved prompt. A draft opened in its place is left alone.
     mutating func finishSave(
         of saved: PromptDraft, with outcome: Result<Aria_Daemon_V1_SavePromptResponse, PromptDraft.Failure>
     ) {
         guard draft?.identity == saved.identity else { return }
         switch outcome {
-        case .success where draft == saved: discardDraft()
-        case .success(let response): draft?.didSave(saved, as: response)
-        case .failure(let failure): draft?.fail(failure)
+        case .success(let response):
+            self.draft?.didSave(saved, as: response)
+            if self.draft?.hasChanges == false { discardDraft() }
+        case .failure(let failure): self.draft?.fail(failure)
         }
     }
 
@@ -747,8 +750,10 @@ struct PaletteModel: Equatable {
         let previous = selected
         let isResting = selectedIndex == restingIndex
         self.history = history
+        // An open entry's page shows its thread, whether or not the list holds the entry.
+        let dropsThread = page != .entry
         if history == nil {
-            dropThread()
+            if dropsThread { dropThread() }
             if previous?.historyItem != nil || previous?.result != nil {
                 if page == .commands {
                     renaming = nil
@@ -757,7 +762,7 @@ struct PaletteModel: Equatable {
                 selectedIndex = restingIndex
                 return
             }
-        } else if let thread, !entries.contains(where: { $0.id == thread.entryID }) {
+        } else if dropsThread, let thread, !entries.contains(where: { $0.id == thread.entryID }) {
             dropThread()
         }
         if isResting {
@@ -901,12 +906,6 @@ struct PaletteModel: Equatable {
         show(.entry)
         focusedResultID = nil
         requestThread(of: entry, opens: false)
-    }
-
-    /// The entry page shows the selection, which a deletion moves to a neighbor.
-    mutating func selectedEntryDeleted() {
-        guard page == .entry else { return }
-        show(.commands)
     }
 
     mutating func openChat() {

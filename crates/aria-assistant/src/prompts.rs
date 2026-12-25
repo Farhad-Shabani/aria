@@ -34,7 +34,7 @@ pub enum PromptDraft {
         /// The file the prompt reads from now on.
         file: Option<PathBuf>,
         /// Replace the file's text.
-        instructions: Option<Instructions>,
+        instructions: Option<Replacement>,
     },
 }
 
@@ -51,8 +51,42 @@ pub enum NewSource {
     Chosen {
         file: PathBuf,
         name: Option<String>,
-        instructions: Option<Instructions>,
+        instructions: Option<Replacement>,
     },
+}
+
+#[derive(Debug, Clone)]
+pub struct Replacement {
+    pub instructions: Instructions,
+    /// What the file held when the edit began. `None` replaces whatever it holds.
+    pub expected: Option<PromptContents>,
+}
+
+impl From<Instructions> for Replacement {
+    fn from(instructions: Instructions) -> Self {
+        Self {
+            instructions,
+            expected: None,
+        }
+    }
+}
+
+impl Replacement {
+    /// A file that already holds the new text passes, so a save can be tried
+    /// again after its reply was lost or its list edit failed. Other editors
+    /// share no lock with Aria, so a write between this check and the
+    /// replacement still loses.
+    fn check_unchanged(&self, file: &Path) -> Result<(), SaveError> {
+        let Some(expected) = &self.expected else {
+            return Ok(());
+        };
+        match contents(file) {
+            Ok(held) if held == *expected => Ok(()),
+            Ok(PromptContents::Instructions(held)) if held == self.instructions.as_str() => Ok(()),
+            Ok(_) => Err(SaveError::TextChanged),
+            Err(error) => Err(SaveError::Unreadable(error)),
+        }
+    }
 }
 
 /// Where an editor reads a prompt's instructions from.
@@ -75,9 +109,7 @@ pub enum PromptContents {
 /// `Missing`.
 pub fn contents(file: &Path) -> Result<PromptContents, InstructionsError> {
     match read_instructions(file) {
-        Ok(instructions) => Ok(PromptContents::Instructions(
-            instructions.as_str().to_owned(),
-        )),
+        Ok(instructions) => Ok(PromptContents::Instructions(instructions.into_string())),
         Err(InstructionsError::Empty(_)) => Ok(PromptContents::Instructions(String::new())),
         Err(InstructionsError::Unreadable { source, .. })
             if source.kind() == io::ErrorKind::NotFound =>
@@ -97,7 +129,8 @@ pub fn contents(file: &Path) -> Result<PromptContents, InstructionsError> {
 /// new file name, since a new file is never made over one already there. A refused entry removes a
 /// file the save created. A file the edit rewrote stays as written. If the edit rewrote the entry's
 /// file and the entry names another file by the time the list is edited, the save returns
-/// [`SaveError::FileChanged`].
+/// [`SaveError::FileChanged`]. A file that holds neither what the draft expects nor the new text is
+/// left alone, and the save returns [`SaveError::TextChanged`].
 pub fn save(
     home: &Path,
     settings: &SettingsStore,
@@ -108,21 +141,21 @@ pub fn save(
     let entries = current.prompts.entries();
     let placed = Placed::of(entries, &entry)?;
     let (written, created) = match &target {
-        Target::Chosen(file, instructions) => {
-            if instructions.is_none() {
+        Target::Chosen(file, replacement) => {
+            if replacement.is_none() {
                 read_instructions(file).map_err(SaveError::Unreadable)?;
             }
             placed.listed(entries, &entry, file.clone())?;
-            if let Some(instructions) = instructions {
-                replace(file, instructions)?;
+            if let Some(replacement) = replacement {
+                replace(file, replacement)?;
             }
             (file.clone(), None)
         }
-        Target::Kept(instructions) => {
+        Target::Kept(replacement) => {
             let file = placed.edited_file(entries)?.to_path_buf();
             placed.listed(entries, &entry, file.clone())?;
-            if let Some(instructions) = instructions {
-                replace(&file, instructions)?;
+            if let Some(replacement) = replacement {
+                replace(&file, replacement)?;
             }
             (file, None)
         }
@@ -140,9 +173,9 @@ pub fn save(
         let placed = Placed::of(entries, &entry)?;
         let file = match &target {
             Target::Chosen(..) | Target::Created(_) => written.clone(),
-            Target::Kept(instructions) => {
+            Target::Kept(replacement) => {
                 let named = placed.edited_file(entries)?;
-                if instructions.is_some() && named != written {
+                if replacement.is_some() && named != written {
                     return Err(SaveError::FileChanged);
                 }
                 named.to_path_buf()
@@ -263,6 +296,10 @@ pub enum SaveError {
     #[error("the prompt moved to another file while it was saved; try again")]
     FileChanged,
 
+    /// Nothing was written.
+    #[error("the prompt's file changed since the edit began")]
+    TextChanged,
+
     #[error("the prompt can't be stored")]
     Prompt(#[from] PromptError),
 
@@ -295,6 +332,7 @@ impl From<&SaveError> for RpcErrorCode {
             SaveError::Prompt(PromptError::TooMany) => Self::PromptsFull,
             // Maps like a settings file that changed during a write.
             SaveError::FileChanged => Self::Busy,
+            SaveError::TextChanged => Self::PromptChanged,
             SaveError::Prompt(
                 PromptError::Id | PromptError::Name | PromptError::File | PromptError::DuplicateId,
             ) => Self::InvalidRequest,
@@ -323,9 +361,9 @@ enum Entry {
 /// The file a save writes, and the text it writes there.
 enum Target {
     /// A file the draft names. `None` leaves its text as it is.
-    Chosen(PathBuf, Option<Instructions>),
+    Chosen(PathBuf, Option<Replacement>),
     /// The file the edited entry names.
-    Kept(Option<Instructions>),
+    Kept(Option<Replacement>),
     /// A new file in the prompts folder.
     Created(Instructions),
 }
@@ -550,7 +588,8 @@ const MAX_SYMLINK_HOPS: usize = 32;
 
 /// Replaces the text whole, at the file a symlink names so the link stays.
 /// A file already there keeps its mode.
-fn replace(path: &Path, instructions: &Instructions) -> Result<(), SaveError> {
+fn replace(path: &Path, replacement: &Replacement) -> Result<(), SaveError> {
+    replacement.check_unchanged(path)?;
     let failed = |source| SaveError::File {
         path: path.to_path_buf(),
         source,
@@ -571,7 +610,7 @@ fn replace(path: &Path, instructions: &Instructions) -> Result<(), SaveError> {
     temporary
         .as_file()
         .set_permissions(Permissions::from_mode(mode))
-        .and_then(|()| temporary.write_all(instructions.as_str().as_bytes()))
+        .and_then(|()| temporary.write_all(replacement.instructions.as_str().as_bytes()))
         .and_then(|()| temporary.as_file().sync_all())
         .map_err(failed)?;
     temporary
@@ -695,7 +734,7 @@ mod tests {
             source: NewSource::Chosen {
                 file: file.to_path_buf(),
                 name: name.map(str::to_owned),
-                instructions: text.map(instructions),
+                instructions: text.map(|text| instructions(text).into()),
             },
         }
     }
@@ -706,7 +745,7 @@ mod tests {
             name: None,
             kind: None,
             file: file.map(Path::to_path_buf),
-            instructions: text.map(instructions),
+            instructions: text.map(|text| instructions(text).into()),
         }
     }
 
@@ -847,7 +886,7 @@ mod tests {
                 name: Some("Polish more".to_owned()),
                 kind: Some(PromptKind::Rewrite),
                 file: None,
-                instructions: Some(instructions("Fix it well.")),
+                instructions: Some(instructions("Fix it well.").into()),
             })
             .expect("saves");
 
@@ -1025,7 +1064,7 @@ mod tests {
             name: None,
             kind: None,
             file: None,
-            instructions: Some(instructions("Fix it well.")),
+            instructions: Some(instructions("Fix it well.").into()),
         };
 
         let saved = harness.save(only_text).expect("saves");
@@ -1033,6 +1072,89 @@ mod tests {
         assert_eq!(saved.name(), "Polish more");
         assert_eq!(saved.kind(), PromptKind::Rewrite);
         assert_eq!(fs::read_to_string(&file).expect("file"), "Fix it well.");
+    }
+
+    fn replacing(text: &str, expected: PromptContents) -> PromptDraft {
+        PromptDraft::Edit {
+            id: PromptId::new("polish").expect("id"),
+            name: None,
+            kind: None,
+            file: None,
+            instructions: Some(Replacement {
+                instructions: instructions(text),
+                expected: Some(expected),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_file_changed_since_the_edit_began_is_not_overwritten() {
+        let (harness, file) = Harness::with_polish("Fix it.");
+        let read = PromptContents::Instructions("Fix it.".to_owned());
+        fs::write(&file, "Fix it well.").expect("another editor saves");
+
+        let refused = harness
+            .save(replacing("Fix it now.", read))
+            .expect_err("the file changed");
+
+        assert!(matches!(refused, SaveError::TextChanged), "{refused:?}");
+        assert_eq!(RpcErrorCode::from(&refused), RpcErrorCode::PromptChanged);
+        assert_eq!(fs::read_to_string(&file).expect("file"), "Fix it well.");
+
+        let seen = PromptContents::Instructions("Fix it well.".to_owned());
+        harness
+            .save(replacing("Fix it now.", seen))
+            .expect("saves over the text the person saw");
+        assert_eq!(fs::read_to_string(&file).expect("file"), "Fix it now.");
+    }
+
+    #[test]
+    fn a_file_that_can_no_longer_be_read_is_not_overwritten() {
+        let (harness, file) = Harness::with_polish("Fix it.");
+        fs::write(&file, [0xff, 0xfe]).expect("another editor saves");
+
+        let refused = harness.save(replacing(
+            "Fix it now.",
+            PromptContents::Instructions("Fix it.".to_owned()),
+        ));
+
+        assert!(
+            matches!(refused, Err(SaveError::Unreadable(_))),
+            "{refused:?}"
+        );
+        assert_eq!(fs::read(&file).expect("file"), [0xff, 0xfe]);
+    }
+
+    #[test]
+    fn a_save_tried_again_after_it_landed_is_not_a_conflict() {
+        let (harness, file) = Harness::with_polish("Fix it.");
+        let read = PromptContents::Instructions("Fix it.".to_owned());
+        harness
+            .save(replacing("Fix it now.", read.clone()))
+            .expect("saves");
+
+        harness
+            .save(replacing("Fix it now.", read))
+            .expect("the reply was lost, so the app saves again");
+
+        assert_eq!(fs::read_to_string(&file).expect("file"), "Fix it now.");
+    }
+
+    #[test]
+    fn a_missing_file_another_editor_made_meanwhile_is_not_overwritten() {
+        let (harness, file) = Harness::with_polish("Fix it.");
+        fs::remove_file(&file).expect("file");
+        harness
+            .save(replacing("Fix it.", PromptContents::Missing))
+            .expect("a missing file is made");
+
+        let refused = harness.save(replacing("Fix it now.", PromptContents::Missing));
+
+        assert!(
+            matches!(refused, Err(SaveError::TextChanged)),
+            "{refused:?}"
+        );
+        assert_eq!(fs::read_to_string(&file).expect("file"), "Fix it.");
     }
 
     #[test]

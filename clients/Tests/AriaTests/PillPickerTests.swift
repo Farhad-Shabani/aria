@@ -42,15 +42,15 @@ final class PillPickerTests: XCTestCase {
         else { return XCTFail("a finished pill has a life") }
         XCTAssertEqual(first.life, second.life, "equal lives, so only the pill tells them apart")
 
-        picker.expire(first)
+        XCTAssertEqual(picker.expire(first), .unchanged)
         XCTAssertEqual(picker.foreground?.state, .cancelled)
-        picker.expire(second)
+        XCTAssertEqual(picker.expire(second), .changed(expiry: nil))
         XCTAssertNil(picker.foreground)
     }
 
     func testAClearForAnotherRunLeavesTheForegroundAndItsExpiry() {
         var picker = PillPicker()
-        _ = picker.apply(.show(.failed("couldn’t run"), run: nil))
+        _ = picker.apply(.outcome(.failed("couldn’t run"), run: nil))
         XCTAssertEqual(picker.apply(.clear(ifRun: .recording(7))), .unchanged)
         XCTAssertEqual(picker.foreground?.state, .failed("couldn’t run"))
 
@@ -61,8 +61,19 @@ final class PillPickerTests: XCTestCase {
 
     func testAResetClearsWhoeverOwnsTheForeground() {
         var picker = PillPicker()
-        _ = picker.apply(.show(.replied(copied: false), run: .ticket(9)))
+        _ = picker.apply(.outcome(.replied(copied: false), run: .ticket(9)))
         XCTAssertEqual(picker.apply(.reset), .changed(expiry: nil))
         XCTAssertNil(picker.foreground)
+    }
+
+    func testAResetDropsAReplyThatWaited() {
+        var picker = PillPicker()
+        _ = picker.apply(.show(.transcribing, run: .recording(1)))
+        _ = picker.apply(.outcome(.replied(copied: false), run: .ticket(9)))
+        _ = picker.apply(.reset)
+        guard case .changed(let expiry?) = picker.apply(.show(.cancelled, run: .recording(1)))
+        else { return XCTFail("a finished pill has a life") }
+        XCTAssertEqual(picker.expire(expiry), .changed(expiry: nil))
+        XCTAssertNil(picker.foreground, "a restarted daemon numbers its tickets afresh")
     }
 }

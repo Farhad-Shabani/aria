@@ -547,11 +547,43 @@ final class PaletteTests: XCTestCase {
         var model = openModel()
         XCTAssertEqual(model.commands.first?.action, .startTranscription)
 
-        model.moveSelection(by: 2)
-        model.isSystemTranscriptionRunning = true
+        model.replace(isSystemTranscriptionRunning: true)
 
         XCTAssertEqual(model.selected?.command?.action, .showLiveTranscript)
         XCTAssertFalse(model.commands.contains { $0.action == .startTranscription })
+    }
+
+    func testASessionThatStartsOrEndsLeavesTheSelectionOnItsRow() {
+        let entries = [3, 2, 1].map { Self.entry(UInt64($0), at: TimeInterval($0) * 100) }
+        for section in [nil, HistorySection.dictation] {
+            var model = openModel(history: entries)
+            model.show(section: section)
+            model.replace(history: .init(query: "", section: section, items: entries))
+            model.moveSelection(by: 2)
+            XCTAssertEqual(model.selected?.entry?.id, 1)
+
+            for isRunning in [true, false] {
+                model.replace(isSystemTranscriptionRunning: isRunning)
+                XCTAssertEqual(model.selected?.entry?.id, 1)
+            }
+        }
+    }
+
+    func testARefreshKeepsTheResultsOnAnOpenPageTheListLeavesOut() {
+        let result = PromptResult(id: 9, created: .now, promptName: "Summarize", text: "Short")
+        let listed = HistoryState.Results(query: "", section: nil, items: [Self.entry(2, at: 200)])
+        var model = openModel(history: [Self.entry(2, at: 200)])
+        model.open(entry: 1)
+        model.replace(results: [result], of: 1)
+
+        model.replace(history: listed)
+        XCTAssertEqual(model.threadResults(of: 1), [result])
+        model.replace(history: nil)
+        XCTAssertEqual(model.threadResults(of: 1), [result])
+
+        model.show(.commands)
+        model.replace(history: listed)
+        XCTAssertEqual(model.threadResults(of: 1), [])
     }
 
     func testShowingAnyPageStartsANewVisitButSearchingDoesNot() {
@@ -1349,6 +1381,102 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.draft?.id, prompts[0].id, "an unchanged draft gives way")
     }
 
+    func testEditPromptShowsTheFileAsItIsNow() {
+        var model = openModel()
+        model.open(PromptDraft(editing: prompts[0], contents: .text("Fix it.")))
+        model.reset(prompts: prompts, isSystemTranscriptionRunning: false)
+
+        model.open(PromptDraft(editing: prompts[0], contents: .text("Fix it well.")))
+
+        XCTAssertEqual(model.draft?.instructions, "Fix it well.")
+    }
+
+    @MainActor
+    private func controller(
+        editing prompt: Aria_Daemon_V1_Prompt, settings: DaemonSettings,
+        read: @escaping @MainActor (URL) -> String,
+        save: @escaping (Aria_Daemon_V1_SavePromptRequest) async throws -> Aria_Daemon_V1_SavePromptResponse = { _ in
+            .init()
+        }
+    ) async -> PaletteController {
+        await settings.sync()
+        let app = AppDelegate()
+        let controller = PaletteController(
+            prompts: app.promptHotkeys, ask: app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
+            history: app.history, chats: app.chats, unsaved: app.unsavedTranscripts, events: DaemonEvents(),
+            setup: app.setupStatus, settingsHealth: app.settingsHealth, announcements: app.announcements,
+            openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {},
+            readPromptFile: { .text(read($0)) }, promptChanges: PromptChanges(send: save))
+        controller.track(settings)
+        controller.model.open(PromptDraft(editing: prompt, contents: .text("Fix it.")))
+        return controller
+    }
+
+    private func snapshot(of prompt: Aria_Daemon_V1_Prompt) -> Aria_Daemon_V1_SettingsSnapshot {
+        .with { $0.settings.prompts.entries = [prompt] }
+    }
+
+    @MainActor
+    func testAKeptDraftRereadsTheFileItUses() async {
+        let prompt = Aria_Daemon_V1_Prompt.stub(file: "/Draft.md")
+        let transport = FakeSettingsTransport()
+        transport.snapshots = [snapshot(of: prompt)]
+        let controller = await controller(editing: prompt, settings: DaemonSettings(transport: transport)) {
+            $0.path == "/Other.md" ? "Other, edited." : "Fix it well."
+        }
+        controller.model.draft?.choose(URL(filePath: "/Other.md"), contents: .text("Other."))
+        controller.model.open(PromptDraft())
+        XCTAssertTrue(controller.model.isConfirmingDiscard)
+
+        controller.keepDraft()
+
+        await eventually { controller.model.draft?.instructions == "Other, edited." }
+        XCTAssertEqual(controller.model.draft?.instructions, "Other, edited.")
+    }
+
+    @MainActor
+    func testASaveRefusedOverANewerFileWarnsAndTheNextOneReplacesIt() async {
+        let prompt = Aria_Daemon_V1_Prompt.stub(file: "/Draft.md")
+        let transport = FakeSettingsTransport()
+        transport.snapshots = [snapshot(of: prompt)]
+        let controller = await controller(
+            editing: prompt, settings: DaemonSettings(transport: transport), read: { _ in "Fix it well." },
+            save: { request in
+                guard request.expected == .expectedInstructions("Fix it well.") else {
+                    throw DaemonFailure.refused(.promptChanged)
+                }
+                return .init()
+            })
+        controller.model.draft?.instructions = "Fix it now."
+
+        controller.saveDraft()
+        await eventually { controller.model.draft?.contents == .text("Fix it well.") }
+        XCTAssertNotNil(controller.model.draft?.note)
+        XCTAssertEqual(controller.model.draft?.instructions, "Fix it now.")
+
+        controller.saveDraft()
+        await eventually { controller.model.draft == nil }
+        XCTAssertNil(controller.model.draft)
+    }
+
+    @MainActor
+    func testAnOpenDraftFollowsARenameMadeElsewhere() async {
+        var prompt = Aria_Daemon_V1_Prompt.stub(file: "/Draft.md")
+        let transport = FakeSettingsTransport()
+        let settings = DaemonSettings(transport: transport)
+        let before = snapshot(of: prompt)
+        prompt.name = "Renamed"
+        transport.snapshots = [before, snapshot(of: prompt)]
+        let controller = await controller(editing: before.settings.prompts.entries[0], settings: settings) { _ in
+            "Fix it."
+        }
+
+        await settings.sync()
+
+        XCTAssertEqual(controller.model.draft?.name, "Renamed")
+        XCTAssertEqual(controller.model.draft?.hasChanges, false)
+    }
+
     func testASaveEndsOnlyTheDraftItSaved() {
         var model = openModel()
         model.open(PromptDraft(instructions: "List them.", kind: .compose))
@@ -1397,17 +1525,6 @@ final class PaletteTests: XCTestCase {
 
         XCTAssertNil(model.draft)
         XCTAssertEqual(model.page, .commands, "the prompt page never shows without a draft")
-    }
-
-    func testDeletingTheSelectedEntryLeavesOnlyTheEntryPage() {
-        var model = openModel(history: [Self.entry(1, at: 1)])
-        let visit = model.visit
-        model.selectedEntryDeleted()
-        XCTAssertEqual(model.visit, visit, "the commands page stays as it is")
-
-        model.open(entry: 1)
-        model.selectedEntryDeleted()
-        XCTAssertEqual(model.page, .commands)
     }
 
     func testOpeningAnotherDraftOverAChangedOneAsksFirst() {

@@ -221,6 +221,17 @@ struct HistoryPage: Sendable {
     var items: [HistoryItem]
     var next: UInt64?
     var warning: String?
+
+    /// History can change between the reads, so `later` can bring an entry or a chat already here.
+    mutating func append(_ later: HistoryPage) {
+        let ids = Set(items.map(\.id))
+        let chats = Set(items.compactMap(\.chat))
+        items += later.items.filter { item in
+            !ids.contains(item.id) && !(item.chat.map(chats.contains) ?? false)
+        }
+        next = later.next
+        warning = later.warning ?? warning
+    }
 }
 
 /// A chat's saved asks, oldest first, and the cursor for older ones.

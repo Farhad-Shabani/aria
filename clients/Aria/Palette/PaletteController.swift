@@ -40,6 +40,8 @@ final class PaletteController: ObservableObject {
     private let settingsHealth: SettingsHealth
     /// Shows in the pill how typing went, once the palette is gone.
     private let delivered: @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void
+    private let readPromptFile: @MainActor (URL) async throws -> PromptDraft.Contents
+    private let promptChanges: PromptChanges
     private let openedByShortcut: @MainActor () -> Void
     private lazy var panel = PalettePanel(
         resignedKey: { [weak self] in self?.close(returningFocus: false) },
@@ -58,6 +60,7 @@ final class PaletteController: ObservableObject {
     private var transcriptChange: AnyCancellable?
     private var unsavedChange: AnyCancellable?
     private var entriesChange: AnyCancellable?
+    private var openedEntryChange: AnyCancellable?
     private var filterChange: AnyCancellable?
     private var pageChange: AnyCancellable?
     private var replyChange: AnyCancellable?
@@ -89,7 +92,11 @@ final class PaletteController: ObservableObject {
         openSetup: @escaping @MainActor () -> Void,
         delivered: @escaping @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void,
         openedByShortcut: @escaping @MainActor () -> Void,
-        dictation: PaletteDictation = PaletteDictation()
+        dictation: PaletteDictation = PaletteDictation(),
+        readPromptFile: @escaping @MainActor (URL) async throws -> PromptDraft.Contents = {
+            try await ChatClient.getPrompt(file: $0)
+        },
+        promptChanges: PromptChanges = PromptChanges()
     ) {
         self.prompts = prompts
         self.ask = ask
@@ -105,6 +112,8 @@ final class PaletteController: ObservableObject {
         self.setup = setup
         self.settingsHealth = settingsHealth
         self.delivered = delivered
+        self.readPromptFile = readPromptFile
+        self.promptChanges = promptChanges
         promptRun = PaletteRun(
             effects: .init(
                 run: { entry, source in try await ChatClient.runPromptForReply(entry: entry, source: source) },
@@ -134,7 +143,10 @@ final class PaletteController: ObservableObject {
             $model
             .map(\.page)
             .removeDuplicates()
-            .sink { [weak self] _ in self?.history.forgetCopied() }
+            .sink { [weak self] page in
+                self?.history.forgetCopied()
+                if page != .entry { self?.history.closeEntry() }
+            }
         visitChange =
             $model
             .map { ($0.visit, $0.query) }
@@ -147,7 +159,7 @@ final class PaletteController: ObservableObject {
             .sink { [weak self] _ in self?.dictation.cancel() }
         systemTranscriptionChange = systemTranscription.$isRunning
             .removeDuplicates()
-            .sink { [weak self] isRunning in self?.model.isSystemTranscriptionRunning = isRunning }
+            .sink { [weak self] isRunning in self?.model.replace(isSystemTranscriptionRunning: isRunning) }
         transcriptFileChange = systemTranscription.$transcriptFile
             .removeDuplicates()
             .sink { [weak self] file in self?.model.transcriptFile = file }
@@ -167,6 +179,15 @@ final class PaletteController: ObservableObject {
             .sink { [weak self] transcripts in self?.model.replace(unsaved: transcripts) }
         entriesChange = history.$results
             .sink { [weak self] results in self?.model.replace(history: results?.byDay) }
+        // A page whose entry is gone closes. The hop lets the page and the history settle first,
+        // since each follows the other.
+        openedEntryChange = history.$openedID
+            .filter { $0 == nil }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.history.openedID == nil, model.page == .entry else { return }
+                model.show(.commands)
+            }
         // The model owns what the list is narrowed to. History only follows.
         filterChange =
             $model
@@ -186,6 +207,7 @@ final class PaletteController: ObservableObject {
                 enabledPrompts = entries.filter(\.enabled)
                 model.canAddPrompt = entries.count < PromptEdits.maximumPrompts
                 model.replace(prompts: enabledPrompts)
+                followDraft(in: entries)
             }
         chordChange = settings.$snapshot
             .map { $0?.promptListShortcut.storedChord }
@@ -294,6 +316,7 @@ final class PaletteController: ObservableObject {
             model.isConfirmingClear = true
         case .newPrompt:
             model.open(PromptDraft())
+            rereadDraft()
         case .runPrompt(let id) where model.input != nil:
             if let input = model.input { runPrompt(id, on: input) }
         case .runOneOff(let instructions):
@@ -394,7 +417,8 @@ final class PaletteController: ObservableObject {
     }
 
     private func openEntry(_ id: UInt64) {
-        history.select(id)
+        guard !history.isClearing else { return }
+        history.openEntry(id)
         model.open(entry: id)
         loadThread()
     }
@@ -498,9 +522,7 @@ final class PaletteController: ObservableObject {
     }
 
     func delete(_ entry: HistoryItem) {
-        history.delete(entry.id) { [weak self] wasSelected in
-            if wasSelected { self?.model.selectedEntryDeleted() }
-        }
+        history.delete(entry.id)
     }
 
     func deleteChat(_ chat: ChatKey) {
@@ -860,21 +882,51 @@ final class PaletteController: ObservableObject {
     /// Opens the draft once the daemon has read the file. A failed read says why on the row that
     /// asked.
     func editPrompt(_ id: String) {
-        guard let entry = settings?.snapshot?.prompts.entries.first(where: { $0.id == id }),
-            let row = model.selected?.id
-        else { return }
+        guard let entry = storedPrompt(id), let row = model.selected?.id else { return }
         editing?.cancel()
         editing = Task {
             do {
-                let contents = try await ChatClient.getPrompt(id: id)
+                let contents = try await readPromptFile(URL(fileURLWithPath: entry.file))
                 guard !Task.isCancelled else { return }
-                model.open(PromptDraft(editing: entry, contents: contents))
+                let draft = PromptDraft(editing: entry, contents: contents)
+                model.open(draft)
+                // A kept draft can use another file.
+                if model.draft?.file != draft.file { rereadDraft() }
             } catch {
                 log.error("Reading a prompt failed: \(String(describing: error), privacy: .private)")
                 guard !Task.isCancelled else { return }
                 model.failToEdit(on: row, PromptDraft.Failure(error))
             }
         }
+    }
+
+    func keepDraft() {
+        model.keepDraft()
+        rereadDraft()
+    }
+
+    /// A failed read loses nothing, since the daemon refuses a save over text the draft hasn't seen.
+    private func rereadDraft(sent: String? = nil) {
+        guard let draft = model.draft, let file = draft.file else { return }
+        Task {
+            do {
+                let contents = try await readPromptFile(file)
+                guard model.draft?.identity == draft.identity, model.draft?.file == file else { return }
+                model.draft?.reread(contents, sent: sent)
+            } catch {
+                log.error("Reading a draft’s file again failed: \(String(describing: error), privacy: .private)")
+            }
+        }
+    }
+
+    private func followDraft(in entries: [Aria_Daemon_V1_Prompt]) {
+        guard let draft = model.draft, let entry = entries.first(where: { $0.id == draft.id }) else { return }
+        model.draft?.update(from: entry)
+        if model.draft?.file != draft.file { rereadDraft() }
+    }
+
+    private func storedPrompt(_ id: String) -> Aria_Daemon_V1_Prompt? {
+        settings?.snapshot?.prompts.entries.first { $0.id == id }
     }
 
     /// Asks over the palette, so choosing doesn't close it. The file goes to
@@ -884,7 +936,7 @@ final class PaletteController: ObservableObject {
         Task {
             guard let file = await panel.choose(PromptFile.openPanel()) else { return }
             do {
-                let contents = try await ChatClient.getPrompt(file: file)
+                let contents = try await readPromptFile(file)
                 guard model.draft?.identity == draft else { return }
                 model.draft?.choose(file, contents: contents)
             } catch {
@@ -902,7 +954,9 @@ final class PaletteController: ObservableObject {
         let request = draft.saveRequest
         savingDraft = Task {
             defer { savingDraft = nil }
-            model.finishSave(of: draft, with: await PromptChanges().save(request))
+            let outcome = await promptChanges.save(request)
+            model.finishSave(of: draft, with: outcome)
+            if case .failure = outcome { rereadDraft(sent: draft.instructions) }
         }
     }
 

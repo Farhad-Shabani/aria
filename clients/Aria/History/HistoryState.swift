@@ -56,7 +56,8 @@ final class HistoryState: ObservableObject {
 
     @Published private(set) var results: Results?
     var items: [HistoryItem] { results?.items ?? [] }
-    @Published private(set) var selectedID: UInt64?
+    /// The entry whose page shows. The list can leave it out, such as an older question of a chat.
+    @Published private(set) var openedID: UInt64?
     @Published private(set) var detail: HistoryItem?
     @Published private(set) var isLoading = false
     @Published private(set) var isLoadingDetail = false
@@ -96,7 +97,7 @@ final class HistoryState: ObservableObject {
         isOpen = true
         self.query = query
         self.section = section
-        refresh()
+        load()
     }
 
     func dictationEnded() {
@@ -119,7 +120,7 @@ final class HistoryState: ObservableObject {
         self.query = query
         self.section = section
         guard isOpen, !isClearing else { return }
-        refresh(debounce: isTyping)
+        load(debounce: isTyping)
     }
 
     func waitForSearch(matching text: String) async -> Bool {
@@ -130,13 +131,13 @@ final class HistoryState: ObservableObject {
         return isOpen && !isClearing && query == text && results?.query == text && results?.section == section
     }
 
-    private func invalidateResults() {
-        results = nil
-        next = nil
-        select(nil)
+    /// Reads the list again as far down as it shows, so every row keeps its place.
+    func refresh(preservingError: Bool = false) {
+        let isSameList = results?.query == query && results?.section == section
+        load(downTo: isSameList ? items.map(\.id).min() : nil, preservingError: preservingError)
     }
 
-    func refresh(debounce: Bool = false, preservingError: Bool = false) {
+    private func load(downTo oldest: UInt64? = nil, debounce: Bool = false, preservingError: Bool = false) {
         guard !isClearing else { return }
         listTask?.cancel()
         listGeneration += 1
@@ -150,12 +151,9 @@ final class HistoryState: ObservableObject {
                 guard requestedQuery.utf8.count <= Self.maximumQueryBytes else { throw HistoryFailure.queryTooLong }
                 if debounce { try await Task.sleep(for: .milliseconds(250)) }
                 var page = try await effects.list(requestedQuery, requestedSection, nil)
-                while let selectedID, !page.items.contains(where: { $0.id == selectedID }), let cursor = page.next {
+                while let oldest, let cursor = page.next, cursor > oldest {
                     guard generation == listGeneration, !Task.isCancelled else { return }
-                    let following = try await effects.list(requestedQuery, requestedSection, cursor)
-                    page.items.append(contentsOf: following.items)
-                    page.next = following.next
-                    page.warning = following.warning ?? page.warning
+                    page.append(try await effects.list(requestedQuery, requestedSection, cursor))
                 }
                 guard generation == listGeneration, !Task.isCancelled else { return }
                 results = Results(query: requestedQuery, section: requestedSection, items: page.items)
@@ -163,11 +161,11 @@ final class HistoryState: ObservableObject {
                 notice = clearNotice ?? page.warning
                 clearNotice = nil
                 isLoading = false
-                let id = selectedID.flatMap { id in items.contains { $0.id == id } ? id : nil }
-                select(id ?? items.first?.id)
+                if let openedID { openEntry(openedID) }
             } catch {
                 guard generation == listGeneration, !Task.isCancelled else { return }
-                invalidateResults()
+                results = nil
+                next = nil
                 isLoading = false
                 self.error = error as? HistoryFailure ?? .failed
             }
@@ -180,15 +178,11 @@ final class HistoryState: ObservableObject {
         isLoading = true
         listTask = Task {
             do {
-                let page = try await effects.list(query, section, cursor)
+                let later = try await effects.list(query, section, cursor)
                 guard generation == listGeneration, !Task.isCancelled else { return }
-                // History can change between pages, so a page can bring a chat already shown.
-                let existing = Set(items.map(\.id))
-                let chats = Set(items.compactMap(\.chat))
-                results?.items.append(
-                    contentsOf: page.items.filter { item in
-                        !existing.contains(item.id) && !(item.chat.map(chats.contains) ?? false)
-                    })
+                var page = HistoryPage(items: items)
+                page.append(later)
+                results?.items = page.items
                 next = page.next
                 notice = page.warning
                 isLoading = false
@@ -200,18 +194,16 @@ final class HistoryState: ObservableObject {
         }
     }
 
-    func select(_ id: UInt64?) {
+    func openEntry(_ id: UInt64) {
         guard !isClearing else { return }
+        if openedID != id { closeEntry() }
+        openedID = id
         detailTask?.cancel()
         detailGeneration += 1
         let generation = detailGeneration
-        if selectedID != id { forgetCopied() }
-        // A refresh re-selects what is already open. Holding the loaded detail
-        // there keeps the pane from blanking under someone mid-read.
-        if selectedID != id { detail = nil }
-        selectedID = id
-        isLoadingDetail = id != nil && detail == nil
-        guard let id else { return }
+        // A refresh opens what is already open. Holding the loaded detail there keeps the page
+        // from blanking under someone mid-read.
+        isLoadingDetail = detail == nil
         detailTask = Task {
             do {
                 while generation == detailGeneration, !Task.isCancelled {
@@ -233,10 +225,20 @@ final class HistoryState: ObservableObject {
                 // History removed it since the list loaded, as it does once the transcript file is gone.
                 if failure == .missing {
                     results?.items.removeAll { $0.id == id }
-                    select(nil)
+                    closeEntry()
                 }
             }
         }
+    }
+
+    func closeEntry() {
+        guard openedID != nil else { return }
+        detailTask?.cancel()
+        detailGeneration += 1
+        forgetCopied()
+        openedID = nil
+        detail = nil
+        isLoadingDetail = false
     }
 
     func copy() {
@@ -372,17 +374,17 @@ final class HistoryState: ObservableObject {
                 if let index = items.firstIndex(where: { $0.id == entry.id }) {
                     results?.items[index] = recovered
                 }
-                if selectedID == entry.id { detail = recovered }
+                if openedID == entry.id { detail = recovered }
                 refresh()
             } catch {
                 guard !Task.isCancelled else { return }
                 self.error = error as? HistoryFailure ?? .failed
-                if selectedID == entry.id { select(entry.id) }
+                if openedID == entry.id { openEntry(entry.id) }
             }
         }
     }
 
-    func delete(_ id: UInt64, deleted: @escaping (_ wasSelected: Bool) -> Void = { _ in }) {
+    func delete(_ id: UInt64) {
         guard !isClearing, deletingID == nil, regeneratingID != id else { return }
         deletingID = id
         deleteTask = Task {
@@ -390,19 +392,13 @@ final class HistoryState: ObservableObject {
             do {
                 try await effects.delete(id)
                 guard !Task.isCancelled else { return }
-                let index = items.firstIndex { $0.id == id }
                 results?.items.removeAll { $0.id == id }
-                let wasSelected = selectedID == id
-                if wasSelected {
-                    let neighbor = index.flatMap { items.isEmpty ? nil : items[min($0, items.count - 1)].id }
-                    select(neighbor)
-                }
-                deleted(wasSelected)
+                if openedID == id { closeEntry() }
                 refresh()
             } catch {
                 guard !Task.isCancelled else { return }
                 self.error = error as? HistoryFailure ?? .failed
-                if selectedID == id { select(id) }
+                if openedID == id { openEntry(id) }
             }
         }
     }
@@ -418,7 +414,6 @@ final class HistoryState: ObservableObject {
                 guard !Task.isCancelled else { return }
                 results?.items.removeAll { $0.chat == chat }
                 deleted()
-                if let id = selectedID, row?.id == id { select(items.first?.id) }
                 refresh()
             } catch {
                 guard !Task.isCancelled else { return }
@@ -448,7 +443,9 @@ final class HistoryState: ObservableObject {
                 let result = try await effects.clear()
                 guard !Task.isCancelled else { return }
                 isClearing = false
-                invalidateResults()
+                results = nil
+                next = nil
+                closeEntry()
                 clearNotice =
                     result.isCleanupPending
                     ? "History cleared. Aria will finish removing some recordings later." : nil

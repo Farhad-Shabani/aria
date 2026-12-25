@@ -1101,7 +1101,39 @@ public nonisolated struct Aria_Daemon_V1_SavePromptRequest: Sendable {
   /// Clears the value of `instructions`. Subsequent reads from it will return its default value.
   public mutating func clearInstructions() {self._instructions = nil}
 
+  /// What the file held when the edit began, as GetPrompt gave it. The save is
+  /// refused if the file holds anything else by now, except the new text.
+  /// Absent replaces whatever it holds. Meaningful only with `instructions`
+  /// for a file that exists or was chosen.
+  public var expected: Aria_Daemon_V1_SavePromptRequest.OneOf_Expected? = nil
+
+  public var expectedInstructions: String {
+    get {
+      if case .expectedInstructions(let v)? = expected {return v}
+      return String()
+    }
+    set {expected = .expectedInstructions(newValue)}
+  }
+
+  public var expectedMissing: Bool {
+    get {
+      if case .expectedMissing(let v)? = expected {return v}
+      return false
+    }
+    set {expected = .expectedMissing(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  /// What the file held when the edit began, as GetPrompt gave it. The save is
+  /// refused if the file holds anything else by now, except the new text.
+  /// Absent replaces whatever it holds. Meaningful only with `instructions`
+  /// for a file that exists or was chosen.
+  public nonisolated enum OneOf_Expected: Equatable, Sendable {
+    case expectedInstructions(String)
+    case expectedMissing(Bool)
+
+  }
 
   public init() {}
 
@@ -2823,7 +2855,7 @@ nonisolated extension Aria_Daemon_V1_RunPromptRequest: SwiftProtobuf.Message, Sw
 
 nonisolated extension Aria_Daemon_V1_SavePromptRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SavePromptRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}kind\0\u{1}file\0\u{1}instructions\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}kind\0\u{1}file\0\u{1}instructions\0\u{3}expected_instructions\0\u{3}expected_missing\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2836,6 +2868,22 @@ nonisolated extension Aria_Daemon_V1_SavePromptRequest: SwiftProtobuf.Message, S
       case 3: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self._file) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self._instructions) }()
+      case 6: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.expected != nil {try decoder.handleConflictingOneOf()}
+          self.expected = .expectedInstructions(v)
+        }
+      }()
+      case 7: try {
+        var v: Bool?
+        try decoder.decodeSingularBoolField(value: &v)
+        if let v = v {
+          if self.expected != nil {try decoder.handleConflictingOneOf()}
+          self.expected = .expectedMissing(v)
+        }
+      }()
       default: break
       }
     }
@@ -2861,6 +2909,17 @@ nonisolated extension Aria_Daemon_V1_SavePromptRequest: SwiftProtobuf.Message, S
     try { if let v = self._instructions {
       try visitor.visitSingularStringField(value: v, fieldNumber: 5)
     } }()
+    switch self.expected {
+    case .expectedInstructions?: try {
+      guard case .expectedInstructions(let v)? = self.expected else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 6)
+    }()
+    case .expectedMissing?: try {
+      guard case .expectedMissing(let v)? = self.expected else { preconditionFailure() }
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 7)
+    }()
+    case nil: break
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2870,6 +2929,7 @@ nonisolated extension Aria_Daemon_V1_SavePromptRequest: SwiftProtobuf.Message, S
     if lhs.kind != rhs.kind {return false}
     if lhs._file != rhs._file {return false}
     if lhs._instructions != rhs._instructions {return false}
+    if lhs.expected != rhs.expected {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
