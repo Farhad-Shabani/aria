@@ -849,6 +849,23 @@ final class PaletteTests: XCTestCase {
         }
     }
 
+    func testSearchPutsExactNamesFirstThenNamesWithAWordThatStartsWithTheText() {
+        var model = openModel()
+        model.canAddPrompt = true
+        model.replace(skills: ["draft", "pair", "pr", "spr"].map { .skill(name: $0, assistantID: .claudeCode) })
+        model.query = "/pair"
+        XCTAssertEqual(model.commands.map(\.title), ["pair", "Pair Your iPhone"])
+        model.query = "/PR"
+        XCTAssertEqual(model.commands.map(\.title), ["pr", "New Prompt…", "Choose Assistant Model…", "spr"])
+        model.query = "/pa"
+        XCTAssertEqual(model.commands.map(\.title), ["Pair Your iPhone", "pair"], "a tie keeps the list's order")
+        model.keepsHistory = true
+        for query in ["dict", "dictation"] {
+            model.query = query
+            XCTAssertEqual(model.selected?.command?.action, .startDictation, "“Dictations” must not take its Return")
+        }
+    }
+
     func testSlashBrowsesCommandsWithoutHistoryOrDictionaryActions() {
         var model = openModel(history: [Self.entry(1, at: 100)])
         let titles = model.commands.map(\.title)
@@ -1121,7 +1138,7 @@ final class PaletteTests: XCTestCase {
             XCTAssertNil(model.selected)
         }
         model.query = "/draft    "
-        XCTAssertEqual(model.commands.last?.action, .useGuide(skill))
+        XCTAssertEqual(model.selected?.command?.action, .useGuide(skill))
         model.query = "/draft reply"
         XCTAssertEqual(model.selected?.command?.action, .useGuide(guide))
         model.query = "/draft reply  Thanks  Sam"

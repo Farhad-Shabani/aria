@@ -628,9 +628,13 @@ struct PaletteModel: Equatable {
         guard !isShowingHistoryFirst else {
             return (isSystemTranscriptionRunning ? [.command(.liveTranscript)] : []) + unsaved + entries
         }
-        let commands = commands.map(PaletteItem.command)
-        let live = commands.prefix { $0.command?.action == .showLiveTranscript }
-        var rows = Array(live) + unsaved + commands.dropFirst(live.count) + entries
+        var commands = commands.map(PaletteItem.command)
+        var rows: [PaletteItem] = []
+        // The unsaved rows go under the running session's, however well other commands match.
+        if let live = commands.firstIndex(where: { $0.command?.action == .showLiveTranscript }) {
+            rows.append(commands.remove(at: live))
+        }
+        rows += unsaved + commands + entries
         if let newChat { rows.append(.command(newChat)) }
         return rows
     }

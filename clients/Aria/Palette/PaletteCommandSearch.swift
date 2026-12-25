@@ -17,20 +17,18 @@ struct PaletteCommandSearch {
             if !chats.isEmpty { return chats }
         }
 
-        var exactKeywords: [PaletteCommand] = []
-        var matches: [PaletteCommand] = []
+        var exact: [PaletteCommand] = []
+        var atWordStart: [PaletteCommand] = []
+        var partial: [PaletteCommand] = []
         for command in commands {
-            if command.hasKeyword(term) {
-                exactKeywords.append(command)
-            } else if command.title.localizedStandardContains(term)
-                || command.keywords.contains(where: { $0.localizedStandardContains(term) })
-            {
-                matches.append(command)
+            switch command.match(term) {
+            case .exact: exact.append(command)
+            case .wordStart: atWordStart.append(command)
+            case .partial: partial.append(command)
+            case nil: break
             }
         }
-        guard !exactKeywords.isEmpty else { return matches }
-        exactKeywords.append(contentsOf: matches)
-        return exactKeywords
+        return exact + atWordStart + partial
     }
 
     private func inlineChats(_ term: String, in commands: [PaletteCommand]) -> [PaletteCommand] {
@@ -55,6 +53,27 @@ struct PaletteCommandSearch {
 }
 
 extension PaletteCommand {
+    fileprivate enum Match {
+        case exact, wordStart, partial
+    }
+
+    fileprivate func match(_ term: String) -> Match? {
+        if hasKeyword(term) { return .exact }
+        var rest = title.startIndex..<title.endIndex
+        while let found = title.range(
+            of: term, options: [.caseInsensitive, .diacriticInsensitive], range: rest, locale: .current)
+        {
+            if found == title.startIndex..<title.endIndex { return .exact }
+            guard let before = title[..<found.lowerBound].last, before.isLetter || before.isNumber else {
+                return .wordStart
+            }
+            rest = title.index(after: found.lowerBound)..<title.endIndex
+        }
+        let isPartial =
+            title.localizedStandardContains(term) || keywords.contains { $0.localizedStandardContains(term) }
+        return isPartial ? .partial : nil
+    }
+
     fileprivate func hasKeyword(_ term: String) -> Bool {
         keywords.contains { $0.localizedCaseInsensitiveCompare(term) == .orderedSame }
     }
